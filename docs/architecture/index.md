@@ -44,7 +44,7 @@ flowchart TD
 | [MCP servers](MCP-servers.md) | The shared gateway, its server list, wiring to agents and boxes; the older per-project registry |
 | [Dev lane](Dev-lane.md) | Mirror, one fork per agent, pull requests, landing, collection |
 | ↳ [GitHub mirror](GitHub-mirror.md) | rs-sync: a fork's issues and merged PRs, the wiki and boards when asked, copied to GitHub by hand, reversibly |
-| ↳ [Container commands](Container-commands.md) | rs-wt, rs-land, rs-manifest, rs-board, /rs-mode, /rs-test, rs-fetch, rs-sync, rs-publish, image builds: where each is and how to use it |
+| ↳ [Container commands](Container-commands.md) | rs-wt, rs-land, rs-manifest, rs-board, rs-docs, /rs-mode, /rs-test, rs-fetch, rs-sync, rs-publish, image builds: where each is and how to use it |
 | [Browser and broker](Browser-and-broker.md) | The web interface, the broker on the host, sign-in, bringing an RS update live |
 | [Networking and egress](Networking-and-egress.md) | Isolation from the host and the LAN; open and locked egress |
 | [Aldine](Aldine.md) | The shared LaTeX editor: turned on in the browser, reached by agents as the MCP server `aldine` |

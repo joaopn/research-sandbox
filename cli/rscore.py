@@ -13489,7 +13489,7 @@ def _recreate_supervisor(
                   f"`research project role-mcp enable {project} {role}`",
                   file=sys.stderr)
 
-    # A dev project's own commands (rs-wt, rs-land, rs-board) onto its PATH:
+    # A dev project's own commands (RS_DEV_LINKS) onto its PATH:
     # the recreate's container starts from the image, which keeps them in
     # RS's folder.
     _link_dev_commands(project, container)
