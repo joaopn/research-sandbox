@@ -19192,10 +19192,14 @@ def _status_bar_view(states: "dict[str, str]") -> dict:
 # Claude Code's Artifact tool). One switch per project, on (blocked) by
 # default, held in the record's `account_links` block and written into
 # Claude's own user settings in the project container: the three booleans
-# below (`enableArtifact` set false, the other two true) plus one entry in
-# `deniedMcpServers`. Living in that file, the four reach the research
-# workers and role services, which copy those settings at their start. A
-# default, not a wall: the agent is root in its container. While the switch
+# below (`enableArtifact` set false, the other two true), one entry in
+# `deniedMcpServers`, and `CLAUDE_CHROME_CLASSIFIER_FLOOR` = "1" in its `env`
+# block (it keeps Claude in Chrome's safety check under bypass mode, so
+# Claude Code drops its Chrome startup warning while the block is on; it is
+# written with the block but is not one of the links the state reports). Living
+# in that file, the five reach the research workers and role services, which
+# copy those settings at their start. A default, not a wall: the agent is
+# root in its container. While the switch
 # says blocked, the block is written at create, at every start and when the
 # switch changes (a file that already blocks is left byte for byte), so an
 # entry removed inside the container comes back at the next start. Allowing
@@ -19215,49 +19219,66 @@ ACCOUNT_LINKS_AGENTS = ("claude",)
 # The MCP server name Claude Code gives Claude in Chrome.
 ACCOUNT_LINKS_DENIED_SERVER = "claude-in-chrome"
 # Block ("on": the two disable booleans true and `enableArtifact` false, the
-# deny entry added unless an equal one is there) or allow ("off": the three
-# booleans deleted, exactly that entry removed, the list deleted when that
-# left it empty). Every other key and list entry is left as it is; a
-# `deniedMcpServers` that is not a list is an error (the write fails and says
-# so), never replaced.
+# deny entry added unless an equal one is there, `env.CLAUDE_CHROME_CLASSIFIER_FLOOR`
+# set to "1") or allow ("off": the three booleans deleted, exactly that entry
+# removed, the list deleted when that left it empty; the env key deleted only
+# when it is "1", `env` deleted when that left it empty). Every other key and
+# list entry is left as it is; a `deniedMcpServers` that is not a list or an
+# `env` that is not an object is an error (the write fails and says so), never
+# replaced.
 ACCOUNT_LINKS_JQ = (
     '{"serverName": $srv} as $e'
     ' | if $op == "on" then .disableClaudeAiConnectors = true | .disableRemoteControl = true'
     ' | .enableArtifact = false'
+    ' | if has("env") and (.env | type) != "object" then error("env is not an object")'
+    ' else .env.CLAUDE_CHROME_CLASSIFIER_FLOOR = "1" end'
     ' | if (has("deniedMcpServers") | not) then .deniedMcpServers = [$e]'
     ' elif (.deniedMcpServers | type) != "array" then error("deniedMcpServers is not a list")'
     ' elif any(.deniedMcpServers[]; . == $e) then .'
     ' else .deniedMcpServers += [$e] end'
     ' elif $op == "off" then del(.disableClaudeAiConnectors, .disableRemoteControl, .enableArtifact)'
+    ' | if (.env | type) == "object" and .env.CLAUDE_CHROME_CLASSIFIER_FLOOR == "1"'
+    ' then del(.env.CLAUDE_CHROME_CLASSIFIER_FLOOR) | if .env == {} then del(.env) else . end'
+    ' else . end'
     ' | if (.deniedMcpServers | type) == "array" and any(.deniedMcpServers[]; . == $e)'
     ' then .deniedMcpServers |= map(select(. != $e))'
     ' | if .deniedMcpServers == [] then del(.deniedMcpServers) else . end'
     ' else . end'
     ' else . end')
-# What the file says: all four entries (blocked), none (allowed), some.
+# What the file says about the four links (the Chrome floor is not counted):
+# all four entries (blocked), none (allowed), some.
 ACCOUNT_LINKS_STATE_JQ = (
     '{"serverName": $srv} as $e'
     ' | [.disableClaudeAiConnectors == true, .disableRemoteControl == true,'
     ' .enableArtifact == false,'
     ' ((.deniedMcpServers | type) == "array" and any(.deniedMcpServers[]; . == $e))]'
     ' | if all then "blocked" elif any then "partial" else "allowed" end')
+# Whether the file carries Claude Code's Chrome safety floor (`true`/`false`).
+# Written with the block but not one of the links the state above reports.
+ACCOUNT_LINKS_FLOOR_JQ = (
+    '(.env | type) == "object" and .env.CLAUDE_CHROME_CLASSIFIER_FLOOR == "1"')
 # Run as the agent user with HOME set: $1 the operation ("on", "off",
 # "read"), then the agents. Prints `claude=<state>`: blocked, allowed,
 # partial, absent (no settings file in this home — never created here) or
 # failed. Claude's file is merged in place like the status bar's (an existing
 # file only, temp + rename), and left byte for byte as it is when it already
-# says what was asked. Any other agent is skipped.
+# says what was asked: the four links and the Chrome floor both. Any other
+# agent is skipped.
 _ACCOUNT_LINKS_READ = (
     f's=$(head -c {AGENT_SETTINGS_MAX_BYTES} "$cs" | jq -r --arg srv {ACCOUNT_LINKS_DENIED_SERVER} '
     f"'{ACCOUNT_LINKS_STATE_JQ}' 2>/dev/null) || s=failed\n")
+_ACCOUNT_LINKS_FLOOR_READ = (
+    f'f=$(head -c {AGENT_SETTINGS_MAX_BYTES} "$cs" | jq -r '
+    f"'{ACCOUNT_LINKS_FLOOR_JQ}' 2>/dev/null) || f=failed\n")
 ACCOUNT_LINKS_SCRIPT = (
     'op="$1"; shift\n'
     'cs="$HOME/.claude/settings.json"\n'
     'for a in "$@"; do\n'
     '[ "$a" = claude ] || continue\n'
     '[ -f "$cs" ] || { echo claude=absent; continue; }\n'
-    + _ACCOUNT_LINKS_READ +
-    'if { [ "$op" = on ] && [ "$s" != blocked ]; } || { [ "$op" = off ] && [ "$s" != allowed ]; }; then\n'
+    + _ACCOUNT_LINKS_READ + _ACCOUNT_LINKS_FLOOR_READ +
+    'if { [ "$op" = on ] && { [ "$s" != blocked ] || [ "$f" = false ]; }; } '
+    '|| { [ "$op" = off ] && { [ "$s" != allowed ] || [ "$f" = true ]; }; }; then\n'
     f'  if [ "$(wc -c < "$cs")" -le {AGENT_SETTINGS_MAX_BYTES} ] && jq --arg op "$op" '
     f'--arg srv {ACCOUNT_LINKS_DENIED_SERVER} '
     f"'{ACCOUNT_LINKS_JQ}' \"$cs\" > \"$cs.rs-tmp\" && [ -s \"$cs.rs-tmp\" ] "

@@ -2813,8 +2813,11 @@ def _status_bar_warnings(states: "dict | str", on: bool) -> list[dict]:
 # switch per box, blocked by default, held in the box record
 # (`account_links_blocked`; a record without the key — a box from before the
 # switch — reads as blocked) and written into the box's own Claude settings:
-# three booleans (`enableArtifact` false, the other two true) and one
-# `deniedMcpServers` entry.
+# three booleans (`enableArtifact` false, the other two true), one
+# `deniedMcpServers` entry and `env.CLAUDE_CHROME_CLASSIFIER_FLOOR` = "1"
+# (it keeps Claude in Chrome's safety check under bypass mode, so Claude Code
+# drops its Chrome startup warning while the block is on; it is written with
+# the block but is not one of the links the state reports).
 # While the record says blocked, every run (a fresh home) and every plain start
 # writes the block, so an entry removed inside the box comes back at its next
 # start; allowing is written once (`account_links_pending` marks it owed for a
@@ -2834,11 +2837,16 @@ BOX_ACCOUNT_LINKS_JQ = (
     '{"serverName": $srv} as $e'
     ' | if $op == "on" then .disableClaudeAiConnectors = true | .disableRemoteControl = true'
     ' | .enableArtifact = false'
+    ' | if has("env") and (.env | type) != "object" then error("env is not an object")'
+    ' else .env.CLAUDE_CHROME_CLASSIFIER_FLOOR = "1" end'
     ' | if (has("deniedMcpServers") | not) then .deniedMcpServers = [$e]'
     ' elif (.deniedMcpServers | type) != "array" then error("deniedMcpServers is not a list")'
     ' elif any(.deniedMcpServers[]; . == $e) then .'
     ' else .deniedMcpServers += [$e] end'
     ' elif $op == "off" then del(.disableClaudeAiConnectors, .disableRemoteControl, .enableArtifact)'
+    ' | if (.env | type) == "object" and .env.CLAUDE_CHROME_CLASSIFIER_FLOOR == "1"'
+    ' then del(.env.CLAUDE_CHROME_CLASSIFIER_FLOOR) | if .env == {} then del(.env) else . end'
+    ' else . end'
     ' | if (.deniedMcpServers | type) == "array" and any(.deniedMcpServers[]; . == $e)'
     ' then .deniedMcpServers |= map(select(. != $e))'
     ' | if .deniedMcpServers == [] then del(.deniedMcpServers) else . end'
@@ -2850,22 +2858,30 @@ BOX_ACCOUNT_LINKS_STATE_JQ = (
     ' .enableArtifact == false,'
     ' ((.deniedMcpServers | type) == "array" and any(.deniedMcpServers[]; . == $e))]'
     ' | if all then "blocked" elif any then "partial" else "allowed" end')
+# Whether the file carries Claude Code's Chrome safety floor (`true`/`false`).
+# Written with the block but not one of the links the state above reports.
+BOX_ACCOUNT_LINKS_FLOOR_JQ = (
+    '(.env | type) == "object" and .env.CLAUDE_CHROME_CLASSIFIER_FLOOR == "1"')
 # $1 the operation ("on", "off", "read"), then the agents; prints
 # `claude=<state>` (blocked, allowed, partial, absent, failed). An existing
 # file only, merged by temp + rename, left byte for byte when it already says
-# what was asked.
+# what was asked (the four links and the Chrome floor both).
 _BOX_ACCOUNT_LINKS_READ = (
     f's=$(head -c {BOX_AGENT_SETTINGS_MAX_BYTES} "$cs" | jq -r --arg srv '
     f'{BOX_ACCOUNT_LINKS_DENIED_SERVER} '
     f"'{BOX_ACCOUNT_LINKS_STATE_JQ}' 2>/dev/null) || s=failed\n")
+_BOX_ACCOUNT_LINKS_FLOOR_READ = (
+    f'f=$(head -c {BOX_AGENT_SETTINGS_MAX_BYTES} "$cs" | jq -r '
+    f"'{BOX_ACCOUNT_LINKS_FLOOR_JQ}' 2>/dev/null) || f=failed\n")
 BOX_ACCOUNT_LINKS_SCRIPT = (
     'op="$1"; shift\n'
     'cs="$HOME/.claude/settings.json"\n'
     'for a in "$@"; do\n'
     '[ "$a" = claude ] || continue\n'
     '[ -f "$cs" ] || { echo claude=absent; continue; }\n'
-    + _BOX_ACCOUNT_LINKS_READ +
-    'if { [ "$op" = on ] && [ "$s" != blocked ]; } || { [ "$op" = off ] && [ "$s" != allowed ]; }; then\n'
+    + _BOX_ACCOUNT_LINKS_READ + _BOX_ACCOUNT_LINKS_FLOOR_READ +
+    'if { [ "$op" = on ] && { [ "$s" != blocked ] || [ "$f" = false ]; }; } '
+    '|| { [ "$op" = off ] && { [ "$s" != allowed ] || [ "$f" = true ]; }; }; then\n'
     f'  if [ "$(wc -c < "$cs")" -le {BOX_AGENT_SETTINGS_MAX_BYTES} ] && jq --arg op "$op" '
     f'--arg srv {BOX_ACCOUNT_LINKS_DENIED_SERVER} '
     f"'{BOX_ACCOUNT_LINKS_JQ}' \"$cs\" > \"$cs.rs-tmp\" && [ -s \"$cs.rs-tmp\" ] "
