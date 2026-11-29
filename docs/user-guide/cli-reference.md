@@ -27,7 +27,7 @@ project list                       Show all projects
 project status <name>              Detailed state + worker summary
 project stop  <name|--all>         Stop the supervisor without destroying
 project start <name|--all>         Start a stopped supervisor
-project update <name> [--rebuild] [--enable IDS] [--disable IDS]
+project update <name> [--rebuild] [--enable IDS] [--disable IDS] [--egress open|locked]
 project update-agent <name>        Deploy the cached agents into a running project + its running boxes (live)
 project destroy <name|--all>       Remove container + workspace + network + creds (multiple names ok)
 ```

@@ -1205,6 +1205,10 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # a plain bool written into Claude's own settings (live when running,
     # owed to the next start otherwise).
     "block_account_links",
+    # The ⚙ Project tab's Egress switch: "open" or "locked", applied on RS's
+    # router to the project's own range at once, running or stopped (update
+    # refuses it with any other setting).
+    "egress",
 })
 
 

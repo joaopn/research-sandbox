@@ -16,4 +16,4 @@ In both modes the router drops private addresses (10.0.0.0/8, 172.16.0.0/12, 192
 
 Plus, independently, `--inner-firewall` adds a bridge-boundary ACL inside the supervisor's nested Docker daemon: workers can only egress rs-inner via mcp-proxy. Defense-in-depth — workers' direct internet access (subject to egress mode) is unaffected; the firewall affects how workers reach `mcp-proxy` vs other rs-inner destinations.
 
-Change egress after creation: destroy + recreate.
+To change the egress after creation, open the project's ⚙ window, go to the Project tab, choose the mode under Egress and click Change (or `project update --egress open|locked`). The change takes effect at once, whether the project is running or stopped, and nothing restarts. Switching to `locked` cuts the connections the project has open: web traffic and granted MCP servers reconnect by themselves, any other connection (a VPN, SSH on port 22, a database on another port) stops.

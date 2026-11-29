@@ -56,6 +56,8 @@ Projects resolve names through the configured resolvers, by default the public Q
 
 The egress mode is chosen in the create form. The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
 
+The mode can be changed later from the project's ⚙ window, on its Project tab, whether the project runs or not. The change rewrites the router's record for the project's network range; the router is the only place the mode is stored, so every later start replays the new mode. Switching to locked also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
+
 ## Shared services
 
 The registry, Gitea and the web interface sit on the shared network and are also joined to every project network. A project reaches them by container name over its own bridge, without the router, which would block their private addresses. Each shared container keeps its own default route on the shared network.
@@ -127,5 +129,7 @@ Two paths stay open until the operator closes them. A project's root can replace
 **Tools are reached through one proxy per project.** Workers and boxes get one stable address per MCP, and tool access is gated by the allowlist and the router together. Dev boxes, on their own networks, have no tools.
 
 **RS never touches the host.** Host firewall rules, sysctls and services belong to the operator; RS documents the two rules it needs and keeps working when they are applied. Until then, the re-route and host-service paths stay open.
+
+**The egress switch is live, not applied at the next start.** Like an MCP grant, the mode lives on the router, so changing it needs no restart of the project; locking a project should not wait for one, which is why the switch also cuts the connections already open.
 
 **Each in-project web surface gets its own browser origin.** Separate ports keep each editor's browser storage apart while one login covers all of them. The cost is a reserved port range on the host.

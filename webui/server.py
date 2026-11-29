@@ -1585,7 +1585,9 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       "status_bar",
                       # the ⚙ Agents switch for Claude's links to the
                       # Anthropic account
-                      "block_account_links"):
+                      "block_account_links",
+                      # the ⚙ Project tab's Egress switch ("open"/"locked")
+                      "egress"):
                 if req_body.get(k) is not None:
                     args[k] = req_body[k]
     if action == "destroy":

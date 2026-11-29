@@ -17634,15 +17634,18 @@ function makeProjectConfigBox(project) {
         ]));
         tabsBox.appendChild(section);
         // A stopped project's switches change too (applied at its next start).
+        // One read of the project's agents for the window: the Workflow and
+        // Project panes share it.
+        const agentsRead = readProjectAgents(project.name);
         appendResearchSwitchSection(pane("Workflow", "workflow"), tabOf("workflow"), project,
-                                    readProjectAgents(project.name));
+                                    agentsRead);
         appendSharingSection(pane("Sharing", "sharing"), project, null);
         // Ports render even with no tabs loaded — register before you start serving.
         const portsBox = pane("Ports", "ports");
         appendExportedPortsSection(portsBox, project);
         appendDetectedAppsSection(portsBox, project);
         if (!activitySkipped(project.name)) appendAlertsSection(pane("Alerts", "alerts"), project);
-        appendProjectSection(pane("Project", "project"), project, stopped);
+        appendProjectSection(pane("Project", "project"), project, stopped, agentsRead);
         select("tabs");
         return layout;
     }
@@ -17693,7 +17696,7 @@ function makeProjectConfigBox(project) {
     appendExportedPortsSection(portsBox, project);
     appendDetectedAppsSection(portsBox, project);
     if (!activitySkipped(project.name)) appendAlertsSection(pane("Alerts", "alerts"), project);
-    appendProjectSection(pane("Project", "project"), project, false);
+    appendProjectSection(pane("Project", "project"), project, false, agentsRead);
     select("tabs");
     return layout;
 }
@@ -19183,14 +19186,16 @@ function appendAlertsSection(box, project) {
 // because the services list carries the always-on entries for ANY name, existing
 // or not. A tail-only append would hide the affordance in half the cases it
 // exists for — including the reported one.
-function appendProjectSection(box, project, stopped) {
-    // `box` is the window's Project pane, the last section (makeProjectConfigBox).
+function appendProjectSection(box, project, stopped, agentsRead) {
+    // `box` is the window's Project pane, the last section (makeProjectConfigBox);
+    // `agentsRead` is the window's one read of the project's agents, {res, b}.
     const name = project.name;
     const runsHere = stopped || !!project._jit;
     const section = el("div", { class: "config-section" });
     const action = (btn, what) => section.appendChild(el("div", { class: "config-action" }, [
         btn, el("div", { class: "config-action-text" }, [what]),
     ]));
+    if (runsHere && agentsRead) section.appendChild(projectEgressRow(name, agentsRead));
     if (runsHere && !stopped) {
         const update = el("button", { class: "btn-small" }, ["Update"]);
         update.onclick = () => mgmtUpdate(name);
@@ -19210,6 +19215,36 @@ function appendProjectSection(box, project, stopped) {
             + "sandbox is created, changed or destroyed.");
     }
     box.appendChild(section);
+}
+
+// The Project tab's Egress row: the mode RS's router holds for the project
+// ("…" until the read lands, "unknown" when it failed or the router has no
+// record), the create form's two choices, and Change while the choice differs
+// from the known mode (either choice while it is unknown).
+function projectEgressRow(name, agentsRead) {
+    let current = null;
+    let loaded = false;
+    const metaEl = el("span", { class: "config-box-meta" }, ["…"]);
+    const sel = el("select", {}, [
+        el("option", { value: "open" }, ["open"]),
+        el("option", { value: "locked" }, ["locked"]),
+    ]);
+    const btn = el("button", { class: "btn btn-secondary" }, ["Change"]);
+    const paint = () => { btn.disabled = !loaded || (current !== null && sel.value === current); };
+    paint();
+    sel.onchange = paint;
+    btn.onclick = () => mgmtEgressSwitch(name, sel.value);
+    agentsRead.then(({ res, b }) => {
+        const mode = (!b || !res || !res.ok || !b.ok || !b.result) ? null : b.result.egress;
+        current = mode === "open" || mode === "locked" ? mode : null;
+        metaEl.textContent = current || "unknown";
+        if (current) sel.value = current;
+        loaded = true;
+        paint();
+    });
+    return el("div", { class: "config-box-row" }, [
+        el("span", { class: "config-box-name" }, ["Egress"]), metaEl, sel, btn,
+    ]);
 }
 
 // Confirm, then forget the row. This performs EXACTLY the browser-state half of
@@ -20376,6 +20411,36 @@ function mgmtStatusBarToggle(name, on) {
             body: JSON.stringify({ status_bar: !on }),
         }),
         // As the editor and reader toggles: the ⚙ window under it closes on success.
+        onDone: async (ok) => {
+            if (!ok) return;
+            closeProjectConfigBox(name);
+            await refreshAfterBoxChange(name);
+        },
+    });
+}
+
+// The project's egress switch (the ⚙ Project tab): live on RS's router, running
+// or stopped, nothing restarts; locking cuts the connections open now.
+function mgmtEgressSwitch(name, mode) {
+    const lock = mode === "locked";
+    mgmtConfirmThenTail(boxOpView(), {
+        title: lock ? `Lock the egress of ${name}` : `Open the egress of ${name}`,
+        tailTitle: `${lock ? "Locking" : "Opening"} the egress of ${name}`,
+        verb: "update",
+        project: name,
+        confirmLabel: lock ? "Lock" : "Open",
+        body: [el("p", {}, [lock
+            ? `"${name}" will reach only web traffic (ports 80 and 443), name lookups and ` +
+              "the MCP servers granted to it. It takes effect now and nothing restarts. " +
+              "Connections open now are cut: web traffic and granted MCP servers reconnect " +
+              "by themselves, anything else (a VPN, SSH on port 22, a database on another " +
+              "port) stops."
+            : `"${name}" will reach everything except private and local network addresses. ` +
+              "It takes effect now and nothing restarts; its boxes follow."])],
+        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ egress: mode }),
+        }),
         onDone: async (ok) => {
             if (!ok) return;
             closeProjectConfigBox(name);
