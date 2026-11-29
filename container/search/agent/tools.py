@@ -9,7 +9,12 @@ a sidecar of its own on the VPN's route that the agent calls over HTTP
 (OpenAlex, Crossref, arXiv, Unpaywall), a web search through the service's
 SearXNG, a page fetch
 that saves what it fetched into the search's volume, and `finish`, which
-writes the agent's report there.
+writes the agent's report there. Where the service turns them on (a normal
+search's agent; a VPN search's first exit), `site_notes` reads what earlier
+searches learned about a site from the knowledge file the service wrote into
+the volume, and `suggest_rule` appends a suggested rule to a file there,
+which the service reads at the end (it reaches no search until the operator
+approves it).
 
 Every call appends one line to <volume>/out/trace.jsonl: tier, tool, target,
 outcome and, for the web search, the engines SearXNG reported unresponsive.
@@ -43,6 +48,18 @@ FILES_DIR = os.path.join(VOLUME, "files")      # service.py FILES_DIR (MIRROR)
 OUT_DIR = os.path.join(VOLUME, "out")          # service.py OUT_DIR (MIRROR)
 TRACE_PATH = os.path.join(OUT_DIR, "trace.jsonl")
 REPORT_PATH = os.path.join(OUT_DIR, "report.json")
+# What earlier searches learned, as the service wrote it into this search's
+# volume at its start (service.py KNOWLEDGE_NAME — MIRROR): the approved rules
+# of every site and the learned starts of this search's kind. It sits in the
+# volume's root, which the service owns: this search reads it and cannot
+# change it (and the service never reads it back).
+KNOWLEDGE_PATH = os.path.join(VOLUME, "knowledge.json")
+# The rules this search suggests, one JSON line each (service.py
+# SUGGESTIONS_NAME — MIRROR), read by the service at the search's end.
+SUGGESTIONS_PATH = os.path.join(OUT_DIR, "suggestions.jsonl")
+# Whether this server offers site_notes and suggest_rule: the service sets it
+# on a normal search's agent and on a VPN search's first exit's plain server.
+KB_ON = os.environ.get("RS_SEARCH_KB") == "on"
 SEARXNG_URL = "http://searxng:8080/search"     # service.py SEARXNG_ALIAS / SEARXNG_PORT
 CONTACT = os.environ.get("RS_SEARCH_CONTACT", "") or "user@example.org"
 # A VPN search's plain-tier sidecar of one exit: the exit's name, written on
@@ -95,6 +112,18 @@ BLOCK_STATUSES = (401, 403, 418, 429, 503)
 TIER_API = "scholarly-api"
 TIER_WEB = "web-search"
 TIER_FETCH = "page-fetch"
+TIER_KB = "agent-kb"
+
+# A suggested rule's fields (service.py SUGGESTION_SITE_MAX_CHARS,
+# SITUATION_MAX_CHARS, ACTION_MAX_CHARS, NOTE_MAX_CHARS — MIRRORS, reasoned
+# there): a host name, the wall in a sentence or two, the steps past it, a note.
+SITE_MAX_CHARS = 253
+SITUATION_MAX_CHARS = 500
+ACTION_MAX_CHARS = 2000
+NOTE_MAX_CHARS = 2000
+# A site as the service keys it: a host name (letters, digits and dashes in
+# dot-separated labels of at most 63; service.py HOST_LABEL_RE — MIRROR).
+HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 def trace(tool: str, tier: str, target: str, outcome: str, **extra) -> None:
@@ -488,6 +517,73 @@ def fetch_page(args: dict):
     return out
 
 
+# --- what earlier searches learned (the Agent KB) ------------------------------------------
+
+def site_of(value: str) -> str | None:
+    """The site of an address (or of a bare host name): its host, lower case,
+    without a leading `www.`; None when that is not a host name (service.py
+    site_of — MIRROR)."""
+    v = (value or "").strip()
+    try:
+        host = urllib.parse.urlsplit(v).hostname if "://" in v else v.lower()
+    except ValueError:
+        return None
+    host = (host or "").rstrip(".")
+    if host.startswith("www."):
+        host = host[len("www."):]
+    if not host or len(host) > SITE_MAX_CHARS \
+            or not all(HOST_LABEL_RE.match(l) for l in host.split(".")):
+        return None
+    return host
+
+
+def site_notes(args: dict):
+    url = str(args.get("url") or "").strip()
+    site = site_of(url)
+    if site is None:
+        raise Refusal("an http:// or https:// address (or a site's host name) is required")
+    try:
+        with open(KNOWLEDGE_PATH, "rb") as f:
+            known = json.loads(f.read())
+        entry = known["sites"].get(site) or {}
+    except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        trace("site_notes", TIER_KB, site, "unavailable")
+        raise Refusal("what earlier searches learned is not available to this search; "
+                      "go on without it") from None
+    rules = entry.get("rules") or []
+    start = entry.get("start")
+    trace("site_notes", TIER_KB, site, "ok" if rules or start else "empty", rules=len(rules))
+    out = {"site": site, "rules": rules, "start": start}
+    if rules or start:
+        out["next"] = ("the rules were approved by the operator; open this site's first page "
+                       "on the start's tier" + (" and exit" if start and "exit" in start else "")
+                       + " when this search has it")
+    return out
+
+
+def suggest_rule(args: dict):
+    site = site_of(str(args.get("site") or ""))
+    if site is None:
+        raise Refusal("the site is a host name (or a page's address)")
+    fields = {}
+    for key, cap, required in (("situation", SITUATION_MAX_CHARS, True),
+                               ("action", ACTION_MAX_CHARS, True),
+                               ("note", NOTE_MAX_CHARS, False)):
+        v = args.get(key, "")
+        if not isinstance(v, str) or (required and not v.strip()):
+            raise Refusal(f"`{key}` is required as text" if required
+                          else f"`{key}` is text")
+        if len(v.strip()) > cap:
+            raise Refusal(f"`{key}` is longer than {cap} characters")
+        fields[key] = v.strip()
+    os.makedirs(OUT_DIR, exist_ok=True)
+    with open(SUGGESTIONS_PATH, "a") as f:
+        f.write(json.dumps({"site": site, **fields}, ensure_ascii=False) + "\n")
+    trace("suggest_rule", TIER_KB, site, "ok")
+    return {"suggested": True, "site": site,
+            "next": "it reaches no search until the operator approves it"}
+
+
 # --- finish -------------------------------------------------------------------------------
 
 def finish(args: dict):
@@ -556,11 +652,29 @@ TOOLS = {
                                          "comes from"}},
                ["summary", "sources", "tiers"]),
 }
+# Offered only where the service turned them on (KB_ON).
+KB_TOOLS = {
+    "site_notes": (site_notes, "What earlier searches learned about one site: the rules the "
+                   "operator approved for it (a situation and what to do) and the tier (in a "
+                   "VPN search, the tier and the exit) its last successful visit used. RS adds "
+                   "the same at the first page you open of each site; call it to read them "
+                   "again.",
+                   {"url": _Q}, ["url"]),
+    "suggest_rule": (suggest_rule, "Suggest a rule for one site, for later searches: the "
+                     "situation (the wall you met: a paywall, a script wall, a cookie banner "
+                     "hiding the download), what to do to get past it, and a note. It reaches "
+                     "no search until the operator approves it.",
+                     {"site": _Q, "situation": _Q, "action": _Q, "note": _Q},
+                     ["site", "situation", "action"]),
+}
+if KB_ON:
+    TOOLS.update(KB_TOOLS)
 
 
 _TIERS = {"openalex_search": TIER_API, "openalex_work": TIER_API, "crossref_search": TIER_API,
           "crossref_work": TIER_API, "arxiv_search": TIER_API, "unpaywall": TIER_API,
-          "web_search": TIER_WEB, "fetch_page": TIER_FETCH, "finish": "report"}
+          "web_search": TIER_WEB, "fetch_page": TIER_FETCH, "finish": "report",
+          "site_notes": TIER_KB, "suggest_rule": TIER_KB}
 
 
 def _schema(props: dict, required: list) -> dict:
@@ -600,7 +714,7 @@ def handle(msg: dict) -> dict | None:
             # A network failure (or anything unforeseen) is still a try: it
             # goes into the trace like every other outcome.
             text, err = f"the request failed ({type(e).__name__})", True
-            target = next((str(args[k]) for k in ("query", "id", "doi", "url")
+            target = next((str(args[k]) for k in ("query", "id", "doi", "url", "site")
                            if args.get(k)), "")
             try:
                 trace(name, _TIERS.get(name, "?"), target, "error", detail=type(e).__name__)

@@ -1,0 +1,1 @@
+{"hooks": {"PreToolUse": [{"matcher": "^mcp__(plain|browser|stealth)(-[1-9][0-9]*)?__(fetch_page|browser_navigate|browser_tabs)$", "hooks": [{"type": "command", "command": "/usr/local/bin/python3 -I /opt/rs-search-agent/kb_hook.py"}]}]}}

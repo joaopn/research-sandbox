@@ -18,6 +18,10 @@
 # are named by the exit's position (`browser-1`, …), so the service also
 # hands each search a deny of the four on every browser server it lists
 # (service.py agent_settings, run.sh --settings).
+# A managed drop-in (managed-settings.d/rs-kb-hook.json, a file of its own
+# beside the deny list) adds the Agent KB's PreToolUse hook (kb_hook.py): the
+# first call that opens a page of a site is given what earlier searches
+# learned about it (and denied once when its learned start is a higher tier).
 #
 # Built on the host beside rs-search and staged into the service's inner
 # Docker (docker save | docker load) when the host's image id changes.
@@ -39,6 +43,9 @@ COPY container/search/agent/ /opt/rs-search-agent/
 RUN mkdir -p /etc/claude-code \
     && mv /opt/rs-search-agent/managed-settings.json /etc/claude-code/managed-settings.json \
     && chmod 644 /etc/claude-code/managed-settings.json \
+    && mkdir -p /etc/claude-code/managed-settings.d \
+    && mv /opt/rs-search-agent/rs-kb-hook.json /etc/claude-code/managed-settings.d/rs-kb-hook.json \
+    && chmod 644 /etc/claude-code/managed-settings.d/rs-kb-hook.json \
     && chmod -R a+rX /opt/rs-search-agent
 
 # No self-update (the bundle is read-only and RS pins it) and no traffic but

@@ -54,6 +54,15 @@ and `admin conversation|conversation-delete ID` are the Search page's Quick
 Ask: the operator's own questions, searches in the same queue under a project
 no caller can be, collected by the service itself at their end and kept, with
 their answers, in conversations on a volume of their own.
+`admin kb|kb-clear` and `admin kb-site|kb-approve|kb-reject|kb-rule-edit|
+kb-rule-remove|kb-forget` (each its body on stdin) are the Search page's Agent KB, kept on that
+volume too: the rules searchers suggested (an inbox the operator approves,
+edits or rejects), the rules the operator approved, and each site's learned
+start for normal and for VPN searches. A search gets the approved rules and
+its kind's starts in a knowledge file the service writes into its volume at
+its start; at its end the service reads the rules it suggested (a capped,
+hardened read) into the inbox, and derives each site's start from the calls
+it saw succeed on the report's sources (the searcher never writes a start).
 
 Stdlib only (the dind image's conda Python).
 """
@@ -61,6 +70,7 @@ Stdlib only (the dind image's conda Python).
 from __future__ import annotations
 
 import collections
+import copy
 import errno
 import hashlib
 import ipaddress
@@ -445,6 +455,71 @@ CONVERSATIONS_DAMAGED = ("the conversations kept by the search service cannot be
                          "are cleared; Clear conversations removes the file")
 ASK_LOST = "the search service stopped before this question was answered"
 ASK_NOT_ENDED = "it had not ended when this question was asked"
+
+# --- what searches learn: the Agent KB -------------------------------------------------
+
+# The store (the rules searchers suggested and wait for the operator's
+# decision, the rules the operator approved, and each site's learned starts),
+# one file on the conversations' volume beside them, written and read only by
+# this service as the conversations are (fresh temp + rename; a damaged file
+# is kept as it is and named). Nothing in it is capped by count.
+KB_NAME = "agent-kb.json"
+KB_VERSION = 1
+KB_DAMAGED = ("the Agent KB kept by the search service cannot be read ({why}), so none of "
+              "it is shown, changed or given to searches, and no suggestion is added to it")
+# What a search finds in its volume: the knowledge file, written by the
+# service into the volume's root (the service's own: the search reads it and
+# cannot change it; the service never reads it back), and the suggestions its
+# plain-tier server appends in its out folder, one JSON line each
+# (agent/tools.py KNOWLEDGE_PATH / SUGGESTIONS_PATH — MIRRORS).
+KNOWLEDGE_NAME = "knowledge.json"
+SUGGESTIONS_NAME = "suggestions.jsonl"
+# The kinds of search a start is learned for (kept apart: a site that refuses
+# this installation's address may answer a VPN exit's, and the other way), and
+# the tiers a start names (the plain tier and the browser tiers).
+KB_KINDS = ("normal", "vpn")
+START_TIERS = (PLAIN_TIER, *TIER_NAMES)
+# The asker an operator's own question shows (its project, OPERATOR_PROJECT,
+# is no caller's); an agent's question shows "<project> / <consumer>".
+OPERATOR_ASKER = "Quick Search (operator)"
+# The caps on a suggested rule's text (agent/tools.py — MIRRORS; the host's
+# cli/rscore.py _SEARCH_KB_* — MIRRORS). A site is a host name, which DNS caps
+# at 253 characters. A situation names the wall in a sentence or two ("a
+# cookie banner hides the PDF link on article pages" is under 60): at half a
+# precise one with its kind of page is cut, at ten times a situation becomes
+# a page the operator reads in the inbox. What to do and the note are a
+# paragraph each, a few steps with a long address in them: at half the steps
+# of a two-step wall with its address are cut, at ten times one rule is pages
+# that every later search on its site reads.
+SUGGESTION_SITE_MAX_CHARS = 253
+SITUATION_MAX_CHARS = 500
+ACTION_MAX_CHARS = 2000
+NOTE_MAX_CHARS = 2000
+# The whole suggestions file of one search (the search read hostile pages and
+# can write its volume): one suggestion at its caps is 4753 characters, under
+# 19 KiB as UTF-8 with its keys, and a search that met a few walls suggests a
+# handful. This holds thirteen at their caps and far more real ones; at half,
+# a search that suggested several long rules loses them all; at ten times one
+# search could put megabytes into the inbox the page loads whole. A file past
+# it, or not JSON lines of the shape RS writes, is dropped whole and logged.
+SUGGESTIONS_MAX_BYTES = 256 * 1024
+# The question a suggestion carries, as the operator's list rows show it.
+KB_QUESTION_MAX_CHARS = LIST_QUESTION_MAX_CHARS
+# One Agent KB request's body (the `admin kb-…` stdin): the four text fields
+# at their caps as JSON, where one character can take 12 bytes (a character
+# outside the BMP written as two \u escapes), plus the id, the kind and the
+# keys (well under a KiB).
+KB_BODY_MAX_BYTES = (SUGGESTION_SITE_MAX_CHARS + SITUATION_MAX_CHARS + ACTION_MAX_CHARS
+                     + NOTE_MAX_CHARS) * 12 + 1024
+# A site as the store keys it: a host name, lower case, in dot-separated
+# labels of letters, digits and dashes, at most 63 each (agent/tools.py
+# HOST_LABEL_RE — MIRROR).
+HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+# A time in the store and its answers: ISO 8601 UTC, to the second.
+KB_TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+NO_SUCH_SUGGESTION = "no suggestion with that id waits in the inbox"
+NO_SUCH_RULE = "no rule with that id is kept"
+NO_SUCH_SITE = "the Agent KB holds nothing about that site"
 
 # --- the sign-in test -----------------------------------------------------------------
 
@@ -1432,6 +1507,12 @@ class AgentStream:
             return [dict(c) for c in self.calls[-VIEW_TAIL_ENTRIES:]], (
                 self.calls_dropped > 0 or len(self.calls) > VIEW_TAIL_ENTRIES)
 
+    def site_calls(self) -> list[dict]:
+        """Every kept browser-tier call (what a search learns from them,
+        site_calls)."""
+        with self.lock:
+            return [dict(c) for c in self.calls]
+
     def end_calls(self) -> None:
         """At the search's end: a call whose result never came failed."""
         now = time.time()
@@ -1921,30 +2002,12 @@ class Searches:
         log(f"conversations: {len(convs)} kept")
 
     def _save_conversations(self, convs: list[dict]) -> str | None:
-        """Under the lock: write the conversations (fresh temp + rename in
-        their folder; never opens an existing name), all of them. None, or
-        why it could not be written."""
-        data = json.dumps({"version": CONVERSATIONS_VERSION, "conversations": convs},
-                          ensure_ascii=False, separators=(",", ":")).encode()
-        tmp = os.path.join(CONVERSATIONS_DIR, f".{CONVERSATIONS_NAME}.{secrets.token_hex(4)}")
-        try:
-            os.makedirs(CONVERSATIONS_DIR, mode=0o700, exist_ok=True)
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp, os.path.join(CONVERSATIONS_DIR, CONVERSATIONS_NAME))
-            except BaseException:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
-        except OSError as e:
-            return f"the conversations could not be saved ({e.strerror or 'write failed'})"
-        return None
+        """Under the lock: write the conversations, all of them
+        (_write_own_file). None, or why it could not be written."""
+        problem = _write_own_file(CONVERSATIONS_NAME, json.dumps(
+            {"version": CONVERSATIONS_VERSION, "conversations": convs},
+            ensure_ascii=False, separators=(",", ":")).encode())
+        return problem and f"the conversations could not be saved ({problem})"
 
     def get(self, project: str, sid: str, vpn: bool) -> dict:
         """The caller's own search asked through this path (`vpn`: the
@@ -2391,26 +2454,57 @@ def _conversations_shape(data) -> list | None:
     return data["conversations"]
 
 
-def _read_conversations() -> tuple[list, str | None]:
-    """(the kept conversations, None), or ([], why the file is not one the
-    service wrote). No file is no conversations. Opened without following a
-    link and never blocking on a FIFO, read whole (the service writes it,
-    with no size cap)."""
+def _write_own_file(name: str, data: bytes) -> str | None:
+    """Write one of the service's own files on its conversations volume
+    (CONVERSATIONS_DIR): a fresh temp file + rename in the folder, never
+    opening an existing name. None, or why it could not be written."""
+    tmp = os.path.join(CONVERSATIONS_DIR, f".{name}.{secrets.token_hex(4)}")
+    try:
+        os.makedirs(CONVERSATIONS_DIR, mode=0o700, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, os.path.join(CONVERSATIONS_DIR, name))
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError as e:
+        return e.strerror or "write failed"
+    return None
+
+
+# What _read_own_file answers for a file that is not there (a file holding
+# JSON null is a damaged one, not an absent one).
+ABSENT = object()
+
+
+def _read_own_file(name: str) -> tuple[object, str | None]:
+    """(the parsed JSON of one of the service's own files, None), (ABSENT,
+    None) when there is no file, or (None, why it is not one the service
+    wrote).
+    Opened without following a link and never blocking on a FIFO, read whole
+    (the service writes it, with no size cap)."""
     try:
         dfd = os.open(CONVERSATIONS_DIR, os.O_RDONLY | os.O_DIRECTORY)
     except FileNotFoundError:
-        return [], None
+        return ABSENT, None
     except OSError as e:
-        return [], f"their folder cannot be opened: {e.strerror or 'open failed'}"
+        return None, f"its folder cannot be opened: {e.strerror or 'open failed'}"
     try:
         try:
-            fd, st = _open_file(dfd, CONVERSATIONS_NAME)
+            fd, st = _open_file(dfd, name)
         except FileNotFoundError:
-            return [], None
+            return ABSENT, None
         except OSError as e:
             if e.errno in (0, errno.ELOOP):
-                return [], "the file is not a regular file"
-            return [], f"the file cannot be read: {e.strerror or 'read failed'}"
+                return None, "the file is not a regular file"
+            return None, f"the file cannot be read: {e.strerror or 'read failed'}"
         try:
             pieces = []
             while True:
@@ -2422,17 +2516,513 @@ def _read_conversations() -> tuple[list, str | None]:
         finally:
             os.close(fd)
     except OSError as e:
-        return [], f"the file cannot be read: {e.strerror or 'read failed'}"
+        return None, f"the file cannot be read: {e.strerror or 'read failed'}"
     finally:
         os.close(dfd)
     try:
-        data = json.loads(raw)
+        return json.loads(raw), None
     except (ValueError, RecursionError):
-        return [], "the file is not valid JSON"
+        return None, "the file is not valid JSON"
+
+
+def _read_conversations() -> tuple[list, str | None]:
+    """(the kept conversations, None), or ([], why the file is not one the
+    service wrote). No file is no conversations."""
+    data, why = _read_own_file(CONVERSATIONS_NAME)
+    if why is not None:
+        return [], why.replace("its folder", "their folder")
+    if data is ABSENT:
+        return [], None
     convs = _conversations_shape(data)
     if convs is None:
         return [], "the file does not have the shape the service writes"
     return convs, None
+
+
+# --- the Agent KB: the store ------------------------------------------------------------
+
+def site_of(value) -> str | None:
+    """The site of an address (or of a bare host name): its host, lower case,
+    without a leading `www.`; None when that is not a host name
+    (agent/tools.py site_of — MIRROR)."""
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    try:
+        host = urllib.parse.urlsplit(v).hostname if "://" in v else v.lower()
+    except ValueError:
+        return None
+    host = (host or "").rstrip(".")
+    if host.startswith("www."):
+        host = host[len("www."):]
+    if not host or len(host) > SUGGESTION_SITE_MAX_CHARS \
+            or not all(HOST_LABEL_RE.match(l) for l in host.split(".")):
+        return None
+    return host
+
+
+def _url_site(value) -> str | None:
+    """The site of an http(s) address only (a tool call's target, a source's
+    address); None for anything else."""
+    if not isinstance(value, str):
+        return None
+    try:
+        if urllib.parse.urlsplit(value.strip()).scheme not in ("http", "https"):
+            return None
+    except ValueError:
+        return None
+    return site_of(value)
+
+
+def kb_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _kb_text_problem(value, what: str, cap: int, required: bool) -> str | None:
+    if not isinstance(value, str):
+        return f"the {what} is text"
+    if required and not value.strip():
+        return f"the {what} is required"
+    if len(value.strip()) > cap:
+        return f"the {what} is longer than {cap} characters"
+    return None
+
+
+def kb_texts(body: dict, with_site: bool) -> dict:
+    """A rule's text as the operator typed it (an edit, an approve's edit):
+    every field checked (type, length; situation and action required, the
+    note may be empty), each stripped. ToolRefusal otherwise."""
+    out = {}
+    if with_site:
+        site = site_of(body.get("site"))
+        if site is None:
+            raise ToolRefusal("the site is a host name, such as example.org")
+        out["site"] = site
+    for key, what, cap, required in (("situation", "situation", SITUATION_MAX_CHARS, True),
+                                     ("action", "what to do", ACTION_MAX_CHARS, True),
+                                     ("note", "note", NOTE_MAX_CHARS, False)):
+        problem = _kb_text_problem(body.get(key), what, cap, required)
+        if problem:
+            raise ToolRefusal(problem)
+        out[key] = body[key].strip()
+    return out
+
+
+def _kb_rule_text_ok(item: dict) -> bool:
+    return (site_of(item.get("site")) == item.get("site")
+            and _kb_text_problem(item.get("situation"), "", SITUATION_MAX_CHARS, True) is None
+            and _kb_text_problem(item.get("action"), "", ACTION_MAX_CHARS, True) is None
+            and _kb_text_problem(item.get("note"), "", NOTE_MAX_CHARS, False) is None)
+
+
+def _kb_from_ok(f) -> bool:
+    return (isinstance(f, dict) and set(f) == {"question", "asker", "vpn"}
+            and isinstance(f["question"], str) and isinstance(f["asker"], str)
+            and isinstance(f["vpn"], bool))
+
+
+def _kb_start_ok(st, kind: str) -> bool:
+    if st is None:
+        return True
+    keys = {"tier", "at"} | ({"exit"} if kind == "vpn" else set())
+    return (isinstance(st, dict) and set(st) == keys and st["tier"] in START_TIERS
+            and isinstance(st["at"], str) and KB_TIME_RE.match(st["at"]) is not None
+            and (kind != "vpn" or exit_name_ok(st["exit"])))
+
+
+def _kb_shape_ok(data) -> bool:
+    """The store as the service writes it: its version, keys, ids (unique
+    across the inbox and the rules), times, sites and texts."""
+    if not (isinstance(data, dict) and set(data) == {"version", "inbox", "rules", "sites"}
+            and data["version"] == KB_VERSION and not isinstance(data["version"], bool)
+            and isinstance(data["inbox"], list) and isinstance(data["rules"], list)
+            and isinstance(data["sites"], dict)):
+        return False
+    ids = []
+    for item, stamp, extra in ([(i, "suggested_at", set()) for i in data["inbox"]]
+                               + [(r, "approved_at", {"edited"}) for r in data["rules"]]):
+        if not (isinstance(item, dict)
+                and set(item) == {"id", "site", "situation", "action", "note", stamp,
+                                  "from"} | extra
+                and isinstance(item["id"], str) and ID_RE.match(item["id"])
+                and isinstance(item[stamp], str) and KB_TIME_RE.match(item[stamp])
+                and _kb_rule_text_ok(item) and _kb_from_ok(item["from"])
+                and all(isinstance(item[k], bool) for k in extra)):
+            return False
+        ids.append(item["id"])
+    if len(set(ids)) != len(ids):
+        return False
+    return all(site_of(site) == site and isinstance(e, dict)
+               and set(e) == {"normal", "vpn", "tried"} and isinstance(e["tried"], bool)
+               and all(_kb_start_ok(e[k], k) for k in KB_KINDS)
+               for site, e in data["sites"].items())
+
+
+def _kb_empty() -> dict:
+    return {"version": KB_VERSION, "inbox": [], "rules": [], "sites": {}}
+
+
+class AgentKB:
+    """The Agent KB, in memory (load at start), saved whole at every change.
+    `error` is the damaged-file text while the file on disk cannot be read as
+    the service wrote it: the file is then left as it is, the reads answer
+    with the text, every change is refused with it, a search gets no
+    knowledge file and what a search learned is not kept."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.data: dict = _kb_empty()
+        self.error: str | None = None
+
+    def load(self) -> None:
+        data, why = _read_own_file(KB_NAME)
+        if why is None and data is not ABSENT and not _kb_shape_ok(data):
+            why = "the file does not have the shape the service writes"
+        with self.lock:
+            if why is not None:
+                self.error = KB_DAMAGED.format(why=why)
+                log(f"agent kb: {why}; kept as it is")
+                return
+            self.data = _kb_empty() if data is ABSENT else data
+            log(f"agent kb: {len(self.data['inbox'])} suggestions, "
+                f"{len(self.data['rules'])} rules, {len(self.data['sites'])} sites")
+
+    def _save(self, data: dict) -> str | None:
+        """Under the lock: write the store whole. None, or why not."""
+        problem = _write_own_file(KB_NAME, json.dumps(data, ensure_ascii=False,
+                                                      separators=(",", ":")).encode())
+        return problem and f"the Agent KB could not be saved ({problem})"
+
+    def _change(self, fn) -> dict:
+        """Under the lock: `fn` changes a copy of the store (or raises
+        ToolRefusal), which is saved and then kept. A refusal, a damaged
+        file or a failed save leaves the store as it was."""
+        with self.lock:
+            if self.error:
+                raise ToolRefusal(self.error)
+            data = copy.deepcopy(self.data)
+            fn(data)
+            problem = self._save(data)
+            if problem:
+                raise ToolRefusal(problem)
+            self.data = data
+        return {"done": True}
+
+    @staticmethod
+    def _site_names(d: dict) -> set:
+        return (set(d["sites"]) | {r["site"] for r in d["rules"]}
+                | {i["site"] for i in d["inbox"]})
+
+    @staticmethod
+    def _starts(d: dict, site: str) -> dict:
+        e = d["sites"].get(site) or {"normal": None, "vpn": None, "tried": False}
+        return {"normal": e["normal"], "vpn": e["vpn"], "tried": e["tried"]}
+
+    def overview(self) -> dict:
+        """search_kb: the inbox (newest first) and every site the store
+        knows, with its counts and starts."""
+        with self.lock:
+            if self.error:
+                return {"inbox": [], "sites": [], "error": self.error}
+            d = copy.deepcopy(self.data)
+        sites = []
+        for site in sorted(self._site_names(d)):
+            sites.append({"site": site,
+                          "rules": sum(1 for r in d["rules"] if r["site"] == site),
+                          "pending": sum(1 for i in d["inbox"] if i["site"] == site),
+                          **self._starts(d, site)})
+        return {"inbox": d["inbox"], "sites": sites, "error": None}
+
+    def site(self, name) -> dict:
+        """search_kb_site: one site's approved rules, its pending count and
+        its starts. ToolRefusal when the store knows nothing of it."""
+        with self.lock:
+            if self.error:
+                raise ToolRefusal(self.error)
+            d = copy.deepcopy(self.data)
+        site = site_of(name)
+        if site is None or site not in self._site_names(d):
+            raise ToolRefusal(NO_SUCH_SITE)
+        starts = self._starts(d, site)
+        return {"site": site,
+                "rules": [{k: r[k] for k in ("id", "situation", "action", "note",
+                                             "approved_at", "edited", "from")}
+                          for r in d["rules"] if r["site"] == site],
+                "pending": sum(1 for i in d["inbox"] if i["site"] == site),
+                "normal": starts["normal"], "vpn": starts["vpn"]}
+
+    def approve(self, sid: str, edit: dict | None) -> dict:
+        def fn(d):
+            item = next((i for i in d["inbox"] if i["id"] == sid), None)
+            if item is None:
+                raise ToolRefusal(NO_SUCH_SUGGESTION)
+            d["inbox"].remove(item)
+            text = edit if edit is not None else {k: item[k] for k in ("site", "situation",
+                                                                       "action", "note")}
+            d["rules"].append({"id": item["id"], **text, "approved_at": kb_now(),
+                               "edited": edit is not None, "from": item["from"]})
+        out = self._change(fn)
+        log(f"agent kb: suggestion {sid} approved" + (" with an edit" if edit else ""))
+        return out
+
+    def reject(self, sid: str) -> dict:
+        def fn(d):
+            kept = [i for i in d["inbox"] if i["id"] != sid]
+            if len(kept) == len(d["inbox"]):
+                raise ToolRefusal(NO_SUCH_SUGGESTION)
+            d["inbox"] = kept
+        out = self._change(fn)
+        log(f"agent kb: suggestion {sid} rejected")
+        return out
+
+    def rule_edit(self, rid: str, text: dict) -> dict:
+        def fn(d):
+            rule = next((r for r in d["rules"] if r["id"] == rid), None)
+            if rule is None:
+                raise ToolRefusal(NO_SUCH_RULE)
+            rule.update(text, edited=True)
+        out = self._change(fn)
+        log(f"agent kb: rule {rid} edited")
+        return out
+
+    def rule_remove(self, rid: str) -> dict:
+        def fn(d):
+            kept = [r for r in d["rules"] if r["id"] != rid]
+            if len(kept) == len(d["rules"]):
+                raise ToolRefusal(NO_SUCH_RULE)
+            d["rules"] = kept
+        out = self._change(fn)
+        log(f"agent kb: rule {rid} removed")
+        return out
+
+    def forget(self, name, kind: str) -> dict:
+        """Forget one of a site's starts: its next search of that kind starts
+        on the plain tier again, and the next success sets it anew."""
+        site = site_of(name)
+
+        def fn(d):
+            if site is None or site not in self._site_names(d):
+                raise ToolRefusal(NO_SUCH_SITE)
+            if site in d["sites"]:
+                d["sites"][site][kind] = None
+        out = self._change(fn)
+        log(f"agent kb: the {kind} start of {site} forgotten")
+        return out
+
+    def clear(self) -> dict:
+        """Clear the Agent KB: the file goes, by its name (a damaged one too:
+        the one change that works while it is), and the store is empty and
+        working."""
+        with self.lock:
+            try:
+                os.unlink(os.path.join(CONVERSATIONS_DIR, KB_NAME))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                raise ToolRefusal("the Agent KB could not be removed "
+                                  f"({e.strerror or 'remove failed'})")
+            self.data = _kb_empty()
+            self.error = None
+        log("agent kb: cleared")
+        return {"done": True}
+
+    def inbox_count(self) -> int | None:
+        with self.lock:
+            return None if self.error else len(self.data["inbox"])
+
+    def knowledge(self, kind: str) -> bytes | None:
+        """The knowledge file of a search of this kind: every approved rule
+        (site, situation, what to do, note) and the starts of this kind, per
+        site. None while the store is damaged."""
+        with self.lock:
+            if self.error:
+                return None
+            d = copy.deepcopy(self.data)
+        sites: dict = {}
+        for r in d["rules"]:
+            sites.setdefault(r["site"], {"rules": [], "start": None})["rules"].append(
+                {k: r[k] for k in ("situation", "action", "note")})
+        for site, e in d["sites"].items():
+            if e[kind] is not None:
+                sites.setdefault(site, {"rules": [], "start": None})["start"] = e[kind]
+        return json.dumps({"version": KB_VERSION, "kind": kind, "sites": sites},
+                          ensure_ascii=False, separators=(",", ":")).encode()
+
+    def learn(self, rec: dict, suggestions: list[dict], successes: dict, tried: set) -> None:
+        """At a search's end: its suggestions into the inbox (newest first,
+        each with the search's question, asker and whether it was a VPN
+        search), its successes as the starts of its kind (clearing `tried`),
+        and the sites it tried without a source as tried (only those with no
+        start of its kind). A damaged store keeps nothing (logged); a failed
+        save is logged, and the store keeps it for the next save."""
+        if not (suggestions or successes or tried):
+            return
+        kind = "vpn" if rec["vpn"] else "normal"
+        asker = (OPERATOR_ASKER if rec["project"] == OPERATOR_PROJECT
+                 else f"{rec['project']} / {rec['consumer']}")
+        frm = {"question": rec["question"][:KB_QUESTION_MAX_CHARS], "asker": asker,
+               "vpn": bool(rec["vpn"])}
+        with self.lock:
+            if self.error:
+                log(f"search {rec['id']}: what it learned is not kept: {self.error}")
+                return
+            d = copy.deepcopy(self.data)
+            now = kb_now()
+            for s in suggestions:
+                d["inbox"].insert(0, {"id": secrets.token_hex(8), **s, "suggested_at": now,
+                                      "from": dict(frm)})
+            blank = {"normal": None, "vpn": None, "tried": False}
+            for site, start in successes.items():
+                e = d["sites"].setdefault(site, dict(blank))
+                e[kind] = start
+                e["tried"] = False
+            for site in tried:
+                if site in successes:
+                    continue
+                e = d["sites"].setdefault(site, dict(blank))
+                if e[kind] is None:
+                    e["tried"] = True
+            self.data = d
+            problem = self._save(d)
+        if problem:
+            log(f"search {rec['id']}: {problem}")
+        log(f"search {rec['id']}: agent kb: {len(suggestions)} suggestions, "
+            f"{len(successes)} starts, {len(tried - set(successes))} sites tried")
+
+
+KB = AgentKB()
+
+
+# --- the Agent KB: what a search leaves -------------------------------------------------
+
+def _parse_suggestions(raw: bytes) -> tuple[list[dict], str | None]:
+    """The suggestions of one search's file: every line a JSON object with
+    exactly the four text fields, the site a host name, situation and what
+    to do not empty; each text cut at its cap. ([], why) when any line is
+    not that: the file is dropped whole."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return [], "it is not UTF-8 text"
+    out = []
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except (ValueError, RecursionError):
+            return [], "a line of it is not JSON"
+        if not (isinstance(item, dict) and set(item) == {"site", "situation", "action", "note"}
+                and all(isinstance(item[k], str) for k in item)):
+            return [], "a line of it does not have the four text fields RS writes"
+        site = site_of(item["site"])
+        if site is None:
+            return [], "a line of it names a site that is not a host name"
+        if not (item["situation"].strip() and item["action"].strip()):
+            return [], "a line of it has no situation or nothing to do"
+        out.append({"site": site, "situation": item["situation"].strip()[:SITUATION_MAX_CHARS],
+                    "action": item["action"].strip()[:ACTION_MAX_CHARS],
+                    "note": item["note"].strip()[:NOTE_MAX_CHARS]})
+    return out, None
+
+
+def read_suggestions(root: str) -> tuple[list[dict], str | None]:
+    """The rules a search suggested (its volume's out/SUGGESTIONS_NAME,
+    written by its plain-tier server — the search can write anything there):
+    a regular file, never through a link, never blocking on a FIFO, at most
+    SUGGESTIONS_MAX_BYTES, then _parse_suggestions. ([], None) when there is
+    none; ([], why) when the file is dropped."""
+    try:
+        rfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return [], "the search's volume cannot be opened"
+    try:
+        try:
+            dfd = _open_dir(rfd, OUT_DIR)
+        except FileNotFoundError:
+            return [], None
+        try:
+            try:
+                fd, st = _open_file(dfd, SUGGESTIONS_NAME)
+            except FileNotFoundError:
+                return [], None
+            try:
+                if st.st_size > SUGGESTIONS_MAX_BYTES:
+                    return [], f"it is larger than {SUGGESTIONS_MAX_BYTES} bytes"
+                raw = os.read(fd, SUGGESTIONS_MAX_BYTES + 1)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        return [], "it is not a regular file, or cannot be read"
+    finally:
+        os.close(rfd)
+    if len(raw) > SUGGESTIONS_MAX_BYTES:
+        return [], f"it is larger than {SUGGESTIONS_MAX_BYTES} bytes"
+    return _parse_suggestions(raw)
+
+
+def site_calls(trace_raw: bytes | None, stream_calls: list[dict], exits) -> list[tuple]:
+    """Every site-touching call of a search, in time order, as (ts, tier,
+    exit, target, outcome): the plain tier's page fetches from its trace (an
+    `exit` kept only when it names one of the search's `exits`) and the
+    browser tiers' calls with an address, from the agent's stream
+    (AgentStream.site_calls, which names its exit itself)."""
+    calls = []
+    for line in (trace_raw or b"").decode("utf-8", "replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not (isinstance(ev, dict) and ev.get("tool") == "fetch_page"
+                and _is_num(ev.get("ts")) and isinstance(ev.get("target"), str)):
+            continue
+        calls.append((ev["ts"], PLAIN_TIER, _trace_exit(ev, exits).get("exit"),
+                      ev["target"], str(ev.get("outcome", ""))))
+    for c in stream_calls:
+        if c.get("tier") in TIER_NAMES and _url_site(c.get("target")):
+            calls.append((c["ts"], c["tier"], c.get("exit"), c["target"], c["outcome"]))
+    calls.sort(key=lambda c: c[0])
+    return calls
+
+
+def _address_key(url: str) -> str:
+    """An address as calls and sources are matched on: as written, cut where
+    the trace cuts a target, without a trailing slash."""
+    return url.strip()[:TRACE_TARGET_MAX_CHARS].rstrip("/")
+
+
+def learned(sources, calls: list[tuple], vpn: bool) -> tuple[dict, set]:
+    """What a search showed about the sites it touched: ({site: its start},
+    the sites it tried with no source from them). A source's start is the
+    tier (in a VPN search, the tier and the exit) of the last call on the
+    source's own address that succeeded (a block page or a failed call never
+    counts, so the searcher cannot claim a success it did not have); with
+    several sources on one site, the latest such call. Sites are host names
+    (anything else is skipped)."""
+    touched = {s for s in (_url_site(c[3]) for c in calls) if s}
+    from_sources: set = set()
+    best: dict = {}
+    for src in sources if isinstance(sources, list) else []:
+        if not isinstance(src, dict):
+            continue
+        url = next((src[k] for k in ("url", "address", "link") if isinstance(src.get(k), str)),
+                   None)
+        site = _url_site(url)
+        if site is None:
+            continue
+        from_sources.add(site)
+        key = _address_key(url)
+        for ts, tier, ex, target, outcome in calls:
+            if outcome != "ok" or _address_key(target) != key or (vpn and ex is None):
+                continue
+            if site not in best or ts >= best[site][0]:
+                best[site] = (ts, tier, ex)
+    now = kb_now()
+    starts = {site: ({"tier": tier, "exit": ex, "at": now} if vpn else {"tier": tier, "at": now})
+              for site, (_ts, tier, ex) in best.items()}
+    return starts, touched - from_sources
 
 
 def sidecar_name(sid: str, tier: str, lane: int | None = None) -> str:
@@ -2656,12 +3246,16 @@ def _trace_work(raw: bytes | None, exits=()) -> list[dict]:
     return out
 
 
-def prepare_volume(name: str) -> str | None:
+def prepare_volume(name: str, knowledge: bytes | None) -> str | None:
     """Make the fresh volume's two folders (FILES_DIR, OUT_DIR), owned by the
     agent's user, before any container mounts it: a sidecar mounts the files
     folder alone, so it has to exist, and docker copies nothing into a volume
-    that is not empty (its root stays the service's). Nothing but the service
-    has touched the volume yet. None, or why it could not be done."""
+    that is not empty (its root stays the service's). Then the knowledge file
+    (`knowledge`, when there is one) in the volume's root, owned by the
+    service and readable by all: in a folder only the service can write, the
+    search reads it and cannot change, replace or remove it (and the service
+    never reads it back). Nothing but the service has touched the volume
+    yet. None, or why it could not be done."""
     root = volume_root(name)
     if root is None:
         return "its folder could not be found"
@@ -2673,6 +3267,12 @@ def prepare_volume(name: str) -> str | None:
         for folder in (FILES_DIR, OUT_DIR):
             os.mkdir(folder, 0o755, dir_fd=rfd)
             os.chown(folder, AGENT_UID, AGENT_UID, dir_fd=rfd, follow_symlinks=False)
+        if knowledge is not None:
+            fd = os.open(KNOWLEDGE_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o644, dir_fd=rfd)
+            with os.fdopen(fd, "wb") as f:
+                os.fchmod(f.fileno(), 0o644)
+                f.write(knowledge)
     except OSError as e:
         return e.strerror or "mkdir failed"
     finally:
@@ -2903,8 +3503,15 @@ def exits_instructions(ran: list[dict], left_out: list[tuple[str, str]], per_sit
                f"- Try at most {per_site} exits on one site, counted by the host name in the "
                f"page's address (the first exit counts as one): once {per_site} exits were "
                "refused there, stop trying that site and report it as blocked."]
+    plain1 = server_name(PLAIN_TIER, first_n)
     lines += ["", "How to use them:", "",
-              f"- Start every site on the first exit ({first}).",
+              f"- Start every site on the first exit ({first}), unless what RS adds at the site's "
+              "first page names a start through another exit of this search: then open it on "
+              "that exit's server of the start's tier (a start through an exit this search does "
+              "not have is not used).",
+              f"- `site_notes` and `suggest_rule` are on the first exit's server only "
+              f"(`mcp__{plain1}__site_notes`, `mcp__{plain1}__suggest_rule`); they answer for "
+              "every exit.",
               "- Tell an address block from a bot check before you move. A page refused "
               "because of where the request comes from is an address block: another tier "
               "on the same exit leaves from the same address, so only another exit can help "
@@ -3024,6 +3631,24 @@ def _source_exits(sources, exits) -> object:
     return out
 
 
+def learn_from(rec: dict, root: str | None, report, trace_raw: bytes | None,
+               exits_ran: list) -> None:
+    """At a search's end, beside its report: its suggestions (read_suggestions;
+    a dropped file is logged) and its starts and tried sites (learned, from
+    the report's sources and the calls the service saw) into the Agent KB.
+    Never fails the search: a failure here is logged."""
+    try:
+        suggestions, why = read_suggestions(root) if root else ([], None)
+        if why:
+            log(f"search {rec['id']}: its suggestions were dropped: {why}")
+        sources = report.get("sources") if isinstance(report, dict) else None
+        calls = site_calls(trace_raw, rec["stream"].site_calls(), exits_ran)
+        starts, tried = learned(sources, calls, bool(rec["vpn"]))
+        KB.learn(rec, suggestions, starts, tried)
+    except Exception as e:  # noqa: BLE001 — learning never fails a search
+        log(f"search {rec['id']}: what it learned could not be kept ({type(e).__name__})")
+
+
 def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     """Create the search's networks, volume and container, follow and wait for
     the agent, and read back its report. `stopped()` says whether the operator
@@ -3092,7 +3717,12 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
         if r.returncode != 0:
             return "failed", {"reason": f"the search's {what} could not be created "
                                         f"({first_line(r)})"}
-    problem = prepare_volume(name)
+    # What earlier searches learned, for this search's kind (none while the
+    # store is damaged: its site_notes then says so).
+    knowledge = KB.knowledge("vpn" if vpn else "normal")
+    if knowledge is None:
+        log(f"search {sid}: no site notes: {KB.error}")
+    problem = prepare_volume(name, knowledge)
     if problem:
         return "failed", {"reason": f"the search's volume could not be prepared ({problem})"}
     if searxng_problem is None:
@@ -3114,7 +3744,10 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
                           "web": web_lane,
                           "env": {"RS_SEARCH_CONTACT": rec["contact"],
                                   "RS_SEARCH_SEARXNG": "on" if web_lane else "",
-                                  "RS_SEARCH_EXIT": cfg["name"]}})
+                                  "RS_SEARCH_EXIT": cfg["name"],
+                                  # site_notes and suggest_rule: the first
+                                  # exit's plain server only.
+                                  "RS_SEARCH_KB": "on" if i == 1 else ""}})
         if not lanes:
             return "failed", {"reason": VPN_NOT_UP + "; ".join(f"{n}: {why}"
                                                                for n, why in left_out)}
@@ -3163,7 +3796,11 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
         note = exits_instructions(ran, left_out, rec["exits_per_site"],
                                   web=ran[0]["exit"] == stored_first and searxng_problem is None)
         env_vpn = ["-e", f"RS_SEARCH_SERVER_SUFFIX=-{first_n}", "-e",
-                   f"RS_SEARCH_EXITS_NOTE={note}"]
+                   f"RS_SEARCH_EXITS_NOTE={note}",
+                   # Each exit's position in this search, which names its
+                   # servers (agent/kb_hook.py LANES — MIRROR).
+                   "-e", "RS_SEARCH_LANES=" + json.dumps({r["exit"]: r["n"] for r in ran},
+                                                         ensure_ascii=False)]
     # No capability at all, no privilege gain, the agent's own user; its
     # networks reach the internet and its own sidecars (the search's network,
     # its default route) and SearXNG (the internal one, which has no route
@@ -3189,6 +3826,7 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
                "-e", f"RS_SEARCH_EFFORT={rec['effort']}",
                "-e", f"RS_SEARCH_CONTACT={rec['contact']}",
                "-e", f"RS_SEARCH_SEARXNG={'' if searxng_problem else 'on'}",
+               "-e", f"RS_SEARCH_KB={'' if vpn else 'on'}",
                "-e", f"RS_SEARCH_QUESTION={rec['prompt']}",
                "-e", f"RS_SEARCH_MCP_CONFIG={agent_tools(up, vpn)}",
                "-e", f"RS_SEARCH_SETTINGS={agent_settings(up, lanes)}",
@@ -3235,8 +3873,8 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     root = volume_root(name)
     report_raw = read_volume_file(root, OUT_DIR, REPORT_NAME, REPORT_MAX_BYTES) if root else None
     exits_ran = [r["exit"] for r in ran]
-    tried = _trace_summary(read_volume_file(root, OUT_DIR, TRACE_NAME, TRACE_MAX_BYTES)
-                           if root else None, exits_ran)
+    trace_raw = read_volume_file(root, OUT_DIR, TRACE_NAME, TRACE_MAX_BYTES) if root else None
+    tried = _trace_summary(trace_raw, exits_ran)
     if searxng_problem:
         tried["searxng"] = searxng_problem
     rec["stream"].tried_into(tried)
@@ -3252,6 +3890,7 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
             report = json.loads(report_raw)
         except (ValueError, RecursionError):
             report = None
+    learn_from(rec, root, report, trace_raw, exits_ran)
     outcome: dict = {"tried": tried, "agent": agent}
     dropped = list_dropped_files(root) if root else []
     if dropped:
@@ -3625,6 +4264,53 @@ class Handler(BaseHTTPRequestHandler):
         except ToolRefusal as e:
             return self._json(422, {"error": str(e)})
 
+    def _kb(self, what: str) -> None:
+        """POST /admin/kb/<what>: one Agent KB request, its body as the host
+        sends it (every field's type and length checked here). A refusal is
+        404 (no such suggestion, rule or site) or 422, with its text."""
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            length = -1
+        if not 0 <= length <= KB_BODY_MAX_BYTES:
+            return self._json(422, {"error": "the request did not arrive as RS sends it"})
+        try:
+            body = json.loads(self.rfile.read(length) or b"")
+        except (ValueError, RecursionError):
+            body = None
+        shapes = {"site": ({"site"},), "approve": ({"id"}, {"id", "edit"}),
+                  "reject": ({"id"},), "rule-edit": ({"id", "situation", "action", "note"},),
+                  "rule-remove": ({"id"},), "forget": ({"site", "kind"},)}
+        if what not in shapes:
+            return self._json(404, {"error": "not found"})
+        if not (isinstance(body, dict) and set(body) in shapes[what]
+                and ("id" not in body or (isinstance(body["id"], str)
+                                          and ID_RE.match(body["id"])))):
+            return self._json(422, {"error": "the request did not arrive as RS sends it"})
+        try:
+            if what == "site":
+                return self._json(200, KB.site(body["site"]))
+            if what == "approve":
+                edit = body.get("edit")
+                if edit is not None and not (isinstance(edit, dict) and set(edit) == {
+                        "site", "situation", "action", "note"}):
+                    raise ToolRefusal("an edit is the site, the situation, what to do and "
+                                      "the note")
+                return self._json(200, KB.approve(body["id"], None if edit is None
+                                                  else kb_texts(edit, with_site=True)))
+            if what == "reject":
+                return self._json(200, KB.reject(body["id"]))
+            if what == "rule-edit":
+                return self._json(200, KB.rule_edit(body["id"], kb_texts(body, with_site=False)))
+            if what == "rule-remove":
+                return self._json(200, KB.rule_remove(body["id"]))
+            if body["kind"] not in KB_KINDS:
+                raise ToolRefusal("a start is the normal searches' or the VPN searches'")
+            return self._json(200, KB.forget(body["site"], body["kind"]))
+        except ToolRefusal as e:
+            missing = str(e) in (NO_SUCH_SUGGESTION, NO_SUCH_RULE, NO_SUCH_SITE)
+            return self._json(404 if missing else 422, {"error": str(e)})
+
     def _admin(self, path: str, post: bool) -> None:
         if not self._local():
             return self._json(404, {"error": "not found"})
@@ -3638,7 +4324,8 @@ class Handler(BaseHTTPRequestHandler):
                            **{t: image_present(SIDECAR_IMAGES[t]) for t in TIER_NAMES},
                            "vpn": image_present(VPN_IMAGE)},
                 "settings": read_settings() is not None,
-                "token": token_present()})
+                "token": token_present(),
+                "kb_inbox": KB.inbox_count()})
         if path == "/admin/ensure" and post:
             return self._json(200, {"searxng": ensure_searxng() or "running",
                                     "vpn": ensure_vpn() or "ok"})
@@ -3662,6 +4349,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, sign_in_test())
         if path == "/admin/ask" and post:
             return self._ask()
+        if path == "/admin/kb" and not post:
+            return self._json(200, KB.overview())
+        if path == "/admin/kb/clear" and post:
+            try:
+                return self._json(200, KB.clear())
+            except ToolRefusal as e:
+                return self._json(422, {"error": str(e)})
+        if path.startswith("/admin/kb/") and post:
+            return self._kb(path[len("/admin/kb/"):])
         if path == "/admin/conversations" and not post:
             return self._json(200, SEARCHES.conversations_list())
         if path == "/admin/conversations/clear" and post:
@@ -3703,6 +4399,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve() -> None:
     os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
     SEARCHES.load_conversations()
+    KB.load()
     remove_leftovers()
     state, _labels = container_state(SEARXNG_CONTAINER)
     if state != "absent":
@@ -3753,7 +4450,8 @@ def drop(name: str) -> int:
 
 # The exit code of `admin` when the service answered with a refusal (its JSON
 # error on stdout): no such search for view / report / stop, no such
-# conversation, or an ask, a delete or a clear refused (its text in `error`).
+# conversation, or an ask, a delete, a clear or an Agent KB request refused
+# (its text in `error`).
 ADMIN_REFUSED_EXIT = 3
 # Each admin request: its route and whether it is a GET. `ask` sends its
 # stdin as the body.
@@ -3765,7 +4463,18 @@ _ADMIN_ROUTES = {"status": ("status", True), "ensure": ("ensure", False),
                  "ask": ("ask", False), "conversations": ("conversations", True),
                  "conversations-clear": ("conversations/clear", False),
                  "conversation": ("conversation", True),
-                 "conversation-delete": ("conversation", False)}
+                 "conversation-delete": ("conversation", False),
+                 "kb": ("kb", True), "kb-site": ("kb/site", False),
+                 "kb-approve": ("kb/approve", False), "kb-reject": ("kb/reject", False),
+                 "kb-rule-edit": ("kb/rule-edit", False),
+                 "kb-rule-remove": ("kb/rule-remove", False),
+                 "kb-forget": ("kb/forget", False), "kb-clear": ("kb/clear", False)}
+# The requests whose body arrives on stdin, with its bound: no site name, id
+# or rule text ever rides this command line.
+_ADMIN_BODY_MAX = {"ask": ASK_BODY_MAX_BYTES,
+                   **{w: KB_BODY_MAX_BYTES for w in ("kb-site", "kb-approve", "kb-reject",
+                                                     "kb-rule-edit", "kb-rule-remove",
+                                                     "kb-forget")}}
 _ADMIN_WITH_ID = ("view", "report", "stop", "conversation", "conversation-delete")
 # What follows the id in a request's route (none for the others).
 _ADMIN_ID_SUFFIX = {"conversation-delete": "/delete"}
@@ -3782,9 +4491,10 @@ def admin(what: str, sid: str | None = None) -> int:
         return 2
     route, get = _ADMIN_ROUTES[what]
     body = b""
-    if what == "ask":
-        body = sys.stdin.buffer.read(ASK_BODY_MAX_BYTES + 1)
-        if len(body) > ASK_BODY_MAX_BYTES:
+    if what in _ADMIN_BODY_MAX:
+        cap = _ADMIN_BODY_MAX[what]
+        body = sys.stdin.buffer.read(cap + 1)
+        if len(body) > cap:
             sys.stderr.write("too large\n")
             return 2
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}/admin/{route}"
@@ -3821,7 +4531,8 @@ def main(argv: list) -> int:
     sys.stderr.write("usage: service.py serve | put NAME | drop NAME | admin "
                      "status|ensure|vpn|vpn-apply|clear|list|test|conversations|"
                      "conversations-clear | admin vpn-renew FINGERPRINT | "
-                     "admin ask (the body on stdin) | "
+                     "admin ask|kb-site|kb-approve|kb-reject|kb-rule-edit|kb-rule-remove|"
+                     "kb-forget (the body on stdin) | admin kb|kb-clear | "
                      "admin view|report|stop|conversation|conversation-delete ID\n")
     return 2
 

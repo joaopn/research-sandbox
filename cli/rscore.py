@@ -24502,7 +24502,7 @@ def search_status(deadline: float | None = None) -> dict:
                            "searxng_version": None, "mcp_entry": "absent",
                            "vpn_entry": "absent", "credential": "absent", "settings": None, "answering": None,
                            "images": None, "searxng": None, "searches": None,
-                           "error": None}
+                           "kb_inbox": None, "error": None}
     errors: list[str] = []
     pins = None
     try:
@@ -24551,6 +24551,11 @@ def search_status(deadline: float | None = None) -> dict:
                 counts = admin.get("searches") if isinstance(admin.get("searches"), dict) else {}
                 out["searches"] = {k: counts.get(k) for k in ("queued", "running", "ended")
                                    if isinstance(counts.get(k), int)}
+                # The Agent KB's waiting suggestions (null while its store
+                # cannot be read, or from a service without it).
+                n = admin.get("kb_inbox")
+                out["kb_inbox"] = (n if isinstance(n, int) and not isinstance(n, bool)
+                                   and n >= 0 else None)
     except search.SearchError as e:
         errors.append(str(e))
     out["error"] = "; ".join(errors) or None
@@ -25573,6 +25578,314 @@ def search_conversations_clear(deadline: float | None = None) -> dict:
     if how == "refused":
         raise _search_refusal(out, SEARCH_NO_ANSWER)
     return {"cleared": _search_reply_int(_search_reply_dict(out).get("cleared"))}
+
+
+# --- what searches learn: the Agent KB (the Search page's Agent KB) --------------
+# The service keeps the store; every request reaches it through `admin kb…`
+# with its body on stdin (no site, id or rule text on a command line), and its
+# answers are checked again as the other search verbs' are: types checked, a
+# site re-checked as a host name, times as ISO 8601 UTC, every text cut at the
+# service's caps (MIRRORS of container/search/service.py, named there).
+
+_SEARCH_KB_SITE_MAX = 253               # service.py SUGGESTION_SITE_MAX_CHARS
+_SEARCH_KB_SITUATION_MAX = 500          # service.py SITUATION_MAX_CHARS
+_SEARCH_KB_ACTION_MAX = 2000            # service.py ACTION_MAX_CHARS
+_SEARCH_KB_NOTE_MAX = 2000              # service.py NOTE_MAX_CHARS
+# "<project> / <consumer>" (each a name the service passes back) or the
+# operator's own asker (service.py OPERATOR_ASKER).
+_SEARCH_KB_ASKER_MAX = 2 * _SEARCH_NAME_MAX + len(" / ")
+_SEARCH_KB_TIERS = ("plain", "browser", "stealth")      # service.py START_TIERS
+_SEARCH_KB_KINDS = ("normal", "vpn")                     # service.py KB_KINDS
+_SEARCH_KB_TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+_SEARCH_KB_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")  # service.py HOST_LABEL_RE
+SEARCH_KB_NO_SITE = "the site is a host name, such as example.org"
+SEARCH_KB_NOT_ID = ("that is not the id of a suggestion or a rule (16 characters, digits "
+                    "and a-f)")
+
+
+def _search_kb_site_name(value: Any) -> str | None:
+    """A site as the service keys it (service.py site_of — MIRROR): a host
+    name, lower case, without a leading `www.`; an address gives its host.
+    None when it is not a host name."""
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    try:
+        host = urllib.parse.urlsplit(v).hostname if "://" in v else v.lower()
+    except ValueError:
+        return None
+    host = (host or "").rstrip(".")
+    if host.startswith("www."):
+        host = host[len("www."):]
+    if not host or len(host) > _SEARCH_KB_SITE_MAX \
+            or not all(_SEARCH_KB_LABEL_RE.match(l) for l in host.split(".")):
+        return None
+    return host
+
+
+def _search_kb_id(kw: dict) -> str:
+    rid = kw.get("id")
+    if not isinstance(rid, str) or not _SEARCH_ID_RE.match(rid):
+        raise ValidationError(SEARCH_KB_NOT_ID)
+    return rid
+
+
+def _search_kb_texts(kw: dict) -> dict:
+    """A rule's text as the operator typed it: situation and what to do
+    required, the note may be empty; each within the service's cap
+    (service.py kb_texts — the same checks, so the refusal reads the same)."""
+    out = {}
+    for key, what, cap, required in (("situation", "situation", _SEARCH_KB_SITUATION_MAX, True),
+                                     ("action", "what to do", _SEARCH_KB_ACTION_MAX, True),
+                                     ("note", "note", _SEARCH_KB_NOTE_MAX, False)):
+        v = kw.get(key)
+        if not isinstance(v, str):
+            raise ValidationError(f"the {what} is text")
+        if required and not v.strip():
+            raise ValidationError(f"the {what} is required")
+        if len(v.strip()) > cap:
+            raise ValidationError(f"the {what} is longer than {cap} characters")
+        out[key] = v.strip()
+    return out
+
+
+@dataclass(frozen=True)
+class SearchKbSiteRequest:
+    # One site of the Agent KB, as a host name.
+    site: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SearchKbSiteRequest":
+        site = _search_kb_site_name(kw.get("site"))
+        if site is None:
+            raise ValidationError(SEARCH_KB_NO_SITE)
+        return cls(site=site)
+
+
+@dataclass(frozen=True)
+class SearchKbIdRequest:
+    # One suggestion in the inbox, or one approved rule, by the id the
+    # service minted.
+    id: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SearchKbIdRequest":
+        return cls(id=_search_kb_id(kw))
+
+
+@dataclass(frozen=True)
+class SearchKbApproveRequest:
+    # A suggestion to approve, as it is (edit None) or with the operator's
+    # edit: exactly its site, situation, what to do and note.
+    id: str
+    edit: "dict | None"
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SearchKbApproveRequest":
+        rid = _search_kb_id(kw)
+        edit = kw.get("edit")
+        if edit is None:
+            return cls(id=rid, edit=None)
+        if not isinstance(edit, dict) or set(edit) != {"site", "situation", "action", "note"}:
+            raise ValidationError("an edit is the site, the situation, what to do and the note")
+        site = _search_kb_site_name(edit["site"])
+        if site is None:
+            raise ValidationError(SEARCH_KB_NO_SITE)
+        return cls(id=rid, edit={"site": site, **_search_kb_texts(edit)})
+
+
+@dataclass(frozen=True)
+class SearchKbRuleEditRequest:
+    # An approved rule's new text (its site stays).
+    id: str
+    situation: str
+    action: str
+    note: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SearchKbRuleEditRequest":
+        return cls(id=_search_kb_id(kw), **_search_kb_texts(kw))
+
+
+@dataclass(frozen=True)
+class SearchKbForgetRequest:
+    # One site's start to forget: the normal searches' or the VPN searches'.
+    site: str
+    kind: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SearchKbForgetRequest":
+        site = _search_kb_site_name(kw.get("site"))
+        if site is None:
+            raise ValidationError(SEARCH_KB_NO_SITE)
+        kind = kw.get("kind")
+        if kind not in _SEARCH_KB_KINDS:
+            raise ValidationError("a start is the normal searches' or the VPN searches'")
+        return cls(site=site, kind=kind)
+
+
+def _search_kb_reply_site(value: Any) -> str:
+    site = _search_kb_site_name(value)
+    if site is None or site != value:
+        raise ValidationError(SEARCH_BAD_ANSWER)
+    return site
+
+
+def _search_kb_reply_time(value: Any) -> str:
+    if isinstance(value, str) and _SEARCH_KB_TIME_RE.match(value):
+        return value
+    raise ValidationError(SEARCH_BAD_ANSWER)
+
+
+def _search_kb_reply_from(value: Any) -> dict:
+    f = _search_reply_dict(value)
+    return {"question": _search_reply_str(f.get("question"), _SEARCH_LIST_QUESTION_MAX),
+            "asker": _search_reply_str(f.get("asker"), _SEARCH_KB_ASKER_MAX),
+            "vpn": _search_reply_bool(f.get("vpn"))}
+
+
+def _search_kb_reply_text(item: dict) -> dict:
+    return {"situation": _search_reply_str(item.get("situation"), _SEARCH_KB_SITUATION_MAX),
+            "action": _search_reply_str(item.get("action"), _SEARCH_KB_ACTION_MAX),
+            "note": _search_reply_str(item.get("note"), _SEARCH_KB_NOTE_MAX)}
+
+
+def _search_kb_reply_start(value: Any, kind: str) -> "dict | None":
+    """A site's start of one kind: null, or its tier and time (and, for the
+    VPN searches, the exit's name, cut as a name the service passes back)."""
+    if value is None:
+        return None
+    st = _search_reply_dict(value)
+    out = {"tier": _search_reply_choice(st.get("tier"), _SEARCH_KB_TIERS)}
+    if kind == "vpn":
+        out["exit"] = _search_reply_str(st.get("exit"), _SEARCH_NAME_MAX)
+    out["at"] = _search_kb_reply_time(st.get("at"))
+    return out
+
+
+def _search_kb_reply_list(value: Any) -> list:
+    if isinstance(value, list):
+        return value
+    raise ValidationError(SEARCH_BAD_ANSWER)
+
+
+def search_kb(deadline: float | None = None) -> dict:
+    """The Agent KB: the rules searchers suggested, newest first (each with
+    its site, situation, what to do, note, when, and the search it came from:
+    its question, who asked and whether it was a VPN search), and every site
+    the KB knows with its approved and pending counts and its two learned
+    starts. `error` instead (and nothing else) while the service's store
+    cannot be read as RS wrote it."""
+    deadline = _mcp_deadline() if deadline is None else deadline
+    _how, out = _search_ask(["kb"], deadline)
+    reply = _search_reply_dict(out)
+    inbox = _search_kb_reply_list(reply.get("inbox"))
+    sites = _search_kb_reply_list(reply.get("sites"))
+    error = reply.get("error")
+    if error is not None and (inbox or sites):
+        raise ValidationError(SEARCH_BAD_ANSWER)
+    rows = []
+    for raw in inbox:
+        i = _search_reply_dict(raw)
+        rows.append({"id": _search_reply_id(i.get("id")),
+                     "site": _search_kb_reply_site(i.get("site")),
+                     **_search_kb_reply_text(i),
+                     "suggested_at": _search_kb_reply_time(i.get("suggested_at")),
+                     "from": _search_kb_reply_from(i.get("from"))})
+    site_rows = []
+    for raw in sites:
+        s = _search_reply_dict(raw)
+        site_rows.append({"site": _search_kb_reply_site(s.get("site")),
+                          "rules": _search_reply_int(s.get("rules")),
+                          "pending": _search_reply_int(s.get("pending")),
+                          "normal": _search_kb_reply_start(s.get("normal"), "normal"),
+                          "vpn": _search_kb_reply_start(s.get("vpn"), "vpn"),
+                          "tried": _search_reply_bool(s.get("tried"))})
+    return {"inbox": rows, "sites": site_rows,
+            "error": None if error is None else _search_reply_str(error, _SEARCH_REASON_MAX)}
+
+
+def search_kb_site(req: SearchKbSiteRequest, deadline: float | None = None) -> dict:
+    """One site of the Agent KB: its approved rules (each with its text, when
+    it was approved, whether the operator edited it, and the search it came
+    from), how many suggestions for it wait in the inbox, and its two
+    starts. Refused when the KB knows nothing of the site."""
+    deadline = _mcp_deadline() if deadline is None else deadline
+    how, out = _search_ask(["kb-site"], deadline, body=json.dumps({"site": req.site}))
+    if how == "refused":
+        raise _search_refusal(out, SEARCH_NO_ANSWER)
+    s = _search_reply_dict(out)
+    if s.get("site") != req.site:
+        raise ValidationError(SEARCH_BAD_ANSWER)
+    rules = []
+    for raw in _search_kb_reply_list(s.get("rules")):
+        r = _search_reply_dict(raw)
+        rules.append({"id": _search_reply_id(r.get("id")), **_search_kb_reply_text(r),
+                      "approved_at": _search_kb_reply_time(r.get("approved_at")),
+                      "edited": _search_reply_bool(r.get("edited")),
+                      "from": _search_kb_reply_from(r.get("from"))})
+    return {"site": req.site, "rules": rules, "pending": _search_reply_int(s.get("pending")),
+            "normal": _search_kb_reply_start(s.get("normal"), "normal"),
+            "vpn": _search_kb_reply_start(s.get("vpn"), "vpn")}
+
+
+def _search_kb_change(what: str, body: dict, deadline: float | None) -> dict:
+    """One change of the Agent KB (its body on the service's stdin):
+    {"done": true}, or the service's refusal as its text."""
+    deadline = _mcp_deadline() if deadline is None else deadline
+    how, out = _search_ask([what], deadline, body=json.dumps(body, ensure_ascii=False))
+    if how == "refused":
+        raise _search_refusal(out, SEARCH_NO_ANSWER)
+    if _search_reply_dict(out).get("done") is not True:
+        raise ValidationError(SEARCH_BAD_ANSWER)
+    return {"done": True}
+
+
+def search_kb_approve(req: SearchKbApproveRequest, deadline: float | None = None) -> dict:
+    """Approve a suggestion: it leaves the inbox and becomes a rule of its
+    site, as it is or with the operator's edit (the edited text stored, and
+    the rule marked edited). From then on every search gets it."""
+    body: dict = {"id": req.id}
+    if req.edit is not None:
+        body["edit"] = req.edit
+    return _search_kb_change("kb-approve", body, deadline)
+
+
+def search_kb_reject(req: SearchKbIdRequest, deadline: float | None = None) -> dict:
+    """Reject a suggestion: it is deleted and reaches no search."""
+    return _search_kb_change("kb-reject", {"id": req.id}, deadline)
+
+
+def search_kb_rule_edit(req: SearchKbRuleEditRequest, deadline: float | None = None) -> dict:
+    """Change an approved rule's text (its site stays)."""
+    return _search_kb_change("kb-rule-edit", {"id": req.id, "situation": req.situation,
+                                              "action": req.action, "note": req.note},
+                             deadline)
+
+
+def search_kb_rule_remove(req: SearchKbIdRequest, deadline: float | None = None) -> dict:
+    """Remove an approved rule: it reaches no later search."""
+    return _search_kb_change("kb-rule-remove", {"id": req.id}, deadline)
+
+
+def search_kb_clear(deadline: float | None = None) -> dict:
+    """Clear the Agent KB: the service's store goes, by its name (a damaged
+    one too: the one change that works while it is), so the inbox, every
+    rule and every start are gone, and the KB works again, empty."""
+    deadline = _mcp_deadline() if deadline is None else deadline
+    how, out = _search_ask(["kb-clear"], deadline)
+    if how == "refused":
+        raise _search_refusal(out, SEARCH_NO_ANSWER)
+    if _search_reply_dict(out).get("done") is not True:
+        raise ValidationError(SEARCH_BAD_ANSWER)
+    return {"done": True}
+
+
+def search_kb_forget(req: SearchKbForgetRequest, deadline: float | None = None) -> dict:
+    """Forget one of a site's starts (the normal or the VPN searches'): the
+    next search of that kind there starts on the plain fetch again, and its
+    next success sets it anew."""
+    return _search_kb_change("kb-forget", {"site": req.site, "kind": req.kind}, deadline)
 
 
 def _supervisor_mcp_reload(container_name: str) -> None:

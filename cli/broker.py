@@ -778,6 +778,72 @@ def _verb_search_conversations_clear(_args: dict, _progress=None) -> dict:
     return rscore.search_conversations_clear(deadline)
 
 
+def _verb_search_kb(_args: dict, _progress=None) -> dict:
+    """The Agent KB: the inbox of suggested rules and every site it knows."""
+    return rscore.search_kb(rscore._mcp_deadline())
+
+
+def _verb_search_kb_site(args: dict, _progress=None) -> dict:
+    """One site of the Agent KB (field `site`): its rules and starts."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in SEARCH_KB_SITE_WEBUI_FIELDS}
+    req = rscore.SearchKbSiteRequest.from_kwargs(**safe)
+    return rscore.search_kb_site(req, deadline)
+
+
+def _verb_search_kb_approve(args: dict, _progress=None) -> dict:
+    """Approve a suggestion (field `id`), as it is or with `edit`."""
+    deadline = rscore._mcp_deadline()
+    _search_not_turning_on()
+    safe = {k: v for k, v in args.items() if k in SEARCH_KB_APPROVE_WEBUI_FIELDS}
+    req = rscore.SearchKbApproveRequest.from_kwargs(**safe)
+    return rscore.search_kb_approve(req, deadline)
+
+
+def _verb_search_kb_reject(args: dict, _progress=None) -> dict:
+    """Reject (delete) a suggestion (field `id`)."""
+    deadline = rscore._mcp_deadline()
+    _search_not_turning_on()
+    safe = {k: v for k, v in args.items() if k in SEARCH_KB_ID_WEBUI_FIELDS}
+    req = rscore.SearchKbIdRequest.from_kwargs(**safe)
+    return rscore.search_kb_reject(req, deadline)
+
+
+def _verb_search_kb_rule_edit(args: dict, _progress=None) -> dict:
+    """Change an approved rule's text (fields `id`, `situation`, `action`,
+    `note`)."""
+    deadline = rscore._mcp_deadline()
+    _search_not_turning_on()
+    safe = {k: v for k, v in args.items() if k in SEARCH_KB_RULE_EDIT_WEBUI_FIELDS}
+    req = rscore.SearchKbRuleEditRequest.from_kwargs(**safe)
+    return rscore.search_kb_rule_edit(req, deadline)
+
+
+def _verb_search_kb_rule_remove(args: dict, _progress=None) -> dict:
+    """Remove an approved rule (field `id`)."""
+    deadline = rscore._mcp_deadline()
+    _search_not_turning_on()
+    safe = {k: v for k, v in args.items() if k in SEARCH_KB_ID_WEBUI_FIELDS}
+    req = rscore.SearchKbIdRequest.from_kwargs(**safe)
+    return rscore.search_kb_rule_remove(req, deadline)
+
+
+def _verb_search_kb_forget(args: dict, _progress=None) -> dict:
+    """Forget one of a site's starts (fields `site`, `kind`: normal or vpn)."""
+    deadline = rscore._mcp_deadline()
+    _search_not_turning_on()
+    safe = {k: v for k, v in args.items() if k in SEARCH_KB_FORGET_WEBUI_FIELDS}
+    req = rscore.SearchKbForgetRequest.from_kwargs(**safe)
+    return rscore.search_kb_forget(req, deadline)
+
+
+def _verb_search_kb_clear(_args: dict, _progress=None) -> dict:
+    """Clear the Agent KB (a damaged store too): inbox, rules and starts."""
+    deadline = rscore._mcp_deadline()
+    _search_not_turning_on()
+    return rscore.search_kb_clear(deadline)
+
+
 def _verb_model_default_set(args: dict, _progress=None) -> dict:
     """Write (or clear) one container type's default (model, effort) pair in
     the operator's untracked model-defaults override — the write half of
@@ -1676,6 +1742,15 @@ SEARCH_ID_WEBUI_FIELDS = frozenset({"id"})
 # continues (or null for a new one), whether to include that conversation, and
 # whether to ask it through the VPN version.
 SEARCH_ASK_WEBUI_FIELDS = frozenset({"question", "conversation", "include", "vpn"})
+# The Agent KB: one site by its host name; one suggestion or rule by its id;
+# an approval (its id, and optionally the operator's edit: an object of
+# exactly the site, situation, action and note, checked by the request); an
+# approved rule's new text; one site's start to forget, by kind (normal, vpn).
+SEARCH_KB_SITE_WEBUI_FIELDS = frozenset({"site"})
+SEARCH_KB_ID_WEBUI_FIELDS = frozenset({"id"})
+SEARCH_KB_APPROVE_WEBUI_FIELDS = frozenset({"id", "edit"})
+SEARCH_KB_RULE_EDIT_WEBUI_FIELDS = frozenset({"id", "situation", "action", "note"})
+SEARCH_KB_FORGET_WEBUI_FIELDS = frozenset({"site", "kind"})
 MCP_WIRING_WEBUI_FIELDS = frozenset({"project"})
 # Put one version pin back to the shipped value (the Host → Software tab's "Use repo
 # version" button). One name-shaped token; the request refuses anything that is
@@ -1963,6 +2038,14 @@ VERBS = {
     "search_conversation": _verb_search_conversation,
     "search_conversation_delete": _verb_search_conversation_delete,
     "search_conversations_clear": _verb_search_conversations_clear,
+    "search_kb": _verb_search_kb,
+    "search_kb_site": _verb_search_kb_site,
+    "search_kb_approve": _verb_search_kb_approve,
+    "search_kb_reject": _verb_search_kb_reject,
+    "search_kb_rule_edit": _verb_search_kb_rule_edit,
+    "search_kb_rule_remove": _verb_search_kb_rule_remove,
+    "search_kb_forget": _verb_search_kb_forget,
+    "search_kb_clear": _verb_search_kb_clear,
     "mcp_server_add": _verb_mcp_server_add,
     "mcp_server_draft": _verb_mcp_server_draft,
     "mcp_server_edit": _verb_mcp_server_edit,
