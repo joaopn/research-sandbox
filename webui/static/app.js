@@ -2273,19 +2273,24 @@ function mobileLandingService(name, visible, enabled) {
 //
 // A page's `tabs` list holds [key, label] pairs and, between groups,
 // HOST_TAB_DIVIDER (a thin rule in the strip, never a tab). `shown(key)`
-// (optional) drops a tab from the strip; `landing` is the tab a page opens on
-// when nothing valid is remembered for it (hostTabRemembered).
+// (optional) drops a tab from the strip; `count(key)` (optional) is a number
+// shown after a tab's label; `landing` is the tab a page opens on when nothing
+// valid is remembered for it (hostTabRemembered).
 let servicesActiveTab = "gitea";
 let hostActiveTab = "projects";
-// The search service's three tabs — a second strip under Services → Search,
+// The search service's four tabs — a second strip under Services → Search,
 // and the main strip of the Search page when the sidebar shows it — share one
 // choice (searchActiveTab) and one remembered key (rs.hostTab.search). Quick
-// Ask and Activity need the service running: while it is not, they are left
-// out of both strips and the page shows Settings (searchRunning, learned from
-// every status read; null until the first, and then every tab shows).
+// Ask, Activity and Agent KB need the service running (the Agent KB's store is
+// the service's own): while it is not, they are left out of both strips and
+// the page shows Settings (searchRunning, learned from every status read; null
+// until the first, and then every tab shows). Agent KB's label carries how
+// many suggested rules wait in its inbox (searchKbInbox, from the same status
+// read; null when the service did not say).
 let searchActiveTab = "ask";
 let searchRunning = null;
-const SEARCH_RUNNING_TABS = ["ask", "activity"];
+let searchKbInbox = null;
+const SEARCH_RUNNING_TABS = ["ask", "activity", "kb"];
 const HOST_TAB_DIVIDER = "divider";
 
 // The Services tabs that act on Gitea: the strip hides them while Gitea is not
@@ -2325,13 +2330,16 @@ const HOST_PAGES = {
         get: () => hostActiveTab,
         set: (k) => { hostActiveTab = k; },
     },
-    // The sidebar's Search entry (settings.sidebar): the same three tabs as
-    // Services → Search's sub-tabs, as the page's own strip.
+    // The sidebar's Search entry (settings.sidebar): the same four tabs as
+    // Services → Search's sub-tabs, as the page's own strip. `count(key)` is
+    // the number a tab's label carries (hostTabCount).
     search: {
         title: "Search",
         get landing() { return searchRunning === false ? "settings" : "ask"; },
-        tabs: [["ask", "Quick Search"], ["activity", "Activity"], ["settings", "Settings"]],
+        tabs: [["ask", "Quick Search"], ["activity", "Activity"], ["kb", "Agent KB"],
+               ["settings", "Settings"]],
         shown: (k) => searchRunning !== false || !SEARCH_RUNNING_TABS.includes(k),
+        count: (k) => (k === "kb" ? searchKbInbox : null),
         get: () => searchActiveTab,
         set: (k) => { searchActiveTab = k; },
     },
@@ -2441,6 +2449,13 @@ function setServiceTabsHidden(hidden) {
 // Idempotent. The chip carries .active-project so the mobile chip styling and
 // the drawer's outside-tap exclusion apply to it; .host-chip tells the
 // softlock guard (ensureMobileChip) it is not a project chip.
+// The number after a tab's label (a count of things waiting): nothing unless it
+// is a whole number above 0.
+function hostTabCount(n) {
+    return Number.isSafeInteger(n) && n > 0
+        ? el("span", { class: "host-tab-count" }, [String(n)]) : null;
+}
+
 function mountHostStrip() {
     const strip = document.getElementById("service-tabs");
     if (!strip) return;
@@ -2475,7 +2490,7 @@ function mountHostStrip() {
         const tab = el("div", {
             class: "host-tab" + (page.get() === key ? " active" : ""),
             "data-host-tab": key,
-        }, [label]);
+        }, [label, hostTabCount(page.count ? page.count(key) : null)]);
         tab.onclick = (ev) => {
             ev.stopPropagation();
             if (page.get() === key) return;
@@ -9022,7 +9037,7 @@ async function renderSearchInto(view) {
 }
 
 // The Search page of the sidebar (HOST_PAGES.search): its strip is the main
-// one, its content the same three tabs as Services → Search.
+// one, its content the same four tabs as Services → Search.
 function renderSearchPageInto(view) {
     if (state.hostPage === "search") mountHostStrip();
     // Its Settings bar is a build-lane target, as on Services → Search.
@@ -9030,11 +9045,12 @@ function renderSearchPageInto(view) {
     return renderSearchInto(view);
 }
 
-// Record what a status read said about the service: Quick Search and Activity
-// show only while it runs, so a page on one of them moves to Settings (not
+// Record what a status read said about the service: Quick Search, Activity and
+// Agent KB show only while it runs, so a page on one of them moves to Settings (not
 // remembered: the next open, with the service running, comes back to it).
 function searchNoteRunning(a) {
     searchRunning = a.container === "running";
+    searchKbInbox = Number.isSafeInteger(a.kb_inbox) ? a.kb_inbox : null;
     if (!hostTabKeys("search").includes(searchActiveTab)) searchActiveTab = HOST_PAGES.search.landing;
     if (state.hostPage === "search") mountHostStrip();
 }
@@ -9049,8 +9065,9 @@ function searchSelectTab(key) {
     return undefined;
 }
 
-// Services → Search's second strip: Quick Search, Activity, Settings, drawn like
-// the main strip's tabs (never .tab or .host-tab, which the strip code walks).
+// Services → Search's second strip: Quick Search, Activity, Agent KB, Settings,
+// drawn like the main strip's tabs (never .tab or .host-tab, which the strip
+// code walks).
 function searchSubStrip() {
     const keys = hostTabKeys("search");
     return el("div", { class: "searchsvc-subtabs" }, HOST_PAGES.search.tabs
@@ -9059,14 +9076,15 @@ function searchSubStrip() {
             const tab = el("div", {
                 class: "searchsvc-subtab" + (searchActiveTab === key ? " active" : ""),
                 "data-search-tab": key,
-            }, [label]);
+            }, [label, hostTabCount(HOST_PAGES.search.count(key))]);
             tab.onclick = () => (searchActiveTab === key ? undefined : searchSelectTab(key));
             return tab;
         }));
 }
 
 // The tab on screen: Quick Search (the operator's own questions), Activity (every
-// waiting, running and recent search) or Settings (the service itself). Under
+// waiting, running and recent search), Agent KB (what searches learn) or
+// Settings (the service itself). Under
 // Services the sub-tab strip comes first; on the Search page the main strip
 // carries the tabs.
 function renderSearchScreen(view, a, settings, settingsErr, vpn, vpnErr) {
@@ -9082,6 +9100,12 @@ function renderSearchScreen(view, a, settings, settingsErr, vpn, vpnErr) {
         const runs = searchRunsSection(view);
         view.appendChild(runs.wrap);
         runs.start();
+        return;
+    }
+    if (searchActiveTab === "kb" && a.container === "running") {
+        const kb = searchKbPane(view);
+        view.appendChild(kb.wrap);
+        kb.start();
         return;
     }
     searchSettingsPane(view, a, settings, settingsErr, flash, vpn || null, vpnErr || null);
@@ -10870,6 +10894,560 @@ function searchAskPane(view, settings, flash, vpn) {
             select(searchAskSelected);
         }
     });
+}
+
+// ---- Agent KB: what searches learn -------------------------------------------
+// The rule inbox (rules searchers suggested; none reaches a search until the
+// operator approves it) and the sites table (every site searches met, with its
+// approved rules and where its searches start, which the service learns from
+// what happened). A row opens the site's floating box (openFloatBox), where its
+// rules are edited or removed and its starts forgotten. Every value is shown as
+// text (text nodes only); web and network addresses in it are marked, never
+// links. Every write re-reads the page behind, and the box re-reads itself.
+
+// Rows of the sites table per page: the maintainer's "a max size of 10 items".
+const SEARCH_KB_PAGE_ROWS = 10;
+// The tiers a start names, in the order the start columns sort them, with the
+// names the page shows.
+const SEARCH_KB_TIERS = [["plain", "plain fetch"], ["browser", "browser"],
+                         ["stealth", "stealth browser"]];
+// The sites table's columns: the key its header sorts by, and its name.
+const SEARCH_KB_COLUMNS = [["site", "Website"], ["rules", "Rules"],
+                           ["normal", "Normal searches start"], ["vpn", "VPN searches start"]];
+const SEARCH_KB_INBOX_HINT =
+    "Rules searchers suggested. None reaches a search until you approve it; " +
+    "approving files it under its site in the table below. Reject deletes it.";
+const SEARCH_KB_SITES_HINT =
+    "Every site searches have met. Where searches start is learned by the service " +
+    "from the last search that got content from the site, separately for normal and " +
+    "VPN searches; nothing to approve there. Click a row to see its rules and change them.";
+const SEARCH_KB_SORT_HINT =
+    "Click a column name to sort by it; click again to reverse. The two start columns " +
+    "sort by tier (plain fetch, browser, stealth browser; not learned last), then by " +
+    "when. Sorting and the filter apply to every site; either one goes back to page 1.";
+const SEARCH_KB_NO_RULES =
+    "No rules for this site. Rules come from the inbox, once you approve a " +
+    "searcher's suggestion.";
+// What Clear the Agent KB deletes (it is offered only while the store cannot be
+// used, the one write that works then).
+const SEARCH_KB_CLEAR_TEXT =
+    "Everything the Agent KB holds is deleted: every suggestion waiting in the " +
+    "inbox, every approved rule and every learned start of every site. Searches " +
+    "then start with no rules and on the plain fetch, until you approve new " +
+    "suggestions and new searches succeed.";
+const SEARCH_KB_FORGET_HINT =
+    "Forget: the next search on this site starts on the plain fetch again, and the " +
+    "next success sets it anew.";
+// What the page marks as an address in a suggestion or a rule: a URL with a
+// scheme (its host name with it, one mark), a www. address, a bare host name
+// (labels of letters, digits and inner hyphens, ending in a label of two or
+// more letters, with an optional :port and path; not right after a letter,
+// digit, @ or dot, so an e-mail address is not one), an IPv4 address (with
+// its port) and an IPv6 address (eight groups, or shortened with ::). A time
+// such as 14:02:33 is not an IPv6 address (three groups, no ::), and "e.g." or
+// a version such as 3.12.1 is not a host name. The bare form also marks
+// ordinary dotted words (Node.js, config.yaml): accepted, since an address the
+// operator did not expect must never go unmarked.
+const SEARCH_KB_ADDR_RE = new RegExp([
+    "\\b[a-z][a-z0-9+.-]*://[^\\s<>\"'`]+",
+    "\\bwww\\.[a-z0-9-]+(?:\\.[a-z0-9-]+)+[^\\s<>\"'`]*",
+    "(?<![\\w@.])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}(?![\\w-])"
+        + "(?::\\d{1,5})?(?:/[^\\s<>\"'`]*)?",
+    "(?<![\\w.])(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d{1,5})?(?![\\w-]|\\.\\w)",
+    "(?<![\\w:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}"
+        + "|[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?"
+        + "|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)(?![\\w:])",
+].join("|"), "gi");
+// The punctuation a sentence puts after an address, left out of its mark.
+const SEARCH_KB_ADDR_TAIL_RE = /[.,;:!?)\]}'"]+$/;
+// The sites table's view, kept across the page's re-renders (every write
+// re-reads the page): the sorted column and its direction (1 = ascending), the
+// page on screen (0 = the first) and the filter as typed.
+let searchKbSort = { key: "site", dir: 1 };
+let searchKbPage = 0;
+let searchKbFilter = "";
+
+// A text as nodes: plain text, with every address in it inside a <mark>.
+function searchKbMarked(text) {
+    const s = text === null || text === undefined ? "" : String(text);
+    const out = [];
+    let at = 0;
+    for (const m of s.matchAll(SEARCH_KB_ADDR_RE)) {
+        const tail = m[0].match(SEARCH_KB_ADDR_TAIL_RE);
+        const hit = tail ? m[0].slice(0, m[0].length - tail[0].length) : m[0];
+        if (!hit) continue;
+        if (m.index > at) out.push(s.slice(at, m.index));
+        out.push(el("mark", { class: "searchsvc-kb-addr" }, [hit]));
+        at = m.index + hit.length;
+    }
+    if (at < s.length) out.push(s.slice(at));
+    return out;
+}
+
+function searchKbTierName(tier) {
+    const t = SEARCH_KB_TIERS.find(([k]) => k === tier);
+    return t ? t[1] : String(tier || "");
+}
+
+// A learned start as the page says it: [what, when], or null when none is
+// learned. A VPN start names its exit.
+function searchKbStartText(st, vpn) {
+    if (!st || typeof st !== "object") return null;
+    const exit = vpn && st.exit ? `, exit "${String(st.exit)}"` : "";
+    return [searchKbTierName(st.tier) + exit, searchWhen(st.at)];
+}
+
+// The sites list with every field the table reads typed.
+function searchKbSites(list) {
+    return (Array.isArray(list) ? list : []).filter((s) => s && typeof s === "object")
+        .map((s) => ({
+            site: String(s.site || ""),
+            rules: Number.isSafeInteger(s.rules) ? s.rules : 0,
+            normal: s.normal && typeof s.normal === "object" ? s.normal : null,
+            vpn: s.vpn && typeof s.vpn === "object" ? s.vpn : null,
+            tried: s.tried === true,
+        }));
+}
+
+// How a start column orders its cells: by tier (unknown tiers after the known
+// ones, not learned last), then newest first.
+function searchKbStartKey(st) {
+    if (!st) return [SEARCH_KB_TIERS.length + 1, 0];
+    const i = SEARCH_KB_TIERS.findIndex(([k]) => k === st.tier);
+    const ms = Date.parse(String(st.at || ""));
+    return [i < 0 ? SEARCH_KB_TIERS.length : i, Number.isNaN(ms) ? 0 : -ms];
+}
+
+// The sites the filter keeps, sorted by `sort` (ties by site name; the
+// direction reverses the whole order).
+function searchKbSorted(sites, sort, filter) {
+    const f = String(filter || "").trim().toLowerCase();
+    const byName = (a, b) => (a.site < b.site ? -1 : (a.site > b.site ? 1 : 0));
+    let cmp = byName;
+    if (sort.key === "rules") cmp = (a, b) => (a.rules - b.rules) || byName(a, b);
+    if (sort.key === "normal" || sort.key === "vpn") {
+        cmp = (a, b) => {
+            const x = searchKbStartKey(a[sort.key]), y = searchKbStartKey(b[sort.key]);
+            return (x[0] - y[0]) || (x[1] - y[1]) || byName(a, b);
+        };
+    }
+    return sites.filter((s) => !f || s.site.includes(f)).sort((a, b) => cmp(a, b) * sort.dir);
+}
+
+// One write to the Agent KB: {} when it was done, {login: true} when the
+// session ended, {err} with the line to show otherwise (a refusal's own text).
+async function searchKbWrite(path, payload) {
+    const { status, body } = await mcpPost(path, payload);
+    if (status === 401) return { login: true };
+    if (status !== 200) return { err: "Connection failed." };
+    if (!body || !body.ok) return { err: mgmtErrText(body) };
+    return {};
+}
+
+// A caption and its text (marked), as a suggestion's or a rule's row.
+function searchKbRow(caption, text) {
+    return el("div", { class: "searchsvc-kb-row" }, [
+        el("span", { class: "searchsvc-kb-k" }, [caption]),
+        el("span", { class: "searchsvc-kb-v" }, searchKbMarked(text))]);
+}
+
+// "<lead> by <asker>, <when> — <question>" with the VPN mark of a VPN search.
+function searchKbFromLine(lead, from, when) {
+    const f = from && typeof from === "object" ? from : {};
+    return el("div", { class: "searchsvc-kb-from" }, [
+        lead + " by ", el("b", {}, [String(f.asker || "")]), ", " + when + " — ",
+        el("q", { class: "searchsvc-kb-q" }, searchKbMarked(f.question)), searchVpnMark(f)]);
+}
+
+// The edit form's fields: [caption, key, value, one line or not] → the form
+// node and a reader of what is typed.
+function searchKbForm(fields) {
+    const inputs = {};
+    const node = el("div", { class: "searchsvc-kb-form" }, fields.map(([caption, key, value, line]) => {
+        const input = el(line ? "input" : "textarea", {
+            class: "searchsvc-input searchsvc-kb-field" + (line ? "" : " searchsvc-kb-text"),
+            "aria-label": caption,
+        });
+        if (line) input.setAttribute("type", "text");
+        input.value = value === null || value === undefined ? "" : String(value);
+        inputs[key] = input;
+        return el("div", { class: "searchsvc-kb-form-row" }, [
+            el("span", { class: "searchsvc-kb-k" }, [caption]), input]);
+    }));
+    const read = () => Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value]));
+    return { node, read };
+}
+
+// One suggestion in the inbox: its site (with how many rules the site has),
+// situation, what to do, note and the search it came from; Approve, Edit (the
+// card becomes a form whose Save and approve sends the edited text) and
+// Reject, which deletes it at once like a conversation's delete on Quick
+// Search. Each write re-reads the page; a refusal stays on the card.
+function searchKbCard(view, sg, siteRules) {
+    const landing = view.__rsRender || renderSearchInto;
+    const card = el("div", { class: "searchsvc-kb-card" }, []);
+    const errEl = el("div", { class: "mgmt-reviewer-err" }, []);
+    let busy = false;
+    let buttons = [];
+    const act = async (path, payload) => {
+        if (busy) return undefined;
+        busy = true;
+        errEl.textContent = "";
+        for (const b of buttons) b.disabled = true;
+        const r = await searchKbWrite(path, payload);
+        if (!view.isConnected) return undefined;
+        if (r.login) return renderMgmtLogin(view, landing);
+        if (r.err) {
+            busy = false;
+            for (const b of buttons) b.disabled = false;
+            errEl.textContent = r.err;
+            return undefined;
+        }
+        return rerenderView(view);
+    };
+    const btn = (label, extra) => el("button", { class: "btn-small" + (extra || "") }, [label]);
+    const show = () => {
+        const approve = btn("Approve");
+        approve.onclick = () => act("/broker/search/kb/approve", { id: sg.id });
+        const edit = btn("Edit");
+        edit.onclick = () => (busy ? undefined : editForm());
+        const reject = btn("Reject", " btn-danger");
+        reject.onclick = () => act("/broker/search/kb/reject", { id: sg.id });
+        buttons = [approve, edit, reject];
+        const n = siteRules.get(String(sg.site || "")) || 0;
+        card.replaceChildren(...[
+            el("div", { class: "searchsvc-kb-top" }, [
+                el("span", { class: "searchsvc-kb-site" }, searchKbMarked(sg.site)),
+                n > 0 ? el("span", { class: "type-badge" },
+                           [`site has ${n} rule${n === 1 ? "" : "s"}`]) : null]),
+            searchKbRow("Situation", sg.situation),
+            searchKbRow("What to do", sg.action),
+            sg.note ? searchKbRow("Note", sg.note) : null,
+            searchKbFromLine("From a search", sg.from, searchWhen(sg.suggested_at)),
+            el("div", { class: "searchsvc-kb-acts" }, buttons),
+            errEl].filter(Boolean));
+    };
+    const editForm = () => {
+        const form = searchKbForm([["Site", "site", sg.site, true],
+                                   ["Situation", "situation", sg.situation],
+                                   ["What to do", "action", sg.action],
+                                   ["Note", "note", sg.note]]);
+        const save = btn("Save and approve");
+        save.onclick = () => act("/broker/search/kb/approve", { id: sg.id, edit: form.read() });
+        const cancel = btn("Cancel");
+        cancel.onclick = () => { errEl.textContent = ""; show(); };
+        buttons = [save, cancel];
+        card.replaceChildren(form.node,
+            searchKbFromLine("From a search", sg.from, searchWhen(sg.suggested_at)),
+            el("div", { class: "searchsvc-kb-acts" }, buttons), errEl);
+    };
+    show();
+    return card;
+}
+
+// The rule inbox, newest first as the service gives it.
+function searchKbInboxSection(view, inbox, siteRules) {
+    return el("div", { class: "mgmt-infra searchsvc-kb-inbox" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["Rule inbox", hostTabCount(inbox.length)]),
+        el("div", { class: "mgmt-settings-hint" }, [SEARCH_KB_INBOX_HINT]),
+        ...(inbox.length ? inbox.map((sg) => searchKbCard(view, sg, siteRules))
+            : [el("div", { class: "searchsvc-flash" }, ["No suggested rules wait for a decision."])]),
+    ]);
+}
+
+// The sites table: a filter, the four sortable columns, SEARCH_KB_PAGE_ROWS
+// rows to a page with Previous, the page numbers and Next. Sorting and the
+// filter repaint the table in place (the filter keeps its focus) and go back
+// to page 1. A row opens the site's box.
+function searchKbSitesSection(view, sites) {
+    const filter = el("input", {
+        type: "search", class: "searchsvc-input searchsvc-kb-filter",
+        placeholder: "Filter sites…", "aria-label": "Filter sites",
+    });
+    filter.value = searchKbFilter;
+    const count = el("span", { class: "searchsvc-kb-count" }, []);
+    const head = el("tr", {}, []);
+    const body = el("tbody", {}, []);
+    const pager = el("div", { class: "searchsvc-kb-pager" }, []);
+    const startCell = (s, kind) => {
+        const t = searchKbStartText(s[kind], kind === "vpn");
+        if (!t) {
+            const none = s.tried && !s.normal && !s.vpn ? "never got content" : "not learned yet";
+            return el("td", {}, [el("span", { class: "searchsvc-kb-none" }, [none])]);
+        }
+        return el("td", {}, [t[0], el("span", { class: "searchsvc-kb-when" }, [" · " + t[1]])]);
+    };
+    const row = (s) => {
+        const tr = el("tr", { class: "searchsvc-run searchsvc-kb-site-row" }, [
+            el("td", {}, [s.site]),
+            el("td", { class: "searchsvc-num" }, [String(s.rules)]),
+            startCell(s, "normal"),
+            startCell(s, "vpn"),
+        ]);
+        tr.onclick = () => searchKbSiteBox(view, s.site);
+        return tr;
+    };
+    let paint = null;
+    const pageBtn = (label, to, off, current) => {
+        const b = el("button", { class: "btn-small searchsvc-kb-page" + (current ? " active" : "") },
+                     [label]);
+        if (current) b.setAttribute("aria-current", "page");
+        b.disabled = off || current;
+        b.onclick = () => {
+            if (b.disabled) return undefined;
+            searchKbPage = to;
+            return paint();
+        };
+        return b;
+    };
+    paint = () => {
+        const shown = searchKbSorted(sites, searchKbSort, searchKbFilter);
+        const pages = Math.max(1, Math.ceil(shown.length / SEARCH_KB_PAGE_ROWS));
+        searchKbPage = Math.min(Math.max(searchKbPage, 0), pages - 1);
+        count.textContent = searchKbFilter.trim()
+            ? `${shown.length} of ${sites.length} sites`
+            : `${sites.length} site${sites.length === 1 ? "" : "s"}`;
+        head.replaceChildren(...SEARCH_KB_COLUMNS.map(([key, label]) => {
+            const on = searchKbSort.key === key;
+            const up = searchKbSort.dir === 1;
+            const th = el("th", {
+                class: "searchsvc-kb-sort" + (on ? " sorted" : "") + (key === "rules" ? " searchsvc-num" : ""),
+                "aria-sort": on ? (up ? "ascending" : "descending") : "none",
+            }, [label + (on ? (up ? " ▴" : " ▾") : "")]);
+            th.onclick = () => {
+                searchKbSort = on ? { key, dir: -searchKbSort.dir } : { key, dir: 1 };
+                searchKbPage = 0;
+                return paint();
+            };
+            return th;
+        }));
+        const from = searchKbPage * SEARCH_KB_PAGE_ROWS;
+        const rows = shown.slice(from, from + SEARCH_KB_PAGE_ROWS);
+        if (rows.length) {
+            body.replaceChildren(...rows.map(row));
+        } else {
+            body.replaceChildren(el("tr", {}, [el("td", { colspan: "4", class: "searchsvc-kb-none" }, [
+                sites.length ? "No site matches the filter." : "Searches have met no site yet."])]));
+        }
+        if (pages <= 1) {
+            pager.replaceChildren();
+            return undefined;
+        }
+        const nums = [];
+        for (let i = 0; i < pages; i++) nums.push(pageBtn(String(i + 1), i, false, i === searchKbPage));
+        pager.replaceChildren(
+            pageBtn("‹ Previous", searchKbPage - 1, searchKbPage === 0, false),
+            ...nums,
+            pageBtn("Next ›", searchKbPage + 1, searchKbPage === pages - 1, false),
+            el("span", { class: "searchsvc-kb-range" }, [
+                `${from + 1}–${from + rows.length} of ${shown.length}`]));
+        return undefined;
+    };
+    filter.oninput = () => {
+        searchKbFilter = filter.value;
+        searchKbPage = 0;
+        return paint();
+    };
+    paint();
+    return el("div", { class: "mgmt-infra searchsvc-kb-sites" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["Sites"]),
+        el("div", { class: "mgmt-settings-hint" }, [SEARCH_KB_SITES_HINT]),
+        el("div", { class: "searchsvc-kb-tools" }, [filter, count]),
+        el("div", { class: "searchsvc-runs-wrap" }, [
+            el("table", { class: "searchsvc-runs searchsvc-kb-table" }, [
+                el("thead", {}, [head]), body])]),
+        pager,
+        el("div", { class: "mgmt-settings-hint" }, [SEARCH_KB_SORT_HINT]),
+    ]);
+}
+
+// Agent KB: one read of the inbox and the sites. The store's problem, when the
+// service says it cannot use it, is a line above both (the service then
+// refuses every write) with Clear the Agent KB beside it, the one write that
+// works then (it asks first, like Quick Search's Clear conversations, and the
+// tab re-reads after it). A failed read is a line; a session that ended lands
+// on the sign-in. Returns {wrap, start}: start runs after wrap is on the page.
+function searchKbPane(view) {
+    const landing = view.__rsRender || renderSearchInto;
+    const wrap = el("div", { class: "searchsvc-kb" }, [
+        el("div", { class: "searchsvc-flash" }, ["Reading the Agent KB…"])]);
+    const bad = (text) => el("div", { class: "searchsvc-flash mcp-test-bad" }, [text]);
+    const start = async () => {
+        const { status, body } = await searchGet("/broker/search/kb");
+        if (!view.isConnected || !wrap.isConnected) return undefined;
+        if (status === 401) return renderMgmtLogin(view, landing);
+        if (status !== 200) {
+            wrap.replaceChildren(bad("Could not read the Agent KB: the host did not answer."));
+            return undefined;
+        }
+        if (!body.ok || !body.result) {
+            wrap.replaceChildren(bad("Could not read the Agent KB: " + mgmtErrText(body)));
+            return undefined;
+        }
+        const r = body.result;
+        const inbox = (Array.isArray(r.inbox) ? r.inbox : []).filter((x) => x && typeof x === "object");
+        const sites = searchKbSites(r.sites);
+        const siteRules = new Map(sites.map((s) => [s.site, s.rules]));
+        let problem = null;
+        if (r.error) {
+            const clear = el("button", { class: "btn-small" }, ["Clear the Agent KB"]);
+            clear.onclick = () => mcpConfirmDialog(view, {
+                title: "Clear the Agent KB",
+                text: SEARCH_KB_CLEAR_TEXT,
+                confirmLabel: "Clear",
+                path: "/broker/search/kb/clear",
+                payload: {},
+            });
+            problem = el("div", { class: "searchsvc-kb-error" }, [
+                el("span", { class: "mgmt-reviewer-err" }, [String(r.error)]), clear]);
+        }
+        wrap.replaceChildren(...[
+            problem,
+            searchKbInboxSection(view, inbox, siteRules),
+            searchKbSitesSection(view, sites),
+        ].filter(Boolean));
+        return undefined;
+    };
+    return { wrap, start };
+}
+
+// The page behind a site's box, to re-read after a write: the body the box
+// was opened from while it is on the page, else the page's current body when
+// that is still Search's Agent KB tab (an earlier write re-rendered it).
+function searchKbBehind(view) {
+    if (view.isConnected) return view;
+    const onKb = searchActiveTab === "kb"
+        && (state.hostPage === "search"
+            || (state.hostPage === "services" && servicesActiveTab === "search"));
+    return onKb ? hostBody() : null;
+}
+
+// A site's floating box (like a project's ⚙ window: Esc, ✕ or a press outside
+// closes it): its approved rules with Edit and Remove, how many of its
+// suggestions wait in the inbox, and its two starts with Forget. Each write
+// re-reads the box and the page behind; a refusal is the box's error line; a
+// session that ended closes the box and lands the page on the sign-in.
+function searchKbSiteBox(view, site) {
+    return openFloatBox("search-kb", site, (box) => searchKbSiteInto(box, view, site));
+}
+
+async function searchKbSiteInto(box, view, site) {
+    const login = () => {
+        closeFloatBox();
+        const page = searchKbBehind(view) || hostBody();
+        return page ? renderMgmtLogin(page, page.__rsRender || renderSearchInto) : undefined;
+    };
+    const bad = (text) => el("div", { class: "searchsvc-flash mcp-test-bad" }, [text]);
+    // A re-read keeps what is shown until its answer comes.
+    if (!box.children.length) {
+        box.replaceChildren(el("div", { class: "searchsvc-flash" }, ["Reading the site…"]));
+    }
+    const { status, body } = await searchGet("/broker/search/kb/site?site=" + encodeURIComponent(site));
+    if (!box.isConnected) return undefined;
+    if (status === 401) return login();
+    if (status !== 200) {
+        box.replaceChildren(bad("Could not read this site: the host did not answer."));
+        return undefined;
+    }
+    if (!body.ok || !body.result) {
+        box.replaceChildren(bad("Could not read this site: " + mgmtErrText(body)));
+        return undefined;
+    }
+    const r = body.result;
+    const errEl = el("div", { class: "mgmt-reviewer-err searchsvc-kb-box-err" }, []);
+    let busy = false;
+    const all = [];
+    const btn = (label, extra) => {
+        const b = el("button", { class: "btn-small" + (extra || "") }, [label]);
+        all.push(b);
+        return b;
+    };
+    const write = async (path, payload) => {
+        if (busy) return undefined;
+        busy = true;
+        errEl.textContent = "";
+        for (const b of all) b.disabled = true;
+        const w = await searchKbWrite(path, payload);
+        if (!box.isConnected) return undefined;
+        if (w.login) return login();
+        if (w.err) {
+            busy = false;
+            for (const b of all) b.disabled = false;
+            errEl.textContent = w.err;
+            return undefined;
+        }
+        const behind = searchKbBehind(view);
+        if (behind) rerenderView(behind);
+        return rerenderView(box);
+    };
+    const rules = (Array.isArray(r.rules) ? r.rules : []).filter((x) => x && typeof x === "object");
+    const ruleNode = (rule) => {
+        const node = el("div", { class: "searchsvc-kb-rule" }, []);
+        const show = () => {
+            const edit = btn("Edit");
+            edit.onclick = () => (busy ? undefined : editForm());
+            const remove = btn("Remove", " btn-danger");
+            remove.onclick = () => write("/broker/search/kb/rule-remove", { id: rule.id });
+            const f = rule.from && typeof rule.from === "object" ? rule.from : {};
+            node.replaceChildren(...[
+                searchKbRow("Situation", rule.situation),
+                searchKbRow("What to do", rule.action),
+                rule.note ? searchKbRow("Note", rule.note) : null,
+                el("div", { class: "searchsvc-kb-from" }, [
+                    "Approved " + searchWhen(rule.approved_at)
+                    + (rule.edited === true ? ", edited by you" : "") + " · from a search by ",
+                    el("b", {}, [String(f.asker || "")]), searchVpnMark(f)]),
+                el("div", { class: "searchsvc-kb-acts" }, [edit, remove])].filter(Boolean));
+        };
+        const editForm = () => {
+            const form = searchKbForm([["Situation", "situation", rule.situation],
+                                       ["What to do", "action", rule.action],
+                                       ["Note", "note", rule.note]]);
+            const save = btn("Save");
+            save.onclick = () => write("/broker/search/kb/rule-edit",
+                                       Object.assign({ id: rule.id }, form.read()));
+            const cancel = btn("Cancel");
+            cancel.onclick = () => { errEl.textContent = ""; show(); };
+            node.replaceChildren(form.node, el("div", { class: "searchsvc-kb-acts" }, [save, cancel]));
+        };
+        show();
+        return node;
+    };
+    const pending = Number.isSafeInteger(r.pending) && r.pending > 0 ? r.pending : 0;
+    const one = pending === 1;
+    const pendingLine = pending
+        ? el("div", { class: "mgmt-settings-hint searchsvc-kb-pending" }, [
+            `${pending}${rules.length ? " more" : ""} suggested rule${one ? "" : "s"} for this `
+            + `site wait${one ? "s" : ""} in the inbox.`]) : null;
+    const startLine = (kind) => {
+        const vpn = kind === "vpn";
+        const t = searchKbStartText(r[kind], vpn);
+        const line = el("div", { class: "searchsvc-kb-start" }, [
+            el("span", { class: "searchsvc-kb-what" }, [
+                vpn ? searchVpnMark({ vpn: true }) : null,
+                vpn ? " VPN searches: " : "Normal searches: ",
+                t ? el("b", {}, [t[0]]) : el("span", { class: "searchsvc-kb-none" }, ["not learned yet"])]),
+        ]);
+        if (t) {
+            const forget = btn("Forget");
+            forget.onclick = () => write("/broker/search/kb/forget", { site, kind });
+            line.appendChild(el("span", { class: "searchsvc-kb-when" }, [t[1]]));
+            line.appendChild(forget);
+        }
+        return line;
+    };
+    box.replaceChildren(
+        errEl,
+        el("div", { class: "searchsvc-kb-sec" }, [
+            el("h3", { class: "mgmt-infra-title" }, ["Rules"]),
+            ...(rules.length ? rules.map(ruleNode)
+                : [el("div", { class: "searchsvc-kb-none" }, [SEARCH_KB_NO_RULES])]),
+            pendingLine]),
+        el("div", { class: "searchsvc-kb-sec" }, [
+            el("h3", { class: "mgmt-infra-title" }, ["Where searches start"]),
+            startLine("normal"), startLine("vpn"),
+            el("div", { class: "mgmt-settings-hint" }, [SEARCH_KB_FORGET_HINT])]));
+    return undefined;
 }
 
 // True when dotted-number version a is older than b ("1.25.1" < "28.2.0").

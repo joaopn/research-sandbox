@@ -1014,6 +1014,15 @@ _SEARCH_VPN_FIELDS = ("name", "config", "manual")
 # Removing an exit names it; reordering names every stored exit, in the new order.
 _SEARCH_VPN_CLEAR_FIELDS = ("name",)
 _SEARCH_VPN_ORDER_FIELDS = ("names",)
+# The Agent KB (Search → Agent KB): a suggestion is approved or rejected by its
+# id, an approval may carry the operator's edit (exactly these four fields of
+# it are relayed); an approved rule is edited or removed by its id; a site's
+# learned start is forgotten by site and kind ("normal" or "vpn").
+_SEARCH_KB_APPROVE_FIELDS = ("id", "edit")
+_SEARCH_KB_EDIT_FIELDS = ("site", "situation", "action", "note")
+_SEARCH_KB_ID_FIELDS = ("id",)
+_SEARCH_KB_RULE_EDIT_FIELDS = ("id", "situation", "action", "note")
+_SEARCH_KB_FORGET_FIELDS = ("site", "kind")
 
 
 async def _search_body(request: web.Request) -> dict:
@@ -1089,7 +1098,7 @@ async def broker_search_vpn_set_handler(request: web.Request) -> web.Response:
 
 def _search_plain_post(verb: str):
     """A POST that carries no field (token-clear, off, clear, test, the
-    conversations' clear)."""
+    conversations' clear, the Agent KB's clear)."""
     async def handler(request: web.Request) -> web.Response:
         if not origin_ok(request):
             return web.Response(status=403, text="origin rejected")
@@ -1100,7 +1109,8 @@ def _search_plain_post(verb: str):
 
 def _search_fields_post(verb: str, fields: tuple[str, ...]):
     """A POST whose fields are hand-picked (a VPN exit's removal {name}, the
-    exits' order {names}). An absent field is sent as absent, so the broker
+    exits' order {names}, the Agent KB's reject, rule-edit, rule-remove and
+    forget). An absent field is sent as absent, so the broker
     refuses it cleanly."""
     async def handler(request: web.Request) -> web.Response:
         if not origin_ok(request):
@@ -1188,6 +1198,42 @@ async def broker_search_conversation_delete_handler(request: web.Request) -> web
     body = await _search_body(request)
     args = {"id": body["id"]} if "id" in body else {}
     status, reply = await _relay(request, "search_conversation_delete", args)
+    return web.json_response(reply, status=status)
+
+
+async def broker_search_kb_handler(request: web.Request) -> web.Response:
+    """GET /broker/search/kb — the Agent KB: the rule inbox (newest first),
+    every site searches met with its rule count and learned starts, and the
+    store's problem when it cannot be used (read-only)."""
+    status, body = await _relay(request, "search_kb")
+    return web.json_response(body, status=status)
+
+
+async def broker_search_kb_site_handler(request: web.Request) -> web.Response:
+    """GET /broker/search/kb/site?site=<site> — one site's approved rules, how
+    many of its suggestions wait in the inbox and its two learned starts
+    (read-only). The broker validates the site; an absent one is sent as
+    absent, so the broker refuses it cleanly."""
+    site = request.query.get("site")
+    args = {"site": site} if site is not None else {}
+    status, body = await _relay(request, "search_kb_site", args)
+    return web.json_response(body, status=status)
+
+
+async def broker_search_kb_approve_handler(request: web.Request) -> web.Response:
+    """POST /broker/search/kb/approve {id, edit?} — approve a suggestion as it
+    is, or with the operator's edit {site, situation, action, note} (only those
+    four of it are relayed; an edit that is not an object is relayed as it
+    came, so the broker refuses it cleanly). An absent field is sent as
+    absent."""
+    if not origin_ok(request):
+        return web.Response(status=403, text="origin rejected")
+    body = await _search_body(request)
+    args = {k: body[k] for k in _SEARCH_KB_APPROVE_FIELDS if k in body}
+    if isinstance(args.get("edit"), dict):
+        args["edit"] = {k: args["edit"][k] for k in _SEARCH_KB_EDIT_FIELDS
+                        if k in args["edit"]}
+    status, reply = await _relay(request, "search_kb_approve", args)
     return web.json_response(reply, status=status)
 
 
@@ -5001,6 +5047,18 @@ def main() -> None:
                         broker_search_conversation_delete_handler)
     app.router.add_post("/broker/search/conversations/clear",
                         _search_plain_post("search_conversations_clear"))
+    app.router.add_get("/broker/search/kb", broker_search_kb_handler)
+    app.router.add_get("/broker/search/kb/site", broker_search_kb_site_handler)
+    app.router.add_post("/broker/search/kb/approve", broker_search_kb_approve_handler)
+    app.router.add_post("/broker/search/kb/reject",
+                        _search_fields_post("search_kb_reject", _SEARCH_KB_ID_FIELDS))
+    app.router.add_post("/broker/search/kb/rule-edit",
+                        _search_fields_post("search_kb_rule_edit", _SEARCH_KB_RULE_EDIT_FIELDS))
+    app.router.add_post("/broker/search/kb/rule-remove",
+                        _search_fields_post("search_kb_rule_remove", _SEARCH_KB_ID_FIELDS))
+    app.router.add_post("/broker/search/kb/forget",
+                        _search_fields_post("search_kb_forget", _SEARCH_KB_FORGET_FIELDS))
+    app.router.add_post("/broker/search/kb/clear", _search_plain_post("search_kb_clear"))
     app.router.add_get("/broker/software", broker_software_handler)
     app.router.add_post("/broker/software/build", broker_build_handler)
     app.router.add_post("/broker/software/refresh-check", broker_refresh_check_handler)

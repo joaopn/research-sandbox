@@ -2704,6 +2704,90 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
 /* A search that went through the VPN: its mark beside the searcher's name
    (Activity, recent searches, the work and report boxes). */
 .searchsvc-vpn-mark { margin-left: 6px; }
+/* The number after a tab's label (Search's Agent KB: the suggested rules that
+   wait) and after the Rule inbox's title: an amber pill. */
+.host-tab-count {
+    display: inline-block;
+    min-width: 18px;
+    margin-left: 6px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--warn-fg);
+    color: #111;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    text-align: center;
+}
+/* Search → Agent KB: the rule inbox's cards, the sites table and a site's
+   floating box. Self-scoped classes only (inputs carry .searchsvc-input, no
+   bare input, textarea, table or mark rule). */
+.searchsvc-kb-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 10px 10px; }
+.searchsvc-kb-card,
+.searchsvc-kb-rule {
+    margin: 0 10px 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-card);
+    font-size: 13px;
+}
+.searchsvc-kb-card { border-color: var(--warn-fg); }
+.searchsvc-kb-rule { margin: 0 0 8px; }
+.searchsvc-kb-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.searchsvc-kb-site { font-weight: 600; color: var(--fg-base); overflow-wrap: anywhere; }
+.searchsvc-kb-row,
+.searchsvc-kb-form-row {
+    display: grid;
+    grid-template-columns: 100px minmax(0, 1fr);
+    gap: 3px 10px;
+    margin: 2px 0;
+}
+.searchsvc-kb-k { color: var(--fg-faint); font-size: 12px; }
+.searchsvc-kb-v { color: var(--fg-base); white-space: pre-wrap; overflow-wrap: anywhere; }
+.searchsvc-kb-from { margin-top: 6px; color: var(--fg-faint); font-size: 12px; overflow-wrap: anywhere; }
+.searchsvc-kb-from b { color: var(--fg-muted); font-weight: 600; }
+.searchsvc-kb-q { color: var(--fg-muted); }
+.searchsvc-kb-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* An address inside a suggestion or a rule: text, marked so a link the
+   operator did not expect stands out. */
+.searchsvc-kb-addr { background: #5a4a12; color: #ffd866; border-radius: 3px; padding: 0 2px; }
+.searchsvc-kb-form-row { margin: 6px 0; align-items: start; }
+.searchsvc-input.searchsvc-kb-field { width: 100%; box-sizing: border-box; }
+.searchsvc-input.searchsvc-kb-text { min-height: 48px; resize: vertical; font-family: inherit; }
+.searchsvc-kb-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 10px 8px; }
+.searchsvc-input.searchsvc-kb-filter { width: 16em; max-width: 100%; }
+.searchsvc-kb-count, .searchsvc-kb-range { color: var(--fg-muted); font-size: 12px; }
+.searchsvc-kb-table { width: 100%; }
+.searchsvc-kb-table th.searchsvc-kb-sort { cursor: pointer; user-select: none; }
+.searchsvc-kb-table th.searchsvc-kb-sort:hover,
+.searchsvc-kb-table th.searchsvc-kb-sort.sorted { color: var(--fg-base); }
+.searchsvc-kb-when { color: var(--fg-faint); font-size: 12px; }
+.searchsvc-kb-none { color: var(--fg-faint); }
+.searchsvc-kb-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 10px 0; }
+.searchsvc-kb-pager .searchsvc-kb-range { margin-left: 10px; }
+.btn-small.searchsvc-kb-page.active:disabled {
+    opacity: 1;
+    border-color: var(--fg-accent);
+    color: var(--fg-accent);
+}
+.float-backdrop .float-search-kb { width: min(640px, 100%); }
+.searchsvc-kb-sec + .searchsvc-kb-sec { margin-top: 16px; }
+.searchsvc-kb-box-err:empty { display: none; }
+.searchsvc-kb-box-err { margin-bottom: 8px; }
+.searchsvc-kb-pending { margin: 4px 0 0; }
+.searchsvc-kb-start {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 0;
+    border-top: 1px solid var(--border);
+    font-size: 13px;
+}
+.searchsvc-kb-start:first-of-type { border-top: none; }
+.searchsvc-kb-what { flex: 1 1 auto; color: var(--fg-base); }
+.searchsvc-kb-sec .mgmt-settings-hint { margin: 6px 0 0; }
 /* Quick Search: the conversations on the side, the conversation and its
    composer. Self-scoped classes only (the textarea carries .searchsvc-input,
    no bare textarea rule). */
