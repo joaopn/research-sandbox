@@ -21122,6 +21122,80 @@ const REFRESH_TAB_SVG =
     '<path d="M8 1.5A6.5 6.5 0 1 1 1.5 8h2A4.5 4.5 0 1 0 8 3.5z"/>' +
     '<path d="M8 0l4.5 2.5L8 5z"/></svg>';
 
+// The editor tab's "open in its own browser tab" glyph (a box with an arrow
+// leaving its top-right corner). Built via innerHTML for the same reason as
+// REFRESH_TAB_SVG.
+const OPEN_TAB_SVG =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" ' +
+    'stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">' +
+    '<path d="M7 2.75H3.25a.5.5 0 0 0-.5.5v9.5a.5.5 0 0 0 .5.5h9.5a.5.5 0 0 0 .5-.5V9"/>' +
+    '<path d="M9.5 2.75h3.75V6.5M13.25 2.75L7.5 8.5"/></svg>';
+const OPEN_TAB_TITLE = "Open in its own browser tab — use this for large downloads";
+// The id prefix of a box's editor tab (webui/services.py BOX_EDITOR_ID_PREFIX).
+const BOX_EDITOR_ID_PREFIX = "box-editor-";
+
+// An editor tab: the project's own editor or a box's. The shared Aldine tab
+// also carries tab_type "editor", so this keys on the ids, never on the type.
+function isEditorTab(id) {
+    return id === "code-server" || id.startsWith(BOX_EDITOR_ID_PREFIX);
+}
+
+// Open an editor in its own browser tab. Chromium refuses the editor's
+// large-file download (it asks for a folder through a picker) inside this
+// page's cross-origin frame; a top-level tab on the editor's address lets
+// it through. The session cookie is host-keyed and port-blind, so the new
+// tab is admitted once this page holds one: an editor pane this page already
+// loaded proves it does; otherwise the session is minted here first, as
+// openHttpService does. The new tab is opened inside the click (a popup
+// blocker eats one opened after an await) and cut off from this page.
+async function openEditorOwnTab(projectName, serviceId) {
+    const t = state.terminals[tkey(projectName, serviceId)];
+    if (t && t.loadedUrl) {
+        window.open(t.loadedUrl, "_blank", "noopener,noreferrer");
+        return;
+    }
+    const w = window.open("", "_blank");
+    if (!w) {
+        alert("The browser blocked the new tab; allow pop-ups for this page.");
+        return;
+    }
+    try { w.opener = null; } catch (e) { /* already cut off */ }
+    const fail = (msg) => { w.close(); alert(msg); };
+    const project = state.vault.projects.find((p) => p.name === projectName);
+    const svc = (state.projectServices[projectName] || {})[serviceId];
+    if (!project || !svc || !svc.origin_url) {
+        return fail("No address is available for this editor yet.");
+    }
+    let resp;
+    try {
+        resp = await fetch(`/session/${encodeURIComponent(project.name)}`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(sessionCredentials(project)),
+        });
+    } catch (e) {
+        return fail(`Connect failed: ${e.message || e}`);
+    }
+    let body = {};
+    try { body = await resp.json(); } catch (_) { body = {}; }
+    if (!resp.ok) {
+        if (body.type === "fingerprint_mismatch") {
+            return fail("The project's host key has changed. Open its editor tab " +
+                        "here first to review the new key.");
+        }
+        if (body.type === "auth_failed") {
+            return fail("Auth failed — check the saved password.");
+        }
+        return fail(`Session error: ${resp.status}`);
+    }
+    w.location.href = svc.origin_url;
+    if (body.fingerprint && !project.host_key_fingerprint) {
+        project.host_key_fingerprint = body.fingerprint;
+        await persistVault();
+    }
+}
+
 // ---- tab layout (vault `tab_columns`) --------------------------------------
 
 // Default tab order for a project that has never been arranged: Visual
@@ -21530,7 +21604,17 @@ function makeServiceTab(id, ctx, colIdx = 0) {
     });
     refreshBtn.innerHTML = REFRESH_TAB_SVG;
     refreshBtn.onclick = (ev) => { ev.stopPropagation(); refreshService(id); };
-    const kids = [refreshBtn, el("span", {}, [svc.label || id])];
+    const kids = [refreshBtn];
+    if (isEditorTab(id)) {
+        const openBtn = el("button", { class: "open-tab-btn", title: OPEN_TAB_TITLE });
+        openBtn.innerHTML = OPEN_TAB_SVG;
+        openBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            openEditorOwnTab(ctx.projectName || state.activeProject, id);
+        };
+        kids.push(openBtn);
+    }
+    kids.push(el("span", {}, [svc.label || id]));
     // A detected web app (STAGE_AUTO_PORTS): Hide is the per-project tab
     // hiding. (To keep its tab when the app is down, add the port by hand in
     // the Ports section — same id, so the address carries over.)
@@ -22100,6 +22184,18 @@ async function mountSharedOrigin(container, status, cfg, path) {
     container.appendChild(iframe);
 }
 
+// The body of POST /session/<project>: the project row's SSH coordinates, plus
+// its stored host-key fingerprint for the server's trust-on-first-use check.
+function sessionCredentials(project) {
+    return {
+        host: project.host,
+        port: project.port || 22,
+        username: project.username || "research",
+        password: project.password,
+        fingerprint: project.host_key_fingerprint || null,
+    };
+}
+
 async function openHttpService(project, serviceId, svc, opts) {
     const container = el("div", { class: "terminal-instance http-instance" });
     const status = el("div", { class: "http-status" }, ["Authenticating…"]);
@@ -22170,13 +22266,7 @@ async function openHttpService(project, serviceId, svc, opts) {
     // The fingerprint, if any, is included so the server's TOFU check
     // mirrors the SSH path; on mismatch the user gets the same
     // accept-the-new-key prompt as xterm.
-    const credentials = {
-        host: project.host,
-        port: project.port || 22,
-        username: project.username || "research",
-        password: project.password,
-        fingerprint: project.host_key_fingerprint || null,
-    };
+    const credentials = sessionCredentials(project);
 
     let resp;
     try {

@@ -834,11 +834,13 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     background: var(--border);
     flex-shrink: 0;
 }
-/* Per-tab refresh button — sits where the old type icon did (leftmost kid).
+/* Per-tab refresh button — sits where the old type icon did (leftmost kid);
+   an editor tab's open-in-its-own-tab button follows it in the same look.
    Ghost-icon styling mirrors the pin button, minus its left margin (the
    .tab's flex `gap` does the spacing here). The svg inherits the tab's
    `color` via currentColor, so active/hover states recolor it for free. */
-.service-tabs .tab .refresh-tab-btn {
+.service-tabs .tab .refresh-tab-btn,
+.service-tabs .tab .open-tab-btn {
     background: transparent;
     border: none;
     color: var(--fg-faint);
@@ -848,8 +850,10 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     align-items: center;
     flex-shrink: 0;
 }
-.service-tabs .tab .refresh-tab-btn:hover { color: var(--fg-base); }
-.service-tabs .tab .refresh-tab-btn svg {
+.service-tabs .tab .refresh-tab-btn:hover,
+.service-tabs .tab .open-tab-btn:hover { color: var(--fg-base); }
+.service-tabs .tab .refresh-tab-btn svg,
+.service-tabs .tab .open-tab-btn svg {
     display: block;
     width: 14px;
     height: 14px;
