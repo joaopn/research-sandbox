@@ -9876,10 +9876,24 @@ function searchClock(sec) {
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-// A token count with thousands separators ("—" when the broker gave none).
-function searchTokens(n) {
-    if (!Number.isSafeInteger(n) || n < 0) return "—";
-    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+// A search's context: the largest prompt one round of it sent, with thousands
+// separators ("—" when the broker gave none), then how many times its
+// conversation was compacted, when it was.
+function searchContext(n, compactions) {
+    const size = Number.isSafeInteger(n) && n >= 0
+        ? String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") : "—";
+    const c = Number.isSafeInteger(compactions) && compactions > 0 ? compactions : 0;
+    return c ? `${size} · ${c} compaction${c === 1 ? "" : "s"}` : size;
+}
+
+// A search's cost in dollars ("—" when the broker gave none): two decimals from
+// one cent up; below a cent, as many decimals as reach the first non-zero digit
+// ($0.006, $0.0004), so a small cost never reads as $0.00. 100 decimals is
+// toFixed's own limit, not a choice.
+function searchCost(usd) {
+    if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) return "—";
+    if (usd === 0 || usd >= 0.01) return "$" + usd.toFixed(2);
+    return "$" + usd.toFixed(Math.min(100, Math.ceil(-Math.log10(usd))));
 }
 
 // The seconds a search's Time shows: its running time once it runs, its
@@ -9909,6 +9923,11 @@ function searchEndedAt(ts) {
         && d.getDate() === now.getDate()) return hm;
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
 }
+
+// What the Context and Cost columns mean, under the recent searches.
+const SEARCH_METRICS_HINT =
+    "Context is the largest prompt one round of the search sent. Cost is Claude " +
+    "Code's own estimate at API list price, not what a subscription is billed.";
 
 // Who asked a search: "project/consumer", or "operator" for the operator's own
 // asks from Quick Search (the reserved identity -operator-/webui, a name no
@@ -9943,7 +9962,7 @@ function searchRecentTable(view, list, kept) {
         return el("div", { class: "searchsvc-flash" },
                   ["No searches have ended since the service started."]);
     }
-    const head = ["Asked by", "Question", "Searcher", "Ended as", "Ended", "Took", "Tokens", ""];
+    const head = ["Asked by", "Question", "Searcher", "Ended as", "Ended", "Took", "Context", "Cost", ""];
     const row = (s) => {
         let report = null;
         if (s.has_report === true) {
@@ -9965,7 +9984,8 @@ function searchRecentTable(view, list, kept) {
             el("td", { title: reason }, [as]),
             el("td", {}, [searchEndedAt(s.ended_at)]),
             el("td", { class: "searchsvc-num" }, [searchClock(s.ran_s)]),
-            el("td", { class: "searchsvc-num" }, [searchTokens(s.tokens)]),
+            el("td", { class: "searchsvc-num" }, [searchContext(s.context, s.compactions)]),
+            el("td", { class: "searchsvc-num" }, [searchCost(s.cost_usd)]),
             el("td", {}, [report]),
         ]);
         tr.onclick = () => searchWorkBox(view, s.id);
@@ -10001,6 +10021,7 @@ function searchRunsSection(view) {
         el("h3", { class: "mgmt-infra-title" }, ["Searches"]), body, note,
         el("h3", { class: "mgmt-infra-title searchsvc-recent-title" }, ["Recent searches"]),
         recentBody,
+        el("div", { class: "mgmt-settings-hint" }, [SEARCH_METRICS_HINT]),
     ]);
     const stopping = new Set();    // ids whose Stop was sent
     const rowErr = new Map();      // id → the text of a refused Stop
@@ -10074,7 +10095,8 @@ function searchRunsSection(view) {
             el("td", {}, [String(s.searcher || ""), searchVpnMark(s)]),
             el("td", {}, [SEARCH_RUN_STATE_TEXT[s.state] || String(s.state || "")]),
             time,
-            el("td", { class: "searchsvc-num" }, [searchTokens(s.tokens)]),
+            el("td", { class: "searchsvc-num" }, [searchContext(s.context, s.compactions)]),
+            el("td", { class: "searchsvc-num" }, [searchCost(s.cost_usd)]),
             el("td", {}, [stop,
                           el("div", { class: "mgmt-reviewer-err" }, [rowErr.get(s.id) || ""])]),
         ]);
@@ -10093,7 +10115,7 @@ function searchRunsSection(view) {
             return;
         }
         const at = Date.now();
-        const head = ["Asked by", "Question", "Searcher", "State", "Time", "Tokens", ""];
+        const head = ["Asked by", "Question", "Searcher", "State", "Time", "Context", "Cost", ""];
         body.replaceChildren(el("table", { class: "searchsvc-runs" }, [
             el("thead", {}, [el("tr", {}, head.map((h) => el("th", {}, [h])))]),
             el("tbody", {}, list.map((s) => row(s, at))),
@@ -10131,7 +10153,7 @@ function searchWorkEntry(w) {
 }
 
 // A search's work, read-only, in a box over the page: its full question,
-// state, time and tokens, then what it did so far, oldest first. Re-read every
+// state, time, context and cost, then what it did so far, oldest first. Re-read every
 // SEARCH_LIST_POLL_MS while it is open and the search has not ended.
 function searchWorkBox(view, id) {
     if (document.querySelector(".modal-backdrop")) return null;
@@ -10156,7 +10178,8 @@ function searchWorkBox(view, id) {
             SEARCH_RUN_STATE_TEXT[r.state] || String(r.state || ""),
             "searcher " + String(r.searcher || ""),
             "time " + searchClock(searchElapsed(r)),
-            "tokens " + searchTokens(r.tokens),
+            "context " + searchContext(r.context, r.compactions),
+            "cost " + searchCost(r.cost_usd),
         ].join(" · ");
         head.replaceChildren(
             el("div", { class: "searchsvc-work-q" }, [String(r.question || "")]),
@@ -10681,8 +10704,9 @@ function searchAskPane(view, settings, flash, vpn) {
         const reason = String(a.reason || "");
         const active = SEARCH_ASK_ACTIVE.includes(st);
         const parts = [];
-        // "waiting, 2 ahead" | "running · 0:38 · 21,406 tokens" |
-        // "done in 0:11 · 12,776 tokens" | "stopped · 0:13 · …" | "failed · …"
+        // "waiting, 2 ahead" | "running · 0:38 · context 21,406" |
+        // "done in 0:11 · context 12,776 · cost $0.04" | "stopped · 0:13 · …" |
+        // "failed · …" (an ended search's cost, when Claude Code reported one)
         const head = [];
         if (st === "queued") {
             head.push(Number.isSafeInteger(a.ahead) ? `waiting, ${a.ahead} ahead` : "waiting");
@@ -10692,8 +10716,10 @@ function searchAskPane(view, settings, flash, vpn) {
             const base = searchElapsed(a);
             const time = el("span", {}, [searchClock(base)]);
             if (active && typeof base === "number") clocks.push({ node: time, base, at });
+            const cost = !active && searchCost(a.cost_usd) !== "—"
+                ? " · cost " + searchCost(a.cost_usd) : "";
             head.push(st === "done" ? "done in " : label + " · ", time,
-                      ` · ${searchTokens(a.tokens)} tokens`);
+                      " · context " + searchContext(a.context, a.compactions) + cost);
         }
         const who = el("div", { class: "searchsvc-msg-who" }, [
             "searcher" + (a.searcher ? " " + String(a.searcher) : "")
@@ -10912,7 +10938,7 @@ const SEARCH_KB_PAGE_ROWS = 10;
 const SEARCH_KB_TIERS = [["plain", "plain fetch"], ["browser", "browser"],
                          ["stealth", "stealth browser"]];
 // The sites table's columns: the key its header sorts by, and its name.
-const SEARCH_KB_COLUMNS = [["site", "Website"], ["rules", "Rules"],
+const SEARCH_KB_COLUMNS = [["site", "Website"], ["hits", "Hits"], ["rules", "Rules"],
                            ["normal", "Normal searches start"], ["vpn", "VPN searches start"]];
 const SEARCH_KB_INBOX_HINT =
     "Rules searchers suggested. None reaches a search until you approve it; " +
@@ -10920,9 +10946,11 @@ const SEARCH_KB_INBOX_HINT =
 const SEARCH_KB_SITES_HINT =
     "Every site searches have met. Where searches start is learned by the service " +
     "from the last search that got content from the site, separately for normal and " +
-    "VPN searches; nothing to approve there. Click a row to see its rules and change them.";
+    "VPN searches; nothing to approve there. Hits counts the searches that visited " +
+    "the site, since the count was added. Click a row to see its rules and change them.";
 const SEARCH_KB_SORT_HINT =
-    "Click a column name to sort by it; click again to reverse. The two start columns " +
+    "Click a column name to sort by it; click again to reverse. Hits and Rules sort " +
+    "by count. The two start columns " +
     "sort by tier (plain fetch, browser, stealth browser; not learned last), then by " +
     "when. Sorting and the filter apply to every site; either one goes back to page 1.";
 const SEARCH_KB_NO_RULES =
@@ -11002,6 +11030,7 @@ function searchKbSites(list) {
     return (Array.isArray(list) ? list : []).filter((s) => s && typeof s === "object")
         .map((s) => ({
             site: String(s.site || ""),
+            hits: Number.isSafeInteger(s.hits) && s.hits >= 0 ? s.hits : 0,
             rules: Number.isSafeInteger(s.rules) ? s.rules : 0,
             normal: s.normal && typeof s.normal === "object" ? s.normal : null,
             vpn: s.vpn && typeof s.vpn === "object" ? s.vpn : null,
@@ -11024,7 +11053,9 @@ function searchKbSorted(sites, sort, filter) {
     const f = String(filter || "").trim().toLowerCase();
     const byName = (a, b) => (a.site < b.site ? -1 : (a.site > b.site ? 1 : 0));
     let cmp = byName;
-    if (sort.key === "rules") cmp = (a, b) => (a.rules - b.rules) || byName(a, b);
+    if (sort.key === "rules" || sort.key === "hits") {
+        cmp = (a, b) => (a[sort.key] - b[sort.key]) || byName(a, b);
+    }
     if (sort.key === "normal" || sort.key === "vpn") {
         cmp = (a, b) => {
             const x = searchKbStartKey(a[sort.key]), y = searchKbStartKey(b[sort.key]);
@@ -11180,6 +11211,7 @@ function searchKbSitesSection(view, sites) {
     const row = (s) => {
         const tr = el("tr", { class: "searchsvc-run searchsvc-kb-site-row" }, [
             el("td", {}, [s.site]),
+            el("td", { class: "searchsvc-num" }, [String(s.hits)]),
             el("td", { class: "searchsvc-num" }, [String(s.rules)]),
             startCell(s, "normal"),
             startCell(s, "vpn"),
@@ -11211,7 +11243,7 @@ function searchKbSitesSection(view, sites) {
             const on = searchKbSort.key === key;
             const up = searchKbSort.dir === 1;
             const th = el("th", {
-                class: "searchsvc-kb-sort" + (on ? " sorted" : "") + (key === "rules" ? " searchsvc-num" : ""),
+                class: "searchsvc-kb-sort" + (on ? " sorted" : "") + (key === "rules" || key === "hits" ? " searchsvc-num" : ""),
                 "aria-sort": on ? (up ? "ascending" : "descending") : "none",
             }, [label + (on ? (up ? " ▴" : " ▾") : "")]);
             th.onclick = () => {
@@ -11226,7 +11258,7 @@ function searchKbSitesSection(view, sites) {
         if (rows.length) {
             body.replaceChildren(...rows.map(row));
         } else {
-            body.replaceChildren(el("tr", {}, [el("td", { colspan: "4", class: "searchsvc-kb-none" }, [
+            body.replaceChildren(el("tr", {}, [el("td", { colspan: String(SEARCH_KB_COLUMNS.length), class: "searchsvc-kb-none" }, [
                 sites.length ? "No site matches the filter." : "Searches have met no site yet."])]));
         }
         if (pages <= 1) {

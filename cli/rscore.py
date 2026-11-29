@@ -25184,6 +25184,21 @@ def _search_reply_bool(value: Any) -> bool:
     raise ValidationError(SEARCH_BAD_ANSWER)
 
 
+def _search_reply_metrics(d: dict) -> dict:
+    """A search's size and cost as the service reports them: `context` (the
+    largest prompt one round sent; null before the first round), the number
+    of `compactions`, and `cost_usd` (Claude Code's own figure at its end;
+    null until then, and for a search that ended without it). A service from
+    before these fields existed sends none of them: they read as unknown."""
+    context, cost = d.get("context"), d.get("cost_usd")
+    if cost is not None and not (isinstance(cost, (int, float)) and not isinstance(cost, bool)
+                                 and math.isfinite(cost) and cost >= 0):
+        raise ValidationError(SEARCH_BAD_ANSWER)
+    return {"context": None if context is None else _search_reply_int(context),
+            "compactions": _search_reply_int(d.get("compactions", 0)),
+            "cost_usd": cost}
+
+
 def search_list(deadline: float | None = None) -> dict:
     """The operator's list: every waiting and running search, oldest first,
     with how long it waited and ran and its tokens so far (the page counts
@@ -25211,7 +25226,8 @@ def search_list(deadline: float | None = None) -> dict:
             "state": _search_reply_choice(s.get("state"), _SEARCH_ACTIVE_STATES),
             "waited_s": _search_reply_int(s.get("waited_s")),
             "ran_s": _search_reply_int(s.get("ran_s")),
-            "tokens": _search_reply_int(s.get("tokens"))})
+            "tokens": _search_reply_int(s.get("tokens")),
+            **_search_reply_metrics(s)})
     recent = []
     for raw in recent_items:
         s = _search_reply_dict(raw)
@@ -25227,6 +25243,7 @@ def search_list(deadline: float | None = None) -> dict:
             "ended_at": _search_reply_ts(s.get("ended_at")),
             "ran_s": _search_reply_int(s.get("ran_s")),
             "tokens": _search_reply_int(s.get("tokens")),
+            **_search_reply_metrics(s),
             "has_report": _search_reply_bool(s.get("has_report"))})
     return {"searches": searches, "recent": recent, "recent_kept": kept}
 
@@ -25272,6 +25289,7 @@ def search_view(req: SearchIdRequest, deadline: float | None = None) -> dict:
             "searcher": _search_reply_str(v.get("searcher"), _SEARCH_NAME_MAX),
             "vpn": _search_reply_bool(v.get("vpn")),
             "tokens": _search_reply_int(v.get("tokens")),
+            **_search_reply_metrics(v),
             "waited_s": _search_reply_int(v.get("waited_s")),
             "ran_s": _search_reply_int(v.get("ran_s")),
             "reason": None if reason is None else _search_reply_str(reason, _SEARCH_REASON_MAX),
@@ -25527,6 +25545,7 @@ def _search_ask_row(raw: Any) -> dict:
             "waited_s": _search_reply_int(a.get("waited_s")),
             "ran_s": _search_reply_int(a.get("ran_s")),
             "tokens": _search_reply_int(a.get("tokens")),
+            **_search_reply_metrics(a),
             "ahead": None if ahead is None else _search_reply_int(ahead),
             "reason": None if reason is None else _search_reply_str(reason, _SEARCH_REASON_MAX),
             # No report: no summary, no sources, no tiers. A report's parts
@@ -25798,6 +25817,9 @@ def search_kb(deadline: float | None = None) -> dict:
         site_rows.append({"site": _search_kb_reply_site(s.get("site")),
                           "rules": _search_reply_int(s.get("rules")),
                           "pending": _search_reply_int(s.get("pending")),
+                          # How many searches visited the site (absent from a
+                          # service from before the count: none counted yet).
+                          "hits": _search_reply_int(s.get("hits", 0)),
                           "normal": _search_kb_reply_start(s.get("normal"), "normal"),
                           "vpn": _search_kb_reply_start(s.get("vpn"), "vpn"),
                           "tried": _search_reply_bool(s.get("tried"))})

@@ -455,6 +455,9 @@ CONVERSATIONS_DAMAGED = ("the conversations kept by the search service cannot be
                          "are cleared; Clear conversations removes the file")
 ASK_LOST = "the search service stopped before this question was answered"
 ASK_NOT_ENDED = "it had not ended when this question was asked"
+# A search's metrics (AgentStream.metrics) when none were seen: an ask that
+# was lost, and what an ask's view saved before they existed reads as.
+NO_METRICS = {"context": None, "compactions": 0, "cost_usd": None}
 
 # --- what searches learn: the Agent KB -------------------------------------------------
 
@@ -1400,6 +1403,15 @@ def usage_tokens(usage) -> int:
                                                 "cache_read_input_tokens"))
 
 
+def usage_prompt(usage) -> int:
+    """The prompt of one usage record (one model round's context): input +
+    cache write + cache read, output excluded."""
+    if not isinstance(usage, dict):
+        return 0
+    return sum(_count(usage.get(k)) for k in ("input_tokens", "cache_creation_input_tokens",
+                                                "cache_read_input_tokens"))
+
+
 # A normal search's browser tiers' tool servers: {server name: (tier, exit)}.
 BROWSER_SERVERS = {t: (t, None) for t in TIER_NAMES}
 
@@ -1455,6 +1467,12 @@ class AgentStream:
     totals once it arrives) and its text blocks, each with the time it was
     read (bounded: the newest VIEW_TAIL_ENTRIES, all the view shows).
 
+    Its metrics (`metrics`): the context, the largest prompt of one model
+    round (the latest usage per message id; None until a usage is seen); the
+    compactions, one per `compact_boundary` system event; and the cost
+    Claude Code reports in the `result` event's `total_cost_usd` (None
+    without one).
+
     It also records the browser tiers' tool calls, which no RS code of the
     plain tier's kind traces: each `tool_use` of a browser tier's server
     (`servers`; in a VPN search one per tier and exit, and the entry names the
@@ -1468,7 +1486,10 @@ class AgentStream:
         self.servers: dict = dict(BROWSER_SERVERS)
         self.exits: tuple = ()
         self.per_message: dict[str, int] = {}
+        self.prompts: dict[str, int] = {}
         self.final: int | None = None
+        self.compactions = 0
+        self.cost_usd: float | None = None
         self.texts: collections.deque = collections.deque(maxlen=VIEW_TAIL_ENTRIES)
         self.dropped = 0
         self.pending: dict[str, tuple[str, str | None, str, str]] = {}
@@ -1571,6 +1592,12 @@ class AgentStream:
         with self.lock:
             return self.final if self.final is not None else sum(self.per_message.values())
 
+    def metrics(self) -> dict:
+        """The view's `context`, `compactions` and `cost_usd`."""
+        with self.lock:
+            return {"context": max(self.prompts.values()) if self.prompts else None,
+                    "compactions": self.compactions, "cost_usd": self.cost_usd}
+
     def work_texts(self) -> tuple[list[dict], bool]:
         with self.lock:
             return list(self.texts), self.dropped > 0
@@ -1584,8 +1611,15 @@ class AgentStream:
             return
         now = time.time()
         if ev.get("type") == "result":
+            cost = ev.get("total_cost_usd")
             with self.lock:
                 self.final = usage_tokens(ev.get("usage"))
+                if _is_num(cost) and cost >= 0:
+                    self.cost_usd = cost
+            return
+        if ev.get("type") == "system" and ev.get("subtype") == "compact_boundary":
+            with self.lock:
+                self.compactions += 1
             return
         if ev.get("type") == "user" and isinstance(ev.get("message"), dict):
             with self.lock:
@@ -1601,6 +1635,7 @@ class AgentStream:
             self._feed_uses(msg)
             if isinstance(msg.get("id"), str) and isinstance(msg.get("usage"), dict):
                 self.per_message[msg["id"]] = usage_tokens(msg["usage"])
+                self.prompts[msg["id"]] = usage_prompt(msg["usage"])
             for t in texts:
                 if len(self.texts) == self.texts.maxlen:
                     self.dropped += 1
@@ -1870,7 +1905,8 @@ class Searches:
             if a["view"] is not None:
                 v, rep = a["view"], a["report"]
                 row.update(state=v["state"], waited_s=v["waited_s"], ran_s=v["ran_s"],
-                           tokens=v["tokens"], reason=v["reason"], work=v["work"])
+                           tokens=v["tokens"], reason=v["reason"], work=v["work"],
+                           **{k: v.get(k, d) for k, d in NO_METRICS.items()})
                 if rep is not None:
                     # The summary as text, so null means "no report".
                     row.update(summary=_as_text(rep.get("summary")),
@@ -1880,12 +1916,13 @@ class Searches:
                          if rec["state"] != "queued" else [])
                 v = self._build_view(rec, tools)
                 row.update(state=v["state"], waited_s=v["waited_s"], ran_s=v["ran_s"],
-                           tokens=v["tokens"], reason=v["reason"], work=v["work"])
+                           tokens=v["tokens"], reason=v["reason"], work=v["work"],
+                           **{k: v[k] for k in NO_METRICS})
                 if rec["state"] == "queued":
                     row["ahead"] = queue.index(a["id"]) if a["id"] in queue else 0
             else:
                 row.update(state="failed", waited_s=0, ran_s=0, tokens=0, reason=ASK_LOST,
-                           work=[])
+                           work=[], **NO_METRICS)
             asks.append(row)
         return {"id": cid, "title": conv["asks"][0]["question"][:LIST_QUESTION_MAX_CHARS],
                 "asks": asks}
@@ -1992,7 +2029,7 @@ class Searches:
                         a["view"] = {"id": a["id"], "state": "failed",
                                      "question": a["question"], "searcher": a["searcher"],
                                      "vpn": a["vpn"],
-                                     "tokens": 0, "waited_s": 0, "ran_s": 0,
+                                     "tokens": 0, **NO_METRICS, "waited_s": 0, "ran_s": 0,
                                      "reason": ASK_LOST, "work": [], "truncated": False}
             self.conversations = convs
             if lost:
@@ -2118,7 +2155,8 @@ class Searches:
         return {"searches": [
             {"id": r["id"], "project": r["project"], "consumer": r["consumer"],
              "question": r["question"][:LIST_QUESTION_MAX_CHARS], "searcher": r["searcher"],
-             "vpn": r["vpn"], "state": r["state"], **self._times(r), "tokens": r["stream"].tokens()}
+             "vpn": r["vpn"], "state": r["state"], **self._times(r), "tokens": r["stream"].tokens(),
+             **r["stream"].metrics()}
             for r in recs], "recent": recent, "recent_kept": kept}
 
     def _trim_recent(self) -> int:
@@ -2147,7 +2185,7 @@ class Searches:
             "ended_at": rec["finished_at"],
             "ran_s": (round(rec["finished_at"] - rec["started_at"])
                       if rec["started_at"] else 0),
-            "tokens": rec["stream"].tokens()}
+            "tokens": rec["stream"].tokens(), **rec["stream"].metrics()}
         self.recent.appendleft(line)
         self._trim_recent()
         return line
@@ -2166,7 +2204,7 @@ class Searches:
                     if e["id"] == sid:
                         return dict(e["view"])
                 a = self._find_ask(sid)
-                return dict(a["view"]) if a is not None else None
+                return {**NO_METRICS, **a["view"]} if a is not None else None
         tools = (self._trace_tools(sid, rec["stream"].exit_names())
                  if rec["state"] != "queued" else [])
         return self._build_view(rec, tools)
@@ -2229,7 +2267,7 @@ class Searches:
         work = sorted(tools + calls + texts, key=lambda e: e["ts"])
         out = {"id": rec["id"], "state": rec["state"], "question": rec["question"],
                "searcher": rec["searcher"], "vpn": rec["vpn"],
-               "tokens": rec["stream"].tokens(), **self._times(rec),
+               "tokens": rec["stream"].tokens(), **rec["stream"].metrics(), **self._times(rec),
                "reason": rec["outcome"]["reason"] if rec["state"] in ENDED else None,
                "work": [], "truncated": False}
         for entry in work[-VIEW_TAIL_ENTRIES:]:
@@ -2419,6 +2457,10 @@ def _ask_shape_ok(a) -> bool:
             and isinstance(v.get("question"), str) and isinstance(v.get("searcher"), str)
             and isinstance(v.get("vpn", False), bool)
             and all(_is_count(v.get(k)) for k in ("tokens", "waited_s", "ran_s"))
+            # The metrics are absent from a view saved before they existed.
+            and (v.get("context") is None or _is_count(v["context"]))
+            and _is_count(v.get("compactions", 0))
+            and (v.get("cost_usd") is None or (_is_num(v["cost_usd"]) and v["cost_usd"] >= 0))
             and isinstance(v.get("reason"), str) and isinstance(v.get("truncated"), bool)
             and isinstance(v.get("work"), list)
             and all(isinstance(e, dict) and _is_num(e.get("ts"))
@@ -2632,7 +2674,8 @@ def _kb_start_ok(st, kind: str) -> bool:
 
 def _kb_shape_ok(data) -> bool:
     """The store as the service writes it: its version, keys, ids (unique
-    across the inbox and the rules), times, sites and texts."""
+    across the inbox and the rules), times, sites and texts. A site's `hits`
+    is absent from an entry written before hits were counted (it reads as 0)."""
     if not (isinstance(data, dict) and set(data) == {"version", "inbox", "rules", "sites"}
             and data["version"] == KB_VERSION and not isinstance(data["version"], bool)
             and isinstance(data["inbox"], list) and isinstance(data["rules"], list)
@@ -2653,7 +2696,8 @@ def _kb_shape_ok(data) -> bool:
     if len(set(ids)) != len(ids):
         return False
     return all(site_of(site) == site and isinstance(e, dict)
-               and set(e) == {"normal", "vpn", "tried"} and isinstance(e["tried"], bool)
+               and set(e) - {"hits"} == {"normal", "vpn", "tried"}
+               and isinstance(e["tried"], bool) and _is_count(e.get("hits", 0))
                and all(_kb_start_ok(e[k], k) for k in KB_KINDS)
                for site, e in data["sites"].items())
 
@@ -2715,12 +2759,16 @@ class AgentKB:
 
     @staticmethod
     def _starts(d: dict, site: str) -> dict:
+        """A site's starts, whether it was tried, and its hits (the searches
+        that touched it; 0 for a site known only from rules or the inbox, or
+        an entry written before hits were counted)."""
         e = d["sites"].get(site) or {"normal": None, "vpn": None, "tried": False}
-        return {"normal": e["normal"], "vpn": e["vpn"], "tried": e["tried"]}
+        return {"normal": e["normal"], "vpn": e["vpn"], "tried": e["tried"],
+                "hits": e.get("hits", 0)}
 
     def overview(self) -> dict:
         """search_kb: the inbox (newest first) and every site the store
-        knows, with its counts and starts."""
+        knows, with its counts (rules, pending, hits) and starts."""
         with self.lock:
             if self.error:
                 return {"inbox": [], "sites": [], "error": self.error}
@@ -2848,14 +2896,16 @@ class AgentKB:
         return json.dumps({"version": KB_VERSION, "kind": kind, "sites": sites},
                           ensure_ascii=False, separators=(",", ":")).encode()
 
-    def learn(self, rec: dict, suggestions: list[dict], successes: dict, tried: set) -> None:
+    def learn(self, rec: dict, suggestions: list[dict], successes: dict, tried: set,
+              touched: set) -> None:
         """At a search's end: its suggestions into the inbox (newest first,
         each with the search's question, asker and whether it was a VPN
         search), its successes as the starts of its kind (clearing `tried`),
-        and the sites it tried without a source as tried (only those with no
-        start of its kind). A damaged store keeps nothing (logged); a failed
-        save is logged, and the store keeps it for the next save."""
-        if not (suggestions or successes or tried):
+        the sites it tried without a source as tried (only those with no
+        start of its kind), and one hit on every site it touched. A damaged
+        store keeps nothing (logged); a failed save is logged, and the store
+        keeps it for the next save."""
+        if not (suggestions or successes or tried or touched):
             return
         kind = "vpn" if rec["vpn"] else "normal"
         asker = (OPERATOR_ASKER if rec["project"] == OPERATOR_PROJECT
@@ -2871,7 +2921,10 @@ class AgentKB:
             for s in suggestions:
                 d["inbox"].insert(0, {"id": secrets.token_hex(8), **s, "suggested_at": now,
                                       "from": dict(frm)})
-            blank = {"normal": None, "vpn": None, "tried": False}
+            blank = {"normal": None, "vpn": None, "tried": False, "hits": 0}
+            for site in touched:
+                e = d["sites"].setdefault(site, dict(blank))
+                e["hits"] = e.get("hits", 0) + 1
             for site, start in successes.items():
                 e = d["sites"].setdefault(site, dict(blank))
                 e[kind] = start
@@ -2887,7 +2940,8 @@ class AgentKB:
         if problem:
             log(f"search {rec['id']}: {problem}")
         log(f"search {rec['id']}: agent kb: {len(suggestions)} suggestions, "
-            f"{len(successes)} starts, {len(tried - set(successes))} sites tried")
+            f"{len(successes)} starts, {len(tried - set(successes))} sites tried, "
+            f"{len(touched)} sites hit")
 
 
 KB = AgentKB()
@@ -2993,9 +3047,10 @@ def _address_key(url: str) -> str:
     return url.strip()[:TRACE_TARGET_MAX_CHARS].rstrip("/")
 
 
-def learned(sources, calls: list[tuple], vpn: bool) -> tuple[dict, set]:
+def learned(sources, calls: list[tuple], vpn: bool) -> tuple[dict, set, set]:
     """What a search showed about the sites it touched: ({site: its start},
-    the sites it tried with no source from them). A source's start is the
+    the sites it tried with no source from them, every site it touched). A
+    source's start is the
     tier (in a VPN search, the tier and the exit) of the last call on the
     source's own address that succeeded (a block page or a failed call never
     counts, so the searcher cannot claim a success it did not have); with
@@ -3022,7 +3077,7 @@ def learned(sources, calls: list[tuple], vpn: bool) -> tuple[dict, set]:
     now = kb_now()
     starts = {site: ({"tier": tier, "exit": ex, "at": now} if vpn else {"tier": tier, "at": now})
               for site, (_ts, tier, ex) in best.items()}
-    return starts, touched - from_sources
+    return starts, touched - from_sources, touched
 
 
 def sidecar_name(sid: str, tier: str, lane: int | None = None) -> str:
@@ -3634,8 +3689,9 @@ def _source_exits(sources, exits) -> object:
 def learn_from(rec: dict, root: str | None, report, trace_raw: bytes | None,
                exits_ran: list) -> None:
     """At a search's end, beside its report: its suggestions (read_suggestions;
-    a dropped file is logged) and its starts and tried sites (learned, from
-    the report's sources and the calls the service saw) into the Agent KB.
+    a dropped file is logged) and its starts, tried and touched sites
+    (learned, from the report's sources and the calls the service saw) into
+    the Agent KB.
     Never fails the search: a failure here is logged."""
     try:
         suggestions, why = read_suggestions(root) if root else ([], None)
@@ -3643,8 +3699,8 @@ def learn_from(rec: dict, root: str | None, report, trace_raw: bytes | None,
             log(f"search {rec['id']}: its suggestions were dropped: {why}")
         sources = report.get("sources") if isinstance(report, dict) else None
         calls = site_calls(trace_raw, rec["stream"].site_calls(), exits_ran)
-        starts, tried = learned(sources, calls, bool(rec["vpn"]))
-        KB.learn(rec, suggestions, starts, tried)
+        starts, tried, touched = learned(sources, calls, bool(rec["vpn"]))
+        KB.learn(rec, suggestions, starts, tried, touched)
     except Exception as e:  # noqa: BLE001 — learning never fails a search
         log(f"search {rec['id']}: what it learned could not be kept ({type(e).__name__})")
 
