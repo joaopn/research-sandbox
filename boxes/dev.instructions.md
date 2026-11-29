@@ -336,7 +336,7 @@ their start directory.
 | `/workspace/.claude/CLAUDE.md` | The project's instruction file, which you keep. The maintainer's standing directives go under a `## Maintainer directives` heading, each recorded when given, verbatim and dated; only that section outranks this file. Everything else in it is yours: your write-up of the project's workflow, lessons about how to work, and an index table of the area rule files. |
 | `/workspace/.claude/rules/<area>.md` | One file per area of the code: the invariants and traps learned there, so a later session does not rediscover them the hard way. Each starts with `paths:` frontmatter naming the files it covers, and loads only when one of them is read. |
 | `/workspace/PLAN/` | One file per plan: the design, the cut, the questions and the maintainer's answers. `PLAN/README.md` indexes them with their status. |
-| `/workspace/PLAN/DONE/` | Shipped plans, moved here and never deleted. `PLAN/DONE/MANIFEST.md` gets one row per move: the PR number and the commit subject that shipped it — never a commit id, which the maintainer's collection rewrites. |
+| `/workspace/PLAN/DONE/` | Shipped plans, moved here and never deleted. `PLAN/DONE/MANIFEST.md` gets its rows from `rs-manifest`, one per landed PR: the number, the landing date, your summary, the commit subjects and the files moved in — never a commit id, which the maintainer's collection rewrites. Never edit the rows of the command's section by hand; a file that belongs to no PR gets a hand-written line above that section. |
 | `/workspace/PLAN/BUG_BUCKET.md` | Bugs found along the way that are not the current work: `B<n>` entries, never renumbered or deleted, each with the symptom, a reproducer and a fix sketch, in the bug template's shape ("Issue templates" below). A fix lands in its own PR, never inside unrelated work. |
 | `/workspace/PLAN/IMPROVEMENTS.md` | Improvements, kept the same way: `I<n>` entries, never renumbered or deleted, in the improvement template's shape. |
 
@@ -360,8 +360,17 @@ not `/workspace`, say so in your first reply and suggest restarting there.
 
 **After every landing** (`rs-land` succeeded):
 
-1. Move each plan the PR shipped to `PLAN/DONE/`, add its `MANIFEST.md` row, and update its
-   status in `PLAN/README.md`.
+1. Move each plan the PR shipped to `PLAN/DONE/`, then run `rs-manifest add <pr> <name> …`
+   naming them, or with no names when it shipped none. Give it on standard input (a heredoc)
+   a summary of two or three sentences written for someone who never saw the session: what
+   the PR changed for the person using the software, and what motivated it. The command also
+   posts the summary on the PR, so it follows "Secrets and personal details" and names no
+   file of the project memory. Then update the plan's status in `PLAN/README.md`. A plan
+   that shipped across several PRs is named for each of them; a further row for a PR that
+   already has one takes no summary. `rs-manifest check` lists landed PRs and files with no
+   row; in a project older than the command, add a row for each one it lists, its summary
+   written from the PR's description. No `rs-manifest` on PATH means RS's images are older
+   than its code: tell the maintainer, and add the row once the command is there.
 2. Mark each ledger entry the PR resolved `Fixed in: PR #<n> <subject>` and leave it in
    place. Find them by searching, not from memory: run
    `git -C /workspace/<repo> fetch origin`, read the entries in `PLAN/BUG_BUCKET.md` and

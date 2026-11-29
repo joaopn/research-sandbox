@@ -15,6 +15,7 @@ flowchart TD
   subgraph dev["Dev project or dev box"]
     agent["Agent"] --> wt["rs-wt<br/>worktrees"]
     agent --> land["rs-land<br/>land a PR"]
+    agent --> manifest["rs-manifest<br/>landing record"]
     agent --> board["rs-board<br/>area boards"]
     agent --> docs["rs-docs<br/>docs site"]
     agent --> mode["/rs-mode<br/>working mode"]
@@ -29,6 +30,7 @@ flowchart TD
     op["Operator"] --> img["research dev image<br/>build, show, discard"]
   end
   land --> gitea["Agent's fork on Gitea"]
+  manifest --> gitea
   wt --> gitea
   board --> gitea
   rsfetch -->|"read-only"| gitea
@@ -45,6 +47,7 @@ flowchart TD
 |---|---|---|
 | `rs-wt` | Dev agent | Dev projects, dev boxes |
 | `rs-land` | Dev agent | Dev projects, dev boxes |
+| `rs-manifest` | Dev agent | Dev projects, dev boxes |
 | `rs-board` | Dev agent | Dev projects, dev boxes |
 | `rs-docs` | Dev agent | Dev projects, dev boxes (`build` needs a dev project) |
 | `/rs-mode` | Dev agent's session (pi: `/skill:rs-mode`) | Docker sandbox projects and their boxes |
@@ -79,6 +82,18 @@ The main clone stays on the base branch. rs-wt refuses to start new work while t
 `rs-land <pr>` lands a pull request on the agent's own fork. It tags the work as `<pr>-<name>`, which is the record of what landed. Then it merges fast-forward only and deletes the branch. The agent runs it only after the maintainer approves the pull request in the session.
 
 rs-land refuses instead of fixing things. A typical case is a base branch that has moved since the branch was made: the agent rebases, force-pushes the branch, and runs rs-land again.
+
+### rs-manifest — the landing record
+
+After a landing the agent moves the plans and tests the pull request shipped into the project memory's shipped-plans folder, `/workspace/PLAN/DONE/`. Then it runs rs-manifest, which adds one row to that folder's record, `MANIFEST.md`. The row holds the pull request's number, landing date and commit subjects, read from Gitea, the files moved in, and a short summary the agent writes of what the pull request was about and why.
+
+| Command | Effect |
+|---|---|
+| `rs-manifest add <pr> <name> …` | Checks that the pull request landed and the named files are in the folder, then appends the row. The summary comes on standard input and is required for a pull request's first row |
+| `rs-manifest add <pr>` | With nothing on standard input, once the row exists: writes nothing, and posts the comment below if it is missing |
+| `rs-manifest check` | Lists every landed pull request and every file in the folder that no row names |
+
+After a pull request's first row, rs-manifest posts the summary as a comment on the pull request, under the line "What this pull request was about, and why". The comment can reach GitHub, so the command refuses a summary that names the plans folder or one of the files given. A further row for the same pull request names more files and takes no summary.
 
 ### rs-board — the area boards
 
@@ -175,6 +190,8 @@ python research.py dev image discard <repo>
 **Each command goes only where its user works.** Dev tools are linked into dev containers, fetch tools into containers created with rs-fetch, and `rs-web-restart` into boxes with a web app. A dev box cannot fetch, because its token reaches only its own fork.
 
 **Board moves go through one tool.** Every session makes the same moves the same way, and no script reorders the maintainer's columns. `--dry-run` shows the writes first.
+
+**The landing record is written by a command, append-only.** rs-manifest only ever adds to the end of the record, in its own section, so it cannot empty the file or change an earlier row. It refuses a record it does not recognise: a missing or empty record in a folder that already holds shipped files, or a line below its section that it did not write.
 
 **Tools refuse rather than repair.** rs-land and rs-board stop with an error naming the cause instead of rebasing, merging or guessing. The agent fixes the cause and runs the command again.
 
