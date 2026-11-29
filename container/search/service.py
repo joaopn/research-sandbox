@@ -153,6 +153,14 @@ PLAIN_SERVER = {"type": "stdio", "command": "python3", "args": ["/opt/rs-search-
 # container keeps only its route to its model provider.
 PLAIN_TIER = "plain"
 PLAIN_SIDECAR_CMD = ["python3", "/opt/rs-search-agent/tools.py", "--http"]
+# The browser tools that act outside a page, refused on every browser tier's
+# server a search lists (agent_settings; agent/managed-settings.json denies
+# them by the normal search's names — MIRROR): browser_install fetches a
+# browser binary into the sidecar, browser_file_upload and browser_drop hand
+# the sidecar's own files to a page, browser_run_code_unsafe runs code in the
+# tool server's process.
+BROWSER_DENIED_TOOLS = ("browser_install", "browser_file_upload", "browser_drop",
+                        "browser_run_code_unsafe")
 
 # --- the VPN's exits and their gateways --------------------------------------------
 # The VPN is an ordered list of exits (the host delivers them only while the
@@ -2831,6 +2839,20 @@ def agent_tools(up: dict, vpn: bool) -> str:
     return json.dumps({"mcpServers": servers}, separators=(",", ":"))
 
 
+def agent_settings(up: dict, lanes: list) -> str:
+    """The agent's per-search settings (Claude Code's --settings JSON, inline):
+    a deny rule for each of BROWSER_DENIED_TOOLS on each browser tier's server
+    in its tool list (`up`, as agent_tools takes it), whatever the server is
+    named (`browser`, or `browser-<n>` in a VPN search). A deny rule binds in
+    every permission mode, bypassPermissions included. It rides the agent's
+    environment, not a file: the agent's volume is its own to rewrite, and a
+    settings file is re-read when it changes."""
+    servers = [server_name(tier, lane["n"]) for lane in lanes for tier in TIER_NAMES]
+    deny = [f"mcp__{server}__{tool}" for server in servers if server in up
+            for tool in BROWSER_DENIED_TOOLS]
+    return json.dumps({"permissions": {"deny": deny}}, separators=(",", ":"))
+
+
 def exit_text(name: str) -> str:
     """An exit's name as the searcher's instructions write it: a JSON string
     (its quotes and backslashes escaped), its backticks written as \\u0060, so
@@ -3169,6 +3191,7 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
                "-e", f"RS_SEARCH_SEARXNG={'' if searxng_problem else 'on'}",
                "-e", f"RS_SEARCH_QUESTION={rec['prompt']}",
                "-e", f"RS_SEARCH_MCP_CONFIG={agent_tools(up, vpn)}",
+               "-e", f"RS_SEARCH_SETTINGS={agent_settings(up, lanes)}",
                "-e", f"RS_SEARCH_TIERS={' '.join(tiers_up)}",
                *env_vpn,
                "-v", f"{name}:{AGENT_VOLUME_MOUNT}",
