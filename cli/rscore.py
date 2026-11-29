@@ -2468,6 +2468,10 @@ class UpdateRequest:
     # Written live into a running project's Claude, owed to the next start of
     # a stopped one.
     block_account_links: bool | None = None
+    # The project's egress ("open" or "locked"): None = unchanged. Applied
+    # live on RS's router, on a running or a stopped project, on its own;
+    # switching to locked also cuts the connections the project has open.
+    egress: str | None = None
     # A researcher project's two switches (RESEARCH_SWITCHES): "" =
     # unchanged. Changed on their own: written into the record, and into the
     # agent's instructions at once on a running project (no restart); what
@@ -2650,6 +2654,7 @@ class UpdateRequest:
             reset=tuple(reset),
             status_bar=_status_bar_arg(kw.get("status_bar")),
             block_account_links=_account_links_arg(kw.get("block_account_links")),
+            egress=_egress_arg(kw.get("egress")),
             **_research_switch_args(kw),
             **harness,
             **vals,
@@ -2663,6 +2668,13 @@ def _status_bar_arg(v: Any, default: "bool | None" = None) -> "bool | None":
     if not isinstance(v, bool):
         raise ValidationError("the status bar switch must be true or false")
     return v
+
+
+def _egress_arg(v: Any) -> "str | None":
+    """The egress switch from an update request: "open", "locked", or None
+    when absent."""
+    e = _as_enum(Egress, v, field_name="egress", default=None)
+    return None if e is None else e.value
 
 
 def _account_links_arg(v: Any, default: "bool | None" = None) -> "bool | None":
@@ -2773,6 +2785,9 @@ class UpdateResult:
     # container's row as it now reads (_account_links_view); None when the
     # update did not touch it.
     account_links: "dict | None" = None
+    # An egress switch: the mode now applied on the router ("open" or
+    # "locked"); None when the update did not touch it.
+    egress: "str | None" = None
 
 
 @dataclass
@@ -6485,6 +6500,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # live on a running project, owed to the next start of a stopped one.
     if req.block_account_links is not None:
         return _update_account_links(req, cfg, project, container, progress)
+    # The project's egress: its own change, on the router, running or stopped.
+    if req.egress is not None:
+        return _update_egress(req, cfg, project, container, progress)
     # A researcher project's switches: their own change, the record
     # and then (running) the agent's instructions, nothing restarted.
     if req.subagents_switch or req.checks_switch or req.planner_switch:
@@ -19036,6 +19054,82 @@ def _update_status_bar(req: "UpdateRequest", cfg: "Config", project: str,  # typ
     return UpdateResult(project=project, rebuilt=False, status_bar=_status_bar_view(states))
 
 
+# conntrack -D exits 1 when nothing matched (measured, conntrack-tools 1.4.8 on
+# the router's alpine 3.20): its stderr then says this, and a range with no
+# open connection is a successful cut. Any other non-zero exit is a failure.
+CONNTRACK_NONE_DELETED = " 0 flow entries have been deleted."
+EGRESS_ROUTER_STOPPED = ("RS's router is not running, so the egress cannot be "
+                         "changed; nothing was changed")
+EGRESS_NOT_CUT = ("the egress of {project!r} is now Locked, but the connections it "
+                  "already had open were not cut ({why}); stopping and starting "
+                  "the project cuts them")
+
+
+def _update_egress(req: "UpdateRequest", cfg: "Config", project: str,  # type: ignore[name-defined]
+                   container: str, progress) -> "UpdateResult":
+    """The project's egress, switched on RS's router, alone in its request:
+    the router holds the mode (its rule record), so nothing in the project
+    restarts and a stopped project switches too. Switching to locked then
+    cuts the connections the range has open (the router lets an established
+    one through whatever the rules say); a cut that fails leaves the lock in
+    place and ends the update with an error."""
+    if _dc_replace(req, egress=None) != UpdateRequest(name=req.name):
+        raise ValidationError("change the egress on its own, not together with "
+                              "other settings")
+    if not container_running(ROUTER_CONTAINER):
+        raise ValidationError(EGRESS_ROUTER_STOPPED)
+    network = project_network_for(project)
+    if not network_exists(network):
+        raise ValidationError(f"the network of project {project!r} is missing, so its "
+                              f"egress cannot be changed; nothing was changed")
+    mode = req.egress
+    progress.step("egress", f"switching egress to {mode}")
+    apply_firewall_rules(network, mode)
+    if mode == Egress.LOCKED.value:
+        subnet = get_network_subnet(network)
+        try:
+            r = run(["docker", "exec", ROUTER_CONTAINER, "conntrack", "-D", "-s", subnet],
+                    capture_output=True)
+        except (OSError, UnicodeDecodeError) as e:
+            raise ValidationError(EGRESS_NOT_CUT.format(project=project, why=str(e)))
+        err = (r.stderr or "").strip()
+        if r.returncode != 0 and not (r.returncode == 1 and CONNTRACK_NONE_DELETED in err):
+            raise ValidationError(EGRESS_NOT_CUT.format(
+                project=project, why=err or (r.stdout or "").strip()
+                or f"exit status {r.returncode}"))
+        print(f"egress of {project!r} is now locked; connections open before the "
+              f"switch were cut.")
+    else:
+        print(f"egress of {project!r} is now open.")
+    return UpdateResult(project=project, rebuilt=False, egress=mode)
+
+
+def router_egress_mode(network: str) -> "str | None":
+    """The egress mode the router holds for a project network ("open" or
+    "locked"), read from its rule record; None when the router is not
+    running, the network does not exist, or the record cannot be read or
+    names anything else. A read for a panel: it never raises."""
+    try:
+        if not container_running(ROUTER_CONTAINER):
+            return None
+        # get_network_subnet's own read, without its die (and its error line);
+        # it fails when the network does not exist
+        r = run(["docker", "network", "inspect", network,
+                 "-f", "{{(index .IPAM.Config 0).Subnet}}"], capture_output=True)
+        subnet = (r.stdout or "").strip() if r.returncode == 0 else ""
+        if not subnet:
+            return None
+        r = run(["docker", "exec", ROUTER_CONTAINER, "cat",
+                 "/etc/sandbox/rules/" + subnet.replace("/", "_")], capture_output=True)
+        if r.returncode != 0:
+            return None
+        fields = (r.stdout or "").split()
+        mode = fields[1] if len(fields) > 1 else ""
+        return mode if mode in (Egress.OPEN.value, Egress.LOCKED.value) else None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def _status_bar_into_boxes(container: str, workspace_path: "Path", boxes: "Sequence[str]",
                            agents: "Sequence[str]", progress=None) -> None:
     """After a live Add copied `agents` into the running boxes (`boxes`: their
@@ -19912,6 +20006,7 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
         "agents_local": local, "agents_staged": staged,
         "model_in_settings": _label_is_set("container", container),
         "harness": _read_harness(ws),
+        "egress": router_egress_mode(project_network_for(req.project)),
     }
     env = _container_env(container) if running else {}
     if DEFAULT_AGENT in local:

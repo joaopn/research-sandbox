@@ -1006,10 +1006,13 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         reset=args.reset or [],
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
+        egress=args.egress,
         **{f: getattr(args, f) for f in rscore.HARNESS_FIELDS},
     )
     res = _call(rscore.update, req)
     print(f"\nproject {req.name!r} updated.")
+    if res.egress:
+        print(f"  egress: {res.egress}")
     if res.agents_added:
         print(f"  agents added: {', '.join(res.agents_added)}")
     # A model change can invalidate a stored effort (haiku accepts none); the
@@ -3587,6 +3590,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "Control, Claude in Chrome, claude.ai artifacts) for Claude "
                         "sessions started afterwards; a stopped project gets it at "
                         "its next start (on its own)")
+    u.add_argument("--egress", dest="egress", default=None, choices=("open", "locked"),
+                   help="switch the project's egress at once, running or stopped; "
+                        "switching to locked cuts its open connections (on its own)")
     _add_harness_args(u, "project")
     u.add_argument("--reset", action="append", metavar="FIELD",
                    choices=rscore.UPDATE_RESETTABLE,
