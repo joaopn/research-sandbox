@@ -39,12 +39,12 @@ COPY agent/box-render-mcp.py /usr/local/lib/rs-box/box-render-mcp.py
 LABEL research.instructions-layout=home-2
 RUN chmod +x /entrypoint.sh
 
-# Dev-lane tooling (rs-wt, rs-land, rs-board, rs-docs) — in RS's folder, deliberately
+# Dev-lane tooling (rs-wt, rs-land, rs-board, rs-manifest, rs-docs) — in RS's folder, deliberately
 # OFF PATH (command-relevance): only a dev-preset box gets them symlinked to
 # /usr/local/bin (rs-sandbox's _link_box_commands, at the box's docker run);
 # on other boxes the files are inert and invisible to tab-completion.
-COPY container/dev/rs-wt container/dev/rs-land container/dev/rs-board /usr/local/lib/rs/
-RUN chmod +x /usr/local/lib/rs/rs-wt /usr/local/lib/rs/rs-land /usr/local/lib/rs/rs-board
+COPY container/dev/rs-wt container/dev/rs-land container/dev/rs-board container/dev/rs-manifest /usr/local/lib/rs/
+RUN chmod +x /usr/local/lib/rs/rs-wt /usr/local/lib/rs/rs-land /usr/local/lib/rs/rs-board /usr/local/lib/rs/rs-manifest
 # rs-docs (a repository's docs site: init, check, build) and the site files it
 # finds beside its own resolved path (Docker copies a folder's contents, so the
 # destination names the folder).

@@ -17728,7 +17728,7 @@ RS_COMMANDS_UNREADABLE = (
 # straight into /usr/local/bin (rs-worker, rs-role-mcp, rs-sandbox, and the
 # fetch tools, RS_FETCH_LINKS, for a container that fetches itself). A MIRROR of
 # rs_sandbox.BOX_LINKS (pinned).
-RS_DEV_LINKS = ("rs-wt", "rs-land", "rs-board", "rs-docs")
+RS_DEV_LINKS = ("rs-wt", "rs-land", "rs-board", "rs-manifest", "rs-docs")
 RS_WEB_LINKS = ("rs-web-restart",)
 # Why a typed command is not linked when its file is not in the container's
 # image (an image built before RS shipped that command). It can reach a

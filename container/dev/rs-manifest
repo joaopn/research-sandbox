@@ -1,0 +1,615 @@
+#!/opt/conda/bin/python
+"""rs-manifest — write the landing record: one row per landed pull request.
+
+The record is MANIFEST.md in the project memory's shipped-plans folder
+(<workspace>/PLAN/DONE, the workspace being RS_WORKSPACE or /workspace). The
+agent moves the plans and tests a pull request shipped into that folder
+itself; this command then names them in one row, beside the pull request's
+number, landing date and commit subjects read from Gitea, and the agent's own
+summary of what the pull request was about and why.
+
+Subcommands:
+  add <pr> [<name> ...]   append one row for the landed pull request <pr>,
+                          naming the entries <name> (files or folders
+                          directly in PLAN/DONE; nothing is moved). The
+                          summary is read from standard input (a heredoc),
+                          and is required for a pull request's first row:
+                            rs-manifest add 42 MY_PLAN.md my_test.sh <<'EOF'
+                            What the pull request changed for the person
+                            using the software, and what motivated it.
+                            EOF
+                          After a first row the summary is also posted as a
+                          comment on the pull request, so it names no file of
+                          the project memory and carries no secret or
+                          personal detail; a summary that contains PLAN/ or
+                          one of the names given is refused. A further row
+                          for the same pull request names more entries and
+                          takes no summary. `add <pr>` with no names and
+                          nothing on standard input, once the pull request
+                          has its row, writes nothing and posts the comment
+                          when it is missing.
+  check                   list every landed pull request of the fork and
+                          every entry of PLAN/DONE that no row names; exit 1
+                          when there is any.
+
+The record is only ever appended to, in one write, under a lock on the
+folder: the command writes its own section at the end of the file (heading,
+table header, rows) and never changes a byte above it. Hand-written lines
+belong above that section; a line below its heading that is not one of its
+own refuses. A record that is missing or empty while the folder already holds
+shipped files refuses (restore it from a copy) instead of starting a new one.
+
+Exit codes: 0 done / clean; 1 refused, or check found something; 2 could not
+run (no dev wiring, Gitea unreachable or answering an error, no PLAN/DONE).
+
+Wiring resolution (mirrors rs-land):
+  - dev BOX: GITEA_URL/GITEA_TOKEN/GITEA_USER/REPO_NAME arrive as container
+    env — used as-is.
+  - dev PROJECT (supervisor): the agent_user-bearing row of the host-staged
+    /workspace/.orchestrator/dev-gitea.json + its token file under
+    ~/.dev-tokens/ (never the row's active-fork `user`).
+
+No git subprocess anywhere. The token travels ONLY as the Authorization
+header — never argv, never inside a URL, never in output.
+
+Standalone by design: image-baked into both dev surfaces (in
+/usr/local/lib/rs, linked onto PATH in a dev project and a dev box), so it
+cannot import cli/ modules — the constants below carry their locksteps.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import stat
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+# MIRROR-PAIR LOCKSTEP (seven-way now): the shared-Gitea base URL every dev
+# surface talks to. cli/gitea.py GITEA_CONTAINER + GITEA_INNER_PORT,
+# cli/rs_sandbox.py DEV_GITEA_URL, rs-wt's GITEA_ORIGIN_PREFIX, and rs-land's,
+# rs-board's and rs-docs' DEV_GITEA_URL — this file is image-baked standalone
+# and cannot import any of them.
+DEV_GITEA_URL = "http://rs-gitea:3000"
+
+# Quick-call bound, mirroring cli/gitea.py API_TIMEOUT_S (the dev lane's
+# established bound for metadata GET/POSTs against the always-local gitea;
+# rs-land and rs-board carry the same).
+API_TIMEOUT_S = 15
+
+# Gitea's page size for list routes (rs-board's PAGE): stock Gitea's
+# MAX_RESPONSE_ITEMS, which the RS-provisioned shared Gitea keeps.
+PAGE = 50
+
+# Refusal messages quote gitea's own error detail — bounded so a pathological
+# body cannot flood the terminal (rs-land's bound).
+_DETAIL_MAX_CHARS = 300
+
+RECORD = "MANIFEST.md"
+# The command's own section starts at this exact whole line; everything from
+# it to the end of the file is the command's.
+SECTION_HEADING = ("## Landed pull requests (rows below are written by "
+                   "rs-manifest; never edit below this line)")
+TABLE_HEADER = "| Pull request | Landed | What and why | Commit subjects | Files |"
+TABLE_SEPARATOR = "|---|---|---|---|---|"
+ROW_PREFIX = "| PR #"
+NONE_CELL = "—"
+# The first line of the comment posted on a pull request after its first row.
+COMMENT_HEADING = ("**What this pull request was about, and why** "
+                   "(written by rs-manifest)")
+
+# Characters a name may not hold: they would break the row's cells or links.
+_NAME_FORBIDDEN = set("|[]()")
+# A `|` with no backslash before it ends a cell.
+_CELL_SPLIT = re.compile(r"(?<!\\)\|")
+_LINK = re.compile(r"\[[^\]]*\]\(([^)]*)\)")
+_ROW_PR = re.compile(r"PR #(\d+)")
+# In hand-written text above the section: PR #<n> / PRs #<n>, no digit after.
+_TEXT_PR = re.compile(r"PRs? #(\d+)(?!\d)")
+
+# Filled by resolve_wiring() before any API call: url, token, user, repo.
+_WIRING = {}
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"rs-manifest: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def cannot_run(msg: str) -> None:
+    die(msg, 2)
+
+
+class Unreachable(Exception):
+    """Network-level failure — no HTTP status. Distinct from an answered
+    error by construction: an unverifiable state must never read as a 404
+    (absent) or as a refusal."""
+
+
+def resolve_wiring() -> None:
+    """Box env first, else the supervisor's staged wiring (rs-land's
+    resolution, mirrored; every failure here is exit 2)."""
+    token = os.environ.get("GITEA_TOKEN") or ""
+    if token:
+        url = os.environ.get("GITEA_URL") or ""
+        user = os.environ.get("GITEA_USER") or ""
+        repo = os.environ.get("REPO_NAME") or ""
+        if not (url and user and repo):
+            cannot_run("GITEA_URL/GITEA_USER/REPO_NAME must be set alongside "
+                       "GITEA_TOKEN")
+        _WIRING.update(url=url, token=token, user=user, repo=repo)
+        return
+    dev_json = workspace() / ".orchestrator" / "dev-gitea.json"
+    if not dev_json.is_file():
+        cannot_run(f"no dev wiring ({dev_json} missing): this container is "
+                   f"not a dev project or dev box, or its dev wiring was never "
+                   f"staged; on a dev project, ask the operator to restart it "
+                   f"(Stop, then Start, on the project's row in the sidebar), "
+                   f"which stages the wiring again")
+    try:
+        data = json.loads(dev_json.read_text())
+    except (OSError, ValueError) as e:
+        cannot_run(f"cannot read dev wiring: {e}")
+    # Rows without an agent_user are box-only repos — OTHER containers'
+    # wiring, where this project's agent has no identity.
+    rows = [r for r in (data.get("repos") or [])
+            if isinstance(r, dict) and r.get("repo") and r.get("agent_user")]
+    if not rows:
+        cannot_run("this project's own agent works no repository (its dev "
+                   "wiring names none for it): this is not a dev project; if "
+                   "one of its dev boxes works the repository, run this inside "
+                   "that box")
+    row = rows[0]
+    token_base = row.get("token_file") or row["agent_user"] + ".token"
+    token_file = Path.home() / ".dev-tokens" / token_base
+    try:
+        token = token_file.read_text().strip()
+    except OSError:
+        token = ""
+    if not token:
+        cannot_run(f"token missing at {token_file}: this project's dev-lane "
+                   f"access token is not staged; ask the operator to restart "
+                   f"the project (Stop, then Start, on the project's row in the "
+                   f"sidebar), which stages it again")
+    _WIRING.update(url=DEV_GITEA_URL, token=token,
+                   user=row["agent_user"], repo=row["repo"])
+
+
+def workspace() -> Path:
+    return Path(os.environ.get("RS_WORKSPACE") or "/workspace")
+
+
+def api(method: str, path: str, body=None, params=None):
+    """One JSON API call -> (status, parsed-body-or-None). Answered HTTP
+    errors return their status (with the parsed error body); network-level
+    failures raise Unreachable. The token rides the Authorization header
+    ONLY."""
+    url = _WIRING["url"].rstrip("/") + "/api/v1" + path
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    payload = json.dumps(body).encode() if body is not None else None
+    headers = {"Authorization": "token " + _WIRING["token"]}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=payload, method=method,
+                                 headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=API_TIMEOUT_S) as resp:
+            status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except (urllib.error.URLError, OSError) as e:
+        reason = getattr(e, "reason", None) or e
+        raise Unreachable(f"{method} {path}: {reason}") from None
+    try:
+        return status, json.loads(raw) if raw.strip() else None
+    except ValueError:
+        return status, None
+
+
+def detail_of(data, status: int) -> str:
+    """Gitea's own error detail, bounded, for refusal messages."""
+    msg = data.get("message") if isinstance(data, dict) else None
+    text = str(msg) if msg else "no detail"
+    return f"HTTP {status}: {text[:_DETAIL_MAX_CHARS]}"
+
+
+def get_ok(path: str, params=None):
+    """A GET that must answer 200; anything else cannot run (exit 2)."""
+    try:
+        status, data = api("GET", path, params=params)
+    except Unreachable as e:
+        cannot_run(f"gitea unreachable ({e})")
+    if status != 200:
+        cannot_run(f"GET {path} failed ({detail_of(data, status)})")
+    return data
+
+
+def paged(path: str, params=None) -> list:
+    """Every page of a Gitea list route: the last page is an empty list; a
+    short page is also the last (rs-board's paging)."""
+    out, page = [], 1
+    while True:
+        chunk = get_ok(path, dict(params or {}, limit=PAGE, page=page))
+        if not isinstance(chunk, list):
+            cannot_run(f"GET {path} did not answer a list")
+        if not chunk:
+            return out
+        out.extend(chunk)
+        if len(chunk) < PAGE:
+            return out
+        page += 1
+
+
+# ---------------------------------------------------------------- the record
+def norm_name(name: str) -> str:
+    if name.startswith("./"):
+        name = name[2:]
+    return name.rstrip("/")
+
+
+def split_cells(line: str) -> list:
+    """A row's cells, split on `|` with no backslash before it (the leading
+    and trailing empties dropped)."""
+    parts = _CELL_SPLIT.split(line.rstrip())
+    return [p.strip() for p in parts[1:-1]]
+
+
+def unescape(cell: str) -> str:
+    return cell.replace("\\|", "|")
+
+
+class Record:
+    """The record read in two parts: the text above the command's section,
+    and the section's rows read by their cells."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.exists = False
+        self.size = 0
+        self.raw = b""
+        self.above = ""          # everything before the section heading
+        self.has_section = False
+        self.rows = []           # (pr, summary cell, [names]) in file order
+
+    def load(self, refuse) -> "Record":
+        """Read the record; `refuse(msg)` is called for anything this
+        command cannot read as its own."""
+        try:
+            st = os.lstat(self.path)
+        except FileNotFoundError:
+            return self
+        except OSError as e:
+            refuse(f"cannot read the record {self.path}: {e}")
+        if not stat.S_ISREG(st.st_mode):
+            refuse(f"the record {self.path} is not a regular file (a link, a "
+                   f"folder or something else): this command reads and "
+                   f"appends to a plain file only; put the real record there")
+        self.exists = True
+        try:
+            with open(self.path, "rb") as f:
+                self.raw = f.read()
+        except OSError as e:
+            refuse(f"cannot read the record {self.path}: {e}")
+        self.size = len(self.raw)
+        try:
+            text = self.raw.decode("utf-8")
+        except UnicodeDecodeError as e:
+            refuse(f"the record {self.path} is not UTF-8 text (byte "
+                   f"{e.start}): fix that byte by hand, above the command's "
+                   f"section, and run this again")
+        lines = text.split("\n")
+        try:
+            start = lines.index(SECTION_HEADING)
+        except ValueError:
+            self.above = text
+            return self
+        self.has_section = True
+        self.above = "\n".join(lines[:start])
+        for i, line in enumerate(lines[start:], start=start + 1):
+            if line.strip() == "" or line in (SECTION_HEADING, TABLE_HEADER,
+                                              TABLE_SEPARATOR):
+                continue
+            if not line.startswith(ROW_PREFIX):
+                refuse(f"line {i} of {self.path} is below the heading of "
+                       f"rs-manifest's section but is not one of its rows: "
+                       f"{line[:_DETAIL_MAX_CHARS]!r}; only the command "
+                       f"writes there, so move that line above the heading "
+                       f"by hand and run this again")
+            cells = split_cells(line)
+            m = _ROW_PR.fullmatch(cells[0]) if cells else None
+            if len(cells) < 5 or not m or not line.rstrip().endswith("|"):
+                refuse(f"line {i} of {self.path} starts like a row of "
+                       f"rs-manifest's section but cannot be read as one: "
+                       f"{line[:_DETAIL_MAX_CHARS]!r}; restore the row the "
+                       f"command wrote, or move the line above the heading")
+            # The names cell: the text between the row's last two `|`
+            # (a name cannot hold `|`, whatever the summary holds).
+            last = line.rstrip().rsplit("|", 2)[1]
+            names = [norm_name(t) for t in _LINK.findall(last)]
+            self.rows.append((int(m.group(1)), cells[2], names))
+        return self
+
+    def rows_for(self, pr: int) -> list:
+        return [r for r in self.rows if r[0] == pr]
+
+
+# ---------------------------------------------------------------- add
+def read_summary() -> str:
+    """Standard input, read only when it is not a terminal, decoded as strict
+    UTF-8. Returns the raw text ('' when there is none)."""
+    if sys.stdin is None:
+        return ""
+    try:
+        if sys.stdin.isatty():
+            return ""
+        data = sys.stdin.buffer.read()
+    except (OSError, ValueError):
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        die(f"standard input is not UTF-8 text (byte {e.start}): give the "
+            f"summary as UTF-8 text, for instance in a heredoc")
+
+
+def check_name(name: str, done: Path) -> None:
+    if name in ("", ".", "..") or "/" in name:
+        die(f"{name!r} is not the name of an entry directly in {done}: give "
+            f"each file or folder by its bare name (no path, no trailing /)")
+    if name == RECORD:
+        die(f"{RECORD} is the record itself, not a shipped file: name only "
+            f"the plans and tests the pull request shipped")
+    bad = sorted({c for c in name if c in _NAME_FORBIDDEN or c.isspace()})
+    if bad:
+        shown = ", ".join(repr(c) for c in bad)
+        die(f"{name!r} contains {shown}: a name with a |, a bracket, a "
+            f"parenthesis or white space would break the row's link; rename "
+            f"the entry in {done} and run this again")
+    if not os.path.lexists(done / name):
+        die(f"{name!r} is not in {done}: move the file or folder there first "
+            f"(this command moves nothing), then run this again")
+
+
+def names_in(text: str, names: list) -> list:
+    """The given names that appear in text as a whole word."""
+    hits = []
+    for n in names:
+        if re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", text):
+            hits.append(n)
+    return hits
+
+
+def link_of(name: str, done: Path) -> str:
+    if os.path.isdir(done / name):
+        return f"[{name}/]({name}/)"
+    return f"[{name}]({name})"
+
+
+def post_comment(pr: int, summary: str) -> bool:
+    repo_path = f"/repos/{_WIRING['user']}/{_WIRING['repo']}"
+    body = COMMENT_HEADING + "\n\n" + summary
+    try:
+        status, data = api("POST", f"{repo_path}/issues/{pr}/comments",
+                           {"body": body})
+    except Unreachable as e:
+        print(f"rs-manifest: gitea unreachable while posting the comment "
+              f"({e})", file=sys.stderr)
+        return False
+    if status not in (200, 201):
+        print(f"rs-manifest: posting the comment failed "
+              f"({detail_of(data, status)})", file=sys.stderr)
+        return False
+    print(f"posted the summary as a comment on PR #{pr}")
+    return True
+
+
+def verb_add(pr: int, names: list) -> int:
+    resolve_wiring()
+    done = workspace() / "PLAN" / "DONE"
+    if not done.is_dir():
+        cannot_run(f"{done} does not exist: the project memory's shipped-plans "
+                   f"folder is not set up; create it, move the shipped plans "
+                   f"into it, and run this again")
+    # The lock is the folder itself (no lock file appears in it), held until
+    # the process exits.
+    lock_fd = os.open(done, os.O_RDONLY)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+    raw_summary = read_summary()
+    summary = " ".join(raw_summary.split())
+
+    seen = set()
+    for n in names:
+        check_name(n, done)
+        if n in seen:
+            die(f"{n!r} is given twice: name each entry once")
+        seen.add(n)
+
+    record = Record(done / RECORD).load(die)
+    if record.size == 0:
+        others = sorted(set(os.listdir(done)) - {RECORD} - set(names))
+        if others:
+            state = "empty" if record.exists else "missing"
+            die(f"the record {record.path} is {state} while {done} already "
+                f"holds {len(others)} other entries (for instance "
+                f"{others[0]!r}): a record was lost; restore it from a copy, "
+                f"then run this again (this command never starts a new record "
+                f"over shipped files)")
+
+    earlier = record.rows_for(pr)
+    for _, _, row_names in earlier:
+        for n in names:
+            if n in row_names:
+                die(f"{n!r} is already named for PR #{pr} by a row of the "
+                    f"record: give only the entries not recorded yet")
+
+    if earlier:
+        if summary:
+            die(f"PR #{pr} already has its row, and a further row takes no "
+                f"summary: run this again with nothing on standard input")
+    else:
+        if not summary:
+            die(f"PR #{pr} has no row yet, and its first row needs a summary "
+                f"on standard input (a heredoc): two or three sentences on "
+                f"what the pull request changed for the person using the "
+                f"software, and what motivated it")
+        if "PLAN/" in summary:
+            die("the summary contains 'PLAN/': it is posted on the pull "
+                "request, where files of the project memory are never named; "
+                "describe what changed without naming them")
+        hits = names_in(summary, names)
+        if hits:
+            die(f"the summary names {', '.join(repr(h) for h in hits)}: it is "
+                f"posted on the pull request, where files of the project "
+                f"memory are never named; describe what changed without "
+                f"naming them")
+
+    # Gitea: the pull request landed, and its commits.
+    user, repo = _WIRING["user"], _WIRING["repo"]
+    repo_path = f"/repos/{user}/{repo}"
+    try:
+        status, pr_data = api("GET", f"{repo_path}/pulls/{pr}")
+    except Unreachable as e:
+        cannot_run(f"gitea unreachable ({e})")
+    if status == 404:
+        die(f"PR #{pr} not found on {user}/{repo}: check the number")
+    if status != 200 or not isinstance(pr_data, dict):
+        cannot_run(f"PR #{pr} lookup failed ({detail_of(pr_data, status)})")
+    if not pr_data.get("merged"):
+        if (pr_data.get("state") or "") == "open":
+            die(f"PR #{pr} is open, not landed: land it with rs-land first, "
+                f"then run this again")
+        die(f"PR #{pr} was closed without landing: only landed pull requests "
+            f"get a row")
+    merged_at = str(pr_data.get("merged_at") or "")
+    landed = merged_at.split("T", 1)[0]
+    if not landed:
+        cannot_run(f"Gitea reports PR #{pr} merged but gives no merged_at")
+    commits = paged(f"{repo_path}/pulls/{pr}/commits")
+    if not commits:
+        die(f"Gitea returns no commit for PR #{pr}: a row records the "
+            f"commit subjects that landed, and there are none to record")
+
+    if earlier and not names:
+        print(f"PR #{pr} already has its row; nothing written to the record")
+        return bare_repeat(pr, earlier[0][1])
+
+    subjects = []
+    for c in commits:
+        msg = str(((c or {}).get("commit") or {}).get("message") or "")
+        first = msg.splitlines()[0] if msg else ""
+        subjects.append(first.replace("|", "\\|"))
+    files = ("<br>".join(link_of(n, done) for n in names)
+             if names else NONE_CELL)
+    what = summary.replace("|", "\\|") if not earlier else NONE_CELL
+    row = (f"| PR #{pr} | {landed} | {what} | {'<br>'.join(subjects)} "
+           f"| {files} |")
+
+    text = ""
+    if record.raw and not record.raw.endswith(b"\n"):
+        text += "\n"
+    if not record.has_section:
+        text += f"\n{SECTION_HEADING}\n\n{TABLE_HEADER}\n{TABLE_SEPARATOR}\n"
+    text += row + "\n"
+    data = text.encode("utf-8")
+    # Append mode only, one write: the bytes already in the record are never
+    # rewritten.
+    with open(record.path, "ab", buffering=0) as f:
+        written = f.write(data)
+    if written != len(data):
+        die(f"only {written} of {len(data)} bytes reached the record "
+            f"{record.path}: its last line is incomplete; finish it by hand "
+            f"from the row printed here:\n{row}")
+    after = os.path.getsize(record.path)
+    print(row)
+    print(f"record {record.path}: {record.size} bytes before, {after} after")
+
+    if earlier:
+        return 0
+    if not post_comment(pr, summary):
+        die(f"the row is written but the comment is not: run "
+            f"`rs-manifest add {pr}` with nothing on standard input to post "
+            f"it")
+    return 0
+
+
+def bare_repeat(pr: int, first_summary_cell: str) -> int:
+    """The one path that posts a missing comment: none by the wiring's own
+    user starts with the comment's heading."""
+    repo_path = f"/repos/{_WIRING['user']}/{_WIRING['repo']}"
+    # The comments route returns every comment whatever page is asked
+    # (rs-board reads it the same way), so one call.
+    comments = get_ok(f"{repo_path}/issues/{pr}/comments")
+    for c in comments or []:
+        login = ((c or {}).get("user") or {}).get("login")
+        if login == _WIRING["user"] and \
+                str(c.get("body") or "").startswith(COMMENT_HEADING):
+            print(f"PR #{pr} already carries the comment")
+            return 0
+    if not post_comment(pr, unescape(first_summary_cell)):
+        die(f"the comment is still missing: run `rs-manifest add {pr}` with "
+            f"nothing on standard input again")
+    return 0
+
+
+# ---------------------------------------------------------------- check
+def verb_check() -> int:
+    resolve_wiring()
+    done = workspace() / "PLAN" / "DONE"
+    if not done.is_dir():
+        cannot_run(f"{done} does not exist: the project memory's shipped-plans "
+                   f"folder is not set up")
+    record = Record(done / RECORD).load(die)
+
+    named_prs = {r[0] for r in record.rows}
+    named_prs |= {int(n) for n in _TEXT_PR.findall(record.above)}
+    named = {n for r in record.rows for n in r[2]}
+    named |= {norm_name(t) for t in _LINK.findall(record.above)}
+
+    user, repo = _WIRING["user"], _WIRING["repo"]
+    pulls = paged(f"/repos/{user}/{repo}/pulls", {"state": "closed"})
+    landed = sorted(p["number"] for p in pulls
+                    if isinstance(p, dict) and p.get("merged"))
+    missing_prs = [n for n in landed if n not in named_prs]
+    entries = sorted(set(os.listdir(done)) - {RECORD})
+    missing_entries = [e for e in entries if e not in named]
+
+    print(f"{len(landed)} landed pull requests, {len(entries)} entries in "
+          f"{done}")
+    if missing_prs:
+        print(f"landed pull requests with no row ({len(missing_prs)}): "
+              + ", ".join(f"#{n}" for n in missing_prs))
+    if missing_entries:
+        print(f"entries no row names ({len(missing_entries)}):")
+        for e in missing_entries:
+            print(f"  {e}")
+    if missing_prs or missing_entries:
+        return 1
+    print("every landed pull request has its row and every entry is named")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="rs-manifest", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="verb", required=True)
+    p = sub.add_parser("add", help="append a row for a landed pull request "
+                       "(the summary on standard input)")
+    p.add_argument("pr", type=int, help="the landed PR's number on your fork")
+    p.add_argument("names", nargs="*",
+                   help="entries directly in PLAN/DONE the PR shipped")
+    sub.add_parser("check", help="list landed PRs and entries with no row")
+    a = ap.parse_args(argv)
+    if a.verb == "add":
+        return verb_add(a.pr, a.names)
+    return verb_check()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

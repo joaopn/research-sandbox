@@ -40,9 +40,10 @@ RUN cp -a /home/research /etc/research-skel
 # discovered clone's origin remote must be the shared Gitea. rs-land
 # (approval-gated landing: archive tag -> ff-only merge -> branch delete) and
 # rs-board (the per-area kanban boards on the shared Gitea) exit with a remedy
-# when no dev wiring is staged.
-COPY container/dev/rs-wt container/dev/rs-land container/dev/rs-board /usr/local/lib/rs/
-RUN chmod +x /usr/local/lib/rs/rs-wt /usr/local/lib/rs/rs-land /usr/local/lib/rs/rs-board
+# when no dev wiring is staged, as does rs-manifest (the landing record in the
+# project memory's shipped-plans folder, one row per landed pull request).
+COPY container/dev/rs-wt container/dev/rs-land container/dev/rs-board container/dev/rs-manifest /usr/local/lib/rs/
+RUN chmod +x /usr/local/lib/rs/rs-wt /usr/local/lib/rs/rs-land /usr/local/lib/rs/rs-board /usr/local/lib/rs/rs-manifest
 # rs-docs (a repository's docs site: init, check, build) and the site files it
 # finds beside its own resolved path (Docker copies a folder's contents, so the
 # destination names the folder).
