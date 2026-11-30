@@ -42,8 +42,8 @@ once the inner Docker answers), and does two things:
     it starts.
 
 `service.py put NAME` / `drop NAME` (the host, over `docker exec -i`) write or
-remove one of the files the host hands over (settings, token, VPN
-configuration) in RUN_DIR;
+remove one of the files the host hands over (settings, token, provider API
+keys, VPN configuration) in RUN_DIR;
 `service.py admin status|clear|ensure|vpn|vpn-apply|list|test`, `admin
 vpn-renew FINGERPRINT` (an exit's, exit_fingerprint) and `admin view|stop ID` ask
 the running server from inside the container (the admin routes answer
@@ -108,7 +108,15 @@ TOKEN_PATH = os.path.join(RUN_DIR, "claude.env")
 # The VPN configuration (search.VPN_FILE_NAME — MIRROR): its keys reach only
 # the VPN gateway container, over `docker exec` stdin.
 VPN_PATH = os.path.join(RUN_DIR, "vpn.json")
-DELIVERED = ("settings.json", "claude.env", "vpn.json")
+# The operator's provider API keys (search.PROVIDERS_FILE_NAME — MIRROR): an
+# env file of one line, PROVIDERS_ENV (search.provider_keys_env writes it,
+# agent/tools.py reads it), with each keyed provider's name, hosts and where
+# its key goes; handed to each search's plain tier through `--env-file`, never
+# on a command line. Absent while no key is stored.
+PROVIDERS_PATH = os.path.join(RUN_DIR, "provider-keys.env")
+PROVIDERS_ENV = "RS_SEARCH_PROVIDERS"          # search.PROVIDERS_ENV
+PROVIDERS_VERSION = 1                          # search.PROVIDER_KEYS_VERSION
+DELIVERED = ("settings.json", "claude.env", "vpn.json", "provider-keys.env")
 CLAUDE_DIST = "/opt/agent-dist/claude"        # search.SERVICE_AGENT_DIST + /claude
 STATE_DIR = "/var/lib/rs-search"              # this container's own disk
 SEARXNG_DIR = os.path.join(STATE_DIR, "searxng")
@@ -630,6 +638,57 @@ def vpn_on() -> bool:
 
 VPN_OFF = ("the VPN version of the search service is off: the operator turns it on and "
            "adds a VPN exit on the Search page")
+
+
+PROVIDERS_UNREADABLE = ("the provider API keys the host handed the search service "
+                        "cannot be read; the operator stores them again on the Search "
+                        "page (Settings → Provider API keys)")
+
+
+def keyed_providers() -> list | None:
+    """The providers the host delivered a key for, as [(name, [host, …])], in
+    the host's order ([] when no key is delivered); None when the file is
+    there but not the one line the host writes. Never returns a key."""
+    try:
+        with open(PROVIDERS_PATH, "rb") as f:
+            raw = f.read(DELIVERY_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+    try:
+        text = raw.decode("ascii")
+        key, sep, value = text.rstrip("\n").partition("=")
+        if key != PROVIDERS_ENV or not sep or "\n" in value:
+            return None
+        data = json.loads(value)
+        if not (isinstance(data, dict) and data.get("version") == PROVIDERS_VERSION
+                and not isinstance(data.get("version"), bool)
+                and isinstance(data.get("providers"), list) and data["providers"]):
+            return None
+        out = []
+        for p in data["providers"]:
+            if not (isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"]
+                    and isinstance(p.get("hosts"), list) and p["hosts"]
+                    and all(isinstance(h, str) and site_of(h) == h for h in p["hosts"])):
+                return None
+            out.append((p["name"], list(p["hosts"])))
+        return out
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+
+
+def keys_note(providers: list) -> str:
+    """What the searcher is told about the providers with a key (by name and
+    host only, never the key), appended to its instructions by run.sh."""
+    names = "; ".join(f"{name} ({', '.join(hosts)})" for name, hosts in providers)
+    return ("Provider API keys: the operator stored an API key for each of these "
+            "providers: " + names + ". Every https request the plain tier's tools make "
+            "to their hosts (the scholarly database tools and the page fetch) carries "
+            "its provider's key (RS adds it; you never see it or send it yourself), so "
+            "they get the keyed budget instead of the small one shared by every keyless "
+            "caller; a page opened in a browser carries no key. Prefer these providers, "
+            "through the plain tier, where they serve the question.")
 
 
 def token_present() -> bool:
@@ -2684,7 +2743,8 @@ def _kb_start_ok(st, kind: str) -> bool:
 def _kb_shape_ok(data) -> bool:
     """The store as the service writes it: its version, keys, ids (unique
     across the inbox and the rules), times, sites and texts. A site's `hits`
-    is absent from an entry written before hits were counted (it reads as 0)."""
+    is absent from an entry written before hits were counted, and its
+    `refused_429` from one written before those were (each reads as 0)."""
     if not (isinstance(data, dict) and set(data) == {"version", "inbox", "rules", "sites"}
             and data["version"] == KB_VERSION and not isinstance(data["version"], bool)
             and isinstance(data["inbox"], list) and isinstance(data["rules"], list)
@@ -2705,8 +2765,9 @@ def _kb_shape_ok(data) -> bool:
     if len(set(ids)) != len(ids):
         return False
     return all(site_of(site) == site and isinstance(e, dict)
-               and set(e) - {"hits"} == {"normal", "vpn", "tried"}
+               and set(e) - {"hits", "refused_429"} == {"normal", "vpn", "tried"}
                and isinstance(e["tried"], bool) and _is_count(e.get("hits", 0))
+               and _is_count(e.get("refused_429", 0))
                and all(_kb_start_ok(e[k], k) for k in KB_KINDS)
                for site, e in data["sites"].items())
 
@@ -2768,16 +2829,17 @@ class AgentKB:
 
     @staticmethod
     def _starts(d: dict, site: str) -> dict:
-        """A site's starts, whether it was tried, and its hits (the searches
-        that touched it; 0 for a site known only from rules or the inbox, or
-        an entry written before hits were counted)."""
+        """A site's starts, whether it was tried, its hits (the searches
+        that touched it) and how many searches it refused with HTTP 429 (each
+        0 for a site known only from rules or the inbox, or an entry written
+        before it was counted)."""
         e = d["sites"].get(site) or {"normal": None, "vpn": None, "tried": False}
         return {"normal": e["normal"], "vpn": e["vpn"], "tried": e["tried"],
-                "hits": e.get("hits", 0)}
+                "hits": e.get("hits", 0), "refused_429": e.get("refused_429", 0)}
 
     def overview(self) -> dict:
         """search_kb: the inbox (newest first) and every site the store
-        knows, with its counts (rules, pending, hits) and starts."""
+        knows, with its counts (rules, pending, hits, refused_429) and starts."""
         with self.lock:
             if self.error:
                 return {"inbox": [], "sites": [], "error": self.error}
@@ -2906,15 +2968,16 @@ class AgentKB:
                           ensure_ascii=False, separators=(",", ":")).encode()
 
     def learn(self, rec: dict, suggestions: list[dict], successes: dict, tried: set,
-              touched: set) -> None:
+              touched: set, refused_429: set) -> None:
         """At a search's end: its suggestions into the inbox (newest first,
         each with the search's question, asker and whether it was a VPN
         search), its successes as the starts of its kind (clearing `tried`),
         the sites it tried without a source as tried (only those with no
-        start of its kind), and one hit on every site it touched. A damaged
+        start of its kind), one hit on every site it touched, and one more
+        search refused with HTTP 429 on every site in `refused_429`. A damaged
         store keeps nothing (logged); a failed save is logged, and the store
         keeps it for the next save."""
-        if not (suggestions or successes or tried or touched):
+        if not (suggestions or successes or tried or touched or refused_429):
             return
         kind = "vpn" if rec["vpn"] else "normal"
         asker = (OPERATOR_ASKER if rec["project"] == OPERATOR_PROJECT
@@ -2930,10 +2993,13 @@ class AgentKB:
             for s in suggestions:
                 d["inbox"].insert(0, {"id": secrets.token_hex(8), **s, "suggested_at": now,
                                       "from": dict(frm)})
-            blank = {"normal": None, "vpn": None, "tried": False, "hits": 0}
+            blank = {"normal": None, "vpn": None, "tried": False, "hits": 0, "refused_429": 0}
             for site in touched:
                 e = d["sites"].setdefault(site, dict(blank))
                 e["hits"] = e.get("hits", 0) + 1
+            for site in refused_429:
+                e = d["sites"].setdefault(site, dict(blank))
+                e["refused_429"] = e.get("refused_429", 0) + 1
             for site, start in successes.items():
                 e = d["sites"].setdefault(site, dict(blank))
                 e[kind] = start
@@ -2950,7 +3016,7 @@ class AgentKB:
             log(f"search {rec['id']}: {problem}")
         log(f"search {rec['id']}: agent kb: {len(suggestions)} suggestions, "
             f"{len(successes)} starts, {len(tried - set(successes))} sites tried, "
-            f"{len(touched)} sites hit")
+            f"{len(touched)} sites hit, {len(refused_429)} refused with HTTP 429")
 
 
 KB = AgentKB()
@@ -3048,6 +3114,37 @@ def site_calls(trace_raw: bytes | None, stream_calls: list[dict], exits) -> list
             calls.append((c["ts"], c["tier"], c.get("exit"), c["target"], c["outcome"]))
     calls.sort(key=lambda c: c[0])
     return calls
+
+
+# The HTTP status of "too many requests": a site's refusal that a provider API
+# key lifts when the site is one of cli/search.py PROVIDERS' hosts.
+TOO_MANY_REQUESTS = 429
+# RS's own plain-tier tools that call one site's API (agent/tools.py): a call's
+# status counts under that API's site, as the trace names the tool and its
+# query, not the host. By tool-name prefix, so every OpenAlex tool counts.
+API_TOOL_SITES = (("openalex_", "api.openalex.org"),)
+
+
+def refused_429_sites(trace_raw: bytes | None) -> set:
+    """The sites that refused this search at least once with HTTP 429, from
+    its trace: a page fetch's site, and API_TOOL_SITES' site for RS's own API
+    tools. The trace is the agent's volume: every line is checked."""
+    sites: set = set()
+    for line in (trace_raw or b"").decode("utf-8", "replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not (isinstance(ev, dict) and isinstance(ev.get("tool"), str)
+                and not isinstance(ev.get("status"), bool)
+                and ev.get("status") == TOO_MANY_REQUESTS):
+            continue
+        site = (_url_site(ev.get("target")) if ev["tool"] == "fetch_page"
+                else next((s for prefix, s in API_TOOL_SITES
+                           if ev["tool"].startswith(prefix)), None))
+        if site:
+            sites.add(site)
+    return sites
 
 
 def _address_key(url: str) -> str:
@@ -3375,7 +3472,8 @@ def _sidecar_answers(address: str) -> bool:
     return ok
 
 
-def start_sidecars(rec: dict, labels: list[str], lanes: list[dict]) -> tuple[dict, dict]:
+def start_sidecars(rec: dict, labels: list[str], lanes: list[dict],
+                   keys_env: list[str]) -> tuple[dict, dict]:
     """Start the sidecars of one search, hardened as the agent (no
     capability, no privilege gain, its own user; the browsers run without
     their own sandbox, so the container is the boundary), the volume's files
@@ -3394,7 +3492,8 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict]) -> tuple[dic
     the exit's gateway's address on it, "dns": the exit's resolvers, "env":
     the plain tier's settings, "web": whether its plain sidecar joins the
     search's SearXNG network}): each lane also has the plain tier as a sidecar
-    (agent/tools.py over HTTP, the whole search volume at /search), every
+    (agent/tools.py over HTTP, the whole search volume at /search, the
+    provider API keys through `keys_env`, run_search's `--env-file`), every
     sidecar of the lane is created on the lane's `--internal` network,
     resolves names through the exit's tunnel, and gets its default route
     through the exit's gateway from a one-shot helper before anything uses it
@@ -3426,6 +3525,7 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict]) -> tuple[dic
             if tier == PLAIN_TIER:
                 mount = ["-v", f"{SEARCH_PREFIX}{sid}:{AGENT_VOLUME_MOUNT}",
                          *(a for k, v in lane["env"].items() for a in ("-e", f"{k}={v}")),
+                         *keys_env,
                          "--entrypoint", PLAIN_SIDECAR_CMD[0], image, *PLAIN_SIDECAR_CMD[1:]]
             else:
                 mount = ["--mount", f"type=volume,src={SEARCH_PREFIX}{sid},"
@@ -3709,7 +3809,7 @@ def learn_from(rec: dict, root: str | None, report, trace_raw: bytes | None,
         sources = report.get("sources") if isinstance(report, dict) else None
         calls = site_calls(trace_raw, rec["stream"].site_calls(), exits_ran)
         starts, tried, touched = learned(sources, calls, bool(rec["vpn"]))
-        KB.learn(rec, suggestions, starts, tried, touched)
+        KB.learn(rec, suggestions, starts, tried, touched, refused_429_sites(trace_raw))
     except Exception as e:  # noqa: BLE001 — learning never fails a search
         log(f"search {rec['id']}: what it learned could not be kept ({type(e).__name__})")
 
@@ -3730,6 +3830,15 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
             not os.path.islink(os.path.join(CLAUDE_DIST, "local", "bin", "claude")):
         return "failed", {"reason": "the Claude download is missing on the host; the "
                                     "operator pulls it under Host → Software"}
+    # The provider API keys reach only the plain tier (a normal search's
+    # agent container, where it runs over stdio; each VPN exit's plain
+    # sidecar), through the env file the docker client reads; the searcher is
+    # told the providers' names in its instructions (RS_SEARCH_KEYS_NOTE).
+    providers = keyed_providers()
+    if providers is None:
+        return "failed", {"reason": PROVIDERS_UNREADABLE}
+    keys_env = ["--env-file", PROVIDERS_PATH] if providers else []
+    note_env = ["-e", f"RS_SEARCH_KEYS_NOTE={keys_note(providers)}"] if providers else []
     vpn = bool(rec["vpn"])
     ups: list = []              # a VPN search's exits whose tunnel is up: [cfg]
     left_out: list = []         # the others: [(name, why)]
@@ -3826,7 +3935,7 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
         return "failed", {"reason": STOPPED_NO_REPORT}
     # The sidecars, before the agent (its tool servers have to answer when
     # its session starts).
-    up, unavailable = start_sidecars(rec, labels, lanes)
+    up, unavailable = start_sidecars(rec, labels, lanes, keys_env)
     # A VPN search's exits it runs on, in order: [{"exit", "n", "servers"}].
     ran: list = []
     if vpn:
@@ -3878,8 +3987,10 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     # joined to the SearXNG network, then started, so SearXNG answers from its
     # first call. A VPN search's agent is on its exits' internal networks
     # (their sidecars) and its own network instead of SearXNG's: its default
-    # route, to its model provider. The token reaches it through an env file read by the docker
-    # client here, never on this command line.
+    # route, to its model provider. The token (and, for a normal search,
+    # whose plain tier runs in this container, the provider API keys) reaches
+    # it through an env file read by the docker client here, never on this
+    # command line.
     if stopped():
         drop_sidecars()
         return "failed", {"reason": STOPPED_NO_REPORT}
@@ -3890,6 +4001,8 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                "--user", RUN_AS,
                "--env-file", TOKEN_PATH,
+               *([] if vpn else keys_env),
+               *note_env,
                "-e", f"RS_SEARCH_ID={sid}",
                "-e", f"RS_SEARCH_MODEL={rec['model']}",
                "-e", f"RS_SEARCH_EFFORT={rec['effort']}",

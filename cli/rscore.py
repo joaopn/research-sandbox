@@ -23960,7 +23960,8 @@ def _search_settings() -> dict:
 
 @contextlib.contextmanager
 def _search_lock(blocking: bool):
-    """Serialize the writers of the host files (settings, token). Holders do
+    """Serialize the writers of the host files (settings, token, provider
+    keys, VPN exits). Holders do
     FILE work only. On the broker one non-blocking attempt; every OSError of
     the lock itself is a refusal that names no path."""
     try:
@@ -24299,13 +24300,14 @@ def _search_stage(pins: dict) -> None:
 
 _SEARCH_DELIVERED_WHAT = {search.SETTINGS_FILE_NAME: "settings",
                           search.TOKEN_FILE_NAME: "sign-in",
+                          search.PROVIDERS_FILE_NAME: "provider API keys",
                           search.VPN_FILE_NAME: "VPN exits"}
 
 
 def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
-    """Hand the running service its settings, its token and the VPN's exits
-    (or take the token or the exits away), over stdin into its tmpfs — never
-    on a command line. The exits go only while the VPN version is ticked
+    """Hand the running service its settings, its token, the provider API
+    keys and the VPN's exits (or take the token, the keys or the exits away),
+    over stdin into its tmpfs — never on a command line. The exits go only while the VPN version is ticked
     (unticked, the service holds no key and runs no gateway). `only_vpn`:
     the exits alone (a change of them)."""
     vpn = search.read_exits_file() or None
@@ -24316,9 +24318,12 @@ def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
     if not only_vpn:
         settings = search.service_settings(current)
         token = search.read_token_file()
+        keys = search.provider_keys_env(search.read_provider_keys())
         steps.append((["put", search.SETTINGS_FILE_NAME], json.dumps(settings) + "\n"))
         steps.append((["put", search.TOKEN_FILE_NAME], token) if token is not None
                      else (["drop", search.TOKEN_FILE_NAME], None))
+        steps.append((["put", search.PROVIDERS_FILE_NAME], keys) if keys is not None
+                     else (["drop", search.PROVIDERS_FILE_NAME], None))
     steps.append((["put", search.VPN_FILE_NAME],
                   json.dumps(search.vpn_service_record(vpn)) + "\n") if vpn is not None
                  else (["drop", search.VPN_FILE_NAME], None))
@@ -24338,6 +24343,7 @@ def _search_up(progress) -> None:
     pins = _search_pins()
     _search_settings()                  # a damaged settings file refuses first
     search.read_token_file()            # so does a damaged token file
+    search.read_provider_keys()         # and a damaged provider keys file
     search.read_exits_file()            # and a damaged exits file
     vpn_wanted = _search_vpn_wanted()
     if not dist_present(DEFAULT_AGENT):
@@ -24494,13 +24500,16 @@ def search_status(deadline: float | None = None) -> dict:
     """What the Search page shows: on or off, the container's state and
     whether it runs this installation's version, the gateway entries (`search`
     as mcp_entry, `search-vpn` as vpn_entry), whether a
-    sign-in is stored (never its value), the settings, the staged images, the
+    sign-in is stored (never its value), each provider with whether its API
+    key is stored (never the key: search.providers_public), the settings, the staged images, the
     searches by state. Cheap and bounded: ONE deadline, taken first, shared by
     every docker call. Never raises for a state it can name."""
     deadline = _mcp_deadline() if deadline is None else deadline
     out: dict[str, Any] = {"on": search.is_on(), "container": "absent", "current": False,
                            "searxng_version": None, "mcp_entry": "absent",
-                           "vpn_entry": "absent", "credential": "absent", "settings": None, "answering": None,
+                           "vpn_entry": "absent", "credential": "absent",
+                           "providers": search.providers_public({}), "settings": None,
+                           "answering": None,
                            "images": None, "searxng": None, "searches": None,
                            "kb_inbox": None, "error": None}
     errors: list[str] = []
@@ -24514,6 +24523,11 @@ def search_status(deadline: float | None = None) -> dict:
         out["credential"] = "set" if search.read_token_file() is not None else "absent"
     except search.SearchError as e:
         out["credential"] = "damaged"
+        errors.append(str(e))
+    try:
+        out["providers"] = search.providers_public(search.read_provider_keys())
+    except search.SearchError as e:
+        out["providers"] = search.providers_public(None)
         errors.append(str(e))
     try:
         out["settings"] = _search_settings()
@@ -24677,6 +24691,85 @@ def search_token_clear(*, blocking: bool = True, deadline: float | None = None) 
     except search.SearchError as e:
         raise ValidationError(str(e)) from None
     return {"credential": "absent", **out}
+
+
+@dataclass(frozen=True)
+class SearchKeyRequest:
+    # One provider's API key (search.PROVIDERS): a secret, so off the repr,
+    # off every result, and never on a command line.
+    provider: str
+    key: str = field(repr=False)
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SearchKeyRequest":
+        problem = search.provider_problem(kw.get("provider"))
+        if problem:
+            raise ValidationError(problem)
+        problem = search.provider_key_problem(kw.get("key"))
+        if problem:
+            raise ValidationError(problem)
+        return cls(provider=kw["provider"], key=kw["key"].strip())
+
+
+@dataclass(frozen=True)
+class SearchKeyNameRequest:
+    provider: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SearchKeyNameRequest":
+        problem = search.provider_problem(kw.get("provider"))
+        if problem:
+            raise ValidationError(problem)
+        return cls(provider=kw["provider"])
+
+
+def search_key_set(req: SearchKeyRequest, *, blocking: bool = True,
+                   deadline: float | None = None) -> dict:
+    """Store one provider's API key (0600, beside the token) and hand the
+    keys to a running service. A damaged keys file is refused with its
+    remedy (Clear), never overwritten. The answer never carries a key."""
+    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
+    try:
+        with _search_lock(blocking):
+            keys = search.read_provider_keys()
+            keys[req.provider] = req.key
+            try:
+                search.write_provider_keys(keys)
+            except OSError as e:
+                raise search.SearchError("cannot store the API key on the host "
+                                         f"({e.strerror or 'write failed'})") from None
+        out = _search_deliver_if_running(deadline)
+    except search.SearchError as e:
+        raise ValidationError(str(e)) from None
+    return {"provider": req.provider, "key": "set", **out}
+
+
+def search_key_clear(req: SearchKeyNameRequest, *, blocking: bool = True,
+                     deadline: float | None = None) -> dict:
+    """Remove one provider's key from the host and from a running service.
+    On a damaged keys file (nothing in it is usable) the whole file goes,
+    as its error says; `cleared` names the providers whose keys went."""
+    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
+    try:
+        with _search_lock(blocking):
+            try:
+                keys = search.read_provider_keys()
+            except search.SearchError:
+                keys = None
+            try:
+                if keys is None:
+                    search.clear_provider_keys()
+                    cleared = list(search.PROVIDER_IDS)
+                else:
+                    cleared = [req.provider] if keys.pop(req.provider, None) else []
+                    search.write_provider_keys(keys)
+            except OSError as e:
+                raise search.SearchError("cannot remove the API key on the host "
+                                         f"({e.strerror or 'remove failed'})") from None
+        out = _search_deliver_if_running(deadline)
+    except search.SearchError as e:
+        raise ValidationError(str(e)) from None
+    return {"provider": req.provider, "key": "absent", "cleared": cleared, **out}
 
 
 def search_settings_get() -> dict:
@@ -25822,6 +25915,11 @@ def search_kb(deadline: float | None = None) -> dict:
                           # How many searches visited the site (absent from a
                           # service from before the count: none counted yet).
                           "hits": _search_reply_int(s.get("hits", 0)),
+                          # How many searches the site refused with HTTP 429
+                          # (too many requests; RS's OpenAlex tools count as
+                          # api.openalex.org); absent from a service from
+                          # before the count: none counted yet.
+                          "refused_429": _search_reply_int(s.get("refused_429", 0)),
                           "normal": _search_kb_reply_start(s.get("normal"), "normal"),
                           "vpn": _search_kb_reply_start(s.get("vpn"), "vpn"),
                           "tried": _search_reply_bool(s.get("tried"))})

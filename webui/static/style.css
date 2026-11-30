@@ -2776,6 +2776,19 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
     color: var(--fg-accent);
 }
 .float-backdrop .float-search-kb { width: min(640px, 100%); }
+/* Search → Settings → Provider API keys: the box, one block per provider
+   (its name, the link to its key page and the stored state on one line, the
+   password field with Save and Clear under it), and the Agent KB's mark on a
+   provider's site that a key would lift. */
+.float-backdrop .float-search-keys { width: min(600px, 100%); }
+.searchsvc-key-hint { margin: 0 0 10px; }
+.searchsvc-key { padding: 8px 0; border-top: 1px solid var(--border); }
+.searchsvc-key-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.searchsvc-key-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.searchsvc-input.searchsvc-key-input { flex: 1 1 16em; min-width: 0; }
+.searchsvc-key .searchsvc-flash { margin: 6px 0 0; }
+.searchsvc-key .searchsvc-kb-box-err { margin: 6px 0 0; }
+.btn-small.searchsvc-kb-keymark { margin-left: 8px; color: #ffd866; border-color: #5a4a12; }
 .searchsvc-kb-sec + .searchsvc-kb-sec { margin-top: 16px; }
 .searchsvc-kb-box-err:empty { display: none; }
 .searchsvc-kb-box-err { margin-bottom: 8px; }

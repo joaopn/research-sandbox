@@ -25,7 +25,9 @@ what the model writes) and the report at the end of the search.
 
 Stdlib only (the image's Python). The contact address (RS_SEARCH_CONTACT) goes
 to the APIs that ask for one (OpenAlex and Crossref's polite pools, Unpaywall's
-required email parameter).
+required email parameter). The operator's provider API keys (RS_SEARCH_PROVIDERS)
+go only to their providers' hosts, over https, and never into anything a tool
+returns or the trace.
 """
 
 from __future__ import annotations
@@ -190,22 +192,172 @@ class Refusal(Exception):
     pass
 
 
+# --- the operator's provider API keys -------------------------------------------------
+# The providers the operator stored a key for, as the service hands them over
+# in this process's environment (from an env file, never a command line):
+# PROVIDERS_ENV holds {"version", "providers": [{"name", "hosts", "where",
+# "field", "key"}]} (cli/search.py provider_keys_env writes it; the list of
+# providers lives there alone). http_get adds a provider's key to a request
+# to one of its hosts, over https only, as a query parameter or a header
+# ("where", named "field"), and keeps every key out of what it hands back.
+PROVIDERS_ENV = "RS_SEARCH_PROVIDERS"           # search.PROVIDERS_ENV (MIRROR)
+PROVIDERS_VERSION = 1                           # search.PROVIDER_KEYS_VERSION (MIRROR)
+# A key, and a parameter's or header's name, as the host checks them
+# (search._PROVIDER_KEY_RE — MIRROR): they go into a URL or a header as they are.
+PROVIDER_KEY_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
+_FIELD_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+# What a key is replaced with wherever it would be handed back (a body that
+# echoes it, a header, an error text): text that cannot be a key.
+KEY_MASK = "[provider key removed]"
+
+
+def read_providers(raw: str) -> tuple:
+    """The keyed providers in `raw` (the env value), each {"hosts": frozenset,
+    "where", "field", "key"}; () when there is none or the value is not the
+    one the host writes (no key is then added anywhere)."""
+    try:
+        data = json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        return ()
+    if not (isinstance(data, dict) and data.get("version") == PROVIDERS_VERSION
+            and not isinstance(data.get("version"), bool)
+            and isinstance(data.get("providers"), list)):
+        return ()
+    out = []
+    for p in data["providers"]:
+        if not (isinstance(p, dict) and isinstance(p.get("hosts"), list) and p["hosts"]
+                and all(isinstance(h, str) and h for h in p["hosts"])
+                and p.get("where") in ("query", "header")
+                and isinstance(p.get("field"), str) and _FIELD_NAME_RE.match(p["field"])
+                and isinstance(p.get("key"), str) and PROVIDER_KEY_RE.match(p["key"])):
+            return ()
+        out.append({"hosts": frozenset(h.lower() for h in p["hosts"]), "where": p["where"],
+                    "field": p["field"], "key": p["key"]})
+    return tuple(out)
+
+
+PROVIDERS = read_providers(os.environ.get(PROVIDERS_ENV, ""))
+_KEYS = tuple(p["key"] for p in PROVIDERS)
+
+
+def _origin(url: str) -> tuple:
+    """(scheme, host, port) of an address, the default port filled in."""
+    try:
+        p = urllib.parse.urlsplit(url)
+        port = p.port
+    except ValueError:
+        return ("", "", None)
+    scheme = (p.scheme or "").lower()
+    return scheme, (p.hostname or "").lower(), port or {"http": 80, "https": 443}.get(scheme)
+
+
+def _provider_of(url: str) -> dict | None:
+    """The keyed provider whose host `url` is on, over https; else None."""
+    scheme, host, _port = _origin(url)
+    if scheme != "https":
+        return None
+    return next((p for p in PROVIDERS if host in p["hosts"]), None)
+
+
+def _query_without(query: str, drop) -> str:
+    """A query string with every pair `drop(name, value)` picks taken out, the
+    others kept exactly as written."""
+    kept = []
+    for part in query.split("&") if query else []:
+        name, _sep, value = part.partition("=")
+        if not drop(urllib.parse.unquote_plus(name), urllib.parse.unquote_plus(value)):
+            kept.append(part)
+    return "&".join(kept)
+
+
+def _with_query(url: str, query: str) -> str:
+    p = urllib.parse.urlsplit(url)
+    return urllib.parse.urlunsplit((p.scheme, p.netloc, p.path, query, p.fragment))
+
+
+def _scrub(text: str) -> str:
+    """`text` with every key replaced by KEY_MASK."""
+    for k in _KEYS:
+        text = text.replace(k, KEY_MASK)
+    return text
+
+
+def unkeyed_url(url: str) -> str:
+    """An address as it may be handed back: every query pair that carries a
+    key taken out, then any key left anywhere in it masked."""
+    if not _KEYS or not any(k in url for k in _KEYS):
+        return url
+    try:
+        query = urllib.parse.urlsplit(url).query
+        url = _with_query(url, _query_without(query, lambda _n, v: v in _KEYS))
+    except ValueError:
+        pass
+    return _scrub(url)
+
+
+def _keyed(req: urllib.request.Request) -> urllib.request.Request:
+    """`req` with its provider's key added when its address is on a keyed
+    provider's host over https (marked `rs_keyed`): a query key replaces any
+    pair of that name the address carried; a header key is an UNREDIRECTED
+    header, which urllib never copies to a redirect's request."""
+    p = _provider_of(req.full_url)
+    req.rs_keyed = p is not None
+    if p is None:
+        return req
+    if p["where"] == "query":
+        query = urllib.parse.urlsplit(req.full_url).query
+        query = _query_without(query, lambda n, _v: n == p["field"])
+        pair = urllib.parse.urlencode({p["field"]: p["key"]})
+        req.full_url = _with_query(req.full_url, f"{query}&{pair}" if query else pair)
+    else:
+        req.add_unredirected_header(p["field"], p["key"])
+    return req
+
+
+class _KeyedRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib's redirects, except that a request that carried a key follows
+    none to another scheme, host or port: the redirect is answered as it is
+    (its target recorded on the first request as `rs_unfollowed`), so the
+    model can fetch the target without the key. A followed redirect gets the
+    key again only when its own address is on a keyed provider's host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        root = getattr(req, "rs_root", req)
+        if getattr(req, "rs_keyed", False) and _origin(newurl) != _origin(req.full_url):
+            root.rs_unfollowed = newurl
+            return None
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        new.rs_root = root
+        return _keyed(new)
+
+
 _opener = urllib.request.build_opener(
-    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), _KeyedRedirects)
 
 
 def http_get(url: str, *, accept: str = "*/*", cap: int = FETCH_MAX_BYTES,
              headers: dict | None = None) -> tuple[int, dict, bytes, str]:
     """(status, headers, body, final url). An HTTP error status is returned,
     not raised (its body is read too: a block page is evidence). A body past
-    `cap` raises Refusal. Network failures raise OSError."""
+    `cap` raises Refusal. Network failures raise OSError. A request to a
+    keyed provider's host carries its key (_keyed); a redirect away from it
+    is not followed: its status comes back with its target as the final url.
+    No key is in anything returned or raised (the url, the headers, the
+    body, an error's text)."""
     h = {"User-Agent": USER_AGENT, "Accept": accept}
     h.update(headers or {})
-    req = urllib.request.Request(url, headers=h)
+    req = _keyed(urllib.request.Request(url, headers=h))
     try:
         resp = _opener.open(req, timeout=HTTP_TIMEOUT_S)
     except urllib.error.HTTPError as e:
         resp = e
+    except Exception as e:
+        text = f"{e} {e.args!r}"
+        if any(k in text for k in _KEYS):
+            raise OSError(_scrub(str(e))) from None
+        raise
     try:
         body = resp.read(cap + 1)
     except Exception:  # noqa: BLE001 — a torn body is an empty one
@@ -213,7 +365,11 @@ def http_get(url: str, *, accept: str = "*/*", cap: int = FETCH_MAX_BYTES,
     if len(body) > cap:
         raise Refusal(f"the answer is larger than {cap} bytes")
     status = resp.status if hasattr(resp, "status") and resp.status else resp.code
-    return status, dict(resp.headers.items()), body, resp.geturl() or url
+    final = getattr(req, "rs_unfollowed", None) or resp.geturl() or url
+    for k in _KEYS:
+        body = body.replace(k.encode(), KEY_MASK.encode())
+    return (status, {k: _scrub(v) for k, v in resp.headers.items()}, body,
+            unkeyed_url(final))
 
 
 def get_json(url: str):

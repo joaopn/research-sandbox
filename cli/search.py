@@ -34,11 +34,12 @@ on to these two (CALLER_HEADER) and to no other server.
 
 Host state lives under ``~/.research-sandbox/search/`` (never mounted into a
 container): the "on" record, the searcher's settings, the long-lived Claude
-token (0600) and the VPN's exits (0600, an ordered list of named WireGuard
-configurations: they hold the tunnels' private keys). The settings, the token
-and (while the VPN version is on) the exits reach the service over a `docker
-exec` stdin, into a tmpfs only root in the service reads, at every start and
-at every change; each exit's configuration goes on from there only to that
+token (0600), the operator's provider API keys (0600) and the VPN's exits
+(0600, an ordered list of named WireGuard configurations: they hold the
+tunnels' private keys). The settings, the token, the provider keys and (while
+the VPN version is on) the exits reach the service over a `docker exec`
+stdin, into a tmpfs only root in the service reads, at every start and at
+every change; each exit's configuration goes on from there only to that
 exit's VPN gateway, over stdin again.
 
 The lifecycle (on / off / status / resume at `research start`) lives in
@@ -152,6 +153,10 @@ TOKEN_FILE_NAME = "claude.env"
 # MIRROR): over stdin into the same tmpfs, and from there each exit's
 # configuration only to its own gateway container, over stdin again.
 VPN_FILE_NAME = "vpn.json"
+# The provider API keys as the service is handed them (service.py
+# PROVIDERS_PATH — MIRROR): an env file of one line, PROVIDERS_ENV, which the
+# service gives each search's plain tier through `docker run --env-file`.
+PROVIDERS_FILE_NAME = "provider-keys.env"
 # The host's agent bundles, read-only, so each search agent runs the Claude
 # Code the operator pulled (a MIRROR of service.py AGENT_DIST_DIR).
 SERVICE_AGENT_DIST = "/opt/agent-dist"
@@ -215,7 +220,11 @@ TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 # hold the tunnels' private keys). Handed to the service over stdin, never
 # mounted, never on a command line.
 VPN_PATH = STATE_DIR / "vpn.json"
-# Serializes the writers of the host files (settings, token, VPN) between the
+# The operator's provider API keys ({"version", "keys": {provider id: key}},
+# 0600, like the token): handed to the service over stdin, never mounted,
+# never on a command line, never in an answer.
+PROVIDER_KEYS_PATH = STATE_DIR / "provider-keys.json"
+# Serializes the writers of the host files (settings, token, VPN, keys) between the
 # broker and the host command. One non-blocking attempt on the broker.
 LOCK_PATH = STATE_DIR / "settings.lock"
 # A setup-token is one line of letters, digits, `-` and `_` (sk-ant-oat01-…).
@@ -694,6 +703,135 @@ def clear_token(path: Path | None = None) -> None:
         path.unlink()
     except FileNotFoundError:
         pass
+
+
+# --- provider API keys ---------------------------------------------------------------
+# The scholarly APIs a search's plain tier calls (or fetches pages from) that
+# give ANY user a free key at once, with no affiliation, subscription or
+# review: a key lifts the small budget a provider shares between every
+# keyless caller on one address. THE ONE LIST: the host hands the parts the
+# plain tier needs (hosts, where the key goes, the name) to the service with
+# the keys (provider_keys_env), so service.py and agent/tools.py carry no
+# copy of it. Each provider: its id (what the CLI and the page name), its
+# display name, the hosts it serves (the key goes to these only, over https
+# only), where its key goes ("query": a query parameter; "header": a request
+# header) and that parameter's or header's name, and the page where a user
+# gets a key. Measured 2026-11-30: OpenAlex and NCBI document the query
+# parameter `api_key`; Springer Nature's live API answers a missing key and a
+# wrong one (as `api_key` or as `X-ApiKey`) with the same refusal, which asks
+# for "a valid API key ... included in the request URL", so its key goes in
+# the URL too.
+PROVIDERS = (
+    {"id": "openalex", "name": "OpenAlex", "hosts": ("api.openalex.org",),
+     "where": "query", "field": "api_key",
+     "key_page": "https://help.openalex.org/api/authentication/"},
+    {"id": "ncbi", "name": "NCBI E-utilities (PubMed)", "hosts": ("eutils.ncbi.nlm.nih.gov",),
+     "where": "query", "field": "api_key",
+     "key_page": "https://account.ncbi.nlm.nih.gov/settings/"},
+    {"id": "springer", "name": "Springer Nature (Meta and Open Access APIs)",
+     "hosts": ("api.springernature.com",), "where": "query", "field": "api_key",
+     "key_page": "https://dev.springernature.com"},
+)
+PROVIDER_IDS = tuple(p["id"] for p in PROVIDERS)
+# The one env line the plain tier reads (agent/tools.py PROVIDERS_ENV — MIRROR).
+PROVIDERS_ENV = "RS_SEARCH_PROVIDERS"
+PROVIDER_KEYS_VERSION = 1
+# A key is URL-unreserved characters only (letters, digits, `.`, `_`, `~`,
+# `-`; agent/tools.py PROVIDER_KEY_RE — MIRROR): it then goes into a query
+# parameter or a header as it is, and an env file carries it literally. The
+# providers' keys are letters and digits (NCBI and Springer Nature: hex); no
+# length is checked (a wrong key is refused by its provider at the first
+# call, which the search's trace shows).
+_PROVIDER_KEY_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
+PROVIDER_KEY_BAD = ("that is not an API key as the providers issue them (one line of "
+                    "letters, digits, ., _, ~ and -); nothing was stored")
+PROVIDER_KEYS_DAMAGED = ("the provider API keys kept on the host are not a record RS "
+                         "wrote, so none of them is used; Clear on any provider's row "
+                         "(Search → Settings → Provider API keys) removes them all, then "
+                         "store each key again")
+
+
+def provider(pid: str) -> dict:
+    return next(p for p in PROVIDERS if p["id"] == pid)
+
+
+def provider_problem(pid: Any) -> str | None:
+    if not isinstance(pid, str) or pid not in PROVIDER_IDS:
+        return f"the provider must be one of {', '.join(PROVIDER_IDS)}"
+    return None
+
+
+def provider_key_problem(key: Any) -> str | None:
+    if not isinstance(key, str) or not _PROVIDER_KEY_RE.match(key.strip()):
+        return PROVIDER_KEY_BAD
+    return None
+
+
+def read_provider_keys(path: Path | None = None) -> dict[str, str]:
+    """The stored keys ({provider id: key}; {} when none is stored).
+    SearchError when the file is there but not one RS wrote."""
+    path = PROVIDER_KEYS_PATH if path is None else path
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise SearchError(PROVIDER_KEYS_DAMAGED) from None
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise SearchError(PROVIDER_KEYS_DAMAGED) from None
+    if not (isinstance(data, dict) and set(data) == {"version", "keys"}
+            and not isinstance(data["version"], bool)
+            and data["version"] == PROVIDER_KEYS_VERSION
+            and isinstance(data["keys"], dict) and data["keys"]
+            and all(provider_problem(k) is None and isinstance(v, str)
+                    and _PROVIDER_KEY_RE.match(v) for k, v in data["keys"].items())):
+        raise SearchError(PROVIDER_KEYS_DAMAGED)
+    return dict(data["keys"])
+
+
+def write_provider_keys(keys: dict[str, str], path: Path | None = None) -> None:
+    """Store the keys; none left removes the file. Raises OSError (the
+    caller words it). 0600, through a fresh temp."""
+    path = PROVIDER_KEYS_PATH if path is None else path
+    if not keys:
+        clear_provider_keys(path)
+        return
+    _write_atomic(path, json.dumps({"version": PROVIDER_KEYS_VERSION, "keys": keys},
+                                   indent=2, sort_keys=True) + "\n")
+
+
+def clear_provider_keys(path: Path | None = None) -> None:
+    path = PROVIDER_KEYS_PATH if path is None else path
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def providers_public(keys: dict[str, str] | None) -> list[dict[str, Any]]:
+    """What may be shown of the providers: each one's id, name, hosts and key
+    page, and whether a key is stored ("set" / "absent"; "damaged" for every
+    one when `keys` is None, the stored file unusable) — never a key."""
+    return [{"id": p["id"], "name": p["name"], "hosts": list(p["hosts"]),
+             "key_page": p["key_page"],
+             "key": "damaged" if keys is None else ("set" if p["id"] in keys else "absent")}
+            for p in PROVIDERS]
+
+
+def provider_keys_env(keys: dict[str, str]) -> str | None:
+    """What the service is handed (service.py keyed_providers and
+    agent/tools.py read_providers — MIRRORS): the env file's one line, the
+    providers that have a key with what the plain tier needs to add it; None
+    when no key is stored."""
+    if not keys:
+        return None
+    record = {"version": PROVIDER_KEYS_VERSION, "providers": [
+        {"name": p["name"], "hosts": list(p["hosts"]), "where": p["where"],
+         "field": p["field"], "key": keys[p["id"]]}
+        for p in PROVIDERS if p["id"] in keys]}
+    return f"{PROVIDERS_ENV}={json.dumps(record, separators=(',', ':'))}\n"
 
 
 def is_on(path: Path | None = None) -> bool:

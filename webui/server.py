@@ -1014,6 +1014,11 @@ _SEARCH_VPN_FIELDS = ("name", "config", "manual")
 # Removing an exit names it; reordering names every stored exit, in the new order.
 _SEARCH_VPN_CLEAR_FIELDS = ("name",)
 _SEARCH_VPN_ORDER_FIELDS = ("names",)
+# One provider's API key (Search → Settings → Provider API keys): the
+# provider's id and the key, a secret like the token (relayed to the broker
+# and nowhere else; no reply carries it); its removal names the provider.
+_SEARCH_KEY_FIELDS = ("provider", "key")
+_SEARCH_KEY_CLEAR_FIELDS = ("provider",)
 # The Agent KB (Search → Agent KB): a suggestion is approved or rejected by its
 # id, an approval may carry the operator's edit (exactly these four fields of
 # it are relayed); an approved rule is edited or removed by its id; a site's
@@ -1035,7 +1040,8 @@ async def _search_body(request: web.Request) -> dict:
 
 async def broker_search_status_handler(request: web.Request) -> web.Response:
     """GET /broker/search — on/off, the container's state, the gateway entry,
-    whether a sign-in is stored (never its value), the searches by state."""
+    whether a sign-in is stored (never its value), each provider with whether
+    its API key is stored (never the key), the searches by state."""
     status, body = await _relay(request, "search_status")
     return web.json_response(body, status=status)
 
@@ -1108,9 +1114,10 @@ def _search_plain_post(verb: str):
 
 
 def _search_fields_post(verb: str, fields: tuple[str, ...]):
-    """A POST whose fields are hand-picked (a VPN exit's removal {name}, the
-    exits' order {names}, the Agent KB's reject, rule-edit, rule-remove and
-    forget). An absent field is sent as absent, so the broker
+    """A POST whose fields are hand-picked (a provider API key {provider,
+    key} — a secret, relayed and never logged — and its removal {provider},
+    a VPN exit's removal {name}, the exits' order {names}, the Agent KB's
+    reject, rule-edit, rule-remove and forget). An absent field is sent as absent, so the broker
     refuses it cleanly."""
     async def handler(request: web.Request) -> web.Response:
         if not origin_ok(request):
@@ -5027,6 +5034,10 @@ def main() -> None:
     app.router.add_post("/broker/search/settings", broker_search_settings_set_handler)
     app.router.add_post("/broker/search/token", broker_search_token_handler)
     app.router.add_post("/broker/search/token-clear", _search_plain_post("search_token_clear"))
+    app.router.add_post("/broker/search/key",
+                        _search_fields_post("search_key_set", _SEARCH_KEY_FIELDS))
+    app.router.add_post("/broker/search/key-clear",
+                        _search_fields_post("search_key_clear", _SEARCH_KEY_CLEAR_FIELDS))
     app.router.add_get("/broker/search/vpn", broker_search_vpn_handler)
     app.router.add_post("/broker/search/vpn", broker_search_vpn_set_handler)
     app.router.add_post("/broker/search/vpn-clear",

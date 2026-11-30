@@ -646,6 +646,23 @@ def _verb_search_token_clear(_args: dict, _progress=None) -> dict:
     return rscore.search_token_clear(blocking=False, deadline=deadline)
 
 
+def _verb_search_key_set(args: dict, _progress=None) -> dict:
+    """Store one provider's API key (`provider`, `key`): a file write and, to
+    a running service, one delivery. The key rides the request body only."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in SEARCH_KEY_WEBUI_FIELDS}
+    req = rscore.SearchKeyRequest.from_kwargs(**safe)
+    return rscore.search_key_set(req, blocking=False, deadline=deadline)
+
+
+def _verb_search_key_clear(args: dict, _progress=None) -> dict:
+    """Remove one provider's API key (`provider`)."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in SEARCH_KEY_NAME_WEBUI_FIELDS}
+    req = rscore.SearchKeyNameRequest.from_kwargs(**safe)
+    return rscore.search_key_clear(req, blocking=False, deadline=deadline)
+
+
 def _verb_search_settings(_args: dict, _progress=None) -> dict:
     """The searcher (or the defaults), the model choices, the bounds. A file
     read only, no docker."""
@@ -1720,6 +1737,11 @@ MCP_WIRE_WEBUI_FIELDS = frozenset({"project", "box", "servers", "workers"})
 # The search service's sign-in: the long-lived token `claude setup-token`
 # prints (a SECRET: repr=False on the request, never in a result or a log).
 SEARCH_TOKEN_WEBUI_FIELDS = frozenset({"token"})
+# One provider's API key (search.PROVIDERS): the provider's id and the key (a
+# SECRET: repr=False on the request, never in a result or a log); its
+# removal names the provider only.
+SEARCH_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
+SEARCH_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
 # The one searcher, the contact address, the recent list, the sidebar switch,
 # the VPN version's tick and how many exits a VPN search tries on one site,
 # saved whole.
@@ -2021,6 +2043,8 @@ VERBS = {
     "search_status": _verb_search_status,
     "search_token_set": _verb_search_token_set,
     "search_token_clear": _verb_search_token_clear,
+    "search_key_set": _verb_search_key_set,
+    "search_key_clear": _verb_search_key_clear,
     "search_settings": _verb_search_settings,
     "search_settings_set": _verb_search_settings_set,
     "search_vpn": _verb_search_vpn,

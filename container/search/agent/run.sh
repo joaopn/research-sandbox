@@ -9,7 +9,9 @@
 # position in the search: RS_SEARCH_SERVER_SUFFIX (`-<the first exit's
 # position>`) renames the servers the instructions name to the first exit's, and RS_SEARCH_EXITS_NOTE (the service's text: the exits in
 # order, each with its servers, and how to go from one to the next) follows
-# them. RS_SEARCH_SETTINGS is the service's per-search settings (inline JSON:
+# them. RS_SEARCH_KEYS_NOTE (the service's text, when the operator stored
+# provider API keys: those providers by name and host, never a key) follows
+# the instructions too. RS_SEARCH_SETTINGS is the service's per-search settings (inline JSON:
 # the browser tools denied on every browser server it lists, whatever the
 # server is named), handed to Claude as they are. The question arrives in
 # RS_SEARCH_QUESTION; model and effort come from the searcher (aliases the
@@ -54,6 +56,11 @@ if [ -n "${RS_SEARCH_EXITS_NOTE:-}" ]; then
     INSTRUCTIONS="$INSTRUCTIONS
 
 $RS_SEARCH_EXITS_NOTE"
+fi
+if [ -n "${RS_SEARCH_KEYS_NOTE:-}" ]; then
+    INSTRUCTIONS="$INSTRUCTIONS
+
+$RS_SEARCH_KEYS_NOTE"
 fi
 
 PROMPT="The question to search for:

@@ -8805,6 +8805,24 @@ const SEARCH_ENTRY_TEXT = {
 const SEARCH_VPN_ENTRY_TEXT = {
     conflict: "another server named search-vpn is on the MCP server list, so the VPN version is not listed",
 };
+// Search → Settings → Provider API keys. The keys are secrets like the VPN's:
+// each goes from its password field into one POST body and is never put back
+// on the page (the field is emptied after every Save, never filled from an
+// answer); the page only ever says whether a key is stored.
+const SEARCH_KEYS_HINT =
+    "Some scholarly databases give anyone a free API key, which lifts the small " +
+    "daily budget they share between every caller without one on the same " +
+    "address. Get a key from the provider's page and store it here: searches then " +
+    "send it to that provider only, and it is never shown again.";
+// A provider's key state (`key` in the status read's providers).
+const SEARCH_KEY_TEXT = {
+    set: "key stored",
+    absent: "no key",
+    damaged: "the stored keys cannot be used: Clear removes them all",
+};
+// The Agent KB's mark on a provider's site that refused searches with HTTP 429
+// while no key of that provider is stored.
+const SEARCH_KB_KEY_MARK = "a key lifts this limit — Add key";
 const SEARCH_CREDENTIAL_TEXT = {
     set: "a sign-in is stored",
     absent: "no sign-in stored: searches cannot start",
@@ -9103,7 +9121,7 @@ function renderSearchScreen(view, a, settings, settingsErr, vpn, vpnErr) {
         return;
     }
     if (searchActiveTab === "kb" && a.container === "running") {
-        const kb = searchKbPane(view);
+        const kb = searchKbPane(view, searchProviders(a));
         view.appendChild(kb.wrap);
         kb.start();
         return;
@@ -9124,6 +9142,7 @@ function searchSettingsPane(view, a, settings, settingsErr, flash, vpn, vpnErr) 
     if (barFlash) view.appendChild(barFlash);
     view.appendChild(el("div", { class: "hint searchsvc-hint" }, [SEARCH_HINT]));
     view.appendChild(searchSignInSection(view, a, flash));
+    view.appendChild(searchKeysSection(view, a));
     view.appendChild(searchSearcherSection(view, settings, settingsErr, flash));
     if (settings) {
         view.appendChild(searchVpnBoxSection(view, settings, flash));
@@ -9215,6 +9234,143 @@ function searchSignInSection(view, a, flash) {
         a.credential === "set" && a.container === "running" ? searchTestRow(view) : null,
         el("div", { class: "mgmt-settings-hint" }, [SEARCH_TOKEN_HINT]),
     ]);
+}
+
+// The providers of a status read with every field the page reads typed (a
+// service from before provider keys sends none: no rows).
+function searchProviders(a) {
+    return (a && Array.isArray(a.providers) ? a.providers : [])
+        .filter((p) => p && typeof p === "object" && typeof p.id === "string")
+        .map((p) => ({
+            id: p.id, name: String(p.name || p.id),
+            hosts: Array.isArray(p.hosts) ? p.hosts.map(String) : [],
+            key_page: typeof p.key_page === "string" && /^https:\/\//.test(p.key_page)
+                ? p.key_page : null,
+            key: typeof p.key === "string" ? p.key : "absent",
+        }));
+}
+
+// Provider API keys: how many are stored, and the button that opens the box.
+function searchKeysSection(view, a) {
+    const providers = searchProviders(a);
+    const open = el("button", { class: "btn-small" }, ["Provider API keys"]);
+    open.onclick = () => searchKeysBox(view, null);
+    const stored = providers.filter((p) => p.key === "set").length;
+    return el("div", { class: "mgmt-infra" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["API keys"]),
+        el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
+            open,
+            el("span", { class: "mgmt-settings-note" },
+               [`${stored} of ${providers.length} provider key${providers.length === 1 ? "" : "s"} stored`]),
+        ]),
+        el("div", { class: "mgmt-settings-hint" }, [SEARCH_KEYS_HINT]),
+    ]);
+}
+
+// The Provider API keys box (like the Agent KB's site box: Esc, ✕ or a press
+// outside closes it): one row per provider with its name, a link to the page
+// where a key is got (a new tab), whether a key is stored, a password field
+// with Save, and Clear. `focus`: the provider whose field takes the focus (the
+// Agent KB's mark opens the box at its provider). Each write re-reads the box
+// and the page behind; a refusal is its row's error line; a session that
+// ended closes the box and lands the page on the sign-in.
+function searchKeysBox(view, focus) {
+    return openFloatBox("search-keys", "Provider API keys",
+                        (box) => searchKeysInto(box, view, focus));
+}
+
+async function searchKeysInto(box, view, focus) {
+    const login = () => {
+        closeFloatBox();
+        const page = view.isConnected ? view : hostBody();
+        return page ? renderMgmtLogin(page, page.__rsRender || renderSearchInto) : undefined;
+    };
+    const bad = (text) => el("div", { class: "searchsvc-flash mcp-test-bad" }, [text]);
+    if (!box.children.length) {
+        box.replaceChildren(el("div", { class: "searchsvc-flash" }, ["Reading the keys…"]));
+    }
+    const { status, body } = await searchGet("/broker/search");
+    if (!box.isConnected) return undefined;
+    if (status === 401) return login();
+    if (status !== 200) {
+        box.replaceChildren(bad("Could not read the keys: the host did not answer."));
+        return undefined;
+    }
+    if (!body.ok || !body.result) {
+        box.replaceChildren(bad("Could not read the keys: " + mgmtErrText(body)));
+        return undefined;
+    }
+    const providers = searchProviders(body.result);
+    let busy = false;
+    const all = [];
+    let focusInput = null;
+    const row = (p) => {
+        const input = el("input", {
+            type: "password", class: "searchsvc-input searchsvc-key-input",
+            // "new-password": the browser must not fill in a saved password
+            // (the master password) here, where Save would store it as a key.
+            autocomplete: "new-password", spellcheck: "false", placeholder: "paste the key",
+            "aria-label": p.name + " API key",
+        });
+        const errEl = el("div", { class: "mgmt-reviewer-err searchsvc-kb-box-err" }, []);
+        const save = el("button", { class: "btn-small" }, ["Save"]);
+        const clear = el("button", { class: "btn-small" }, ["Clear"]);
+        all.push(input, save, clear);
+        const write = async (path, payload, done) => {
+            if (busy) return undefined;
+            busy = true;
+            errEl.textContent = "";
+            for (const c of all) c.disabled = true;
+            const { status: code, body: b } = await mcpPost(path, payload);
+            input.value = "";
+            if (!box.isConnected) return undefined;
+            if (code === 401) return login();
+            if (code !== 200 || !b.ok) {
+                busy = false;
+                for (const c of all) c.disabled = false;
+                errEl.textContent = code === 200 ? mgmtErrText(b) : "Connection failed.";
+                return undefined;
+            }
+            if (view.isConnected) rerenderView(view);
+            box.__rsKeysFlash = { id: p.id, text: searchSavedText(done, b.result) };
+            return rerenderView(box);
+        };
+        save.onclick = () => {
+            const key = input.value.trim();
+            input.value = "";
+            if (!key) { errEl.textContent = "Paste the key first."; return undefined; }
+            return write("/broker/search/key", { provider: p.id, key }, "The key is stored.");
+        };
+        input.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
+        clear.onclick = () => write("/broker/search/key-clear", { provider: p.id },
+                                    "The key is removed.");
+        if (p.id === focus) focusInput = input;
+        const flash = box.__rsKeysFlash && box.__rsKeysFlash.id === p.id
+            ? el("div", { class: "searchsvc-flash" }, [box.__rsKeysFlash.text]) : null;
+        return el("div", { class: "searchsvc-key", "data-provider": p.id }, [
+            el("div", { class: "searchsvc-key-top" }, [
+                el("span", { class: "searchsvc-kb-site" }, [p.name]),
+                p.key_page ? el("a", { href: p.key_page, target: "_blank",
+                                       rel: "noopener noreferrer" }, ["get a key"]) : null,
+                el("span", { class: p.key === "set" ? "state-running" : "state-stopped" },
+                   [SEARCH_KEY_TEXT[p.key] || String(p.key)]),
+            ]),
+            el("div", { class: "searchsvc-key-acts" }, [
+                input, save, p.key === "absent" ? null : clear]),
+            flash,
+            errEl,
+        ]);
+    };
+    const rows = providers.map(row);
+    box.__rsKeysFlash = null;
+    box.replaceChildren(
+        el("div", { class: "mgmt-settings-hint searchsvc-key-hint" }, [SEARCH_KEYS_HINT]),
+        ...(rows.length ? rows : [bad("This search service lists no providers.")]));
+    if (focusInput) {
+        focusInput.scrollIntoView({ block: "nearest" });
+        focusInput.focus();
+    }
+    return undefined;
 }
 
 // Test: one tiny model call with the stored sign-in, its answer on a line
@@ -10949,7 +11105,9 @@ const SEARCH_KB_SITES_HINT =
     "Every site searches have met. Where searches start is learned by the service " +
     "from the last search that got content from the site, separately for normal and " +
     "VPN searches; nothing to approve there. Hits counts the searches that visited " +
-    "the site, since the count was added. Click a row to see its rules and change them.";
+    "the site, since the count was added. Click a row to see its rules and change them. " +
+    "A provider's site that refused searches for too many requests while no key of " +
+    "that provider is stored is marked: a free key lifts that limit.";
 const SEARCH_KB_SORT_HINT =
     "Click a column name to sort by it; click again to reverse. Hits and Rules sort " +
     "by count. The two start columns " +
@@ -11033,6 +11191,8 @@ function searchKbSites(list) {
         .map((s) => ({
             site: String(s.site || ""),
             hits: Number.isSafeInteger(s.hits) && s.hits >= 0 ? s.hits : 0,
+            refused_429: Number.isSafeInteger(s.refused_429) && s.refused_429 >= 0
+                ? s.refused_429 : 0,
             rules: Number.isSafeInteger(s.rules) ? s.rules : 0,
             normal: s.normal && typeof s.normal === "object" ? s.normal : null,
             vpn: s.vpn && typeof s.vpn === "object" ? s.vpn : null,
@@ -11192,7 +11352,7 @@ function searchKbInboxSection(view, inbox, siteRules) {
 // rows to a page with Previous, the page numbers and Next. Sorting and the
 // filter repaint the table in place (the filter keeps its focus) and go back
 // to page 1. A row opens the site's box.
-function searchKbSitesSection(view, sites) {
+function searchKbSitesSection(view, sites, providers) {
     const filter = el("input", {
         type: "search", class: "searchsvc-input searchsvc-kb-filter",
         placeholder: "Filter sites…", "aria-label": "Filter sites",
@@ -11210,9 +11370,25 @@ function searchKbSitesSection(view, sites) {
         }
         return el("td", {}, [t[0], el("span", { class: "searchsvc-kb-when" }, [" · " + t[1]])]);
     };
+    // A provider's site that refused searches with HTTP 429 while no usable
+    // key of that provider is stored: a mark that opens the keys box there.
+    const keyMark = (s) => {
+        const p = s.refused_429 > 0 && providers.find((x) => x.hosts.includes(s.site));
+        if (!p || p.key === "set") return null;
+        const mark = el("button", {
+            class: "btn-small searchsvc-kb-keymark",
+            title: `${s.refused_429} search${s.refused_429 === 1 ? " was" : "es were"} refused here `
+                + `with too many requests (HTTP 429); a free ${p.name} key lifts that limit`,
+        }, [SEARCH_KB_KEY_MARK]);
+        mark.onclick = (ev) => {
+            ev.stopPropagation();
+            return searchKeysBox(view, p.id);
+        };
+        return mark;
+    };
     const row = (s) => {
         const tr = el("tr", { class: "searchsvc-run searchsvc-kb-site-row" }, [
-            el("td", {}, [s.site]),
+            el("td", {}, [s.site, keyMark(s)]),
             el("td", { class: "searchsvc-num" }, [String(s.hits)]),
             el("td", { class: "searchsvc-num" }, [String(s.rules)]),
             startCell(s, "normal"),
@@ -11301,7 +11477,7 @@ function searchKbSitesSection(view, sites) {
 // works then (it asks first, like Quick Search's Clear conversations, and the
 // tab re-reads after it). A failed read is a line; a session that ended lands
 // on the sign-in. Returns {wrap, start}: start runs after wrap is on the page.
-function searchKbPane(view) {
+function searchKbPane(view, providers) {
     const landing = view.__rsRender || renderSearchInto;
     const wrap = el("div", { class: "searchsvc-kb" }, [
         el("div", { class: "searchsvc-flash" }, ["Reading the Agent KB…"])]);
@@ -11338,7 +11514,7 @@ function searchKbPane(view) {
         wrap.replaceChildren(...[
             problem,
             searchKbInboxSection(view, inbox, siteRules),
-            searchKbSitesSection(view, sites),
+            searchKbSitesSection(view, sites, providers),
         ].filter(Boolean));
         return undefined;
     };

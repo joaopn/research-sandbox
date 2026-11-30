@@ -1628,6 +1628,9 @@ def cmd_search_status(args: argparse.Namespace) -> None:
         print("  searches: " + ", ".join(f"{k} {v}" for k, v in out["searches"].items()))
     print(f"  sign-in: {out['credential']}   MCP gateway entry: {out['mcp_entry']}"
           f"   VPN version's entry: {out['vpn_entry']}")
+    print("  provider API keys: " + ", ".join(
+        f"{p['id']} {'stored' if p['key'] == 'set' else 'none' if p['key'] == 'absent' else p['key']}"
+        for p in out.get("providers") or []))
     if out["settings"]:
         sr = out["settings"]["searcher"]
         print(f"  searcher: {sr['name']} ({sr['model']}"
@@ -1653,6 +1656,24 @@ def cmd_search_token(_args: argparse.Namespace) -> None:
 def cmd_search_token_clear(_args: argparse.Namespace) -> None:
     _call(rscore.search_token_clear)
     print("token removed")
+
+
+def cmd_search_key(args: argparse.Namespace) -> None:
+    """Store one provider's API key: from stdin (piped) or a hidden prompt —
+    never argv."""
+    import getpass
+    key = sys.stdin.readline().strip() if not sys.stdin.isatty() \
+        else getpass.getpass(f"{search.provider(args.provider)['name']} API key "
+                             "(input hidden): ").strip()
+    req = _build(rscore.SearchKeyRequest, provider=args.provider, key=key)
+    out = _call(rscore.search_key_set, req)
+    print("key stored" + ("" if out.get("delivered") else f" ({out.get('note')})"))
+
+
+def cmd_search_key_clear(args: argparse.Namespace) -> None:
+    req = _build(rscore.SearchKeyNameRequest, provider=args.provider)
+    out = _call(rscore.search_key_clear, req)
+    print("removed: " + (", ".join(out["cleared"]) or "no key was stored"))
 
 
 def cmd_search_settings(args: argparse.Namespace) -> None:
@@ -3994,6 +4015,13 @@ def build_parser() -> argparse.ArgumentParser:
                         ).set_defaults(func=cmd_search_token)
     srch_sub.add_parser("token-clear", help="remove the stored token"
                         ).set_defaults(func=cmd_search_token_clear)
+    skey = srch_sub.add_parser("key", help="store a provider's API key (stdin or hidden "
+                                           "prompt, never argv), used by every search")
+    skey.add_argument("provider", choices=search.PROVIDER_IDS)
+    skey.set_defaults(func=cmd_search_key)
+    skc = srch_sub.add_parser("key-clear", help="remove a provider's stored API key")
+    skc.add_argument("provider", choices=search.PROVIDER_IDS)
+    skc.set_defaults(func=cmd_search_key_clear)
     sse = srch_sub.add_parser("settings", help="show the searcher, or change fields of it")
     sse.add_argument("--name")
     sse.add_argument("--model")
