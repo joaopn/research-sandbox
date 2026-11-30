@@ -376,9 +376,10 @@ DROPPED_WHY = ("its name is not one the service offers for download (letters, di
 # One line of the search agent's output stream as it is read live. The lines
 # wanted are the `assistant` events (one model message: its text, thinking and
 # tool calls — tens of KB, a few hundred at the largest output settings) and
-# the final `result`. Tool results ride `user` events of up to the tool
-# server's TEXT_MAX_CHARS (80k characters, a few hundred KB encoded), which are
-# not needed; a line past this cap is skipped as it streams, never held whole.
+# the final `result`. Tool results ride `user` events (the plain tier's up to
+# its REPLY_MAX_CHARS, 40k characters; a browser snapshot of a long page more;
+# Claude Code saves one past 25,000 tokens to a file), which are not needed;
+# a line past this cap is skipped as it streams, never held whole.
 # At half, a long final answer could be skipped (the count then keeps the sum
 # per message instead of the result's totals); at ten times one search's
 # reader could hold 10 MiB at once.
@@ -543,14 +544,20 @@ SIGN_IN_TEST_S = 15
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "rs-search", "version": "1"}
 INSTRUCTIONS = (
-    "RS's search service. search_submit hands a question to a searcher and "
+    "RS's search service. A search finds: it returns the items relevant to "
+    "your question, ranked, each with one line on why it fits and the file it "
+    "saved (a PDF, a page), and a passage it located with its page when the "
+    "question asks for something inside documents; it does not return the "
+    "items' content. search_submit hands a question to a searcher and "
     "returns a search id at once; the search runs elsewhere, so go on with "
     "your work and come back with search_check. When it has ended, "
-    "search_collect returns the written summary, every source, what was tried "
-    "and the files the search saved. Download a file with an HTTP GET of this "
-    "server's own address followed by /files/<search id>/<file name>, with the "
-    "same Authorization header as for this server, BEFORE collecting without "
-    "keep: collecting ends the search and removes its files.")
+    "search_collect returns a short overview, the ranked sources, what was "
+    "tried and the files the search saved. To read an item, download its file "
+    "with an HTTP GET of this server's own address followed by "
+    "/files/<search id>/<file name>, with the same Authorization header as for "
+    "this server, BEFORE collecting without keep: collecting ends the search "
+    "and removes its files. A follow-up, such as the works a paper cites, is a "
+    "new search.")
 
 ENDED = ("done", "failed")
 
@@ -2419,14 +2426,16 @@ def _as_text(value) -> str:
 
 
 def _source_line(s) -> str:
-    """One source of a report as one line: title · address · DOI (the keys
-    the agent is told to use and their likely variants, as the host reads
-    them; cli/rscore.py _SEARCH_SOURCE_FIELDS), or the item as text when it is
-    not an object."""
+    """One source of a report as one line: title · address · DOI · the
+    located passage · its page or section (the keys the agent is told to use
+    and their likely variants, as the host reads them; cli/rscore.py
+    _SEARCH_SOURCE_FIELDS and _SEARCH_SOURCE_OPTIONAL), or the item as text
+    when it is not an object."""
     if not isinstance(s, dict):
         return _as_text(s)
     parts = []
-    for keys in (("title", "name"), ("url", "address", "link"), ("doi",)):
+    for keys in (("title", "name"), ("url", "address", "link"), ("doi",), ("quote",),
+                 ("where",)):
         key = next((k for k in keys if k in s), None)
         if key is not None and _as_text(s[key]).strip():
             parts.append(_as_text(s[key]).strip())
@@ -3801,6 +3810,10 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
                           "env": {"RS_SEARCH_CONTACT": rec["contact"],
                                   "RS_SEARCH_SEARXNG": "on" if web_lane else "",
                                   "RS_SEARCH_EXIT": cfg["name"],
+                                  # The server's own name, which its tools'
+                                  # texts call each other by (agent/tools.py
+                                  # SERVER — MIRROR).
+                                  "RS_SEARCH_SERVER": server_name(PLAIN_TIER, i),
                                   # site_notes and suggest_rule: the first
                                   # exit's plain server only.
                                   "RS_SEARCH_KB": "on" if i == 1 else ""}})
@@ -4061,7 +4074,10 @@ TOOLS = [
                      "the search runs on its own (minutes), so go on with your work "
                      "and come back with search_check. Ask one clear question with "
                      "what you need back (papers on X since 2020, the dataset behind "
-                     "Y, the PDF of Z)."),
+                     "Y, the PDF of Z, the passage of a paper that gives W). The "
+                     "searcher finds the relevant items, each with a reason and its "
+                     "saved file; it does not read them for you. A follow-up, such as "
+                     "a paper's references, is a new search."),
      "inputSchema": {"type": "object",
                      "properties": {"question": {"type": "string"},
                                     "searcher": {"type": "string",
@@ -4075,13 +4091,16 @@ TOOLS = [
                      "properties": {"search_id": {"type": "string"}},
                      "required": ["search_id"]}},
     {"name": "search_collect",
-     "description": ("The result of an ended search: the written summary, every "
-                     "source, which ways of searching were tried and what each hit "
-                     "(including the web search engines that did not answer), and "
-                     "its files. Collecting ends the search and removes its files, "
-                     "unless keep is true; download the files first (GET this "
-                     "server's address + /files/<search id>/<name>, same "
-                     "Authorization)."),
+     "description": ("The result of an ended search: a short overview, the relevant "
+                     "items ranked (each with why it fits as `contributed`, its saved "
+                     "file as `saved_as`, and, when the searcher located one, a "
+                     "passage as `quote` with its page or section as `where`), which "
+                     "ways of searching were tried and what each hit (including the "
+                     "web search engines that did not answer), and its files. It "
+                     "carries no item's content: to read one, download its file "
+                     "first (GET this server's address + /files/<search id>/<name>, "
+                     "same Authorization). Collecting ends the search and removes its "
+                     "files, unless keep is true."),
      "inputSchema": {"type": "object",
                      "properties": {"search_id": {"type": "string"},
                                     "keep": {"type": "boolean"}},

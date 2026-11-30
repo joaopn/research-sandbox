@@ -25312,8 +25312,10 @@ _SEARCH_SOURCE_FIELDS = (("n", ("n", "number")),       # the number the summary 
                          ("file", ("saved_as", "file", "saved")))
 # A source's optional fields: present only when the agent wrote them (the
 # service keeps a VPN search's `exit` only when it names one of its exits,
-# and drops it from every other search's sources).
-_SEARCH_SOURCE_OPTIONAL = (("exit", ("exit",)),)
+# and drops it from every other search's sources; `quote` is a passage the
+# searcher located in a saved file, word for word, and `where` its page or
+# section).
+_SEARCH_SOURCE_OPTIONAL = (("exit", ("exit",)), ("quote", ("quote",)), ("where", ("where",)))
 _SEARCH_TIER_FIELDS = (("tier", ("tier", "tool", "database")),
                        ("asked", ("asked", "query")),
                        ("result", ("hit", "result", "results", "outcome")))

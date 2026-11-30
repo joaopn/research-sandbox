@@ -10234,26 +10234,28 @@ function searchWorkBox(view, id) {
 }
 
 // One source or tier of a report as plain text lines (the host made every
-// field a string): `first` is the leading line's fields, `second` the next
-// line's; empty fields are left out. An item the agent did not write as an
-// object is its text.
-function searchReportLines(prefix, item, first, second) {
+// field a string): `first` is the leading line's fields, each of `more` the
+// fields of one line after it; empty fields and empty lines are left out. An
+// item the agent did not write as an object is its text.
+function searchReportLines(prefix, item, first, ...more) {
     const o = item || {};
     const f = (v) => (v === null || v === undefined ? "" : String(v));
     if (o.text !== undefined) return [prefix + f(o.text)];
     const line = (parts) => parts.filter((p) => p).join(" · ");
-    return [prefix + line(first(o).map(f)), line(second(o).map(f))]
+    return [prefix + line(first(o).map(f)), ...more.map((m) => line(m(o).map(f)))]
         .filter((l, i) => i === 0 || l);
 }
 
 // A report's sources (numbered as the agent listed them; a VPN search's name
-// the exit they came through) and tiers, as lines.
+// the exit they came through) and tiers, as lines: a source's reason, then
+// the passage it located with its page or section, when it has one.
 function searchSourceLines(r) {
     return (Array.isArray(r.sources) ? r.sources : []).map((s, i) =>
         searchReportLines(`[${s && s.n ? s.n : i + 1}] `, s,
                           (o) => [o.title, o.address, o.doi && "DOI " + o.doi,
                                   o.file && "file " + o.file, o.exit && "via " + o.exit],
-                          (o) => [o.contributed, o.other]));
+                          (o) => [o.contributed, o.other],
+                          (o) => [o.quote && "“" + o.quote + "”", o.where]));
 }
 
 function searchTierLines(r) {
