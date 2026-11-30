@@ -292,6 +292,22 @@ DOCKER_CALL_S = 60
 # the Search page is picked up within this many seconds. Shorter only spins;
 # longer leaves a freed-up slot idle that long.
 QUEUE_RECHECK_S = 5
+# The longest one search_wait call waits before it answers with the searches'
+# states. It must stay under the callers' own per-call MCP tool timeout, or the
+# caller's client gives up first and the agent reads a bare timeout error
+# instead of the states. Measured (a stand-in model calling a scratch HTTP MCP
+# tool that never answers): Claude Code 2.1.325 (the shipped build) and 2.1.332
+# both give up at 60 s ("The operation timed out."), pi 1.5.0 (the pin) and
+# 1.6.1 at 60 s ("MCP request timed out after 60000ms", one try, no retry).
+# RS sets neither MCP_TOOL_TIMEOUT nor a per-server timeout for a project's or
+# a box's agents, so 60 s is what every caller has. The client's clock runs
+# from its request to the reply, so the bound leaves room for building the
+# reply after the wait (one docker volume inspect per listed search, tens of
+# milliseconds each, bounded only by DOCKER_CALL_S on a hung daemon) and the
+# gateway's hop: 15 s of margin. At half this a caller waiting out a long queue
+# makes twice the calls (each a turn of its own); at ten times every long wait
+# would end in the client's timeout instead of an answer.
+WAIT_MAX_S = 45
 # A question rides the search agent's environment, i.e. one argument of its
 # `docker run`, which Linux caps at 128 KiB (MAX_ARG_STRLEN). 32k characters
 # stay under that in any UTF-8 (at most 4 bytes each). A real question is a
@@ -557,8 +573,12 @@ INSTRUCTIONS = (
     "saved (a PDF, a page), and a passage it located with its page when the "
     "question asks for something inside documents; it does not return the "
     "items' content. search_submit hands a question to a searcher and "
-    "returns a search id at once; the search runs elsewhere, so go on with "
-    "your work and come back with search_check. When it has ended, "
+    "returns a search id at once, with its place in the queue; the search "
+    "runs elsewhere, so go on with your work, and when you need the answer "
+    "wait for it with search_wait (it returns as soon as one of the searches "
+    "you list ends) rather than calling search_check in a loop. Every "
+    "caller's searches wait in one shared queue, so a burst of submits waits "
+    "behind everyone's searches. When a search has ended, "
     "search_collect returns a short overview, the ranked sources, what was "
     "tried and the files the search saved. To read an item, download its file "
     "with an HTTP GET of this server's own address followed by "
@@ -1813,7 +1833,7 @@ class Searches:
         self.conversations: list[dict] = []
         self.conv_error: str | None = None
 
-    # --- the caller's three tools ---
+    # --- the caller's four tools ---
 
     def submit(self, project: str, consumer: str, question: str, searcher: str,
                vpn: bool) -> dict:
@@ -1822,9 +1842,14 @@ class Searches:
         with self.lock:
             self._enqueue(sid, project, consumer, question.strip(), question.strip(),
                           settings, vpn, None)
+            ahead = list(self.queue).index(sid) if sid in self.queue else 0
+            running = self.running
         s = settings["searcher"]
         return {"search_id": sid, "searcher": s["name"], "vpn": vpn, "state": "queued",
-                "next": "go on with your work; search_check tells how it goes"}
+                "ahead_in_queue": ahead, "searches_at_once": s["at_once"],
+                "running_now": running,
+                "next": ("go on with your work; search_wait returns when a search "
+                         "of yours ends")}
 
     @staticmethod
     def _submit_settings(question, searcher: str, vpn: bool) -> dict:
@@ -2172,11 +2197,64 @@ class Searches:
                            "(it ends the search and removes its files)")
         return out
 
+    def wait(self, project: str, sids, wait_s, vpn: bool) -> dict:
+        """Wait until any of the caller's listed searches has ended, or at most
+        `wait_s` seconds (WAIT_MAX_S when omitted, and never longer), then each
+        one's state as check() gives it; one that ended during the wait is
+        marked. Each id is checked as check() checks it, before any wait. The
+        wait is on the lock's condition, which every end notifies (_finish and
+        the operator's stop of a queued search)."""
+        if not isinstance(sids, list) or not sids or not all(isinstance(s, str) for s in sids):
+            raise ToolRefusal("search_ids is a list of one or more search ids")
+        if wait_s is None:
+            bound = WAIT_MAX_S
+        elif isinstance(wait_s, bool) or not isinstance(wait_s, (int, float)) \
+                or not wait_s >= 0:
+            raise ToolRefusal("wait_s is a number of seconds, 0 or more")
+        else:
+            bound = min(float(wait_s), WAIT_MAX_S)
+        sids = list(dict.fromkeys(sids))
+        ended_at_start = {sid for sid in sids
+                          if self.get(project, sid, vpn)["state"] in ENDED}
+        start = time.monotonic()
+        deadline = start + bound
+
+        def ended(sid: str) -> bool:
+            rec = self.table.get(sid)
+            return rec is None or rec["state"] in ENDED
+
+        with self.lock:
+            while not any(ended(sid) for sid in sids):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.lock.wait(left)
+        searches = []
+        for sid in sids:
+            try:
+                out = self.check(project, sid, vpn)
+            except ToolRefusal as e:
+                # Collected (or cleared) by someone else while this call waited.
+                searches.append({"search_id": sid, "state": "gone", "reason": str(e)})
+                continue
+            if out["state"] in ENDED and sid not in ended_at_start:
+                out["ended_while_waiting"] = True
+            searches.append(out)
+        any_ended = any(s["state"] in ENDED or s["state"] == "gone" for s in searches)
+        return {"waited_s": round(time.monotonic() - start, 1),
+                "returned_because": ("a search has ended" if any_ended
+                                     else f"the wait reached its bound ({bound:g} s)"),
+                "searches": searches,
+                "next": ("collect the ended searches (download their files first)"
+                         if any_ended else
+                         "none has ended yet: call search_wait again when you have "
+                         "nothing else to do")}
+
     def collect(self, project: str, sid: str, keep: bool, vpn: bool) -> dict:
         rec = self.get(project, sid, vpn)
         if rec["state"] not in ENDED:
             return {"search_id": sid, "state": rec["state"],
-                    "next": "the search has not ended yet; search_check tells how it goes"}
+                    "next": "the search has not ended yet; search_wait returns when it ends"}
         name = SEARCH_PREFIX + sid
         root = volume_root(name)
         result = dict(rec["outcome"])
@@ -4196,9 +4274,15 @@ def sign_in_test() -> dict:
 
 TOOLS = [
     {"name": "search_submit",
-     "description": ("Hand a question to a searcher. Returns a search id at once; "
-                     "the search runs on its own (minutes), so go on with your work "
-                     "and come back with search_check. Ask one clear question with "
+     "description": ("Hand a question to a searcher. Returns a search id at once, "
+                     "with the search's place in the queue (how many wait ahead of "
+                     "it), how many searches run at once and how many run now; the "
+                     "search runs on its own (minutes), so go on with your work and, "
+                     "when you need the answer, wait for it with search_wait rather "
+                     "than calling search_check in a loop. Every caller's searches "
+                     "wait in one shared queue, so a burst of submits waits behind "
+                     "everyone's searches. "
+                     "Ask one clear question with "
                      "what you need back (papers on X since 2020, the dataset behind "
                      "Y, the PDF of Z, the passage of a paper that gives W). The "
                      "searcher finds the relevant items, each with a reason and its "
@@ -4211,11 +4295,28 @@ TOOLS = [
                                                                 "the only one when omitted"}},
                      "required": ["question"]}},
     {"name": "search_check",
-     "description": ("How a search goes: queued, running (and what it is doing), or "
-                     "ended (done or failed) with the files it saved and their paths."),
+     "description": ("How a search goes, answered at once: queued (with how many wait "
+                     "ahead of it), running (and what it is doing), or ended (done or "
+                     "failed) with the files it saved and their paths. To wait for a "
+                     "search to end, use search_wait, not this in a loop."),
      "inputSchema": {"type": "object",
                      "properties": {"search_id": {"type": "string"}},
                      "required": ["search_id"]}},
+    {"name": "search_wait",
+     "description": ("Wait for your searches: returns as soon as any of the listed "
+                     "searches has ended (done, failed or stopped), or after wait_s "
+                     f"seconds (at most {WAIT_MAX_S}, the default), with each one's "
+                     "state as search_check gives it; one that ended during the wait "
+                     "carries ended_while_waiting. Call it again while none has "
+                     "ended. Searches wait in one queue shared by every caller, so a "
+                     "queued one can take a while to start."),
+     "inputSchema": {"type": "object",
+                     "properties": {"search_ids": {"type": "array",
+                                                   "items": {"type": "string"}},
+                                    "wait_s": {"type": "number",
+                                               "description": "the longest wait in seconds; "
+                                                              f"at most {WAIT_MAX_S}"}},
+                     "required": ["search_ids"]}},
     {"name": "search_collect",
      "description": ("The result of an ended search: a short overview, the relevant "
                      "items ranked (each with why it fits as `contributed`, its saved "
@@ -4273,6 +4374,9 @@ def call_tool(caller: tuple[str, str] | None, name: str, args: dict, vpn: bool) 
                                                 args.get("searcher") or "", vpn))
         if name == "search_check":
             return _tool_result(SEARCHES.check(project, args.get("search_id"), vpn))
+        if name == "search_wait":
+            return _tool_result(SEARCHES.wait(project, args.get("search_ids"),
+                                              args.get("wait_s"), vpn))
         if name == "search_collect":
             return _tool_result(SEARCHES.collect(project, args.get("search_id"),
                                                  args.get("keep") is True, vpn))

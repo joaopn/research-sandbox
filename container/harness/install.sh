@@ -23,7 +23,7 @@
 #       ~/.claude/skills/paper-check/{SKILL.md,bibpass.py} — only when
 #       RS_HARNESS_PAPER_CHECK is 1 (the role is never lean: its text is
 #       self-contained); with RS_HARNESS_SEARCH 1 its web tools are the
-#       search service's three instead of Claude's own, and its text gains
+#       search service's four instead of Claude's own, and its text gains
 #       agents/source-checker-search.md
 #     ~/.claude/skills/rs-<role>-rules/SKILL.md — a link, made for a lean role;
 #     ~/.claude/skills/rs-project-instructions/SKILL.md and
@@ -345,7 +345,7 @@ CHECKER_DESC="Reviews a change or a plan read-only - verifies against the code, 
 # The search service's tools as Claude Code names those of the user-scope MCP
 # server `search` (MIRROR of search.MCP_SERVER_NAME; measured on 2.1.325:
 # mcp__<server>__<tool>).
-SEARCH_TOOLS="mcp__search__search_submit, mcp__search__search_check, mcp__search__search_collect"
+SEARCH_TOOLS="mcp__search__search_submit, mcp__search__search_check, mcp__search__search_wait, mcp__search__search_collect"
 
 ANALYST_DESC="Carries out one analysis from a self-contained brief, in the background, and reports its result files (shipped by RS)."
 SURVEYOR_DESC="Answers one survey question from the web, in the background, with a written summary and its sources (shipped by RS)."
