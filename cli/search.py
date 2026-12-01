@@ -51,12 +51,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import re
+import socket
 import tempfile
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -724,17 +729,23 @@ def clear_token(path: Path | None = None) -> None:
 # free plan allows. Measured 2026-11-30: OpenAlex and NCBI document the query
 # parameter `api_key`; Springer Nature's Meta and Open Access APIs refuse a
 # key sent as a header (the refusal asks for "a valid API key ... included in
-# the request URL"), so their keys go in the URL.
+# the request URL"), so their keys go in the URL. `check` is the address a key
+# is tried on before it is stored (check_provider_key: one GET with the key
+# added where `where`/`field` say; measured 2026-12-01: 200 with a valid key,
+# 400/401 with a wrong one, under 1 s).
 PROVIDERS = (
     {"id": "openalex", "name": "OpenAlex", "hosts": ("api.openalex.org",),
      "where": "query", "field": "api_key",
+     "check": "https://api.openalex.org/works?per_page=1&select=id",
      "key_page": "https://help.openalex.org/api/authentication/"},
     {"id": "ncbi", "name": "NCBI E-utilities (PubMed)", "hosts": ("eutils.ncbi.nlm.nih.gov",),
      "where": "query", "field": "api_key",
+     "check": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi?db=pubmed&retmode=json",
      "key_page": "https://account.ncbi.nlm.nih.gov/settings/"},
     {"id": "springer-meta", "name": "Springer Nature Meta API",
      "hosts": ("api.springernature.com",), "paths": ("/meta/", "/metadata/"),
      "where": "query", "field": "api_key", "key_page": "https://dev.springernature.com",
+     "check": "https://api.springernature.com/meta/v2/json?q=organoid&p=1",
      "about": ("`GET https://api.springernature.com/meta/v2/json?q=<query>&p=<results>"
                "&s=<first result, from 1>` returns metadata with abstracts for Springer "
                "Nature articles, chapters and protocols (it has abstracts for many "
@@ -748,6 +759,7 @@ PROVIDERS = (
     {"id": "springer-openaccess", "name": "Springer Nature Open Access API",
      "hosts": ("api.springernature.com",), "paths": ("/openaccess/",),
      "where": "query", "field": "api_key", "key_page": "https://dev.springernature.com",
+     "check": "https://api.springernature.com/openaccess/json?q=organoid&p=1",
      "about": ("`GET https://api.springernature.com/openaccess/json?q=<query>&p=<results>"
                "&s=<first result, from 1>` returns Springer Nature's open-access items with "
                "abstracts, and `GET https://api.springernature.com/openaccess/jats?q=doi:<doi>` "
@@ -790,6 +802,82 @@ def provider_key_problem(key: Any) -> str | None:
     if not isinstance(key, str) or not _PROVIDER_KEY_RE.match(key.strip()):
         return PROVIDER_KEY_BAD
     return None
+
+
+# How long the key check waits on its provider (each connect and each read;
+# name resolution is the system's own). The measured answers took 0.3-0.8 s.
+# The check runs inside the broker verb that stores the key, whose whole inline
+# deadline (rscore MCP_INLINE_DEADLINE_S, 25 s; the relay gives up at 30 s) also
+# covers storing the key and handing it to a running service: 10 s is over ten
+# times the slowest measured answer and leaves 15 s for the rest. Half of it
+# would still be six times the slowest answer, but a provider having a slow
+# moment would fail Saves that wait a little longer would pass; much more
+# would starve the delivery of its share of the deadline.
+PROVIDER_KEY_CHECK_TIMEOUT_S = 10
+# Statuses that mean the provider refused the key (measured 2026-12-01: OpenAlex
+# and Springer Nature answer 401, NCBI 400; 403 is the usual refusal elsewhere).
+_KEY_REFUSED_STATUSES = (400, 401, 403)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an answer to report, never followed (the key is in the
+    address and would go wherever the redirect points)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _check_failure_reason(e: BaseException) -> str:
+    """A short reason for a failed connection, from the exception's type and
+    `.reason` only: its text could carry the address, and so the key."""
+    reason = getattr(e, "reason", None)
+    if isinstance(e, socket.timeout) or isinstance(reason, socket.timeout):
+        return f"no answer within {PROVIDER_KEY_CHECK_TIMEOUT_S} s"
+    if isinstance(reason, str):
+        return reason
+    inner = reason if isinstance(reason, BaseException) else e
+    return (getattr(inner, "reason", None) or getattr(inner, "strerror", None)
+            or type(inner).__name__)
+
+
+def check_provider_key(pid: str, key: str) -> None:
+    """Try `key` on its provider with one GET to the provider's `check`
+    address. Returns when the provider accepts it (HTTP 200); raises
+    SearchError otherwise: refused (400/401/403), any other answer, or no
+    answer. No message carries the key or the provider's answer body (NCBI
+    echoes the key in it)."""
+    p = provider(pid)
+    name = p["name"]
+    url = p["check"]
+    assert urllib.parse.urlsplit(url).scheme == "https", url
+    headers = {}
+    if p["where"] == "query":
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode({p["field"]: key})
+    else:
+        headers[p["field"]] = key
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(urllib.request.Request(url, headers=headers),
+                         timeout=PROVIDER_KEY_CHECK_TIMEOUT_S) as resp:
+            status = resp.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+        e.close()
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+        msg = (f"{name} could not be reached to check the key ({_check_failure_reason(e)}); "
+               "nothing was stored. Save again later.")
+        raise SearchError(msg.replace(key, "")) from None
+    if status == 200:
+        return
+    if status in _KEY_REFUSED_STATUSES:
+        msg = f"{name} refused this key (HTTP {status}); nothing was stored"
+        if pid.startswith("springer-"):
+            msg += ("; each Springer Nature key works only on its own API, so this must be "
+                    f"the key issued for the {name}")
+    else:
+        msg = (f"{name} answered HTTP {status} to a check of the key, so it could not be "
+               "checked; nothing was stored. Save again later.")
+    raise SearchError(msg.replace(key, ""))
 
 
 def read_provider_keys(path: Path | None = None) -> dict[str, str]:

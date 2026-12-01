@@ -24725,11 +24725,16 @@ class SearchKeyNameRequest:
 
 def search_key_set(req: SearchKeyRequest, *, blocking: bool = True,
                    deadline: float | None = None) -> dict:
-    """Store one provider's API key (0600, beside the token) and hand the
-    keys to a running service. A damaged keys file is refused with its
-    remedy (Clear), never overwritten. The answer never carries a key."""
+    """Check one provider's API key with that provider, then store it (0600,
+    beside the token) and hand the keys to a running service. A key the
+    provider refuses, or one that cannot be checked, is not stored. A damaged
+    keys file is refused with its remedy (Clear), never overwritten. The
+    answer never carries a key."""
     deadline = _mcp_deadline() if deadline is None and not blocking else deadline
     try:
+        # The network call runs before the lock and before the keys file is
+        # read: it must not hold either.
+        search.check_provider_key(req.provider, req.key)
         with _search_lock(blocking):
             keys = search.read_provider_keys()
             keys[req.provider] = req.key

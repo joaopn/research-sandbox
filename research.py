@@ -1667,7 +1667,8 @@ def cmd_search_key(args: argparse.Namespace) -> None:
                              "(input hidden): ").strip()
     req = _build(rscore.SearchKeyRequest, provider=args.provider, key=key)
     out = _call(rscore.search_key_set, req)
-    print("key stored" + ("" if out.get("delivered") else f" ({out.get('note')})"))
+    print(f"key checked with {search.provider(args.provider)['name']} and stored"
+          + ("" if out.get("delivered") else f" ({out.get('note')})"))
 
 
 def cmd_search_key_clear(args: argparse.Namespace) -> None:

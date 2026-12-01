@@ -9339,7 +9339,7 @@ async function searchKeysInto(box, view, focus) {
             const key = input.value.trim();
             input.value = "";
             if (!key) { errEl.textContent = "Paste the key first."; return undefined; }
-            return write("/broker/search/key", { provider: p.id, key }, "The key is stored.");
+            return write("/broker/search/key", { provider: p.id, key }, "The key works and is stored.");
         };
         input.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
         clear.onclick = () => write("/broker/search/key-clear", { provider: p.id },
