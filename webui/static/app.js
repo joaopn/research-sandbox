@@ -11372,9 +11372,12 @@ function searchKbSitesSection(view, sites, providers) {
     };
     // A provider's site that refused searches with HTTP 429 while no usable
     // key of that provider is stored: a mark that opens the keys box there.
+    // Several providers can share one host (Springer Nature's APIs), so the
+    // mark names the first of them that has no key.
     const keyMark = (s) => {
-        const p = s.refused_429 > 0 && providers.find((x) => x.hosts.includes(s.site));
-        if (!p || p.key === "set") return null;
+        const p = s.refused_429 > 0
+            && providers.find((x) => x.hosts.includes(s.site) && x.key !== "set");
+        if (!p) return null;
         const mark = el("button", {
             class: "btn-small searchsvc-kb-keymark",
             title: `${s.refused_429} search${s.refused_429 === 1 ? " was" : "es were"} refused here `

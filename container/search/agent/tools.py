@@ -195,11 +195,13 @@ class Refusal(Exception):
 # --- the operator's provider API keys -------------------------------------------------
 # The providers the operator stored a key for, as the service hands them over
 # in this process's environment (from an env file, never a command line):
-# PROVIDERS_ENV holds {"version", "providers": [{"name", "hosts", "where",
-# "field", "key"}]} (cli/search.py provider_keys_env writes it; the list of
-# providers lives there alone). http_get adds a provider's key to a request
-# to one of its hosts, over https only, as a query parameter or a header
-# ("where", named "field"), and keeps every key out of what it hands back.
+# PROVIDERS_ENV holds {"version", "providers": [{"name", "hosts", "paths"?,
+# "where", "field", "key"}]} (cli/search.py provider_keys_env writes it; the
+# list of providers lives there alone). http_get adds a provider's key to a
+# request to one of its hosts, over https only, and only under one of its
+# `paths` when it has them (one host can serve several APIs, each with its
+# own key), as a query parameter or a header ("where", named "field"), and
+# keeps every key out of what it hands back.
 PROVIDERS_ENV = "RS_SEARCH_PROVIDERS"           # search.PROVIDERS_ENV (MIRROR)
 PROVIDERS_VERSION = 1                           # search.PROVIDER_KEYS_VERSION (MIRROR)
 # A key, and a parameter's or header's name, as the host checks them
@@ -213,8 +215,9 @@ KEY_MASK = "[provider key removed]"
 
 def read_providers(raw: str) -> tuple:
     """The keyed providers in `raw` (the env value), each {"hosts": frozenset,
-    "where", "field", "key"}; () when there is none or the value is not the
-    one the host writes (no key is then added anywhere)."""
+    "paths": tuple (empty: the whole host), "where", "field", "key"}; () when
+    there is none or the value is not the one the host writes (no key is then
+    added anywhere)."""
     try:
         data = json.loads(raw) if raw else None
     except (ValueError, RecursionError):
@@ -229,9 +232,14 @@ def read_providers(raw: str) -> tuple:
                 and all(isinstance(h, str) and h for h in p["hosts"])
                 and p.get("where") in ("query", "header")
                 and isinstance(p.get("field"), str) and _FIELD_NAME_RE.match(p["field"])
-                and isinstance(p.get("key"), str) and PROVIDER_KEY_RE.match(p["key"])):
+                and isinstance(p.get("key"), str) and PROVIDER_KEY_RE.match(p["key"])
+                and ("paths" not in p
+                     or (isinstance(p["paths"], list) and p["paths"]
+                         and all(isinstance(x, str) and len(x) > 1 and x.startswith("/")
+                                 and x.endswith("/") for x in p["paths"])))):
             return ()
-        out.append({"hosts": frozenset(h.lower() for h in p["hosts"]), "where": p["where"],
+        out.append({"hosts": frozenset(h.lower() for h in p["hosts"]),
+                    "paths": tuple(p.get("paths") or ()), "where": p["where"],
                     "field": p["field"], "key": p["key"]})
     return tuple(out)
 
@@ -252,11 +260,18 @@ def _origin(url: str) -> tuple:
 
 
 def _provider_of(url: str) -> dict | None:
-    """The keyed provider whose host `url` is on, over https; else None."""
+    """The keyed provider whose host `url` is on, over https, and under one of
+    whose paths it is when the provider has paths; else None."""
     scheme, host, _port = _origin(url)
     if scheme != "https":
         return None
-    return next((p for p in PROVIDERS if host in p["hosts"]), None)
+    try:
+        path = urllib.parse.urlsplit(url).path or "/"
+    except ValueError:
+        return None
+    return next((p for p in PROVIDERS if host in p["hosts"]
+                 and (not p["paths"] or any(path.startswith(x) for x in p["paths"]))),
+                None)
 
 
 def _query_without(query: str, drop) -> str:
@@ -316,14 +331,17 @@ def _keyed(req: urllib.request.Request) -> urllib.request.Request:
 
 class _KeyedRedirects(urllib.request.HTTPRedirectHandler):
     """urllib's redirects, except that a request that carried a key follows
-    none to another scheme, host or port: the redirect is answered as it is
-    (its target recorded on the first request as `rs_unfollowed`), so the
-    model can fetch the target without the key. A followed redirect gets the
-    key again only when its own address is on a keyed provider's host."""
+    none to another scheme, host or port, nor to an address its provider does
+    not key (outside its paths): the redirect is answered as it is (its
+    target recorded on the first request as `rs_unfollowed`), so the model
+    can fetch the target without the key. A followed redirect gets the key
+    again only when its own address is a keyed provider's."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         root = getattr(req, "rs_root", req)
-        if getattr(req, "rs_keyed", False) and _origin(newurl) != _origin(req.full_url):
+        if getattr(req, "rs_keyed", False) and (
+                _origin(newurl) != _origin(req.full_url)
+                or _provider_of(newurl) is not _provider_of(req.full_url)):
             root.rs_unfollowed = newurl
             return None
         new = super().redirect_request(req, fp, code, msg, headers, newurl)

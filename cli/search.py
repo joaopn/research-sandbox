@@ -716,11 +716,15 @@ def clear_token(path: Path | None = None) -> None:
 # display name, the hosts it serves (the key goes to these only, over https
 # only), where its key goes ("query": a query parameter; "header": a request
 # header) and that parameter's or header's name, and the page where a user
-# gets a key. Measured 2026-11-30: OpenAlex and NCBI document the query
-# parameter `api_key`; Springer Nature's live API answers a missing key and a
-# wrong one (as `api_key` or as `X-ApiKey`) with the same refusal, which asks
-# for "a valid API key ... included in the request URL", so its key goes in
-# the URL too.
+# gets a key. `paths`, when set, limits the key to addresses whose path starts
+# with one of them: Springer Nature serves several APIs from one host and
+# issues a separate key for each, so each Springer row's `paths` limits its
+# key to its own API. `about`, when set, is what the searcher is told of the
+# provider beyond its name and addresses (service.py keys_note): what its
+# free plan allows. Measured 2026-11-30: OpenAlex and NCBI document the query
+# parameter `api_key`; Springer Nature's Meta and Open Access APIs refuse a
+# key sent as a header (the refusal asks for "a valid API key ... included in
+# the request URL"), so their keys go in the URL.
 PROVIDERS = (
     {"id": "openalex", "name": "OpenAlex", "hosts": ("api.openalex.org",),
      "where": "query", "field": "api_key",
@@ -728,9 +732,30 @@ PROVIDERS = (
     {"id": "ncbi", "name": "NCBI E-utilities (PubMed)", "hosts": ("eutils.ncbi.nlm.nih.gov",),
      "where": "query", "field": "api_key",
      "key_page": "https://account.ncbi.nlm.nih.gov/settings/"},
-    {"id": "springer", "name": "Springer Nature (Meta and Open Access APIs)",
-     "hosts": ("api.springernature.com",), "where": "query", "field": "api_key",
-     "key_page": "https://dev.springernature.com"},
+    {"id": "springer-meta", "name": "Springer Nature Meta API",
+     "hosts": ("api.springernature.com",), "paths": ("/meta/", "/metadata/"),
+     "where": "query", "field": "api_key", "key_page": "https://dev.springernature.com",
+     "about": ("`GET https://api.springernature.com/meta/v2/json?q=<query>&p=<results>"
+               "&s=<first result, from 1>` returns metadata with abstracts for Springer "
+               "Nature articles, chapters and protocols (it has abstracts for many "
+               "Springer items OpenAlex lacks them for). On this free key, q takes plain "
+               "words, keyword:, type:, onlinedatefrom: (a date, YYYY-MM-DD) and doi: "
+               "(several DOIs joined with OR in one call), and p is at most 25. year:, "
+               "subject:, openaccess:, title:, sort: and p above 25 are premium: an HTTP "
+               "403 whose message says \"premium feature\" means drop that filter and ask "
+               "again, not that the site blocks you. The free plan allows about 100 calls "
+               "a minute and 500 a day.")},
+    {"id": "springer-openaccess", "name": "Springer Nature Open Access API",
+     "hosts": ("api.springernature.com",), "paths": ("/openaccess/",),
+     "where": "query", "field": "api_key", "key_page": "https://dev.springernature.com",
+     "about": ("`GET https://api.springernature.com/openaccess/json?q=<query>&p=<results>"
+               "&s=<first result, from 1>` returns Springer Nature's open-access items with "
+               "abstracts, and `GET https://api.springernature.com/openaccess/jats?q=doi:<doi>` "
+               "an item's full text as JATS XML (large: about 190 KB for one book chapter). "
+               "On this free key, q takes plain words, keyword:, type:, onlinedatefrom: and "
+               "doi:; year: and subject: are premium: an HTTP 403 whose message says "
+               "\"premium feature\" means drop that filter and ask again, not that the "
+               "site blocks you.")},
 )
 PROVIDER_IDS = tuple(p["id"] for p in PROVIDERS)
 # The one env line the plain tier reads (agent/tools.py PROVIDERS_ENV — MIRROR).
@@ -829,7 +854,9 @@ def provider_keys_env(keys: dict[str, str]) -> str | None:
         return None
     record = {"version": PROVIDER_KEYS_VERSION, "providers": [
         {"name": p["name"], "hosts": list(p["hosts"]), "where": p["where"],
-         "field": p["field"], "key": keys[p["id"]]}
+         "field": p["field"], "key": keys[p["id"]],
+         **({"paths": list(p["paths"])} if p.get("paths") else {}),
+         **({"about": p["about"]} if p.get("about") else {})}
         for p in PROVIDERS if p["id"] in keys]}
     return f"{PROVIDERS_ENV}={json.dumps(record, separators=(',', ':'))}\n"
 

@@ -110,8 +110,8 @@ TOKEN_PATH = os.path.join(RUN_DIR, "claude.env")
 VPN_PATH = os.path.join(RUN_DIR, "vpn.json")
 # The operator's provider API keys (search.PROVIDERS_FILE_NAME — MIRROR): an
 # env file of one line, PROVIDERS_ENV (search.provider_keys_env writes it,
-# agent/tools.py reads it), with each keyed provider's name, hosts and where
-# its key goes; handed to each search's plain tier through `--env-file`, never
+# agent/tools.py reads it), with each keyed provider's name, hosts, paths (if
+# any), where its key goes and its note (if any); handed to each search's plain tier through `--env-file`, never
 # on a command line. Absent while no key is stored.
 PROVIDERS_PATH = os.path.join(RUN_DIR, "provider-keys.env")
 PROVIDERS_ENV = "RS_SEARCH_PROVIDERS"          # search.PROVIDERS_ENV
@@ -646,9 +646,11 @@ PROVIDERS_UNREADABLE = ("the provider API keys the host handed the search servic
 
 
 def keyed_providers() -> list | None:
-    """The providers the host delivered a key for, as [(name, [host, …])], in
-    the host's order ([] when no key is delivered); None when the file is
-    there but not the one line the host writes. Never returns a key."""
+    """The providers the host delivered a key for, as [(name, [host, …],
+    [path, …], about)], in the host's order ([] when no key is delivered):
+    paths is [] when the key goes to the whole host, about the provider's
+    note for the searcher or None. None when the file is there but not the
+    one line the host writes. Never returns a key."""
     try:
         with open(PROVIDERS_PATH, "rb") as f:
             raw = f.read(DELIVERY_MAX_BYTES + 1)
@@ -670,9 +672,15 @@ def keyed_providers() -> list | None:
         for p in data["providers"]:
             if not (isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"]
                     and isinstance(p.get("hosts"), list) and p["hosts"]
-                    and all(isinstance(h, str) and site_of(h) == h for h in p["hosts"])):
+                    and all(isinstance(h, str) and site_of(h) == h for h in p["hosts"])
+                    and ("paths" not in p
+                         or (isinstance(p["paths"], list) and p["paths"]
+                             and all(isinstance(x, str) and len(x) > 1 and x.startswith("/")
+                                     and x.endswith("/") for x in p["paths"])))
+                    and ("about" not in p or (isinstance(p["about"], str) and p["about"]))):
                 return None
-            out.append((p["name"], list(p["hosts"])))
+            out.append((p["name"], list(p["hosts"]), list(p.get("paths") or []),
+                        p.get("about")))
         return out
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
@@ -680,15 +688,20 @@ def keyed_providers() -> list | None:
 
 def keys_note(providers: list) -> str:
     """What the searcher is told about the providers with a key (by name and
-    host only, never the key), appended to its instructions by run.sh."""
-    names = "; ".join(f"{name} ({', '.join(hosts)})" for name, hosts in providers)
+    address only, never the key), then each one's own note (its free plan),
+    appended to its instructions by run.sh."""
+    def where(hosts, paths):
+        return ", ".join(h + x for h in hosts for x in paths) if paths else ", ".join(hosts)
+    names = "; ".join(f"{name} ({where(hosts, paths)})" for name, hosts, paths, _ in providers)
+    abouts = "".join(f" {name}: {about}" for name, _, _, about in providers if about)
     return ("Provider API keys: the operator stored an API key for each of these "
             "providers: " + names + ". Every https request the plain tier's tools make "
-            "to their hosts (the scholarly database tools and the page fetch) carries "
-            "its provider's key (RS adds it; you never see it or send it yourself), so "
-            "they get the keyed budget instead of the small one shared by every keyless "
-            "caller; a page opened in a browser carries no key. Prefer these providers, "
-            "through the plain tier, where they serve the question.")
+            "to an address under these (the scholarly database tools and the page fetch) "
+            "carries the key stored for it (RS adds it; you never see it or send it "
+            "yourself), so they get the keyed budget instead of the small one shared by "
+            "every keyless caller; a page opened in a browser carries no key. Prefer "
+            "these providers, through the plain tier, where they serve the question."
+            + abouts)
 
 
 def token_present() -> bool:
