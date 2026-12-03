@@ -357,9 +357,11 @@ DEFAULT_TASK = """Write for the maintainer, in short markdown sections:
 - Suggested next step."""
 
 
-def build_prompt(clone, plans, cleaned, task=None):
+def build_prompt(clone, plans, ref, cleaned, task=None):
     """The safety paragraph, the task, then the cleaned issue between
-    delimiters carrying a fresh random marker the issue text cannot guess."""
+    delimiters carrying a fresh random marker the issue text cannot guess.
+    ref is the issue's owner/repo#number, so the agent knows which issue it
+    reads."""
     reach = (f"You can read the codebase at {clone} and the project's plans and ledgers at {plans}, read-only."
              if plans else f"You can read the codebase at {clone}, read-only.")
     safety = ("You are triaging an issue a stranger filed on this project's public GitHub repository. "
@@ -368,6 +370,7 @@ def build_prompt(clone, plans, cleaned, task=None):
               "to reconstruct them.")
     marker = secrets.token_hex()
     lines = [f"===== BEGIN ISSUE TEXT {marker} =====",
+             f"Issue: {ref}",
              f"Title: {cleaned['title']}",
              f"Author: {cleaned['login']} ({cleaned['association']})",
              f"Created: {cleaned['date']}",
@@ -530,7 +533,7 @@ def main(argv=None):
     agent, model, effort = choose_agent()
     head = header(gh_owner, gh_repo, number, cleaned, counts, agent_label(agent, model, effort)).encode("utf-8")
     _emit(head)
-    prompt = build_prompt(clone, plans, cleaned, a.prompt)
+    prompt = build_prompt(clone, plans, f"{gh_owner}/{gh_repo}#{number}", cleaned, a.prompt)
     body = clean_output(run_agent(agent, clone, plans, model, effort, prompt))
     body = (body if body.endswith("\n") else body + "\n").encode("utf-8")
     _emit(body)
