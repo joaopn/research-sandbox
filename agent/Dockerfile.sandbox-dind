@@ -42,8 +42,10 @@ RUN cp -a /home/research /etc/research-skel
 # rs-board (the per-area kanban boards on the shared Gitea) exit with a remedy
 # when no dev wiring is staged, as does rs-manifest (the landing record in the
 # project memory's shipped-plans folder, one row per landed pull request).
-COPY container/dev/rs-wt container/dev/rs-land container/dev/rs-board container/dev/rs-manifest /usr/local/lib/rs/
-RUN chmod +x /usr/local/lib/rs/rs-wt /usr/local/lib/rs/rs-land /usr/local/lib/rs/rs-board /usr/local/lib/rs/rs-manifest
+# rs-issue-github (the maintainer's read-only triage of a public GitHub issue)
+# exits with the same remedy.
+COPY container/dev/rs-wt container/dev/rs-land container/dev/rs-board container/dev/rs-issue-github container/dev/rs-manifest /usr/local/lib/rs/
+RUN chmod +x /usr/local/lib/rs/rs-wt /usr/local/lib/rs/rs-land /usr/local/lib/rs/rs-board /usr/local/lib/rs/rs-issue-github /usr/local/lib/rs/rs-manifest
 # rs-docs (a repository's docs site: init, check, build) and the site files it
 # finds beside its own resolved path (Docker copies a folder's contents, so the
 # destination names the folder).

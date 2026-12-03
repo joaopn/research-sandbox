@@ -50,6 +50,7 @@ flowchart TD
 | `rs-manifest` | Dev agent | Dev projects, dev boxes |
 | `rs-board` | Dev agent | Dev projects, dev boxes |
 | `rs-docs` | Dev agent | Dev projects, dev boxes (`build` needs a dev project) |
+| `rs-issue-github` | Maintainer | Dev projects, dev boxes |
 | `/rs-mode` | Dev agent's session (pi: `/skill:rs-mode`) | Docker sandbox projects and their boxes |
 | `/rs-test` | Dev agent's session (pi: `/skill:rs-test`) | Same as `/rs-mode` |
 | `rs-fetch` | Maintainer | Projects and boxes created with the rs-fetch option |
@@ -132,6 +133,26 @@ reconcile never changes the order the maintainer set in Now, Next or Backlog.
 `/rs-test light` or `/rs-test full` changes how much testing RS asks of the current session. The project's setting picks the policy a new session starts on. The two policies are described on the [Dev lane](Dev-lane.md) page.
 
 ## For the maintainer
+
+### rs-issue-github — triage a GitHub issue without letting it act
+
+```bash
+rs-issue-github 123                              # analyse issue #123 of the repository this dev repo mirrors
+rs-issue-github 123 --prompt "Is this a duplicate of #98?"
+rs-issue-github 123 --save triage-123.md         # also write the output to a new file
+```
+
+Typed in a dev project's or dev box's terminal tab. It finds the GitHub repository the dev repo is mirrored from and reads the issue and its comments from GitHub without credentials. It cleans the text down to plain text: invisible characters and HTML comments are removed, code blocks, images and links are replaced by a short marker naming only the language or the link's domain. Then a disposable agent reads the codebase (and `/workspace/PLAN`, when it exists) and writes an analysis: a summary, whether the code confirms it, related plans, feasibility, red flags and a next step. `--prompt` replaces that task with your own.
+
+The output is a header the command writes itself (the issue, its author, what the cleaning removed, which agent ran), then the agent's text with every terminal control sequence stripped. Claude Code runs when it is signed in, with the model and effort from its settings; otherwise pi runs with its default model.
+
+What it cannot do:
+
+- The agent cannot write files, run commands or use the network. Claude Code is confined to the codebase and the plans folder; pi's reads are not confined to them.
+- Nothing goes back to GitHub or Gitea, and nothing enters any agent session.
+- `--save` is written by the command, not the agent, after the agent succeeds, and only into a file that does not exist yet.
+- It reads public repositories only. A private repository answers like a missing issue, and the number must be an issue, not a pull request.
+- GitHub allows a limited number of requests without credentials per hour; when they are spent, the command says when the limit resets.
 
 ### rs-fetch — collect an agent's work
 

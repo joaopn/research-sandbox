@@ -2419,7 +2419,7 @@ RS_COMMANDS_LABEL = "research.rs-commands"
 RS_COMMANDS_LAYOUT = "1"
 # The typed commands linked onto a box's PATH by its kind (a MIRROR of
 # rscore.RS_DEV_LINKS / RS_WEB_LINKS, pinned).
-BOX_LINKS = {"dev": ("rs-wt", "rs-land", "rs-board", "rs-manifest", "rs-docs"), "web": ("rs-web-restart",)}
+BOX_LINKS = {"dev": ("rs-wt", "rs-land", "rs-board", "rs-issue-github", "rs-manifest", "rs-docs"), "web": ("rs-web-restart",)}
 # Why a typed command is not linked when its file is not in the box's image
 # (an image built before RS shipped that command); no command-line verb, it
 # can reach a browser. A MIRROR of rscore.RS_COMMAND_NOT_IN_IMAGE (pinned).
