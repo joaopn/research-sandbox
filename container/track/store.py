@@ -1,0 +1,547 @@
+"""The research tracking database: the only code that opens its file.
+
+One `Store` holds one SQLite connection in exclusive locking mode, so while it is open no other program can read
+or write the file. Every call runs under one lock and inside one transaction (`Store.transaction`). The work half
+of the record (vocabulary, work, link, blob) never points at a worker or an event; who did what is the event table.
+
+Values handed in and out are plain Python: ids are text, `data` is a dict. A refusal, whether the store's own rule
+or the database's, is raised as `Refused` with a sentence; SQLite's own text is never passed on.
+"""
+import hashlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import zlib
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+DATA_DIR = '/workspace/.rs/track'      # where a project's record lives (survives a container recreate)
+DB_NAME = 'track.sqlite'
+BACKUP_DIR = 'backups'                 # under the data folder
+LAYOUT_VERSION = 1                     # PRAGMA user_version of a file this store reads and writes
+SCHEMA = Path(__file__).with_name('schema.sql')
+PROJECT_NAME = 'the project'           # the one scope row of kind `project`, created with the database
+USER_NAME = 'the user'                 # the one worker of mode `researcher`, created with the database
+
+_HANDLE = re.compile(r'w([0-9]+)')
+_JSON_TYPES = {'text': str, 'integer': int, 'array': list, 'object': dict}
+
+
+class Refused(Exception):
+    """A write or a lookup the record does not allow. `sentence` says what was wrong, in plain words."""
+
+    def __init__(self, sentence):
+        super().__init__(sentence)
+        self.sentence = sentence
+
+
+# What the database's own refusals mean, keyed by the trigger's message, the CHECK's name or the unique columns.
+_DB_REFUSALS = {
+    'question_id must name a question': 'The question named is not a question: a piece of work can only be made for a piece of work of type question.',
+    'link: an end is not a piece of work': 'A link joins two pieces of work, and one of the two named is not a piece of work in this record.',
+    'link: not a relation': 'That word is not a relation; the relations are the vocabulary rows of type relation.',
+    'link: the relation cannot join these two types': 'That relation cannot join these two types of work; the vocabulary row of the relation says what it may join.',
+    'event rows are never changed': 'The history of the record is never changed.',
+    'event rows are never deleted': 'The history of the record is never deleted.',
+    'message rows are never changed': 'A saved session record is never changed.',
+    'message rows are never deleted': 'A saved session record is never deleted.',
+    'FOREIGN KEY constraint failed': 'It names something that is not in the record (a piece of work, a word or a worker that does not exist).',
+    'CHECK constraint failed: work_type': 'A piece of work cannot be of type relation, worker or type.',
+    'CHECK constraint failed: work_name': 'A piece of work needs a name.',
+    'CHECK constraint failed: work_data_json': 'The data of a piece of work must be valid JSON.',
+    'CHECK constraint failed: parent_only_on_scope': 'Only a package can be part of another package.',
+    'CHECK constraint failed: in_a_package': 'Everything but a tag and the project sits in a package: name the package it belongs to.',
+    'CHECK constraint failed: finding_has_question': 'A finding names the question it was made for.',
+    'CHECK constraint failed: link_relation_type': 'A link takes its relation from the relation rows of the vocabulary.',
+    'CHECK constraint failed: worker_mode': 'A worker is the researcher, a session, a subagent or a job.',
+    'CHECK constraint failed: worker_kind_type': 'A worker takes its kind from the worker rows of the vocabulary.',
+    'CHECK constraint failed: worker_name': 'A worker needs a name.',
+    'CHECK constraint failed: worker_data_json': 'The data of a worker must be valid JSON.',
+    'CHECK constraint failed: launched': 'Every worker but the researcher was launched by another worker, and the researcher by none.',
+    'CHECK constraint failed: relation_reads_back': 'A relation, and only a relation, says how it reads back from the other end.',
+    'CHECK constraint failed: type_has_fields': 'A type of work, and only a type, lists its fields.',
+    'CHECK constraint failed: fields_are_json': 'The fields of a type of work must be valid JSON.',
+    'UNIQUE constraint failed: work.name': 'A tag of that name exists already: use that tag.',
+    'UNIQUE constraint failed: worker.holds_id': 'That package is held by another worker already; a package has one holder at a time.',
+    'UNIQUE constraint failed: link.from_id, link.to_id, link.relation': 'These two pieces of work are joined by that relation already.',
+    'UNIQUE constraint failed: worker.runtime, worker.runtime_id': 'A worker with that runtime id is in the record already.',
+    'UNIQUE constraint failed: vocabulary.word, vocabulary.type': 'That word is in the vocabulary already, under that type.',
+}
+
+
+def _db_refusal(exc):
+    """The sentence for a refusal the database raised, or None when it is not one this schema makes."""
+    return _DB_REFUSALS.get(str(exc))
+
+
+def new_id():
+    """A UUID version 7 as text: 48 bits of Unix time in milliseconds, then random bits (RFC 9562)."""
+    ms = time.time_ns() // 1_000_000
+    n = (ms & ((1 << 48) - 1)) << 80
+    n |= 0x7 << 76 | secrets.randbits(12) << 64
+    n |= 0b10 << 62 | secrets.randbits(62)
+    h = '%032x' % n
+    return '%s-%s-%s-%s-%s' % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
+
+
+def _now():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+
+class Store:
+    """The tracking database in `data_dir` (created when missing), held open and locked until `close()`."""
+
+    def __init__(self, data_dir=DATA_DIR):
+        self.data_dir = Path(data_dir)
+        self.path = self.data_dir / DB_NAME
+        self._lock = threading.Lock()
+        self._owner = None              # the thread whose transaction is open
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        existed = self.path.exists()
+        con = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        try:
+            con.execute('PRAGMA locking_mode=EXCLUSIVE')
+            if existed:
+                # Take the lock without changing the file, then read its layout version.
+                con.execute('BEGIN EXCLUSIVE')
+                found = con.execute('PRAGMA user_version').fetchone()[0]
+                empty = found == 0 and con.execute('SELECT count(*) FROM sqlite_master').fetchone()[0] == 0
+                con.execute('ROLLBACK')
+                if empty:
+                    # A file with nothing in it: a creation that was cut short before its one transaction
+                    # was kept. It is created now.
+                    existed = False
+                elif found != LAYOUT_VERSION:
+                    raise Refused('The tracking database %s has layout version %d; this service reads layout version %d. '
+                                  'The file was left as it was.' % (self.path, found, LAYOUT_VERSION))
+            con.execute('PRAGMA journal_mode=WAL')
+            con.execute('PRAGMA foreign_keys=ON')
+        except sqlite3.DatabaseError as e:
+            con.close()
+            if e.sqlite_errorcode == sqlite3.SQLITE_NOTADB:
+                found = 'is not a database of the tracking service'
+            elif e.sqlite_errorname.startswith(('SQLITE_BUSY', 'SQLITE_LOCKED')):
+                found = 'is held open by another program; end that program first'
+            else:
+                raise
+            raise Refused('The tracking database %s %s. The file was left as it was.' % (self.path, found)) from None
+        except BaseException:
+            con.close()
+            raise
+        self._con = con
+        if not existed:
+            self._create()
+        self._types = {w: json.loads(f) for w, f in con.execute("SELECT word, fields FROM vocabulary WHERE type = 'type'")}
+        self._user = con.execute("SELECT id FROM worker WHERE mode = 'researcher'").fetchone()[0]
+        self._project = con.execute("SELECT id FROM work WHERE type = 'scope' AND kind = 'project'").fetchone()[0]
+
+    def _create(self):
+        con = self._con
+        try:
+            con.executescript('BEGIN;\n' + SCHEMA.read_text())
+            user = new_id()
+            con.execute("INSERT INTO worker(id, mode, kind, name, state, started_at) VALUES (?, 'researcher', 'researcher', ?, 'running', ?)",
+                        (user, USER_NAME, _now()))
+            project = new_id()
+            con.execute("INSERT INTO work(id, type, kind, name, state, made_at) VALUES (?, 'scope', 'project', ?, 'open', ?)",
+                        (project, PROJECT_NAME, _now()))
+            self._event(user, 'recorded', project)
+            con.execute('UPDATE worker SET scope_id = ? WHERE id = ?', (project, user))
+            con.execute('PRAGMA user_version = %d' % LAYOUT_VERSION)
+            con.execute('COMMIT')
+        except BaseException:
+            # SQLite may have rolled back by itself; a second ROLLBACK would raise and hide the first error.
+            if con.in_transaction:
+                con.execute('ROLLBACK')
+            con.close()             # the lock goes with it
+            raise
+
+    def close(self):
+        """Close the file; the lock goes with it."""
+        with self._lock:
+            self._con.close()
+
+    @contextmanager
+    def transaction(self):
+        """Everything written inside is one transaction: all of it is kept, or none of it.
+
+        Every method of the store runs inside one; a verb that makes several calls wraps them in its own, and the
+        calls join it. A refusal or any other exception rolls the whole transaction back. A refusal of the
+        database's is raised as `Refused`.
+        """
+        if self._owner == threading.get_ident():
+            try:
+                yield
+            except sqlite3.IntegrityError as e:
+                sentence = _db_refusal(e)
+                if sentence is None:
+                    raise
+                raise Refused(sentence) from e
+            return
+        with self._lock:
+            self._owner = threading.get_ident()
+            try:
+                self._con.execute('BEGIN')
+                try:
+                    yield
+                    self._con.execute('COMMIT')     # a COMMIT that fails (a full disk) is rolled back too
+                except BaseException as e:
+                    # SQLite may have rolled back by itself; a second ROLLBACK would raise and hide the first error.
+                    if self._con.in_transaction:
+                        self._con.execute('ROLLBACK')
+                    if isinstance(e, sqlite3.IntegrityError) and _db_refusal(e) is not None:
+                        raise Refused(_db_refusal(e)) from e
+                    raise
+            finally:
+                self._owner = None
+
+    # ------------------------------------------------------------------ the words
+
+    def type_row(self, type):
+        """The fields of a type of work: {"main": <main text field or None>, "fields": {<field>: <spec>}}."""
+        if type not in self._types:
+            raise Refused('%r is not a type of work; the types are: %s.' % (type, ', '.join(sorted(self._types))))
+        return self._types[type]
+
+    def define_kind(self, word, type, description=''):
+        """Add a kind of work under a type of work, or a kind of worker (type 'worker'). Returns False when it exists."""
+        if type != 'worker':
+            self.type_row(type)
+        with self.transaction():
+            if self._con.execute('SELECT 1 FROM vocabulary WHERE word = ? AND type = ?', (word, type)).fetchone():
+                return False
+            self._con.execute('INSERT INTO vocabulary(word, type, description) VALUES (?, ?, ?)', (word, type, description))
+            return True
+
+    def _check_kind(self, type, kind):
+        if self._con.execute('SELECT 1 FROM vocabulary WHERE word = ? AND type = ?', (kind, type)).fetchone():
+            return
+        under = [t for (t,) in self._con.execute('SELECT type FROM vocabulary WHERE word = ? ORDER BY type', (kind,))]
+        if not under:
+            raise Refused('%r is not a kind of %s: no such word is defined.' % (kind, type))
+        raise Refused('%r is not a kind of %s: it is defined under %s.' % (kind, type, ', '.join(under)))
+
+    def _check_data(self, type, state, data):
+        spec = self.type_row(type)['fields']
+        for field, value in data.items():
+            if field not in spec:
+                raise Refused('A %s has no field %r; its fields are: %s.' % (type, field, ', '.join(sorted(spec)) or 'none'))
+            f = spec[field]
+            want = _JSON_TYPES[f['json']]
+            if not isinstance(value, want) or (want is int and isinstance(value, bool)):
+                raise Refused('The field %r of a %s must be of JSON type %s.' % (field, type, f['json']))
+            if 'values' in f and value not in f['values']:
+                raise Refused('The field %r of a %s must be one of: %s.' % (field, type, ', '.join(map(str, f['values']))))
+        for field, f in spec.items():
+            if f.get('required') and field not in data and state not in f.get('optional_in', ()):
+                raise Refused('A %s in the state %r must have its field %r.' % (type, state, field))
+
+    # ------------------------------------------------------------------ writing
+
+    def _session_of(self, worker_id):
+        w = worker_id
+        while w is not None:
+            mode, parent = self._con.execute('SELECT mode, parent_id FROM worker WHERE id = ?', (w,)).fetchone()
+            if mode == 'session':
+                return w
+            if mode == 'researcher':
+                return None
+            w = parent
+        return None
+
+    def _event(self, actor_id, verb, work_id, *, other_id=None, field=None, before=None, after=None, note=''):
+        cur = self._con.execute(
+            'INSERT INTO event(at, actor_id, session_id, verb, work_id, other_id, field, before, after, note) VALUES (?,?,?,?,?,?,?,?,?,?)',
+            (_now(), actor_id, self._session_of(actor_id), verb, work_id, other_id, field, before, after, note))
+        return cur.lastrowid
+
+    def _insert_work(self, actor_id, type, kind, name, state, data, scope_id, parent_id, question_id, blob_hash, note):
+        data = dict(data or {})
+        self.type_row(type)
+        self._check_kind(type, kind)
+        self._check_data(type, state, data)
+        wid = new_id()
+        self._con.execute(
+            'INSERT INTO work(id, type, kind, name, state, parent_id, scope_id, question_id, made_at, blob_hash, data) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            (wid, type, kind, name, state, parent_id, scope_id, question_id, _now(), blob_hash, json.dumps(data)))
+        n = self._event(actor_id, 'recorded', wid, note=note)
+        return wid, 'w%d' % n
+
+    def record(self, actor_id, type, kind, name, *, state, data=None, scope_id=None, parent_id=None, question_id=None, note=''):
+        """Record a piece of work, checked against its type's row, with its `recorded` event. Returns (id, handle)."""
+        with self.transaction():
+            return self._insert_work(actor_id, type, kind, name, state, data, scope_id, parent_id, question_id, None, note)
+
+    def add_figure(self, actor_id, content, *, name, state, scope_id, data=None, note=''):
+        """Store a figure's bytes (once per content, zlib-packed) and record its `file` row of kind `figure`.
+
+        `data` may carry path, media_type and caption; the store sets size. Returns (id, handle).
+        """
+        digest = hashlib.sha256(content).hexdigest()
+        data = dict(data or {}, size=len(content))
+        with self.transaction():
+            self._con.execute("INSERT INTO blob(hash, size, packing, bytes) VALUES (?, ?, 'zlib', ?) ON CONFLICT(hash) DO NOTHING",
+                              (digest, len(content), zlib.compress(content)))
+            return self._insert_work(actor_id, 'file', 'figure', name, state, data, scope_id, None, None, digest, note)
+
+    def _encode(self, type, field, value):
+        if value is None:
+            return None
+        if field in ('name', 'state') or self._types[type]['fields'].get(field, {}).get('json') == 'text':
+            return value
+        return json.dumps(value)
+
+    def _decode(self, type, field, text):
+        if text is None or type is None or field in ('name', 'state'):
+            return text
+        f = self._types.get(type, {}).get('fields', {}).get(field)
+        if f is None or f['json'] == 'text':
+            return text
+        return json.loads(text)
+
+    def edit(self, actor_id, work_id, field, value, *, verb, note='', other_id=None):
+        """Set one field of a piece and write its version (field, before, after, who, when; `note` is the reason).
+
+        `field` is 'name', 'state' or a field of the type's data; a data field set to None is removed. The piece as
+        it ends up is checked against its type's row. `verb` names the change (amended, raised, withdrawn, ...).
+        Returns the version's number (its event number).
+        """
+        with self.transaction():
+            row = self._con.execute('SELECT type, name, state, data FROM work WHERE id = ?', (work_id,)).fetchone()
+            if row is None:
+                raise Refused('There is no piece of work %r in the record.' % work_id)
+            type, name, state, data = row[0], row[1], row[2], json.loads(row[3])
+            if field == 'name':
+                before = name
+                self._con.execute('UPDATE work SET name = ? WHERE id = ?', (value, work_id))
+            elif field == 'state':
+                before = state
+                self._check_data(type, value, data)
+                self._con.execute('UPDATE work SET state = ? WHERE id = ?', (value, work_id))
+            else:
+                before = data.get(field)
+                if value is None:
+                    data.pop(field, None)
+                else:
+                    data[field] = value
+                self._check_data(type, state, data)
+                self._con.execute('UPDATE work SET data = ? WHERE id = ?', (json.dumps(data), work_id))
+            return self._event(actor_id, verb, work_id, other_id=other_id, field=field,
+                               before=self._encode(type, field, before), after=self._encode(type, field, value), note=note)
+
+    def link(self, actor_id, from_id, relation, to_id, *, position=None, note='', verb='linked'):
+        """Join two pieces of work by a relation, with its event (the far end as `other`). Returns the link's id."""
+        with self.transaction():
+            lid = new_id()
+            self._con.execute('INSERT INTO link(id, from_id, to_id, relation, position, note, made_at) VALUES (?,?,?,?,?,?,?)',
+                              (lid, from_id, to_id, relation, position, note, _now()))
+            self._event(actor_id, verb, from_id, other_id=to_id, field=relation, note=note)
+            return lid
+
+    def tag(self, actor_id, work_id, tag_name):
+        """Tag a piece of work; the tag is recorded first when no tag has that name. Returns the tag's id."""
+        with self.transaction():
+            row = self._con.execute("SELECT id FROM work WHERE type = 'tag' AND name = ?", (tag_name,)).fetchone()
+            tag_id = row[0] if row else self._insert_work(actor_id, 'tag', 'tag', tag_name, 'in use', None, None, None, None, None, '')[0]
+            self.link(actor_id, work_id, 'tagged', tag_id, verb='tagged')
+            return tag_id
+
+    # ------------------------------------------------------------------ workers
+
+    def user(self):
+        """The user's worker row (mode `researcher`), created with the database."""
+        return self.worker(self._user)
+
+    def project(self):
+        """The id of the project's scope row, created with the database."""
+        return self._project
+
+    def worker(self, worker_id):
+        """A worker's row as a dict, or None."""
+        with self.transaction():
+            cur = self._con.execute('SELECT * FROM worker WHERE id = ?', (worker_id,))
+            row = cur.fetchone()
+            return None if row is None else dict(zip([d[0] for d in cur.description], row))
+
+    def worker_for(self, runtime, runtime_id, *, mode, kind, name, parent_id, scope_id):
+        """The worker of this runtime and runtime id; added when missing, with `seen_event` at the latest event.
+
+        Returns (row as a dict, True when it was added).
+        """
+        with self.transaction():
+            row = self._con.execute('SELECT id FROM worker WHERE runtime = ? AND runtime_id = ?', (runtime, runtime_id)).fetchone()
+            if row:
+                return self.worker(row[0]), False
+            wid = new_id()
+            self._con.execute(
+                'INSERT INTO worker(id, mode, kind, name, state, parent_id, scope_id, runtime, runtime_id, started_at, seen_event) '
+                "VALUES (?,?,?,?,'running',?,?,?,?,?,?)",
+                (wid, mode, kind, name, parent_id, scope_id, runtime, runtime_id, _now(), self.latest_event()))
+            return self.worker(wid), True
+
+    def latest_event(self):
+        """The number of the latest event (0 when there is none)."""
+        with self.transaction():
+            return self._con.execute('SELECT coalesce(max(id), 0) FROM event').fetchone()[0]
+
+    def set_seen(self, worker_id, event_number):
+        """Move a worker's `seen_event`: what it is told it missed starts after this event."""
+        with self.transaction():
+            self._con.execute('UPDATE worker SET seen_event = ? WHERE id = ?', (event_number, worker_id))
+
+    # ------------------------------------------------------------------ reading
+
+    def resolve(self, handle):
+        """The work id of a handle (`w<n>`: n is the number of the piece's `recorded` event)."""
+        m = _HANDLE.fullmatch(handle or '')
+        with self.transaction():
+            row = m and self._con.execute("SELECT work_id FROM event WHERE id = ? AND verb = 'recorded'", (int(m.group(1)),)).fetchone()
+        if not row:
+            raise Refused('%r is not the handle of a piece of work in this record; a handle looks like w12.' % handle)
+        return row[0]
+
+    def handle(self, work_id):
+        """The handle of a piece of work."""
+        with self.transaction():
+            row = self._con.execute("SELECT id FROM event WHERE work_id = ? AND verb = 'recorded'", (work_id,)).fetchone()
+        if not row:
+            raise Refused('There is no piece of work %r in the record.' % work_id)
+        return 'w%d' % row[0]
+
+    _SUMMARY = ("SELECT w.id, 'w' || r.id, w.type, w.kind, w.name, w.state, json_extract(w.data, '$.level'), "
+                "w.scope_id, s.name, w.question_id, q.name, 'w' || qr.id, w.made_at FROM work w "
+                "JOIN event r ON r.work_id = w.id AND r.verb = 'recorded' "
+                "LEFT JOIN work s ON s.id = w.scope_id LEFT JOIN work q ON q.id = w.question_id "
+                "LEFT JOIN event qr ON qr.work_id = q.id AND qr.verb = 'recorded' ")
+    _SUMMARY_KEYS = ('id', 'handle', 'type', 'kind', 'name', 'state', 'level',
+                     'scope_id', 'scope_name', 'question_id', 'question_name', 'question_handle', 'made_at')
+
+    def piece(self, work_id):
+        """One piece: its columns, `data` as a dict, its handle, its package's and question's names, who recorded it."""
+        with self.transaction():
+            row = self._con.execute(self._SUMMARY + 'WHERE w.id = ?', (work_id,)).fetchone()
+            if row is None:
+                raise Refused('There is no piece of work %r in the record.' % work_id)
+            p = dict(zip(self._SUMMARY_KEYS, row))
+            p['parent_id'], p['blob_hash'], data = self._con.execute(
+                'SELECT parent_id, blob_hash, data FROM work WHERE id = ?', (work_id,)).fetchone()
+            p['data'] = json.loads(data)
+            p['made_by'], p['made_by_name'] = self._con.execute(
+                "SELECT e.actor_id, k.name FROM event e JOIN worker k ON k.id = e.actor_id WHERE e.work_id = ? AND e.verb = 'recorded'",
+                (work_id,)).fetchone()
+            return p
+
+    def relations(self, work_id):
+        """The piece's links in both directions, each as a dict.
+
+        `direction` is 'out' (this piece is the link's start) or 'in'; `reads` is the relation for 'out' and its
+        reading back for 'in'; `other` is the summary of the piece at the other end. Ordered by direction,
+        relation, position, then when made.
+        """
+        out = []
+        with self.transaction():
+            for direction, mine, theirs in (('out', 'from_id', 'to_id'), ('in', 'to_id', 'from_id')):
+                rows = self._con.execute(
+                    'SELECT l.id, l.relation, v.reads_back, l.%s, l.position, l.note, l.made_at FROM link l '
+                    "JOIN vocabulary v ON v.word = l.relation AND v.type = 'relation' WHERE l.%s = ? "
+                    'ORDER BY l.relation, l.position, l.made_at' % (theirs, mine), (work_id,)).fetchall()
+                for lid, relation, reads_back, other, position, note, made_at in rows:
+                    o = dict(zip(self._SUMMARY_KEYS, self._con.execute(self._SUMMARY + 'WHERE w.id = ?', (other,)).fetchone()))
+                    out.append({'link_id': lid, 'direction': direction, 'relation': relation,
+                                'reads': relation if direction == 'out' else reads_back,
+                                'position': position, 'note': note, 'made_at': made_at, 'other': o})
+        return out
+
+    _EVENT = ("SELECT e.id, e.at, e.actor_id, a.name, e.session_id, e.verb, e.work_id, 'w' || r.id, w.type, w.name, "
+              "e.other_id, 'w' || ro.id, o.name, e.field, e.before, e.after, e.note FROM event e "
+              "JOIN worker a ON a.id = e.actor_id "
+              "LEFT JOIN work w ON w.id = e.work_id LEFT JOIN event r ON r.work_id = e.work_id AND r.verb = 'recorded' "
+              "LEFT JOIN work o ON o.id = e.other_id LEFT JOIN event ro ON ro.work_id = e.other_id AND ro.verb = 'recorded' ")
+    _EVENT_KEYS = ('number', 'at', 'actor_id', 'actor_name', 'session_id', 'verb', 'work_id', 'handle', 'type', 'name',
+                   'other_id', 'other_handle', 'other_name', 'field', 'before', 'after', 'note')
+
+    def _events(self, where, params):
+        out = []
+        with self.transaction():
+            for row in self._con.execute(self._EVENT + where + ' ORDER BY e.id', params):
+                e = dict(zip(self._EVENT_KEYS, row))
+                e['before'] = self._decode(e['type'], e['field'], e['before'])
+                e['after'] = self._decode(e['type'], e['field'], e['after'])
+                out.append(e)
+        return out
+
+    def history(self, work_id):
+        """Every event on the piece, in order: each version with its number, field, before, after, who, when, note.
+
+        `before` and `after` are the field's values (None = the field was absent).
+        """
+        return self._events('WHERE e.work_id = ?', (work_id,))
+
+    def changes_since(self, event_number, not_by=None, scope=None):
+        """The events after `event_number`, in order, as `history` gives them.
+
+        `not_by`: leave out the events this worker did. `scope`: only events on work in that package (or on the
+        package itself).
+        """
+        where, params = 'WHERE e.id > ?', [event_number]
+        if not_by is not None:
+            where += ' AND e.actor_id <> ?'
+            params.append(not_by)
+        if scope is not None:
+            where += ' AND (w.scope_id = ? OR w.id = ?)'
+            params += [scope, scope]
+        return self._events(where, params)
+
+    def search(self, words=(), *, type=None, kind=None, state=None, level=None, tag=None, question=None, scope=None):
+        """Pieces whose name or text holds every one of `words` (case-insensitive), narrowed by the filters given.
+
+        `tag` is a tag's name; `question` and `scope` are work ids. Each result is a summary with its package and
+        question; in the order they were recorded.
+        """
+        where, params = [], []
+        for word in words:
+            pattern = '%' + word.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+            where.append("(w.name LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_tree(w.data) j "
+                         "WHERE j.type = 'text' AND j.value LIKE ? ESCAPE '\\'))")
+            params += [pattern, pattern]
+        for column, value in (('w.type', type), ('w.kind', kind), ('w.state', state), ("json_extract(w.data, '$.level')", level),
+                              ('w.question_id', question), ('w.scope_id', scope)):
+            if value is not None:
+                where.append('%s = ?' % column)
+                params.append(value)
+        if level is not None:
+            where.append("w.type = 'finding'")      # only findings have a level; it lets the index work_level apply
+        if tag is not None:
+            where.append("EXISTS (SELECT 1 FROM link t JOIN work g ON g.id = t.to_id AND g.type = 'tag' "
+                         "WHERE t.from_id = w.id AND t.relation = 'tagged' AND g.name = ?)")
+            params.append(tag)
+        sql = self._SUMMARY + ('WHERE ' + ' AND '.join(where) if where else '') + ' ORDER BY r.id'
+        with self.transaction():
+            return [dict(zip(self._SUMMARY_KEYS, row)) for row in self._con.execute(sql, params)]
+
+    # ------------------------------------------------------------------ backup
+
+    def backup(self):
+        """Write a consistent copy to backups/track-<UTC time>.sqlite through SQLite's backup API; returns its path.
+
+        Refuses to overwrite a file that is there already.
+        """
+        folder = self.data_dir / BACKUP_DIR
+        folder.mkdir(exist_ok=True)
+        target = folder / ('track-%s.sqlite' % datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ'))
+        try:
+            os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+        except FileExistsError:
+            raise Refused('A backup %s is there already; it was not overwritten.' % target) from None
+        with self.transaction():
+            dest = sqlite3.connect(target)
+            try:
+                self._con.backup(dest)
+            finally:
+                dest.close()
+        return str(target)
