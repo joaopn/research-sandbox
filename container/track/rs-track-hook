@@ -12,6 +12,14 @@ own commands get no answer and run as they are.
 
 The pi extension runs it with the event and its fields as arguments.
 
+An analyst that ends having recorded nothing is held back once (the service decides, by the helper's kind and its
+record). Under Claude Code, at SubagentStop, when the service's answer says so and the hook's input does not already
+mark a held stop (`stop_hook_active`), the hook prints Claude Code's block answer with the reminder; the mark goes to
+the service with the helper's end, and a marked end is never held. Under pi, the
+rules extension runs `rs-track-hook pi analyst-end --session <the helper's id> --file <the helper's file>` with the
+helper's last reply on standard input (read and not used) as the helper is about to end, and the hook prints the
+reminder as plain text when it is to be held, nothing otherwise.
+
 At a session's start (every SessionStart: a start, a resume, a /clear, a compaction) the service answers with the
 text the session starts with and one line for the user. Under Claude Code the hook prints them as Claude Code's
 SessionStart output: the line as `systemMessage` (shown to the user) and the text as `additionalContext` (given to the
@@ -38,7 +46,7 @@ PORT_VARIABLE = 'RS_TRACK_PORT'        # another port (tests)
 HELPER_VARIABLE = 'RS_TRACK_SUBAGENT'  # the stamp: who runs the command, read by the service from rs-track's call
 CHECK_MARKER = 'RS_TRACK_CHECK'        # set in the environment of a check's run, which is not a session
 ROLE_VARIABLE = 'RS_TRACK_ROLE'        # the role a session-role shortcut starts the agent in (service.py's)
-START_EVENT = 'session-start'          # the one event whose answer is printed
+START_EVENT = 'session-start'          # the one event whose answer is printed (besides a helper's hold)
 
 EXIT_HOOK_FAILED = 1   # the event was not kept; a hook error that never blocks the agent (2 would)
 
@@ -85,6 +93,11 @@ AGENT_ID_CHARS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 PI_RUNTIME = 'pi'
 PI_EVENTS = ('session-start', 'turn-start', 'turn-end', 'session-end')
 PI_OPTIONS = {'--session': 'session', '--file': 'file', '--cwd': 'cwd', '--pid': 'pid'}
+# The rules extension's question at a pi helper's end: `rs-track-hook pi analyst-end --session <id> --file <path>`,
+# posted as the service's event HELPER_HOLD (service.py's), with the helper's own id and file.
+PI_ANALYST_END = 'analyst-end'
+HOLD_EVENT = 'helper-hold'
+PI_HOLD_OPTIONS = {'--session': 'session', '--file': 'file'}
 
 # The agent's process, which Claude Code puts in every hook's environment (measured). Without it the event goes
 # without a process.
@@ -104,9 +117,10 @@ def agent_pid():
     return None
 
 
-def post(event, show=None):
+def post(event, show=None, held=None):
     """Post one event to the service: 0 when it was kept, else one line on standard error and 1. A session's start
-    carries the role the environment names, and its answer (line, text) is handed to `show`."""
+    carries the role the environment names, and its answer (line, text) is handed to `show`; an answer that holds a
+    helper back hands its reminder to `held`."""
     import http.client
     if event['event'] == START_EVENT and os.environ.get(ROLE_VARIABLE):
         event['role'] = os.environ[ROLE_VARIABLE]
@@ -148,6 +162,8 @@ def post(event, show=None):
         return fail(answer['text'].replace('\n', ' '))
     if event['event'] == START_EVENT and show is not None:
         show(answer.get('line') if isinstance(answer.get('line'), str) else None, answer['text'])
+    if answer.get('hold') is True and held is not None:
+        held(answer['text'])
     return EXIT_DONE
 
 
@@ -162,6 +178,16 @@ def show_claude(line, text):
 def show_pi(line, text):
     """The pi extension's: the line and the text as one JSON object."""
     print(json.dumps({'line': line, 'text': text}))
+
+
+def hold_claude(reminder):
+    """Claude Code's answer that keeps a helper going (SubagentStop): the block with the reminder as its reason."""
+    print(json.dumps({'decision': 'block', 'reason': reminder}))
+
+
+def hold_pi(reminder):
+    """The rules extension's: the reminder as plain text (any output is a hold; none lets the helper go)."""
+    print(reminder)
 
 
 def stamp(hook):
@@ -211,13 +237,18 @@ def from_claude(raw):
     pid = agent_pid()
     if pid is not None:
         event['pid'] = pid
-    return post(event, show_claude)
+    if name == 'SubagentStop' and hook.get('stop_hook_active') is True:
+        event['stop_hook_active'] = True        # the service does not hold a stop already blocked
+    held = hold_claude if name == 'SubagentStop' and hook.get('stop_hook_active') is not True else None
+    return post(event, show_claude, held)
 
 
 def from_arguments(argv):
     """The pi extension's call, `rs-track-hook pi <event> --session <id> [--file <path>] [--cwd <folder>]
     [--pid <n>]`, posted with `post` as Claude Code's events are. Parsed by hand: a parser's own error exit (2)
     would be the one code the hook never gives."""
+    if len(argv) >= 2 and argv[0] == PI_RUNTIME and argv[1] == PI_ANALYST_END:
+        return analyst_end(argv[2:])
     if len(argv) < 2 or argv[0] != PI_RUNTIME or argv[1] not in PI_EVENTS:
         return fail('the call is not `rs-track-hook %s <%s> --session <id> [--file <path>] [--cwd <folder>] '
                     '[--pid <n>]`; nothing was kept.' % (PI_RUNTIME, '|'.join(PI_EVENTS)))
@@ -238,6 +269,23 @@ def from_arguments(argv):
     if 'session' not in event:
         return fail('the %s event named no session (--session <id>); nothing was kept.' % argv[1])
     return post(event, show_pi)
+
+
+def analyst_end(rest):
+    """`rs-track-hook pi analyst-end --session <id> --file <path>`: the helper's last reply on standard input is read
+    and not used (the service decides by what the record holds); the reminder is printed when the helper is held."""
+    sys.stdin.buffer.read()
+    event = {'runtime': PI_RUNTIME, 'event': HOLD_EVENT}
+    if len(rest) % 2:
+        return fail('%s has no value after it; nothing was asked.' % rest[-1])
+    for option, value in zip(rest[::2], rest[1::2]):
+        field = PI_HOLD_OPTIONS.get(option)
+        if field is None or field in event:
+            return fail('%s is not an option of %s, or is given twice; nothing was asked.' % (option, PI_ANALYST_END))
+        event[field] = value
+    if not (event.get('session') and event.get('file')):
+        return fail('%s needs --session <id> and --file <path>; nothing was asked.' % PI_ANALYST_END)
+    return post(event, held=hold_pi)
 
 
 def main(argv):

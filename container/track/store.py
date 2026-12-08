@@ -457,6 +457,11 @@ class Store:
         with self.transaction():
             return self._event(actor_id, verb, work_id, note=note)
 
+    def acted(self, worker_id):
+        """Whether any event names this worker as its actor (it recorded or changed something)."""
+        with self.transaction():
+            return self._con.execute('SELECT 1 FROM event WHERE actor_id = ? LIMIT 1', (worker_id,)).fetchone() is not None
+
     def scopes(self, kind):
         """The scope rows of a kind (`package`), in the order they were recorded, each with `data` as a dict."""
         rows = self._rows("SELECT * FROM work WHERE type = 'scope' AND kind = ? ORDER BY rowid", (kind,))

@@ -176,11 +176,17 @@ DONE = 'done'              # it ended (or the service found its process gone)
 # What a runtime tells the service, by `POST /event`. A helper's events carry its id; a session's do not.
 SESSION_START, TURN_START, TURN_END, SESSION_END = 'session-start', 'turn-start', 'turn-end', 'session-end'
 HELPER_START, HELPER_END = 'helper-start', 'helper-end'
-EVENTS = (SESSION_START, TURN_START, TURN_END, SESSION_END, HELPER_START, HELPER_END)
+# A pi helper about to end asks whether it is held back (pi's rules extension, through `rs-track-hook pi
+# analyst-end`): its `session` and `file` are the helper's own, as pi gives them inside the helper.
+HELPER_HOLD = 'helper-hold'
+EVENTS = (SESSION_START, TURN_START, TURN_END, SESSION_END, HELPER_START, HELPER_END, HELPER_HOLD)
 HELPER_EVENTS = (HELPER_START, HELPER_END)
 # The fields of an event besides runtime and event, with their JSON types; a field a runtime cannot give is left out.
 EVENT_FIELDS = {'session': str, 'file': str, 'cwd': str, 'pid': int, 'role': str,
-                'agent': str, 'agent_type': str, 'agent_file': str, 'last_message': str}
+                'agent': str, 'agent_type': str, 'agent_file': str, 'last_message': str,
+                'stop_hook_active': bool}
+# A helper's end with `stop_hook_active` (Claude Code's mark of a stop that a stop hook already blocked) is never
+# held: the runtime would not block it again, so the helper ends for real.
 
 CLAUDE_SESSION = 'CLAUDE_CODE_SESSION_ID'
 CLAUDE_HELPER = 'RS_TRACK_SUBAGENT'            # stamped on a helper's command by the hook before a shell command
@@ -189,6 +195,17 @@ PI_FILE = 'PI_SESSION_FILE'                    # the file of the pi session (or 
 PI_CHILD = 'PI_SUBAGENT_CHILD'                 # '1' in a pi background helper
 PI_PARENT = 'PI_SUBAGENT_PARENT_SESSION'       # a pi background helper's session
 CLAUDE_AGENT_PID = 'CLAUDE_PID'                # the Claude Code process that runs the command
+
+# The analyst's hold: a helper of this kind that ends having recorded nothing (no event with it as actor) is held
+# back once, with the reminder, and goes at its next end; the row keeps that it was held (data).
+ANALYST_KIND = 'analyst'
+HELD = 'held'
+HOLD_REMINDER = ('Before you finish: record what you found with rs-track add finding --question <handle> '
+                 '--rerun <the command that produces it again> <what was found> (with --figure <path> where you have '
+                 'one) or rs-track add note <the note>, or say plainly in your last message that you found nothing.')
+# The reminder when the helper's session holds nothing: every recording would be refused, so it is not asked for.
+HOLD_REMINDER_UNHELD = ('Before you finish: your session holds nothing, so nothing can be recorded; end with your '
+                        'findings in your last message, or say plainly there that you found nothing.')
 
 # ------------------------------------------------------------------ what a session holds
 
@@ -245,27 +262,76 @@ def read_regular(path):
         os.close(fd)
 
 
+def record_switches(record, cannot, repair):
+    """The switches the project's record sets (its `research_switches`, {} when it has none), or None when the record
+    is not an object or its switches are not one. A record that is missing or cannot be read refuses the call:
+    `cannot` says what the service then cannot tell, `repair` how the file is repaired."""
+    try:
+        rec = json.loads(read_regular(record))
+    except FileNotFoundError:
+        raise Refused('The project\'s record %s is not there, so the tracking service cannot %s; this call was not '
+                      'served.%s' % (record, cannot, repair)) from None
+    except (OSError, ValueError, RecursionError) as e:
+        why = e.strerror if isinstance(e, OSError) else str(e)
+        raise Refused('The project\'s record %s cannot be read (%s), so the tracking service cannot %s; this call '
+                      'was not served.%s' % (record, why, cannot, repair)) from None
+    switches = rec.get(SWITCHES_KEY, {}) if isinstance(rec, dict) else None
+    return switches if isinstance(switches, dict) else None
+
+
 def planner_on(record):
     """Whether the project works in packages: its record's `research_switches.planner` is "on" (missing: off).
     A record that is missing or cannot be read refuses the call."""
     repair = (' The project\'s agent can repair it: the file is a JSON object, and "research_switches": '
               '{"planner": "on"} or "off" says whether the project works in packages.')
-    try:
-        rec = json.loads(read_regular(record))
-    except FileNotFoundError:
-        raise Refused('The project\'s record %s is not there, so the tracking service cannot tell whether this '
-                      'project works in packages; this call was not served.%s' % (record, repair)) from None
-    except (OSError, ValueError, RecursionError) as e:
-        why = e.strerror if isinstance(e, OSError) else str(e)
-        raise Refused('The project\'s record %s cannot be read (%s), so the tracking service cannot tell whether '
-                      'this project works in packages; this call was not served.%s' % (record, why, repair)) from None
-    switches = rec.get(SWITCHES_KEY, {}) if isinstance(rec, dict) else None
-    value = switches.get(PLANNER, 'off') if isinstance(switches, dict) else None
+    cannot = 'tell whether this project works in packages'
+    switches = record_switches(record, cannot, repair)
+    value = switches.get(PLANNER, 'off') if switches is not None else None
     if value not in PLANNER_VALUES:
         raise Refused('The project\'s record %s does not say "on" or "off" for its planner in %s, so the tracking '
-                      'service cannot tell whether this project works in packages; this call was not served.%s'
-                      % (record, SWITCHES_KEY, repair))
+                      'service cannot %s; this call was not served.%s' % (record, SWITCHES_KEY, cannot, repair))
     return value == 'on'
+
+
+# A session's own switches: each with its values, the first its default. A value given with `rs-track switch` is
+# kept on the session's row (data, SESSION_SWITCHES_KEY) and wins over the project's record (`research_switches`),
+# which wins over the default. A new switch is a new row here.
+SESSION_SWITCHES = {
+    'subagents': ('on', 'off'),         # on: the session hands analyses to helpers; off: it does them itself
+}
+SESSION_SWITCHES_KEY = 'switches'
+SWITCH_SOURCE_WORDS = {'session': 'switched for this session', 'project': "the project's setting",
+                       'default': 'the default'}
+
+
+def session_switches(record, session):
+    """Each of the session's switches as it works under it, with where the value comes from: {name: (value,
+    'session' | 'project' | 'default')}. A record that is missing or cannot be read, or sets a value the switch does
+    not have, refuses the call."""
+    repair = (' The project\'s agent can repair it: the file is a JSON object, and "research_switches" holds each '
+              'switch with one of its values (%s).' % '; '.join('"%s": %s' % (k, ' or '.join('"%s"' % v for v in vs))
+                                                             for k, vs in SESSION_SWITCHES.items()))
+    cannot = 'tell the switches this session works with'
+    switches = record_switches(record, cannot, repair)
+    d = session['data'] if isinstance(session['data'], dict) else json.loads(session['data'])
+    mine = d.get(SESSION_SWITCHES_KEY) or {}
+    out = {}
+    for name, values in SESSION_SWITCHES.items():
+        if name in mine:
+            out[name] = (mine[name], 'session')
+            continue
+        value = switches.get(name, values[0]) if switches is not None else None
+        if value not in values:
+            raise Refused('The project\'s record %s does not say %s for the %s switch in %s, so the tracking service '
+                          'cannot %s; this call was not served.%s'
+                          % (record, ' or '.join('"%s"' % v for v in values), name, SWITCHES_KEY, cannot, repair))
+        out[name] = (value, 'project' if name in switches else 'default')
+    return out
+
+
+def switch_words(sw):
+    """The switches in plain words: "subagents on (the project's setting)"."""
+    return ', '.join('%s %s (%s)' % (k, v, SWITCH_SOURCE_WORDS[src]) for k, (v, src) in sw.items())
 
 
 def process_parent(pid):
@@ -627,8 +693,11 @@ def v_add_finding(ctx, a):
         raise Refused('--caption describes a figure: give the figure with it, as --figure <path> --caption <text>.')
     question = s.resolve(a['question'])
     text = a['statement']
+    data = {'statement': text, 'level': MINOR}
+    if 'rerun' in a:
+        data['rerun'] = a['rerun']
     wid, handle = s.record(ctx.me, 'finding', 'finding', _name(a, text), state=FINDING_KEPT, scope_id=ctx.scope,
-                           question_id=question, data={'statement': text, 'level': MINOR})
+                           question_id=question, data=data)
     lines = ['%s recorded: a minor finding under the question %s.' % (handle, a['question'])]
     if 'figure' in a:
         path = Path(a['figure'])
@@ -948,7 +1017,14 @@ def v_help(ctx, a):
         return full_help(), None
     verb = find_verb(words)
     if verb is None or len(verb.name.split()) != len(words):
-        raise WrongWords('There is no verb "%s".' % ' '.join(words))
+        # One word that begins verbs of two words (add, package, job, skill): those verbs, each with its line.
+        begun = [v for v in VERBS if len(words) == 1 and v.name.split()[0] == words[0] and v.name != words[0]]
+        if not begun:
+            raise WrongWords('There is no verb "%s".' % ' '.join(words))
+        width = max(len(v.name) for v in begun)
+        return '\n'.join(['The verbs that begin with "%s":' % words[0]]
+                         + ['  %-*s  %s' % (width, v.name, v.help) for v in begun]
+                         + ['Ask for one by its full name: rs-track help %s.' % begun[0].name]), None
     return verb_help(verb), None
 
 
@@ -1203,6 +1279,21 @@ def v_start(ctx, a):
     _line, text = StartText(ctx.service, session, planner_on(ctx.service.record),
                             parse_role(ctx.env.get(ROLE_VARIABLE)), None).make()
     return text, None
+
+
+def v_switch(ctx, a):
+    given = {k: a[k] for k in SESSION_SWITCHES if k in a}
+    for k, v in given.items():
+        if v not in SESSION_SWITCHES[k]:
+            raise Refused('--%s takes %s, not %r.' % (k, ' or '.join(SESSION_SWITCHES[k]), v))
+    record, session = ctx.service.record, ctx.store.worker(ctx.session['id'])
+    sw = session_switches(record, session)      # a record it cannot read refuses before any write
+    if not given:
+        return 'This session works with %s.' % switch_words(sw), None
+    mine = dict((json.loads(session['data']).get(SESSION_SWITCHES_KEY) or {}), **given)
+    session = ctx.store.update_worker(session['id'], data={SESSION_SWITCHES_KEY: mine})
+    return ('This session now works with %s. The switch lasts for this session only; new sessions start with the '
+            'project\'s settings.' % switch_words(session_switches(record, session))), None
 
 
 def _charter_draft(ctx, path):
@@ -1486,6 +1577,7 @@ VERBS = [
         Arg('question', OPTION, 'the question it was found for', required=True, meta='handle'),
         Arg('figure', OPTION, 'an image file that shows it (a relative path is read from your folder)', meta='path'),
         Arg('caption', OPTION, "the figure's caption", meta='text'),
+        Arg('rerun', OPTION, 'the command that produces the finding again', meta='command'),
         NAME,
         Arg('tag', OPTION, 'a tag (created if new); may be given more than once', repeat=True),
         Arg('statement', TEXT, 'what was found', required=True),
@@ -1569,6 +1661,9 @@ VERBS = [
          holds=False),
     Verb('start', [], (SESSION, HELPER), v_start,
          "Print what the session holds and works with, as its start tells it, in full.", holds=False),
+    Verb('switch', [Arg(name, OPTION, "this session's %s switch: %s" % (name, ' or '.join(values)),
+                        meta='|'.join(values)) for name, values in SESSION_SWITCHES.items()],
+         (SESSION,), v_switch, "Show this session's switches, or switch one for this session only.", holds=False),
     Verb('plan', [], (SESSION,), v_plan, 'Take the project to plan its packages (the planner on).', holds=False),
     Verb('take', [Arg('package', WORD, 'the package (with the planner off: none, the project is taken)')],
          (SESSION,), v_take, 'Take a package to work in it, or, with the planner off, the project.', holds=False),
@@ -1681,7 +1776,8 @@ class StartText:
 
     def make(self):
         s, held = self.s, self.session['holds_id']
-        parts = [START_FIRST_LINE]
+        parts = [START_FIRST_LINE, 'Switches: %s; rs-track switch switches one for this session only.'
+                 % switch_words(session_switches(self.service.record, self.session))]
         if held is None:
             line, head = self.unheld()
             parts += [head, self.note]
@@ -2257,12 +2353,15 @@ class Service:
         """One event, checked already: the answer as a dict (exit, text). A session's start answers with the text the
         session starts with (cut to the limit) and the line for the user (`line`)."""
         handle = {SESSION_START: self._session_start, TURN_START: self._turn_start, TURN_END: self._turn_end,
-                  SESSION_END: self._session_end, HELPER_START: self._helper_start, HELPER_END: self._helper_end}
+                  SESSION_END: self._session_end, HELPER_START: self._helper_start, HELPER_END: self._helper_end,
+                  HELPER_HOLD: self._helper_hold}
         try:
             out = handle[ev['event']](READERS[ev['runtime']], ev)
             if isinstance(out, tuple):
                 line, text = out
                 return {'exit': EXIT_DONE, 'text': cut_start_text(text), 'line': line}
+            if isinstance(out, dict):       # a helper's end: whether it is held back (`hold`), with the reminder
+                return dict({'exit': EXIT_DONE}, **out)
             return {'exit': EXIT_DONE, 'text': out}
         except Unreadable as e:
             return {'exit': EXIT_REFUSED, 'text': 'The %s event was not kept: %s' % (ev['event'], e.sentence)}
@@ -2355,6 +2454,11 @@ class Service:
             self.store.update_worker(w['id'], state=DONE, ended=True, last_message=last,
                                      data={'file': path} if path else None)
             ended, looked = self._keep_children(ev['runtime'], w, children)
+            # A helper held back whose block never reached the runtime (the hook's deadline passed) ended then
+            # without another end: it ends with its session, and its file is saved below.
+            for h in self.store.helpers_of(w['id']):
+                if h['state'] != DONE and h['data'].get(HELD):
+                    self.store.update_worker(h['id'], state=DONE, ended=True)
             helpers = self.store.helpers_of(w['id'])
         if path and os.path.lexists(path):
             self.saver.put(w['id'], ev['runtime'], path)
@@ -2444,12 +2548,58 @@ class Service:
         with self.store.transaction():
             session = self._session(ev['runtime'], ev['session'])
             w = self._helper(ev, session)
-            self.store.update_worker(w['id'], state=DONE, ended=True, last_message=last, brief=brief,
-                                     kind=self._kind(ev.get('agent_type') or meta.get('type')),
+            kind = self._kind(ev.get('agent_type') or meta.get('type'))
+            if not ev.get('stop_hook_active') and self._to_hold(w, kind):
+                # Held back: not done, its file not saved; its next end does both.
+                data[HELD] = True
+                # Its last message is kept already: an analyst whose block never reached its runtime ends for
+                # real without another event, and its row is closed with its session.
+                self.store.update_worker(w['id'], last_message=last, brief=brief, kind=kind,
+                                         data={k: v for k, v in data.items() if v is not None})
+                return {'text': HOLD_REMINDER if session['holds_id'] else HOLD_REMINDER_UNHELD, 'hold': True}
+            self.store.update_worker(w['id'], state=DONE, ended=True, last_message=last, brief=brief, kind=kind,
                                      data={k: v for k, v in data.items() if v is not None})
         if path and os.path.lexists(path):
             self.saver.put(w['id'], ev['runtime'], path)
         return 'helper ended'
+
+    def _to_hold(self, row, kind=None):
+        """Whether a helper that ends now is held back: it is an analyst (`kind`, else its row's), it was not held
+        before, and it recorded nothing (no event names it as actor). Inside the caller's transaction."""
+        d = row['data'] if isinstance(row['data'], dict) else json.loads(row['data'])
+        return ((kind or row['kind']) == ANALYST_KIND and not d.get(HELD)
+                and not self.store.acted(row['id']))
+
+    def _helper_hold(self, reader, ev):
+        """A pi helper about to end asks whether it is held back. `session` and `file` are the helper's own; its
+        row is found or added as a pi helper's call finds it (`caller`): by its file's shape and the session file
+        that file names. It is not ended here: the look at its session's files ends it, as for every pi helper."""
+        path = ev.get('file')
+        if ev['runtime'] != READERS['pi'].name or not path:
+            raise Refused('The %s event is a pi helper\'s and names its own file (--file <path>); nothing was kept.'
+                          % HELPER_HOLD)
+        parent_file = self._pi_read(reader.parent_of, path)
+        if not parent_file:
+            raise Refused('%s does not have the shape of a pi helper\'s file, so the tracking service cannot tell whose '
+                          'helper it is; nothing was kept.' % path)
+        row = self.store.find_session_by_file('pi', parent_file)
+        parent_id = row['runtime_id'] if row else self._pi_read(reader.session_id, parent_file)
+        meta = self._pi_read(reader.helper_meta, path) or {}
+        with self.store.transaction():
+            session = self._session('pi', parent_id)
+            if not row:
+                self.store.update_worker(session['id'], data={'file': parent_file})
+            w, added = self.store.worker_for('pi', ev['session'], mode='subagent', kind=HELPER_KIND,
+                                             name='pi helper %s' % ev['session'], parent_id=session['id'],
+                                             scope_id=session['scope_id'])
+            if added:
+                data = {'started': now(), 'file': path, 'tool_call': meta.get('tool_call')}
+                w = self.store.update_worker(w['id'], kind=self._kind(meta.get('type')),
+                                             data={k: v for k, v in data.items() if v is not None})
+            if not self._to_hold(w):
+                return {'text': 'not held', 'hold': False}
+            self.store.update_worker(w['id'], data={HELD: True})
+        return {'text': HOLD_REMINDER if session['holds_id'] else HOLD_REMINDER_UNHELD, 'hold': True}
 
     # -------------------------------------------------------------- the page's reads
     #
