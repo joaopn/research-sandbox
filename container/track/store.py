@@ -485,11 +485,36 @@ class Store:
         return w
 
     def jobs(self, scope_id=None):
-        """The job rows (of one package when `scope_id` is given), by number, each with `data` as a dict."""
-        sql, params = "SELECT * FROM worker WHERE mode = 'job'", ()
+        """The job rows (of one package when `scope_id` is given), by number, each with `data` as a dict. Only rows of
+        kind `job`: a check's run is a worker of mode `job` too, and no job verb knows it."""
+        sql, params = "SELECT * FROM worker WHERE mode = 'job' AND kind = 'job'", ()
         if scope_id is not None:
             sql, params = sql + ' AND scope_id = ?', (scope_id,)
         rows = self._rows(sql + " ORDER BY json_extract(data, '$.number')", params)
+        for r in rows:
+            r['data'] = json.loads(r['data'])
+        return rows
+
+    def add_run(self, parent_id, scope_id, kind, name, data):
+        """Add the worker row of a check's run (mode `job`, running, of `kind`) launched by `parent_id`, in the
+        package `scope_id`. Returns its id."""
+        with self.transaction():
+            wid = new_id()
+            self._con.execute("INSERT INTO worker(id, mode, kind, name, state, parent_id, scope_id, started_at, data) "
+                              "VALUES (?, 'job', ?, ?, 'running', ?, ?, ?, ?)",
+                              (wid, kind, name, parent_id, scope_id, _now(), json.dumps(data)))
+            return wid
+
+    def runs(self, kinds, state=None, check=None):
+        """The worker rows of mode `job` of the given kinds (in `state`, when given; the run of one check, when
+        `check` names it), in the order they were added, each with `data` as a dict."""
+        sql = "SELECT * FROM worker WHERE mode = 'job' AND kind IN (%s)" % ', '.join('?' * len(kinds))
+        params = list(kinds)
+        if state is not None:
+            sql, params = sql + ' AND state = ?', params + [state]
+        if check is not None:
+            sql, params = sql + " AND json_extract(data, '$.check') = ?", params + [check]
+        rows = self._rows(sql + ' ORDER BY rowid', params)
         for r in rows:
             r['data'] = json.loads(r['data'])
         return rows
@@ -639,21 +664,27 @@ class Store:
         """
         return self._events('WHERE e.work_id = ?', (work_id,))
 
-    def changes_since(self, event_number, not_by=None, scope=None):
+    def changes_since(self, event_number, not_by=None, scope=None, session=None):
         """The events after `event_number`, in order, as `history` gives them.
 
         `not_by`: leave out the events this worker did. `scope`: only events on work in that package (or on the
-        package itself).
+        package itself), and, with `session`, the events done for that session (whose session it is) wherever they are.
         """
-        return self._events(*self._changes_where(event_number, not_by, scope))
+        return self._events(*self._changes_where(event_number, not_by, scope, session))
 
-    def _changes_where(self, event_number, not_by, scope):
+    def _changes_where(self, event_number, not_by, scope, session=None):
         where, params = 'WHERE e.id > ?', [event_number]
         if not_by is not None:
             where += ' AND e.actor_id <> ?'
             params.append(not_by)
-        if scope is not None:
-            where += ' AND (w.scope_id = ? OR w.id = ?)'
+        # The unary + keeps the work table's indexes out of the scope's test: with them, SQLite drives the query from
+        # every piece of the package and reads each one's events, which grows with the record (25 ms a call at 50,000
+        # events, measured); without them it reads only the events after `event_number`, by their number.
+        if scope is not None and session is not None:
+            where += ' AND (+w.scope_id = ? OR +w.id = ? OR e.session_id = ?)'
+            params += [scope, scope, session]
+        elif scope is not None:
+            where += ' AND (+w.scope_id = ? OR +w.id = ?)'
             params += [scope, scope]
         return where, params
 

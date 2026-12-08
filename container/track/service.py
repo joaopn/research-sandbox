@@ -14,7 +14,11 @@ The runtimes' hooks (through `rs-track-hook`) tell it, by `POST /event`, when a 
 ends and when a session's turn starts and ends; it keeps each one's row and saves its file once it ended. It reads
 those files only through `runtimes.py`.
 
-Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host HOST] [--port PORT] [--record FILE]`.
+Raising a finding starts its checks (checks.py: the list, how each is started and read, and the mark's rule): each
+runs as a process of its own, the service waits for it on a thread and records its outcome and the finding's mark.
+
+Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host HOST] [--port PORT] [--record FILE]
+[--workspace DIR]`.
 """
 import argparse
 import hashlib
@@ -37,6 +41,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import checks
 import skills
 from runtimes import READERS, Incomplete, Unreadable, open_regular
 from store import DATA_DIR, Refused, Store, now
@@ -134,6 +139,7 @@ MINOR, MAJOR = 'minor', 'major'        # a finding's level
 RAISED, LOWERED, WITHDRAWN, CLOSED, ANSWERED, AMENDED, RESTORED = (
     'raised', 'lowered', 'withdrawn', 'closed', 'answered', 'amended', 'restored')
 UPDATED = 'updated'                    # a report's appended line about one of its findings
+CHECKED = 'checked'                    # a finding's check mark or its reason, set by its checks
 RERUN_GIVEN = 'rerun given'            # the command that re-runs a finding, given when it is raised
 LINK_VERBS = ('linked', 'tagged')      # events on a piece that are not versions of a field
 
@@ -211,9 +217,11 @@ HOLD_REMINDER_UNHELD = ('Before you finish: your session holds nothing, so nothi
 
 # The project's record, which says whether the project works in packages (its planner). Read at each call that
 # depends on it, never written here. The host writes the switch.
-RECORD = '/workspace/.orchestrator/project.json'
+WORKSPACE = '/workspace'                # the workspace's top folder: where a check runs
+RECORD = WORKSPACE + '/.orchestrator/project.json'
 SWITCHES_KEY, PLANNER = 'research_switches', 'planner'
 PLANNER_VALUES = ('off', 'on')          # a record without the key is off
+CHECKS_SWITCH = 'checks'                # on: raising a finding starts its checks; off: it starts none
 
 PROJECT_KIND, PACKAGE_KIND = 'project', 'package'
 PACKAGE_OPEN, PACKAGE_DONE, PACKAGE_CLOSED = 'open', 'done', 'closed'
@@ -237,9 +245,12 @@ ROLE_VARIABLE = 'RS_TRACK_ROLE'
 # The text given at a start is cut to it, with a last line that says how to read all of it, and pi gets the same
 # cut so both runtimes are told the same.
 START_TEXT_LIMIT = 10_000
-START_CUT_LINE = '\n[cut here; rs-track start prints all of it]\n'
+START_CUT_LINE = '\n[cut here; rs-track start prints the rest, with what changed since the report up to its own limit]\n'
 START_FIRST_LINE = 'rs-track: what this session holds and works on, at its start.'
-START_MORE_LINE = '... and %d more since the report: rs-track start prints all of them.'
+# The last line of "what changed" when it was cut (at a start, and by `rs-track start`, whose part is bounded by
+# START_TEXT_LIMIT alone): where the rest is read.
+START_MORE_LINE = ('... and %d more since the report: rs-track search --all lists every piece of the record, and '
+                   "rs-track show <handle> gives a piece's changes.")
 
 # Jobs: runs a session leaves going, as workers of their own kind, named j<n>.
 JOB_MODE, JOB_KIND = 'job', 'job'
@@ -298,6 +309,7 @@ def planner_on(record):
 # which wins over the default. A new switch is a new row here.
 SESSION_SWITCHES = {
     'subagents': ('on', 'off'),         # on: the session hands analyses to helpers; off: it does them itself
+    CHECKS_SWITCH: ('on', 'off'),       # on: a finding the session raises is checked; off: it is not
 }
 SESSION_SWITCHES_KEY = 'switches'
 SWITCH_SOURCE_WORDS = {'session': 'switched for this session', 'project': "the project's setting",
@@ -327,6 +339,21 @@ def session_switches(record, session):
                           % (record, ' or '.join('"%s"' % v for v in values), name, SWITCHES_KEY, cannot, repair))
         out[name] = (value, 'project' if name in switches else 'default')
     return out
+
+
+def project_checks_on(record):
+    """Whether a raise by the user starts checks: the project's record's `research_switches.checks` is "on" (missing:
+    on). A record that is missing or cannot be read, or says another value, refuses the call."""
+    values = SESSION_SWITCHES[CHECKS_SWITCH]
+    repair = (' The project\'s agent can repair it: the file is a JSON object, and "research_switches": {"checks": '
+              '"on"} or "off" says whether a raised finding is checked.')
+    cannot = 'tell whether a raised finding is checked'
+    switches = record_switches(record, cannot, repair)
+    value = switches.get(CHECKS_SWITCH, values[0]) if switches is not None else None
+    if value not in values:
+        raise Refused('The project\'s record %s does not say "on" or "off" for its checks in %s, so the tracking '
+                      'service cannot %s; this call was not served.%s' % (record, SWITCHES_KEY, cannot, repair))
+    return value == 'on'
 
 
 def switch_words(sw):
@@ -464,11 +491,13 @@ class Verb:
 
     `holds`: the verb records or changes, so a session that holds nothing, and its helpers, are refused it (the user
     never is). The verbs that only read, and those that take or give back, say False.
+    `reads`: the verb only reads the record, so a call from a check of a finding (which records nothing and changes
+    nothing) is served; every other verb is refused to a check.
     """
 
-    def __init__(self, name, args, who, fn, help, *, holds=True):
+    def __init__(self, name, args, who, fn, help, *, holds=True, reads=False):
         self.name, self.args, self.who, self.fn, self.help = name, args, who, fn, help
-        self.holds = holds
+        self.holds, self.reads = holds, reads
 
 
 class WrongWords(Exception):
@@ -632,6 +661,7 @@ class Ctx:
         self.store, self.worker, self.cwd, self.restart = store, worker, cwd, restart
         self.service, self.agent, self.no_agent, self.env = service, agent, no_agent, env or {}
         self.quiet = False      # set by a verb whose answer is for a program (JSON): no "what others changed" tail
+        self.after = []         # what the call does once its transaction is kept (start a raise's checks)
         self.me = worker['id']
         self.role = ROLE_OF_MODE[worker['mode']]
         if worker['mode'] == 'subagent':
@@ -664,25 +694,111 @@ def _stamp():
 
 
 def append_report_lines(ctx, finding_id, what):
-    """Append one dated line to every report that includes the finding, with a version of its own.
+    """Append one dated line to every report that includes the finding, with a version of its own, by the caller."""
+    return report_lines(ctx.store, ctx.me, finding_id, what)
+
+
+def report_lines(s, actor_id, finding_id, what):
+    """Append one dated line to every report that includes the finding, with a version of its own by `actor_id`.
 
     Called whenever a finding's statement, level, withdrawal or check mark changes. The line says what changed
     and the finding's status now: its level, its state and its mark. Returns how many reports got a line.
     """
-    s = ctx.store
     reports = [r['other']['id'] for r in s.relations(finding_id) if r['direction'] == 'in' and r['relation'] == 'includes']
     if not reports:
         return 0
     f = s.piece(finding_id)
     d = f['data']
-    # The line is shown on the surface, which never shows handles: it names the finding; the version's event
-    # carries the finding itself as its other piece.
+    # The line is shown on the surface, which never shows handles or a runtime's ids: it names the finding and who
+    # acted in words; the version's event carries the finding itself as its other piece.
     line = '%s: "%s" %s by %s. Now %s, %s, mark %s.' % (
-        _stamp(), f['name'], what, ctx.worker['name'], d.get('level'), f['state'], d.get('mark') or 'none')
+        _stamp(), f['name'], what, actor_words(s, actor_id, ids=False), d.get('level'), f['state'],
+        finding_mark(s, finding_id)[0])
     for rid in reports:
         updates = list(s.piece(rid)['data'].get('updates', [])) + [line]
-        s.edit(ctx.me, rid, 'updates', updates, verb=UPDATED, other_id=finding_id, note=line)
+        s.edit(actor_id, rid, 'updates', updates, verb=UPDATED, other_id=finding_id, note=line)
     return len(reports)
+
+
+# ------------------------------------------------------------------ a finding's checks and its mark
+
+# The versions of a finding that amend it, for its mark: a new statement, what it covers, its hedge or its re-run
+# command, written by these verbs.
+AMENDING_FIELDS = ('statement', 'covers', 'hedge', 'rerun')
+AMENDING_VERBS = (AMENDED, RESTORED, RERUN_GIVEN)
+SUPERSEDED = 'superseded: the finding was raised again, and the checks of that raise count'
+RESTARTED = 'the tracking service was restarted'
+MARK_FIELDS = ('mark', 'mark_reason')      # a finding's mark and its line of reason, as update_mark keeps them
+
+
+def finding_checks(store, finding_id):
+    """Each check of a finding as `checks.mark` takes it: kind, state, outcome, body, its run's exit status, and the
+    numbers of the events that recorded it and that gave it its state last."""
+    out = []
+    for r in store.relations(finding_id):
+        if r['direction'] != 'in' or r['relation'] != 'checks':
+            continue
+        c = store.piece(r['other']['id'])
+        states = [e['number'] for e in store.history(c['id']) if e['field'] == 'state']
+        run = next(iter(store.runs(checks.RUN_KINDS, check=c['id'])), None)
+        out.append({'id': c['id'], 'kind': c['kind'], 'state': c['state'], 'outcome': c['data'].get('outcome'),
+                    'body': c['data'].get('body', ''), 'status': run['data'].get('status') if run else None,
+                    'started': int(c['handle'][1:]), 'ended': states[-1] if states else None})
+    return out
+
+
+def finding_mark(store, finding_id):
+    """The finding's mark and its line of reason now (`checks.mark` over its checks and its amendments). An amendment
+    is a version whose value differs from the one before: the same command or text given again amends nothing."""
+    amendments = [e['number'] for e in store.history(finding_id)
+                  if e['verb'] in AMENDING_VERBS and e['field'] in AMENDING_FIELDS and e['before'] != e['after']]
+    return checks.mark(finding_checks(store, finding_id), amendments)
+
+
+def update_mark(store, actor_id, finding_id, report=True):
+    """Work the finding's mark out again, inside the caller's transaction: the mark and its reason, each that changed,
+    are written as a version (verb `checked`) by `actor_id`; when the mark changed and `report`, every report that
+    includes the finding gets a line. A finding never checked keeps no mark. Returns whether the mark changed."""
+    value, reason = finding_mark(store, finding_id)
+    d = store.piece(finding_id)['data']
+    if d.get('mark') is None and value == checks.NOT_CHECKED:
+        return False
+    changed = d.get('mark') != value
+    if changed:
+        store.edit(actor_id, finding_id, 'mark', value, verb=CHECKED)
+    if d.get('mark_reason') != reason:
+        store.edit(actor_id, finding_id, 'mark_reason', reason, verb=CHECKED)
+    if changed and report:
+        report_lines(store, actor_id, finding_id, 'had its check mark changed')
+    return changed
+
+
+def checked_finding(store, check_id):
+    """The id of the finding a check checks (its `checks` link)."""
+    return next(r['other']['id'] for r in store.relations(check_id) if r['direction'] == 'out' and r['relation'] == 'checks')
+
+
+def finding_text(store, p, figure_name):
+    """The finding as recorded, as its checks are given it (FINDING_FILE in each check's folder)."""
+    d = p['data']
+    q = store.piece(p['question_id'])
+    scope = store.piece(p['scope_id'])
+    rests = []
+    for r in store.relations(p['id']):
+        if r['direction'] == 'out' and r['relation'] == 'rests on':
+            o = store.piece(r['other']['id'])
+            where = o['data'].get('locator')
+            rests.append('%s "%s"%s' % (o['kind'], o['name'], ', at %s' % where if where else ''))
+    return '\n'.join([
+        '# The finding, as recorded', '',
+        'Statement: %s' % d['statement'],
+        'What it covers: %s' % (d.get('covers') or 'not said'),
+        'Hedge: %s' % (d.get('hedge') or 'none given'),
+        'Question: %s' % q['data'].get('text', q['name']),
+        'Package: %s' % ('the project' if scope['kind'] == PROJECT_KIND else scope['name']),
+        'Rests on: %s' % ('; '.join(rests) or 'nothing recorded'),
+        'Re-run command: %s' % d.get('rerun'),
+        'Figure: %s' % ('the file %s in this folder' % figure_name if figure_name else 'none'), ''])
 
 
 # ------------------------------------------------------------------ the verbs
@@ -838,6 +954,8 @@ def v_amend(ctx, a):
     n = s.edit(ctx.me, p['id'], field, a['text'], verb=AMENDED, note=a['reason'])
     if p['type'] == 'finding' and field == main:
         append_report_lines(ctx, p['id'], 'had its statement amended')
+    if p['type'] == 'check':
+        update_mark(s, ctx.me, checked_finding(s, p['id']))     # the mark's reason may come from the check's text
     return '%s amended: %s (version %d).' % (a['handle'], field, n), None
 
 
@@ -864,8 +982,17 @@ def v_raise(ctx, a):
         raise Refused('A finding is raised with the command that re-runs it: '
                       'rs-track raise %s --rerun <the command that produces it again>.' % a['handle'])
     n = s.edit(ctx.me, p['id'], 'level', MAJOR, verb=RAISED)
+    record = ctx.service.record
+    on = (session_switches(record, s.worker(ctx.session['id']))[CHECKS_SWITCH][0] if ctx.session
+          else 'on' if project_checks_on(record) else 'off') == 'on'
+    started = ''
+    if on:
+        # The checks' rows, their links and their runs' rows in this transaction; they are started after it.
+        ctx.after.append(ctx.service.checker.raised(ctx, p['id']))
+        update_mark(s, ctx.me, p['id'], report=False)
+        started = ' Its checks started: %s; rs-track news tells their outcome.' % ', '.join(c.kind for c in checks.CHECKS)
     append_report_lines(ctx, p['id'], 'was raised to major')
-    return '%s raised: major (version %d).' % (a['handle'], n), None
+    return '%s raised: major (version %d).%s' % (a['handle'], n, started), None
 
 
 def v_lower(ctx, a):
@@ -944,9 +1071,16 @@ def v_show(ctx, a):
         lines.append('package: %s "%s"' % (s.handle(p['scope_id']), p['scope_name']))
     if p['question_id']:
         lines.append('question: %s "%s"' % (p['question_handle'], p['question_name']))
-    lines.append('recorded by %s at %s' % (p['made_by_name'], p['made_at']))
+    lines.append('recorded by %s at %s' % (actor_words(s, p['made_by']), p['made_at']))
+    finding = p['type'] == 'finding'
     for field, value in p['data'].items():
+        if finding and field in MARK_FIELDS:
+            continue            # shown once, below, as the checks give it now
         lines.append('%s: %s' % (field, _value(s, p, field, value)))
+    if finding:
+        mark, reason = finding_mark(s, p['id'])
+        lines.append('%s: %s' % (MARK_FIELDS[0], mark))
+        lines.append('%s: %s' % (MARK_FIELDS[1], reason))
     relations = s.relations(p['id'])
     if relations:
         lines.append('relations:')
@@ -955,7 +1089,7 @@ def v_show(ctx, a):
             lines.append('  %s %s %s "%s"' % (r['reads'], o['handle'], o['type'], o['name']))
     lines.append('history (each version with its number; rs-track restore %s --version <number>):' % p['handle'])
     for e in s.history(p['id']):
-        line = '  %d %s %s by %s' % (e['number'], e['at'], e['verb'], e['actor_name'])
+        line = '  %d %s %s by %s' % (e['number'], e['at'], e['verb'], actor_words(s, e['actor_id']))
         if e['verb'] in LINK_VERBS:
             line += ': ' + _link_words(e)
         elif e['field']:
@@ -993,7 +1127,14 @@ def v_restore(ctx, a):
         last = s.edit(ctx.me, p['id'], field, value, verb=RESTORED, note='back to version %d' % n)
     if p['type'] == 'finding' and s.type_row('finding')['main'] in targets:
         append_report_lines(ctx, p['id'], 'had its statement restored')
+    if p['type'] == 'check':
+        update_mark(s, ctx.me, checked_finding(s, p['id']))     # the mark's reason may come from the check's text
     return '%s restored to version %d: %s (version %d).' % (a['handle'], n, ', '.join(targets), last), None
+
+
+def v_news(ctx, a):
+    # The text is what others changed since the caller's last call, which the call adds after the verb (`Service.call`).
+    return '', None
 
 
 def v_backup(ctx, a):
@@ -1127,15 +1268,10 @@ def _last(events):
     return events[-1]['number'] if events else 0
 
 
-def unreported_raises(store, session_id, scope_id):
-    """The `raised` events of a session on findings in a package (or the project) that its report there does not
-    cover: those after its latest `took` event there and after its latest `reported` event there, compared by event
-    number. A finding the user raised is no session's, so it never counts.
-
-    A session that continues an earlier one (the same agent process under a new session id, its row's
-    `continues_id`) took the hold over from it without a release: the earlier row's raises and reports there count as
-    this session's, along the chain of continued rows, as long as each took it once and the one it continues held it
-    last."""
+def continued_chain(store, session_id, scope_id):
+    """The session and the earlier rows it continues in a package (or the project), newest first, and the number of
+    the chain's first `took` event there: a row is in the chain as long as each took it once and the one it
+    continues held it last (the same agent process under a new session id took the hold over without a release)."""
     chain, took = [session_id], _last(store.events(TOOK, session_id=session_id, work_id=scope_id))
     row = store.worker(session_id)
     while row['continues_id'] and row['continues_id'] not in chain and len(store.events(TOOK, session_id=row['id'], work_id=scope_id)) == 1:
@@ -1145,6 +1281,19 @@ def unreported_raises(store, session_id, scope_id):
         chain.append(row['continues_id'])
         took = earlier[-1]['number']
         row = store.worker(row['continues_id'])
+    return chain, took
+
+
+def unreported_raises(store, session_id, scope_id):
+    """The `raised` events of a session on findings in a package (or the project) that its report there does not
+    cover: those after its latest `took` event there and after its latest `reported` event there, compared by event
+    number. A finding the user raised is no session's, so it never counts.
+
+    A session that continues an earlier one (the same agent process under a new session id, its row's
+    `continues_id`) took the hold over from it without a release: the earlier row's raises and reports there count as
+    this session's, along the chain of continued rows, as long as each took it once and the one it continues held it
+    last (`continued_chain`)."""
+    chain, took = continued_chain(store, session_id, scope_id)
     reported = max(_last(store.events(REPORTED, session_id=sid, scope_id=scope_id, type='report')) for sid in chain)
     raised = [e for sid in chain for e in store.events(RAISED, session_id=sid, scope_id=scope_id, type='finding',
                                                        after=max(took, reported))]
@@ -1168,7 +1317,9 @@ def release_refusal(ctx):
     raised = unreported_raises(s, sid, scope)
     if not raised:
         return None
-    reported = s.events(REPORTED, session_id=sid, scope_id=scope, type='report')
+    chain, _ = continued_chain(s, sid, scope)       # the rows it continues wrote its reports as well
+    reported = sorted((e for c in chain for e in s.events(REPORTED, session_id=c, scope_id=scope, type='report')),
+                      key=lambda e: e['number'])
     missing = ('has written no report there' if not reported else
                'its report there, %s, was last written before %s' % (reported[-1]['handle'],
                                                                      'it' if len(raised) == 1 else 'them'))
@@ -1455,8 +1606,7 @@ def job_lines(store, jobs):
         out.append('  log: %s' % d['log'])
         if d.get('expect_end'):
             out.append('  expected at its end: %s' % d['expect_end'])
-        by = store.worker(j['parent_id'])
-        out.append('  pid %d, added by %s at %s' % (d['pid'], by['name'], j['started_at']))
+        out.append('  pid %d, added by %s at %s' % (d['pid'], actor_words(store, j['parent_id']), j['started_at']))
     return out
 
 
@@ -1649,18 +1799,21 @@ VERBS = [
         Arg('question', OPTION, 'only pieces made for this question', meta='handle'),
         Arg('all', SWITCH, 'every type (without filters: major findings, reports and questions)'),
         Arg('words', WORDS, 'words the name or the text holds', meta='word'),
-    ], ANYONE, v_search, 'Find pieces by words and filters.', holds=False),
-    Verb('show', [HANDLE], ANYONE, v_show, 'Show a piece with its package, question, relations and history.', holds=False),
+    ], ANYONE, v_search, 'Find pieces by words and filters.', holds=False, reads=True),
+    Verb('show', [HANDLE], ANYONE, v_show, 'Show a piece with its package, question, relations and history.', holds=False,
+         reads=True),
     Verb('restore', [
         HANDLE,
         Arg('version', OPTION, 'the number of the version, as show prints it', required=True, type=int, meta='n'),
     ], ANYONE, v_restore, 'Put an earlier version of a text back.'),
+    Verb('news', [], ANYONE, v_news, 'Print only what others changed since your last call.', holds=False,
+         reads=True),
     Verb('backup', [], ANYONE, v_backup, 'Write a copy of the record.', holds=False),
     Verb('restart', [], ANYONE, v_restart, 'Restart the tracking service; the same record is served again.', holds=False),
     Verb('help', [Arg('verb', WORDS, 'a verb', meta='verb')], ANYONE, v_help, 'Show this text, or the words of one verb.',
-         holds=False),
+         holds=False, reads=True),
     Verb('start', [], (SESSION, HELPER), v_start,
-         "Print what the session holds and works with, as its start tells it, in full.", holds=False),
+         "Print what the session holds and works with, as its start tells it, uncut but for what changed since the report, which has a limit.", holds=False, reads=True),
     Verb('switch', [Arg(name, OPTION, "this session's %s switch: %s" % (name, ' or '.join(values)),
                         meta='|'.join(values)) for name, values in SESSION_SWITCHES.items()],
          (SESSION,), v_switch, "Show this session's switches, or switch one for this session only.", holds=False),
@@ -1688,7 +1841,7 @@ VERBS = [
     Verb('package close', [Arg('name', WORD, 'the package', required=True)], (SESSION,), v_package_close,
          'Close a package nobody works in (the planning session).'),
     Verb('package list', [Arg('json', SWITCH, 'as JSON')], ANYONE, v_package_list,
-         'List the packages with their state and who holds them.', holds=False),
+         'List the packages with their state and who holds them.', holds=False, reads=True),
     Verb('job add', [
         Arg('pid', OPTION, 'the process id of the run', required=True, type=int, meta='n'),
         Arg('log', OPTION, 'the file the run writes its output to (a relative path is read from your folder)',
@@ -1697,7 +1850,7 @@ VERBS = [
         Arg('expect-end', OPTION, 'what is expected at its end', meta='text'),
     ], (SESSION, HELPER), v_job_add, 'Add a run left going as a job of your package (j1).'),
     Verb('job list', [Arg('all', SWITCH, 'the jobs marked done too')], ANYONE, v_job_list,
-         "List the jobs of your package with their state now.", holds=False),
+         "List the jobs of your package with their state now.", holds=False, reads=True),
     Verb('job done', [Arg('handle', WORD, 'the job (j1)', required=True)], (SESSION, HELPER), v_job_done,
          'Mark a job handled.'),
     Verb('skill propose', [
@@ -1718,7 +1871,8 @@ VERBS = [
     Verb('skill retire', [SKILL_NAME_ARG, Arg('reason', OPTION, 'why', meta='text')], ANYONE, v_skill_retire,
          "Take an active skill back to the candidates, out of the agents' skill folders."),
     Verb('skill sync', [], ANYONE, v_skill_sync, "Copy the active skills into the agents' skill folders.", holds=False),
-    Verb('skill list', [], ANYONE, v_skill_list, 'List the earned skills with their uses.', holds=False),
+    Verb('skill list', [], ANYONE, v_skill_list, 'List the earned skills with their uses.', holds=False,
+         reads=True),
 ]
 
 
@@ -1870,17 +2024,19 @@ class StartText:
                    if r['direction'] == 'out' and r['relation'] == 'includes']
         for o in bullets:
             f = self.s.piece(o['id'])
-            lines.append('- %s "%s": %s, %s, mark %s' % (f['handle'], f['name'], f['data'].get('level'), f['state'],
-                                                         f['data'].get('mark') or 'none'))
+            lines.append('- %s "%s": %s, %s, mark %s (%s)' % ((f['handle'], f['name'], f['data'].get('level'), f['state'])
+                                                              + finding_mark(self.s, f['id'])))
         if not bullets:
             lines.append('None (no major finding was here when it was written).')
         return '\n'.join(lines), since
 
     def unreported(self, scope_id, piece, since):
-        """The note when the session that held this before this one raised findings here, since it took it, that
-        are newer than the current report (`since`, its latest `reported` event): it ended, or its process ended,
-        without giving it back by rs-track release. A report written here since then covers them."""
-        took = [e for e in self.s.events(TOOK, work_id=scope_id) if e['session_id'] != self.session['id']]
+        """The note when the session that held this before this one (and before the rows it continues, which are this
+        session's own) raised findings here, since it took it, that are newer than the current report (`since`, its
+        latest `reported` event): it ended, or its process ended, without giving it back by rs-track release. A
+        report written here since then covers them."""
+        mine, _ = continued_chain(self.s, self.session['id'], scope_id)     # this session and the rows it continues
+        took = [e for e in self.s.events(TOOK, work_id=scope_id) if e['session_id'] not in mine]
         if not took:
             return None
         raised = self.s.events(RAISED, session_id=took[-1]['session_id'], scope_id=scope_id, type='finding',
@@ -1917,22 +2073,19 @@ class StartText:
         return '\n'.join(['## Jobs not marked done'] + (job_lines(self.s, jobs) or ['None.']))
 
     def room(self, parts):
-        """The characters left for the last part under the limit, after `parts`; None without a limit."""
+        """The characters left for the last part under the limit, after `parts`; without a limit (`rs-track start`),
+        the limit itself for that part alone."""
         if self.limit is None:
-            return None
+            return START_TEXT_LIMIT
         return self.limit - utf16_len('\n\n'.join(p for p in parts if p) + '\n\n' + '\n')
 
-    def changes(self, scope_id, since, room=None):
+    def changes(self, scope_id, since, room):
         """What others changed after the current report (`since`, its latest `reported` event); this session's own
-        events are left out. With no report there is nothing to count from. Within `room` (the start's cut), the
-        events are read and formatted, oldest first, only while their lines fit; the rest are counted."""
+        events are left out. With no report there is nothing to count from. Within `room`, the events are read and
+        formatted, oldest first, only while their lines fit; the rest are counted."""
         if not since:
             return '## What changed\nNo report has been written here yet, so there is nothing to count changes from.'
         head = '## What changed since the report'
-        if room is None:
-            events = self.s.changes_since(since, not_by=self.session['id'], scope=scope_id)
-            lines = [_change_line(self.s, e) for e in events] or ['Nothing.']
-            return '\n'.join([head] + lines)
         lines, used = [], utf16_len(head)
         events = self.s.changes_one_by_one(since, not_by=self.session['id'], scope=scope_id)
         for e in events:
@@ -1955,14 +2108,14 @@ def _answer(exit, text, handle=None, changes=()):
     return {'exit': exit, 'text': text, 'handle': handle, 'changes': list(changes)}
 
 
-def actor_words(store, worker_id):
+def actor_words(store, worker_id, ids=True):
     """Who did something, in words that tell a reader who that was: the user; a session by its kind and what it works
-    on, with its runtime and id; a helper by its session."""
+    on, with its runtime and id (without them when not `ids`); a helper by its session; a check's run by its name."""
     w = store.worker(worker_id)
     if w['mode'] == 'researcher':
         return 'the user'
     if w['mode'] == 'subagent':
-        return 'a helper of %s' % actor_words(store, w['parent_id'])
+        return 'a helper of %s' % actor_words(store, w['parent_id'], ids)
     if w['mode'] != 'session':
         return w['name']
     if w['kind'] == PLANNING_KIND:
@@ -1970,7 +2123,13 @@ def actor_words(store, worker_id):
     else:
         p = store.piece(w['holds_id'] or w['scope_id'])
         who = 'the work session on %s' % ('the project' if p['kind'] == PROJECT_KIND else 'package %s' % p['name'])
-    return '%s (%s)' % (who, _runtime_words(w))
+    return '%s (%s)' % (who, _runtime_words(w)) if ids else who
+
+
+# The fields a check's outcome sets whose new value its `checked` line carries, so that a session reading only the
+# lines (`rs-track news`) learns what the checks concluded: the finding's mark and its reason, the check's outcome. A
+# check's text and state are left out (the text is long; `rs-track show` has it).
+CHECKED_VALUE_FIELDS = ('mark', 'mark_reason', 'outcome')
 
 
 def _change_line(store, e):
@@ -1979,6 +2138,9 @@ def _change_line(store, e):
         line += ' %s' % _link_words(e)
     elif e['field']:
         line += ' ' + e['field']
+        if e['verb'] == CHECKED and e['field'] in CHECKED_VALUE_FIELDS and e['after'] is not None:
+            value = checks.single_line(str(e['after']))
+            line += ': ' + ('"%s"' % value if e['field'] == 'mark_reason' else value)
     return line + ' by %s' % actor_words(store, e['actor_id'])
 
 
@@ -2063,6 +2225,335 @@ class Saver:
         self._thread.join()
 
 
+# ------------------------------------------------------------------ waking a session
+
+# A session's wake file: `wake/<runtime>-<the runtime's session id>` under the data folder. The service writes the
+# number of the latest event into it when something is recorded that the session waits for (a check of a finding it
+# raised ended); the session's runtime watches the file and wakes the session when it names news. Claude Code's hooks
+# (rs-track-wake) and the pi extension (rs-track.ts) work the name out themselves, so these mirror theirs.
+WAKE_DIR = 'wake'
+# The characters a session id may have to name a file: anything else gets no file and is never woken.
+WAKE_ID_CHARS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-')
+
+
+def wake_name(runtime, runtime_id):
+    """The wake file's name of a session, or None when its id is not safe as a file name."""
+    if not (isinstance(runtime_id, str) and runtime_id and set(runtime_id) <= WAKE_ID_CHARS):
+        return None
+    return '%s-%s' % (runtime, runtime_id)
+
+
+class Wakes:
+    """The sessions' wake files. A file names news while it holds a number; with no news there is no file.
+
+    News is written whole, through a temporary name and a rename (Claude Code's watch runs its hook once for a file
+    renamed onto the watched path, measured), and only a newer number replaces an older one. A session's call that
+    moves its "what others changed" mark clears the file, only when the number in it is not newer than the latest
+    event that call showed. Writing and clearing take this lock, which is never held together with the store's: both
+    run after the transaction they depend on has ended, so an outcome recorded while a call runs is either seen by
+    that call or still named in the file afterwards. A file that cannot be written or removed wakes nobody: the
+    session is told at its next call.
+    """
+
+    def __init__(self, data_dir):
+        self.folder = Path(data_dir) / WAKE_DIR
+        # Made when the service starts, before any session: Claude Code's watch of a file whose folder does not
+        # exist when the session starts never runs its hook, not even once the folder and the file appear
+        # (measured). The hooks themselves create nothing.
+        self.folder.mkdir(exist_ok=True)
+        self._lock = threading.Lock()
+
+    def _path(self, row):
+        name = wake_name(row['runtime'], row['runtime_id'])
+        return None if name is None else self.folder / name
+
+    @staticmethod
+    def _number(path):
+        try:
+            text = path.read_text().strip()
+        except (OSError, UnicodeDecodeError):
+            return None
+        return int(text) if text.isascii() and text.isdigit() else None
+
+    def write(self, row, number):
+        path = self._path(row)
+        if path is None:
+            return
+        with self._lock:
+            try:
+                have = self._number(path)
+                if have is not None and have >= number:
+                    return
+                tmp = self.folder / ('.%s.tmp' % path.name)
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+                with open(fd, 'w') as f:
+                    f.write('%d\n' % number)
+                os.replace(tmp, path)
+            except OSError as e:
+                print('The wake file %s was not written (%s): the session is told at its next call.'
+                      % (path, e.strerror), file=sys.stderr)
+
+    def clear(self, row, seen):
+        path = self._path(row)
+        if path is None:
+            return
+        with self._lock:
+            have = self._number(path)
+            if have is None or have > seen:
+                return
+            try:
+                path.unlink()
+            except OSError as e:
+                print('The wake file %s was not cleared (%s): the session may be woken once more.'
+                      % (path, e.strerror), file=sys.stderr)
+
+
+def failure_words(e):
+    """An unexpected failure of the service's own, named on one line: its kind and its message."""
+    return checks.single_line('%s: %s' % (type(e).__name__, e)) if str(e) else type(e).__name__
+
+
+class Checker:
+    """Starts the checks of raised findings, waits for each and records its outcome (checks.py has the list, how each
+    is started and read, and the mark's rule).
+
+    A raise records each check's row, its link and its run's row in its own transaction (`raised`) and hands the
+    starts to this thread once that transaction is kept, so the call is answered at once and the checks start after
+    it, in the order of the raises. Each check runs as a child that leads its own session and process group; a daemon
+    thread per check waits for it, so ending the service never waits for a check. Its result is read outside the
+    store's lock and written in one transaction (`_record`); a result for a check that is no longer running
+    (superseded, or the service is ending) is dropped. The store's lock is never held while a check runs, while its
+    result is read, or while a process is ended.
+    """
+
+    def __init__(self, service):
+        self.service, self.store = service, service.store
+        self.folder = Path(self.store.data_dir) / checks.CHECKS_DIR
+        self._guard = threading.Lock()      # held while a transaction of the checks runs; `stop` takes it
+        self.ending = False                 # set by `stop`: nothing more is written or started
+        self._queue = queue.Queue()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    # ---------------------------------------------------------- inside a raise's transaction
+
+    def raised(self, ctx, finding_id):
+        """Record the checks of a raise, inside its transaction: the checks of the finding still running become "no
+        result" (superseded) and their runs `done`; each check of the list gets its row (running), its `checks` link
+        and its run's worker row (mode job, launched by the caller). Returns what starts them once the transaction is
+        kept: their runs ended by their groups, then each started."""
+        s = self.store
+        ended = []
+        for c in finding_checks(s, finding_id):
+            if c['state'] == checks.RUNNING:
+                s.edit(ctx.me, c['id'], 'body', SUPERSEDED, verb=CHECKED)
+                s.edit(ctx.me, c['id'], 'state', checks.NO_RESULT, verb=CHECKED)
+                for run in s.runs(checks.RUN_KINDS, state=RUNNING):
+                    if run['data'].get('check') == c['id']:
+                        s.update_worker(run['id'], state=DONE, ended=True)
+                        ended.append(run['id'])
+        p = s.piece(finding_id)
+        figure = None
+        for r in s.relations(finding_id):
+            if r['direction'] == 'out' and r['relation'] == 'shows':
+                f = s.piece(r['other']['id'])
+                figure = (f['blob_hash'], checks.FIGURE_STEM + Path(f['data'].get('path', '')).suffix)
+        text = finding_text(s, p, figure and figure[1])
+        if ctx.session is not None:
+            runtime = ctx.session['runtime']
+        else:
+            maker = s.worker(p['made_by'])
+            if maker['mode'] == 'subagent':
+                maker = s.worker(maker['parent_id'])
+            runtime = maker['runtime'] if maker['mode'] == 'session' else None
+        jobs = []
+        for entry in checks.CHECKS:
+            s.define_kind(entry.runner, 'worker', entry.runner_words)
+            cid, _ = s.record(ctx.me, 'check', entry.kind, '%s of "%s"' % (entry.kind, p['name']), state=checks.RUNNING,
+                              scope_id=p['scope_id'])
+            s.link(ctx.me, cid, 'checks', finding_id)
+            data = {'check': cid, 'finding': finding_id, 'kind': entry.kind, 'runtime': runtime,
+                    'folder': str(self.folder / cid)}
+            rid = s.add_run(ctx.me, p['scope_id'], entry.runner, entry.runner_name, data)
+            jobs.append(dict(data, run=rid, rerun=p['data']['rerun'], text=text, figure=figure))
+        return lambda: self._queue.put((ended, jobs))
+
+    # ---------------------------------------------------------- the starting thread
+
+    def _run(self):
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            ended, jobs = item
+            try:
+                for rid in ended:
+                    row = self._write(lambda: json.loads(self.store.worker(rid)['data']))
+                    if row is not None:
+                        checks.end_run(row.get('pid'), row.get('pid_start'), row.get('check'))
+                for job in jobs:
+                    self._start(job)
+            except Exception:
+                # One raise whose checks fail to start must not stop the starting of the others.
+                traceback.print_exc()
+
+    def _write(self, fn):
+        """`fn()` in one transaction of the store, or None (and nothing) once the service is ending."""
+        with self._guard:
+            if self.ending:
+                return None
+            with self.store.transaction():
+                return fn()
+
+    def _job(self, job):
+        return dict(job, record=self.service.record, workspace=self.service.workspace)
+
+    def _start(self, job):
+        """Start one check. A failure of the service's own while it starts (not the check's: its command that cannot
+        be started is "no result" as well, with its own reason) ends the run if it was started and makes the check
+        "no result" naming the failure, so that it never stays running."""
+        job = self._job(job)
+        started = []            # the run's Popen, once it is started
+        try:
+            self._begin(job, started)
+        except Exception as e:
+            traceback.print_exc()
+            if started:
+                self._end_own(started[0])
+            self._record(job, checks.NoResult('the tracking service failed while starting it (%s)' % failure_words(e)))
+
+    @staticmethod
+    def _end_own(proc):
+        """End a run this service started and has not waited for, by its group: the group's number is the run's pid,
+        which no other process can have while the Popen is not waited for."""
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+    def _begin(self, job, started):
+        if not self._write(lambda: self.store.piece(job['check'])['state'] == checks.RUNNING):
+            return
+        entry, folder = checks.BY_KIND[job['kind']], Path(job['folder'])
+        try:
+            self.folder.mkdir(exist_ok=True)
+            folder.mkdir()
+            self._new_file(folder / checks.FINDING_FILE, job['text'].encode())
+            if entry.task:
+                task = Path(__file__).with_name(entry.task).read_text().replace('{folder}', str(folder))
+                self._new_file(folder / checks.TASK_FILE, task.encode())
+            if job['figure']:
+                found = self._write(lambda: self.store.figure(job['figure'][0]))
+                if found is not None:
+                    packing, content, _media = found
+                    self._new_file(folder / job['figure'][1], zlib.decompress(content) if packing == 'zlib' else content)
+        except OSError as e:
+            return self._record(job, checks.NoResult('its folder %s could not be written (%s)' % (folder, e.strerror)))
+        try:
+            argv, merge = entry.start(job)
+        except checks.NoResult as e:
+            return self._record(job, e)
+        try:
+            proc = checks.spawn(argv, folder, job['workspace'], checks.check_env(os.environ, job['check']), merge)
+        except OSError as e:
+            return self._record(job, checks.NoResult('%s could not be started: %s' % (argv[0], e.strerror)))
+        started.append(proc)
+        begun = process_start(proc.pid)
+
+        def keep():
+            self.store.update_worker(job['run'], data={'pid': proc.pid, 'pid_start': begun})
+            return self.store.piece(job['check'])['state'] == checks.RUNNING
+        kept = self._write(keep)
+        if kept is None:
+            # The service is ending: no pid was recorded, so the next start could not find this run. End it here.
+            return self._end_own(proc)
+        if kept is False:
+            checks.end_run(proc.pid, begun, job['check'])       # the finding was raised again while it started
+        threading.Thread(target=self._wait, args=(proc, job), daemon=True).start()
+
+    @staticmethod
+    def _new_file(path, content):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with open(fd, 'wb') as f:
+            f.write(content)
+
+    def _wait(self, proc, job):
+        proc.wait()
+        self._result(job)
+
+    def _result(self, job):
+        """Read a run's result from its folder (outside the store's lock) and record it. A failure of the service's
+        own while it reads makes the check "no result" naming the failure, so that it never stays running."""
+        status = None
+        try:
+            status = checks.read_exit(job['folder'])
+            if status is None:
+                raise checks.NoResult('it ended without an exit status: its process group was ended')
+            result = checks.BY_KIND[job['kind']].read(job, status)
+        except checks.NoResult as e:
+            result = e
+        except Exception as e:
+            traceback.print_exc()
+            result = checks.NoResult('the tracking service failed while reading its result (%s)' % failure_words(e))
+        self._record(job, result, status)
+
+    def _record(self, job, result, status=None):
+        """The outcome of a check, in one transaction: the check's outcome, text and state (`done`, or `no result`), the
+        run's row `done` with its exit status, and the finding's mark, each written by the run's own worker row. A
+        check that is no longer running is left as it is."""
+        s = self.store
+
+        def write():
+            if s.piece(job['check'])['state'] != checks.RUNNING:
+                return None
+            run = s.worker(job['run'])
+            if isinstance(result, checks.NoResult):
+                s.edit(run['id'], job['check'], 'body', result.reason, verb=CHECKED)
+                s.edit(run['id'], job['check'], 'state', checks.NO_RESULT, verb=CHECKED)
+            else:
+                outcome, text = result
+                s.edit(run['id'], job['check'], 'outcome', outcome, verb=CHECKED)
+                s.edit(run['id'], job['check'], 'body', text, verb=CHECKED)
+                s.edit(run['id'], job['check'], 'state', checks.DONE, verb=CHECKED)
+            s.update_worker(run['id'], state=DONE, ended=True, data={'status': status} if status is not None else None)
+            update_mark(s, run['id'], job['finding'])
+            raiser = s.worker(run['parent_id'])
+            if raiser['mode'] == 'subagent':
+                raiser = s.worker(raiser['parent_id'])     # a helper's raise: its session waits for it
+            return raiser, s.latest_event()
+        told = self._write(write)
+        if told is not None:
+            self.service.check_ended(*told)
+
+    # ---------------------------------------------------------- the service's start and end
+
+    def look(self):
+        """The runs a previous service left running, at the start, before any call: a run whose group still lives
+        (`checks.run_identity`) is ended and is "no result" (restarted); a run whose group is gone and whose exit
+        status is in its folder finished while no service ran, and its result is read and recorded as usual; any
+        other is "no result". A process that cannot be told to be the run's is never ended. Each finding's mark is
+        worked out again with its check's outcome."""
+        for run in self._write(lambda: self.store.runs(checks.RUN_KINDS, state=RUNNING)) or []:
+            d = run['data']
+            job = self._job(dict(d, run=run['id']))
+            pid, start = d.get('pid'), d.get('pid_start')
+            if isinstance(pid, int) and start is not None and checks.run_identity(pid, start, d['check']) == 'ours':
+                checks.end_run(pid, start, d['check'])
+                self._record(job, checks.NoResult(RESTARTED))
+            elif checks.read_exit(d['folder']) is not None:
+                self._result(job)
+            else:
+                self._record(job, checks.NoResult(RESTARTED))
+
+    def stop(self):
+        """Write and start nothing more. A check that runs keeps running; the next service's start looks at it."""
+        with self._guard:
+            self.ending = True
+        self._queue.put(None)
+        self._thread.join()
+
+
 class Service:
     """Serves calls: works out who is calling, parses the words, runs the verb in one transaction, adds the tail.
 
@@ -2070,11 +2561,27 @@ class Service:
     helper ended; the service keeps its row's state, last message and brief, and saves its file when it ended.
     """
 
-    def __init__(self, store, restart, record):
+    def __init__(self, store, restart, record, workspace=WORKSPACE):
         self.store = store
         self.restart = restart      # ends the service as SIGTERM does (`rs-track restart`)
         self.record = record        # the project's record: whether the project works in packages
+        self.workspace = workspace  # the workspace's top folder: where a check runs
         self.saver = Saver(store)
+        self.wakes = Wakes(store.data_dir)
+        self.checker = Checker(self)
+
+    def check_ended(self, raiser, event_number):
+        """A check of a finding ended and its outcome is recorded, up to event `event_number`. The session that raised
+        the finding (`raiser`: its worker row; the session of a helper that raised it; or the user's row) sees it in
+        "what others changed" at its next call (`rs-track news` prints only that), and is woken if it sits idle. A
+        finding the user raised wakes nobody. Called with no transaction and no lock held."""
+        if raiser['mode'] == 'session':
+            self.wake(raiser, event_number)
+
+    def wake(self, session, event_number):
+        """Wake a session for what was recorded up to event `event_number`: its wake file names that event. `session`
+        is the session's worker row. Called with no transaction and no lock held."""
+        self.wakes.write(session, event_number)
 
     def _session(self, runtime, runtime_id):
         s = self.store
@@ -2272,12 +2779,19 @@ class Service:
     def call(self, words, cwd=None, env=None, pid=None):
         """One call: returns the answer as a dict (exit, text, handle, changes). `pid` is the command's process."""
         try:
-            worker = self.caller(env)
+            # A call from a check is the user's, and reads only: whatever session variables it carries (a re-run that
+            # starts an agent), it is told before any row is looked up or added.
+            marked = bool((env or {}).get(checks.CHECK_MARKER))
+            worker = self.store.user() if marked else self.caller(env)
             verb = find_verb(words) if words else find_verb(['help'])
             if verb is None:
                 raise WrongWords('There is no verb "%s".' % ' '.join(words[:2]))
             args = parse(verb, words[len(verb.name.split()):] if words else [])
             role = ROLE_OF_MODE[worker['mode']]
+            if marked and not verb.reads:
+                raise Refused('This call comes from a check of a finding (%s is set), and a check records nothing: '
+                              '`rs-track %s` records or changes the record, so it was not served. A check may read '
+                              'it (rs-track search, rs-track show).' % (checks.CHECK_MARKER, verb.name))
             if role not in verb.who:
                 raise Refused('`rs-track %s` may be run by %s; this call comes from %s. %s'
                               % (verb.name, _who_words(verb.who), ROLE_WORDS[role], INSTEAD[role]))
@@ -2291,13 +2805,30 @@ class Service:
                 ctx = Ctx(self.store, self.store.worker(worker['id']), cwd, self.restart, service=self, agent=agent,
                           no_agent=no_agent, env=env)
                 self._check_hold(ctx, verb)
+                # A check's call reads for the check: it moves nobody's "what others changed" mark.
+                ctx.quiet = marked
                 seen = self.store.worker(ctx.me)['seen_event']
                 text, handle = verb.fn(ctx, args)
-                changes = [] if ctx.quiet else self.store.changes_since(seen, not_by=ctx.me, scope=self._tail_scope(ctx))
+                # A session also sees what was done for it wherever it is (a check of a finding it raised in a
+                # package it has given back since: the check's run is a child of the session).
+                changes = [] if ctx.quiet else self.store.changes_since(
+                    seen, not_by=ctx.me, scope=self._tail_scope(ctx), session=ctx.me if role == SESSION else None)
+                shown = self.store.latest_event()
                 if not ctx.quiet:
-                    self.store.set_seen(ctx.me, self.store.latest_event())
+                    self.store.set_seen(ctx.me, shown)
                 lines = [_change_line(self.store, e) for e in changes]
-            if changes:
+            for then in ctx.after:
+                then()
+            if role == SESSION and not ctx.quiet:
+                # The session's mark moved up to `shown`: its wake file names no news up to there (after the
+                # transaction and the call's deferred work, under the wake files' own lock).
+                self.wakes.clear(worker, shown)
+            if verb.fn is v_news and marked:
+                text = 'A call from a check of a finding is not told what others changed.'
+            elif verb.fn is v_news:
+                text = ('What others changed since your last call:\n' + '\n'.join(lines) if changes
+                        else 'Nothing was changed by others since your last call.')
+            elif changes:
                 text += '\n\nWhat others changed since your last call:\n' + '\n'.join(lines)
             return _answer(EXIT_DONE, text, handle, changes)
         except WrongWords as e:
@@ -2737,6 +3268,7 @@ class Service:
             path, saved = w['data'].get('file'), s.last_saved(w['id'])
             if path and os.path.lexists(path) and (saved is None or saved < (w['ended_at'] or '')):
                 self.saver.put(w['id'], w['runtime'], path)
+        self.checker.look()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -2886,6 +3418,8 @@ def main(argv=None):
     p.add_argument('--port', type=int, default=PORT, help='the port to listen on; 0 picks a free one (default: %(default)s)')
     p.add_argument('--record', default=RECORD, help="the project's record, read for its planner switch at each call "
                                                     'that depends on it (default: %(default)s)')
+    p.add_argument('--workspace', default=WORKSPACE, help="the workspace's top folder, where a finding's checks run "
+                                                          '(default: %(default)s)')
     a = p.parse_args(argv)
     try:
         store = Store(a.data_dir)
@@ -2895,7 +3429,7 @@ def main(argv=None):
     try:
         server = _Server((a.host, a.port), _Handler)
         stop = threading.Event()
-        server.service = Service(store, restart=stop.set, record=a.record)
+        server.service = Service(store, restart=stop.set, record=a.record, workspace=a.workspace)
         server.service.look()       # before the first call: what ended while the service was not running
         signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
         serving = threading.Thread(target=server.serve_forever)
@@ -2907,6 +3441,7 @@ def main(argv=None):
         server.finish_calls()       # waits for the calls in progress; a call that arrives later is answered 503
         server.server_close()
         server.service.saver.stop()     # finishes the save in progress; the look saves the others at the next start
+        server.service.checker.stop()   # records nothing more; a running check keeps running, the next start looks
     finally:
         store.close()
     return EXIT_DONE

@@ -1,0 +1,434 @@
+"""The checks a raised finding gets: the list of them, how each is started and read, and the mark's rule.
+
+Raising a finding starts every check of `CHECKS` on it. A check is one entry of the list: the kind of its row in the
+record (a word of the vocabulary under the type `check`), the kind and name of the worker row of its run, the task
+text it is given (a file of this folder, or none), how its command line is made under each runtime, how its result
+is read from its folder, and which of its conclusions are objections. A new check is a new entry and its text.
+
+Each check runs as a process that leads a session and process group of its own, started through `WRAPPER`, in the
+workspace's top folder, with the service's environment minus the variables that name a session plus the marker
+`CHECK_MARKER`. Its folder, `checks/<the check's id>/` under the data folder, holds what it was given (`TASK_FILE`,
+`FINDING_FILE`, the figure's file), its output (`OUT_FILE`, `ERR_FILE`) and, once it ended, its exit status
+(`EXIT_FILE`). The service (service.py) starts, waits for, ends and records the checks; this file knows no store.
+
+`mark` is the one rule that turns a finding's checks and its amendments into its mark and the line of reason.
+
+Python standard library only.
+"""
+import json
+import os
+import re
+import signal
+import subprocess
+from pathlib import Path
+
+# ------------------------------------------------------------------ a check's run and its folder
+
+CHECKS_DIR = 'checks'                   # under the data folder: one folder per check, named by the check's id
+TASK_FILE = 'referee.md'                # the task text, its {folder} filled in (an entry with a task)
+FINDING_FILE = 'finding.md'             # the finding as recorded when it was raised
+FIGURE_STEM = 'figure'                  # the figure's file: this name with the ending of the file it was read from
+OUT_FILE, ERR_FILE = 'out', 'err'       # the run's standard output and standard error
+EXIT_FILE = 'exit'                      # the run's exit status, written by the wrapper when the run ends
+
+# Set in a check's environment, to the check's id: a check's run is not a session (every reader of the marker tests
+# only that it is set), and a process that carries this value is the run's (`run_identity`).
+CHECK_MARKER = 'RS_TRACK_CHECK'
+# The variables that name a session: a check's run is started without them, so that nothing it runs is taken for
+# the session that raised the finding (Claude Code's and pi's own, and pi's helper markers).
+SESSION_VARS = ('CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID')
+SESSION_PREFIXES = ('PI_SESSION_', 'PI_SUBAGENT_')
+
+# The wrapper every check runs through, as `/bin/sh -c WRAPPER rs-track-check <folder> <command>...`: it runs the
+# command, then writes the command's exit status into the folder (a temporary name, then a rename, so the file is
+# whole or absent) and ends with that status. A run whose group is ended leaves no exit status.
+WRAPPER = ('f=$1; shift; "$@"; s=$?; printf "%s\\n" "$s" > "$f/exit.tmp" && mv "$f/exit.tmp" "$f/exit"; '
+           'exit "$s"')
+WRAPPER_NAME = 'rs-track-check'         # the wrapper's $0, as `ps` shows it
+
+# Mirrors SETUP_SHELL_PRELUDE in cli/rscore.py (the prelude every setup command of RS runs behind): the image's
+# conda set-up, then the agents' programs folder first on PATH. A bare `bash -c` is never used: in it `conda
+# activate` fails and the agents' programs are not found. A test keeps the two equal.
+SETUP_SHELL_PRELUDE = ('if [ -f /etc/profile.d/conda.sh ]; then '
+                       '. /etc/profile.d/conda.sh; fi; '
+                       'export PATH="$HOME/.local/bin:$PATH"')
+
+# How much of the end of a re-run's output the record keeps (the whole output stays in the check's folder). A reader
+# of the record needs to see why a command failed: the error's last lines, which for a Python traceback are the
+# message and its last few frames, one to three kilobytes. At half this value a deep traceback keeps its message
+# but loses the frames that say where it came from; at ten times every re-run carries pages of progress output
+# into the record, the page and the reports' readers, while the reason it failed is still in its last lines.
+RERUN_TAIL_BYTES = 4096
+
+
+class NoResult(Exception):
+    """A check that gives no conclusion: `reason` says why, and is kept as the check's text."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def check_env(environ, check_id):
+    """The environment of a check's run: `environ` (the service's) without the variables that name a session, with
+    the marker set to the check's id."""
+    env = {k: v for k, v in environ.items() if k not in SESSION_VARS and not k.startswith(SESSION_PREFIXES)}
+    env[CHECK_MARKER] = str(check_id)
+    return env
+
+
+def _open_new(path):
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+
+
+def spawn(argv, folder, cwd, env, merge):
+    """Start a check's command through the wrapper: a child that leads its own session and process group, standard
+    input empty, output into the folder (standard error into the same file when `merge`). Returns the Popen; raises
+    OSError when it cannot be started."""
+    out = _open_new(Path(folder) / OUT_FILE)
+    try:
+        err = out if merge else _open_new(Path(folder) / ERR_FILE)
+        try:
+            return subprocess.Popen(['/bin/sh', '-c', WRAPPER, WRAPPER_NAME, str(folder)] + list(argv), cwd=cwd,
+                                    env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, close_fds=True,
+                                    start_new_session=True)
+        finally:
+            if err != out:
+                os.close(err)
+    finally:
+        os.close(out)
+
+
+def _stat(pid):
+    """(process group, start time) of a process from /proc/<pid>/stat, or None when it is gone or a zombie."""
+    try:
+        with open('/proc/%d/stat' % pid, 'rb') as f:
+            raw = f.read().decode('ascii', 'replace')
+    except OSError:
+        return None
+    fields = raw[raw.rfind(')') + 2:].split()      # state, ppid, pgrp, ...
+    if len(fields) < 20 or fields[0] == 'Z':
+        return None
+    return int(fields[2]), fields[19]
+
+
+def _group(pgid):
+    """The pids of the live processes that carry the process group number `pgid`."""
+    out = []
+    for name in os.listdir('/proc'):
+        if name.isdigit():
+            st = _stat(int(name))
+            if st is not None and st[0] == pgid:
+                out.append(int(name))
+    return out
+
+
+def _carries_marker(pid, check_id):
+    """Whether the process `pid` was started with the marker set to `check_id` (its /proc/<pid>/environ)."""
+    try:
+        with open('/proc/%d/environ' % pid, 'rb') as f:
+            env = f.read().split(b'\0')
+    except OSError:
+        return False
+    return ('%s=%s' % (CHECK_MARKER, check_id)).encode() in env
+
+
+def run_identity(pid, start, check_id):
+    """What the run of check `check_id` that was started as `pid` at `start` is now: 'ours' when its group can be
+    told to be the run's (the process `pid` has the recorded start time; or no process `pid` exists any more and a
+    process of that group still carries the marker with the check's id: a group's number is handed out again once
+    the group is wholly gone, so the number alone does not tell); 'stranger' when a process `pid` with another start
+    time runs, or the group's processes carry no such marker; 'gone' when no process carries that group number."""
+    st = _stat(pid)
+    if st is not None:
+        return 'ours' if st[1] == start else 'stranger'
+    members = _group(pid)
+    if not members:
+        return 'gone'
+    return 'ours' if any(_carries_marker(p, check_id) for p in members) else 'stranger'
+
+
+def end_run(pid, start, check_id):
+    """End a check's run by its process group, with a kill signal, only when the group is the run's own
+    (`run_identity`). Returns whether a signal was sent."""
+    if not isinstance(pid, int) or start is None or run_identity(pid, start, check_id) != 'ours':
+        return False
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def read_exit(folder):
+    """The run's exit status as the wrapper wrote it, or None when there is none."""
+    try:
+        text = (Path(folder) / EXIT_FILE).read_text()
+    except OSError:
+        return None
+    text = text.strip()
+    return int(text) if text.isdigit() else None
+
+
+def _read_text(path):
+    try:
+        return Path(path).read_bytes().decode('utf-8', 'replace')
+    except OSError:
+        return ''
+
+
+def single_line(s):
+    return ' '.join(str(s).split())
+
+# ------------------------------------------------------------------ the referee
+
+# The referee's command line, as the researcher's memory tool runs it (rs-memory's referee_argv and its constants):
+# a headless run with the reading tools only, its own system prompt, no session kept, no MCP, no slash commands,
+# its answer as JSON.
+CLAUDE_REFEREE_TOOLS = 'Read,Grep,Glob'
+PI_REFEREE_TOOLS = 'read,grep,find,ls'
+REFEREE_SYSTEM = ('You are an independent research referee. Use only the file-reading tools you are given, and '
+                  'answer in plain text.')
+REFEREE_PROMPT = 'Read the file %s and do exactly what it says. It is the whole task.'
+VERDICTS = ('supported', 'overreaches', 'unsupported')
+VERDICT_RE = re.compile(r'\AVERDICT: (supported|overreaches|unsupported)\Z')
+NARROWER_MARK = 'Narrower claim:'
+
+
+def referee_argv(runtime, prompt, model_flags):
+    if runtime == 'claude':
+        return ['claude', '-p', prompt, '--restricted', '--tools', CLAUDE_REFEREE_TOOLS, '--system-prompt',
+                REFEREE_SYSTEM, '--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands',
+                '--output-format', 'json', *model_flags]
+    return ['pi', '-p', prompt, '-ne', '-ns', '-nc', '-np', '--no-mcp', '--offline', '--no-session', '--tools',
+            PI_REFEREE_TOOLS, '--system-prompt', REFEREE_SYSTEM, '--mode', 'json', *model_flags]
+
+
+def referee_model(record, runtime):
+    """The model flags of the referee under `runtime`, from the project's record (`record`, its path): under Claude
+    Code `models.referee` (model, and effort when set); under pi `pi_models.referee`, else pi's agent model
+    `pi_models.agent` (model, and thinking when set). No model recorded is no result, never the runtime's default."""
+    try:
+        data = json.loads(Path(record).read_bytes())
+    except (OSError, ValueError, RecursionError) as e:
+        raise NoResult("the project's record %s cannot be read (%s), so the referee's model is not known"
+                       % (record, e.strerror if isinstance(e, OSError) else e)) from None
+    data = data if isinstance(data, dict) else {}
+    if runtime == 'claude':
+        models = data.get('models') if isinstance(data.get('models'), dict) else {}
+        pair = models.get('referee')
+        m = pair.get('model') if isinstance(pair, dict) else None
+        if not isinstance(m, str) or not m.strip():
+            raise NoResult("no referee model is recorded for Claude Code in the project's record (models.referee); "
+                           "the user sets it in the project's settings")
+        e = pair.get('effort') or ''
+        return ['--model', m.strip()] + (['--effort', e.strip()] if isinstance(e, str) and e.strip() else [])
+    blk = data.get('pi_models') if isinstance(data.get('pi_models'), dict) else {}
+    pair = blk.get('referee')
+    m = pair.get('model') if isinstance(pair, dict) else None
+    if not isinstance(m, str) or not m.strip():
+        pair = blk.get('agent')
+        m = pair.get('model') if isinstance(pair, dict) else None
+    if not isinstance(m, str) or not m.strip():
+        raise NoResult("no referee model is recorded for pi in the project's record (pi_models.referee, or pi's own "
+                       "model pi_models.agent); the user sets it in the project's settings")
+    t = pair.get('thinking') or ''
+    return ['--model', m.strip()] + (['--thinking', t.strip()] if isinstance(t, str) and t.strip() else [])
+
+
+def parse_claude_output(text):
+    """Claude Code's JSON answer: {'answer': text} or {'error': why}."""
+    try:
+        d = json.loads(text)
+    except (ValueError, RecursionError):
+        return {'error': 'its output is not the JSON record Claude Code writes'}
+    if not isinstance(d, dict) or d.get('type') != 'result':
+        return {'error': 'its output has no result record'}
+    if d.get('is_error') or not isinstance(d.get('result'), str):
+        return {'error': 'the run failed (%s): %s' % (d.get('terminal_reason'), single_line(str(d.get('result'))))}
+    return {'answer': d['result']}
+
+
+def parse_pi_output(text):
+    """pi's JSON lines: the last message the model ended, {'answer': text} or {'error': why}."""
+    last = None
+    for line in text.splitlines():
+        try:
+            d = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        msg = d.get('message') if isinstance(d, dict) and d.get('type') == 'message_end' else None
+        if isinstance(msg, dict) and msg.get('role') == 'assistant':
+            last = msg
+    if last is None:
+        return {'error': "pi's output has no answer from the model"}
+    if last.get('stopReason') in ('error', 'aborted'):
+        return {'error': 'the run failed (%s): %s' % (last.get('stopReason'), single_line(str(last.get('errorMessage'))))}
+    content = last.get('content')
+    return {'answer': ''.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
+            if isinstance(content, list) else ''}
+
+
+def parse_verdict(answer):
+    """The verdict is the answer's last line, exactly: {'verdict', 'narrower', 'findings'} or {'error': why}."""
+    lines = answer.rstrip().split('\n')
+    m = VERDICT_RE.match(lines[-1].strip()) if lines else None
+    if not m:
+        return {'error': 'its last line is not VERDICT: supported, overreaches or unsupported'}
+    verdict = m.group(1)
+    body = '\n'.join(lines[:-1]).strip()
+    findings, mark, narrower = body.partition(NARROWER_MARK)
+    if mark:
+        findings = re.sub(r'\n\W*\d*\W*\Z', '', findings.rstrip()).rstrip()
+    narrower = single_line(narrower) if mark else ''
+    if verdict == 'overreaches' and not narrower:
+        return {'error': 'an overreaches verdict without its narrower claim (%s)' % NARROWER_MARK}
+    return {'verdict': verdict, 'narrower': narrower if verdict == 'overreaches' else '', 'findings': findings.strip()}
+
+
+def first_finding(findings):
+    """The first of a referee's numbered findings, on one line (its first line of text when it numbered none)."""
+    text = re.sub(r'\A\s*Findings:\s*', '', findings)
+    m = re.search(r'^\s*1[.)]\s*(.+?)(?=^\s*2[.)]|\Z)', text, re.S | re.M)
+    return single_line(m.group(1) if m else text)
+
+
+def start_referee(job):
+    """The referee's command line for the job, or NoResult: no runtime to run it under, no model recorded."""
+    if job['runtime'] not in ('claude', 'pi'):
+        raise NoResult("no session's runtime to run it under (the user recorded the finding and raised it)")
+    prompt = REFEREE_PROMPT % (Path(job['folder']) / TASK_FILE)
+    return referee_argv(job['runtime'], prompt, referee_model(job['record'], job['runtime'])), False
+
+
+def read_referee(job, status):
+    """(verdict, the referee's answer as it gave it) from the run's folder, or NoResult."""
+    text = _read_text(Path(job['folder']) / OUT_FILE)
+    run = parse_claude_output(text) if job['runtime'] == 'claude' else parse_pi_output(text)
+    if status != 0:
+        # What it said on standard error is in the folder (ERR_FILE); the reason names the exit and what the output
+        # says, as the referee of the researcher's memory tool does.
+        raise NoResult("the referee's run exited %d%s" % (status, ': ' + run['error'] if 'error' in run else ''))
+    if 'error' in run:
+        raise NoResult(run['error'])
+    result = parse_verdict(run['answer'])
+    if 'error' in result:
+        raise NoResult(result['error'])
+    return result['verdict'], run['answer']
+
+
+def referee_reason(outcome, body, status):
+    result = parse_verdict(body)
+    if outcome == 'overreaches':
+        return 'the referee found it overreaches; the narrower claim: %s' % result.get('narrower', '')
+    return 'the referee found it unsupported: %s' % first_finding(result.get('findings', ''))
+
+# ------------------------------------------------------------------ the re-run
+
+
+def start_rerun(job):
+    """The re-run's command line: the command given with the finding, through `bash -c` behind the prelude."""
+    return ['bash', '-c', SETUP_SHELL_PRELUDE + '\n' + job['rerun']], True
+
+
+def read_rerun(job, status):
+    """('ran' or 'failed', the end of its output, at most RERUN_TAIL_BYTES of it)."""
+    path = Path(job['folder']) / OUT_FILE
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(f.tell() - RERUN_TAIL_BYTES, 0))
+            tail = f.read().decode('utf-8', 'replace')
+    except OSError as e:
+        raise NoResult('its output %s cannot be read (%s)' % (path, e.strerror)) from None
+    return ('ran' if status == 0 else 'failed'), tail
+
+
+def rerun_reason(outcome, body, status):
+    return 'the re-run ended with an error (exit %s)' % status
+
+# ------------------------------------------------------------------ the list
+
+
+class Check:
+    """One check: `kind` (its row's kind), `runner` and `runner_name` (its run's worker kind and name), `task` (the
+    file of this folder it is given, or None), `start(job)` -> (argv, whether standard error goes with standard
+    output) or NoResult, `read(job, status)` -> (outcome, text) or NoResult, `objections` (the outcomes that object)
+    and `reason(outcome, text, status)` (the mark's line for an objection)."""
+
+    def __init__(self, kind, runner, runner_name, runner_words, task, start, read, supports, objections, reason):
+        self.kind, self.runner, self.runner_name, self.runner_words = kind, runner, runner_name, runner_words
+        self.task, self.start, self.read = task, start, read
+        self.supports, self.objections, self.reason = supports, objections, reason
+
+
+CHECKS = [
+    Check('referee reading', 'referee', 'the referee', "a referee's run that reads a raised finding against the files",
+          TASK_FILE, start_referee, read_referee, ('supported',), ('overreaches', 'unsupported'), referee_reason),
+    Check('re-run', 're-runner', 'the re-run', "the run of a raised finding's command again",
+          None, start_rerun, read_rerun, ('ran',), ('failed',), rerun_reason),
+]
+BY_KIND = {c.kind: c for c in CHECKS}
+RUN_KINDS = tuple(c.runner for c in CHECKS)
+
+# ------------------------------------------------------------------ the mark
+
+RUNNING, DONE, NO_RESULT = 'running', 'done', 'no result'           # a check's states
+CHECKED, OBJECTED, BEING_CHECKED, NOT_CHECKED = 'checked', 'objected', 'being checked', 'not checked'
+
+# How long a mark's line of reason may be, in characters, with the mark that says it was cut. The line goes into every
+# `rs-track news` line and every bullet of a session's start text; what an agent needs from it to act is the
+# referee's narrower claim or first finding, or the last line of an error, which is one or two sentences: up to about
+# 300 characters. At half this value a two-sentence claim loses its end, where the narrowing usually is; at ten times
+# one finding's line runs to half a page in each of those places. The whole text stays in the check, which
+# `rs-track show` gives.
+MARK_REASON_MAX_CHARS = 400
+REASON_CUT = ' [cut; rs-track show on the check gives its whole text]'
+
+
+def _bounded(reason):
+    if len(reason) <= MARK_REASON_MAX_CHARS:
+        return reason
+    return reason[:MARK_REASON_MAX_CHARS - len(REASON_CUT)].rstrip() + REASON_CUT
+
+
+def mark(checks, amendments):
+    """A finding's mark and its one line of reason, from its checks and its amendments.
+
+    `checks`: every check of the finding, each a dict with `kind`, `state` (running, done, no result), `outcome`,
+    `body` (its text), `status` (its run's exit status), `started` (the number of the event that recorded it) and
+    `ended` (the number of the event that gave its result). `amendments`: the numbers of the events that changed the
+    finding's statement, what it covers, its hedge or its re-run command.
+
+    A kind's standing conclusion is its latest check (by start) that has a result; a check with no result is kept
+    and does not count. An objection stays standing until the finding was amended after it (after its result) and a
+    check of that kind that started after that amendment supports it. Objected when any kind's standing conclusion
+    is an objection, also while another check runs; otherwise being checked while a check runs; otherwise checked
+    when every kind of the list has a standing conclusion and none objects; otherwise not checked. The line of reason
+    is cut at MARK_REASON_MAX_CHARS.
+    """
+    standing = {}
+    for c in sorted(checks, key=lambda c: c['started']):
+        if c['state'] != DONE:
+            continue
+        entry, prev = BY_KIND[c['kind']], standing.get(c['kind'])
+        if prev is not None and prev['outcome'] in entry.objections and c['outcome'] not in entry.objections:
+            if not any(prev['ended'] < a < c['started'] for a in amendments):
+                continue
+        standing[c['kind']] = c
+    for entry in CHECKS:
+        c = standing.get(entry.kind)
+        if c is not None and c['outcome'] in entry.objections:
+            return OBJECTED, _bounded(single_line(entry.reason(c['outcome'], c['body'], c.get('status'))))
+    running = [c['kind'] for c in checks if c['state'] == RUNNING]
+    if running:
+        return BEING_CHECKED, 'running: %s' % ', '.join(dict.fromkeys(running))
+    if all(e.kind in standing for e in CHECKS):
+        return CHECKED, '; '.join('%s: %s' % (e.kind, standing[e.kind]['outcome']) for e in CHECKS)
+    missing = []
+    for e in CHECKS:
+        if e.kind in standing:
+            continue
+        mine = [c for c in sorted(checks, key=lambda c: c['started']) if c['kind'] == e.kind]
+        missing.append('%s: %s' % (e.kind, 'no result (%s)' % mine[-1]['body'] if mine else 'not run'))
+    return NOT_CHECKED, _bounded(single_line('; '.join(missing)))
