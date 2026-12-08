@@ -1,0 +1,98 @@
+#!/opt/conda/bin/python
+"""rs-track: record the research work of this project through the project's tracking service.
+
+The command knows no verb. It sends its words as they are, with its folder, its pid and the variables that tell
+who is calling, to the tracking service inside the project, and prints the service's answer: on standard output
+when the call was done, on standard error otherwise. Its exit code is the service's. `rs-track help` lists the verbs.
+
+Python standard library only; it imports nothing of the service, so each call stays small.
+"""
+import http.client
+import json
+import os
+import sys
+
+# These mirror the service's own constants (service.py: EXIT_DONE, EXIT_NO_SERVICE, PORT, CALL_PATH). The command
+# is installed as a link in another folder and must not import the service (that would load the database code
+# into every call), so it keeps copies; a test compares them with the service's.
+EXIT_DONE = 0          # the call was done: its text goes to standard output
+EXIT_NO_SERVICE = 4    # the command's own: no service answered, or the answer was not 200 with JSON
+PORT = 8446
+CALL_PATH = '/call'
+
+HOST = '127.0.0.1'                 # the service runs in the same container
+PORT_VARIABLE = 'RS_TRACK_PORT'    # the command's own setting: another port (tests); never sent to the service
+
+# How long the command waits for the service to accept the call and for its answer. The service serves calls one
+# after another under one lock, so a call waits behind the others: a hundred callers at once were measured at about
+# 3 ms per call, well under a second for the last of them. The longest calls are those that store a large figure or
+# write a backup of a large record, which copy the file at disk speed: seconds for a record of hundreds of
+# megabytes. A hook or an agent's shell that runs rs-track must not hang forever when the service is stuck, and
+# Claude Code's shell tool ends a command after two minutes by default, without saying why; this deadline lies
+# below that, so the agent reads the sentence below instead. At half the value (30 s) a backup of a record of
+# several gigabytes, or a call queued behind one, would be reported as not answered although the service still
+# serves it afterwards; at ten times the value (600 s) a stuck service would hold a hook or an agent's turn for ten
+# minutes, and the shell tool would end the command first.
+ANSWER_DEADLINE_S = 60
+
+# The variables that tell the service who is calling, forwarded verbatim and never read here: the two runtimes'
+# session variables, pi's helper markers, and every variable whose name starts with RS_TRACK_ (but the port).
+FORWARDED = ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'PI_SESSION_ID', 'PI_SESSION_FILE', 'PI_SUBAGENT_CHILD',
+             'PI_SUBAGENT_PARENT_SESSION')
+FORWARDED_PREFIX = 'RS_TRACK_'
+
+BRING_BACK = 'Stopping the project and starting it again brings it back.'
+
+
+def _env():
+    return {k: v for k, v in os.environ.items()
+            if k in FORWARDED or (k.startswith(FORWARDED_PREFIX) and k != PORT_VARIABLE)}
+
+
+def _no_service(what):
+    print('%s %s' % (what, BRING_BACK), file=sys.stderr)
+    return EXIT_NO_SERVICE
+
+
+def main(words):
+    try:
+        port = int(os.environ.get(PORT_VARIABLE, PORT))
+        if not 0 < port < 65536:
+            raise ValueError(port)
+    except ValueError:
+        print('%s is %r, which is not a port number.' % (PORT_VARIABLE, os.environ[PORT_VARIABLE]), file=sys.stderr)
+        return EXIT_NO_SERVICE
+    try:
+        cwd = os.getcwd()
+    except FileNotFoundError:
+        cwd = None          # the folder was deleted: the call goes without one, as the service allows
+    body = json.dumps({'words': words, 'cwd': cwd, 'pid': os.getpid(), 'env': _env()}).encode()
+    conn = http.client.HTTPConnection(HOST, port, timeout=ANSWER_DEADLINE_S)
+    try:
+        conn.request('POST', CALL_PATH, body=body, headers={'Content-Type': 'application/json'})
+        reply = conn.getresponse()
+        status, raw = reply.status, reply.read()
+    except ConnectionRefusedError:
+        return _no_service('The tracking service of this project is not running.')
+    except TimeoutError:
+        return _no_service('The tracking service of this project did not answer within %d seconds.' % ANSWER_DEADLINE_S)
+    except (OSError, http.client.HTTPException) as e:
+        return _no_service('The tracking service of this project did not answer (%s).' % e)
+    finally:
+        conn.close()
+    if status == 503:
+        # The service answers 503 while it ends; the loop that runs it starts it again.
+        print('The tracking service of this project is restarting; run the same call again in a moment.', file=sys.stderr)
+        return EXIT_NO_SERVICE
+    try:
+        answer = json.loads(raw) if status == 200 else None
+    except ValueError:
+        answer = None
+    if not (isinstance(answer, dict) and type(answer.get('exit')) is int and isinstance(answer.get('text'), str)):
+        return _no_service('The tracking service of this project gave an answer rs-track cannot read.')
+    print(answer['text'], file=sys.stdout if answer['exit'] == EXIT_DONE else sys.stderr)
+    return answer['exit']
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
