@@ -1,4 +1,4 @@
-// rs-rules v0.10.1
+// rs-rules v0.11.0
 //
 // Claude Code's rules capability for pi, one-to-one, as an RS-owned extension.
 // Shipped inside the pi dist (share/pi-agent/rs/rs-rules.ts) and named from the
@@ -78,6 +78,10 @@
 // reminder and the child takes one more turn with it, as a hidden message. Once
 // per child session: the next settle lets it go, written or not. The command
 // missing, failing or slow lets it go too; never an error, never a loop.
+// Which command checks is read from the project's record at the child's end
+// (`analystCheckCommand`): a project with `tracking` asks its tracking
+// service through the poster program instead (whether the analyst recorded
+// anything); a record that cannot be read checks nothing and says so once.
 //
 // Every handler is wrapped: a failure warns and returns nothing (a thrown
 // tool_call handler would BLOCK the tool — the catch is load-bearing).
@@ -90,7 +94,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const RS_RULES_VERSION = "0.10.1";
+export const RS_RULES_VERSION = "0.11.0";
 
 // The system-prompt SECTION the launch rules ride in (pi wraps it as
 // `<project_rules>…</project_rules>`). A section, never a returned
@@ -1134,6 +1138,56 @@ export function assistantText(message: unknown): string | null {
     .join("");
 }
 
+// The project's record, read at an analyst's end to choose its check. The
+// container's environment does not reach a session started from the terminal
+// tab, so the record is the one place that says the project's type.
+// RS_PROJECT_RECORD names another file: only for a live run of this extension
+// outside a project (on a dev box), never set by RS.
+export const PROJECT_RECORD = "/workspace/.orchestrator/project.json";
+export const PROJECT_RECORD_VARIABLE = "RS_PROJECT_RECORD";
+// A project with `tracking`: the poster program of its tracking service, which
+// asks the service whether the analyst is held (it recorded nothing).
+export const TRACK_HOOK = "/usr/local/lib/rs/track/rs-track-hook";
+export const TRACK_ANALYST_END = ["pi", "analyst-end"];
+export const RECORD_UNREADABLE_WARNING = "the project's record could not be read, so the analyst's end was not checked";
+
+export type AnalystCheck = { command: string; args: string[] } | { command: null; warning: string };
+
+// The check an analyst's end runs, from the project's record (its text, or
+// null when it could not be read) and the child's own session id and file:
+// with `tracking: true`, the poster with the child named; without, today's
+// command and arguments; a record that is not a JSON object, no command and
+// the warning.
+export function analystCheckCommand(record: string | null, sessionId: string, sessionFile: string): AnalystCheck {
+  let rec: unknown = null;
+  try {
+    rec = record === null ? null : JSON.parse(record);
+  } catch {
+    rec = null;
+  }
+  if (rec === null || typeof rec !== "object" || Array.isArray(rec)) {
+    return { command: null, warning: RECORD_UNREADABLE_WARNING };
+  }
+  if ((rec as any).tracking === true) {
+    return { command: TRACK_HOOK, args: [...TRACK_ANALYST_END, "--session", sessionId, "--file", sessionFile] };
+  }
+  return { command: ANALYST_CHECK_COMMAND, args: ANALYST_CHECK_ARGS };
+}
+
+// The record's path and text (null when it cannot be read).
+export function readProjectRecord(env: Record<string, string | undefined> = process.env): { path: string; text: string | null } {
+  const p = env[PROJECT_RECORD_VARIABLE] || PROJECT_RECORD;
+  try {
+    return { path: p, text: fs.readFileSync(p, "utf8") };
+  } catch {
+    return { path: p, text: null };
+  }
+}
+
+// Set on the process once the unreadable record was reported: once, not at
+// every analyst's end.
+export const RECORD_WARNED = Symbol.for("rs-rules.record-warned.v1");
+
 // Run the check with the reply on stdin, in `cwd`: its output (trimmed) when it
 // exits 0, "" for anything else (missing, failing, killed at the bound).
 export function runAnalystCheck(
@@ -1141,6 +1195,7 @@ export function runAnalystCheck(
   cwd: string,
   timeoutMs: number = ANALYST_CHECK_TIMEOUT_MS,
   command: string = ANALYST_CHECK_COMMAND,
+  args: string[] = ANALYST_CHECK_ARGS,
 ): Promise<string> {
   return new Promise((resolve) => {
     let out = "";
@@ -1154,7 +1209,7 @@ export function runAnalystCheck(
     };
     let child: childProcess.ChildProcess;
     try {
-      child = childProcess.spawn(command, ANALYST_CHECK_ARGS, { cwd, stdio: ["pipe", "pipe", "ignore"] });
+      child = childProcess.spawn(command, args, { cwd, stdio: ["pipe", "pipe", "ignore"] });
     } catch {
       finish("");
       return;
@@ -1721,7 +1776,24 @@ export default function rsRules(pi: ExtensionAPI) {
   pi.on("agent_before_settle" as any, async (event: any, ctx: any) => {
     if (!analyst || writeupHeld) return undefined;
     try {
-      const reminder = await runAnalystCheck(lastReply, (ctx && typeof ctx.cwd === "string" && ctx.cwd) || process.cwd());
+      const record = readProjectRecord();
+      const sm = ctx?.sessionManager;
+      const check = analystCheckCommand(record.text, String(sm?.getSessionId?.() ?? ""), String(sm?.getSessionFile?.() ?? ""));
+      if (check.command === null) {
+        const g = globalThis as any;
+        if (!g[RECORD_WARNED]) {
+          g[RECORD_WARNED] = true;
+          warn(`${check.warning} (${record.path})`);
+        }
+        return undefined;
+      }
+      const reminder = await runAnalystCheck(
+        lastReply,
+        (ctx && typeof ctx.cwd === "string" && ctx.cwd) || process.cwd(),
+        ANALYST_CHECK_TIMEOUT_MS,
+        check.command,
+        check.args,
+      );
       if (!reminder) return undefined;
       writeupHeld = true;
       return writeupHold(event?.entries, reminder);

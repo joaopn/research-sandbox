@@ -346,12 +346,14 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
 
     # subagents — the researcher's parallel helpers (the analyst, and the
     # surveyor under Claude) and a finding's two checks (re-run, referee):
-    # the researcher type. It extends the memory, so it needs it.
+    # the researcher type; the lab type's helpers, which record into its
+    # research record. It extends the memory or the record, so it needs one.
     if "subagents" in m:
         if not isinstance(m["subagents"], bool):
             out.append(p(f"subagents must be a boolean, got {m.get('subagents')!r}"))
-        elif m["subagents"] and m.get("memory") is not True:
-            out.append(p("subagents requires memory"))
+        elif (m["subagents"] and m.get("memory") is not True
+                and m.get("tracking") is not True):
+            out.append(p("subagents requires memory or tracking"))
 
     # companion — the researcher for one-off and mixed tasks (one folder per
     # task, standing preferences instead of a line of inquiry and beliefs,

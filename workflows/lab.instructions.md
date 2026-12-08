@@ -1,5 +1,116 @@
 ## This project
 
-This is a lab project. You are the research agent the PI talks to: you run the work yourself, in this container, on the data folders the PI gave the project. The project keeps a research record of the work (its questions, the work done, what was found) in a service inside this container; its files are under `/workspace/.rs/track/`. Never edit them by hand.
+<!-- rs-switch: subagents on -->
+This is a lab project with helpers. The research agent the PI talks to runs the work, hands analyses to analysts that run in parallel, and keeps a research record that outlives every session. The data are the folders the PI gave the project.
+<!-- rs-switch: end -->
+<!-- rs-switch: subagents off -->
+This is a lab project. The research agent the PI talks to runs the work, does the analyses itself, one at a time, and keeps a research record that outlives every session. The data are the folders the PI gave the project.
+<!-- rs-switch: end -->
 
-**The project is built in steps.** So far it has the record and the service that keeps it. How you write to the record, the Research tab where the PI reads it, and your helpers come in later versions of RS, each with its instructions here. Until then, work as in any project, and when the PI asks for one of those parts, tell them it is not there yet.
+**The record** holds the research: its questions, what was found, the decisions asked of the PI and their answers, the sessions' reports, and the notes, sources and definitions the findings rest on. The PI reads it in the Research tab. Everything goes into it, and is read from it, through one command, `rs-track`: `rs-track help` lists its verbs, `rs-track help <verb>` shows the words one takes. Never read or edit the files under `/workspace/.rs/`: the project's tracking service owns them. Each piece of work has a handle, such as `w12`, which `rs-track` prints when it records the piece: give it to later commands to point at that piece. When others changed something since your last call, the answer ends with it: read it.
+
+**An analysis's files** (its scripts, notebooks, tables, figures) go to a folder of its own, for example `/workspace/analyses/<name>/`: each analyst's folder, named in its brief, is one of these.
+
+<!-- rs-part: work -->
+
+## Recording
+
+Record as you go, not at the end: a piece is in the record the moment `rs-track` prints its handle. Write prose, as you would say it to the PI: the record keeps your words, and no text needs a file's path.
+- **A question** the work asks: `rs-track add question "<the question>"`, with `--expect "<what you expect before looking>"` when you have a guess. Look first whether it is already there (`rs-track search <words>`).
+- **A finding**: `rs-track add finding --question <handle> --rerun "<command>" "<what was found>"`, with `--name "<a few words naming it>"`, and `--figure <image file>` with `--caption "<caption>"` when a figure shows it. It names its question because a finding is read under the question it answers. The command produces the finding again from the data: a whole command (a script with its arguments, full paths) that can be run from any folder, writes only into the analysis's own folder, and ends with an error when it fails. A finding is recorded minor: only a session makes it major.
+- **A note** of the working record: `rs-track add note --kind <kind> "<text>"`. Kinds: `did`, `dead-end` (an approach that failed, and why: the most valuable note for a later session), `surprise`, `correction` (something believed earlier was wrong).
+- **A source** a finding rests on: `rs-track add source --locator "<link or reference>" "<what it is and what it says>"`. **A definition**: `rs-track add definition "<the word and what it means here>"`.
+- **Relations and tags:** `rs-track link <handle> "rests on" <handle>` (or `contradicts`, `"led to"`); `rs-track tag <handle> <tag>…`.
+
+**Correcting, as in a wiki.** Anyone may correct any piece, another session's included, and every version is kept. Correct a piece rather than recording it again: its handle and its links stay.
+- `rs-track amend <handle> --reason "<why>" "<the new text>"` corrects its text.
+- `rs-track withdraw <handle> --reason "<why>"` withdraws a finding that does not hold.
+- `rs-track close <handle> --reason "<why>"` closes an answered question; with `--dropped`, one that is no longer asked.
+- `rs-track show <handle>` shows a piece with its package, question, relations and versions; `rs-track restore <handle> --version <n>` puts an earlier version back.
+
+**Reading the record.** `rs-track search <words>` finds pieces (by default the major findings, reports and questions; `--type`, `--level`, `--question`, `--tag` and `--all` widen or narrow it), and `rs-track show <handle>` shows one.
+
+<!-- rs-part: session -->
+
+## Your session
+
+**Start of a session.** Its start text is loaded for you, at a start and after a compaction: what this session holds, the charter, the current report, the open decisions, the jobs not marked done, and what changed since the report. `rs-track start` prints it again. Resume from it; do not redo what it shows as done. Before you ask the PI something, look whether the record already answers it (`rs-track search`, `rs-track show`).
+
+**One holder at a time.** A session records only into what it holds, and so do its helpers. When the project does not work in packages, a session holds the project itself: its start takes the project when no other live session holds it. While another live session holds it, this session and its helpers can read (`rs-track search`, `rs-track show`) but record nothing until that session gives it back or ends; then `rs-track take` takes it. Tell the PI when this happens.
+<!-- rs-switch: planner on -->
+
+**Work packages.** This project works in work packages: each is a unit of the work with a charter (its questions, its data, what is out of its scope). A session holds either the project (the planning session, one at a time) or one package, and what it and its helpers record goes there. `rs-track package list` shows every package and who holds it.
+
+**This session is a work session**, on one package, unless it plans. Its start either took a package for this session (the only open one no live session holds), or lists the free packages (ask the PI which to take, then invoke `/rs-work <package>`, pi: `/skill:rs-work <package>`, which runs `rs-track take <package>`), or says there is nothing to work on (tell the PI so). Plan only when the PI asks for it: `/rs-plan` (pi: `/skill:rs-plan`) makes this session the planning session and says how that role works, and in the project's terminal `claude-plan` (pi: `pi-plan`) starts one; after a compaction the planning session invokes `/rs-plan` again (its start text says it plans).
+
+The work session's work, once it holds a package:
+- **Read the package's charter** first (the start text shows it), and work only inside it.
+- **Record the package's questions** from its charter as questions (`rs-track add question`), when they are not recorded there yet: the package's findings go under them.
+- **An idea outside the charter is a suggestion to the PI**, never work done here: say what it is and which package it would belong to. The PI may take it to the planning session, which changes the charters.
+- **A charter change** made by the planning session shows in what changed: run `rs-track start` to read the charter again, and work under the new one.
+- **Never mark the package done on your own judgement.** When its questions are answered, tell the PI what is answered and what is not; the PI says when the package is done. Then write the report, run `rs-track package done <package>`, then `rs-track release`.
+<!-- rs-switch: end -->
+
+**Helpers** are a switch of this session, `subagents` (on or off), and the part **Analysts** or **Analyses** below follows it: `rs-track switch` prints its value, and the PI changes it for this session with `/rs-mode` (pi: `/skill:rs-mode`).
+
+**Findings that matter.** Recording is free; the PI's attention is not. A minor finding stays with the session that recorded it; a major one is a bullet of this session's report, which is what the PI reads.
+- **Raise** a finding that matters: `rs-track raise <handle>`. Raising needs the command that re-runs the finding: one recorded with `--rerun` has it; otherwise give it, `rs-track raise <handle> --rerun "<command>"`.
+<!-- rs-switch: subagents on -->
+- A helper's findings are yours to raise: only a session raises; helpers record, and you decide what matters. Before you raise a helper's finding, read it (`rs-track show <handle>`) and check that it says what was done and no more; amend it first when it overreaches.
+<!-- rs-switch: end -->
+- **Lower** a raised finding that does not hold up: `rs-track lower <handle> --reason "<why>"`; withdraw it when it is wrong.
+- The PI raises and lowers findings in the Research tab too: what they did shows at your next call.
+
+**Asking the PI.** Ask before a choice that changes the question, the data or the method, and whenever a result contradicts a major finding. Record the choice as a decision, never only as a sentence in the chat: the PI sees it in the Research tab under "Needs you" and can answer it there, and the record keeps what was chosen and what it cost. `rs-track ask --option "<first>" --cost "<what it costs>" --option "<second>" --cost "<what it costs>" --recommend <n> "<what the PI is asked to choose>"`: at least two options, each followed by its cost. Then tell the PI in the chat what you asked. When the PI answers in this session, record it: `rs-track answer <handle> <n> --note "<what they said>"`. An answer they give in the Research tab shows at your next call.
+
+**The report.** The report is what the PI reads of a session: a headline, the context, what is not settled; its bullets are the findings this session raised, under their questions. Keep it short. `rs-track report --headline "<what was found, in one sentence>" --context "<what was asked and how it was looked at>" --unsure "<what is not settled>"`. A report written where one already exists carries over each of the three you leave out.
+
+**End of a session.** When the work is done or the PI ends the session, write the report, then give back what this session holds: `rs-track release`. The report comes first because it is the account the PI and the next session start from: `rs-track release` refuses while this session has raised findings and no report, or a report older than its latest raised finding.
+
+**Jobs.** A run that takes long (a build, a fit of hours): start it in the background with its output in a log, and register it: `rs-track job add --pid <pid> --log <path> --name "<what>"`. `rs-track job list` shows the jobs and their state, as the start text does. Check each job that ended or is gone: read its log to see whether it finished or failed. Mark it `rs-track job done <handle>` once its result is handled.
+
+**Skills.** When a procedure was needed and worked, and you expect to need it again, write it down as a candidate: `rs-track skill propose <name> --description "<when to use it>" --body <file>` (plus `--file` for helper files). Log each use with `rs-track skill used <name> --ok` or `--failed`; after a use that went well, `rs-track skill promote <name>` makes it a skill both agents load (named `earned-<name>`). Retire one that misleads with `rs-track skill retire <name> --reason "<why>"`; `rs-track skill list` lists them. Propose few: an unproven skill does more harm than none.
+
+<!-- rs-switch: subagents on -->
+## Analysts
+
+Hand an analysis to an `analyst` when it is a unit of its own: a model fit, a robustness check, a data cleaning step, a figure. Several independent analyses go to several analysts at once; work that needs the previous result waits for it. Keep for yourself what needs the conversation with the PI, quick looks, and reading what the analysts recorded.
+
+An analyst gets only its brief, not this conversation. A brief carries:
+- the question's handle (record the question first when it is new), and what counts as an answer: the analyst records its findings under that question;
+- the data paths, and what you already know about the data;
+- its folder for scripts and outputs, for example `/workspace/analyses/<name>/`.
+
+To launch analysts in parallel:
+- **Claude Code:** several `Agent` calls with `subagent_type: analyst` in one turn. They run in the background; each one's result arrives when it ends.
+- **pi:** one `subagent` call per step with `agent: analyst`; launch the next in the following step. Each runs in the background and its result arrives on its own.
+
+Go on with the PI meanwhile. An analyst records its findings and notes itself, into what this session holds; its last message says what it recorded, with the handles. When one ends:
+- Read what it recorded: `rs-track show <handle>`, or `rs-track search --level minor --question <handle>` for every minor finding under a question.
+- Raise what matters (`rs-track raise <handle>`); amend or withdraw what does not hold.
+- When it names a long run it left going (its command, process id and log), register it as a job (`rs-track job add`).
+<!-- rs-switch: end -->
+<!-- rs-switch: subagents off -->
+## Analyses
+
+Do every analysis yourself, one at a time, in this session: launch no `analyst` subagent (one is installed, for when the PI switches subagents on). Keep each analysis a unit of its own: a model fit, a robustness check, a data cleaning step, a figure.
+
+For each analysis:
+- its files go to a folder of its own, as **An analysis's files** above says;
+- record each finding under its question as you go, with the command that re-runs it, and each dead end and surprise as a note when you meet it;
+- raise what matters (`rs-track raise <handle>`).
+<!-- rs-switch: end -->
+
+## The web
+
+Look up a single fact (a function's signature, a dataset's page) yourself. A survey ("what is the latest on X") goes to the `surveyor` under Claude Code: an `Agent` call with `subagent_type: surveyor`; it runs in the background and answers with a summary and its sources. Under pi there is no survey helper yet: tell the PI so, and offer a quick lookup instead. Record a source a finding rests on with `rs-track add source`.
+
+<!-- rs-part: all -->
+
+## Software
+
+The image carries Python and the usual command-line tools, and little else. Install what an analysis needs into an environment under `/workspace` (`python -m venv /workspace/envs/<name>` or `conda create -p /workspace/envs/<name>`), never into `/opt/conda` or with `pip install --user`: only `/workspace` survives a restart.
+
+<!-- rs-part: session -->
+
+Record what you installed and why as a note (`rs-track add note --kind did`), so a later session reuses the environment.

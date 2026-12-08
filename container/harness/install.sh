@@ -31,7 +31,8 @@
 #     ~/.claude/skills/harness/{SKILL.md,modes/<mode>.md for every staged mode}
 #       — where RS_HARNESS_SUBAGENTS is 1 its SKILL.md is the research one
 #       (skill-research/SKILL.md: /rs-mode switches the session's subagents
-#       and checks instead of its working mode)
+#       and checks instead of its working mode), or with RS_HARNESS_TRACKING
+#       1 as well the lab one (skill-lab/SKILL.md: the session's helpers)
 #     ~/.claude/skills/rs-test/{SKILL.md,policies/<policy>.md for every staged
 #       test policy} — the test-policy switch
 #     ~/.claude/skills/rs-plan/SKILL.md, ~/.claude/skills/rs-work/SKILL.md —
@@ -42,6 +43,13 @@
 #       the role's model with the role's skill as the first prompt; all four
 #       only when RS_HARNESS_SUBAGENTS is 1, whatever the project's planner
 #       (the skills say so and stop when it is off)
+#     With RS_HARNESS_TRACKING 1 as well (a lab project), for both agents, the
+#       lab type's own texts take the researcher's place: the analyst's text
+#       (agents/analyst-lab.md, its search line agents/analyst-search-lab.md)
+#       and description, the role skills' texts (skill-roles/rs-plan-lab.md,
+#       rs-work-lab.md), the shortcuts' body (skill-roles/shortcut-lab.sh) and
+#       the rs-search rule (rules/search-lab.md); the names written are the
+#       same. The surveyor is the same for both types.
 #   pi (pi in RS_HARNESS_AGENTS), under pi's agent dir:
 #     agents/doer.md, agents/checker.md, skills/harness/{…same…},
 #     skills/rs-test/{…same…}; agents/analyst.md only when RS_HARNESS_SUBAGENTS
@@ -88,6 +96,10 @@
 #                                     helper roles (the project's record asks
 #                                     for them), and the research rs-mode
 #                                     skill; anything else: neither
+#   RS_HARNESS_TRACKING               1: the project is a lab project (its record
+#                                     keeps the research record): the lab type's
+#                                     texts above in place of the researcher's
+#                                     (read with RS_HARNESS_SUBAGENTS only)
 #   RS_HARNESS_PAPER_CHECK            1: also write the paper-check skill and its
 #                                     source-checker helper role (a researcher
 #                                     project's agent, a zotero box's agent);
@@ -131,6 +143,8 @@
 # RS rules extension for pi is present but too old for the lean roles (the
 # roles keep working as before); an agent that is not deployed yet prints
 # neither. RS_HARNESS_PI_ANALYST_OLD says the same of pi's analyst alone.
+# RS_HARNESS_PI_LAB_OLD (RS_HARNESS_TRACKING only) says the deployed RS rules
+# extension for pi is older than a lab project's helpers need.
 set -u
 
 SRC=$(cd "$(dirname "$0")" && pwd) || { echo RS_HARNESS_INSTALL_FAILED; exit 0; }
@@ -193,6 +207,10 @@ PI_LEAN_FLOOR=0.8.0
 # section (an older one hands the analyst the session's whole text, memory
 # rules included).
 PI_ANALYST_LEAN_FLOOR=0.9.0
+# The first RS rules extension for pi that holds a lab project's analyst
+# through the tracking service (an older one runs rs-memory, which a lab
+# project does not have, and loses the hold silently).
+PI_LAB_FLOOR=0.11.0
 # pi's analyst runs in the background with the longest deadline pi accepts: pi
 # takes only a positive whole number of milliseconds up to 2147483647 (about
 # 24.8 days; 0 and "none" are refused) and otherwise ends a background child
@@ -246,7 +264,9 @@ checked() {
 for f in agents/doer.md agents/checker.md agents/analyst.md agents/surveyor.md skill/SKILL.md modes/LIST skill-test/SKILL.md policies/LIST \
         skill-research/SKILL.md agents/source-checker.md skill-paper-check/SKILL.md skill-paper-check/bibpass.py \
         skill-roles/rs-plan.md skill-roles/rs-work.md skill-roles/shortcut.sh \
-        agents/analyst-search.md agents/source-checker-search.md rules/search.md; do
+        agents/analyst-search.md agents/source-checker-search.md rules/search.md \
+        agents/analyst-lab.md agents/analyst-search-lab.md rules/search-lab.md skill-lab/SKILL.md \
+        skill-roles/rs-plan-lab.md skill-roles/rs-work-lab.md skill-roles/shortcut-lab.sh; do
     if [ ! -r "$SRC/$f" ]; then
         warn "the shipped file $f is missing; nothing installed"
         echo RS_HARNESS_INSTALL_FAILED
@@ -287,6 +307,10 @@ SUBAGENTS=0
 # researcher project's agent wired to the server `search`).
 SEARCH=0
 [ "$SUBAGENTS" = 1 ] && [ "${RS_HARNESS_SEARCH:-}" = 1 ] && SEARCH=1
+# The lab type's own texts in place of the researcher's: only beside the
+# helper roles (a lab project's record carries both).
+TRACKING=0
+[ "$SUBAGENTS" = 1 ] && [ "${RS_HARNESS_TRACKING:-}" = 1 ] && TRACKING=1
 # Their models (the project's record; unset: the analyst and surveyor keep the
 # session's model, pi's analyst pi's default).
 ANALYST_MODEL=$(checked RS_HARNESS_ANALYST_MODEL "${RS_HARNESS_ANALYST_MODEL:-}" claude_tier_ok)
@@ -351,14 +375,34 @@ ANALYST_DESC="Carries out one analysis from a self-contained brief, in the backg
 SURVEYOR_DESC="Answers one survey question from the web, in the background, with a written summary and its sources (shipped by RS)."
 SOURCE_CHECKER_DESC="Checks one cited source against the sentences that cite it, or finds references for one uncited sentence, in the background (shipped by RS)."
 
+# The sources that differ by project type: the researcher's, or under
+# RS_HARNESS_TRACKING the lab type's (its analyst records into the project's
+# research record, its session roles and rs-mode skill use rs-track).
+ANALYST_SRC=agents/analyst.md
+ANALYST_SEARCH_SRC=agents/analyst-search.md
+SEARCH_RULE_SRC=rules/search.md
+ROLE_SKILL_SUFFIX=
+SHORTCUT_SRC=skill-roles/shortcut.sh
+SWITCH_SKILL_SRC=skill-research/SKILL.md
+if [ "$TRACKING" = 1 ]; then
+    ANALYST_DESC="Carries out one analysis from a self-contained brief, in the background, and records what it finds in the project's research record (shipped by RS)."
+    ANALYST_SRC=agents/analyst-lab.md
+    ANALYST_SEARCH_SRC=agents/analyst-search-lab.md
+    SEARCH_RULE_SRC=rules/search-lab.md
+    ROLE_SKILL_SUFFIX=-lab
+    SHORTCUT_SRC=skill-roles/shortcut-lab.sh
+    SWITCH_SKILL_SRC=skill-lab/SKILL.md
+fi
+
 # skill DIR — the mode-switch skill (named rs-mode; its folder keeps the name
 # harness, so nothing is ever removed) with its own copy of every staged mode's
 # rule body. A researcher project's rs-mode is the research one: it
-# switches the session's subagents and checks, and carries their text itself.
+# switches the session's subagents and checks, and carries their text itself;
+# a lab project's is the lab one (its helpers, through rs-track).
 skill() {
     SKILL_SRC=skill/SKILL.md
     if [ "$SUBAGENTS" = 1 ]; then
-        SKILL_SRC=skill-research/SKILL.md
+        SKILL_SRC=$SWITCH_SKILL_SRC
     fi
     put "$1/SKILL.md" < "$SRC/$SKILL_SRC" || FAILED=1
     for m in "$SRC"/modes/*.md; do
@@ -386,8 +430,8 @@ skill_paper_check() {
 # analyst_text — the analyst's text, with the search service's line when the
 # web goes through it.
 analyst_text() {
-    cat "$SRC/agents/analyst.md"
-    [ "$SEARCH" != 1 ] || cat "$SRC/agents/analyst-search.md"
+    cat "$SRC/$ANALYST_SRC"
+    [ "$SEARCH" != 1 ] || cat "$SRC/$ANALYST_SEARCH_SRC"
 }
 
 # web_deny — Claude's own web search and page fetch in the user settings'
@@ -454,7 +498,7 @@ role_skill() {
             [ -z "$5" ] || printf '%s\n' "effort: \"$5\""
         fi
         printf '%s\n' '---' ''
-        cat "$SRC/skill-roles/rs-$3.md"
+        cat "$SRC/skill-roles/rs-$3$ROLE_SKILL_SUFFIX.md"
     } | put "$2/SKILL.md" || FAILED=1
 }
 
@@ -472,7 +516,7 @@ role_shortcut() {
         else
             printf '%s\n' 'RS_ROLE_EFFORT=' "RS_ROLE_THINKING=\"$4\""
         fi
-        cat "$SRC/skill-roles/shortcut.sh"
+        cat "$SRC/$SHORTCUT_SRC"
     } | put "$HOME/.local/bin/$1-$2" 755 || FAILED=1
 }
 
@@ -688,6 +732,9 @@ if [ "$HAS_PI" = 1 ]; then
         if [ "$SUBAGENTS" = 1 ] && { ! ver_ok "$PI_RULES_VER" || ! ver_ge "$PI_RULES_VER" "$PI_ANALYST_LEAN_FLOOR"; }; then
             echo RS_HARNESS_PI_ANALYST_OLD
         fi
+        if [ "$TRACKING" = 1 ] && { ! ver_ok "$PI_RULES_VER" || ! ver_ge "$PI_RULES_VER" "$PI_LAB_FLOOR"; }; then
+            echo RS_HARNESS_PI_LAB_OLD
+        fi
     fi
 fi
 
@@ -729,7 +776,7 @@ if [ "$HAS_CLAUDE" = 1 ] || [ "$HAS_PI" = 1 ]; then
     # to it, else that one file is removed, by name.
     SEARCH_RULE="$HOME/.claude/rules/rs-search.md"
     if [ "$SEARCH" = 1 ]; then
-        put "$SEARCH_RULE" < "$SRC/rules/search.md" || FAILED=1
+        put "$SEARCH_RULE" < "$SRC/$SEARCH_RULE_SRC" || FAILED=1
     elif [ -e "$SEARCH_RULE" ] && ! rm -f "$SEARCH_RULE"; then
         warn "could not remove $SEARCH_RULE"
         FAILED=1
