@@ -1,0 +1,214 @@
+#!/opt/conda/bin/python
+"""rs-track-hook: tells the project's tracking service what an agent's sessions and helpers do.
+
+Claude Code runs it as a hook, with the hook's JSON on standard input, at eight moments: a session starts
+(SessionStart), a turn starts (UserPromptSubmit), a turn ends (Stop, or StopFailure for a turn that ends in an API
+error), a session ends (SessionEnd), a helper starts (SubagentStart), a helper ends (SubagentStop), and before each
+shell command (PreToolUse for the tool Bash). The first seven are posted to the service as events (`POST /event`):
+which session, its file, its folder, its process, and for a helper its id, type, file and last message. The last
+one makes no call: a helper's shell command is answered with the command rewritten to start with
+`export RS_TRACK_SUBAGENT=<helper id>; `, so an `rs-track` call inside it is recorded as the helper's; the session's
+own commands get no answer and run as they are.
+
+The pi extension runs it with the event and its fields as arguments.
+
+It prints nothing on standard output but the rewritten command (what a hook prints at a session's start would reach
+the model). It never stops the agent: when the service does not answer within its deadline, or refuses, it prints
+one line on standard error and exits 1 (never 2, which would block a stop). Under the marker of a check's run it does
+nothing at all. Python standard library only; it imports nothing of the service, and loads the HTTP client only when
+it posts, so that the hook before every shell command stays small.
+"""
+import json
+import os
+import sys
+import time
+
+# These mirror the service's own constants (service.py: PORT, EVENT_PATH, EXIT_DONE, CLAUDE_HELPER) and the
+# command's (rs-track: HOST, PORT_VARIABLE): the hook must not import the service.
+PORT = 8446
+EVENT_PATH = '/event'
+EXIT_DONE = 0
+HOST = '127.0.0.1'                     # the service runs in the same container
+PORT_VARIABLE = 'RS_TRACK_PORT'        # another port (tests)
+HELPER_VARIABLE = 'RS_TRACK_SUBAGENT'  # the stamp: who runs the command, read by the service from rs-track's call
+CHECK_MARKER = 'RS_TRACK_CHECK'        # set in the environment of a check's run, which is not a session
+
+EXIT_HOOK_FAILED = 1   # the event was not kept; a hook error that never blocks the agent (2 would)
+
+# How long the hook waits for the service to accept an event and answer it. Claude Code gives all the hooks it runs
+# at a session's end about 1.5 seconds together, and ends what is still running then without a word; the wait must
+# end well inside that, so the hook's own line says why an event was lost. The service answers a session's start
+# and a turn's start after writing one row, and a helper's start after reading the small file beside the helper's
+# own (its .meta.json) and writing one row; a turn's end and a session's end first read the session's file from its
+# end (and, under pi, look at the session's children's files), a helper's end its file's first user entry, its
+# .meta.json, and its last message when the event carries none; any file is saved afterwards, on a thread of its
+# own. Milliseconds: a turn's or a session's end took at most 3 ms on the recorded session files of both runtimes
+# (68 KB and 33 KB with two children), and an event waited 761 ms at worst when forty callers called without pause
+# (measured). Starting the hook's interpreter takes about 30 ms. At half the value an event that waits behind a burst of calls would be reported lost although the
+# service then keeps it; at ten times the value it outlasts the end's budget, and a stuck service would hold every
+# turn of every session for ten seconds at its start and its end.
+EVENT_DEADLINE_S = 1.0
+
+# Claude Code's hook events and the service's names for them; PreToolUse is the stamp and is not posted. A turn
+# that ends in an API error fires StopFailure instead of Stop: it ends the turn all the same.
+CLAUDE_EVENTS = {'SessionStart': 'session-start', 'UserPromptSubmit': 'turn-start', 'Stop': 'turn-end',
+                 'StopFailure': 'turn-end',
+                 'SessionEnd': 'session-end', 'SubagentStart': 'helper-start', 'SubagentStop': 'helper-end'}
+CLAUDE_HELPER_EVENTS = ('SubagentStart', 'SubagentStop')
+STAMP_EVENT = 'PreToolUse'
+SHELL_TOOL = 'Bash'
+# The characters a helper's id may have before it is put into a command: letters, digits, - and _ (Claude Code's
+# ids are 17 hex digits, measured). Anything else could change what the command does, so it is refused.
+AGENT_ID_CHARS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_')
+
+# The pi extension's call: `rs-track-hook pi <event> --session <id> [--file <path>] [--cwd <folder>] [--pid <n>]`.
+# A pi helper tells nothing itself (the service finds it in its session's files), so only the session's events.
+PI_RUNTIME = 'pi'
+PI_EVENTS = ('session-start', 'turn-start', 'turn-end', 'session-end')
+PI_OPTIONS = {'--session': 'session', '--file': 'file', '--cwd': 'cwd', '--pid': 'pid'}
+
+# The agent's process, which Claude Code puts in every hook's environment (measured). Without it the event goes
+# without a process.
+AGENT_PID_VARIABLE = 'CLAUDE_PID'
+
+
+def fail(sentence):
+    print('rs-track-hook: %s' % sentence, file=sys.stderr)
+    return EXIT_HOOK_FAILED
+
+
+def agent_pid():
+    """The agent's process: CLAUDE_PID when the environment gives it, else None."""
+    given = os.environ.get(AGENT_PID_VARIABLE, '')
+    if given.isascii() and given.isdigit():
+        return int(given)
+    return None
+
+
+def post(event):
+    """Post one event to the service: 0 when it was kept, else one line on standard error and 1."""
+    import http.client
+    try:
+        port = int(os.environ.get(PORT_VARIABLE, PORT))
+        if not 0 < port < 65536:
+            raise ValueError(port)
+    except ValueError:
+        return fail('%s is %r, which is not a port number; the %s event was not kept.'
+                    % (PORT_VARIABLE, os.environ[PORT_VARIABLE], event['event']))
+    deadline = time.monotonic() + EVENT_DEADLINE_S
+    conn = http.client.HTTPConnection(HOST, port, timeout=EVENT_DEADLINE_S)
+    try:
+        conn.request('POST', EVENT_PATH, body=json.dumps(event).encode(), headers={'Content-Type': 'application/json'})
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        conn.sock.settimeout(left)
+        reply = conn.getresponse()
+        status, raw = reply.status, reply.read()
+    except ConnectionRefusedError:
+        return fail('the tracking service of this project is not running; the %s event was not kept.' % event['event'])
+    except TimeoutError:
+        return fail('the tracking service of this project did not answer within %s s; the %s event was not kept.'
+                    % (EVENT_DEADLINE_S, event['event']))
+    except (OSError, http.client.HTTPException) as e:
+        return fail('the tracking service of this project did not answer (%s); the %s event was not kept.' % (e, event['event']))
+    finally:
+        conn.close()
+    try:
+        answer = json.loads(raw) if status == 200 else None
+    except ValueError:
+        answer = None
+    if not (isinstance(answer, dict) and type(answer.get('exit')) is int and isinstance(answer.get('text'), str)):
+        return fail('the tracking service of this project gave no answer the hook reads (status %d); the %s event '
+                    'was not kept.' % (status, event['event']))
+    if answer['exit'] != EXIT_DONE:
+        return fail(answer['text'].replace('\n', ' '))
+    return EXIT_DONE
+
+
+def stamp(hook):
+    """The answer before a shell command: a helper's command rewritten to carry its id, nothing for any other."""
+    if hook.get('tool_name') != SHELL_TOOL or 'agent_id' not in hook:
+        return EXIT_DONE
+    agent, tool_input = hook['agent_id'], hook.get('tool_input')
+    command = tool_input.get('command') if isinstance(tool_input, dict) else None
+    if not (isinstance(agent, str) and agent and set(agent) <= AGENT_ID_CHARS and isinstance(command, str)):
+        # Run as it is, the command would be recorded as the session's: it is refused instead.
+        reason = ('This command was not run: the tracking hook could not mark it as a helper\'s (the helper id %r has '
+                  'characters other than letters, digits, - and _, or the command is not a text).' % (agent,))
+        out = {'permissionDecision': 'deny', 'permissionDecisionReason': reason}
+    else:
+        # Only the input is changed: no permission decision is given, so the project's permission rules still
+        # decide whether the command runs.
+        out = {'updatedInput': dict(tool_input, command='export %s=%s; %s' % (HELPER_VARIABLE, agent, command))}
+    print(json.dumps({'hookSpecificOutput': dict({'hookEventName': STAMP_EVENT}, **out)}))
+    return EXIT_DONE
+
+
+def from_claude(raw):
+    """Claude Code's hook: its JSON on standard input."""
+    try:
+        hook = json.loads(raw)
+    except ValueError:
+        hook = None
+    if not isinstance(hook, dict):
+        return fail('the hook\'s input is not a JSON object; nothing was kept.')
+    name = hook.get('hook_event_name')
+    if name == STAMP_EVENT:
+        return stamp(hook)
+    if name not in CLAUDE_EVENTS:
+        return fail('the hook event %r is not one the tracking service keeps; nothing was kept.' % (name,))
+    session = hook.get('session_id')
+    if not (isinstance(session, str) and session):
+        return fail('the %s hook named no session; nothing was kept.' % name)
+    event = {'runtime': 'claude', 'event': CLAUDE_EVENTS[name], 'session': session}
+    fields = {'file': 'transcript_path', 'cwd': 'cwd'}
+    if name in CLAUDE_HELPER_EVENTS:
+        fields.update(agent='agent_id', agent_type='agent_type', agent_file='agent_transcript_path',
+                      last_message='last_assistant_message')
+    for ours, theirs in fields.items():
+        value = hook.get(theirs)
+        if isinstance(value, str) and (value or ours == 'last_message'):
+            event[ours] = value
+    pid = agent_pid()
+    if pid is not None:
+        event['pid'] = pid
+    return post(event)
+
+
+def from_arguments(argv):
+    """The pi extension's call, `rs-track-hook pi <event> --session <id> [--file <path>] [--cwd <folder>]
+    [--pid <n>]`, posted with `post` as Claude Code's events are. Parsed by hand: a parser's own error exit (2)
+    would be the one code the hook never gives."""
+    if len(argv) < 2 or argv[0] != PI_RUNTIME or argv[1] not in PI_EVENTS:
+        return fail('the call is not `rs-track-hook %s <%s> --session <id> [--file <path>] [--cwd <folder>] '
+                    '[--pid <n>]`; nothing was kept.' % (PI_RUNTIME, '|'.join(PI_EVENTS)))
+    event = {'runtime': PI_RUNTIME, 'event': argv[1]}
+    rest = argv[2:]
+    if len(rest) % 2:
+        return fail('%s has no value after it; the %s event was not kept.' % (rest[-1], argv[1]))
+    for option, value in zip(rest[::2], rest[1::2]):
+        field = PI_OPTIONS.get(option)
+        if field is None or field in event:
+            return fail('%s is not an option of the %s event, or is given twice; nothing was kept.' % (option, argv[1]))
+        if field == 'pid':
+            if not (value.isascii() and value.isdigit()):
+                return fail('--pid takes a process number, not %r; the %s event was not kept.' % (value, argv[1]))
+            value = int(value)
+        if value != '':
+            event[field] = value
+    if 'session' not in event:
+        return fail('the %s event named no session (--session <id>); nothing was kept.' % argv[1])
+    return post(event)
+
+
+def main(argv):
+    if os.environ.get(CHECK_MARKER):
+        return EXIT_DONE          # a check's run is not a session: nothing of it is posted or stamped
+    if argv:
+        return from_arguments(argv)
+    return from_claude(sys.stdin.read())
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
