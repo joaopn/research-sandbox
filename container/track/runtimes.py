@@ -20,6 +20,11 @@ Code are empty, since Claude Code's hooks name every helper):
 - `parent_of(path)`: the session file a helper's file names as its parent, or None when the file is not a
   helper's; and `session_id(path)`, a session's id from its own file.
 
+And one for the Research page, which shows a session's or a helper's whole record:
+
+- `entries(lines, helpers)`: a file's lines (the runtime's own file while it is written, or a saved record) as
+  the entries the page shows, in order (`ENTRY_KINDS`, below).
+
 A file is opened without following a link, without waiting (a FIFO would hold the caller), and read only when it
 is a regular file (`open_regular`). Python standard library only.
 """
@@ -104,6 +109,95 @@ def compact(entry):
     return json.dumps(entry, ensure_ascii=False, separators=(',', ':')).encode('utf-8', 'backslashreplace')
 
 
+# ------------------------------------------------------------------ a record parsed for showing
+#
+# What the page shows of a record: a list of entries in the file's order, each a dict with `kind` and its fields:
+#   user     {text}                        what the user said (in a helper's record: what its session asked)
+#   agent    {text}                        what the agent said
+#   call     {tool, input, short}          a tool call: the tool's name, its input as given, a one-line form
+#   result   {text, failed}                what a tool returned, as text, and whether it failed
+#   think    {text}                        the agent's thinking ('' when the runtime kept none of its words)
+#   runtime  {what, text}                  any other entry: the runtime's word for its kind, and its text
+#   helper   {worker, name, placed}        a helper started here (its worker id and name); `placed` is False for
+#                                          a helper whose starting call this record does not hold (shown at the end)
+# Each runtime's reader turns its own entries into these; nothing outside this module knows their shapes.
+ENTRY_KINDS = ('user', 'agent', 'call', 'result', 'think', 'runtime', 'helper')
+
+# The fields of a tool's input that say in one line what a call does, in the order they are looked for: a shell
+# command, the file it reads or writes, what it searches for, where it goes, what a helper is to do. The names
+# are the ones Claude Code's and pi's own tools give their inputs. An input with none of them is shown by its first
+# text field, or as JSON.
+SHORT_FIELDS = ('command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'agent', 'task', 'prompt')
+IMAGE_TEXT = '[an image]'       # what an image in a message or a tool's result shows as: the page shows text only
+
+
+def whole_lines(lines):
+    """The lines of a file that are written whole, without their line ends. A last line without its newline is
+    still being written: it is not an entry yet, and is skipped."""
+    for line in lines:
+        if line.endswith(b'\n'):
+            yield line[:-1]
+
+
+def _text(s):
+    return s.decode('utf-8', 'replace') if isinstance(s, bytes) else s
+
+
+def short_form(input):
+    """A tool call's input in one line: the first line of its first field in `SHORT_FIELDS`, else of its first
+    text field, else the input as JSON."""
+    if isinstance(input, dict):
+        for k in SHORT_FIELDS:
+            if isinstance(input.get(k), str) and input[k].strip():
+                return input[k].strip().split('\n', 1)[0]
+        for v in input.values():
+            if isinstance(v, str) and v.strip():
+                return v.strip().split('\n', 1)[0]
+    return _text(compact(input))
+
+
+def block_text(content):
+    """A message's or a tool result's content as text. Both runtimes write it as a text or a list of blocks, a
+    text block being {"type": "text", "text": ...}: the texts, an image as `IMAGE_TEXT`, any other block by its type."""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for b in content if isinstance(content, list) else ():
+        if not isinstance(b, dict):
+            continue
+        if b.get('type') == 'text' and isinstance(b.get('text'), str):
+            parts.append(b['text'])
+        elif b.get('type') == 'image':
+            parts.append(IMAGE_TEXT)
+        else:
+            parts.append('[%s]' % b.get('type'))
+    return '\n'.join(parts)
+
+
+def runtime_entry(what, text):
+    return {'kind': 'runtime', 'what': what, 'text': text if isinstance(text, str) else _text(compact(text))}
+
+
+def place_helpers(entries, helpers):
+    """`entries` with a `helper` entry after the call that started each helper (a call entry carries the call's id
+    in `call_id` until here). `helpers`: the session's helpers in the order they started, each {'worker', 'name',
+    'tool_call'}. A helper whose call is not among the entries comes at the end, marked as not placed."""
+    waiting = {}
+    for h in helpers:
+        waiting.setdefault(h.get('tool_call'), []).append(h)
+    out = []
+    for e in entries:
+        call = e.pop('call_id', None)
+        out.append(e)
+        if e['kind'] == 'call' and call is not None and call in waiting:
+            out.extend({'kind': 'helper', 'worker': h['worker'], 'name': h['name'], 'placed': True}
+                       for h in waiting.pop(call))
+    left = {id(h) for hs in waiting.values() for h in hs}
+    out.extend({'kind': 'helper', 'worker': h['worker'], 'name': h['name'], 'placed': False}
+               for h in helpers if id(h) in left)
+    return out
+
+
 class Reader:
     """The questions the service asks a runtime's files; each runtime's reader answers all of them."""
 
@@ -133,6 +227,11 @@ class Reader:
         return None
 
     def session_id(self, path):
+        raise NotImplementedError
+
+    def entries(self, lines, helpers):
+        """A file's lines (bytes, with their line ends: an open file, or a saved record's lines) as the entries the
+        page shows, in order, with each of `helpers` placed at its call (see `place_helpers`)."""
         raise NotImplementedError
 
 
@@ -286,6 +385,91 @@ class ClaudeReader(Reader):
                 out.append(packer.compress(kept))
         out.append(packer.flush())
         return b''.join(out), size
+
+    # What the runtime writes in the user's name that the user did not type, known by the tag its text starts
+    # with: a slash command's name and output, the caveat before it, a background task's end, a reminder, a shell
+    # command typed after "!" and its output. Each is a `runtime` entry, named by its tag. Entries marked `isMeta`
+    # (instructions and reminders the runtime adds) and `isCompactSummary` (the summary that replaces the earlier
+    # conversation after a compaction) are `runtime` entries too.
+    RUNTIME_TAGS = ('command-name', 'command-message', 'command-args', 'local-command-stdout', 'local-command-stderr',
+                    'local-command-caveat', 'task-notification', 'system-reminder', 'bash-input', 'bash-stdout',
+                    'bash-stderr')
+    META, COMPACT_SUMMARY, API_ERROR = 'isMeta', 'isCompactSummary', 'isApiErrorMessage'
+    TOOL_USE, TOOL_RESULT, REDACTED_THINKING = 'tool_use', 'tool_result', 'redacted_thinking'
+    SYSTEM, QUEUED = 'system', 'queued_command'     # a `system` entry's `subtype`; what the user typed while it worked
+
+    def _runtime_tag(self, text):
+        t = text.lstrip()
+        for tag in self.RUNTIME_TAGS:
+            if t.startswith('<%s>' % tag):
+                return tag
+        return None
+
+    def _said_by_user(self, text):
+        tag = self._runtime_tag(text)
+        return runtime_entry(tag, text) if tag else {'kind': 'user', 'text': text}
+
+    def _shown(self, d):
+        t, m = d.get('type'), d.get('message')
+        if t == self.USER and isinstance(m, dict):
+            content = m.get('content')
+            if d.get(self.META) or d.get(self.COMPACT_SUMMARY):
+                return [runtime_entry('meta' if d.get(self.META) else 'compaction summary', block_text(content))]
+            if isinstance(content, str):
+                return [self._said_by_user(content)]
+            out = []
+            for b in content if isinstance(content, list) else ():
+                if not isinstance(b, dict):
+                    continue
+                if b.get('type') == self.TOOL_RESULT:
+                    out.append({'kind': 'result', 'text': block_text(b.get('content')), 'failed': bool(b.get('is_error'))})
+                elif b.get('type') == self.TEXT and isinstance(b.get('text'), str):
+                    out.append(self._said_by_user(b['text']))
+                elif b.get('type') == self.IMAGE:
+                    out.append({'kind': 'user', 'text': IMAGE_TEXT})
+                else:
+                    out.append(runtime_entry('user ' + str(b.get('type')), b))
+            return out
+        if t == self.ASSISTANT and isinstance(m, dict):
+            if d.get(self.API_ERROR):
+                return [runtime_entry('error', block_text(m.get('content')))]
+            out = []
+            for b in m.get('content') if isinstance(m.get('content'), list) else ():
+                if not isinstance(b, dict):
+                    continue
+                k = b.get('type')
+                if k == self.TEXT and isinstance(b.get('text'), str):
+                    out.append({'kind': 'agent', 'text': b['text']})
+                elif k == self.THINKING:
+                    out.append({'kind': 'think', 'text': b.get('thinking') if isinstance(b.get('thinking'), str) else ''})
+                elif k == self.REDACTED_THINKING:
+                    out.append({'kind': 'think', 'text': ''})
+                elif k == self.TOOL_USE:
+                    out.append({'kind': 'call', 'tool': b.get('name'), 'input': b.get('input'),
+                                'short': short_form(b.get('input')), 'call_id': b.get('id')})
+                else:
+                    out.append(runtime_entry('agent ' + str(k), b))
+            return out
+        if t == self.ATTACHMENT and isinstance(d.get(self.ATTACHMENT), dict):
+            a = d[self.ATTACHMENT]
+            if a.get('type') == self.QUEUED and isinstance(a.get('prompt'), str):
+                return [self._said_by_user(a['prompt'])]
+            return [runtime_entry('attachment: %s' % a.get('type'), a)]
+        if t == self.SYSTEM:
+            return [runtime_entry(d.get('subtype') or t, d['content'] if isinstance(d.get('content'), str) else d)]
+        return [runtime_entry(str(t), d)]
+
+    def entries(self, lines, helpers):
+        """Claude Code's entries as the page shows them. Each line is first made what saving makes of it (`kept`),
+        so the runtime's own file and its saved record give the same entries."""
+        out = []
+        for line in whole_lines(lines):
+            line = self.kept(line)
+            if line is None:
+                continue
+            d = _entry(line)
+            out.extend(self._shown(d) if d is not None else [runtime_entry('a line that is not JSON', _text(line))])
+        return place_helpers(out, helpers)
 
 
 class PiReader(Reader):
@@ -471,6 +655,84 @@ class PiReader(Reader):
         if not isinstance(parent, str) or not parent:
             raise Unreadable('%s has the shape of a pi helper\'s file but names no session it belongs to.' % path)
         return parent
+
+    # For showing: a thinking block; the system message (the prompt in named sections, and the tools it adds); the
+    # entries whose words are a summary (a compaction, a summary of a branch left); a custom entry's own word.
+    THINKING, SYSTEM = 'thinking', 'system'
+    SUMMARY_ENTRIES = ('compaction', 'branch_summary')
+    CUSTOM = 'custom'
+
+    def _system_text(self, m):
+        """The system message's words: its content, its sections, and the names of the tools it adds."""
+        parts = [block_text(m.get('content'))]
+        sections = m.get('sections') if isinstance(m.get('sections'), dict) else {}
+        parts += [v for v in sections.values() if isinstance(v, str)]
+        added = m.get('toolsAdded') if isinstance(m.get('toolsAdded'), list) else []   # anything but a list: none
+        tools = [t.get('name') for t in added if isinstance(t, dict) and isinstance(t.get('name'), str)]
+        if tools:
+            parts.append('Tools added: ' + ', '.join(tools))
+        return '\n\n'.join(p for p in parts if p)
+
+    def _shown(self, d):
+        t = d.get('type')
+        m = d.get('message') if t == self.MESSAGE else None
+        if isinstance(m, dict):
+            role = m.get('role')
+            if role == self.USER:
+                return [{'kind': 'user', 'text': block_text(m.get('content'))}]
+            if role == self.ASSISTANT:
+                out = []
+                for b in m.get('content') if isinstance(m.get('content'), list) else ():
+                    if not isinstance(b, dict):
+                        continue
+                    k = b.get('type')
+                    if k == self.TEXT and isinstance(b.get('text'), str):
+                        out.append({'kind': 'agent', 'text': b['text']})
+                    elif k == self.THINKING:
+                        out.append({'kind': 'think', 'text': b.get('thinking') if isinstance(b.get('thinking'), str) else ''})
+                    elif k == self.TOOL_CALL:
+                        out.append({'kind': 'call', 'tool': b.get('name'), 'input': b.get('arguments'),
+                                    'short': short_form(b.get('arguments')), 'call_id': b.get('id')})
+                    else:
+                        out.append(runtime_entry('agent ' + str(k), b))
+                if isinstance(m.get('errorMessage'), str) and m['errorMessage']:
+                    out.append(runtime_entry('error', m['errorMessage']))
+                return out
+            if role == self.TOOL_RESULT:
+                return [{'kind': 'result', 'text': block_text(m.get('content')), 'failed': bool(m.get('isError'))}]
+            if role == self.SYSTEM:
+                return [runtime_entry('system prompt', self._system_text(m))]
+            return [runtime_entry('message: %s' % role, m)]
+        if t == self.CUSTOM_MESSAGE:
+            return [runtime_entry(str(d.get('customType') or t), block_text(d.get('content')))]
+        if t in self.SUMMARY_ENTRIES and isinstance(d.get('summary'), str):
+            return [runtime_entry(t, d['summary'])]
+        if t == self.CUSTOM:
+            return [runtime_entry('%s: %s' % (t, d.get('customType')), d)]
+        return [runtime_entry(str(t), d)]
+
+    def entries(self, lines, helpers):
+        """pi's entries as the page shows them. Entries form a tree (each names its parent); the branch shown is
+        the one that ends at the file's last entry. The header and anything without an id of its own is not part
+        of the tree and is shown where it stands."""
+        parsed = [(_entry(line), line) for line in whole_lines(lines)]
+
+        def in_tree(d):
+            return d is not None and d.get('type') != self.HEADER and isinstance(d.get('id'), str)
+
+        by_id = {d['id']: d for d, _ in parsed if in_tree(d)}
+        branch, d = set(), next((d for d, _ in reversed(parsed) if in_tree(d)), None)
+        while d is not None and d['id'] not in branch:
+            branch.add(d['id'])
+            parent = d.get('parentId')
+            d = by_id.get(parent) if isinstance(parent, str) else None
+        out = []
+        for d, line in parsed:
+            if d is None:
+                out.append(runtime_entry('a line that is not JSON', _text(line)))
+            elif not in_tree(d) or d['id'] in branch:
+                out.extend(self._shown(d))
+        return place_helpers(out, helpers)
 
     def save(self, path):
         """pi leaves nothing out: the file as it is, byte for byte."""

@@ -12,22 +12,26 @@ those files only through `runtimes.py`.
 Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host HOST] [--port PORT]`.
 """
 import argparse
+import io
 import json
 import mimetypes
 import os
 import queue
 import re
+import shlex
 import signal
 import socket
 import stat
 import sys
 import threading
 import traceback
+import urllib.parse
+import zlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from runtimes import READERS, Incomplete, Unreadable
+from runtimes import READERS, Incomplete, Unreadable, open_regular
 from store import DATA_DIR, Refused, Store, now
 
 # ------------------------------------------------------------------ exit codes (shared with the command)
@@ -47,6 +51,68 @@ PORT = 8446
 HOST = '0.0.0.0'
 CALL_PATH = '/call'
 EVENT_PATH = '/event'       # what a runtime's hook tells the service: a session or helper started, a turn ended, ...
+
+# ------------------------------------------------------------------ the Research page and its reads
+#
+# The page is the files of the folder `web/` beside this file, served on the same port: `GET /` is index.html and
+# `GET /<name>` is the file of that name. The browser reaches the port through the web UI's forward, which serves it
+# at the root of a port of its own and rewrites nothing, so every address the page uses is relative.
+WEB_DIR = Path(__file__).with_name('web')
+INDEX = 'index.html'
+# The media type of each ending the folder's files have. A file with another ending is not served (its address is a 404).
+WEB_TYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+             '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml'}
+API_PREFIX = '/api/'
+# A point: the number of the latest event and the id of the latest saved session record when a read was taken,
+# as one text. The page only hands it back; `api/changes` reads what came after it.
+POINT = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
+FIGURE_HASH = re.compile(r'[0-9a-f]{64}')        # a figure's sha256, as the store keeps it
+# A media type as a header may carry it: `type/subtype`, each of an HTTP token's characters. A figure's media type is
+# what an agent recorded; one of another shape is not sent, application/octet-stream is.
+MEDIA_TYPE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+/[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+DATA_COLUMNS = ('data',)                         # the columns that hold JSON objects (work and worker)
+# The command that resumes a session in the project's terminal, by its runtime: the folder it ran in and the id
+# the runtime gave it fill the two places, each quoted for the shell. `claude --resume <id>` and `pi --session <id>`
+# open that session again (each runtime's own help); both find it by the folder they are started in.
+RESUME = {'claude': 'cd %s && claude --resume %s', 'pi': 'cd %s && pi --session %s'}
+NO_RESUME_FILE = ('The runtime no longer has this session\'s own file, so it cannot resume it. '
+                  'Its record saved here stays readable.')
+NO_RESUME_FOLDER = 'The folder this session ran in is not known, so no command can resume it.'
+
+
+def web_files(folder=WEB_DIR):
+    """The page's files: {name: path}, read once at the start. A request names a file only by one of these names."""
+    files = {}
+    with os.scandir(folder) as it:
+        for entry in it:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            if Path(entry.name).suffix not in WEB_TYPES:
+                continue    # a stray file (an editor's swap file): not one of the page's, so not served
+            files[entry.name] = Path(entry.path)
+    return files
+
+
+def make_point(event_number, message_id):
+    return '%d.%d' % (event_number, message_id)
+
+
+class ReadRefused(Exception):
+    """A read the service answers with a sentence and an HTTP status (400 or 404) instead of rows."""
+
+    def __init__(self, status, sentence):
+        super().__init__(sentence)
+        self.status, self.sentence = status, sentence
+
+
+def for_page(rows):
+    """Rows as the page reads them: the one transformation of a table's row is that its `data` column, which the
+    table keeps as JSON text, is handed over as the object that text holds. Every other column is as it is."""
+    for r in rows:
+        for column in DATA_COLUMNS:
+            if column in r:
+                r[column] = json.loads(r[column])
+    return rows
 
 # ------------------------------------------------------------------ the words of the record
 
@@ -1184,6 +1250,116 @@ class Service:
             self.saver.put(w['id'], ev['runtime'], path)
         return 'helper ended'
 
+    # -------------------------------------------------------------- the page's reads
+    #
+    # Each read takes its rows and its point inside one transaction, so that no change falls between the rows and
+    # the point; what is built from them is built after the transaction, so the store's lock is held only for the
+    # reading. A read moves nobody's "what others changed" mark. Each returns what the handler sends.
+
+    def read_record(self):
+        """`api/record`: every row of the seven tables (no bytes of figures or session records), `meta`, the point."""
+        s = self.store
+        with s.transaction():
+            tables = {t: s.table(t) for t in s.TABLES}
+            meta = self._meta(make_point(s.latest_event(), s.latest_message()))
+        out = {t: for_page(rows) for t, rows in tables.items()}
+        out['meta'] = meta
+        return out
+
+    def read_changes(self, since):
+        """`api/changes?since=<point>`: what changed after a point, in the rows `read_record` gives.
+
+        The events after it (every one), the current row of each piece they name and the links they made, the
+        figures' entries of those pieces, the session records saved after it, every worker and vocabulary row
+        (both change without an event, and are few), `meta` and the new point.
+        """
+        m = POINT.fullmatch(since or '')
+        s = self.store
+        with s.transaction():
+            latest_event, latest_message = s.latest_event(), s.latest_message()
+            if not m or int(m.group(1)) > latest_event or int(m.group(2)) > latest_message:
+                held = 'the point the last api/record or api/changes answer held'
+                raise ReadRefused(400, 'since=%s is not a point this tracking service gave: ask with %s.' % (since, held)
+                                  if since is not None else 'api/changes takes one since=<point>: %s.' % held)
+            event_number, message_id = int(m.group(1)), int(m.group(2))
+            tables = {'vocabulary': s.table('vocabulary'), 'work': s.work_touched_after(event_number),
+                      'link': s.links_made_after(event_number), 'blob': s.blobs_touched_after(event_number),
+                      'worker': s.table('worker'), 'message': s.messages_after(message_id),
+                      'event': s.events_after(event_number)}
+            meta = self._meta(make_point(latest_event, latest_message))
+        out = {t: for_page(rows) for t, rows in tables.items()}
+        out['meta'] = meta
+        return out
+
+    def _meta(self, point):
+        """The user's worker id, the project's id, the service's time now and the point (inside the read)."""
+        return {'researcher_id': self.store.user()['id'], 'project_id': self.store.project(), 'now': now(), 'point': point}
+
+    def read_figure(self, digest):
+        """`api/figure/<hash>`: (media type, the figure's bytes)."""
+        found = self.store.figure(digest) if FIGURE_HASH.fullmatch(digest) else None
+        if found is None:
+            raise ReadRefused(404, 'There is no figure %r in this record.' % digest)
+        packing, content, media = found
+        if packing == 'zlib':
+            content = zlib.decompress(content)
+        elif packing != 'none':
+            raise ValueError('a figure packed as %r' % packing)
+        return (media if isinstance(media, str) and MEDIA_TYPE.fullmatch(media) else 'application/octet-stream'), content
+
+    def read_session(self, worker_id):
+        """`api/session/<worker id>`: one session's or helper's record, parsed for showing by its runtime's reader.
+
+        The answer: the worker's row; the command that resumes it (`resume`), or, for a session that cannot be
+        resumed, the sentence why (`no_resume`; a helper has neither); the entries in order; and, when the record
+        cannot be read, the sentence why (`unread`). It is read from the runtime's own file while the worker is not
+        `done` or its latest record was not saved after its end, from that saved record otherwise. The row, its
+        helpers and the saved record's bytes are read in one transaction; unpacking and parsing come after it.
+        """
+        s = self.store
+        with s.transaction():
+            w = s.worker(worker_id)
+            if w is None or w['mode'] not in ('session', 'subagent'):
+                raise ReadRefused(404, 'There is no session or helper %r in this record.' % worker_id)
+            helpers = s.helpers_of(worker_id) if w['mode'] == 'session' else []
+            saved = s.last_saved(worker_id)
+            from_file = w['state'] != DONE or saved is None or saved < (w['ended_at'] or '')
+            record = None if from_file else s.latest_record(worker_id)
+        w = for_page([w])[0]
+        reader, path = READERS[w['runtime']], w['data'].get('file')
+        places = [{'worker': h['id'], 'name': h['name'], 'tool_call': h['data'].get('tool_call')} for h in helpers]
+        answer = {'worker': w, 'resume': None, 'no_resume': None, 'entries': [], 'unread': None}
+        if w['mode'] == 'session':
+            answer['resume'], answer['no_resume'] = self._resume(w)
+        if record is not None:
+            packing, content = record
+            if packing == 'zlib':
+                content = zlib.decompress(content)
+            elif packing != 'none':
+                raise ValueError('a session record packed as %r' % packing)
+            answer['entries'] = reader.entries(io.BytesIO(content), places)
+        elif not path:
+            answer['unread'] = 'The runtime has not named a file for this record yet, and none was saved.'
+        else:
+            try:
+                with open_regular(path) as f:
+                    answer['entries'] = reader.entries(f, places)
+            except FileNotFoundError:
+                answer['unread'] = ('The runtime\'s file of this record (%s) is not there, and no record of it '
+                                    'was saved after its end.' % path)
+            except Unreadable as e:
+                answer['unread'] = e.sentence
+        return answer
+
+    def _resume(self, w):
+        """(the command that resumes a session, None) or (None, the sentence why there is none)."""
+        path, folder = w['data'].get('file'), w['data'].get('cwd')
+        if not path or not os.path.lexists(path):
+            return None, NO_RESUME_FILE
+        if not folder:
+            return None, NO_RESUME_FOLDER
+        return RESUME[w['runtime']] % (shlex.quote(folder), shlex.quote(w['runtime_id'])), None
+
     # -------------------------------------------------------------- the look at the service's start
 
     def look(self):
@@ -1246,7 +1422,71 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
 
-    do_GET = do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _not_found
+    do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _not_found
+
+    def do_GET(self):
+        """The page's files and its reads. The path, without its query, is compared with the names the service
+        knows; nothing of it is ever joined to a folder."""
+        path, _, query = self.path.partition('?')
+        if path.startswith(API_PREFIX):
+            return self._read(path[len(API_PREFIX):], query)
+        f = self.server.web.get(INDEX if path == '/' else path[1:]) if path.startswith('/') else None
+        try:
+            body = f.read_bytes() if f is not None else None
+        except OSError:
+            body = None     # a file of the page removed, or made unreadable, after the start
+        if body is None:
+            return self._json(404, {'error': 'There is nothing at this address on the tracking service.'})
+        self._send(200, body, WEB_TYPES[f.suffix], 'no-cache')
+
+    def _read(self, address, query):
+        service = self.server.service
+        if address == 'record':
+            serve = service.read_record
+        elif address == 'changes':
+            since = urllib.parse.parse_qs(query, keep_blank_values=True).get('since', [])
+            serve = lambda: service.read_changes(since[0] if len(since) == 1 else None)  # noqa: E731
+        elif address.startswith('figure/'):
+            serve = lambda: service.read_figure(address[len('figure/'):])  # noqa: E731
+        elif address.startswith('session/'):
+            serve = lambda: service.read_session(urllib.parse.unquote(address[len('session/'):]))  # noqa: E731
+        else:
+            return self._json(404, {'error': 'The tracking service has no read at this address.'})
+        if not self.server.begin_call():
+            # The service is ending: the read is not served (the same count as a call's).
+            return self._json(503, {'error': 'The tracking service is ending; ask again in a moment.'})
+        try:
+            try:
+                answer = serve()
+            except ReadRefused as e:
+                return self._json(e.status, {'error': e.sentence})
+            except Exception:
+                traceback.print_exc()
+                return self._json(500, {'error': 'The tracking service hit an error of its own while reading the record.'})
+            # Built and written here, after the read's transaction ended: no call waits while it is encoded or sent.
+            if isinstance(answer, tuple):           # a figure: its media type and its bytes
+                media, content = answer
+                # A figure is a file an agent supplied: it is shown, never run.
+                self._send(200, content, media, 'no-store', (('Content-Security-Policy', 'sandbox'),))
+            else:
+                self._json(200, answer)
+        finally:
+            self.server.end_call()
+
+    def _json(self, status, obj):
+        self._send(status, json.dumps(obj, separators=(',', ':')).encode(), 'application/json', 'no-store')
+
+    def _send(self, status, body, media, cache, extra=()):
+        """One answer of a GET: the page's files are sent `no-cache`, the reads `no-store`; never a CORS header."""
+        self.send_response(status)
+        self.send_header('Content-Type', media)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', cache)
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        for name, value in extra:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_request(self, code='-', size='-'):
         pass        # one line per call would bury the errors in the log
@@ -1265,6 +1505,7 @@ class _Server(ThreadingHTTPServer):
         self._calls = threading.Condition()
         self._in_progress = 0           # calls whose body was read and whose answer is not written yet
         self._ending = False
+        self.web = web_files()          # the page's files, read once: {name: path}
 
     def begin_call(self):
         """Count a call whose body was read as in progress; False when the end has begun (it is not served)."""

@@ -616,6 +616,78 @@ class Store:
         with self.transaction():
             return [dict(zip(self._SUMMARY_KEYS, row)) for row in self._con.execute(sql, params)]
 
+    # ------------------------------------------------------------------ reading for the page
+    #
+    # Rows as the tables hold them: dicts keyed by the tables' own columns, `data` left as the JSON text it is. The
+    # bytes of a figure (`blob`) and of a saved session record (`message`) are never part of these rows. A caller
+    # that needs its rows and the point they were read at to agree wraps the calls in one `transaction()`.
+
+    TABLES = ('vocabulary', 'work', 'link', 'blob', 'worker', 'message', 'event')
+    # The columns read of each table: every column, but the bytes of the two that keep bytes.
+    _COLUMNS = {'blob': 'hash, size, packing', 'message': 'id, worker_id, saved_at, packing, size'}
+
+    def _rows(self, sql, params=()):
+        with self.transaction():
+            cur = self._con.execute(sql, params)
+            keys = [d[0] for d in cur.description]
+            return [dict(zip(keys, r)) for r in cur.fetchall()]
+
+    def table(self, name):
+        """Every row of one of the seven tables (`TABLES`), without the bytes of `blob` and `message`."""
+        if name not in self.TABLES:
+            raise ValueError('%r is not a table of the record' % name)
+        # In the order the rows were written, so that they come in the same order every time.
+        return self._rows('SELECT %s FROM %s ORDER BY rowid' % (self._COLUMNS.get(name, '*'), name))
+
+    def latest_message(self):
+        """The id of the latest saved session record (0 when none was saved)."""
+        with self.transaction():
+            return self._con.execute('SELECT coalesce(max(id), 0) FROM message').fetchone()[0]
+
+    def events_after(self, event_number):
+        """The event rows after `event_number`, in order: every one, whoever did it, on whatever it was."""
+        return self._rows('SELECT * FROM event WHERE id > ? ORDER BY id', (event_number,))
+
+    def work_touched_after(self, event_number):
+        """The current row of every piece of work an event after `event_number` names (as its piece or the other)."""
+        return self._rows('SELECT * FROM work WHERE id IN (SELECT work_id FROM event WHERE id > ? '
+                          'UNION SELECT other_id FROM event WHERE id > ?) ORDER BY rowid', (event_number, event_number))
+
+    def links_made_after(self, event_number):
+        """The link rows the events after `event_number` made (a link's event names its two ends and its relation)."""
+        return self._rows('SELECT DISTINCT l.* FROM link l JOIN event e ON e.work_id = l.from_id AND e.other_id = l.to_id '
+                          'AND e.field = l.relation WHERE e.id > ? ORDER BY l.rowid', (event_number,))
+
+    def blobs_touched_after(self, event_number):
+        """The entries (hash, size, packing; no bytes) of the figures of the pieces an event after `event_number`
+        names: a figure's bytes are kept together with the piece that shows them, in the same call."""
+        return self._rows('SELECT DISTINCT b.hash, b.size, b.packing FROM blob b JOIN work w ON w.blob_hash = b.hash '
+                          'WHERE w.id IN (SELECT work_id FROM event WHERE id > ? UNION SELECT other_id FROM event WHERE id > ?) '
+                          'ORDER BY b.rowid', (event_number, event_number))
+
+    def messages_after(self, message_id):
+        """The entries (no bytes) of the session records saved after the one numbered `message_id`, in order."""
+        return self._rows('SELECT %s FROM message WHERE id > ? ORDER BY id' % self._COLUMNS['message'], (message_id,))
+
+    def latest_record(self, worker_id):
+        """The worker's latest saved record as kept (packed) with its packing: (packing, bytes), or None when none
+        was saved. Unpacking is the caller's, outside the lock."""
+        with self.transaction():
+            row = self._con.execute('SELECT packing, bytes FROM message WHERE worker_id = ? ORDER BY id DESC LIMIT 1',
+                                    (worker_id,)).fetchone()
+            return None if row is None else (row[0], row[1])
+
+    def figure(self, digest):
+        """A figure's bytes as kept (packed) with their packing and the media type its piece names: (packing, bytes,
+        media type or None), or None when no figure has that hash. Unpacking is the caller's, outside the lock."""
+        with self.transaction():
+            row = self._con.execute('SELECT packing, bytes FROM blob WHERE hash = ?', (digest,)).fetchone()
+            if row is None:
+                return None
+            media = self._con.execute("SELECT json_extract(data, '$.media_type') FROM work WHERE blob_hash = ? "
+                                      'ORDER BY rowid LIMIT 1', (digest,)).fetchone()
+            return row[0], row[1], media[0] if media else None
+
     # ------------------------------------------------------------------ backup
 
     def backup(self):
