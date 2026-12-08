@@ -1,0 +1,41 @@
+/* shell.css: the page's layout. The top bar holds the logo and the tabs (the largest text in it, the current one
+   marked by a bar under it); the path is on a thin line of its own directly under them, its first word under the
+   first tab's word; the status line under the bar shows only when there is something to say; under it the left
+   column and the area where a view draws, which scrolls on its own. */
+html,body{height:100%}
+body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-columns:minmax(0,1fr);height:100vh;overflow:hidden}
+#app{display:contents}
+.bar{display:flex;flex-wrap:wrap;align-items:stretch;padding:0 12px 0 8px;border-bottom:1px solid var(--line2);background:var(--card);min-width:0}
+.bar .logo{display:flex;align-items:center;flex:none;height:46px;margin-right:12px;border-radius:8px}
+.bar .logo img{display:block;width:36px;height:36px}
+.bar .tabs{display:flex;gap:2px;align-items:stretch;height:46px;flex:none}
+.bar .tabs .tab{display:flex;align-items:center;font-size:16px;font-weight:600;letter-spacing:.01em;padding:3px 11px 0;border-bottom:3px solid transparent;color:var(--mute)}
+.bar .tabs .tab:hover,.bar .tabs .tab:focus{text-decoration:none;color:var(--ink);border-bottom-color:var(--line2)}
+.bar .tabs .tab.on{color:var(--ink);border-bottom-color:var(--acc);font-weight:700}
+/* 59 px: the logo (36), its margin (12) and the tab's own padding (11), so the path's first word sits under the
+   first tab's word */
+.path{flex:0 0 100%;min-width:0;display:flex;align-items:center;gap:7px;padding:3px 0 4px 59px;border-top:1px solid var(--line);white-space:nowrap;overflow:hidden;font-size:12.5px;line-height:17px;color:var(--mute)}
+.path a.ps{flex:none;color:var(--mute)}
+.path a.ps:hover{color:var(--acc)}
+.path a.ps.cur{color:var(--ink);font-weight:600}
+.path.tight a.ps.cur{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.path .sep{flex:none;color:var(--faint)}
+/* the status line's words start where the path's do (the bar's 8 px and the path's 59) */
+.status{padding:4px 12px 4px 67px;background:var(--panel);border-bottom:1px solid var(--line);font-size:12.5px;color:var(--ink)}
+.status:empty{padding:0;border:0}
+.cols{display:grid;grid-template-columns:208px minmax(0,1fr);min-height:0}
+@media (min-width:1700px){ .cols{grid-template-columns:250px minmax(0,1fr)} }
+.left{border-right:1px solid var(--line);overflow:auto;padding:8px 8px 30px;background:var(--panel)}
+.mid{display:grid;grid-template-rows:minmax(0,1fr);min-height:0;min-width:0}
+.tabview{min-height:0;overflow:auto}
+.tabview>.empty{padding:14px 18px}
+/* A phone: beside the 208 px column the view would keep under 432 px, too little for a line of a list. The column
+   goes above the view, and away while it is empty; the path starts at the bar's edge. */
+@media (max-width:640px){
+  .cols{display:flex;flex-direction:column}
+  .left{flex:none;border-right:0;border-bottom:1px solid var(--line);padding-bottom:8px}
+  .mid{flex:1 1 auto}
+  .left:empty{display:none}
+  .path{padding-left:4px}
+  .status{padding-left:12px}
+}

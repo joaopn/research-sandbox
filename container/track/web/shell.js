@@ -1,0 +1,180 @@
+/* shell.js: the Research page's frame. The top bar (the product's logo, then the tabs), the thin line under it with
+   the path (Home, then where you are, each step a link), the status line, the left column and the area where a view
+   draws. It loads the record (api/record), then looks for changes (api/changes) and folds them into DB, and routes
+   the addresses inside the page.
+
+   Addresses: #<view>/<part>/<part>..., such as #sessions, #sessions/<session>, #sessions/<session>/<helper>. The
+   first part names the view; the rest is the view's. Links between places are plain links (href="#<address>"), so
+   the browser's Back and Forward and a reload follow them. The empty address is the first tab's. An address whose
+   first part names no view says there is nothing there.
+
+   A view registers itself with one call, from its own script, loaded after this one in index.html:
+     SHELL.view({
+       name: 'sessions',          // the first part of its addresses, and its tab's key
+       label: 'Sessions',         // its tab's word
+       style: 'sessions.css',     // (may be left out) a style sheet of this folder the view needs
+       draw: function (route, changed) {
+         return { main: '<html of the view area>', side: '<html of the left column, or empty>',
+                  steps: [{ label: 'Sessions', href: '#sessions' }, ...] };   // the path after "Home"
+       },
+       act: function (a, x, el) { ...; return true; }   // (may be left out) true: draw again
+     });
+   route = {view: 'sessions', parts: ['<session>', '<helper>'], address: 'sessions/<session>/<helper>'}.
+   draw is called when the address changes or the view asks to be drawn again (changed: null), and after a look for
+   changes changed rows of the record (changed: what DB.fold returned, {<table>: [keys]}). A click on an element
+   with data-a (and data-x) inside the view area or the left column calls act(data-a, data-x, element).
+   A view that needs to be drawn again by itself (an answer of its own arrived) calls SHELL.draw(). It asks the
+   service with SHELL.ask(address), which resolves with the JSON answer and, when the read fails, says so in the
+   status line (as the record's own reads do) and rejects.
+   The tabs are in the order the views registered. A view registered under a name already taken replaces the
+   earlier one in its place. */
+var SHELL = (function () {
+  'use strict';
+  var esc = CONTENT.esc;
+  /* How long the page waits, after an answer to one look for changes, before it asks again. A user watching an agent
+     work sees a session's state and last message change within this time. At half of it (1 s) nothing visible
+     improves (an agent's turn lasts seconds to minutes; a person reading the list does not tell 1 s from 2 s) while
+     every open page asks the service twice as often. At ten times (20 s) a session that ended its turn and waits for
+     the user still reads as running for up to 20 s: long enough to look broken. Each look is one short transaction
+     under the store's lock, the lock agents' calls take too: the events after the point (found by their number), the
+     rows they name, and every worker and vocabulary row (some dozens); the answer is encoded and sent after the lock
+     is released. Measured on a real record of a session with two helpers: the lock is held about 0.1 ms per look,
+     so even many open pages leave agents' calls unslowed; what grows with the sessions is the answer (every worker
+     row at every look), built and sent outside the lock. The next look is asked only once an answer arrived, so a slow service is never asked twice at
+     once. */
+  var LOOK_MS = 2000;
+  var STEP_CUT = 48;   // characters of a step's name in the path: four steps still fit the bar at 1366 px
+  var VIEWS = {}, ORDER = [], LASTADDR = {}, SHOWN = {}, DRAWN = '', STATUS = '';
+
+  /* what the page says when a read fails: one quiet line under the bar, never a dialog */
+  var SAID = {
+    signedOut: 'Your sign-in to the web UI has ended, so this page cannot read the record. Reloading the tab signs you in again.',
+    noAnswer: 'The tracking service does not answer, or is restarting. This page keeps asking and catches up by itself.',
+    lost: 'The record changed in a way this page cannot follow from where it is. Reload the tab to read it again.',
+    own: 'This page hit an error of its own and keeps asking: ',
+    /* a view's own read (one session's record) is not asked again by itself: what it says when it fails */
+    noAnswerOnce: 'The tracking service does not answer, or is restarting, so this could not be read.',
+    ownOnce: 'This page hit an error of its own: '
+  };
+
+  /* ---------- the views ---------- */
+  function view(spec) {
+    if (!VIEWS[spec.name]) ORDER.push(spec.name);
+    VIEWS[spec.name] = spec;
+    if (spec.style && typeof document !== 'undefined') {
+      var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = spec.style; document.head.appendChild(l);
+    }
+  }
+  function home() { return ORDER[0] || ''; }
+
+  /* ---------- the address ---------- */
+  function address() { return location.hash.replace(/^#/, ''); }
+  function route() { var a = address() || home(), p = a.split('/'); return { view: p[0], parts: p.slice(1), address: a }; }
+
+  /* ---------- drawing: a region is rewritten only when its HTML changed, so what is being read keeps its scroll ---------- */
+  function $(id) { return document.getElementById(id); }
+  function set(id, h) { var e = $(id); if (e && SHOWN[id] !== h) { e.innerHTML = h; SHOWN[id] = h; } return e; }
+  function skeleton() {
+    return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="logo.svg" alt="" width="36" height="36"></a>' +
+      '<nav class="tabs" id="tabs" aria-label="Views"></nav><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
+      '<div class="status" id="status" role="status"></div>' +
+      '<div class="cols"><nav class="left" id="side" aria-label="Filters"></nav><main class="mid"><div class="tabview" id="view"></div></main></div>';
+  }
+  function tabsHTML(r) {
+    return ORDER.map(function (n) {
+      var on = r.view === n;
+      return '<a class="tab' + (on ? ' on' : '') + '" href="#' + esc(LASTADDR[n] || n) + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(VIEWS[n].label) + '</a>';
+    }).join('');
+  }
+  function pathHTML(steps) {
+    var st = [{ label: 'Home', href: '#' + home() }].concat(steps || []);
+    return st.map(function (s, i) {
+      var nm = CONTENT.cut(s.label, STEP_CUT), last = i === st.length - 1;
+      return '<a class="ps' + (last ? ' cur' : '') + '" href="' + esc(s.href) + '"' + (last ? ' aria-current="location"' : '') + (nm !== s.label ? ' title="' + esc(s.label) + '"' : '') + '>' + esc(nm) + '</a>';
+    }).join('<span class="sep" aria-hidden="true">→</span>');
+  }
+  /* when the path does not fit, its middle steps shorten to "…", from the second on; never the first or the last */
+  function fitPath() {
+    var p = $('path'); if (!p || !p.clientWidth) return;
+    var as = p.querySelectorAll('a.ps');
+    p.classList.remove('tight');
+    for (var i = 0; i < as.length; i++) { if (as[i].getAttribute('data-full') !== null) { as[i].textContent = as[i].getAttribute('data-full'); as[i].classList.remove('short'); } }
+    for (i = 1; i < as.length - 1 && p.scrollWidth > p.clientWidth + 1; i++) {
+      var a = as[i]; a.setAttribute('data-full', a.textContent); if (!a.title) a.title = a.textContent; a.textContent = '…'; a.classList.add('short');
+    }
+    if (p.scrollWidth > p.clientWidth + 1) p.classList.add('tight');   // every middle step is "…" and it still does not fit: the last step's end gives way
+  }
+  function draw(changed) {
+    var r = route(), v = VIEWS[r.view], out;
+    if (!DB.loaded()) out = { main: '<p class="empty">Reading the record…</p>', side: '', steps: [] };
+    else if (!v) out = { main: '<p class="empty">There is nothing at this address. <a href="#' + esc(home()) + '">Home</a></p>', side: '', steps: [] };
+    else { LASTADDR[r.view] = r.address; out = v.draw(r, changed || null); }
+    set('tabs', tabsHTML(r));
+    set('status', esc(STATUS));
+    var area = set('view', out.main || '');
+    set('side', out.side || '');
+    set('path', pathHTML(out.steps)); fitPath();
+    if (DRAWN !== r.address) { if (area) area.scrollTop = 0; DRAWN = r.address; }   // another place reads from its top
+  }
+  function say(line) { if (line === STATUS) return; STATUS = line; set('status', esc(STATUS)); }
+
+  /* ---------- the reads ---------- */
+  /* Every address is relative (api/record, not /api/record): the page is served at the root of the web UI's forward
+     and at the root of the service's own port, and a relative address reaches the reads in both, as it would under
+     any folder the page were served from. */
+  function ask(addr, once) {   // resolves with the answer; rejects with {line, stop}. once: a view's read, not asked again by itself
+    var noAnswer = once ? SAID.noAnswerOnce : SAID.noAnswer;
+    return fetch(addr, { cache: 'no-store' }).then(function (r) {
+      if (r.status === 200) return r.json().catch(function () { throw { line: (once ? SAID.ownOnce : SAID.own) + 'the answer to ' + addr + ' is not JSON.' }; });
+      if (r.status === 401) throw { line: SAID.signedOut };   // the web UI's forward: its session ended (plain text)
+      if (r.status === 502 || r.status === 503) throw { line: noAnswer };   // the forward reaches no service, or the service is ending
+      return r.text().then(function (t) {
+        var sentence = ''; try { sentence = JSON.parse(t).error || ''; } catch (e) { sentence = ''; }
+        if (r.status === 400 && addr.indexOf('api/changes') === 0) throw { line: SAID.lost, stop: true };   // a point this service did not give: a record replaced under the page
+        throw { line: 'The tracking service answered with an error (' + r.status + ')' + (sentence ? ': ' + sentence : '.') + (once ? '' : ' This page keeps asking.') };
+      });
+    }, function () { throw { line: noAnswer }; });   // no answer at all: the service is not there (opened straight from it)
+  }
+  function look() {
+    var first = !DB.loaded();
+    ask(first ? 'api/record' : 'api/changes?since=' + encodeURIComponent(DB.point())).then(function (answer) {
+      var changed = first ? (DB.load(answer), null) : DB.fold(answer);
+      say('');
+      if (first || changed) draw(changed);
+      next();
+    }).catch(function (e) {
+      if (!e || !e.line) { if (typeof console !== 'undefined') console.error(e); e = { line: SAID.own + String(e && e.message || e) }; }
+      say(e.line);
+      if (!e.stop) next();
+    });
+  }
+  /* A look that comes due while the page is hidden (another browser tab in front, a minimised window) is not made: it waits, and
+     is made at once when the page is shown again. */
+  var WAITING = false;
+  function next() { window.setTimeout(function () { if (document.hidden) WAITING = true; else look(); }, LOOK_MS); }
+  function shown() { if (!document.hidden && WAITING) { WAITING = false; look(); } }
+
+  /* ---------- the browser ---------- */
+  function closest(el, attr) { while (el && el.getAttribute) { if (el.getAttribute(attr) !== null) return el; el = el.parentNode; } return null; }
+  function inside(el, id) { for (; el; el = el.parentNode) if (el.id === id) return true; return false; }
+  function boot() {
+    $('app').innerHTML = skeleton();
+    if (!address() && home()) location.replace('#' + home());   // the page opens on the first tab; the replaced address leaves no history entry
+    window.addEventListener('hashchange', function () { draw(null); });
+    window.addEventListener('resize', fitPath);
+    document.addEventListener('visibilitychange', shown);
+    document.addEventListener('click', function (ev) {
+      var el = closest(ev.target, 'data-a'), v = VIEWS[route().view];
+      if (!el || !v || !v.act || !DB.loaded() || !(inside(el, 'view') || inside(el, 'side'))) return;
+      if (el.tagName === 'A' || el.tagName === 'BUTTON') ev.preventDefault();
+      if (v.act(el.getAttribute('data-a'), el.getAttribute('data-x') || '', el)) draw(null);
+    });
+    draw(null);
+    look();
+  }
+  document.addEventListener('DOMContentLoaded', boot);
+
+  function askFor(addr) { return ask(addr, true).then(function (answer) { say(''); return answer; }, function (e) { say(e.line); throw e; }); }
+
+  return { view: view, draw: function () { draw(null); }, ask: askFor, route: route, LOOK_MS: LOOK_MS };
+})();
