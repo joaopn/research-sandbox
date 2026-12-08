@@ -12,9 +12,14 @@ own commands get no answer and run as they are.
 
 The pi extension runs it with the event and its fields as arguments.
 
-It prints nothing on standard output but the rewritten command (what a hook prints at a session's start would reach
-the model). It never stops the agent: when the service does not answer within its deadline, or refuses, it prints
-one line on standard error and exits 1 (never 2, which would block a stop). Under the marker of a check's run it does
+At a session's start (every SessionStart: a start, a resume, a /clear, a compaction) the service answers with the
+text the session starts with and one line for the user. Under Claude Code the hook prints them as Claude Code's
+SessionStart output: the line as `systemMessage` (shown to the user) and the text as `additionalContext` (given to the
+model). Under pi it prints {"line": ..., "text": ...} for the extension, which shows the line and gives the text to
+the model. RS_TRACK_ROLE (the role a session-role shortcut starts the agent in) goes with the start as `role`. For
+every other event it prints nothing but the rewritten command. It never stops the agent: when the service does not
+answer within its deadline, or refuses, it prints one line on standard error and exits 1 (never 2, which would
+block a stop); the session starts without the text then. Under the marker of a check's run it does
 nothing at all. Python standard library only; it imports nothing of the service, and loads the HTTP client only when
 it posts, so that the hook before every shell command stays small.
 """
@@ -32,6 +37,8 @@ HOST = '127.0.0.1'                     # the service runs in the same container
 PORT_VARIABLE = 'RS_TRACK_PORT'        # another port (tests)
 HELPER_VARIABLE = 'RS_TRACK_SUBAGENT'  # the stamp: who runs the command, read by the service from rs-track's call
 CHECK_MARKER = 'RS_TRACK_CHECK'        # set in the environment of a check's run, which is not a session
+ROLE_VARIABLE = 'RS_TRACK_ROLE'        # the role a session-role shortcut starts the agent in (service.py's)
+START_EVENT = 'session-start'          # the one event whose answer is printed
 
 EXIT_HOOK_FAILED = 1   # the event was not kept; a hook error that never blocks the agent (2 would)
 
@@ -48,6 +55,18 @@ EXIT_HOOK_FAILED = 1   # the event was not kept; a hook error that never blocks 
 # service then keeps it; at ten times the value it outlasts the end's budget, and a stuck service would hold every
 # turn of every session for ten seconds at its start and its end.
 EVENT_DEADLINE_S = 1.0
+
+# How long the hook waits for the answer to a session's start (a start, a resume, a /clear, a compaction; under pi
+# the same moments), which carries the text the session starts with. The runtime allows it far more: Claude Code ran
+# a SessionStart hook that answered after 65 s to the end and gave its text to the model (measured, 2.1.339, no
+# `timeout` in the entry, as the kit writes it), and pi's extension waits for the hook without a limit. The user waits
+# for it at the session's start: the first prompt is not answered until the hook ends. The answer is the lock's wait
+# behind other calls (761 ms at worst, measured above) plus the start text, whose "what changed" part is built only
+# up to the start's cut (11 ms on a record with 5,000 events after the report, measured; its other parts grow with
+# the open decisions and packages): about a second at worst. At half the value a start behind a burst of calls on a
+# slower box would start without its text; at ten times a stuck service would hold every session's start for most of
+# a minute before it starts without it.
+START_DEADLINE_S = 5.0
 
 # Claude Code's hook events and the service's names for them; PreToolUse is the stamp and is not posted. A turn
 # that ends in an API error fires StopFailure instead of Stop: it ends the turn all the same.
@@ -85,9 +104,12 @@ def agent_pid():
     return None
 
 
-def post(event):
-    """Post one event to the service: 0 when it was kept, else one line on standard error and 1."""
+def post(event, show=None):
+    """Post one event to the service: 0 when it was kept, else one line on standard error and 1. A session's start
+    carries the role the environment names, and its answer (line, text) is handed to `show`."""
     import http.client
+    if event['event'] == START_EVENT and os.environ.get(ROLE_VARIABLE):
+        event['role'] = os.environ[ROLE_VARIABLE]
     try:
         port = int(os.environ.get(PORT_VARIABLE, PORT))
         if not 0 < port < 65536:
@@ -95,8 +117,9 @@ def post(event):
     except ValueError:
         return fail('%s is %r, which is not a port number; the %s event was not kept.'
                     % (PORT_VARIABLE, os.environ[PORT_VARIABLE], event['event']))
-    deadline = time.monotonic() + EVENT_DEADLINE_S
-    conn = http.client.HTTPConnection(HOST, port, timeout=EVENT_DEADLINE_S)
+    wait = START_DEADLINE_S if event['event'] == START_EVENT else EVENT_DEADLINE_S
+    deadline = time.monotonic() + wait
+    conn = http.client.HTTPConnection(HOST, port, timeout=wait)
     try:
         conn.request('POST', EVENT_PATH, body=json.dumps(event).encode(), headers={'Content-Type': 'application/json'})
         left = deadline - time.monotonic()
@@ -109,7 +132,7 @@ def post(event):
         return fail('the tracking service of this project is not running; the %s event was not kept.' % event['event'])
     except TimeoutError:
         return fail('the tracking service of this project did not answer within %s s; the %s event was not kept.'
-                    % (EVENT_DEADLINE_S, event['event']))
+                    % (wait, event['event']))
     except (OSError, http.client.HTTPException) as e:
         return fail('the tracking service of this project did not answer (%s); the %s event was not kept.' % (e, event['event']))
     finally:
@@ -123,7 +146,22 @@ def post(event):
                     'was not kept.' % (status, event['event']))
     if answer['exit'] != EXIT_DONE:
         return fail(answer['text'].replace('\n', ' '))
+    if event['event'] == START_EVENT and show is not None:
+        show(answer.get('line') if isinstance(answer.get('line'), str) else None, answer['text'])
     return EXIT_DONE
+
+
+def show_claude(line, text):
+    """Claude Code's SessionStart output: the line for the user, the text for the model."""
+    out = {'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': text}}
+    if line:
+        out['systemMessage'] = line
+    print(json.dumps(out))
+
+
+def show_pi(line, text):
+    """The pi extension's: the line and the text as one JSON object."""
+    print(json.dumps({'line': line, 'text': text}))
 
 
 def stamp(hook):
@@ -173,7 +211,7 @@ def from_claude(raw):
     pid = agent_pid()
     if pid is not None:
         event['pid'] = pid
-    return post(event)
+    return post(event, show_claude)
 
 
 def from_arguments(argv):
@@ -199,7 +237,7 @@ def from_arguments(argv):
             event[field] = value
     if 'session' not in event:
         return fail('the %s event named no session (--session <id>); nothing was kept.' % argv[1])
-    return post(event)
+    return post(event, show_pi)
 
 
 def main(argv):

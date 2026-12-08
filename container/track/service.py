@@ -5,13 +5,19 @@ one JSON request to `POST /call`; the answer is JSON with the exit code, the tex
 recorded and what others changed since the caller's last call. Every verb is one entry of `VERBS`: its words, who
 may call it and its function. The parser, the help text and the refusal of a wrong caller all come from that list.
 
+A session holds one thing or nothing: the project (the planning session, or with the project's planner off a work
+session), or one package; what it and its helpers record goes there, one holder at a time, and a session that holds
+nothing records nothing. The holder is the session's agent process; a hold whose process ended is free by itself.
+A session's start decides what it holds and answers with the text it starts with (`StartText`).
+
 The runtimes' hooks (through `rs-track-hook`) tell it, by `POST /event`, when a session or a helper starts and
 ends and when a session's turn starts and ends; it keeps each one's row and saves its file once it ended. It reads
 those files only through `runtimes.py`.
 
-Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host HOST] [--port PORT]`.
+Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host HOST] [--port PORT] [--record FILE]`.
 """
 import argparse
+import hashlib
 import io
 import json
 import mimetypes
@@ -31,6 +37,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import skills
 from runtimes import READERS, Incomplete, Unreadable, open_regular
 from store import DATA_DIR, Refused, Store, now
 
@@ -172,7 +179,7 @@ HELPER_START, HELPER_END = 'helper-start', 'helper-end'
 EVENTS = (SESSION_START, TURN_START, TURN_END, SESSION_END, HELPER_START, HELPER_END)
 HELPER_EVENTS = (HELPER_START, HELPER_END)
 # The fields of an event besides runtime and event, with their JSON types; a field a runtime cannot give is left out.
-EVENT_FIELDS = {'session': str, 'file': str, 'cwd': str, 'pid': int,
+EVENT_FIELDS = {'session': str, 'file': str, 'cwd': str, 'pid': int, 'role': str,
                 'agent': str, 'agent_type': str, 'agent_file': str, 'last_message': str}
 
 CLAUDE_SESSION = 'CLAUDE_CODE_SESSION_ID'
@@ -181,6 +188,190 @@ PI_SESSION = 'PI_SESSION_ID'
 PI_FILE = 'PI_SESSION_FILE'                    # the file of the pi session (or helper) that runs the command
 PI_CHILD = 'PI_SUBAGENT_CHILD'                 # '1' in a pi background helper
 PI_PARENT = 'PI_SUBAGENT_PARENT_SESSION'       # a pi background helper's session
+CLAUDE_AGENT_PID = 'CLAUDE_PID'                # the Claude Code process that runs the command
+
+# ------------------------------------------------------------------ what a session holds
+
+# The project's record, which says whether the project works in packages (its planner). Read at each call that
+# depends on it, never written here. The host writes the switch.
+RECORD = '/workspace/.orchestrator/project.json'
+SWITCHES_KEY, PLANNER = 'research_switches', 'planner'
+PLANNER_VALUES = ('off', 'on')          # a record without the key is off
+
+PROJECT_KIND, PACKAGE_KIND = 'project', 'package'
+PACKAGE_OPEN, PACKAGE_DONE, PACKAGE_CLOSED = 'open', 'done', 'closed'
+PACKAGE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
+CHARTER_SECTIONS = ('Questions', 'Data', 'Out of scope')
+PLANNING_KIND = 'planning session'      # SESSION_KIND ('work session') is the other kind of session
+
+# The verbs of the events the package verbs and the takes write.
+TOOK, CHARTERED, MARKED_DONE = 'took', 'chartered', 'marked done'
+# The event of its own every `rs-track report` writes on its report. The report whose latest such event is the newest
+# in a package (or the project) is its current report; the lines appended to a report write no such event.
+REPORTED = 'reported'
+REPORT_FIELDS = ('headline', 'context', 'unsure')     # what a session writes; the bullets are assembled
+
+# The role a session-role shortcut starts its agent in: `plan` or `work:<package>`. A start that names one takes
+# nothing: the session's first prompt takes what the role names.
+ROLE_VARIABLE = 'RS_TRACK_ROLE'
+
+# Claude Code passes a SessionStart hook's output on to the model only up to this many characters (its documented
+# hook-output limit, counted here as JavaScript counts a string's length); the rest would be lost without a word.
+# The text given at a start is cut to it, with a last line that says how to read all of it, and pi gets the same
+# cut so both runtimes are told the same.
+START_TEXT_LIMIT = 10_000
+START_CUT_LINE = '\n[cut here; rs-track start prints all of it]\n'
+START_FIRST_LINE = 'rs-track: what this session holds and works on, at its start.'
+START_MORE_LINE = '... and %d more since the report: rs-track start prints all of them.'
+
+# Jobs: runs a session leaves going, as workers of their own kind, named j<n>.
+JOB_MODE, JOB_KIND = 'job', 'job'
+JOB_KIND_WORDS = 'a run a session or helper left going, with its log'
+JOB_HANDLE = re.compile(r'j([1-9][0-9]*)')
+JOB_RUNNING, JOB_ENDED, JOB_GONE = 'running', 'ended', 'gone'      # and DONE when marked
+
+
+def read_regular(path):
+    """The bytes of the file at `path`, opened without waiting (a FIFO's open would wait for a writer) and read only
+    when it is a regular file (a FIFO or a device such as /dev/zero would hold the store's lock for every caller).
+    Raises FileNotFoundError, NotADirectoryError, or ValueError with what is wrong."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('it is not a regular file')
+        with open(fd, 'rb', closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
+def planner_on(record):
+    """Whether the project works in packages: its record's `research_switches.planner` is "on" (missing: off).
+    A record that is missing or cannot be read refuses the call."""
+    repair = (' The project\'s agent can repair it: the file is a JSON object, and "research_switches": '
+              '{"planner": "on"} or "off" says whether the project works in packages.')
+    try:
+        rec = json.loads(read_regular(record))
+    except FileNotFoundError:
+        raise Refused('The project\'s record %s is not there, so the tracking service cannot tell whether this '
+                      'project works in packages; this call was not served.%s' % (record, repair)) from None
+    except (OSError, ValueError, RecursionError) as e:
+        why = e.strerror if isinstance(e, OSError) else str(e)
+        raise Refused('The project\'s record %s cannot be read (%s), so the tracking service cannot tell whether '
+                      'this project works in packages; this call was not served.%s' % (record, why, repair)) from None
+    switches = rec.get(SWITCHES_KEY, {}) if isinstance(rec, dict) else None
+    value = switches.get(PLANNER, 'off') if isinstance(switches, dict) else None
+    if value not in PLANNER_VALUES:
+        raise Refused('The project\'s record %s does not say "on" or "off" for its planner in %s, so the tracking '
+                      'service cannot tell whether this project works in packages; this call was not served.%s'
+                      % (record, SWITCHES_KEY, repair))
+    return value == 'on'
+
+
+def process_parent(pid):
+    """The parent of a process (field 4 of /proc/<pid>/stat), or 0 when it is gone."""
+    try:
+        with open('/proc/%d/stat' % pid, 'rb') as f:
+            raw = f.read().decode('ascii', 'replace')
+        return int(raw[raw.rfind(')') + 2:].split()[1])
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
+def agent_from_call(runtime, env, pid, session_id):
+    """The agent process (pid, start time) of a session that calls, found from the call as the memory tool finds
+    it: CLAUDE_PID under Claude Code; under pi the first process above the command whose environment does not carry
+    the session's PI_SESSION_ID (pi's shell tool sets it for the commands it runs; pi's own process does not have
+    it). Raises Refused with why it cannot be told."""
+    if runtime == 'claude':
+        given = env.get(CLAUDE_AGENT_PID, '')
+        if not (given.isascii() and given.isdigit()):
+            raise Refused('CLAUDE_PID is not set in this call (Claude Code sets it in every command its session runs), '
+                          'so the tracking service cannot tell which process is this session\'s agent. Run rs-track '
+                          'from the agent\'s session.')
+        start = process_start(int(given))
+        if start is None:
+            raise Refused('CLAUDE_PID names process %s, which is not running, so it cannot hold anything. Run '
+                          'rs-track from the agent\'s session.' % given)
+        return int(given), start
+    if pid is None:
+        raise Refused('This call names no process of its own, so the tracking service cannot tell which process is '
+                      'this pi session\'s agent. Run rs-track from pi\'s shell tool.')
+    want = ('%s=%s' % (PI_SESSION, session_id)).encode()
+    p = process_parent(pid)
+    while p > 1:
+        try:
+            with open('/proc/%d/environ' % p, 'rb') as f:
+                environ = f.read().split(b'\0')
+        except OSError as e:
+            raise Refused('The tracking service cannot read the environment of process %d, above this call, so it '
+                          'cannot tell which process is this pi session\'s agent (%s). Run rs-track from pi\'s shell '
+                          'tool.' % (p, e.strerror)) from None
+        if want not in environ:
+            start = process_start(p)
+            if start is None:
+                break
+            return p, start
+        p = process_parent(p)
+    raise Refused('The tracking service found no process above this call that is this pi session\'s own agent (the '
+                  'processes below it carry its PI_SESSION_ID), so it cannot tell which process holds what this '
+                  'session takes. Run rs-track from pi\'s shell tool.')
+
+
+def alive(row):
+    """Whether a session row's agent process runs: its pid with the start time kept on the row (not a zombie)."""
+    d = row['data'] if isinstance(row['data'], dict) else json.loads(row['data'])
+    pid, start = d.get('pid'), d.get('pid_start')
+    return isinstance(pid, int) and start is not None and process_start(pid) == start
+
+
+def same_agent(row, proc):
+    d = row['data'] if isinstance(row['data'], dict) else json.loads(row['data'])
+    return proc is not None and proc[1] is not None and (d.get('pid'), d.get('pid_start')) == proc
+
+
+def utf16_len(text):
+    """A text's length as JavaScript counts it (UTF-16 code units), the larger of the ways the limit could count."""
+    return len(text.encode('utf-16-le')) // 2
+
+
+def cut_start_text(text):
+    """The text given at a start: all of it when it fits the limit, else whole characters up to the limit with the
+    line that says `rs-track start` prints all of it."""
+    if utf16_len(text) <= START_TEXT_LIMIT:
+        return text
+    room, cut = START_TEXT_LIMIT - utf16_len(START_CUT_LINE), 0
+    for ch in text:
+        room -= utf16_len(ch)
+        if room < 0:
+            break
+        cut += 1
+    return text[:cut] + START_CUT_LINE
+
+
+def charter_sections(text, where):
+    """A charter's parts: '' for the text above its first section, then each of CHARTER_SECTIONS, checked (each
+    once, not empty, no other section)."""
+    shape = ('A charter has the sections %s, each once and none of them empty (anything above the first is free).'
+             % ', '.join('"## %s"' % h for h in CHARTER_SECTIONS))
+    parts, cur = {'': []}, ''
+    for line in text.split('\n'):
+        if line.startswith('## '):
+            cur = line[3:].strip()
+            if cur not in CHARTER_SECTIONS:
+                raise Refused('%s has a section a charter does not: "## %s". %s' % (where, cur, shape))
+            if cur in parts:
+                raise Refused('%s has "## %s" more than once. %s' % (where, cur, shape))
+            parts[cur] = []
+            continue
+        parts[cur].append(line)
+    missing = [h for h in CHARTER_SECTIONS if h not in parts]
+    if missing:
+        raise Refused('%s lacks %s. %s' % (where, ', '.join('"## %s"' % h for h in missing), shape))
+    empty = [h for h in CHARTER_SECTIONS if not '\n'.join(parts[h]).strip()]
+    if empty:
+        raise Refused('%s leaves %s empty. %s' % (where, ', '.join('"## %s"' % h for h in empty), shape))
+    return {k: '\n'.join(v).strip() for k, v in parts.items()}
 
 # ------------------------------------------------------------------ the verb list's shape
 
@@ -203,10 +394,15 @@ class Arg:
 
 
 class Verb:
-    """One entry of the verb list: its name (one or two words), its arguments, who may call it, its function."""
+    """One entry of the verb list: its name (one or two words), its arguments, who may call it, its function.
 
-    def __init__(self, name, args, who, fn, help):
+    `holds`: the verb records or changes, so a session that holds nothing, and its helpers, are refused it (the user
+    never is). The verbs that only read, and those that take or give back, say False.
+    """
+
+    def __init__(self, name, args, who, fn, help, *, holds=True):
         self.name, self.args, self.who, self.fn, self.help = name, args, who, fn, help
+        self.holds = holds
 
 
 class WrongWords(Exception):
@@ -357,18 +553,28 @@ def parse(verb, words):
 
 class Ctx:
     """Who is calling and from where: the store, the caller's worker row, its role, its package, its folder; and
-    `restart`, which ends the service once the calls in progress are answered."""
+    `restart`, which ends the service once the calls in progress are answered.
 
-    def __init__(self, store, worker, cwd, restart):
+    `session`: the caller's session row (the caller itself, or a helper's session; None for the user). `scope`: where
+    what the caller records sits, the piece its session holds now (a helper works in what its session holds, so a
+    session that takes another package takes its helpers with it), the project for the user, None for a session
+    that holds nothing. `agent`: the session's agent process (pid, start time), or None with `no_agent` saying why.
+    `service`, `env`: the service and the call's variables.
+    """
+
+    def __init__(self, store, worker, cwd, restart, *, service=None, agent=None, no_agent=None, env=None):
         self.store, self.worker, self.cwd, self.restart = store, worker, cwd, restart
+        self.service, self.agent, self.no_agent, self.env = service, agent, no_agent, env or {}
+        self.quiet = False      # set by a verb whose answer is for a program (JSON): no "what others changed" tail
         self.me = worker['id']
         self.role = ROLE_OF_MODE[worker['mode']]
         if worker['mode'] == 'subagent':
-            # A helper works in its session's package as it is now, so a session moved to a package takes its
-            # helpers with it.
-            self.scope = store.worker(worker['parent_id'])['scope_id']
+            self.session = store.worker(worker['parent_id'])
+        elif worker['mode'] == 'session':
+            self.session = worker
         else:
-            self.scope = worker['scope_id']
+            self.session = None
+        self.scope = self.session['holds_id'] if self.session else store.project()
 
 
 def _name(a, text):
@@ -535,6 +741,18 @@ def v_tag(ctx, a):
     return '%s tagged: %s.' % (a['handle'], ', '.join(a['tags'])), None
 
 
+SCOPE_OWN_FIELDS = ('charter', 'name')       # a package's and the project's: never amended or restored
+
+
+def _refuse_scope_fields(p, fields, verb):
+    """A package's or the project's charter and name have a verb of their own (or none), so `amend` and `restore`
+    never change them."""
+    if p['type'] == 'scope' and set(fields) & set(SCOPE_OWN_FIELDS):
+        raise Refused('`rs-track %s` does not change the charter or the name of a package or of the project: a '
+                      'package\'s charter is changed with rs-track package charter <name> --charter <path>, and a '
+                      'package keeps the name it was added with.' % verb)
+
+
 def v_amend(ctx, a):
     s = ctx.store
     p = _piece(ctx, a['handle'])
@@ -542,6 +760,7 @@ def v_amend(ctx, a):
     field = a.get('field') or main
     if field is None:
         raise Refused('A %s has no text of its own to amend; give --field name to rename it.' % p['type'])
+    _refuse_scope_fields(p, [field], 'amend')
     amendable = _amendable(ctx, p['type'])
     if field not in amendable:
         own = OWN_VERB.get(field)
@@ -700,6 +919,7 @@ def v_restore(ctx, a):
         targets = {version['field']: version['after']}
     if not targets:
         return 'Nothing of %s was changed since version %d: nothing to put back.' % (a['handle'], n), None
+    _refuse_scope_fields(p, targets, 'restore')
     for field, value in targets.items():
         last = s.edit(ctx.me, p['id'], field, value, verb=RESTORED, note='back to version %d' % n)
     if p['type'] == 'finding' and s.type_row('finding')['main'] in targets:
@@ -708,7 +928,8 @@ def v_restore(ctx, a):
 
 
 def v_backup(ctx, a):
-    return 'Backup written: %s' % ctx.store.backup(), None
+    return ('Backup written: %s\nEarned skills are files beside the record (%s) and are not in this copy.'
+            % (ctx.store.backup(), skills.skills_root(ctx.store.data_dir))), None
 
 
 RESTART_TEXT = 'The tracking service is restarting; the same record is served again in a moment.'
@@ -731,9 +952,534 @@ def v_help(ctx, a):
     return verb_help(verb), None
 
 
+# ------------------------------------------------------------------ what a session holds: the verbs
+
+def _need_planner(ctx, verb):
+    if not planner_on(ctx.service.record):
+        raise Refused('`rs-track %s` is for a project that works in packages, and this project\'s planner is off: there '
+                      'are no packages, and a session holds the project itself (rs-track take, without a name). The '
+                      'user turns the planner on in the project\'s settings.' % verb)
+
+
+def _valid_name(name):
+    if not PACKAGE_NAME.fullmatch(name):
+        raise Refused('%r is not a package name: letters, digits, - and _, a letter or digit first (station-gaps). '
+                      'rs-track package list lists the packages.' % name)
+    return name
+
+
+def _package(ctx, name):
+    for p in ctx.store.scopes(PACKAGE_KIND):
+        if p['name'] == _valid_name(name):
+            return p
+    raise Refused('There is no package %s: rs-track package list lists the packages.' % name)
+
+
+def holder(store, work_id):
+    """The session row that holds a piece (its `data` a dict), or None."""
+    return next((h for h in store.holders() if h['holds_id'] == work_id), None)
+
+
+def is_planning(store, session):
+    return bool(session) and session['holds_id'] == store.project() and session['kind'] == PLANNING_KIND
+
+
+def held_words(store, session):
+    """What a session holds, in words: 'package X', 'the project', or None."""
+    if not session or not session['holds_id']:
+        return None
+    p = store.piece(session['holds_id'])
+    return 'the project' if p['kind'] == PROJECT_KIND else 'package %s' % p['name']
+
+
+def _require_planning(ctx, what):
+    if not is_planning(ctx.store, ctx.session):
+        now_ = held_words(ctx.store, ctx.session)
+        raise Refused('Only the planning session %s, and this session %s. The planning session is the one that took '
+                      'the project with rs-track plan.' % (what, 'holds %s' % now_ if now_ else 'holds nothing'))
+
+
+def _runtime_words(row):
+    """A session by its runtime and the id its runtime gave it: 'claude session <id>'."""
+    return '%s session %s' % (row['runtime'], row['runtime_id'])
+
+
+def _session_words(row):
+    return '%s (%s %s)' % (row['name'], row['runtime'], row['runtime_id'])
+
+
+def take(store, session, target, kind, agent, no_agent):
+    """Give `session` the hold of the piece `target`, as a session of `kind`, with its `took` event; returns the
+    session's row. Refused while it holds something else, when its agent process cannot be told, or when another
+    live session holds the piece. A holder whose process ended holds nothing any more: its row is cleared first,
+    and when it was this same agent process under an earlier session id, this session continues it."""
+    if session['holds_id'] == target:
+        return session
+    words = held_words(store, store.worker(session['id']))
+    if words:
+        raise Refused('This session holds %s: give it back first with rs-track release, then take another.' % words)
+    if agent is None:
+        raise Refused(no_agent)
+    h = holder(store, target)
+    continues = None
+    if h is not None and h['id'] != session['id']:
+        if alive(h) and not same_agent(h, agent):
+            what = held_words(store, h)
+            raise Refused('%s is held by another live session, %s, and one session holds it at a time. %s'
+                          % (what[0].upper() + what[1:], _session_words(h),
+                             'Ask the user to end that session first, or take another package (rs-track package list '
+                             'lists them).' if what.startswith('package') else
+                             'It records once that session gives the project back (rs-track release) or ends.'))
+        continues = h['id'] if same_agent(h, agent) else None
+        store.set_hold(h['id'], None)
+    piece = store.piece(target)
+    row = store.set_hold(session['id'], target, kind=kind, name=piece['name'], continues_id=continues)
+    store.add_event(session['id'], TOOK, target)
+    return row
+
+
+def give_back(store, session):
+    """Clear what a session holds; returns it in words, or None when it held nothing. The one place a hold ends:
+    `release` (after `release_refusal`) and a session's end."""
+    words = held_words(store, session)
+    if words:
+        store.set_hold(session['id'], None)
+    return words
+
+
+def _last(events):
+    return events[-1]['number'] if events else 0
+
+
+def unreported_raises(store, session_id, scope_id):
+    """The `raised` events of a session on findings in a package (or the project) that its report there does not
+    cover: those after its latest `took` event there and after its latest `reported` event there, compared by event
+    number. A finding the user raised is no session's, so it never counts.
+
+    A session that continues an earlier one (the same agent process under a new session id, its row's
+    `continues_id`) took the hold over from it without a release: the earlier row's raises and reports there count as
+    this session's, along the chain of continued rows, as long as each took it once and the one it continues held it
+    last."""
+    chain, took = [session_id], _last(store.events(TOOK, session_id=session_id, work_id=scope_id))
+    row = store.worker(session_id)
+    while row['continues_id'] and row['continues_id'] not in chain and len(store.events(TOOK, session_id=row['id'], work_id=scope_id)) == 1:
+        earlier = store.events(TOOK, session_id=row['continues_id'])
+        if not earlier or earlier[-1]['work_id'] != scope_id:
+            break
+        chain.append(row['continues_id'])
+        took = earlier[-1]['number']
+        row = store.worker(row['continues_id'])
+    reported = max(_last(store.events(REPORTED, session_id=sid, scope_id=scope_id, type='report')) for sid in chain)
+    raised = [e for sid in chain for e in store.events(RAISED, session_id=sid, scope_id=scope_id, type='finding',
+                                                       after=max(took, reported))]
+    return sorted(raised, key=lambda e: e['number'])
+
+
+def _findings_words(events):
+    """The findings of some events, each once, as handles with their names."""
+    seen = {}
+    for e in events:
+        seen.setdefault(e['handle'], e['name'])
+    return ', '.join('%s "%s"' % (h, n) for h, n in seen.items())
+
+
+def release_refusal(ctx):
+    """The sentence that refuses `rs-track release` for the caller's session now, or None when it may give back what
+    it holds: refused while the session has raised findings there since it took it and has no report there, or its
+    latest report there is older than the latest of them. There is no way to force it. A session's end gives the
+    hold back without asking here."""
+    s, sid, scope = ctx.store, ctx.session['id'], ctx.session['holds_id']
+    raised = unreported_raises(s, sid, scope)
+    if not raised:
+        return None
+    reported = s.events(REPORTED, session_id=sid, scope_id=scope, type='report')
+    missing = ('has written no report there' if not reported else
+               'its report there, %s, was last written before %s' % (reported[-1]['handle'],
+                                                                     'it' if len(raised) == 1 else 'them'))
+    return ('This session raised %s in %s since it took it, and %s. A session gives back what it holds only with a '
+            'report of what it raised, and the release cannot be forced. Write the report: rs-track report --headline '
+            '<text> --context <text> [--unsure <text>]. Its major findings become its bullets. Then run rs-track '
+            'release again.' % (_findings_words(raised), held_words(s, ctx.session), missing))
+
+
+def _own_report(store, session_id, scope_id):
+    """The report a session wrote in a package (or the project), or None."""
+    mine = store.events('recorded', session_id=session_id, scope_id=scope_id, type='report')
+    return store.piece(mine[-1]['work_id']) if mine else None
+
+
+def v_report(ctx, a):
+    s, sid, scope = ctx.store, ctx.session['id'], ctx.scope
+    where = held_words(s, ctx.session)
+    given = {f: a[f] for f in REPORT_FIELDS if f in a}
+    mine = _own_report(s, sid, scope)
+    if mine is None:
+        # A first report takes what it leaves out from the current report of what the session holds.
+        found = current_report(s, scope)
+        carried = [f for f in REPORT_FIELDS if f not in given and found and f in found[0]['data']]
+        data = dict(given, **{f: found[0]['data'][f] for f in carried})
+        lacking = [f for f in ('headline', 'context') if not data.get(f, '').strip()]
+        if lacking:
+            raise Refused('A first report in %s needs %s, and %s: rs-track report --headline <text> --context <text> '
+                          '[--unsure <text>].' % (where, ' and '.join('--%s <text>' % f for f in lacking),
+                                                  'there is no current report here to carry it over from' if not found
+                                                  else 'the current report here has none to carry over'))
+        rid, handle = s.record(ctx.me, 'report', 'report', data['headline'].split('\n')[0], state=KEPT,
+                               scope_id=scope, data=data)
+        done = 'written' + (' (%s carried over from %s)' % (' and '.join(carried), found[0]['handle']) if carried else '')
+    else:
+        rid, handle = mine['id'], mine['handle']
+        changed = [f for f, v in given.items() if mine['data'].get(f) != v]
+        for f in changed:
+            s.edit(ctx.me, rid, f, given[f], verb=AMENDED, note='by rs-track report')
+        done = 'written again (%s)' % ('changed: ' + ' and '.join(changed) if changed else 'no field changed')
+    # The bullets: every major finding here that is not withdrawn, after the ones the report has; never unlinked.
+    links = [r for r in s.relations(rid) if r['direction'] == 'out' and r['relation'] == 'includes']
+    linked = {r['other']['id'] for r in links}
+    position = max([r['position'] or 0 for r in links] or [0])
+    new = []
+    for f in s.search(type='finding', level=MAJOR, scope=scope):
+        if f['state'] != FINDING_WITHDRAWN and f['id'] not in linked:
+            position += 1
+            s.link(ctx.me, rid, 'includes', f['id'], position=position)
+            new.append(f['handle'])
+    s.add_event(ctx.me, REPORTED, rid)
+    count = len(links) + len(new)
+    bullets = ('It has no bullets.' if not count else
+               'It has %d bullet%s; %s.' % (count, '' if count == 1 else 's',
+                                            'new: %s' % ', '.join(new) if new else 'none is new'))
+    return ('%s %s: this session\'s report in %s. %s It is now the current report of %s.'
+            % (handle, done, where, bullets, where)), handle
+
+
+def v_plan(ctx, a):
+    _need_planner(ctx, 'plan')
+    take(ctx.store, ctx.session, ctx.store.project(), PLANNING_KIND, ctx.agent, ctx.no_agent)
+    return ('This session plans: it holds the project. Define the task with the user and write the packages and their '
+            'charters with rs-track package add, package charter, package done and package close. rs-track start '
+            'prints what it works with; rs-track release gives the project back.'), None
+
+
+def v_take(ctx, a):
+    s = ctx.store
+    on = planner_on(ctx.service.record)
+    if 'package' in a:
+        if not on:
+            _need_planner(ctx, 'take <package>')
+        p = _package(ctx, a['package'])
+        if p['state'] != PACKAGE_OPEN:
+            raise Refused('Package %s is %s: it is kept as history and is not taken again. rs-track package list lists '
+                          'the open ones.' % (p['name'], p['state']))
+        take(s, ctx.session, p['id'], SESSION_KIND, ctx.agent, ctx.no_agent)
+        return ('This session works in package %s: what it and its helpers record goes into it. Work only inside its '
+                'charter, and bring an idea outside it to the user as a suggestion. rs-track start prints what it works '
+                'with; rs-track release gives it back.' % p['name']), None
+    if on:
+        raise Refused('This project works in packages: name the one to take, rs-track take <package> (rs-track package '
+                      'list lists them); the planning session takes the project with rs-track plan.')
+    take(s, ctx.session, s.project(), SESSION_KIND, ctx.agent, ctx.no_agent)
+    return ('This session holds the project: what it and its helpers record goes into it, one session at a time. '
+            'rs-track release gives it back.'), None
+
+
+def v_release(ctx, a):
+    if not ctx.session['holds_id']:
+        return 'This session holds nothing.', None
+    held = ctx.store.piece(ctx.session['holds_id'])
+    if held['kind'] == PACKAGE_KIND and held['state'] in (PACKAGE_CLOSED, PACKAGE_DONE):
+        # A closed package takes no report, and a done one is history: what it holds is given back without the rule.
+        return ('This session gave %s back. The package was %s, so no report was asked.'
+                % (give_back(ctx.store, ctx.session), held['state'])), None
+    refusal = release_refusal(ctx)
+    if refusal:
+        raise Refused(refusal)
+    return 'This session gave %s back.' % give_back(ctx.store, ctx.session), None
+
+
+def v_start(ctx, a):
+    # The text for what the session holds now: what it holds is decided at its start (or its first call when no
+    # start arrived), never here.
+    session = ctx.store.worker(ctx.session['id'])
+    _line, text = StartText(ctx.service, session, planner_on(ctx.service.record),
+                            parse_role(ctx.env.get(ROLE_VARIABLE)), None).make()
+    return text, None
+
+
+def _charter_draft(ctx, path):
+    """The text of a charter draft file and its checked sections."""
+    p = Path(path)
+    if not p.is_absolute():
+        if not ctx.cwd:
+            raise Refused('The charter draft %s is a relative path and this call names no folder to read it from: give '
+                          'its full path, as --charter <path>.' % p)
+        p = Path(ctx.cwd) / p
+    try:
+        text = read_regular(p).decode('utf-8')
+    except (OSError, ValueError) as e:
+        raise Refused('The charter draft %s could not be read (%s): give the path of a text file, as --charter <path>.'
+                      % (p, e.strerror if isinstance(e, OSError) else e)) from None
+    try:
+        return text, charter_sections(text, 'The charter draft %s' % p)
+    except Refused as e:
+        raise Refused(e.sentence + ' Fix the draft, then run the same rs-track call again.') from None
+
+
+def v_package_add(ctx, a):
+    _need_planner(ctx, 'package add')
+    _require_planning(ctx, 'adds a package')
+    name = _valid_name(a['name'])
+    if any(p['name'] == name for p in ctx.store.scopes(PACKAGE_KIND)):
+        raise Refused('Package %s exists already: rs-track package list lists the packages, and rs-track package '
+                      'charter %s --charter <path> changes its charter.' % (name, name))
+    text, _ = _charter_draft(ctx, a['charter'])
+    _, handle = ctx.store.record(ctx.me, 'scope', PACKAGE_KIND, name, state=PACKAGE_OPEN, scope_id=ctx.store.project(),
+                                 data={'charter': text})
+    return '%s recorded: package %s, open. A session works in it after rs-track take %s.' % (handle, name, name), handle
+
+
+def v_package_charter(ctx, a):
+    _need_planner(ctx, 'package charter')
+    _require_planning(ctx, 'changes a charter')
+    p = _package(ctx, a['name'])
+    if p['state'] == PACKAGE_CLOSED:
+        raise Refused('Package %s is closed: its charter is kept as it was. rs-track package add <name> --charter <path> '
+                      'adds a new package.' % p['name'])
+    text, new = _charter_draft(ctx, a['charter'])
+    old = charter_sections(p['data'].get('charter', ''), 'The charter of package %s' % p['name']) \
+        if p['data'].get('charter') else {}
+    changed = [('its title and introduction' if k == '' else k) for k in ('',) + CHARTER_SECTIONS if old.get(k) != new.get(k)]
+    if not changed:
+        raise Refused('The charter draft %s says what package %s\'s charter says already; nothing changed. Edit the '
+                      'draft, then run rs-track package charter %s --charter <path> again.' % (a['charter'], p['name'], p['name']))
+    n = ctx.store.edit(ctx.me, p['id'], 'charter', text, verb=CHARTERED, note='changed: %s' % ', '.join(changed))
+    return 'The charter of package %s changed (%s; version %d).' % (p['name'], ', '.join(changed), n), None
+
+
+def v_package_done(ctx, a):
+    _need_planner(ctx, 'package done')
+    p = _package(ctx, a['name'])
+    if ctx.session['holds_id'] != p['id'] and not is_planning(ctx.store, ctx.session):
+        raise Refused('Package %s is marked done by the session that holds it or by the planning session, and this '
+                      'session is neither. rs-track package list shows who holds it.' % p['name'])
+    if p['state'] != PACKAGE_OPEN:
+        raise Refused('Package %s is %s already: rs-track package list shows each package\'s state.' % (p['name'], p['state']))
+    n = ctx.store.edit(ctx.me, p['id'], 'state', PACKAGE_DONE, verb=MARKED_DONE)
+    return 'Package %s is done (version %d): it is kept as history and is not taken again.' % (p['name'], n), None
+
+
+def v_package_close(ctx, a):
+    _need_planner(ctx, 'package close')
+    _require_planning(ctx, 'closes a package')
+    p = _package(ctx, a['name'])
+    if p['state'] == PACKAGE_CLOSED:
+        raise Refused('Package %s is closed already: rs-track package list shows each package\'s state.' % p['name'])
+    h = holder(ctx.store, p['id'])
+    if h is not None and alive(h):
+        raise Refused('Package %s is held by a live session, %s; it can be closed once that session gives it back '
+                      '(rs-track release) or ends.' % (p['name'], _session_words(h)))
+    n = ctx.store.edit(ctx.me, p['id'], 'state', PACKAGE_CLOSED, verb=CLOSED)
+    return 'Package %s is closed (version %d): it is kept as history.' % (p['name'], n), None
+
+
+def package_rows(store):
+    """Each package with its state and its holder: (package row, holder row or None, holder alive)."""
+    holders = {h['holds_id']: h for h in store.holders()}
+    out = []
+    for p in store.scopes(PACKAGE_KIND):
+        h = holders.get(p['id'])
+        out.append((p, h, h is not None and alive(h)))
+    return out
+
+
+def v_package_list(ctx, a):
+    rows = package_rows(ctx.store)
+    if a.get('json'):
+        ctx.quiet = True
+        return json.dumps({'packages': [
+            {'name': p['name'], 'state': p['state'],
+             'holder': {'session': h['runtime_id'], 'runtime': h['runtime'], 'alive': live} if h else None}
+            for p, h, live in rows]}, indent=2, sort_keys=True), None
+    if not rows:
+        return 'No packages yet: the planning session adds them (rs-track package add).', None
+    return '\n'.join('%s %s: %s; %s' % (ctx.store.handle(p['id']), p['name'], p['state'],
+                                         'held by %s' % _session_words(h) if live else 'free')
+                     for p, h, live in rows), None
+
+
+# ------------------------------------------------------------------ jobs
+
+def _job(ctx, handle):
+    m = JOB_HANDLE.fullmatch(handle)
+    for j in ctx.store.jobs() if m else ():
+        if j['data']['number'] == int(m.group(1)):
+            return j
+    raise Refused('There is no job %s: rs-track job list --all lists every job by its handle (j1).' % handle)
+
+
+def _cmdline(pid):
+    try:
+        with open('/proc/%d/cmdline' % pid, 'rb') as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def job_state(job):
+    """A job's state at this moment: done when marked; running while its pid has the command line it was added
+    with; otherwise ended when its log is a readable regular file, else gone."""
+    d = job['data']
+    if job['state'] == DONE:
+        return DONE
+    cmd = _cmdline(d['pid'])
+    if cmd and hashlib.sha256(cmd).hexdigest() == d['cmdline_sha256']:
+        return JOB_RUNNING
+    return JOB_ENDED if readable_file(d['log']) else JOB_GONE
+
+
+def readable_file(path):
+    """Whether `path` is a regular file this process can open, opened as `read_regular` opens it and read not at all."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode)
+    finally:
+        os.close(fd)
+
+
+def job_scope(store, session):
+    """Whose jobs a caller sees: the planning session's and the user's, every job (None); a session's or a helper's,
+    those of what its session holds (or of its last package when it holds nothing)."""
+    if session is None or is_planning(store, session):
+        return None
+    return session['holds_id'] or session['scope_id']
+
+
+def job_lines(store, jobs):
+    out = []
+    for j in jobs:
+        d = j['data']
+        out.append('j%d %s: %s' % (d['number'], job_state(j), j['name']))
+        out.append('  log: %s' % d['log'])
+        if d.get('expect_end'):
+            out.append('  expected at its end: %s' % d['expect_end'])
+        by = store.worker(j['parent_id'])
+        out.append('  pid %d, added by %s at %s' % (d['pid'], by['name'], j['started_at']))
+    return out
+
+
+def v_job_add(ctx, a):
+    name, log = a['name'].strip(), a['log']
+    if not name:
+        raise Refused('A job needs a name: what the run is, in a few words, as --name <text>.')
+    if not log.strip():
+        raise Refused('A job needs its log: the file the run writes its output to, as --log <path>.')
+    cmd = _cmdline(a['pid'])
+    if cmd is None:
+        raise Refused('No process %d is running: add a run while it is still going, by the process id of the run '
+                      'itself (ps shows it), as rs-track job add --pid <n> --log <path> --name <text>.' % a['pid'])
+    if not cmd:
+        raise Refused('Process %d has no command line (a kernel thread, or a process that has already ended): give the '
+                      'process id of the run itself, as rs-track job add --pid <n>.' % a['pid'])
+    path = Path(log)
+    if not path.is_absolute():
+        if not ctx.cwd:
+            raise Refused('The log %s is a relative path and this call names no folder: give its full path, as --log '
+                          '<path>.' % path)
+        path = Path(ctx.cwd) / path
+    data = {'pid': a['pid'], 'cmdline_sha256': hashlib.sha256(cmd).hexdigest(), 'log': str(path)}
+    if a.get('expect-end', '').strip():
+        data['expect_end'] = a['expect-end']
+    ctx.store.define_kind(JOB_KIND, 'worker', JOB_KIND_WORDS)
+    j = ctx.store.add_job(ctx.me, ctx.scope, JOB_KIND, name.split('\n')[0], data)
+    handle = 'j%d' % j['data']['number']
+    return ('%s added: a running job. rs-track job list shows its state; rs-track job done %s marks it handled.'
+            % (handle, handle)), handle
+
+
+def v_job_list(ctx, a):
+    jobs = ctx.store.jobs(job_scope(ctx.store, ctx.session))
+    shown = jobs if a.get('all') else [j for j in jobs if j['state'] != DONE]
+    if not shown:
+        return ('No jobs.' if a.get('all') or not jobs
+                else 'No jobs that are not done (rs-track job list --all lists them all).'), None
+    return '\n'.join(job_lines(ctx.store, shown)), None
+
+
+def v_job_done(ctx, a):
+    j = _job(ctx, a['handle'])
+    if j['state'] == DONE:
+        raise Refused('%s was marked done at %s already: rs-track job list --all shows it.' % (a['handle'], j['ended_at']))
+    ctx.store.update_worker(j['id'], state=DONE, ended=True)
+    return '%s marked done; it is no longer listed at a session\'s start.' % a['handle'], None
+
+
+# ------------------------------------------------------------------ earned skills (their files: skills.py)
+#
+# The verbs run inside the call's transaction, so the store's lock keeps one skill verb at a time; they write files
+# only, never a row.
+
+def _skill_source(ctx, given, what, option):
+    """(the path, the bytes) of a file the caller names for a skill, read against the caller's folder as a figure is:
+    opened without waiting and read only when it is a regular file."""
+    p = Path(given)
+    if not p.is_absolute():
+        if not ctx.cwd:
+            raise Refused('%s %s is a relative path and this call names no folder to read it from: give its full path, '
+                          'as %s <path>.' % (what, p, option))
+        p = Path(ctx.cwd) / p
+    try:
+        return p, read_regular(p)
+    except (OSError, ValueError) as e:
+        raise Refused('%s %s could not be read (%s): give the path of a file, as %s <path>.'
+                      % (what, p, e.strerror if isinstance(e, OSError) else e, option)) from None
+
+
+def v_skill_propose(ctx, a):
+    name = skills.skill_name(a['name'])
+    path, raw = _skill_source(ctx, a['body'], 'The skill\'s instructions file', '--body')
+    try:
+        body = raw.decode('utf-8')
+    except ValueError:
+        raise Refused('The skill\'s instructions file %s is not UTF-8 text: give the path of a text file, as --body '
+                      '<path>.' % path) from None
+    extras = []
+    for given in a.get('file', []):
+        skills.check_file_name(given, Path(given).name)
+        p, content = _skill_source(ctx, given, 'The skill file', '--file')
+        if p.is_symlink():
+            raise Refused('%s is a link: a skill\'s other file is a regular file, given by its own path.' % given)
+        extras.append((p.name, content))
+    return skills.propose(ctx.store.data_dir, name, a.get('description'), body, extras), None
+
+
+def v_skill_used(ctx, a):
+    return skills.used(ctx.store.data_dir, skills.skill_name(a['name']), bool(a.get('ok')), bool(a.get('failed')),
+                       a.get('note')), None
+
+
+def v_skill_promote(ctx, a):
+    return skills.promote(ctx.store.data_dir, skills.skill_name(a['name'])), None
+
+
+def v_skill_retire(ctx, a):
+    return skills.retire(ctx.store.data_dir, skills.skill_name(a['name']), a.get('reason')), None
+
+
+def v_skill_sync(ctx, a):
+    return skills.sync(ctx.store.data_dir), None
+
+
+def v_skill_list(ctx, a):
+    return skills.listing(ctx.store.data_dir), None
+
+
 NAME = Arg('name', OPTION, 'the short name shown for it (default: the first line of the text)', meta='text')
 REASON = Arg('reason', OPTION, 'why', required=True, meta='text')
 HANDLE = Arg('handle', WORD, 'the handle of the piece (w12)', required=True)
+SKILL_NAME_ARG = Arg('name', WORD, "the skill's name: lowercase letters, digits and single hyphens (earned- is put "
+                                   'in front)', required=True)
 
 VERBS = [
     Verb('add finding', [
@@ -811,31 +1557,333 @@ VERBS = [
         Arg('question', OPTION, 'only pieces made for this question', meta='handle'),
         Arg('all', SWITCH, 'every type (without filters: major findings, reports and questions)'),
         Arg('words', WORDS, 'words the name or the text holds', meta='word'),
-    ], ANYONE, v_search, 'Find pieces by words and filters.'),
-    Verb('show', [HANDLE], ANYONE, v_show, 'Show a piece with its package, question, relations and history.'),
+    ], ANYONE, v_search, 'Find pieces by words and filters.', holds=False),
+    Verb('show', [HANDLE], ANYONE, v_show, 'Show a piece with its package, question, relations and history.', holds=False),
     Verb('restore', [
         HANDLE,
         Arg('version', OPTION, 'the number of the version, as show prints it', required=True, type=int, meta='n'),
     ], ANYONE, v_restore, 'Put an earlier version of a text back.'),
-    Verb('backup', [], ANYONE, v_backup, 'Write a copy of the record.'),
-    Verb('restart', [], ANYONE, v_restart, 'Restart the tracking service; the same record is served again.'),
-    Verb('help', [Arg('verb', WORDS, 'a verb', meta='verb')], ANYONE, v_help, 'Show this text, or the words of one verb.'),
+    Verb('backup', [], ANYONE, v_backup, 'Write a copy of the record.', holds=False),
+    Verb('restart', [], ANYONE, v_restart, 'Restart the tracking service; the same record is served again.', holds=False),
+    Verb('help', [Arg('verb', WORDS, 'a verb', meta='verb')], ANYONE, v_help, 'Show this text, or the words of one verb.',
+         holds=False),
+    Verb('start', [], (SESSION, HELPER), v_start,
+         "Print what the session holds and works with, as its start tells it, in full.", holds=False),
+    Verb('plan', [], (SESSION,), v_plan, 'Take the project to plan its packages (the planner on).', holds=False),
+    Verb('take', [Arg('package', WORD, 'the package (with the planner off: none, the project is taken)')],
+         (SESSION,), v_take, 'Take a package to work in it, or, with the planner off, the project.', holds=False),
+    Verb('release', [], (SESSION,), v_release, 'Give back what the session holds (with a report of what it raised).',
+         holds=False),
+    Verb('report', [
+        Arg('headline', OPTION, 'what was found, in one sentence (a first report may leave it out when there is a '
+                                'current report to carry it over from)', meta='text'),
+        Arg('context', OPTION, 'what was asked and how it was looked at (carried over as the headline is)', meta='text'),
+        Arg('unsure', OPTION, 'what is not settled (carried over as the headline is)', meta='text'),
+    ], (SESSION,), v_report, "Write the session's report in what it holds; its major findings become its bullets."),
+    Verb('package add', [
+        Arg('name', WORD, 'the package\'s name: letters, digits, - and _, a letter or digit first', required=True),
+        Arg('charter', OPTION, 'the charter draft: ## Questions, ## Data, ## Out of scope', required=True, meta='path'),
+    ], (SESSION,), v_package_add, 'Add a package with its charter (the planning session).'),
+    Verb('package charter', [
+        Arg('name', WORD, 'the package', required=True),
+        Arg('charter', OPTION, 'the new charter draft', required=True, meta='path'),
+    ], (SESSION,), v_package_charter, "Change a package's charter (the planning session)."),
+    Verb('package done', [Arg('name', WORD, 'the package', required=True)], (SESSION,), v_package_done,
+         'Mark a package done (its own session or the planning session).'),
+    Verb('package close', [Arg('name', WORD, 'the package', required=True)], (SESSION,), v_package_close,
+         'Close a package nobody works in (the planning session).'),
+    Verb('package list', [Arg('json', SWITCH, 'as JSON')], ANYONE, v_package_list,
+         'List the packages with their state and who holds them.', holds=False),
+    Verb('job add', [
+        Arg('pid', OPTION, 'the process id of the run', required=True, type=int, meta='n'),
+        Arg('log', OPTION, 'the file the run writes its output to (a relative path is read from your folder)',
+            required=True, meta='path'),
+        Arg('name', OPTION, 'what the run is, in a few words', required=True, meta='text'),
+        Arg('expect-end', OPTION, 'what is expected at its end', meta='text'),
+    ], (SESSION, HELPER), v_job_add, 'Add a run left going as a job of your package (j1).'),
+    Verb('job list', [Arg('all', SWITCH, 'the jobs marked done too')], ANYONE, v_job_list,
+         "List the jobs of your package with their state now.", holds=False),
+    Verb('job done', [Arg('handle', WORD, 'the job (j1)', required=True)], (SESSION, HELPER), v_job_done,
+         'Mark a job handled.'),
+    Verb('skill propose', [
+        SKILL_NAME_ARG,
+        Arg('description', OPTION, 'when an agent should use it, in one line', meta='text'),
+        Arg('body', OPTION, "a file holding the skill's instructions (a relative path is read from your folder)",
+            required=True, meta='path'),
+        Arg('file', OPTION, 'another file the skill uses; may be given more than once', repeat=True, meta='path'),
+    ], ANYONE, v_skill_propose, 'Propose an earned skill, or change a candidate; no agent loads it yet.'),
+    Verb('skill used', [
+        SKILL_NAME_ARG,
+        Arg('ok', SWITCH, 'the use went well'),
+        Arg('failed', SWITCH, 'the use failed'),
+        Arg('note', OPTION, 'what happened', meta='text'),
+    ], ANYONE, v_skill_used, 'Log a use of an earned skill.'),
+    Verb('skill promote', [SKILL_NAME_ARG], ANYONE, v_skill_promote,
+         "Make a candidate active after a use that went well: it is copied into the agents' skill folders."),
+    Verb('skill retire', [SKILL_NAME_ARG, Arg('reason', OPTION, 'why', meta='text')], ANYONE, v_skill_retire,
+         "Take an active skill back to the candidates, out of the agents' skill folders."),
+    Verb('skill sync', [], ANYONE, v_skill_sync, "Copy the active skills into the agents' skill folders.", holds=False),
+    Verb('skill list', [], ANYONE, v_skill_list, 'List the earned skills with their uses.', holds=False),
 ]
 
 
 # ------------------------------------------------------------------ the service
 
+# ------------------------------------------------------------------ what a session starts with
+
+START_DECIDED = 'start_decided'     # on a session's row (data): the start's decision was made for it
+
+
+def parse_role(raw):
+    """The role RS_TRACK_ROLE names: None, ('plan', None) or ('work', package)."""
+    if not raw:
+        return None
+    if raw == 'plan':
+        return ('plan', None)
+    if raw.startswith('work:') and PACKAGE_NAME.fullmatch(raw[len('work:'):]):
+        return ('work', raw[len('work:'):])
+    raise Refused('%s is set to %r, which is no role a session-role shortcut sets (plan, or work:<package>). Start the '
+                  'agent without %s.' % (ROLE_VARIABLE, raw, ROLE_VARIABLE))
+
+
+def current_report(store, scope_id):
+    """The current report of a package or of the project: (the report's piece, the number of its latest `reported`
+    event), or None when it has none. It is the report there whose latest `reported` event is the newest; a line
+    appended to a report, or any other version of it, is not such an event."""
+    reported = store.events(REPORTED, scope_id=scope_id, type='report')
+    if not reported:
+        return None
+    return store.piece(reported[-1]['work_id']), reported[-1]['number']
+
+
+def counts_words(counts):
+    words = []
+    for key, what in ((PACKAGE_DONE, 'done'), (PACKAGE_CLOSED, 'closed'), ('held', 'held by another live session')):
+        n = counts[key]
+        if n:
+            words.append('%d package%s %s' % (n, '' if n == 1 else 's', what) if not words else '%d %s' % (n, what))
+    return ', '.join(words) if words else 'no packages yet'
+
+
+class StartText:
+    """The text a session is told at its start (and by `rs-track start`), made of parts, and the line the user sees.
+
+    A work session (holding a package, or the project with the planner off): what it holds, the charter, the current
+    report, the open decisions, the jobs not marked done, what changed since the report. The planning session: what
+    it is, the project's current report, the packages, the open questions and decisions of the whole project, what
+    changed since the project's report. A session that holds nothing: what to take, and the packages.
+    """
+
+    def __init__(self, service, session, planner, role, note, limit=None):
+        self.s, self.session, self.planner, self.role, self.note = service.store, session, planner, role, note
+        self.service = service
+        self.limit = limit      # the start's text is cut to it: "what changed" is formatted only while it fits
+
+    def make(self):
+        s, held = self.s, self.session['holds_id']
+        parts = [START_FIRST_LINE]
+        if held is None:
+            line, head = self.unheld()
+            parts += [head, self.note]
+            if self.planner:
+                parts.append(self.packages())
+        elif is_planning(s, self.session):
+            line = 'Planning session.'
+            report_text, since = self.report(held)
+            parts += [self.planning_head(), report_text, self.packages(), self.open_pieces('question', QUESTION_OPEN, None),
+                      self.open_pieces('decision', DECISION_OPEN, None)]
+            parts.append(self.changes(None, since, self.room(parts)))
+        else:
+            piece = s.piece(held)
+            what = 'the project' if piece['kind'] == PROJECT_KIND else 'package %s' % piece['name']
+            line = 'Work session on %s.' % what
+            report_text, since = self.report(held)
+            parts += [self.work_head(piece, what), self.note, self.charter(piece), report_text,
+                      self.unreported(held, piece, since), self.open_pieces('decision', DECISION_OPEN, held), self.jobs(held)]
+            parts.append(self.changes(held, since, self.room(parts)))
+        return line, '\n\n'.join(p for p in parts if p) + '\n'
+
+    def unheld(self):
+        """(line, head) for a session that holds nothing."""
+        if self.role is not None:
+            if self.role[0] == 'plan':
+                return ('Planning session: rs-track plan takes the project.',
+                        '## This session holds nothing yet\nThis session was started as the planning session: its first '
+                        'prompt takes the project (rs-track plan); this start took nothing.')
+            name = self.role[1]
+            return ('Work session on package %s: rs-track take %s takes it.' % (name, name),
+                    '## This session holds nothing yet\nThis session was started as the work session of package %s: its '
+                    'first prompt takes it (rs-track take %s); this start took nothing.' % (name, name))
+        if not self.planner:
+            h = holder(self.s, self.s.project())
+            if h is not None and h['id'] != self.session['id'] and alive(h):
+                return ('Another live session holds the project; this session records nothing until it is given back.',
+                        '## This session holds nothing\nAnother live session, %s, holds the project, and one session at a '
+                        'time records into it: this session and its helpers can read (rs-track search, rs-track show) '
+                        'but record nothing. Once that session gives the project back (rs-track release) or ends, '
+                        'rs-track take takes it.' % _session_words(h))
+            return ('This session holds nothing.',
+                    '## This session holds nothing\nIt records nothing until it holds the project: rs-track take takes it.')
+        free, counts = self.service._free(self.session, None)
+        if free:
+            names = ', '.join(p['name'] for p in free)
+            return ('Work session: %d package%s open and free (%s); the agent will ask which one to take.'
+                    % (len(free), ' is' if len(free) == 1 else 's are', names),
+                    '## This session holds no package yet\nThis project works in packages, and this session is a work '
+                    'session that holds none yet, so it records nothing. Open and free: %s. Ask the user which one to '
+                    'take, then run rs-track take <package>. This session plans only when the user asks it to (rs-track '
+                    'plan).' % names)
+        return ('Nothing to work on: %s.' % counts_words(counts),
+                '## This session holds no package yet\nNothing to work on: %s. Tell the user so; planning packages is '
+                'theirs to start (rs-track plan in this session when they ask for it).' % counts_words(counts))
+
+    def planning_head(self):
+        return ('## This session plans\nThis session is the planning session: it holds the project. Define the task with '
+                'the user and write the packages and their charters with rs-track package add, package charter, package '
+                'done and package close. rs-track release gives the project back.')
+
+    def work_head(self, piece, what):
+        if piece['kind'] == PROJECT_KIND:
+            return ('## This session holds the project\nWhat this session and its helpers record goes into the project, '
+                    'one session at a time: another session reads but records nothing until this one gives the project '
+                    'back (rs-track release) or ends.')
+        return ('## This session works in %s\nWhat this session and its helpers record goes into %s. Work only inside '
+                'its charter, and bring an idea outside it to the user as a suggestion. rs-track release gives it back.'
+                % (what, what))
+
+    def charter(self, piece):
+        """A package's charter; the project's only when it has one (with the planner off it never has)."""
+        text = piece['data'].get('charter')
+        if not text and piece['kind'] == PROJECT_KIND:
+            return None
+        return '## The charter\n%s' % (text.strip() if text else 'None was written.')
+
+    def report(self, scope_id):
+        """(the part on the current report, the event after which "what changed" starts)."""
+        found = current_report(self.s, scope_id)
+        if found is None:
+            return '## The current report\nThere is no report here yet.', 0
+        piece, since = found
+        d = piece['data']
+        lines = ['## The current report',
+                 '%s, written by %s. A first rs-track report here carries over each field it leaves out.'
+                 % (piece['handle'], _runtime_words(self.s.worker(piece['made_by']))),
+                 'Headline: %s' % d['headline'], 'Context: %s' % d['context'],
+                 'Not settled: %s' % (d.get('unsure') or 'nothing written'), 'Bullets:']
+        bullets = [r['other'] for r in self.s.relations(piece['id'])
+                   if r['direction'] == 'out' and r['relation'] == 'includes']
+        for o in bullets:
+            f = self.s.piece(o['id'])
+            lines.append('- %s "%s": %s, %s, mark %s' % (f['handle'], f['name'], f['data'].get('level'), f['state'],
+                                                         f['data'].get('mark') or 'none'))
+        if not bullets:
+            lines.append('None (no major finding was here when it was written).')
+        return '\n'.join(lines), since
+
+    def unreported(self, scope_id, piece, since):
+        """The note when the session that held this before this one raised findings here, since it took it, that
+        are newer than the current report (`since`, its latest `reported` event): it ended, or its process ended,
+        without giving it back by rs-track release. A report written here since then covers them."""
+        took = [e for e in self.s.events(TOOK, work_id=scope_id) if e['session_id'] != self.session['id']]
+        if not took:
+            return None
+        raised = self.s.events(RAISED, session_id=took[-1]['session_id'], scope_id=scope_id, type='finding',
+                               after=max(took[-1]['number'], since))
+        if not raised:
+            return None
+        what = 'the project' if piece['kind'] == PROJECT_KIND else 'package %s' % piece['name']
+        them = 'it' if len(raised) == 1 else 'them'
+        return ('## Not in a report\nThe session that held %s before this one, %s, raised %s here and gave %s back '
+                'without a report written after %s, so the current report does not cover %s. This session\'s report '
+                'does: rs-track report writes it, with the major findings as its bullets.'
+                % (what, _runtime_words(self.s.worker(took[-1]['session_id'])), _findings_words(raised),
+                   'the project' if piece['kind'] == PROJECT_KIND else 'the package', them, them))
+
+    def packages(self):
+        lines = ['## Packages']
+        rows = package_rows(self.s)
+        if not rows:
+            lines.append('None yet: the planning session adds them (rs-track package add).')
+        for p, h, live in rows:
+            found = current_report(self.s, p['id'])
+            lines.append('- %s: %s; %s; its report: %s' % (
+                p['name'], p['state'], 'held by %s' % _session_words(h) if live else 'free',
+                found[0]['data']['headline'] if found else 'none yet'))
+        return '\n'.join(lines)
+
+    def open_pieces(self, type, state, scope_id):
+        rows = self.s.search(type=type, state=state, scope=scope_id)
+        title = {'question': '## Open questions', 'decision': '## Open decisions'}[type]
+        return '\n'.join([title] + ([_summary_line(r) for r in rows] or ['None.']))
+
+    def jobs(self, scope_id):
+        jobs = [j for j in self.s.jobs(scope_id) if j['state'] != DONE]
+        return '\n'.join(['## Jobs not marked done'] + (job_lines(self.s, jobs) or ['None.']))
+
+    def room(self, parts):
+        """The characters left for the last part under the limit, after `parts`; None without a limit."""
+        if self.limit is None:
+            return None
+        return self.limit - utf16_len('\n\n'.join(p for p in parts if p) + '\n\n' + '\n')
+
+    def changes(self, scope_id, since, room=None):
+        """What others changed after the current report (`since`, its latest `reported` event); this session's own
+        events are left out. With no report there is nothing to count from. Within `room` (the start's cut), the
+        events are read and formatted, oldest first, only while their lines fit; the rest are counted."""
+        if not since:
+            return '## What changed\nNo report has been written here yet, so there is nothing to count changes from.'
+        head = '## What changed since the report'
+        if room is None:
+            events = self.s.changes_since(since, not_by=self.session['id'], scope=scope_id)
+            lines = [_change_line(self.s, e) for e in events] or ['Nothing.']
+            return '\n'.join([head] + lines)
+        lines, used = [], utf16_len(head)
+        events = self.s.changes_one_by_one(since, not_by=self.session['id'], scope=scope_id)
+        for e in events:
+            line = _change_line(self.s, e)
+            if used + 1 + utf16_len(line) > room:
+                break
+            lines.append(line)
+            used += 1 + utf16_len(line)
+        else:
+            return '\n'.join([head] + (lines or ['Nothing.']))
+        events.close()
+        more = self.s.count_changes(since, not_by=self.session['id'], scope=scope_id) - len(lines)
+        while lines and used + 1 + utf16_len(START_MORE_LINE % more) > room:
+            used -= 1 + utf16_len(lines.pop())
+            more += 1
+        return '\n'.join([head] + lines + [START_MORE_LINE % more])
+
+
 def _answer(exit, text, handle=None, changes=()):
     return {'exit': exit, 'text': text, 'handle': handle, 'changes': list(changes)}
 
 
-def _change_line(e):
+def actor_words(store, worker_id):
+    """Who did something, in words that tell a reader who that was: the user; a session by its kind and what it works
+    on, with its runtime and id; a helper by its session."""
+    w = store.worker(worker_id)
+    if w['mode'] == 'researcher':
+        return 'the user'
+    if w['mode'] == 'subagent':
+        return 'a helper of %s' % actor_words(store, w['parent_id'])
+    if w['mode'] != 'session':
+        return w['name']
+    if w['kind'] == PLANNING_KIND:
+        who = 'the planning session'
+    else:
+        p = store.piece(w['holds_id'] or w['scope_id'])
+        who = 'the work session on %s' % ('the project' if p['kind'] == PROJECT_KIND else 'package %s' % p['name'])
+    return '%s (%s)' % (who, _runtime_words(w))
+
+
+def _change_line(store, e):
     line = '  %s %s "%s": %s' % (e['handle'] or '-', e['type'] or '', e['name'] or '', e['verb'])
     if e['verb'] in LINK_VERBS:
         line += ' %s' % _link_words(e)
     elif e['field']:
         line += ' ' + e['field']
-    return line + ' by %s' % e['actor_name']
+    return line + ' by %s' % actor_words(store, e['actor_id'])
 
 
 FAILED_TEXT = ('The tracking service hit an error of its own, and nothing of this call was kept. '
@@ -926,9 +1974,10 @@ class Service:
     helper ended; the service keeps its row's state, last message and brief, and saves its file when it ended.
     """
 
-    def __init__(self, store, restart):
+    def __init__(self, store, restart, record):
         self.store = store
         self.restart = restart      # ends the service as SIGTERM does (`rs-track restart`)
+        self.record = record        # the project's record: whether the project works in packages
         self.saver = Saver(store)
 
     def _session(self, runtime, runtime_id):
@@ -997,25 +2046,163 @@ class Service:
         except Unreadable as e:
             raise Refused('The tracking service cannot tell whose call this is: %s' % e.sentence) from None
 
-    def call(self, words, cwd=None, env=None):
-        """One call: returns the answer as a dict (exit, text, handle, changes)."""
+    # -------------------------------------------------------------- what a session holds
+
+    def _agent(self, session, worker, env, pid):
+        """The session's agent process, read before the call's transaction: (pid, start time) or None, the sentence
+        why it cannot be told, and whether it was found from the call (to be kept on the session's row). The row's,
+        kept at the session's start, comes first; a row without one has it found from the call (a pi helper's call
+        cannot tell its session's process, so only the session's own calls are used under pi)."""
+        d = json.loads(session['data']) if isinstance(session['data'], str) else session['data']
+        if isinstance(d.get('pid'), int):
+            if d.get('pid_start') is not None and process_start(d['pid']) == d['pid_start']:
+                return (d['pid'], d['pid_start']), None, False
+            return None, ('The agent process this session\'s start recorded (process %d) is not running, so this '
+                          'session cannot hold anything. Start the session again: its start records its process.'
+                          % d['pid']), False
+        try:
+            if session['runtime'] == 'pi' and worker['id'] != session['id']:
+                raise Refused('This pi session\'s agent process is not known yet, and a helper\'s call cannot tell it: '
+                              'the session itself runs the call (rs-track start, from its own shell tool).')
+            return agent_from_call(session['runtime'], env or {}, pid, session['runtime_id']), None, True
+        except Refused as e:
+            return None, e.sentence, False
+
+    def _inherit(self, session, agent):
+        """The same agent process under a new session id keeps what it held: when this session holds nothing and
+        another session row with the same live process holds something, the hold moves here (cleared on the old row
+        first), with a `took` event, and this row names the earlier one as the session it continues."""
+        s = self.store
+        if session['holds_id'] or agent is None or agent[1] is None:
+            return session
+        for h in s.holders():
+            if h['id'] != session['id'] and h['mode'] == 'session' and same_agent(h, agent):
+                held = h['holds_id']
+                s.set_hold(h['id'], None)
+                row = s.set_hold(session['id'], held, kind=h['kind'], name=h['name'], continues_id=h['id'])
+                s.add_event(session['id'], TOOK, held)
+                return row
+        return session
+
+    def _arrive(self, session, agent, found):
+        """A session's (or its helper's) call, inside the call's transaction, before the verb: the agent process found
+        from the call is kept on the row, and an earlier session of the same process hands its hold on. Returns the
+        session's row."""
+        s = self.store
+        if found:
+            s.update_worker(session['id'], data={'pid': agent[0], 'pid_start': agent[1]})
+        session = self._inherit(s.worker(session['id']), agent)
+        return session
+
+    def start(self, session, agent, no_agent, role):
+        """What a session starts with: decides what it holds, then makes its text. Returns (the line for the user,
+        the whole text). Inside the caller's transaction.
+
+        What this agent process already holds, it keeps. A start that names a role takes nothing. Otherwise, with
+        the planner on, the only free open package is taken (several are listed, none is "nothing to work on"),
+        and the project never; with the planner off, the project is taken when no other live session holds it.
+        """
+        s = self.store
+        role = parse_role(role)
+        planner = planner_on(self.record)
+        session = self._inherit(s.worker(session['id']), agent)
+        note = None
+        if not session['holds_id'] and role is None:
+            if planner:
+                free, _counts = self._free(session, agent)
+                if len(free) == 1:
+                    try:
+                        session = take(s, session, free[0]['id'], SESSION_KIND, agent, no_agent)
+                    except Refused as e:
+                        note = 'This session\'s start tried to take package %s and could not: %s' % (free[0]['name'], e.sentence)
+            else:
+                h = holder(s, s.project())
+                if h is None or h['id'] == session['id'] or not alive(h) or same_agent(h, agent):
+                    try:
+                        session = take(s, session, s.project(), SESSION_KIND, agent, no_agent)
+                    except Refused as e:
+                        note = 'This session\'s start tried to take the project and could not: %s' % e.sentence
+        s.update_worker(session['id'], data={START_DECIDED: True})
+        return StartText(self, s.worker(session['id']), planner, role, note, START_TEXT_LIMIT).make()
+
+    def _free(self, session, agent):
+        """The open packages no other live session holds, and how many of the others are done, closed or held."""
+        free, counts = [], {PACKAGE_DONE: 0, PACKAGE_CLOSED: 0, 'held': 0}
+        for p, h, live in package_rows(self.store):
+            if p['state'] != PACKAGE_OPEN:
+                counts[p['state']] += 1
+            elif h is not None and live and h['id'] != session['id'] and not same_agent(h, agent):
+                counts['held'] += 1
+            else:
+                free.append(p)
+        return free, counts
+
+    def _check_hold(self, ctx, verb):
+        """The refusal of a recording or changing verb for a session that holds nothing (and for its helpers), and
+        for one whose package is closed. The user is never refused here."""
+        if not verb.holds or ctx.session is None:
+            return
+        who = 'This session' if ctx.role == SESSION else 'This helper\'s session'
+        if ctx.scope is None:
+            raise Refused('%s holds nothing, so it records nothing, and neither do its helpers: %s%s'
+                          % (who, self._what_to_take(ctx.session, ctx.agent),
+                             '' if ctx.role == SESSION else ' ' + INSTEAD[HELPER]))
+        p = self.store.piece(ctx.scope)
+        if p['kind'] == PACKAGE_KIND and p['state'] == PACKAGE_CLOSED:
+            raise Refused('Package %s is closed: it takes no more records. %s' % (
+                p['name'], 'Give it back with rs-track release, and ask the user what to take next.'
+                if ctx.role == SESSION else INSTEAD[HELPER]))
+
+    def _what_to_take(self, session, agent):
+        if planner_on(self.record):
+            return ('take a package to work in, rs-track take <package> (rs-track package list lists them), or the '
+                    'project to plan, rs-track plan.')
+        h = holder(self.store, self.store.project())
+        if h is not None and h['id'] != session['id'] and alive(h) and not same_agent(h, agent):
+            return ('another live session, %s, holds the project, and one session at a time records into it. Once '
+                    'that session gives it back (rs-track release) or ends, rs-track take takes it.' % _session_words(h))
+        return 'rs-track take takes the project (one session at a time holds it).'
+
+    def _tail_scope(self, ctx):
+        """Where "what others changed" looks: the planning session sees the whole project, packages included; a
+        session or helper what its session holds (or its last package); the user the project."""
+        if ctx.session is None:
+            return ctx.store.project()
+        session = ctx.store.worker(ctx.session['id'])
+        if is_planning(ctx.store, session):
+            return None
+        return session['holds_id'] or session['scope_id']
+
+    def call(self, words, cwd=None, env=None, pid=None):
+        """One call: returns the answer as a dict (exit, text, handle, changes). `pid` is the command's process."""
         try:
             worker = self.caller(env)
             verb = find_verb(words) if words else find_verb(['help'])
             if verb is None:
                 raise WrongWords('There is no verb "%s".' % ' '.join(words[:2]))
             args = parse(verb, words[len(verb.name.split()):] if words else [])
-            ctx = Ctx(self.store, worker, cwd, self.restart)
-            if ctx.role not in verb.who:
+            role = ROLE_OF_MODE[worker['mode']]
+            if role not in verb.who:
                 raise Refused('`rs-track %s` may be run by %s; this call comes from %s. %s'
-                              % (verb.name, _who_words(verb.who), ROLE_WORDS[ctx.role], INSTEAD[ctx.role]))
+                              % (verb.name, _who_words(verb.who), ROLE_WORDS[role], INSTEAD[role]))
+            session = None if role == USER else worker if role == SESSION else self.store.worker(worker['parent_id'])
+            agent, no_agent, found = self._agent(session, worker, env, pid) if session else (None, None, False)
             with self.store.transaction():
+                if session:
+                    session = self._arrive(session, agent, found)
+                    if not json.loads(session['data']).get(START_DECIDED):
+                        self.start(session, agent, no_agent, (env or {}).get(ROLE_VARIABLE))
+                ctx = Ctx(self.store, self.store.worker(worker['id']), cwd, self.restart, service=self, agent=agent,
+                          no_agent=no_agent, env=env)
+                self._check_hold(ctx, verb)
                 seen = self.store.worker(ctx.me)['seen_event']
                 text, handle = verb.fn(ctx, args)
-                changes = self.store.changes_since(seen, not_by=ctx.me, scope=ctx.scope)
-                self.store.set_seen(ctx.me, self.store.latest_event())
+                changes = [] if ctx.quiet else self.store.changes_since(seen, not_by=ctx.me, scope=self._tail_scope(ctx))
+                if not ctx.quiet:
+                    self.store.set_seen(ctx.me, self.store.latest_event())
+                lines = [_change_line(self.store, e) for e in changes]
             if changes:
-                text += '\n\nWhat others changed since your last call:\n' + '\n'.join(_change_line(e) for e in changes)
+                text += '\n\nWhat others changed since your last call:\n' + '\n'.join(lines)
             return _answer(EXIT_DONE, text, handle, changes)
         except WrongWords as e:
             if e.verb is not None:
@@ -1043,8 +2230,7 @@ class Service:
             return _answer(EXIT_WRONG_WORDS, 'The request is not one the tracking service reads: it takes JSON with "words" '
                                              '(a list of texts) and, optionally, "cwd" (a text), "pid" (a number) and '
                                              '"env" (texts by name). Use rs-track.')
-        # `pid` (and CLAUDE_PID in `env`) are carried for a later hold of a package; nothing is stored from them yet.
-        return self.call(req['words'], req.get('cwd'), req.get('env'))
+        return self.call(req['words'], req.get('cwd'), req.get('env'), req.get('pid'))
 
     # -------------------------------------------------------------- events
 
@@ -1068,11 +2254,16 @@ class Service:
         return self.event(ev)
 
     def event(self, ev):
-        """One event, checked already: the answer as a dict (exit, text)."""
+        """One event, checked already: the answer as a dict (exit, text). A session's start answers with the text the
+        session starts with (cut to the limit) and the line for the user (`line`)."""
         handle = {SESSION_START: self._session_start, TURN_START: self._turn_start, TURN_END: self._turn_end,
                   SESSION_END: self._session_end, HELPER_START: self._helper_start, HELPER_END: self._helper_end}
         try:
-            return {'exit': EXIT_DONE, 'text': handle[ev['event']](READERS[ev['runtime']], ev)}
+            out = handle[ev['event']](READERS[ev['runtime']], ev)
+            if isinstance(out, tuple):
+                line, text = out
+                return {'exit': EXIT_DONE, 'text': cut_start_text(text), 'line': line}
+            return {'exit': EXIT_DONE, 'text': out}
         except Unreadable as e:
             return {'exit': EXIT_REFUSED, 'text': 'The %s event was not kept: %s' % (ev['event'], e.sentence)}
         except Refused as e:
@@ -1108,13 +2299,21 @@ class Service:
         for k in ('file', 'cwd', 'pid'):
             if k in ev:
                 data[k] = ev[k]
-        if 'pid' in ev:
-            data['pid_start'] = process_start(ev['pid'])
+        # A start that names no process clears the one an earlier start kept (None removes a field in the merge):
+        # that process is not this start's, and the session's calls then find its process themselves.
+        data['pid_start'] = process_start(ev['pid']) if 'pid' in ev else None
+        data.setdefault('pid', None)
         with self.store.transaction():
             w = self._session(ev['runtime'], ev['session'])
             # A session that starts again (a resume) is running again, with its new process.
-            self.store.update_worker(w['id'], state=RUNNING, ended=False, data=data)
-        return 'session started'
+            w = self.store.update_worker(w['id'], state=RUNNING, ended=False, data=data)
+        # The start's decision and text, in a transaction of their own: a start whose record cannot be read is
+        # refused, and the session's row keeps its start all the same.
+        agent, no_agent, _ = self._agent(w, w, None, None) if isinstance(json.loads(w['data']).get('pid'), int) else (
+            None, 'The start of this session named no agent process, so this session cannot hold anything yet: '
+                  'rs-track take (or rs-track plan) from the session\'s shell takes it.', False)
+        with self.store.transaction():
+            return self.start(w, agent, no_agent, ev.get('role'))
 
     def _turn_start(self, reader, ev):
         with self.store.transaction():
@@ -1151,6 +2350,8 @@ class Service:
         children = self._children(reader, ev, path, ending=True)
         with self.store.transaction():
             w = self._session(ev['runtime'], ev['session'])
+            # An ended session cannot be held back: what it held is given back, without the release's check.
+            give_back(self.store, w)
             self.store.update_worker(w['id'], state=DONE, ended=True, last_message=last,
                                      data={'file': path} if path else None)
             ended, looked = self._keep_children(ev['runtime'], w, children)
@@ -1533,6 +2734,8 @@ def main(argv=None):
     p.add_argument('--data-dir', default=DATA_DIR, help='the folder of the database (default: %(default)s)')
     p.add_argument('--host', default=HOST, help='the address to listen on (default: %(default)s)')
     p.add_argument('--port', type=int, default=PORT, help='the port to listen on; 0 picks a free one (default: %(default)s)')
+    p.add_argument('--record', default=RECORD, help="the project's record, read for its planner switch at each call "
+                                                    'that depends on it (default: %(default)s)')
     a = p.parse_args(argv)
     try:
         store = Store(a.data_dir)
@@ -1542,7 +2745,7 @@ def main(argv=None):
     try:
         server = _Server((a.host, a.port), _Handler)
         stop = threading.Event()
-        server.service = Service(store, restart=stop.set)
+        server.service = Service(store, restart=stop.set, record=a.record)
         server.service.look()       # before the first call: what ended while the service was not running
         signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
         serving = threading.Thread(target=server.serve_forever)

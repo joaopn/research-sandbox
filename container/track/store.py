@@ -429,6 +429,66 @@ class Store:
             w['data'] = json.loads(w['data'])
         return w
 
+    def set_hold(self, worker_id, holds_id, *, kind=None, name=None, continues_id=None):
+        """Set what a session holds (`holds_id` None: nothing). A hold also makes it the session's package
+        (`scope_id`); giving it back leaves `scope_id` as it was. `kind`, `name` and `continues_id` change only
+        when given. The database keeps one holder per piece: a hold that moves is cleared on its old row first."""
+        with self.transaction():
+            sets, params = ['holds_id = ?'], [holds_id]
+            if holds_id is not None:
+                sets.append('scope_id = ?')
+                params.append(holds_id)
+            for column, value in (('kind', kind), ('name', name), ('continues_id', continues_id)):
+                if value is not None:
+                    sets.append('%s = ?' % column)
+                    params.append(value)
+            self._con.execute('UPDATE worker SET %s WHERE id = ?' % ', '.join(sets), params + [worker_id])
+            return self.worker(worker_id)
+
+    def holders(self):
+        """Every worker row that holds something, each as a dict with `data` as a dict."""
+        rows = self._rows('SELECT * FROM worker WHERE holds_id IS NOT NULL ORDER BY started_at')
+        for r in rows:
+            r['data'] = json.loads(r['data'])
+        return rows
+
+    def add_event(self, actor_id, verb, work_id, note=''):
+        """An event of its own on a piece (a take: `took`), with no field changed. Returns its number."""
+        with self.transaction():
+            return self._event(actor_id, verb, work_id, note=note)
+
+    def scopes(self, kind):
+        """The scope rows of a kind (`package`), in the order they were recorded, each with `data` as a dict."""
+        rows = self._rows("SELECT * FROM work WHERE type = 'scope' AND kind = ? ORDER BY rowid", (kind,))
+        for r in rows:
+            r['data'] = json.loads(r['data'])
+        return rows
+
+    def add_job(self, parent_id, scope_id, kind, name, data):
+        """Add a job's worker row (mode `job`, running) launched by `parent_id`, in the package `scope_id`; its
+        `data` gets `number`, the next job number of the project, given here under the store's lock. Returns the row
+        as `find_worker` gives it."""
+        with self.transaction():
+            n = self._con.execute("SELECT coalesce(max(json_extract(data, '$.number')), 0) + 1 FROM worker "
+                                  "WHERE mode = 'job'").fetchone()[0]
+            wid = new_id()
+            self._con.execute("INSERT INTO worker(id, mode, kind, name, state, parent_id, scope_id, started_at, data) "
+                              "VALUES (?, 'job', ?, ?, 'running', ?, ?, ?, ?)",
+                              (wid, kind, name, parent_id, scope_id, _now(), json.dumps(dict(data, number=n))))
+            w = self.worker(wid)
+        w['data'] = json.loads(w['data'])
+        return w
+
+    def jobs(self, scope_id=None):
+        """The job rows (of one package when `scope_id` is given), by number, each with `data` as a dict."""
+        sql, params = "SELECT * FROM worker WHERE mode = 'job'", ()
+        if scope_id is not None:
+            sql, params = sql + ' AND scope_id = ?', (scope_id,)
+        rows = self._rows(sql + " ORDER BY json_extract(data, '$.number')", params)
+        for r in rows:
+            r['data'] = json.loads(r['data'])
+        return rows
+
     def find_session_by_file(self, runtime, path):
         """The session of this runtime whose row keeps `path` as its file (the latest such), as `find_worker` gives
         it, or None."""
@@ -580,6 +640,9 @@ class Store:
         `not_by`: leave out the events this worker did. `scope`: only events on work in that package (or on the
         package itself).
         """
+        return self._events(*self._changes_where(event_number, not_by, scope))
+
+    def _changes_where(self, event_number, not_by, scope):
         where, params = 'WHERE e.id > ?', [event_number]
         if not_by is not None:
             where += ' AND e.actor_id <> ?'
@@ -587,6 +650,37 @@ class Store:
         if scope is not None:
             where += ' AND (w.scope_id = ? OR w.id = ?)'
             params += [scope, scope]
+        return where, params
+
+    def changes_one_by_one(self, event_number, not_by=None, scope=None):
+        """The events `changes_since` gives, read from the database one at a time as the caller takes them: a caller
+        that stops early reads no further. Read inside the caller's own transaction (it holds the store's lock)."""
+        if self._owner != threading.get_ident():
+            raise RuntimeError('changes_one_by_one is read inside a transaction of the caller')
+        where, params = self._changes_where(event_number, not_by, scope)
+        for row in self._con.execute(self._EVENT + where + ' ORDER BY e.id', params):
+            e = dict(zip(self._EVENT_KEYS, row))
+            e['before'] = self._decode(e['type'], e['field'], e['before'])
+            e['after'] = self._decode(e['type'], e['field'], e['after'])
+            yield e
+
+    def count_changes(self, event_number, not_by=None, scope=None):
+        """How many events `changes_since` gives, counted by the database."""
+        where, params = self._changes_where(event_number, not_by, scope)
+        with self.transaction():
+            return self._con.execute('SELECT count(*) FROM event e JOIN worker a ON a.id = e.actor_id '
+                                     'LEFT JOIN work w ON w.id = e.work_id ' + where, params).fetchone()[0]
+
+    def events(self, verb, *, session_id=None, work_id=None, scope_id=None, type=None, after=0):
+        """The events of one verb after event number `after`, in order, as `history` gives them; only those of a
+        session (`session_id`), on one piece (`work_id`), or on pieces of a type (`type`) in a package or the project
+        (`scope_id`), as given."""
+        where, params = 'WHERE e.verb = ? AND e.id > ?', [verb, after]
+        for column, value in (('e.session_id', session_id), ('e.work_id', work_id), ('w.scope_id', scope_id),
+                              ('w.type', type)):
+            if value is not None:
+                where += ' AND %s = ?' % column
+                params.append(value)
         return self._events(where, params)
 
     def search(self, words=(), *, type=None, kind=None, state=None, level=None, tag=None, question=None, scope=None):

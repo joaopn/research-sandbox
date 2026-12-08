@@ -12,10 +12,22 @@
 // - The poster lives at /usr/local/lib/rs/track/rs-track-hook; RS_TRACK_HOOK
 //   names another one (tests, runs outside a project). It honours
 //   RS_TRACK_PORT itself.
-// - The first three moments are posted without waiting. The session's end is
-//   started synchronously and detached (`setsid -f`): pi may already be dying
-//   when its window closes, and a spawn from an asynchronous handler never
-//   happens then (measured for RS's activity recorder, as rs-memory.ts notes).
+// - The session's start is the one post waited for: the service answers it
+//   with what the session holds and works on, and the poster prints
+//   {"line": ..., "text": ...}. The line is shown to the user through pi's
+//   notification; the text is handed to pi as a hidden message before the
+//   agent's first run, and again after every compaction (the start is posted
+//   again then, as Claude Code's start hook runs again after one), as
+//   rs-memory.ts does for the memory tool: a compaction inside a run (or one
+//   pi retries after) is steered in before the next model call, any other is
+//   answered at the next run. The wait is bounded by the poster's own
+//   deadline; when the service does not answer in time the poster fails, the
+//   user is told once that this session's work is not being recorded, and
+//   the session starts without the text.
+// - The turns are posted without waiting. The session's end is started
+//   synchronously and detached (`setsid -f`): pi may already be dying when
+//   its window closes, and a spawn from an asynchronous handler never happens
+//   then (measured for RS's activity recorder, as rs-memory.ts notes).
 // - A post that fails is told once, through pi's notification; it never stops
 //   the agent, and nothing here ever throws into pi.
 // - Helpers are not told from here: the service finds a session's helpers in
@@ -29,6 +41,7 @@
 import { spawn, spawnSync } from "node:child_process";
 
 export const HOOK = "/usr/local/lib/rs/track/rs-track-hook";
+export const MESSAGE_TYPE = "rs-track";
 
 // A child's own file has the shape the service reads a helper's file by:
 // `<session file without its ending>/<run id>/run-<n>/session.jsonl`. pi runs
@@ -51,6 +64,24 @@ export function hookArgs(event: string, session: string, file: string, cwd: stri
 	if (cwd) args.push("--cwd", cwd);
 	args.push("--pid", String(pid));
 	return args;
+}
+
+// The poster's output at a session's start: the line for the user and the
+// text for the model; undefined when it is not the poster's JSON object.
+export function startParts(output: string): { line: string; text: string } | undefined {
+	try {
+		const o = JSON.parse(output);
+		if (o && typeof o === "object" && !Array.isArray(o) && typeof o.text === "string") {
+			return { line: typeof o.line === "string" ? o.line : "", text: o.text };
+		}
+	} catch { /* not the poster's answer */ }
+	return undefined;
+}
+
+// The hidden message a run starts with, or undefined when there is no text.
+export function startMessage(text: string): { customType: string; content: string; display: boolean } | undefined {
+	const t = text.trim();
+	return t ? { customType: MESSAGE_TYPE, content: t, display: false } : undefined;
 }
 
 function text(f: () => unknown): string {
@@ -97,9 +128,55 @@ export default function (pi: any) {
 			tell(ctx, String(e?.message ?? e));
 		}
 	};
-	pi.on("session_start", (_e: any, ctx: any) => post("session-start", ctx));
-	pi.on("agent_start", (_e: any, ctx: any) => post("turn-start", ctx));
-	pi.on("agent_end", (_e: any, ctx: any) => post("turn-end", ctx));
+	// The start, waited for: its text, or undefined when the post failed (told).
+	const started = (ctx: any): string | undefined => {
+		try {
+			if (isChild(ctx)) return undefined;	// a child's start is not a session's: nothing is posted, no text
+			const args = argsFor("session-start", ctx);
+			if (!args) { tell(ctx, "pi gave no session id at session-start"); return undefined; }
+			const r = spawnSync(hook, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+			if (r.error) { tell(ctx, `${hook} could not be started: ${r.error.message}`); return undefined; }
+			if (r.status !== 0) { tell(ctx, r.stderr || `${hook} ended with ${r.status}`); return undefined; }
+			const parts = startParts(r.stdout ?? "");
+			if (!parts) { tell(ctx, `${hook} gave no start text`); return undefined; }
+			if (parts.line) ctx?.ui?.notify?.(parts.line, "info");
+			return parts.text;
+		} catch (e: any) {
+			tell(ctx, String(e?.message ?? e));
+			return undefined;
+		}
+	};
+	let startText: string | undefined = undefined;
+	let pending = false;
+	let inRun = false;
+	pi.on("session_start", (_e: any, ctx: any) => {
+		startText = started(ctx);
+		pending = startText !== undefined;
+	});
+	pi.on("session_compact", (e: any, ctx: any) => {
+		startText = undefined;
+		if (!inRun && e?.willRetry !== true) { pending = true; return; }
+		pending = false;
+		try {
+			const t = started(ctx);
+			const message = t === undefined ? undefined : startMessage(t);
+			if (message) pi.sendMessage(message, { deliverAs: "steer" });
+		} catch { /* never into pi */ }
+	});
+	pi.on("before_agent_start", (_e: any, ctx: any) => {
+		if (!pending) return undefined;
+		pending = false;
+		try {
+			const t = startText !== undefined ? startText : started(ctx);
+			startText = undefined;
+			const message = t === undefined ? undefined : startMessage(t);
+			return message ? { message } : undefined;
+		} catch {
+			return undefined;
+		}
+	});
+	pi.on("agent_start", (_e: any, ctx: any) => { inRun = true; post("turn-start", ctx); });
+	pi.on("agent_end", (_e: any, ctx: any) => { inRun = false; post("turn-end", ctx); });
 	pi.on("session_shutdown", (_e: any, ctx: any) => {
 		try {
 			if (isChild(ctx)) return;
