@@ -1,0 +1,46 @@
+/* timeline.css: the Timeline tab. The chart of days and hours (stacked by group, in the groups' colours of base.css), its legend, the count, the day headers and one line per action: its time, its group's swatch and its words;
+   an opened line's card, framed under it. */
+.tview{padding:8px 14px 40px}
+.tl-legend{display:flex;flex-wrap:wrap;gap:2px 12px;margin:2px 0 4px}
+.tl-lg{font-size:11.5px;color:var(--mute)}
+.tl-swt{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:-1px;align-self:center}
+/* the two drawings (days, hours): side by side, each scaled down alike to share the width (a box grows by its drawing's
+   own width, --w); one above the other on a phone (below) */
+.tl-charts{display:flex;gap:26px;align-items:flex-end}
+.tl-cw{flex:var(--w) 1 0;min-width:0}
+.tl-cw svg{width:100%;height:auto;display:block}
+svg.tl-chart text{font-size:10.5px;fill:var(--mute)}
+svg.tl-chart .tl-ct{font-size:11px;fill:var(--ink);font-weight:600}
+svg.tl-chart .tl-axf{fill:var(--acc);font-weight:600}
+svg.tl-chart .tl-base{stroke:var(--line)}
+svg.tl-chart .tl-hit{fill:transparent}
+svg.tl-chart .tl-bar{cursor:pointer;outline:none}
+svg.tl-chart .tl-bar:hover .tl-hit,svg.tl-chart .tl-bar:focus .tl-hit{fill:var(--panel)}
+svg.tl-chart .tl-bar:focus-visible .tl-hit{stroke:var(--acc)}
+svg.tl-chart .tl-selbg{fill:var(--accbg)}
+.tl-g-find{fill:var(--g-find);background:var(--g-find)}.tl-g-dec{fill:var(--g-dec);background:var(--g-dec)}.tl-g-qst{fill:var(--g-qst);background:var(--g-qst)}
+.tl-g-rec{fill:var(--g-rec);background:var(--g-rec)}.tl-g-lnk{fill:var(--g-lnk);background:var(--g-lnk)}.tl-g-oth{fill:var(--g-oth);background:var(--g-oth)}
+.tl-count{font-size:12px;color:var(--mute);margin-top:8px}
+.tl-stream{border-top:1px solid var(--line);padding-top:2px;margin-top:6px}
+.tl-dh{font-size:12px;color:var(--mute);margin:10px 0 2px;font-weight:600;border-bottom:1px solid var(--line);padding-bottom:2px}
+.tl-row{display:grid;grid-template-columns:12px 40px 10px minmax(0,1fr);gap:8px;align-items:baseline;padding:3px 4px;border-bottom:1px solid var(--line);white-space:nowrap;cursor:pointer}
+.tl-row:hover{background:var(--accbg)}
+.tl-row:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.tl-row.tl-open{background:var(--panel)}
+.tl-row .tl-tw{color:var(--faint)}
+.tl-row .tl-tm{color:var(--mute);font-variant-numeric:tabular-nums;font-size:12px}
+.tl-row .tl-swt{margin:0}
+.tl-row .tl-tt{overflow:hidden;text-overflow:ellipsis}
+.tl-row .vb,.tl-row .fl{color:var(--mute)}
+.tl-det{margin:2px 0 10px 54px;padding:10px 14px;border-left:2px solid var(--acc);background:var(--card);border-radius:0 5px 5px 0;max-width:760px}
+.tl .tl-more{display:block;margin:10px auto}
+.tl>.empty{padding:14px 4px}
+/* a phone: the two drawings one above the other, each scaled to the width; a line takes two rows (its time and swatch, then its words, wrapped); the card under it uses the width */
+@media (max-width:640px){
+  .tview{padding:6px 8px 30px}
+  .tl-charts{flex-direction:column;align-items:stretch;gap:8px}
+  .tl-cw{flex:none}
+  .tl-row{grid-template-columns:12px 40px 10px minmax(0,1fr);white-space:normal}
+  .tl-row .tl-tt{overflow:visible}
+  .tl-det{margin-left:8px;padding:8px 10px}
+}

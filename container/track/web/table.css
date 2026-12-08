@@ -1,0 +1,34 @@
+/* table.css: the Table tab. The strip of types with their counts, the table (its header stays in view while the rows
+   scroll; a click on a header sorts), an opened row's card framed under it, "N more". */
+.tview{padding:8px 14px 40px}
+.tb-kinds{display:flex;flex-wrap:wrap;gap:4px;padding:2px 0 8px;border-bottom:1px solid var(--line)}
+.tb .tb-k{font-size:12px;background:var(--card);padding:1px 8px}
+.tb .tb-k .c{color:var(--faint);font-size:11px}
+.tb .tb-k.tb-on{background:var(--accbg);border-color:var(--acc);color:var(--acc)}
+.tb .tb-k.tb-zero{opacity:.5}
+table.tb-items{width:100%;border-collapse:collapse;table-layout:fixed}
+table.tb-items th{position:sticky;top:-8px;background:var(--bg);text-align:left;font-weight:500;color:var(--mute);font-size:11.5px;padding:4px 6px;border-bottom:1px solid var(--line);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;z-index:1}
+table.tb-items th:focus-visible,.tb-row:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+table.tb-items th.n,table.tb-items td.n{text-align:right}
+table.tb-items td{padding:3px 6px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:top;font-size:12px;color:var(--mute)}
+/* the columns' widths: the name takes what is left */
+.tb-c-kind,.tb-c-outcome{width:110px}.tb-c-state{width:80px}.tb-c-pkg{width:150px}.tb-c-q{width:190px}.tb-c-level{width:60px}
+.tb-c-standing{width:110px}.tb-c-by,.tb-c-parent{width:160px}.tb-c-when{width:64px}.tb-c-n,.tb-c-size{width:72px}
+.tb-c-asked,.tb-c-session{width:190px}.tb-c-on{width:220px}
+.tb-row{cursor:pointer}.tb-row:hover{background:var(--accbg)}.tb-row.tb-open{background:var(--panel)}
+.tb-ct{color:var(--ink)!important;font-size:13px!important}
+.tb-ct .tb-tw{color:var(--faint);display:inline-block;width:12px}
+.tb-needs{color:var(--need)}
+.tb-empty{padding:10px;color:var(--mute)}
+table.tb-items tr.tb-optr>td{white-space:normal;overflow:visible;padding:0 6px;background:var(--bg);color:var(--ink);font-size:13px}
+.rw-op{margin:2px 0 8px 18px;padding:10px 14px;border-left:2px solid var(--acc);background:var(--card);border-radius:0 6px 6px 0;max-width:760px}
+.tb .tb-more{display:block;margin:10px auto}
+/* a narrow window: the table keeps the name, the state or standing and the day; the rest is in the opened card */
+@media (max-width:900px){
+  .tb-c-pkg,.tb-c-q,.tb-c-by,.tb-c-parent,.tb-c-asked,.tb-c-session,.tb-c-on,.tb-c-kind,.tb-c-level,.tb-c-size,.tb-c-n{display:none}
+  /* with columns left out, the fixed layout would still keep their room: the name takes what the others leave */
+  table.tb-items{table-layout:auto}
+  table.tb-items .tb-ct{width:100%;max-width:0}
+  .tview{padding:6px 8px 30px}
+  .rw-op{margin-left:0;padding:8px 10px}
+}

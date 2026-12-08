@@ -7,13 +7,18 @@
 <link rel="icon" href="logo.svg">
 <link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="filter.css">
 </head>
 <body>
 <div id="app"></div>
 <script src="content.js"></script>
 <script src="data.js"></script>
 <script src="shell.js"></script>
-<!-- the views: one script each, after shell.js; each registers itself with SHELL.view({...}) -->
+<!-- after shell.js: the filter the views share, then the views, one script each, in the order of their tabs; each
+     registers itself with SHELL.view({...}) -->
+<script src="filter.js"></script>
+<script src="timeline.js"></script>
+<script src="table.js"></script>
 <script src="sessions.js"></script>
 </body>
 </html>
