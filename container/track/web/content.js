@@ -7,7 +7,20 @@
      foldText(text, ui, key, cls)    a long text: its beginning and "Show all"; ui = {open: {key: true}} says which
                                      folds of a place are open. The button is data-a="tog" data-x="<key>": the view's
                                      act() turns ui.open[key] on or off and draws again.
-     isOpen(ui, key)                 whether a fold is open */
+     isOpen(ui, key)                 whether a fold is open
+     names(html, keep), plain(text)  the handles (w12) in a text shown as their pieces' names (below)
+     cap, plural, bytes              a word with a capital, a word's plural, a size in bytes in words
+     dayKey(time), dayLong(time)     the day of a time where the browser is, as yyyy-mm-dd and as "Monday 8 December"
+     whoName(id)                     what a line calls a worker: its name (what it was asked, cut; "You" for the user)
+     sessionAddress(id)              the address of a session's or a helper's record in the Sessions view, or ''
+     mark(m), standingHTML(id)       the drawing of a state (checked, objected, ...); a finding's standing in words
+     actionHTML(events)              one line in words for the events of one action (the same worker, the same piece,
+                                     the same verb, one after the other): who, what, which piece and the fields
+     card(id, ui)                    everything about one piece or worker, read-only: what an opened line or row shows.
+                                     ui = {open: {key: true}, key}: key is the place (tl:<event>, tb:<piece>); every
+                                     fold of the card has a key that starts with it, so that opening a text in one
+                                     place does not open it in another.
+   Every text an agent or a tool wrote goes in through esc; no id and no handle is put in any text, title or label. */
 var CONTENT = (function () {
   'use strict';
   var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -37,5 +50,287 @@ var CONTENT = (function () {
     return h + '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(last) + '</p>' + btn;
   }
 
-  return { esc: esc, cut: cut, day: day, hm: hm, isOpen: isOpen, para: para, foldText: foldText, FOLD_AT: FOLD_AT };
+
+  /* ---------- handles in a text ---------- */
+  /* A handle is "w" and digits standing as a word of its own, so that a file name or a path holding such a word is
+     left as it is: not after a letter, a digit, "_", "-", ".", "/" or "\" (how2, my-w2, ./w2, /tmp/w2), and not
+     before a letter, a digit, "_", "/" or "\", nor before a "." or "-" that a letter, a digit or "_" follows (w2x,
+     w2/, w2.txt, w2-old.csv); a "w2." that ends a sentence is a handle. */
+  var HANDLE = /(?<![\p{L}\p{N}_.\/\\-])w[0-9]+(?![\p{L}\p{N}_\/\\]|[.-][\p{L}\p{N}_])/gu;
+  /* names(html, keep): html is escaped text, with tags of the page's own; the handles in its text (never inside a
+     tag) become their pieces' names, or, keep on, stay and have the name after them. Escaping turns only & < > " '
+     into entities, and a handle may stand beside each of them alike, so reading the escaped text finds the same
+     handles as reading the text. */
+  function names(html, keep) {
+    return html.split(/(<[^>]*>)/).map(function (part, i) {
+      if (i % 2) return part;
+      return part.replace(HANDLE, function (h) {
+        var p = DB.byHandle(h); if (!p) return h;
+        var chip = '<span class="ref' + (keep ? ' after' : '') + '" title="' + esc(p.kind || p.type) + '">' + esc(p.name) + '</span>';
+        return keep ? h + chip : chip;
+      });
+    }).join('');
+  }
+  /* plain(text): the same replacement as text, no markup: each handle that names a piece becomes the piece's name. For
+     what cannot hold a chip: a title, the record's heading, a step of the path, the link to a helper's session. */
+  function plain(t) {
+    return String(t || '').replace(HANDLE, function (h) { var p = DB.byHandle(h); return p ? p.name : h; });
+  }
+
+  /* ---------- words ---------- */
+  function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
+  function plural(w) { w = String(w || ''); return /(s|x|ch|sh)$/.test(w) ? w + 'es' : /[^aeiou]y$/.test(w) ? w.slice(0, -1) + 'ies' : w + 's'; }
+  function bytes(n) { n = +n || 0; return n < 1000 ? n + ' B' : n < 1e6 ? Math.round(n / 1000) + ' KB' : (n / 1e6).toFixed(1) + ' MB'; }
+  var WDL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  var MONL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  function dayKey(ts) { if (!ts) return ''; var d = ts instanceof Date ? ts : new Date(ts); return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()); }
+  function dayLong(ts) { if (!ts) return ''; var d = ts instanceof Date ? ts : new Date(ts); return WDL[d.getDay()] + ' ' + d.getDate() + ' ' + MONL[d.getMonth()]; }
+
+  /* ---------- workers ---------- */
+  /* A worker's name in a line, a cell or a card's "recorded by": what it was asked, cut. 48 characters: with the verb
+     and the piece's name the line still reads in one row of the Timeline at 1280 px. */
+  var WHO_CUT = 48;
+  function whoName(id) { return cut(plain(DB.name(id)), WHO_CUT); }
+  function sessionAddress(id) {
+    var w = DB.worker(id); if (!w) return '';
+    if (w.mode === 'session') return 'sessions/' + id;
+    var p = w.mode === 'subagent' ? DB.worker(w.parent_id) : null;
+    return p && p.mode === 'session' ? 'sessions/' + p.id + '/' + id : '';
+  }
+  /* a worker named in a card: a session or a helper links to its record in the Sessions view; the user and a run do not */
+  function whoHTML(id) {
+    var a = sessionAddress(id), nm = esc(whoName(id)), full = plain(DB.name(id));
+    return a ? '<a href="#' + esc(a) + '"' + (full !== whoName(id) ? ' title="' + esc(full) + '"' : '') + '>' + nm + '</a>' : nm;
+  }
+
+  /* ---------- marks: one drawing per state ---------- */
+  var MARKWORD = { running: 'running', waiting: 'waiting', checked: 'checked', checking: 'being checked', objected: 'objected', withdrawn: 'withdrawn' };
+  function markShape(m, cx, cy) {   // SVG elements around (cx, cy), about 8 px across
+    if (m === 'running') return '<circle class="m-fill" cx="' + cx + '" cy="' + cy + '" r="3.5"></circle>';
+    if (m === 'waiting') return '<circle class="m-ring" cx="' + cx + '" cy="' + cy + '" r="3.3"></circle>';
+    if (m === 'checked') return '<path class="m-line" d="M' + (cx - 3.6) + ',' + (cy + 0.2) + ' L' + (cx - 1) + ',' + (cy + 3) + ' L' + (cx + 3.8) + ',' + (cy - 3.2) + '"></path>';
+    if (m === 'checking') return '<circle class="m-ring" cx="' + cx + '" cy="' + cy + '" r="3.3"></circle><path class="m-fill" d="M' + cx + ',' + (cy - 3.3) + ' A3.3,3.3 0 0 1 ' + cx + ',' + (cy + 3.3) + ' Z"></path>';
+    if (m === 'objected') return '<path class="m-line m-bold" d="M' + cx + ',' + (cy - 4) + ' L' + cx + ',' + (cy + 0.8) + '"></path><circle class="m-fill" cx="' + cx + '" cy="' + (cy + 3.6) + '" r="1.2"></circle>';
+    if (m === 'withdrawn') return '<path class="m-line" d="M' + (cx - 3.5) + ',' + cy + ' L' + (cx + 3.5) + ',' + cy + '"></path>';
+    return '';
+  }
+  function mark(m) { return m && MARKWORD[m] ? '<svg class="mk mk-' + m + '" viewBox="0 0 12 12" width="11" height="11" role="img" aria-label="' + MARKWORD[m] + '">' + markShape(m, 6, 6) + '</svg>' : ''; }
+  /* the mark a line or a row carries for a piece's or a worker's state */
+  function markOf(id) {
+    var w = DB.worker(id); if (w) return w.state === 'running' || w.state === 'waiting' ? w.state : '';
+    var t = DB.type(id), st = DB.standing(id);
+    if (t === 'finding') return st === 'being checked' ? 'checking' : st === 'checked' || st === 'objected' || st === 'withdrawn' ? st : '';
+    if (t === 'check') { var o = DB.data(id).outcome; return DB.state(id) === 'running' ? 'checking' : OBJECTS[o] ? 'objected' : o ? 'checked' : ''; }
+    return '';
+  }
+  var OBJECTS = { overreaches: 1, unsupported: 1, failed: 1 };   // the outcomes of a check that object (checks.py)
+  function standingHTML(id) {
+    var st = DB.standing(id); if (!st) return '';
+    return '<span class="st st-' + esc(st.replace(/ /g, '-')) + '">' + mark(markOf(id)) + esc(st) + '</span>';
+  }
+
+  /* ---------- an action in words ---------- */
+  /* The verbs the service writes: w, the verb's past form, before the piece's name; tail, words after it; own, the
+     fields the verb itself changes, with the value it sets ('*': any), which the line does not name again; of, a verb
+     that names the one field it changed before the piece ("amended the statement of ..."); link, a verb that joins
+     the piece to another (the relation and the other piece follow); about, a verb whose other piece the line names
+     ("about <finding>"). A verb not in this table is shown as the event has it, with its field. */
+  var VERBS = {
+    recorded: { w: 'recorded' },
+    linked: { w: 'linked', link: true },
+    tagged: { w: 'tagged', link: true },
+    raised: { w: 'raised', own: { level: 'major' } },
+    lowered: { w: 'lowered', own: { level: 'minor' } },
+    withdrawn: { w: 'withdrew', own: { state: 'withdrawn' } },
+    closed: { w: 'closed', own: { state: 'closed' } },
+    answered: { w: 'answered', own: { state: 'answered' } },
+    amended: { w: 'amended', of: true },
+    restored: { w: 'restored', of: true },
+    updated: { w: 'added a line to', own: { updates: '*' }, about: true },
+    'rerun given': { w: 'gave the re-run command of', own: { rerun: '*' } },
+    took: { w: 'took' },
+    reported: { w: 'reported' },
+    checked: { w: 'checked' },
+    chartered: { w: 'chartered', own: { charter: '*' } },
+    'marked done': { w: 'marked', tail: 'done', own: { state: 'done' } }
+  };
+  /* how a line names a field; the fields in VALUED are named with their value ("outcome supported") */
+  var FIELDWORD = { statement: 'statement', covers: 'what it covers', hedge: 'hedge', rerun: 're-run command', mark: 'mark',
+    mark_reason: 'reason', text: 'text', expect: 'what was expected', headline: 'headline', context: 'context', unsure: 'what is unsure',
+    updates: 'update lines', ask: 'ask', options: 'options', recommended: 'recommendation', chosen: 'choice', outcome: 'outcome',
+    body: 'text', locator: 'where to find it', caption: 'caption', charter: 'charter', switches: 'switches', name: 'name', state: 'state', level: 'level' };
+  var VALUED = { state: 1, level: 1, outcome: 1, mark: 1 };
+  /* a field's value in an event: a text field as it is, any other as JSON (the store's rule); null when absent */
+  function value(e, which) {
+    var v = e[which]; if (v === null || v === undefined) return null;
+    var t = DB.type(e.work_id), f = DB.typeInfo(t).fields[e.field];
+    if (e.field === 'name' || e.field === 'state' || (f && f.json === 'text')) return v;
+    try { return JSON.parse(v); } catch (x) { SHELL.notice('This page cannot read a value the record keeps for the field "' + e.field + '"; it is shown as it is stored.'); return v; }
+  }
+  function optionTexts(e) {   // an answer's choice: its option numbers, counted from one, as the options' texts
+    var v = value(e, 'after'), os = DB.data(e.work_id).options || [];
+    return (Array.isArray(v) ? v : []).map(function (n) { var o = os[n - 1]; return o ? '“' + esc(plain(o.text)) + '”' : esc(String(n)); }).join(', ');
+  }
+  function fieldPhrase(e, vb) {
+    var f = e.field; if (!f) return '';
+    var after = value(e, 'after');
+    if (vb.own && vb.own[f] !== undefined && (vb.own[f] === '*' || vb.own[f] === after)) return '';
+    if (f === 'chosen') return 'chose ' + optionTexts(e);
+    var word = esc(FIELDWORD[f] || f.replace(/_/g, ' '));
+    if (VALUED[f]) return word + ' ' + (after === null ? 'none' : esc(plain(typeof after === 'string' ? after : JSON.stringify(after))));
+    return word;
+  }
+  function pieceName(id) { return id && DB.row(id) ? '<span class="pn">' + esc(plain(DB.name(id))) + '</span>' : '<span class="pn">a piece no longer in the record</span>'; }
+  function actionHTML(evs) {
+    var e = evs[0], vb = VERBS[e.verb];
+    var h = '<span class="who">' + esc(whoName(e.actor_id)) + '</span> ';
+    if (!vb) {   // a verb this page does not know: as the event has it, with its field
+      return h + '<span class="vb">' + esc(e.verb) + '</span> ' + pieceName(e.work_id) +
+        evs.filter(function (x) { return x.field; }).map(function (x) { return ' <span class="vb">(' + esc(x.field) + ')</span>'; }).join('');
+    }
+    var fs = [], seen = {};
+    evs.forEach(function (x) { var p = vb.link ? '' : fieldPhrase(x, vb); if (p && !seen[p]) { seen[p] = 1; fs.push(p); } });
+    if (vb.of && fs.length === 1 && !VALUED[e.field]) return h + '<span class="vb">' + esc(vb.w) + ' the ' + fs[0] + ' of</span> ' + pieceName(e.work_id);
+    h += '<span class="vb">' + esc(vb.w) + '</span> ' + pieceName(e.work_id) + (vb.tail ? ' <span class="vb">' + esc(vb.tail) + '</span>' : '');
+    if (vb.link) h += evs.map(function (x) { return ', <span class="vb">' + esc(x.verb === 'tagged' ? 'with the tag' : x.field || 'with') + '</span> ' + pieceName(x.other_id); }).join('');
+    if (vb.about) { var os = []; evs.forEach(function (x) { if (x.other_id && os.indexOf(x.other_id) < 0) os.push(x.other_id); }); if (os.length) h += ' <span class="vb">about</span> ' + os.map(pieceName).join(', '); }
+    if (fs.length) h += ': <span class="fl">' + fs.join(', ') + '</span>';
+    return h;
+  }
+
+  /* ---------- the card of a piece or a worker ---------- */
+  function key(ui, k) { return (ui && ui.key ? ui.key + '|' : '') + k; }
+  function text(t, ui, k, cls) { return names(foldText(t, ui, key(ui, k), cls)); }   // a long text, folded in this place, with its handles as names
+  function line(t) { return names(esc(t)); }
+  function when(ts) { return ts ? day(ts) + ', ' + hm(ts) : ''; }
+  /* fields a card shows in a place of their own: the level (in the card's quiet line), the mark and its reason, a
+     check's outcome, the re-run command and a file's path (as code), a figure's caption (under the figure) */
+  var NOT_TEXTS = { level: 1, mark: 1, mark_reason: 1, outcome: 1, rerun: 1, path: 1 };
+  function otherTexts(id, info, d, ui) {
+    var h = '';
+    Object.keys(info.fields).forEach(function (f) {
+      if (f === info.main || NOT_TEXTS[f] || info.fields[f].json !== 'text' || typeof d[f] !== 'string' || !d[f]) return;
+      h += '<h3>' + esc(cap(FIELDWORD[f] || f.replace(/_/g, ' '))) + '</h3>' + text(d[f], ui, f);
+    });
+    if (typeof d.rerun === 'string' && d.rerun) h += '<h3>To run it again</h3><p><code>' + line(d.rerun) + '</code></p>';
+    if (typeof d.path === 'string' && d.path) h += '<h3>File</h3><p><code>' + line(d.path) + '</code></p>';
+    return h;
+  }
+  var SKIP = { shows: 1, tagged: 1, checks: 1, includes: 1 };   // relations a card shows in a place of their own
+  function relationsHTML(id) {
+    var groups = [], at = {};
+    function add(k, word, other) { if (!DB.row(other)) return; var g = at[k]; if (!g) { g = at[k] = { word: word, ids: [] }; groups.push(g); } if (g.ids.indexOf(other) < 0) g.ids.push(other); }
+    DB.links(id).forEach(function (l) { if (!SKIP[l.relation]) add('o:' + l.relation, l.relation, l.to_id); });
+    DB.linksTo(id).forEach(function (l) { if (!SKIP[l.relation]) add('i:' + l.relation, DB.readsBack(l.relation), l.from_id); });
+    return groups.map(function (g) {
+      return '<div class="rel"><span class="lb">' + esc(cap(g.word)) + '</span><span>' + g.ids.map(function (x) { return '<span class="rn">' + mark(markOf(x)) + esc(plain(DB.name(x))) + '</span>'; }).join('') + '</span></div>';
+    }).join('');
+  }
+  function tagsHTML(id) {
+    var ts = DB.tags(id); if (!ts.length) return '';
+    return '<div class="tgs">' + ts.map(function (t) { return '<button type="button" class="tg" data-a="f-tag" data-x="' + esc(t) + '" title="Show only what carries this tag">' + esc(plain(DB.name(t))) + '</button>'; }).join('') + '</div>';
+  }
+  function ctxHTML(id) {
+    var s = DB.scopeOf(id), q = DB.questionOf(id), bits = [];
+    if (s && s !== id) bits.push(esc(plain(DB.name(s))));
+    if (q && q !== id) bits.push(esc(plain(DB.name(q))));
+    return bits.length ? '<div class="ctx">' + bits.join(' <span class="sep">›</span> ') + '</div>' : '';
+  }
+  function decisionHTML(id, d) {
+    var os = Array.isArray(d.options) ? d.options : [], chosen = Array.isArray(d.chosen) ? d.chosen : [], h = '';
+    if (!os.length) return '';
+    var ans = DB.eventsOf(id).filter(function (e) { return e.verb === 'answered'; }).pop();
+    if (DB.state(id) !== 'open' && ans) h += '<p class="rec">' + mark('checked') + esc(whoName(ans.actor_id)) + ' answered, ' + esc(when(ans.at)) + '.' + (ans.note ? ' ' + line(ans.note) : '') + '</p>';
+    h += '<h3>Options</h3>';
+    return h + os.map(function (o, i) {
+      var n = i + 1, isRec = d.recommended === n, isChosen = chosen.indexOf(n) >= 0;
+      var ch = (o.changes || []).filter(function (x) { return DB.row(x); });
+      return '<section class="od' + (isChosen ? ' chosen' : '') + '"><div class="odh"><span class="onum">' + n + '.</span> <b>' + line(o.text) + '</b>' +
+        (isChosen ? '<span class="rtag chosen">' + mark('checked') + 'chosen</span>' : '') + (isRec ? '<span class="rtag">recommended</span>' : '') + '</div>' +
+        (o.cost ? '<div class="ol"><span class="lb">Costs</span><span>' + line(o.cost) + '</span></div>' : '') +
+        (ch.length ? '<div class="ol"><span class="lb">Changes</span><span>' + ch.map(function (x) { return '<span class="rn">' + esc(plain(DB.name(x))) + '</span>'; }).join('') + '</span></div>' : '') + '</section>';
+    }).join('');
+  }
+  function findingHTML(id, d, ui) {
+    var h = '', fg = DB.figure(id), cs = DB.checks(id);
+    if (fg && DB.work(fg) && DB.work(fg).blob_hash) {
+      var fr = DB.work(fg);
+      h += '<figure class="fig"><img src="api/figure/' + encodeURIComponent(fr.blob_hash) + '" alt="' + esc(plain(fr.name)) + '" loading="lazy">' +
+        '<figcaption>' + esc(plain(fr.name)) + (fr.data && fr.data.caption && plain(fr.data.caption) !== plain(fr.name) ? ' · ' + line(fr.data.caption) : '') + '</figcaption></figure>';
+    }
+    if (d.mark_reason && DB.standing(id) !== 'withdrawn' && DB.level(id) === 'major') h += '<p class="rec">' + esc(cap(d.mark || 'mark')) + ': ' + line(d.mark_reason) + '</p>';
+    if (cs.length) {
+      h += '<h3>Checks</h3>' + cs.map(function (c) {
+        var cd = DB.data(c), by = DB.actor(c), runs = DB.rows('worker').filter(function (w) { return w.mode === 'job' && w.data && w.data.check === c; });
+        return '<div class="ckr"><div class="ckh">' + mark(markOf(c)) + '<b>' + esc(DB.kind(c)) + '</b> ' + esc(cd.outcome || DB.state(c)) +
+          (cd.outcome && DB.state(c) !== 'done' ? ' · ' + esc(DB.state(c)) : '') + (runs.length ? ' · ' + esc(whoName(runs[0].id)) : by ? ' · ' + whoHTML(by) : '') + ' · ' + esc(when(DB.when(c))) + '</div>' +
+          (cd.body ? text(cd.body, ui, 'ck:' + c) : '') + '</div>';
+      }).join('');
+    }
+    return h;
+  }
+  function reportHTML(id, ui) {
+    var fs = DB.targets(id, 'includes').filter(function (f) { return DB.work(f); }), order = [], by = {}, h = '';
+    fs.forEach(function (f) { var q = DB.questionOf(f); if (!by[q]) { by[q] = []; order.push(q); } by[q].push(f); });
+    if (fs.length) h += '<h3>Findings</h3>' + order.map(function (q) {
+      return (q ? '<div class="lq">' + esc(plain(DB.name(q))) + '</div>' : '') + '<ul class="bl">' + by[q].map(function (f) { return '<li>' + esc(plain(DB.name(f))) + ' ' + standingHTML(f) + '</li>'; }).join('') + '</ul>';
+    }).join('');
+    var ups = DB.eventsOf(id).filter(function (e) { return e.verb === 'updated'; });
+    if (ups.length) h += '<h3>Updates</h3><ul class="upd">' + ups.map(function (e) { return '<li>' + updateHTML(e) + '</li>'; }).join('') + '</ul>';
+    return h;
+  }
+  /* A report's update line, drawn from its event: the day and time from the event's time (where the browser is), who
+     from the event's actor (as the page names a worker), and what from the service's sentence, the text between the
+     finding's name and " by " (with the finding's status after the actor, "Now major, kept, mark checked."). The
+     actor words the line keeps are never shown (they may carry a runtime's id); a line not of that shape is shown up
+     to its first " by ", without its actor part. */
+  var UPDATE = /^"([\s\S]*?)" ([^"]+?) by ([\s\S]*)$/;
+  function updateHTML(e) {
+    var t = String(e.note || '').replace(/^\d{4}-\d\d-\d\d \d\d:\d\d UTC: /, ''), m = UPDATE.exec(t), h = '<span class="ut">' + esc(when(e.at)) + '</span> ';
+    if (!m) { var by = t.indexOf(' by '); return h + line(by < 0 ? t : t.slice(0, by)); }
+    var now = m[3].lastIndexOf('. Now '), who = whoName(e.actor_id);
+    var name = e.other_id && DB.row(e.other_id) ? esc(plain(DB.name(e.other_id))) : line(m[1]);   // the finding by its name now, as the rest of the card
+    return h + '"' + name + '" ' + line(m[2]) + (who ? ' by ' + esc(who) + (/…$/.test(who) ? '' : '.') : '.') + (now < 0 ? '' : ' ' + line(m[3].slice(now + 2)));
+  }
+  function checkHTML(id, d) {
+    var t = DB.targets(id, 'checks')[0];
+    return '<div class="stl">' + mark(markOf(id)) + esc(d.outcome || DB.state(id)) + '</div>' + (t && DB.row(t) ? '<div class="rel"><span class="lb">Checks</span><span><span class="rn">' + mark(markOf(t)) + esc(plain(DB.name(t))) + '</span></span></div>' : '');
+  }
+  function workerCard(id, ui) {
+    var w = DB.worker(id), a = sessionAddress(id), bits = [esc(w.kind)], h = '<article class="card c-worker">';
+    if (DB.runtimeName(id)) bits.push(esc(DB.runtimeName(id)));
+    bits.push(mark(markOf(id)) + esc(w.state));
+    bits.push(esc(when(w.started_at)) + (w.ended_at ? ' – ' + esc(day(w.ended_at) === day(w.started_at) ? hm(w.ended_at) : when(w.ended_at)) : ''));
+    if (w.scope_id && DB.row(w.scope_id)) h += '<div class="ctx">' + esc(plain(DB.name(w.scope_id))) + '</div>';
+    h += '<h2>' + esc(plain(DB.name(id))) + '</h2><div class="quiet">' + bits.join(' · ') + '</div>';
+    if (w.parent_id && DB.worker(w.parent_id) && w.mode !== 'session') h += '<div class="rel"><span class="lb">Launched by</span><span>' + whoHTML(w.parent_id) + '</span></div>';
+    var chk = w.data && w.data.check && DB.work(w.data.check) ? w.data.check : '';
+    if (chk) h += '<div class="rel"><span class="lb">Ran</span><span><span class="rn">' + mark(markOf(chk)) + esc(plain(DB.name(chk))) + '</span></span></div>';
+    if (w.last_message) h += '<h3>Its last message</h3>' + text(w.last_message, ui, 'last');
+    if (a) h += '<div class="doors"><a class="door" href="#' + esc(a) + '">Open its record</a></div>';
+    return h + '</article>';
+  }
+  function card(id, ui) {
+    if (DB.worker(id)) return workerCard(id, ui);
+    var p = DB.work(id); if (!p) return '';
+    var d = p.data || {}, info = DB.typeInfo(p.type), bits = [esc(p.type) + (p.kind && p.kind !== p.type ? ' · ' + esc(p.kind) : ''), esc(p.state)];
+    if (DB.level(id)) bits.push(esc(DB.level(id)));
+    if (p.type === 'finding') bits.push(standingHTML(id));
+    var h = '<article class="card c-' + esc(p.type) + '">' + ctxHTML(id) + '<h2>' + esc(plain(p.name)) + '</h2><div class="quiet">' + bits.join(' · ') + '</div>';
+    if (info.main && typeof d[info.main] === 'string' && d[info.main] && plain(d[info.main]) !== plain(p.name)) h += text(d[info.main], ui, 'main', 'stmt');
+    if (p.type === 'decision') h += decisionHTML(id, d);
+    if (p.type === 'finding') h += findingHTML(id, d, ui);
+    if (p.type === 'check') h += checkHTML(id, d);
+    if (p.type === 'report') h += reportHTML(id, ui);
+    if (p.type === 'file' && p.blob_hash) h += '<figure class="fig"><img src="api/figure/' + encodeURIComponent(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
+    h += otherTexts(id, info, d, ui);
+    h += relationsHTML(id);
+    var by = DB.actor(id);
+    h += '<div class="quiet by">' + (by ? 'Recorded by ' + whoHTML(by) + ', ' : 'Recorded ') + esc(when(p.made_at)) + '</div>';
+    return h + tagsHTML(id) + '</article>';
+  }
+
+  return { esc: esc, cut: cut, day: day, hm: hm, isOpen: isOpen, para: para, foldText: foldText, FOLD_AT: FOLD_AT,
+    names: names, plain: plain, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
+    sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS, card: card };
 })();

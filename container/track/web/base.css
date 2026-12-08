@@ -1,15 +1,19 @@
 /* base.css: the house style of the Research page: its colours (light and dark), its type, links, buttons and
-   code, and the fold of a long text (CONTENT.foldText). The page's layout is in shell.css; a view brings its own
+   code, and the fold of a long text (CONTENT.foldText); what every view shares: the marks, the filter's chips,
+   facets and calendar of days, and the card of a piece (CONTENT.card). The page's layout is in shell.css; a view brings its own
    style sheet. */
 :root{
   --bg:#fbfbfa; --panel:#f3f3f1; --line:#deded9; --line2:#c9c9c3; --ink:#1d1f22; --mute:#6a6d72; --faint:#9a9da2;
   --acc:#2f62c9; --accbg:#e8effc; --need:#b65c00; --needbg:#fdf0e1; --obj:#7d3cb5; --objbg:#f2eafa;
   --card:#ffffff; --shadow:0 6px 24px rgba(0,0,0,.14);
+  /* the Timeline's groups: findings and their checks, decisions, questions, recorded, links and tags, the rest */
+  --g-find:#6f8fb0; --g-dec:#c19a9e; --g-qst:#a18cc6; --g-rec:#a2a6ab; --g-lnk:#c4b08a; --g-oth:#d3d6da;
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark){
   :root{ --bg:#17181a; --panel:#1e2023; --line:#2f3236; --line2:#3c4045; --ink:#e4e5e7; --mute:#a0a4aa; --faint:#71757b;
-    --acc:#7ea6f2; --accbg:#1f2b42; --need:#f0a54a; --needbg:#3a2a16; --obj:#c79af0; --objbg:#30223f; --card:#222428; --shadow:0 6px 24px rgba(0,0,0,.5); }
+    --acc:#7ea6f2; --accbg:#1f2b42; --need:#f0a54a; --needbg:#3a2a16; --obj:#c79af0; --objbg:#30223f; --card:#222428; --shadow:0 6px 24px rgba(0,0,0,.5);
+    --g-find:#5d7ea0; --g-dec:#9d7b80; --g-qst:#8571aa; --g-rec:#7d8288; --g-lnk:#a08f6d; --g-oth:#4a5058; }
 }
 *{box-sizing:border-box}
 html,body{margin:0}
@@ -27,3 +31,83 @@ code{font:12px var(--mono);overflow-wrap:anywhere}
 .act.quiet:hover{color:var(--acc);border-color:var(--acc);text-decoration:none}
 .tfold{margin:-4px 0 8px}
 .tfold .act.quiet{margin-left:0;padding-left:0}
+/* ---------- the marks: one drawing per state, in a line of text (CONTENT.mark) ---------- */
+.m-fill{fill:currentColor;stroke:none}
+.m-ring{fill:none;stroke:currentColor;stroke-width:1.4}
+.m-line{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.m-bold{stroke-width:2}
+.mk{color:var(--mute);vertical-align:-1px;margin-right:4px;flex:none}
+.mk-running{color:var(--acc)}
+.mk-waiting{color:var(--need)}
+.mk-objected{color:var(--obj)}
+/* a piece a text names by its handle: its name in a quiet chip (not a link) */
+.ref{color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:0 3px;-webkit-box-decoration-break:clone;box-decoration-break:clone;cursor:default}
+/* ---------- the filter's chips above a view, its facets and saved views in the left column (filter.js) ---------- */
+.chips{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:0 0 6px}
+.chip{background:var(--accbg);color:var(--acc);border-radius:10px;padding:1px 4px 1px 8px;font-size:12px;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis}
+.chip button{border:0;padding:0 4px;color:var(--acc)}
+.chips .clr{border:0;color:var(--mute);font-size:12px;text-decoration:underline}
+.facet{border-top:1px solid var(--line);padding:2px 0}
+.facet .fh{display:flex;gap:6px;align-items:baseline;width:100%;border:0;padding:2px 0;text-align:left;border-radius:0}
+.facet .fh .fn{white-space:nowrap}
+.facet .fh .fv{color:var(--acc);font-size:12px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+.tags{display:flex;flex-wrap:wrap;gap:3px;padding:3px 0 5px}
+.tag{border:1px solid var(--line2);border-radius:10px;padding:0 7px;font-size:12px;background:var(--card);cursor:pointer;white-space:nowrap;max-width:100%;display:inline-flex;gap:4px}
+.tag .tl{overflow:hidden;text-overflow:ellipsis}
+.tag .c{color:var(--faint);font-size:11px}
+.tag.on{background:var(--accbg);border-color:var(--acc);color:var(--acc)}
+.tag.zero{opacity:.45}
+.tag:focus-visible,.facet .fh:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+/* the date facet: a calendar of the record's days, weeks from Monday */
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;padding:3px 0 5px}
+.days .tag{padding:1px 0;border-radius:4px;display:block;text-align:center;min-width:0}
+.days .tag .c{display:block;margin:0}
+.views{display:flex;flex-wrap:wrap;gap:4px;padding:4px 0 6px}
+.views .vw{border:1px solid var(--line2);border-radius:10px;padding:0 8px;font-size:12px;color:var(--ink);background:var(--card)}
+.views .vw:hover{border-color:var(--acc)}
+.views .vw.on{background:var(--accbg);border-color:var(--acc);color:var(--acc)}
+/* ---------- the card of a piece or a worker (CONTENT.card): what an opened line or row reads ---------- */
+.card{font-size:14px;line-height:1.55;overflow-wrap:break-word;color:var(--ink)}
+.card p{margin:0 0 9px;white-space:pre-wrap}
+.card>.quiet{margin-bottom:8px}
+.card h2{font-size:17px;line-height:1.3;font-weight:650;margin:2px 0 4px}
+/* what a session was asked can be a whole brief on one line: three lines of it (its record has all of it) */
+.card.c-worker h2{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.card h3{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);font-weight:600;margin:14px 0 4px}
+.card .ctx{font-size:12px;color:var(--mute);margin-bottom:4px}
+.card .ctx .sep{color:var(--faint)}
+.card .stmt{font-size:14.5px}
+.card .st{white-space:nowrap}
+.card .st-objected{color:var(--obj)}
+.card .stl{margin:0 0 8px;display:flex;align-items:center}
+.card .rec{font-size:13px;color:var(--mute)}
+.card .rel{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;font-size:13px;line-height:1.45;margin:3px 0}
+.card .lb{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint);padding-top:2px}
+.card .rn{display:block}
+.card .by{margin-top:12px}
+.card .by a{color:var(--mute);text-decoration:underline;text-decoration-color:var(--line2)}
+.card .fig{margin:8px 0 4px}
+.card .fig img{display:block;max-width:100%;max-height:420px;border:1px solid var(--line);border-radius:4px;background:#ffffff}
+.card .fig figcaption{font-size:12.5px;color:var(--mute);margin-top:4px}
+.card .ckr{border-left:2px solid var(--line2);padding:2px 0 2px 10px;margin:6px 0}
+.card .ckh{font-size:13px;display:flex;align-items:center;flex-wrap:wrap;gap:0 2px}
+.card .ckh b{font-weight:600;margin-right:4px}
+.card .ckr p{font-size:13px;color:var(--mute);margin:4px 0}
+.card .od{border-left:3px solid var(--line2);background:var(--panel);border-radius:0 6px 6px 0;padding:7px 12px 8px;margin:6px 0 8px}
+.card .od.chosen{border-left-color:var(--acc)}
+.card .odh{font-size:14px;line-height:1.35;margin-bottom:3px}
+.card .odh b{font-weight:650}
+.card .onum{color:var(--mute)}
+.card .rtag{font-size:11px;color:var(--mute);border:1px solid var(--line2);border-radius:9px;padding:0 7px;margin-left:8px;white-space:nowrap;vertical-align:1px}
+.card .rtag.chosen{color:var(--acc);border-color:var(--acc)}
+/* an option's line: its label (Costs, Changes) in a column of at least 62px that grows to the label, so the gap to its text stays at any width and font */
+.card .ol{display:grid;grid-template-columns:minmax(62px,max-content) minmax(0,1fr);gap:8px;font-size:13px;line-height:1.45;margin:3px 0}
+.card .lq{font-size:12px;color:var(--mute);margin:8px 0 1px}
+.card ul.bl,.card ul.upd{margin:2px 0 4px;padding-left:18px}
+.card ul.bl li,.card ul.upd li{margin:0 0 4px}
+.card ul.upd .ut{color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums}
+.card .tgs{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+.card .tg{font-size:12px;border-radius:10px;padding:0 8px;color:var(--acc);background:var(--accbg);border-color:transparent}
+.card .tg:hover{border-color:var(--acc)}
+.card .doors{margin:10px 0 2px}
+.card .door{font-size:13px}

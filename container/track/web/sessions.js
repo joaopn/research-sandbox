@@ -34,7 +34,7 @@
    path's steps and a helper's link to its session show the piece's name as plain text. */
 (function () {
   'use strict';
-  var esc = CONTENT.esc, cut = CONTENT.cut, day = CONTENT.day, hm = CONTENT.hm;
+  var esc = CONTENT.esc, cut = CONTENT.cut, day = CONTENT.day, hm = CONTENT.hm, names = CONTENT.names, plain = CONTENT.plain;
   /* How long the copy button says "Copied": long enough to read one word, short enough not to linger. */
   var COPIED_MS = 1600;
   /* A last message longer than this many characters gets "Show all" in the list: two lines of the list's last
@@ -66,32 +66,6 @@
   function isSession(id) { var w = DB.worker(id); return !!w && w.mode === 'session'; }
   function isHelperOf(h, s) { var w = DB.worker(h); return !!w && w.mode === 'subagent' && w.parent_id === s; }
   function oneLine(t) { return String(t || '').replace(/\s+/g, ' ').trim(); }
-
-  /* ---------- handles in a record's texts ---------- */
-  /* A handle is "w" and digits standing as a word of its own, so that a file name or a path holding such a word is
-     left as it is: not after a letter, a digit, "_", "-", ".", "/" or "\" (how2, my-w2, ./w2, /tmp/w2), and not
-     before a letter, a digit, "_", "/" or "\", nor before a "." or "-" that a letter, a digit or "_" follows (w2x,
-     w2/, w2.txt, w2-old.csv); a "w2." that ends a sentence is a handle. */
-  var HANDLE = /(?<![\p{L}\p{N}_.\/\\-])w[0-9]+(?![\p{L}\p{N}_\/\\]|[.-][\p{L}\p{N}_])/gu;
-  /* names(html, keep): html is escaped text, with tags of the page's own; the handles in its text (never inside a
-     tag) become their pieces' names, or, keep on, stay and have the name after them. Escaping turns only & < > " '
-     into entities, and a handle may stand beside each of them alike, so reading the escaped text finds the same
-     handles as reading the text. */
-  function names(html, keep) {
-    return html.split(/(<[^>]*>)/).map(function (part, i) {
-      if (i % 2) return part;
-      return part.replace(HANDLE, function (h) {
-        var p = DB.byHandle(h); if (!p) return h;
-        var chip = '<span class="ref' + (keep ? ' after' : '') + '" title="' + esc(p.kind || p.type) + '">' + esc(p.name) + '</span>';
-        return keep ? h + chip : chip;
-      });
-    }).join('');
-  }
-  /* plain(text): the same replacement as text, no markup: each handle that names a piece becomes the piece's name. For
-     what cannot hold a chip: a title, the record's heading, a step of the path, the link to a helper's session. */
-  function plain(t) {
-    return String(t || '').replace(HANDLE, function (h) { var p = DB.byHandle(h); return p ? p.name : h; });
-  }
 
   /* ---------- the left column: the filter by state ---------- */
   function side() {

@@ -22,10 +22,13 @@
    route = {view: 'sessions', parts: ['<session>', '<helper>'], address: 'sessions/<session>/<helper>'}.
    draw is called when the address changes or the view asks to be drawn again (changed: null), and after a look for
    changes changed rows of the record (changed: what DB.fold returned, {<table>: [keys]}). A click on an element
-   with data-a (and data-x) inside the view area or the left column calls act(data-a, data-x, element).
+   with data-a (and data-x) inside the view area or the left column calls act(data-a, data-x, element); so does Enter
+   or Space on such an element that has the role of a button (a line, a row, a bar of a chart), under the same
+   conditions. A link, a real button and an input are left to the browser, which activates them itself.
    A view that needs to be drawn again by itself (an answer of its own arrived) calls SHELL.draw(). It asks the
    service with SHELL.ask(address), which resolves with the JSON answer and, when the read fails, says so in the
-   status line (as the record's own reads do) and rejects.
+   status line (as the record's own reads do) and rejects. What the page finds in the record and cannot read (a
+   value that does not parse) is said with SHELL.notice(line): once, kept in the status line while no read fails.
    The tabs are in the order the views registered. A view registered under a name already taken replaces the
    earlier one in its place. */
 var SHELL = (function () {
@@ -44,7 +47,7 @@ var SHELL = (function () {
      once. */
   var LOOK_MS = 2000;
   var STEP_CUT = 48;   // characters of a step's name in the path: four steps still fit the bar at 1366 px
-  var VIEWS = {}, ORDER = [], LASTADDR = {}, SHOWN = {}, DRAWN = '', STATUS = '';
+  var VIEWS = {}, ORDER = [], LASTADDR = {}, SHOWN = {}, DRAWN = '', STATUS = '', NOTICES = [];
 
   /* what the page says when a read fails: one quiet line under the bar, never a dialog */
   var SAID = {
@@ -110,13 +113,15 @@ var SHELL = (function () {
     else if (!v) out = { main: '<p class="empty">There is nothing at this address. <a href="#' + esc(home()) + '">Home</a></p>', side: '', steps: [] };
     else { LASTADDR[r.view] = r.address; out = v.draw(r, changed || null); }
     set('tabs', tabsHTML(r));
-    set('status', esc(STATUS));
+    set('status', esc(statusLine()));
     var area = set('view', out.main || '');
     set('side', out.side || '');
     set('path', pathHTML(out.steps)); fitPath();
     if (DRAWN !== r.address) { if (area) area.scrollTop = 0; DRAWN = r.address; }   // another place reads from its top
   }
-  function say(line) { if (line === STATUS) return; STATUS = line; set('status', esc(STATUS)); }
+  function say(line) { if (line === STATUS) return; STATUS = line; set('status', esc(statusLine())); }
+  function notice(line) { if (NOTICES.indexOf(line) >= 0) return; NOTICES.push(line); set('status', esc(statusLine())); }
+  function statusLine() { return STATUS || NOTICES.join(' '); }   // a failing read first; what the record holds that cannot be read otherwise
 
   /* ---------- the reads ---------- */
   /* Every address is relative (api/record, not /api/record): the page is served at the root of the web UI's forward
@@ -157,6 +162,23 @@ var SHELL = (function () {
   /* ---------- the browser ---------- */
   function closest(el, attr) { while (el && el.getAttribute) { if (el.getAttribute(attr) !== null) return el; el = el.parentNode; } return null; }
   function inside(el, id) { for (; el; el = el.parentNode) if (el.id === id) return true; return false; }
+  /* the elements the browser activates by itself: a keyboard handler of the page must leave them alone, or an Enter
+     or a Space would act twice */
+  var NATIVE = { A: 1, BUTTON: 1, INPUT: 1, SELECT: 1, TEXTAREA: 1, OPTION: 1, SUMMARY: 1 };
+  function keyed(ev) {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    var el = ev.target, v = VIEWS[route().view];
+    if (!el || !el.getAttribute || el.getAttribute('data-a') === null || el.getAttribute('role') !== 'button' || NATIVE[String(el.tagName).toUpperCase()]) return;
+    if (!v || !v.act || !DB.loaded() || !(inside(el, 'view') || inside(el, 'side'))) return;
+    ev.preventDefault();   // Space would scroll the view
+    var a = el.getAttribute('data-a'), x = el.getAttribute('data-x') || '';
+    if (v.act(a, x, el)) { draw(null); refocus(a, x); }
+  }
+  /* drawn again, the element the key acted on is a new one: the focus goes to it, so that Tab goes on from there */
+  function refocus(a, x) {
+    var els = document.querySelectorAll ? document.querySelectorAll('[role="button"][data-a]') : [];
+    for (var i = 0; i < els.length; i++) if (els[i].getAttribute('data-a') === a && (els[i].getAttribute('data-x') || '') === x) { els[i].focus(); return; }
+  }
   function boot() {
     $('app').innerHTML = skeleton();
     if (!address() && home()) location.replace('#' + home());   // the page opens on the first tab; the replaced address leaves no history entry
@@ -169,6 +191,7 @@ var SHELL = (function () {
       if (el.tagName === 'A' || el.tagName === 'BUTTON') ev.preventDefault();
       if (v.act(el.getAttribute('data-a'), el.getAttribute('data-x') || '', el)) draw(null);
     });
+    document.addEventListener('keydown', keyed);
     draw(null);
     look();
   }
@@ -176,5 +199,5 @@ var SHELL = (function () {
 
   function askFor(addr) { return ask(addr, true).then(function (answer) { say(''); return answer; }, function (e) { say(e.line); throw e; }); }
 
-  return { view: view, draw: function () { draw(null); }, ask: askFor, route: route, LOOK_MS: LOOK_MS };
+  return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, LOOK_MS: LOOK_MS };
 })();
