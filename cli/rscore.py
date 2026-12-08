@@ -18912,7 +18912,9 @@ TRACK_KIT_LABEL = "research.track-kit"
 # create and reported at a start, never run. Version 2: the host writes the
 # agents' hooks and pi extension, which run the folder's hook program
 # (rs-track-hook) and rely on its intake of the agents' files (runtimes.py).
-TRACK_KIT_VERSION = "2"
+# Version 3: the web UI lists the Research tab, which is the page and the
+# reads the folder's service serves.
+TRACK_KIT_VERSION = "3"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,

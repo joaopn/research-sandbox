@@ -2229,9 +2229,12 @@ function desktopLandingService(visible, enabled) {
 
 // Mobile landing preference — MOBILE-ONLY (the three desktop auto-activation
 // sites use desktopLandingService behind mobileModeActive() ternaries).
-// Never returns a visual-surface id other than "reader": those
-// tabs are hidden on mobile, and activating one would fill the screen with
-// an iframe that has no visible tab.
+// The order: the Research tab when the project has one (a lab project's
+// research record is what the phone is for there), then a remembered Reader,
+// then the CLI chain below, then the Reader. Never returns a visual-surface
+// id other than "research" or "reader": the other visual tabs are hidden on
+// mobile, and activating one would fill the screen with an iframe that has
+// no visible tab.
 function mobileCliService(name, visible, enabled) {
     const isCli = (id) => !!enabled[id] && surfaceOf(id, enabled[id]) === "cli";
     const remembered = state.projectLastService[name];
@@ -2240,6 +2243,7 @@ function mobileCliService(name, visible, enabled) {
     return visible.find(isCli) || null;
 }
 function mobileLandingService(name, visible, enabled) {
+    if (visible.includes("research")) return "research";
     const remembered = state.projectLastService[name];
     if (remembered === "reader" && visible.includes("reader")) return "reader";
     const cli = mobileCliService(name, visible, enabled);
@@ -18223,7 +18227,7 @@ async function activateProject(name, opts) {
     }
     let next;
     if (mobileModeActive()) {
-        // Mobile never lands on a visual surface except the reader (those
+        // Mobile never lands on a visual surface except the Research tab and the reader (those
         // tabs are hidden; the editor is deliberately unreachable on mobile).
         next = mobileLandingService(name, visible, enabled);
         if (!next) {

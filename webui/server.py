@@ -3276,15 +3276,22 @@ async def _assemble_services(request: web.Request, project: str,
     detected tabs). `registry` is the project's exported-ports list, read ONCE
     by the caller. `allocate=False` resolves every address without allocating."""
     upstream = f"{PROJECT_CONTAINER_PREFIX}{project}"
+    # The project's record, read once here for the Research tab below and the
+    # notes' history tab further down ({} when it cannot be read).
+    marker = _read_project_marker(project)
 
     # Probe every kind=http service in parallel up-front, then iterate
     # SERVICES once in insertion order to assemble the response. The
     # insertion order is the SPA's tab order — Editor (code-server) must
     # land before Supervisor, and the prior "always_on first, http after
-    # probes" pass inverted that.
+    # probes" pass inverted that. The Research tab (`research`) is probed,
+    # and so listed, only for a project whose record says `tracking: true`
+    # (a lab project): anything else listening on its port in another
+    # project gives no tab, and every other project pays no extra probe.
     probe_jobs: list[tuple[str, dict]] = [
         (sid, svc) for sid, svc in services.SERVICES.items()
         if svc.get("kind") == "http" and not svc.get("always_on")
+        and (sid != "research" or marker.get("tracking") is True)
     ]
     probe_up: dict[str, bool] = {}
     if probe_jobs:
@@ -3409,7 +3416,7 @@ async def _assemble_services(request: web.Request, project: str,
     # name this request already authenticated, never read from a file the
     # container can write — a tampered name could otherwise point the tab at
     # another project's notes under the operator's Gitea session.
-    if _read_project_marker(project).get("history") is True:
+    if marker.get("history") is True:
         history_tabs.append((project, f"{project} (GIT)", project))
     # Probe only when there is something to gate (the sibling blocks guard the
     # same way): gitea unreachable ⇒ no fork tabs at all, never a tab that 502s.

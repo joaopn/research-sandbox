@@ -3112,7 +3112,7 @@ html.mobile .dashboard.mobile-projects .service-tabs .active-project {
 /* Tab strip = [project chip][whitelisted chips]: one thick thumbable row.
    52px = the common 44px minimum touch target + room for the larger type;
    LOCKSTEP: the open drawer's top offset above must match this height.
-   THE MOBILE TAB MODEL: show enabled ∩ {cli, reader, git-<consumer>,
+   THE MOBILE TAB MODEL: show enabled ∩ {cli, reader, research, git-<consumer>,
    fetch-<repo>, fetch-:all, pass-<n>, aldine} — the :not() chain below IS
    the whitelist; extending mobile to another visual surface = extending
    that chain. The
@@ -3141,7 +3141,7 @@ html.mobile .aldine-body { height: calc(100dvh - 77px); }
 /* The page-tab group rule, as tall as the taller phone tabs read. */
 html.mobile .service-tabs .host-tab-divider { height: 24px; }
 html.mobile .service-tabs .projects-tab,
-html.mobile .service-tabs .tab[data-surface="visual"]:not([data-service="reader"]):not([data-service^="git-"]):not([data-service^="fetch-"]):not([data-service^="pass-"]):not([data-service="aldine"]),
+html.mobile .service-tabs .tab[data-surface="visual"]:not([data-service="reader"]):not([data-service="research"]):not([data-service^="git-"]):not([data-service^="fetch-"]):not([data-service^="pass-"]):not([data-service="aldine"]),
 html.mobile .service-tabs .refresh-tab-btn,
 html.mobile .service-tabs .tab-group-divider { display: none; }
 

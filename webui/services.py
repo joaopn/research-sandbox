@@ -5,8 +5,9 @@ Two kinds today: `ssh` (WS-wrapped, browser xterm.js terminal) and `http`
 is a registry entry plus a per-supervisor entrypoint conditional. New
 kinds need a server-side dispatcher in server.py and a renderer branch
 in static/app.js. Per-project enablement layers on top of this registry
-via supervisor docker labels (`research.service.<id>=...`), read by
-project_services_handler.
+in project_services_handler, which is probe-driven: a non-always-on http
+entry is listed while its port answers. The `research` entry is in
+addition listed only for a project whose record says `tracking: true`.
 """
 
 import ipaddress
@@ -151,6 +152,18 @@ SERVICES = {
         "always_on": False,
         "renderer": "iframe",
         "default_port": 8445,
+        "upstream_path": "/",
+    },
+    # The Research tab: a lab project's research record, served by its tracking
+    # service (container/track/service.py PORT, rscore TRACK_PORT). Not an
+    # operator's switch: _assemble_services probes and lists it only for a
+    # project whose record says `tracking: true`, and only while the port answers.
+    "research": {
+        "label": "Research",
+        "kind": "http",
+        "always_on": False,
+        "renderer": "iframe",
+        "default_port": 8446,
         "upstream_path": "/",
     },
     # The project's terminal: byobu in its top-level container, attached via
