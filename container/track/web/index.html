@@ -8,15 +8,21 @@
 <link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="filter.css">
+<link rel="stylesheet" href="parts.css">
 </head>
 <body>
 <div id="app"></div>
 <script src="content.js"></script>
 <script src="data.js"></script>
 <script src="shell.js"></script>
-<!-- after shell.js: the filter the views share, then the views, one script each, in the order of their tabs; each
-     registers itself with SHELL.view({...}) -->
+<!-- a session's or a helper's record, read and drawn: the Sessions tab's and the Graph's centred box -->
+<script src="record.js"></script>
+<!-- after shell.js: the filter, the left column and the pane the views share, then the views, one script each, in the
+     order of their tabs; each registers itself with SHELL.view({...}) -->
 <script src="filter.js"></script>
+<script src="parts.js"></script>
+<script src="pane.js"></script>
+<script src="graph.js"></script>
 <script src="timeline.js"></script>
 <script src="table.js"></script>
 <script src="sessions.js"></script>
