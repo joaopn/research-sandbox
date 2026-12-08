@@ -35,19 +35,66 @@
 //   helper (PI_SUBAGENT_CHILD, where pi loads a discovered extension), and
 //   under the marker of a check's run (RS_TRACK_CHECK), which is not a session;
 //   and it posts nothing for a session whose own file is a child's.
+// - Waking: the service writes the number of the latest event recorded for
+//   the session (a check of a finding it raised ended) into the session's
+//   own file `wake/pi-<session id>` under its data folder (RS_TRACK_DATA_DIR
+//   names another data folder than /workspace/.rs/track), and removes it
+//   once the session has seen it (its next rs-track call). The extension
+//   watches the `wake/` folder for that file's name and looks at the file
+//   once every WAKE_LOOK_MS as well (a folder that is not there yet cannot be
+//   watched; the look still works), and once at the session's start, for
+//   what was recorded while pi was closed. When the file names a number newer
+//   than the last it woke for, it sends pi one message that starts a turn:
+//   that something was recorded and to run `rs-track news`. Where waking
+//   fails nothing is sent; the session is told at its next call.
 //
 // The functions above `export default` are pure and tested on their own.
 
 import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
 
 export const HOOK = "/usr/local/lib/rs/track/rs-track-hook";
 export const MESSAGE_TYPE = "rs-track";
+
+// These mirror the service's own (store.py: DATA_DIR; service.py: WAKE_DIR,
+// WAKE_ID_CHARS, wake_name) and rs-track-wake's text for Claude Code.
+export const DATA_DIR = "/workspace/.rs/track";
+export const WAKE_DIR = "wake";
+export const WAKE_MESSAGE_TYPE = "rs-track-wake";
+export const WAKE_TEXT =
+	"Something was recorded for this session in the research record: run rs-track news to read it.";
+// How often the session's wake file is looked at besides the folder's watch.
+// The watch alone misses a file while the folder does not exist yet (the
+// service makes it at its first wake) and can drop events; the look is the
+// floor of how late a wake starts its turn. One second was what the
+// measurement used, a turn starting within a second of the write: at half
+// the value nothing a person waits on gets faster, at ten times a wake can
+// lag ten seconds behind the outcome. A look is one small file read.
+export const WAKE_LOOK_MS = 1000;
+
+export function wakeFile(env: Record<string, string | undefined>, session: string): string | undefined {
+	if (!session || !/^[A-Za-z0-9._-]+$/.test(session)) return undefined;
+	return path.join(env.RS_TRACK_DATA_DIR || DATA_DIR, WAKE_DIR, `pi-${session}`);
+}
+
+// The wake logic: given what the session's wake file holds now (undefined when
+// there is none) and the last number this session woke for, the number to wake
+// for, or undefined: never inside a helper or a check, never twice for one
+// number, never for an older one.
+export function nextWake(env: Record<string, string | undefined>, last: number, held: string | undefined): number | undefined {
+	if (standsDown(env) || held === undefined) return undefined;
+	const t = held.trim();
+	if (!/^[0-9]+$/.test(t)) return undefined;
+	const n = Number(t);
+	return n > last ? n : undefined;
+}
 
 // A child's own file has the shape the service reads a helper's file by:
 // `<session file without its ending>/<run id>/run-<n>/session.jsonl`. pi runs
 // a foreground child in the parent's process, without PI_SUBAGENT_CHILD, so
 // the file is what tells such a child, should pi load the extension there.
-export function standsDown(env: Record<string, string | undefined>, file: string): boolean {
+export function standsDown(env: Record<string, string | undefined>, file: string = ""): boolean {
 	const parts = (file || "").split("/");
 	const child = parts.length >= 2 && parts[parts.length - 1] === "session.jsonl"
 		&& parts[parts.length - 2].startsWith("run-");
@@ -152,6 +199,7 @@ export default function (pi: any) {
 	pi.on("session_start", (_e: any, ctx: any) => {
 		startText = started(ctx);
 		pending = startText !== undefined;
+		wakeBegin(ctx);
 	});
 	pi.on("session_compact", (e: any, ctx: any) => {
 		startText = undefined;
@@ -177,7 +225,50 @@ export default function (pi: any) {
 	});
 	pi.on("agent_start", (_e: any, ctx: any) => { inRun = true; post("turn-start", ctx); });
 	pi.on("agent_end", (_e: any, ctx: any) => { inRun = false; post("turn-end", ctx); });
+	// Waking: the session's own file, watched through its folder and looked at.
+	let wakeLast = 0;
+	let wakePath: string | undefined = undefined;
+	let wakeWatch: fs.FSWatcher | undefined = undefined;
+	let wakeTimer: ReturnType<typeof setInterval> | undefined = undefined;
+	const wakeLook = () => {
+		try {
+			if (!wakePath) return;
+			let held: string | undefined = undefined;
+			try { held = fs.readFileSync(wakePath, "utf8"); } catch { held = undefined; }
+			const n = nextWake(process.env, wakeLast, held);
+			if (n === undefined) return;
+			wakeLast = n;
+			pi.sendMessage({ customType: WAKE_MESSAGE_TYPE, content: WAKE_TEXT, display: true },
+				{ triggerTurn: true, deliverAs: "followUp" });
+		} catch { /* never into pi: the session is told at its next call */ }
+	};
+	const wakeStop = () => {
+		try { wakeWatch?.close(); } catch { /* never into pi */ }
+		if (wakeTimer) clearInterval(wakeTimer);
+		wakeWatch = undefined;
+		wakeTimer = undefined;
+	};
+	const wakeBegin = (ctx: any) => {
+		try {
+			wakeStop();
+			if (isChild(ctx)) return;      // a helper told by its own file: no watch, no timer
+			const p = wakeFile(process.env, text(() => ctx?.sessionManager?.getSessionId?.()));
+			if (p !== wakePath) wakeLast = 0;       // another session: its own numbers
+			wakePath = p;
+			if (!wakePath) return;
+			const name = path.basename(wakePath);
+			try {
+				wakeWatch = fs.watch(path.dirname(wakePath), (_ev, f) => { if (f === name) wakeLook(); });
+				wakeWatch.on("error", () => { /* the look goes on */ });
+				wakeWatch.unref?.();
+			} catch { wakeWatch = undefined; /* no folder yet: the look goes on */ }
+			wakeTimer = setInterval(wakeLook, WAKE_LOOK_MS);
+			wakeTimer.unref?.();        // neither keeps pi from ending
+			wakeLook();
+		} catch { /* never into pi */ }
+	};
 	pi.on("session_shutdown", (_e: any, ctx: any) => {
+		wakeStop();
 		try {
 			if (isChild(ctx)) return;
 			const args = argsFor("session-end", ctx);

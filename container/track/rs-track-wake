@@ -1,0 +1,100 @@
+#!/opt/conda/bin/python
+"""rs-track-wake: wakes an idle Claude Code session when the project's tracking service recorded something for it.
+
+The tracking service keeps one small file per session under its data folder, `wake/claude-<the session's id>`: it
+holds the number of the latest event recorded for the session while the session has not seen it (a check of a finding
+the session raised ended), and there is no file when there is nothing new. Claude Code runs this program as a hook,
+with the hook's JSON on standard input, in three ways:
+
+- `rs-track-wake watch`, at a session's start (SessionStart): answers with the session's own file as a path for
+  Claude Code to watch (`watchPaths`). It creates nothing and asks the service nothing.
+- `rs-track-wake changed`, when a watched file changed (FileChanged, run with `asyncRewake`): when the changed file is
+  the session's own and it names news, it prints one line on standard error and exits 2, which starts a turn in an
+  idle session; otherwise it exits 0 and prints nothing.
+- `rs-track-wake pending`, at a session's start (SessionStart, run with `asyncRewake`): the same test on the session's
+  own file, for what was recorded while the session was closed (a file written then does not run the hook).
+
+The line says only that something was recorded for the session and to run `rs-track news`, which prints it and clears
+the file. Where waking fails, the session is told at its next call all the same.
+
+It never stops the agent: a hook input it cannot read is one line on standard error and exit 1 (never 2). Under the
+marker of a check's run (RS_TRACK_CHECK), and for a helper (the input names an `agent_id`), it does nothing. A session
+id that is not safe as a file name (anything but letters, digits, `.`, `_` and `-`) has no file and is never woken.
+
+RS_TRACK_DATA_DIR names another data folder than the service's default (a service started with `--data-dir`
+elsewhere: tests, runs outside a project). Python standard library only; it imports nothing of the service.
+"""
+import json
+import os
+import sys
+
+# These mirror the service's own constants (store.py: DATA_DIR; service.py: WAKE_DIR, WAKE_ID_CHARS, wake_name) and
+# the poster's (rs-track-hook: CHECK_MARKER): the hook must not import the service.
+DATA_DIR = '/workspace/.rs/track'
+DATA_DIR_VARIABLE = 'RS_TRACK_DATA_DIR'     # another data folder (tests, runs outside a project)
+WAKE_DIR = 'wake'
+WAKE_ID_CHARS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-')
+RUNTIME = 'claude'
+CHECK_MARKER = 'RS_TRACK_CHECK'             # set in the environment of a check's run, which is not a session
+
+EXIT_DONE = 0
+EXIT_HOOK_FAILED = 1        # a hook error that never blocks or wakes the agent
+EXIT_WAKE = 2               # with `asyncRewake`, starts a turn with the line on standard error
+
+WAKE_TEXT = ('Something was recorded for this session in the research record: run rs-track news to read it.')
+MODES = ('watch', 'changed', 'pending')
+
+
+def fail(sentence):
+    print('rs-track-wake: %s' % sentence, file=sys.stderr)
+    return EXIT_HOOK_FAILED
+
+
+def own_file(session):
+    """The session's wake file, or None when its id is not safe as a file name."""
+    if not (isinstance(session, str) and session and set(session) <= WAKE_ID_CHARS):
+        return None
+    folder = os.environ.get(DATA_DIR_VARIABLE) or DATA_DIR
+    return os.path.join(folder, WAKE_DIR, '%s-%s' % (RUNTIME, session))
+
+
+def names_news(path):
+    """Whether the file holds an event's number."""
+    try:
+        with open(path, 'rb') as f:
+            text = f.read().decode('ascii', 'replace').strip()
+    except OSError:
+        return False
+    return text.isdigit()
+
+
+def main(argv):
+    if os.environ.get(CHECK_MARKER):
+        return EXIT_DONE          # a check's run is not a session: nothing to watch or wake
+    if len(argv) != 1 or argv[0] not in MODES:
+        return fail('the call is not `rs-track-wake %s`; nothing was done.' % '|'.join(MODES))
+    mode = argv[0]
+    try:
+        hook = json.loads(sys.stdin.read())
+    except ValueError:
+        hook = None
+    if not isinstance(hook, dict):
+        return fail("the hook's input is not a JSON object; nothing was done.")
+    if 'agent_id' in hook:
+        return EXIT_DONE          # a helper: its session is the one that is woken
+    path = own_file(hook.get('session_id'))
+    if path is None:
+        return EXIT_DONE
+    if mode == 'watch':
+        print(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'watchPaths': [path]}}))
+        return EXIT_DONE
+    if mode == 'changed' and hook.get('file_path') != path:
+        return EXIT_DONE          # another file: another session's, or one this hook does not own
+    if names_news(path):
+        print(WAKE_TEXT, file=sys.stderr)
+        return EXIT_WAKE
+    return EXIT_DONE
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
