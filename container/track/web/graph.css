@@ -1,0 +1,97 @@
+/* graph.css: the Graph tab (graph.js): its controls, the badges of the kinds, the Key, the drawing area (a canvas:
+   dragged and zoomed, it never scrolls) and the drawing (boxes by shape and kind, their marks, the links), and the
+   pane's reading column. The kinds' colours are the mock's: each look a fill, a stroke and an edge, light and dark. */
+.gpane{display:flex;flex-direction:column;height:100%;padding:7px 10px 6px;min-height:0}
+.glvl{display:flex;flex-wrap:wrap;gap:5px 8px;align-items:center;flex:none;margin-bottom:5px;position:relative}
+.glvl .gdir button{padding:1px 8px}
+.glvl .gdep{color:var(--mute);font-size:12px;white-space:nowrap}
+.glvl .gdep .dens{margin-left:3px}
+.glvl .gzm{margin-left:auto;display:flex;gap:5px;flex:none}
+.glvl .gzm .dens button{padding:1px 8px}
+.dens{display:inline-flex}
+.dens button{border-radius:0;margin-left:-1px}
+.dens button:first-child{border-radius:4px 0 0 4px;margin-left:0}
+.dens button:last-child{border-radius:0 4px 4px 0}
+.dens button.on{background:var(--accbg);border-color:var(--acc);position:relative}
+.gkeyw button.on{background:var(--accbg);border-color:var(--acc)}
+.gkeyw{position:static}
+.gkeyp{position:absolute;left:0;top:30px;z-index:20;background:var(--card);border:1px solid var(--line2);border-radius:6px;padding:10px 12px;box-shadow:var(--shadow);width:min(100%,430px);white-space:normal}
+.gkey{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 14px;font-size:12px;color:var(--ink)}
+.gkey .gk{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.gkey svg{flex:none}
+@media (max-width:640px){ .gkey{grid-template-columns:minmax(0,1fr)} }   /* a phone: one column, each line whole */
+.gcut{margin:0 0 5px;font-size:12.5px;color:var(--need)}
+/* the badges: one per kind, its swatch, its name and its count; off: dashed and faint */
+.gkinds{display:flex;flex-wrap:wrap;gap:4px;flex:none;margin:0 0 6px}
+.kb{display:inline-flex;align-items:center;gap:4px;height:20px;border:1px solid var(--line2);border-radius:10px;padding:0 7px 0 4px;font-size:11.5px;line-height:1;background:var(--card);white-space:nowrap}
+.kb .ksw{flex:none}
+.kb .ksw .gb{cursor:inherit}
+.kb .c{color:var(--mute);font-size:11px;font-variant-numeric:tabular-nums}
+.kb:not(.on){background:none;border-style:dashed;color:var(--faint)}
+.kb:not(.on) .c{color:var(--faint)}
+/* the drawing area: a canvas moved by a drag and zoomed by the wheel; it never scrolls (clip, not hidden: focus cannot
+   scroll it either). Its padding and border are graph.js's GBOX_PAD. */
+.gbox{flex:1;min-height:0;position:relative;overflow:hidden;overflow:clip;border:1px solid var(--line);border-radius:6px;background:var(--bg);cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}
+.gbox:focus{outline:none}
+.gbox:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.gbox.drag,.gbox.drag *{cursor:grabbing !important}
+.gcv{position:absolute;left:0;top:0;transform-origin:0 0}
+/* the kinds' looks: --kf the fill, --ks the stroke, --ke the edge of a major finding and a question */
+.k-slate{--kf:#dde3ea;--ks:#97a3b0;--ke:#5f6c7b}
+.k-mist{--kf:#f2f4f6;--ks:#c3c9d0;--ke:#8a939e}
+.k-teal{--kf:#d6f0ea;--ks:#7fc6b9;--ke:#2c9886}
+.k-green{--kf:#e0f0d2;--ks:#9fca80;--ke:#5b9a34}
+.k-olive{--kf:#eeeec2;--ks:#c2c267;--ke:#8f8f1f}
+.k-pink{--kf:#fadfeb;--ks:#e59fbf;--ke:#c9578c}
+.k-sand{--kf:#efe8da;--ks:#cbbd9d;--ke:#9a8a60}
+.k-cyan{--kf:#d5ecf6;--ks:#7bbcda;--ke:#2f8fb8}
+.k-ice{--kf:#eff7fb;--ks:#a6d0e4;--ke:#6fb0cd}
+.k-rose{--kf:#f8e4e2;--ks:#dba49e;--ke:#b5625a}
+.k-lilac{--kf:#ebe8f6;--ks:#b3acd6;--ke:#7a70b0}
+.k-stone,.k-plain{--kf:var(--card);--ks:var(--line2);--ke:var(--mute)}
+.k-none{--kf:transparent;--ks:var(--line2);--ke:var(--line2)}
+@media (prefers-color-scheme:dark){
+  .k-slate{--kf:#39414b;--ks:#66727f;--ke:#9aa6b3}
+  .k-mist{--kf:#292c31;--ks:#4a5058;--ke:#7d858f}
+  .k-teal{--kf:#173b35;--ks:#2f7f72;--ke:#4fb5a4}
+  .k-green{--kf:#273b1b;--ks:#57843b;--ke:#83b860}
+  .k-olive{--kf:#38381a;--ks:#7c7c34;--ke:#b0b04e}
+  .k-pink{--kf:#42222f;--ks:#93506c;--ke:#d07fa3}
+  .k-sand{--kf:#38332a;--ks:#7d7155;--ke:#b0a27c}
+  .k-cyan{--kf:#17374a;--ks:#377c9c;--ke:#5eaed0}
+  .k-ice{--kf:#1c2b33;--ks:#35596a;--ke:#4f8298}
+  .k-rose{--kf:#41262a;--ks:#8e5552;--ke:#d08a82}
+  .k-lilac{--kf:#2c2a40;--ks:#5f5a8c;--ke:#a69ed8}
+}
+/* the drawing */
+.gr{display:block}
+.gr .ge{stroke:var(--faint);stroke-width:1;fill:none}
+.gr .gc{stroke:var(--mute);stroke-width:1.6;fill:none}
+.gr .ge.dim,.gr .gc.dim{opacity:.3}
+.gr .gb{cursor:pointer}
+.gr .gb .bx{fill:var(--kf,var(--card));stroke:var(--ks,var(--line2));stroke-width:1}
+.gr .gb .fold{fill:none;stroke:var(--ks,var(--line2));stroke-width:1}
+.gr .gb .band{stroke:var(--ks,var(--line2));stroke-width:1}
+.gr .gb .qe{stroke:var(--ke,var(--mute));stroke-width:3}
+.gr .gb .gly{fill:var(--mute)}
+.gr .gb .glyl{fill:none;stroke:var(--mute);stroke-width:1.4;stroke-linecap:round}
+.gr .gb.s-major .bx{stroke:var(--ke,var(--mute));stroke-width:1.6}
+.gr .gb.s-minor .bx{stroke-dasharray:3 2.5}
+.gr .gb.s-you .gn,.gr .gb.s-scope .gn{font-weight:650}
+.gr .gb.obj .bx{stroke:var(--obj);stroke-width:2}
+.gr .gb.sel .bx,.gr .gb.sel .fold{stroke:var(--acc);stroke-width:2.6;stroke-dasharray:none}
+.gr .gb:hover .bx,.gr .gb:focus-visible .bx{stroke:var(--acc)}
+.gr .gb:focus{outline:none}
+.gr .gb.dim{opacity:.3}
+.gr .gb.gone .gn{text-decoration:line-through;fill:var(--mute)}
+.gr .gn{fill:var(--ink);font-size:12px}
+.gr .gn2{font-size:11px}
+.gr .bdg rect{fill:var(--card);stroke:var(--line2)}
+.gr .bdg text{fill:var(--mute);font-size:10px}
+.gr .ga rect{fill:var(--kf,var(--card));stroke:none}
+.gr .ga text{fill:var(--faint);font-size:11px}
+.gr .ga:hover text{fill:var(--acc)}
+/* the pane's reading column (the mock's padding; wider type from 1700 px, where the pane is 620 px) */
+.pane .read{padding:16px 22px 60px}
+.pane a.rn{display:block}
+@media (min-width:1700px){ .pane .read{padding:22px 34px 60px} .pane .card{font-size:15px} }

@@ -37,6 +37,17 @@
      standing(id)        a finding's standing: withdrawn, not raised, checked, objected, being checked, not checked
      universe()          what the views list: every piece but the project, its packages and the tags, and every
                          worker but the user
+   The trees of the Graph (each read below is general; the trees are made of them):
+     levels()            [[key, word]] of the three levels: agents, ontology, workflow
+     treeFor(level)      the level's root node; a node is {key, ref, nk, level, kids(), label, n, xref, cont} (below)
+     defaultOpen(level)  the paths open when the level is first shown ({r: 1, 'r/<id>': 1})
+     childScopes(id)     the packages of the project; questionsOf(scope) its questions, oldest first
+     kids(id)            the workers a worker launched; sessionsAt(id) the sessions that hang from it in the Agents level
+     homeParent(id)      where a worker hangs there; continuesAbove(id) a session drawn right after the one it continues
+     strays()            whether some sessions are placed under the user because the rule put them round a loop
+     took(id)            the packages a session took; workersIn(scope) the workers of a package; planners() the
+                         sessions that recorded packages; madeBy(worker, type) the pieces (of a type) it recorded
+     shapeOf(id), markOf(id)   a box's outline and its one state mark; isWorker(id)
    What depends on the links and the pieces is worked out once per version of the record and dropped when it moves;
    what depends on the events alone (written once, never changed) is kept by the number of events, since the version
    moves at every look that finds any worker row changed. */
@@ -236,11 +247,190 @@ var DB = (function () {
     });
   }
 
+  /* ---------- the three trees of the Graph ----------
+     The project is the scope row meta names; a package is a scope of kind "package" whose own package column names
+     the scope it belongs to (the project): packages have no parent column. A session is in every package it took
+     (its `took` events); a helper, a check's run and a registered job are in the package their row names. A planning
+     session is a session that recorded packages; a session hangs under the planning session that recorded a package
+     it took, and otherwise under the worker its row names as its parent (the user). */
+  var PACKAGE = 'package';
+  function treeIndex() {   // what depends on the rows: worked out once per version of the record
+    return memo('tree', function () {
+      var kidsOf = Object.create(null), pkgs = Object.create(null), qs = Object.create(null), fs = Object.create(null), inPkg = Object.create(null);
+      function push(m, k, v) { (m[k] = m[k] || []).push(v); }
+      D.worker.forEach(function (w) {
+        if (w.parent_id) push(kidsOf, w.parent_id, w.id);
+        if (w.mode !== 'session' && w.mode !== 'researcher' && w.scope_id) push(inPkg, w.scope_id, w.id);
+      });
+      D.work.forEach(function (p) {
+        if (p.type === 'scope' && p.kind === PACKAGE && p.scope_id) push(pkgs, p.scope_id, p.id);
+        else if (p.type === 'question' && p.scope_id) push(qs, p.scope_id, p.id);
+        else if (p.type === 'finding' && p.question_id) push(fs, p.question_id, p.id);
+      });
+      [kidsOf, pkgs, qs, fs].forEach(function (m) { Object.keys(m).forEach(function (k) { byTime(m[k]); }); });
+      return { kids: kidsOf, pkgs: pkgs, qs: qs, fs: fs, inPkg: inPkg };
+    });
+  }
+  function eventTrees() {   // what depends on the events alone: who recorded what, which packages each session took
+    return ememo('trees', function () {
+      var made = Object.create(null), took = Object.create(null), takers = Object.create(null);
+      D.event.slice().sort(function (a, b) { return a.id - b.id; }).forEach(function (e) {
+        if (e.verb === 'recorded' && e.work_id) (made[e.actor_id] = made[e.actor_id] || []).push(e.work_id);
+        if (e.verb === 'took' && e.work_id) {
+          var t = took[e.actor_id] = took[e.actor_id] || [];
+          if (t.indexOf(e.work_id) < 0) { t.push(e.work_id); (takers[e.work_id] = takers[e.work_id] || []).push(e.actor_id); }
+        }
+      });
+      return { made: made, took: took, takers: takers };
+    });
+  }
+  function isWorker(id) { return !!worker(id); }
+  function kids(id) { return treeIndex().kids[id] || []; }   // the workers a worker launched, in the order they started
+  function childScopes(id) { return treeIndex().pkgs[id] || []; }
+  function questionsOf(scope) { return treeIndex().qs[scope] || []; }
+  function findingsUnder(q, lvl) { return (treeIndex().fs[q] || []).filter(function (f) { return (lvl === 'major') === (level(f) === 'major'); }); }
+  function madeBy(wid, type) { return (eventTrees().made[wid] || []).filter(function (id) { var p = work(id); return p && (!type || p.type === type); }); }
+  function took(sid) { return eventTrees().took[sid] || []; }   // the packages (or the project) a session took, in the order it first took each
+  /* the workers of a package, in the order they started: the sessions that took it, and the helpers, runs and jobs
+     whose row names it */
+  function workersIn(scope) {
+    return memo('wi|' + scope, function () {
+      var ss = (eventTrees().takers[scope] || []).filter(function (s) { return worker(s) && worker(s).mode === 'session'; });
+      return byTime(ss.concat(treeIndex().inPkg[scope] || []));
+    });
+  }
+  function planners() {
+    return memo('planners', function () { return sessions().slice().reverse().filter(function (s) { return madeBy(s, 'scope').length > 0; }); });
+  }
+  function plannedHome(w) {   // a session's place by the rule: under the session that recorded a package it took, else its parent
+    var ps = took(w.id);
+    for (var i = 0; i < ps.length; i++) { var a = actor(ps[i]), aw = worker(a); if (a !== w.id && aw && aw.mode === 'session') return a; }
+    return w.parent_id;
+  }
+  /* where every session hangs in the Agents level and the sessions under each worker (in the order they started, a
+     continuation right after what it continues), worked out once per version of the record. A session that the rule
+     would put under nothing (sessions that each recorded a package another of them took, round in a loop; sessions
+     that continue each other in a loop) is placed under the user, and `stray` says that some were. */
+  function placement() {
+    return memo('placement', function () {
+      var me = meta().researcher_id, home = Object.create(null), at = Object.create(null), walk = Object.create(null), stray = false;
+      var ss = sessions().slice().reverse();
+      ss.forEach(function (s) { var w = worker(s); if (w.parent_id) home[s] = plannedHome(w); });
+      ss.forEach(function (s) {   // a loop of homes: each session on it is placed under the user
+        var path = [], p = s;
+        while (home[p] !== undefined && !walk[p]) { walk[p] = 1; path.push(p); p = home[p]; }
+        if (walk[p] === 1) for (var i = path.indexOf(p); i < path.length; i++) { home[path[i]] = me; stray = true; }
+        path.forEach(function (x) { walk[x] = 2; });
+      });
+      var by = Object.create(null), order = Object.create(null);
+      ss.forEach(function (s, i) { order[s] = i; if (home[s] !== undefined) (by[home[s]] = by[home[s]] || []).push(s); });
+      function chains(mine, loose) {   // a continuation right after what it continues; a loop of them goes to loose (or, with none, is drawn from the one that started first)
+        var set = Object.create(null), next = Object.create(null), done = Object.create(null), out = [];
+        mine.forEach(function (s) { set[s] = 1; });
+        mine.forEach(function (s) { var p = worker(s).continues_id; if (p && set[p]) (next[p] = next[p] || []).push(s); });
+        function add(s) { done[s] = 1; out.push(s); (next[s] || []).forEach(function (c) { if (!done[c]) add(c); }); }
+        mine.forEach(function (s) { var p = worker(s).continues_id; if (!(p && set[p]) && !done[s]) add(s); });
+        mine.forEach(function (s) { if (done[s]) return; stray = true; if (loose) loose.push(s); else add(s); });
+        return out;
+      }
+      var moved = [];
+      Object.keys(by).forEach(function (p) { if (p !== me) at[p] = chains(by[p], moved); });
+      moved.forEach(function (s) { home[s] = me; });
+      at[me] = chains((by[me] || []).concat(moved).sort(function (a, b) { return order[a] - order[b]; }), null);
+      return { home: home, at: at, stray: stray };
+    });
+  }
+  function homeParent(id) {   // where a worker hangs in the Agents level
+    var w = worker(id); if (!w || !w.parent_id) return '';
+    if (w.mode !== 'session') return w.parent_id;
+    return placement().home[id];
+  }
+  function sessionsAt(id) { return placement().at[id] || []; }   // the sessions that hang from a worker
+  function strays() { return placement().stray; }   // whether some sessions were placed under the user because of a loop
+  function continuesAbove(id) { var w = worker(id); return !!(w && w.continues_id && worker(w.continues_id) && homeParent(w.continues_id) === homeParent(id)); }
+  /* the outline of a box: the user, a session, a helper or a run (job); a major or minor finding, a figure, a package,
+     a question, a decision, a report, a check; anything else plain */
+  function shapeOf(id) {
+    var w = worker(id); if (w) return w.mode === 'researcher' ? 'you' : w.mode;
+    var p = work(id); if (!p) return 'plain';
+    if (p.type === 'finding') return level(id) === 'major' ? 'major' : 'minor';
+    if (p.type === 'file') return p.blob_hash ? 'figure' : 'plain';
+    if (p.type === 'scope' || p.type === 'question' || p.type === 'decision' || p.type === 'report' || p.type === 'check') return p.type;
+    return 'plain';
+  }
+  /* the one mark a box carries: a worker's (running, waiting), a finding's standing, a check's (CONTENT.markOf), and
+     "dropped" for any other piece dropped or withdrawn (its name is struck through) */
+  function markOf(id) {
+    var w = worker(id); if (w && w.mode === 'researcher') return '';   // the user's row carries no state worth a mark
+    var m = CONTENT.markOf(id); if (m) return m;
+    var p = work(id); return p && (p.state === 'dropped' || p.state === 'withdrawn') ? 'dropped' : '';
+  }
+  /* A node: {key, ref (a row id, or null for a step), nk: root | row | step, level, kids() (every row below it: nothing
+     is folded into a group), label (a step's word), n (a step's count), xref (a place that is not the row's home: not
+     descended), cont (a session that continues the one drawn before it)}. What kind a node is, for its colour and its
+     badge, is read from its row by the view. */
+  var LEVELS = [['agents', 'Agents'], ['ontology', 'Ontology'], ['workflow', 'Workflow']];
+  function leaf(lv, id, xref) { return { key: id, ref: id, nk: 'row', level: lv, xref: !!xref }; }
+  function workerNode(lv, id, deep) {
+    var w = worker(id), nd = { key: id, ref: id, nk: 'row', level: lv, cont: lv === 'agents' && w.mode === 'session' && continuesAbove(id) };
+    if (deep) nd.kids = function () {   // the sessions that hang from it, the workers it launched, the findings it recorded
+      var out = sessionsAt(id).map(function (s) { return workerNode(lv, s, true); });
+      kids(id).forEach(function (k) { if (worker(k).mode !== 'session') out.push(workerNode(lv, k, true)); });
+      byTime(madeBy(id, 'finding')).forEach(function (f) { out.push(leaf(lv, f)); });
+      return out;
+    };
+    return nd;
+  }
+  function findingNode(lv, id) {
+    var nd = leaf(lv, id);
+    nd.kids = function () {   // its figure, its checks, what it rests on (a finding there is a cross-reference)
+      var out = [], fg = figure(id);
+      if (fg && work(fg)) out.push(leaf(lv, fg));
+      checks(id).forEach(function (c) { if (work(c)) out.push(leaf(lv, c)); });
+      targets(id, 'rests on').forEach(function (t) { if (row(t)) out.push(leaf(lv, t, type(t) === 'finding')); });
+      return out;
+    };
+    return nd;
+  }
+  function scopeNode(lv, id) {
+    var nd = { key: id, ref: id, nk: id === root() ? 'root' : 'row', level: lv };
+    if (lv === 'ontology') nd.kids = function () {   // its packages, then its questions, each with its findings (major, then minor)
+      var out = childScopes(id).map(function (s) { return scopeNode(lv, s); });
+      questionsOf(id).forEach(function (q) {
+        var qn = leaf(lv, q);
+        qn.kids = function () { return findingsUnder(q, 'major').concat(findingsUnder(q, 'minor')).map(function (f) { return findingNode(lv, f); }); };
+        out.push(qn);
+      });
+      return out;
+    };
+    else nd.kids = function () {   // workflow: one step per kind of worker, in the order each kind first ran, then its packages
+      var by = {}, order = [];
+      workersIn(id).forEach(function (w) { var k = worker(w).kind; if (!by[k]) { by[k] = []; order.push(k); } by[k].push(w); });
+      return order.map(function (k) {
+        return { key: 's-' + k, ref: null, nk: 'step', level: lv, label: k, n: by[k].length, kids: function () { return by[k].map(function (w) { return workerNode(lv, w, false); }); } };
+      }).concat(childScopes(id).map(function (s) { return scopeNode(lv, s); }));
+    };
+    return nd;
+  }
+  function treeFor(lv) {
+    if (lv === 'agents') { var r = workerNode(lv, meta().researcher_id, true); r.nk = 'root'; return r; }
+    return scopeNode(lv, root());
+  }
+  /* what is open when a level is first shown: the root, and on Agents the planning sessions under the user */
+  function defaultOpen(lv) {
+    var o = { r: 1 };
+    if (lv === 'agents') planners().forEach(function (p) { if (homeParent(p) === meta().researcher_id) o['r/' + p] = 1; });
+    return o;
+  }
+
   return { TABLES: TABLES, load: load, fold: fold, loaded: function () { return !!D; }, version: function () { return VER; },
     rows: rows, worker: worker, work: work, meta: meta, point: function () { return meta().point; }, now: function () { return meta().now; },
     researcher: function () { return meta().researcher_id; }, sessions: sessions, helpers: helpers, name: name, kind: kind, runtimeName: runtimeName, byHandle: byHandle,
     row: row, type: type, state: state, data: data, level: level, when: when, scopeOf: scopeOf, questionOf: questionOf, sessionOf: sessionOf,
     events: events, eventsOf: eventsOf, rec: rec, actor: actor, links: links, linksTo: linksTo, targets: targets, sources: sources, tags: tags,
     figure: figure, checks: checks, typeInfo: typeInfo, readsBack: readsBack, root: root, packages: packages, questions: questions,
-    findingsOf: findingsOf, standing: standing, universe: universe };
+    findingsOf: findingsOf, standing: standing, universe: universe,
+    levels: function () { return LEVELS; }, treeFor: treeFor, defaultOpen: defaultOpen, isWorker: isWorker, kids: kids, childScopes: childScopes,
+    questionsOf: questionsOf, madeBy: madeBy, took: took, workersIn: workersIn, planners: planners, homeParent: homeParent, sessionsAt: sessionsAt, strays: strays,
+    continuesAbove: continuesAbove, shapeOf: shapeOf, markOf: markOf };
 })();
