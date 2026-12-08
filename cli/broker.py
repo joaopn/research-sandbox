@@ -1446,9 +1446,11 @@ BOX_REMOVE_WEBUI_FIELDS = BOX_TARGET_WEBUI_FIELDS | {"keep_workspace"}
 PROJECT_FOLDERS_WEBUI_FIELDS = frozenset({"project"})
 # The ⚙ Agents box's read (I33 slice 3): the project only; read-only.
 PROJECT_AGENTS_WEBUI_FIELDS = frozenset({"project"})
-# The ⚙ Workflow section's read of a researcher project's work
-# packages (the planner lock): the project only; read-only, from the
-# project's folder on the host, bounded by rscore.WORK_PACKAGES_READ_MAX.
+# The ⚙ Workflow section's read of a project's work packages (the planner
+# lock): the project only; read-only, bounded by rscore.WORK_PACKAGES_READ_MAX.
+# A researcher project's are read from its folder on the host; a lab
+# project's are asked of its tracking service, through the project's
+# container (rscore._track_packages).
 PROJECT_PACKAGES_WEBUI_FIELDS = frozenset({"project"})
 PROJECT_FOLDERS_SET_WEBUI_FIELDS = frozenset({"project", "folders"})
 

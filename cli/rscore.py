@@ -1877,13 +1877,19 @@ class CreateRequest:
             agents=agents)
         helper_pairs = _validated_subagent_pairs(kw, subagents=research_subagents,
                                                  agents=agents, catalog=catalog,
-                                                 pairs=model_pairs, pi_model=pi_model)
+                                                 pairs=model_pairs, pi_model=pi_model,
+                                                 tracking=research_tracking)
         harness = _validated_harness(_harness_shape(kw), dev=bool(manifest.get("dev")),
                                      agents=agents)
         switches = _research_switch_args(kw)
         if any(switches.values()) and not research_subagents:
             raise ValidationError("the subagents, checks and planner settings apply only to a "
                                   "researcher project")
+        # A switch or value the workflow's kind of project lacks (the lab
+        # type has no checks yet).
+        _refuse_switches_of_other_kind(
+            {k: switches[f] for k, f in RESEARCH_SWITCH_FIELDS.items() if switches[f]},
+            research_tracking, f"a '{workflow_id}' project")
         return cls(
             name=_require_name(kw.get("name")),
             status_bar=status_bar,
@@ -1946,7 +1952,8 @@ SUBAGENT_MODEL_ROWS = {"referee": "Referee", "analyst": "Analyst", "surveyor": "
 
 
 def _validated_subagent_pairs(kw: dict, *, subagents: bool, agents: "Sequence[str]",
-                              catalog: dict, pairs: dict, pi_model: str) -> dict[str, str]:
+                              catalog: dict, pairs: dict, pi_model: str,
+                              tracking: bool = False) -> dict[str, str]:
     """The create's referee and helper pairs, checked before any side effect:
     refused on a workflow without `subagents`, Claude's without Claude among
     the agents and pi's referee and analyst without pi. A Claude pair given
@@ -1955,8 +1962,9 @@ def _validated_subagent_pairs(kw: dict, *, subagents: bool, agents: "Sequence[st
     freezes the installation default. A researcher project with pi
     needs a model for pi's referee: its own (pi_referee_model) or pi's Agent
     model (`pi_model`, the validated one), else the create is refused, since
-    the referee has no default of its own. The texts reach the browser
-    verbatim: they name the window's rows, never a command-line flag."""
+    the referee has no default of its own (a lab project, `tracking`, alike,
+    named as one). The texts reach the browser verbatim: they name the
+    window's rows, never a command-line flag."""
     claude_fields = [f"{t}_{k}" for t in SUBAGENT_MODEL_TYPES for k in ("model", "effort")]
     out: dict[str, str] = {}
     for f in (*claude_fields, *PI_REFEREE_FIELDS, *PI_ANALYST_FIELDS, *PI_ROLE_FIELDS):
@@ -1965,7 +1973,7 @@ def _validated_subagent_pairs(kw: dict, *, subagents: bool, agents: "Sequence[st
             raise ValidationError(f"{f} must be a string")
         out[f] = (v or "").strip()
     if subagents and "pi" in agents and not (pi_model or out["pi_referee_model"]):
-        raise ValidationError("pi's referee needs a model in a researcher "
+        raise ValidationError(f"pi's referee needs a model in a {'lab' if tracking else 'researcher'} "
                               "project: set the Referee row (or the Agent row) on pi's tab")
     if not any(out.values()):
         return out
@@ -5398,15 +5406,19 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # companion project's record never carries it.
         marker[SUBAGENTS_RECORD_KEY] = True
         # Its two switches, only when the create chose one (from_kwargs
-        # refused them elsewhere): every switch named, the unchosen one at its
-        # default. A record without them reads as the defaults.
+        # refused them elsewhere): every per-session switch of its kind
+        # named, the unchosen one at its default (a lab project: its own
+        # switches only, so no checks value). A record without them reads
+        # as the defaults.
         # The planner is written only when chosen, so a record made without
         # it is exactly as before the planner existed.
         chosen = {k: getattr(req, f) for k, f in RESEARCH_SWITCH_FIELDS.items()
                   if getattr(req, f)}
         if chosen:
             marker[RESEARCH_SWITCHES_KEY] = {
-                **{k: RESEARCH_SWITCH_DEFAULTS[k] for k in RESEARCH_SESSION_SWITCHES}, **chosen}
+                **{k: RESEARCH_SWITCH_DEFAULTS[k]
+                   for k in research_kind_session_switches(req.research_tracking)},
+                **chosen}
     if req.research_companion:
         # The companion type: rs-memory's companion mode keys on it. Only
         # written when set, so a researcher project's record is exactly as
@@ -6558,9 +6570,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     pi_referee_asked = req.pi_referee_asked()
     if ((req.referee_model or req.referee_effort or pi_referee_asked)
             and _read_marker_dict(workspace_path).get(SUBAGENTS_RECORD_KEY) is not True):
-        raise ValidationError(
-            "the referee's model applies only to a researcher project; "
-            f"{project!r} is not one")
+        raise ValidationError(_helpers_missing_text(
+            "the referee's model applies", project, _read_marker_dict(workspace_path)))
     if pi_referee_asked and "pi" not in (list(req.agents) if req.agents is not None
                                          else _project_running_agents(workspace_path)):
         raise ValidationError("the Referee model for pi needs pi as an agent")
@@ -6573,9 +6584,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     helpers_asked = req.helpers_asked()
     if helpers_asked:
         if _read_marker_dict(workspace_path).get(SUBAGENTS_RECORD_KEY) is not True:
-            raise ValidationError(
-                "the Analyst, Surveyor, Planning session and Work session models apply only "
-                f"to a researcher project; {project!r} is not one")
+            raise ValidationError(_helpers_missing_text(
+                "the Analyst, Surveyor, Planning session and Work session models apply",
+                project, _read_marker_dict(workspace_path)))
         helper_agents = (list(req.agents) if req.agents is not None
                          else _project_running_agents(workspace_path))
         if (set(req.model_changes()) & set(HELPER_MODEL_TYPES)
@@ -10549,6 +10560,13 @@ HARNESS_PI_LEAN_FLOOR = "0.8.0"
 # analyst's lean section. Printed only where the installer writes an analyst.
 HARNESS_PI_ANALYST_OLD_SENTINEL = "RS_HARNESS_PI_ANALYST_OLD"
 HARNESS_PI_ANALYST_LEAN_FLOOR = "0.9.0"
+# The same for a lab project's helpers (MIRROR of PI_LAB_FLOOR in the
+# installer): the first RS rules extension for pi that holds a lab project's
+# analyst through the tracking service (an older one runs rs-memory, which a
+# lab project does not have, and loses the hold silently). Printed only where
+# the installer writes the lab's helpers (RS_HARNESS_TRACKING).
+HARNESS_PI_LAB_OLD_SENTINEL = "RS_HARNESS_PI_LAB_OLD"
+HARNESS_PI_LAB_FLOOR = "0.11.0"
 _HARNESS_OLD_WARNINGS = (
     (HARNESS_CLAUDE_OLD_SENTINEL,
      f"Claude Code in {{where}} is older than {HARNESS_CLAUDE_LEAN_FLOOR}, so RS's doer and "
@@ -10562,6 +10580,10 @@ _HARNESS_OLD_WARNINGS = (
      f"RS's rules for pi in {{where}} are older than {HARNESS_PI_ANALYST_LEAN_FLOOR}, so RS's "
      "analyst still starts with the full instructions under pi; update the agent under "
      "Host → Software, then start the project again"),
+    (HARNESS_PI_LAB_OLD_SENTINEL,
+     f"pi's bundle in {{where}} is older than a lab project's helpers need (RS's rules for "
+     f"pi {HARNESS_PI_LAB_FLOOR} or later), so an analyst under pi that records nothing is "
+     "not held; pull pi again from Host → Software, then stop and start the project"),
 )
 
 
@@ -10592,7 +10614,14 @@ HARNESS_FILES = ("install.sh", "agents/doer.md", "agents/checker.md",
                  # the source-checker's passage and the rule both agents load
                  # (~/.claude/rules/rs-search.md).
                  "agents/analyst-search.md", "agents/source-checker-search.md",
-                 "rules/search.md")
+                 "rules/search.md",
+                 # The lab type's own texts, which the installer picks in
+                 # place of the researcher's under RS_HARNESS_TRACKING: the
+                 # analyst's text and its search line, the search rule, the
+                 # two session roles' skills and their shortcuts' body.
+                 "agents/analyst-lab.md", "agents/analyst-search-lab.md",
+                 "rules/search-lab.md", "skill-roles/rs-plan-lab.md",
+                 "skill-roles/rs-work-lab.md", "skill-roles/shortcut-lab.sh")
 # The record key that gives a project the helper roles (`analyst` for both
 # agents, `surveyor` for Claude): `"subagents": true` in its
 # .orchestrator/project.json. Read where the kit is staged; a box, and every
@@ -10616,13 +10645,28 @@ SUBAGENTS_RECORD_KEY = "subagents"
 # The third, `planner` (off = one session at the project's top, on = the work
 # split into work packages under <workspace>/packages/, each worked on in a
 # session of its own), is a project setting only: no session switches it, so
-# the rs-mode skill neither carries nor names it (RESEARCH_SESSION_SWITCHES),
+# the rs-mode skill neither carries nor names it (RESEARCH_SWITCH_KINDS),
 # and the record holds it only once it was chosen.
 RESEARCH_SWITCHES_KEY = "research_switches"
+# Every switch any kind of project has, with its values and its default (a
+# switch has the same values and default in every kind that has it): the
+# command line's choices and UpdateRequest.from_kwargs, which knows no type,
+# check against these.
 RESEARCH_SWITCHES = {"subagents": ("on", "off"), "checks": ("off", "staged", "all"),
                      "planner": ("off", "on")}
 RESEARCH_SWITCH_DEFAULTS = {"subagents": "on", "checks": "staged", "planner": "off"}
-RESEARCH_SESSION_SWITCHES = ("subagents", "checks")
+# The switches of each kind of project, and whether a session switches each
+# one (True) or it is a project setting only (False). The kind is whether the
+# project keeps the lab type's research record (`tracking`): taken from the
+# manifest where there is no record yet (the create request, the rs-mode
+# skill's generator) and from the record afterwards. Without it (the
+# researcher type): subagents, checks, planner. With it (the lab type):
+# subagents and planner; its finding checks are not there yet, so its record
+# never holds a checks value. A kind gains a switch by one entry here.
+RESEARCH_SWITCH_KINDS = {
+    False: {"subagents": True, "checks": True, "planner": False},
+    True: {"subagents": True, "planner": False},
+}
 # The request fields that set them (CreateRequest, UpdateRequest), by switch.
 RESEARCH_SWITCH_FIELDS = {"subagents": "subagents_switch", "checks": "checks_switch",
                           "planner": "planner_switch"}
@@ -10633,16 +10677,40 @@ RESEARCH_SWITCH_FIELDS = {"subagents": "subagents_switch", "checks": "checks_swi
 # lines never reach the agent (_compose_research_text). The rs-mode skill of
 # such a project carries every passage, grouped by switch and value
 # (research_switch_pieces), so a session switched with /rs-mode has the text
-# of its new switches.
+# of its new switches. A lab project's text is marked the same way, with its
+# own kind's switches.
 RESEARCH_SWITCH_TEXT = SCRIPT_DIR / "workflows" / "researcher.instructions.md"
+LAB_SWITCH_TEXT = SCRIPT_DIR / "workflows" / "lab.instructions.md"
 _RESEARCH_SWITCH_MARK_RE = re.compile(r"\A<!-- rs-switch: ([a-z]+(?: [a-z]+)*) -->\Z")
+# How texts that reach the operator name a kind's switches (by `tracking`): the
+# researcher type's words are today's.
+RESEARCH_SWITCH_WORDS = {False: "subagents and checks", True: "subagents and planner"}
 
 
-def _research_switch_blocks(text: str) -> "list[tuple[tuple[str, tuple[str, ...]] | None, str]]":
+def research_kind_switches(tracking: bool) -> "dict[str, tuple[str, ...]]":
+    """The switches of a kind of project (RESEARCH_SWITCH_KINDS), with their
+    values, in the table's order."""
+    return {k: RESEARCH_SWITCHES[k] for k in RESEARCH_SWITCH_KINDS[tracking is True]}
+
+
+def research_kind_session_switches(tracking: bool) -> "tuple[str, ...]":
+    """The switches a session of that kind of project switches itself."""
+    return tuple(k for k, per_session in RESEARCH_SWITCH_KINDS[tracking is True].items()
+                 if per_session)
+
+
+def research_kind_defaults(tracking: bool) -> "dict[str, str]":
+    """The defaults of that kind's switches."""
+    return {k: RESEARCH_SWITCH_DEFAULTS[k] for k in RESEARCH_SWITCH_KINDS[tracking is True]}
+
+
+def _research_switch_blocks(text: str, tracking: bool) -> "list[tuple[tuple[str, tuple[str, ...]] | None, str]]":
     """The text cut at its switch markers, in order: (None, text) for text
     every combination keeps, ((switch, values), text) for a marked passage.
-    A marker naming an unknown switch or value, a nested or unclosed passage
-    and a stray end are a broken text (ValueError: RS's own file)."""
+    A marker naming a switch or value the text's kind of project (`tracking`)
+    does not have, a nested or unclosed passage and a stray end are a broken
+    text (ValueError: RS's own file)."""
+    table = research_kind_switches(tracking)
     out: "list[tuple[tuple[str, tuple[str, ...]] | None, str]]" = []
     cur: "tuple[str, tuple[str, ...]] | None" = None
     buf: "list[str]" = []
@@ -10661,8 +10729,8 @@ def _research_switch_blocks(text: str) -> "list[tuple[tuple[str, tuple[str, ...]
         if cur is not None:
             raise ValueError("an rs-switch passage inside another")
         name, values = words[0], tuple(words[1:])
-        if (name not in RESEARCH_SWITCHES or not values
-                or any(v not in RESEARCH_SWITCHES[name] for v in values)):
+        if (name not in table or not values
+                or any(v not in table[name] for v in values)):
             raise ValueError(f"an rs-switch marker RS does not know: {m.group(1)!r}")
         out.append((None, "".join(buf)))
         cur, buf = (name, values), []
@@ -10672,44 +10740,51 @@ def _research_switch_blocks(text: str) -> "list[tuple[tuple[str, tuple[str, ...]
     return out
 
 
-def _compose_research_text(text: str, switches: "dict[str, str]") -> str:
-    """The instruction text for these switches (every switch named): the
-    common text, and of each marked passage the ones whose values hold."""
-    return "".join(t for key, t in _research_switch_blocks(text)
+def _compose_research_text(text: str, switches: "dict[str, str]", tracking: bool) -> str:
+    """The instruction text for these switches (every switch of the kind
+    named): the common text, and of each marked passage the ones whose
+    values hold."""
+    return "".join(t for key, t in _research_switch_blocks(text, tracking)
                    if key is None or switches[key[0]] in key[1])
 
 
-def research_switch_pieces(text: str) -> "dict[tuple[str, str], str]":
+def research_switch_pieces(text: str, tracking: bool) -> "dict[tuple[str, str], str]":
     """{(switch, value): its passages}, each passage stripped and joined by a
-    blank line, for every value of the switches a session switches
-    (RESEARCH_SESSION_SWITCHES; a value no passage names maps to ""). The
-    planner's passages are no session's to switch, and are left out."""
+    blank line, for every value of the switches a session of the text's kind
+    switches (research_kind_session_switches; a value no passage names maps
+    to ""). The planner's passages are no session's to switch, and are left
+    out."""
+    session = research_kind_session_switches(tracking)
     pieces: "dict[tuple[str, str], list[str]]" = {
-        (k, v): [] for k in RESEARCH_SESSION_SWITCHES for v in RESEARCH_SWITCHES[k]}
-    for key, t in _research_switch_blocks(text):
-        if key is not None and key[0] in RESEARCH_SESSION_SWITCHES and t.strip():
+        (k, v): [] for k in session for v in RESEARCH_SWITCHES[k]}
+    for key, t in _research_switch_blocks(text, tracking):
+        if key is not None and key[0] in session and t.strip():
             for v in key[1]:
                 pieces[(key[0], v)].append(t.strip())
     return {k: "\n\n".join(v) for k, v in pieces.items()}
 
 
 def read_research_switches(marker: dict) -> "dict[str, str]":
-    """A researcher record's switches, every switch named: the
-    record's object over the defaults. ValueError (its text in project terms)
-    for an object that is not one RS writes."""
+    """A researcher or lab record's switches, every switch of its kind
+    named (the record's `tracking`): the record's object over the kind's
+    defaults. ValueError (its text in project terms) for an object that is
+    not one RS writes for that kind."""
+    tracking = marker.get(TRACKING_RECORD_KEY) is True
+    table = research_kind_switches(tracking)
     raw = marker.get(RESEARCH_SWITCHES_KEY, {})
     if not isinstance(raw, dict):
         raise ValueError("it is not an object")
     for k, v in raw.items():
-        if k not in RESEARCH_SWITCHES:
+        if k not in table:
             raise ValueError(f"it holds a switch RS does not know ({str(k)[:40]!r})")
-        if v not in RESEARCH_SWITCHES[k]:
-            raise ValueError(f"its {k} switch is not one of {', '.join(RESEARCH_SWITCHES[k])}")
-    return {**RESEARCH_SWITCH_DEFAULTS, **raw}
+        if v not in table[k]:
+            raise ValueError(f"its {k} switch is not one of {', '.join(table[k])}")
+    return {**research_kind_defaults(tracking), **raw}
 
 
 def _research_switch_args(kw: dict) -> "dict[str, str]":
-    """The request's switch fields, shape-checked: {field: value or ""}."""
+    """The request's switch fields, shape-checked against every switch of
+    every kind (RESEARCH_SWITCHES): {field: value or ""}."""
     out: "dict[str, str]" = {}
     for k, f in RESEARCH_SWITCH_FIELDS.items():
         v = kw.get(f)
@@ -10723,6 +10798,31 @@ def _research_switch_args(kw: dict) -> "dict[str, str]":
                                   f"{', '.join(RESEARCH_SWITCHES[k])}")
         out[f] = v
     return out
+
+
+def _refuse_switches_of_other_kind(chosen: "dict[str, str]", tracking: bool,
+                                   project_shown: str) -> None:
+    """Refuse a chosen switch ({switch: value}) or value the project's kind
+    does not have, naming the project by its type (`project_shown`: "a 'lab'
+    project")."""
+    table = research_kind_switches(tracking)
+    for k, v in chosen.items():
+        if k not in table:
+            raise ValidationError(f"the {k} setting does not apply to {project_shown}")
+        if v not in table[k]:
+            raise ValidationError(f"the {k} setting {v!r} is not one of "
+                                  f"{', '.join(table[k])} in {project_shown}")
+
+
+def _helpers_missing_text(what: str, project: str, data: dict) -> str:
+    """The refusal of something for a project whose record (`data`) lacks
+    SUBAGENTS_RECORD_KEY: `what` ("the referee's model applies") only to a
+    researcher project, in today's words; a record with `tracking` is a lab
+    project made before its type had helpers, and is named as one."""
+    if data.get(TRACKING_RECORD_KEY) is True:
+        return (f"{what} only to a lab project made with its helpers; {project!r} was made "
+                "before the lab type had them and has to be made again")
+    return f"{what} only to a researcher project; {project!r} is not one"
 
 
 # The record key that makes a project's agent a companion: `"companion": true`
@@ -10752,6 +10852,19 @@ HARNESS_TEST_SKILL_TEMPLATE = "skill-test/SKILL.template.md"
 # every switch value (research_switch_pieces of RESEARCH_SWITCH_TEXT), filled
 # into {{RS_SWITCH_<SWITCH>_<VALUE>}} with their headings one level down.
 HARNESS_RESEARCH_SKILL_TEMPLATE = "skill-research/SKILL.template.md"
+# The lab type's own rs-mode skill (laid in place of the research one where
+# RS_HARNESS_TRACKING is 1 as well): it switches the session's helpers through
+# `rs-track switch`, and carries the lab instructions' text of every value of
+# its kind's per-session switches.
+HARNESS_LAB_SKILL_TEMPLATE = "skill-lab/SKILL.template.md"
+# The generated rs-mode skills, one per type that has switches: (the type's
+# workflow name, whose manifest gives its kind; its instructions; the
+# template; the suite file).
+HARNESS_SWITCH_SKILLS = (
+    ("researcher", RESEARCH_SWITCH_TEXT, HARNESS_RESEARCH_SKILL_TEMPLATE,
+     "skill-research/SKILL.md"),
+    ("lab", LAB_SWITCH_TEXT, HARNESS_LAB_SKILL_TEMPLATE, "skill-lab/SKILL.md"),
+)
 # Number words for the skill's "one of these three" (a catalog longer than this
 # list reads as digits — no mode count is assumed).
 _COUNT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
@@ -10877,25 +10990,29 @@ def harness_suite_files() -> dict[str, bytes]:
         raise ValidationError("RS's test-policy catalog is broken: the skill template "
                               "has a marker RS does not fill")
     files["skill-test/SKILL.md"] = skill.encode("utf-8")
-    # The research rs-mode skill: every switch value's passages from the
-    # researcher instructions.
-    try:
-        skill = (HARNESS_SRC / HARNESS_RESEARCH_SKILL_TEMPLATE).read_bytes().decode("utf-8")
-        pieces = research_switch_pieces(RESEARCH_SWITCH_TEXT.read_bytes().decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as e:
-        raise ValidationError("RS's research switches are broken: the skill template or the "
-                              f"researcher instructions cannot be read ({e})")
-    for (k, v), text in pieces.items():
-        if not text:
-            raise ValidationError("RS's research switches are broken: the researcher "
-                                  f"instructions have no text for {k} {v}")
-        demoted = "\n".join("#" + line if line.startswith("#") else line
-                             for line in text.split("\n"))
-        skill = skill.replace("{{RS_SWITCH_" + f"{k}_{v}".upper() + "}}", demoted)
-    if "{{RS_SWITCH_" in skill:
-        raise ValidationError("RS's research switches are broken: the skill template has a "
-                              "marker RS does not fill")
-    files["skill-research/SKILL.md"] = skill.encode("utf-8")
+    # The rs-mode skills of the researcher and lab types: every per-session
+    # switch value's passages from the type's instructions, the switches of
+    # the type's kind (its manifest's `tracking`).
+    for name, text_path, template, dest in HARNESS_SWITCH_SKILLS:
+        try:
+            manifest = json.loads((SCRIPT_DIR / "workflows" / f"{name}.json").read_bytes())
+            tracking = isinstance(manifest, dict) and manifest.get("tracking") is True
+            skill = (HARNESS_SRC / template).read_bytes().decode("utf-8")
+            pieces = research_switch_pieces(text_path.read_bytes().decode("utf-8"), tracking)
+        except (UnicodeDecodeError, ValueError) as e:
+            raise ValidationError("RS's research switches are broken: the skill template or the "
+                                  f"{name} instructions cannot be read ({e})")
+        for (k, v), text in pieces.items():
+            if not text:
+                raise ValidationError(f"RS's research switches are broken: the {name} "
+                                      f"instructions have no text for {k} {v}")
+            demoted = "\n".join("#" + line if line.startswith("#") else line
+                                 for line in text.split("\n"))
+            skill = skill.replace("{{RS_SWITCH_" + f"{k}_{v}".upper() + "}}", demoted)
+        if "{{RS_SWITCH_" in skill:
+            raise ValidationError("RS's research switches are broken: the skill template has a "
+                                  "marker RS does not fill")
+        files[dest] = skill.encode("utf-8")
     return files
 
 
@@ -10967,12 +11084,18 @@ def _harness_subagents_env(container: str, marker: dict) -> list[str]:
     models (_harness_helper_pairs), when the project's record carries
     `"subagents": true`; none otherwise. With the project's own agents wired
     to the search service, RS_HARNESS_SEARCH=1 too: all web access then goes
-    through it (Claude's own web tools denied, no surveyor, the search rule)."""
+    through it (Claude's own web tools denied, no surveyor, the search rule).
+    With `"tracking": true` as well (the lab type), RS_HARNESS_TRACKING=1:
+    the lab's own texts in place of the researcher's."""
     if marker.get(SUBAGENTS_RECORD_KEY) is not True:
         return []
     servers = _harness_analyst_servers(container)
     args = ["-e", "RS_HARNESS_SUBAGENTS=1",
             "-e", f"RS_HARNESS_ANALYST_MCP={' '.join(servers)}"]
+    if marker.get(TRACKING_RECORD_KEY) is True:
+        # The lab type: its own helpers' texts, role skills, shortcuts and
+        # rs-mode skill in place of the researcher's.
+        args += ["-e", "RS_HARNESS_TRACKING=1"]
     if search.MCP_SERVER_NAME in servers:
         args += ["-e", "RS_HARNESS_SEARCH=1"]
     for k, v in _harness_helper_pairs(marker).items():
@@ -17261,6 +17384,15 @@ INSTRUCTIONS_PLAIN_RESEARCHER_ERROR = (
     "the type {type} without the researcher's subagents setting), so its agent's "
     "instructions were not written and the file already there was left as it is; "
     "the project has to be moved onto a current type.")
+# A lab project made before the lab type had its helpers: its record has
+# `tracking` but not `subagents`, which its manifest now sets. Nothing converts
+# it (its record and instructions predate the helpers); it is made again.
+INSTRUCTIONS_OLD_LAB_ERROR = (
+    "this project was made as a {type} project before that type had its helpers "
+    "(its record has the research record but not the helpers setting), so its "
+    "agent's instructions were not written and the file already there was left as "
+    "it is; the project has to be made again as a new {type} project. Destroying "
+    "this one removes its folder and everything it recorded.")
 OLD_INSTRUCTIONS_BOX_ERROR = (
     "`/workspace/boxes/{box}/CLAUDE.md` is the instructions file RS used to write "
     "for box '{box}'. RS's instructions now live in the box's home folder and are "
@@ -17639,6 +17771,8 @@ def _plan_project_instructions(project: str, workspace_path: "Path", *,
         if st == "missing":
             return _InstrPlan(error=INSTRUCTIONS_UNKNOWN_TYPE_ERROR.format(type=shown))
         if m.get("subagents") is True and data.get(SUBAGENTS_RECORD_KEY) is not True:
+            if data.get(TRACKING_RECORD_KEY) is True:
+                return _InstrPlan(error=INSTRUCTIONS_OLD_LAB_ERROR.format(type=shown))
             return _InstrPlan(error=INSTRUCTIONS_PLAIN_RESEARCHER_ERROR.format(type=shown))
         if m.get("source", "builtin") == "builtin":
             instr = m.get("instructions")
@@ -17651,9 +17785,10 @@ def _plan_project_instructions(project: str, workspace_path: "Path", *,
         try:
             switches = read_research_switches(data)
         except ValueError:
-            return _InstrPlan(what="the project's subagents and checks settings "
-                                   f"({orch_files.SHOWN_FOLDER}/project.json)")
-        body = _compose_research_text(body, switches)
+            return _InstrPlan(what=f"the project's "
+                                   f"{RESEARCH_SWITCH_WORDS[data.get(TRACKING_RECORD_KEY) is True]} "
+                                   f"settings ({orch_files.SHOWN_FOLDER}/project.json)")
+        body = _compose_research_text(body, switches, data.get(TRACKING_RECORD_KEY) is True)
     plan.text = _compose_rs_text(body)
     return plan
 
@@ -17773,9 +17908,11 @@ def _container_labels(container: str) -> "dict | None":
 RS_COMMANDS_LABEL = "research.rs-commands"
 RS_COMMANDS_LAYOUT = "1"
 # Helpers RS runs and nobody types; never called by bare name (pinned).
+# rs-track, which a lab project's agents also type, is here for the host's own
+# reads of its record (_track_packages): RS's folder holds a link to it.
 RS_PRIVATE_HELPERS = ("rs-inner-guard", "rs-inner-firewall", "mcp-reload",
                       "rs-audit-stop", "rs-web-loop", "rs-web-set",
-                      "rs-loopback-fwd")
+                      "rs-loopback-fwd", "rs-track")
 RS_COMMANDS_OLD_CONTAINER = (
     "this project is still running from before RS moved its helper commands; "
     "stop the project and start it again")
@@ -17898,6 +18035,55 @@ def _run_rs_helper(container: str, name: str, args: "Sequence[str]" = (), *,
         argv += ["-u", user]
     argv += [container, *wrap, f"{RS_LIB_DIR}/{name}", *args]
     return run(argv, capture_output=True, input=input, timeout=timeout)
+
+
+def _read_rs_helper(container: str, name: str, args: "Sequence[str]" = (), *,
+                    on_old: str, user: str = "", timeout: float,
+                    cap: int) -> "tuple[int | None, bytes] | None":
+    """_run_rs_helper's gate and command, for a helper whose standard output
+    the host parses: that output is the container's to write, so it is read
+    as bytes, at most `cap` + 1 of them, under a host-side deadline of
+    `timeout` seconds (_run_rs_helper reads all of it, decoded). None when the
+    container cannot run the helper (_rs_commands_ok); else (exit code, the
+    bytes read), where the exit code is None when the output passed `cap`
+    (the exec is ended there). Standard error is not read.
+    subprocess.TimeoutExpired past the deadline, OSError when docker cannot be
+    run; the exec is ended either way."""
+    if name not in RS_PRIVATE_HELPERS:
+        raise ValueError(f"{name!r} is not one of RS's private helpers")
+    if not _rs_commands_ok(container, on_old, name):
+        return None
+    argv = ["docker", "exec"] + (["-u", user] if user else [])
+    argv += [container, f"{RS_LIB_DIR}/{name}", *args]
+    sel = selectors.DefaultSelector()   # not select(): fd numbers past 1024
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+    except OSError:
+        sel.close()
+        raise
+    deadline = time.monotonic() + timeout
+    out = bytearray()
+    try:
+        fd = proc.stdout.fileno()
+        sel.register(fd, selectors.EVENT_READ)
+        while len(out) <= cap:
+            wait = deadline - time.monotonic()
+            if wait <= 0 or not sel.select(wait):
+                raise subprocess.TimeoutExpired(argv, timeout)
+            chunk = os.read(fd, cap + 1 - len(out))
+            if not chunk:
+                break
+            out += chunk
+        if len(out) > cap:
+            return None, bytes(out)
+        return proc.wait(timeout=max(0.0, deadline - time.monotonic())), bytes(out)
+    finally:
+        sel.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
 
 
 def _link_rs_commands(container: str, names: "Sequence[str]", *, on_old: str,
@@ -18916,7 +19102,11 @@ TRACK_KIT_LABEL = "research.track-kit"
 # reads the folder's service serves.
 # Version 4: the host runs the service's `rs-track skill sync` at the end of the
 # kit, which copies the project's earned skills into the agents' skill folders.
-TRACK_KIT_VERSION = "4"
+# Version 5: the agents' instructions and hooks rely on the service's `rs-track
+# switch`, `add finding --rerun` and its check of an analyst that ends having
+# recorded nothing (rs-track-hook's), and the host reads a lab project's
+# packages with `rs-track package list --json`.
+TRACK_KIT_VERSION = "5"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,
@@ -19801,53 +19991,68 @@ def _update_research_switches(req: "UpdateRequest", cfg: "Config", project: str,
     next start, which writes the instructions anyway. Refused before any
     write on another project type, on an unreadable record, on a switches
     object RS did not write, and, for the planner turned off, while a work
-    package is open (read from the project's folder, running or stopped)."""
-    if (_dc_replace(req, subagents_switch="", checks_switch="", planner_switch="")
-            != UpdateRequest(name=req.name)):
-        raise ValidationError("change the subagents, checks and planner settings on their own, "
-                              "not together with other settings")
+    package is open (a researcher project: read from the project's folder,
+    running or stopped; a lab project, `tracking`: asked of its tracking
+    service, so refused too while it is stopped or the service does not
+    answer). The texts name a lab project's own switches."""
     workspace_path = workspace_path_for(project, cfg)
     state, data = _read_marker_three_way(workspace_path)
+    tracking = state == "ok" and data.get(TRACKING_RECORD_KEY) is True
+    words = RESEARCH_SWITCH_WORDS[tracking]
+    if (_dc_replace(req, subagents_switch="", checks_switch="", planner_switch="")
+            != UpdateRequest(name=req.name)):
+        raise ValidationError(f"change the {words if tracking else 'subagents, checks and planner'} "
+                              "settings on their own, not together with other settings")
     if state != "ok":
         raise ValidationError("cannot change the subagents and checks settings: the project's "
                               f"record {orch_files.SHOWN_FOLDER}/project.json is missing or "
                               "unreadable")
     if data.get(SUBAGENTS_RECORD_KEY) is not True:
-        raise ValidationError("the subagents and checks settings apply only to a "
-                              f"researcher project; {project!r} is not one")
+        raise ValidationError(_helpers_missing_text(f"the {words} settings apply", project, data))
     try:
         read_research_switches(data)
     except ValueError as e:
-        raise ValidationError(_research_switches_unreadable(str(e)))
+        raise ValidationError(_research_switches_unreadable(str(e), tracking))
     chosen = {k: getattr(req, f) for k, f in RESEARCH_SWITCH_FIELDS.items() if getattr(req, f)}
+    # A switch or value the project's kind lacks (a lab project has no checks
+    # yet), named by the record's type.
+    wf = data.get("workflow")
+    _refuse_switches_of_other_kind(
+        chosen, data.get(TRACKING_RECORD_KEY) is True,
+        f"a '{wf}' project" if isinstance(wf, str) and workflow.NAME_RE.fullmatch(wf)
+        else "this project's type")
 
     def mutate(d: dict) -> None:
         try:
             now_set = read_research_switches(d)
         except ValueError as e:      # changed since the check above
-            raise ValidationError(_research_switches_unreadable(str(e)))
+            raise ValidationError(_research_switches_unreadable(str(e), tracking))
         # Checked here, just before the write, so a package added or taken
         # since the panel opened still refuses.
         if chosen.get("planner") == "off" and now_set["planner"] == "on":
-            _refuse_open_work_packages(workspace_path)
+            if d.get(TRACKING_RECORD_KEY) is True:
+                _refuse_open_track_packages(container)
+            else:
+                _refuse_open_work_packages(workspace_path)
         new = {**now_set, **chosen}
         # A record that never held the planner keeps its shape.
         if "planner" not in chosen and "planner" not in d.get(RESEARCH_SWITCHES_KEY, {}):
             new.pop("planner")
         d[RESEARCH_SWITCHES_KEY] = new
-    progress.step("switches", "saving the subagents and checks settings")
-    _marker_rmw(workspace_path, mutate, "change the subagents and checks settings")
-    words = ", ".join(f"{k} {v}" for k, v in
-                      read_research_switches(_read_marker_dict(workspace_path)).items())
+    progress.step("switches", f"saving the {words} settings")
+    _marker_rmw(workspace_path, mutate, f"change the {words} settings")
+    now = ", ".join(f"{k} {v}" for k, v in
+                    read_research_switches(_read_marker_dict(workspace_path)).items())
     if not container_running(container):
         progress.step("saved", "saved; applied at the project's next start")
-        print(f"{project!r} is stopped: its settings ({words}) are saved, and its next start "
+        print(f"{project!r} is stopped: its settings ({now}) are saved, and its next start "
               "writes them into the agent's instructions.")
         return UpdateResult(project=project, rebuilt=False)
     progress.step("instructions", "writing the agent's instructions")
     found = _write_project_instructions(project, container, workspace_path, progress=progress)
-    print(f"{project!r} now starts new sessions with {words}; a running session keeps its "
-          "own subagents and checks until it is switched with /rs-mode.")
+    print(f"{project!r} now starts new sessions with {now}; a running session keeps its "
+          f"own {'subagents' if tracking else 'subagents and checks'} until it is switched "
+          "with /rs-mode.")
     _raise_old_instructions(found)
     return UpdateResult(project=project, rebuilt=False)
 
@@ -20004,12 +20209,132 @@ def _refuse_open_work_packages(workspace_path: "Path") -> None:
                               + ". Tell the project's agent, or fix it in the project's terminal")
 
 
-def _research_switches_unreadable(why: str) -> str:
+def _research_switches_unreadable(why: str, tracking: bool = False) -> str:
     """Operator text for a switches object RS did not write (browser-safe:
-    the fix is made in the project's own terminal)."""
-    return (f"the project's record {orch_files.SHOWN_FOLDER}/project.json holds subagents and "
-            f"checks settings RS cannot read ({why}). Remove the \"{RESEARCH_SWITCHES_KEY}\" "
-            "entry from that file in the project's terminal, then set them again")
+    the fix is made in the project's own terminal), naming the switches of the
+    record's kind (`tracking`)."""
+    return (f"the project's record {orch_files.SHOWN_FOLDER}/project.json holds "
+            f"{RESEARCH_SWITCH_WORDS[tracking]} settings RS cannot read ({why}). Remove the "
+            f"\"{RESEARCH_SWITCHES_KEY}\" entry from that file in the project's terminal, then "
+            "set them again")
+
+
+# A lab project's packages (a record with `tracking`) are its tracking
+# service's, not folders: the host asks the service with `rs-track package
+# list --json`, run in the project's container as the agents' user. A call
+# without a session's variables is the user's, which may list; a list as JSON
+# changes nothing and carries no "what others changed" tail. The answer is
+# written inside the container, so it is read as bytes up to a cap, decoded
+# and parsed under a guard, and checked against the shape the service prints;
+# anything else is TRACK_PACKAGES_UNREADABLE, never an exception. Nothing of
+# it reaches a host command or a path: names go into the browser's reply and
+# into the refusal's sentence only.
+TRACK_PACKAGES_ARGS = ("package", "list", "--json")
+# The read's deadline. Listing is one short read of the record: the service
+# answers it in milliseconds, behind at most the calls queued before it (a
+# hundred at once were measured at about 3 ms each; the longest, a backup of a
+# record of hundreds of megabytes, take seconds). The command's own wait for
+# the service is 60 seconds (rs-track's ANSWER_DEADLINE_S), far longer than
+# this read needs, and the packages read runs inline in the broker, which
+# serves one request at a time: a service that accepts the call but never
+# answers would hold every browser request for that minute. Ten seconds is a
+# few times the slowest honest answer plus docker exec's and Python's start; at
+# half of it a call queued behind a large backup would read as "could not be
+# read", at ten times it the broker would stall for longer than the command's
+# own wait. Past it the read is "could not be read".
+TRACK_PACKAGES_DEADLINE_S = 10
+# The cap on the answer's bytes. One package's row of the JSON is about 200
+# bytes of keys and indentation, plus its name and its holder's session id:
+# under 1 KiB even for a name as long as a package folder's could be (255
+# bytes) and a runtime's id. WORK_PACKAGES_READ_MAX (200) rows, past any
+# agenda one person works through, are then under 200 KiB; 1 MiB is five
+# times that, so an honest answer is always read whole, and a project with
+# thousands of packages reads as "could not be read" (turning the planner off
+# is then refused, as an unreadable packages folder refuses it today).
+TRACK_PACKAGES_ANSWER_MAX_BYTES = 1024 * 1024
+# The refusal to turn the planner off names at most this many open packages
+# and says how many more there are. It is one sentence in the settings
+# window, beside the Planner switch: a planner splits an agenda into a few to
+# some tens of packages, so ten names cover most agendas whole, while at ten
+# times as many the sentence becomes a list nobody reads. The project's own
+# `rs-track package list` names them all.
+TRACK_PACKAGES_OPEN_NAMED = 10
+# rs-track's own exit code when no service answered (MIRROR of
+# container/track/rs-track's and service.py's EXIT_NO_SERVICE).
+TRACK_EXIT_NO_SERVICE = 4
+# The texts (browser-safe: the remedies are the project's start and stop).
+TRACK_PACKAGES_STOPPED = (
+    "the project's packages can be read only while the project runs; start it first")
+TRACK_PACKAGES_NO_SERVICE = (
+    "the project's tracking service is not running; stopping the project and starting "
+    "it again brings it back")
+TRACK_PACKAGES_UNREADABLE = (
+    "the project's packages could not be read: its tracking service gave no answer RS "
+    "can read; stopping the project and starting it again restarts the service")
+
+
+def _track_packages(container: str) -> "tuple[list[tuple[str, str, bool]] | None, str]":
+    """A lab project's packages, from its tracking service: ([(name, state,
+    held: its holder's session is alive)], sorted by name, "") or (None, why
+    not): TRACK_PACKAGES_STOPPED, TRACK_PACKAGES_NO_SERVICE, the helper gate's
+    text for a container that cannot run RS's helpers, or
+    TRACK_PACKAGES_UNREADABLE for anything else. Never raises for what the
+    container answers."""
+    if not container_running(container):
+        return None, TRACK_PACKAGES_STOPPED
+    try:
+        got = _read_rs_helper(container, "rs-track", TRACK_PACKAGES_ARGS, on_old="raise",
+                              user="1000", timeout=TRACK_PACKAGES_DEADLINE_S,
+                              cap=TRACK_PACKAGES_ANSWER_MAX_BYTES)
+    except ValidationError as e:
+        return None, str(e)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, TRACK_PACKAGES_UNREADABLE
+    if got is None:
+        return None, TRACK_PACKAGES_UNREADABLE
+    code, raw = got
+    if code == TRACK_EXIT_NO_SERVICE:
+        return None, TRACK_PACKAGES_NO_SERVICE
+    if code != 0 or len(raw) > TRACK_PACKAGES_ANSWER_MAX_BYTES:
+        return None, TRACK_PACKAGES_UNREADABLE
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+        rows = doc["packages"] if isinstance(doc, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError("no list of packages")
+        out = []
+        for p in rows:
+            holder = p.get("holder") if isinstance(p, dict) else None
+            if (not isinstance(p, dict) or not isinstance(p.get("name"), str)
+                    or not _PROJECT_NAME_RE.match(p["name"])
+                    or p.get("state") not in WORK_PACKAGE_STATES
+                    or not (holder is None or (isinstance(holder, dict)
+                                               and isinstance(holder.get("alive"), bool)))):
+                raise ValueError("a package that is not one the service lists")
+            out.append((p["name"], p["state"], holder is not None and holder["alive"]))
+    except (ValueError, RecursionError):
+        return None, TRACK_PACKAGES_UNREADABLE
+    return sorted(out), ""
+
+
+def _refuse_open_track_packages(container: str) -> None:
+    """A lab project's planner turned off: refused while a package is open,
+    naming each by its name and the rs-track verbs that end it (typed in the
+    project's own terminal), or while its packages cannot be read, with the
+    reason."""
+    rows, why = _track_packages(container)
+    if rows is None:
+        raise ValidationError(f"the planner cannot be turned off: {why}")
+    open_names = [name for name, state, _held in rows if state == "open"]
+    if open_names:
+        more = len(open_names) - TRACK_PACKAGES_OPEN_NAMED
+        raise ValidationError(
+            "the planner cannot be turned off while packages are open: "
+            + ", ".join(open_names[:TRACK_PACKAGES_OPEN_NAMED])
+            + (f" and {more} more" if more > 0 else "")
+            + ". Finish each (rs-track package done <name>, in its session or the planning "
+            "session) or close it (rs-track package close <name>, in the planning session), "
+            "then turn the planner off; done and closed packages stay as history")
 
 
 def _uninstall_claude_extension(container: str, home: str = _AGENT_HOME) -> None:
@@ -20410,11 +20735,18 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
         # Its two switches, what a new session starts with (the defaults for a
         # record without them); a switches object RS did not write reads as
         # none, with the reason in project terms.
+        tracking = data.get(TRACKING_RECORD_KEY) is True
         try:
             out["research_switches"] = read_research_switches(data)
         except ValueError as e:
             out["research_switches"] = {}
-            out["research_switches_error"] = _research_switches_unreadable(str(e))
+            out["research_switches_error"] = _research_switches_unreadable(str(e), tracking)
+        # The project's own switch table (its kind's, RESEARCH_SWITCH_KINDS):
+        # which switches it has, each one's values and whether a session
+        # switches it, so the browser draws only those.
+        out["research_switch_table"] = {
+            k: {"values": list(v), "per_session": RESEARCH_SWITCH_KINDS[tracking][k]}
+            for k, v in research_kind_switches(tracking).items()}
         # The helper roles' recorded pairs (what the next helper launched
         # runs; "" = the session's model, pi's default for pi's analyst).
         pairs = _harness_helper_pairs(data)
@@ -20461,7 +20793,7 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
 
 @dataclass(frozen=True)
 class ProjectPackagesRequest:
-    """Read a researcher project's work packages, for the planner
+    """Read a researcher or lab project's work packages, for the planner
     lock in its ⚙ Workflow section."""
     project: str
 
@@ -20476,15 +20808,28 @@ def project_packages(req: ProjectPackagesRequest, _progress=None) -> dict:
     (cut past WORK_PACKAGE_NAME_SHOWN_MAX), its state, and whether its status
     records a holder; what RS could not read there; and whether the folder
     holds more than WORK_PACKAGES_READ_MAX entries, of which only that many
-    were read. Refused for a project that is not a researcher project."""
+    were read. A lab project (`tracking`) answers the same from its tracking
+    service (_track_packages): `held` is whether its holder's session is
+    alive, `more` whether the service lists more than WORK_PACKAGES_READ_MAX
+    (the first that many by name are sent), and `problems` holds the one
+    reason the packages could not be read (the project stopped, the service
+    not answering, an answer RS cannot read). Refused for a project without
+    helpers."""
     cfg = load_config()
-    if not container_exists(container_name_for(req.project)):
+    container = container_name_for(req.project)
+    if not container_exists(container):
         raise ValidationError(f"no project named {req.project!r}")
     ws = workspace_path_for(req.project, cfg)
-    if _read_marker_dict(ws).get(SUBAGENTS_RECORD_KEY) is not True:
-        raise ValidationError("work packages apply only to a researcher project; "
-                              f"{req.project!r} is not one")
-    found, problems, more = _read_work_packages(ws, WORK_PACKAGES_READ_MAX)
+    data = _read_marker_dict(ws)
+    if data.get(SUBAGENTS_RECORD_KEY) is not True:
+        raise ValidationError(_helpers_missing_text("work packages apply", req.project, data))
+    if data.get(TRACKING_RECORD_KEY) is True:
+        rows, why = _track_packages(container)
+        found = (rows or [])[:WORK_PACKAGES_READ_MAX]
+        more = rows is not None and len(rows) > WORK_PACKAGES_READ_MAX
+        problems = [why] if why else []
+    else:
+        found, problems, more = _read_work_packages(ws, WORK_PACKAGES_READ_MAX)
 
     def shown(name: str) -> str:
         cut = WORK_PACKAGE_NAME_SHOWN_MAX

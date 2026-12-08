@@ -14412,7 +14412,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const cat = state.modelCatalog;
     const modelPickers = cat
         ? [...MODEL_PICKER_SPECS.filter(([ctype]) => ctype === "supervisor" || hasWorkerLayer),
-           ...(isSubagents ? SUBAGENT_PICKER_SPECS : [])]
+           ...(isSubagents ? SUBAGENT_PICKER_SPECS.map(([ct, title, hint]) =>
+               [ct, title, isLab && ct === "referee" ? LAB_REFEREE_WHAT : hint]) : [])]
               .map(([ctype, title, hint]) => [ctype, modelPicker(cat, ctype, title, hint, {})])
         : [];
     // One `.field` per container type, with its model and effort side by side.
@@ -14695,8 +14696,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 ]),
             ]),
             el("div", { class: "hint" }, [
-                "Checks a finding before you accept it. Empty: the Agent model above. " +
-                "One of the two needs a model.",
+                (isLab ? LAB_REFEREE_WHAT : "Checks a finding before you accept it.") +
+                " Empty: the Agent model above. One of the two needs a model.",
             ]),
         ]));
         piPanel.appendChild(el("div", { class: "field" }, [
@@ -14791,7 +14792,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // box under Agents, on the defaults; the planner's start line names the
     // agents ticked (syncAgents keeps it level).
     const switchBox = isSubagents
-        ? researchSwitchBox({ initial: RESEARCH_SWITCH_DEFAULTS, agents: [] }) : null;
+        ? researchSwitchBox({ initial: RESEARCH_SWITCH_DEFAULTS, agents: [],
+                              table: RESEARCH_SWITCH_TABLES[isLab ? "lab" : "researcher"],
+                              lab: isLab }) : null;
     const syncAgents = () => {
         if (claudeHeld()) agentChecks.forEach((c) => { if (c.name === "claude") c.cb.checked = true; });
         agentChecks.forEach((c) => {
@@ -15289,7 +15292,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (switchBox) {
                 const sw = switchBox.value();
                 Object.entries(RESEARCH_SWITCH_FIELDS).forEach(([k, f]) => {
-                    if (sw[k] !== RESEARCH_SWITCH_DEFAULTS[k]) payload[f] = sw[k];
+                    if (k in sw && sw[k] !== RESEARCH_SWITCH_DEFAULTS[k]) payload[f] = sw[k];
                 });
             }
             // Editor on by default; unchecking disables the code-server service.
@@ -18547,6 +18550,54 @@ const RESEARCH_PLANNER_GOOD_FOR = {
 };
 const RESEARCH_RUNNING_SESSIONS_LINE = "Running sessions keep their own subagents and checks " +
     "until switched with /rs-mode (pi: /skill:rs-mode).";
+// A lab project's (manifest or record `tracking`): its switches are a table of
+// their own (the host's reply carries the project's, research_switch_table;
+// the create window takes it from here, a MIRROR of
+// rscore.RESEARCH_SWITCH_KINDS in the reply's shape), and its texts say what
+// its helpers do: an analyst records its own findings, the session raises
+// the ones that matter, all through rs-track.
+const RESEARCH_SWITCH_TABLES = {
+    researcher: {
+        subagents: { values: ["on", "off"], per_session: true },
+        checks: { values: ["off", "staged", "all"], per_session: true },
+        planner: { values: ["off", "on"], per_session: false },
+    },
+    lab: {
+        subagents: { values: ["on", "off"], per_session: true },
+        planner: { values: ["off", "on"], per_session: false },
+    },
+};
+const RESEARCH_LAB_GOOD_FOR = {
+    off: "One line of inquiry the session works through itself, recording its findings " +
+         "as it goes and raising the ones that matter. Cheapest; you steer each step.",
+    on: "Breadth: analysts work in parallel, each recording its own findings with the " +
+        "question it answers and how to re-run it; the session raises the ones that " +
+        "matter. A sensible default.",
+};
+const RESEARCH_LAB_PLANNER_GOOD_FOR = {
+    off: "One session holds the project at a time; another one opened meanwhile reads " +
+         "the record but records nothing until the first gives it back or ends.",
+    on: "A planning session splits the work into packages, one work session per package " +
+        "in its own tab, all recording into the project's one record (its Research tab). " +
+        "Good when a question has become an agenda with independent parts, or more than " +
+        "one session's worth of work. It costs you several tabs.",
+};
+const RESEARCH_LAB_RUNNING_SESSIONS_LINE = "Running sessions keep their own subagents " +
+    "until switched with /rs-mode (pi: /skill:rs-mode), which runs rs-track switch.";
+// The referee's line in a lab project: it checks a finding when the session
+// raises it (the researcher's checks one before it is accepted).
+const LAB_REFEREE_WHAT = "Checks a finding when it is raised.";
+const LAB_REFEREE_NEXT = "The next finding raised uses a change.";
+
+// The box's rows for a switch table (the host's shape): the specs of the
+// switches it has, in the box's order, each with the values it has.
+function researchSwitchSpecs(table) {
+    if (!table) return RESEARCH_SWITCH_SPECS;
+    return RESEARCH_SWITCH_SPECS
+        .filter(([key]) => table[key] && Array.isArray(table[key].values))
+        .map(([key, label, values]) => [key, label,
+                                        values.filter(([v]) => table[key].values.includes(v))]);
+}
 
 // How sessions start with the planner on, naming only the agents the project
 // carries ("" when it carries neither): each agent's shortcuts in the
@@ -18666,7 +18717,7 @@ function researchFlowSvg(sw) {
 // The planner lock's reason from a packages read (rscore.project_packages):
 // "" when the planner may be turned off, else why not. A holder is only
 // recorded: whether its session still runs is not visible from the host.
-function researchPlannerLock(r) {
+function researchPlannerLock(r, lab) {
     const pk = Array.isArray(r && r.packages) ? r.packages : [];
     const open = pk.filter((p) => p && p.state === "open");
     const more = r && r.more
@@ -18679,6 +18730,9 @@ function researchPlannerLock(r) {
                `open (${each.join("; ")}). Close or finish them first.` + more;
     }
     const problems = Array.isArray(r && r.problems) ? r.problems : [];
+    // A lab project's one problem says why its packages could not be read
+    // and what to do (start it; stop and start it).
+    if (problems.length && lab) return "Can't turn off: " + problems.join("; ") + "." + more;
     if (problems.length) {
         return "Can't turn off: RS cannot tell whether every work package is done or closed (" +
                problems.join("; ") + "). Tell the project's agent, or fix it in the project's " +
@@ -18688,18 +18742,27 @@ function researchPlannerLock(r) {
 }
 
 // The box. opts: initial (the switches now; a create passes the defaults),
-// agents (the agents the project carries: the planner's start line names
-// theirs), sessionsLine (⚙: true adds the line about running sessions), onChange
-// (after every pick). Returns {node, value() → {planner, subagents, checks},
-// setAgents(list), lockPlannerOff(reason: "" unlocks)}. "Off" of a planner
-// that is on is disabled while a reason is set; a planner already off
-// stays pickable.
+// table (the project's switch table, the host's shape; absent: the
+// researcher's three), lab (a lab project: its texts), agents (the agents the
+// project carries: the planner's start line names theirs), sessionsLine (⚙:
+// true adds the line about running sessions), onChange (after every pick).
+// Returns {node, specs (the rows' specs), value() → {switch: value} for the
+// table's switches, setAgents(list), lockPlannerOff(reason: "" unlocks)}.
+// "Off" of a planner that is on is disabled while a reason is set; a planner
+// already off stays pickable.
 function researchSwitchBox(opts) {
-    const now = { ...RESEARCH_SWITCH_DEFAULTS, ...(opts.initial || {}) };
+    const specs = researchSwitchSpecs(opts.table);
+    const keys = specs.map(([key]) => key);
+    const now = {};
+    Object.keys(RESEARCH_SWITCH_DEFAULTS).filter((k) => keys.includes(k))
+        .forEach((k) => { now[k] = RESEARCH_SWITCH_DEFAULTS[k]; });
+    Object.entries(opts.initial || {}).filter(([k]) => opts.table ? keys.includes(k) : true)
+        .forEach(([k, v]) => { now[k] = v; });
+    const lab = opts.lab === true;
     let agents = opts.agents || [];
     let lock = "";
     const lockHint = el("div", { class: "hint research-lock" });
-    const rows = RESEARCH_SWITCH_SPECS.map(([key, label, values]) => {
+    const rows = specs.map(([key, label, values]) => {
         const cards = values.map(([v, text]) => {
             const card = el("div", { class: "box-opt-card harness-mode-card" },
                             [el("span", { class: "box-opt-name" }, [text])]);
@@ -18732,8 +18795,10 @@ function researchSwitchBox(opts) {
         lockHint.textContent = lock;
         lockHint.style.display = lock ? "" : "none";
         drawing.innerHTML = researchFlowSvg(now);
-        goodFor.textContent = RESEARCH_GOOD_FOR[now.subagents + "|" + now.checks] || "";
-        plannerFor.textContent = RESEARCH_PLANNER_GOOD_FOR[now.planner] || "";
+        goodFor.textContent = (lab ? RESEARCH_LAB_GOOD_FOR[now.subagents]
+                                   : RESEARCH_GOOD_FOR[now.subagents + "|" + now.checks]) || "";
+        plannerFor.textContent = (lab ? RESEARCH_LAB_PLANNER_GOOD_FOR
+                                      : RESEARCH_PLANNER_GOOD_FOR)[now.planner] || "";
         startLine.textContent = now.planner === "on" ? researchStartLine(agents) : "";
         startLine.style.display = startLine.textContent ? "" : "none";
     };
@@ -18741,13 +18806,15 @@ function researchSwitchBox(opts) {
         el("div", { class: "research-switches" }, [
             ...rows.map((r) => r.node),
             opts.sessionsLine ? el("div", { class: "hint research-running" },
-                              [RESEARCH_RUNNING_SESSIONS_LINE]) : null,
+                              [lab ? RESEARCH_LAB_RUNNING_SESSIONS_LINE
+                                   : RESEARCH_RUNNING_SESSIONS_LINE]) : null,
         ]),
         el("div", { class: "research-flow-col" }, [drawing, goodFor, plannerFor, startLine]),
     ]);
     sync();
     return {
         node,
+        specs,
         value: () => ({ ...now }),
         setAgents: (list) => { agents = list || []; sync(); },
         lockPlannerOff: (reason) => { lock = reason || ""; sync(); },
@@ -18778,12 +18845,15 @@ function appendResearchSwitchSection(box, tab, project, read) {
         }
         const initial = { ...RESEARCH_SWITCH_DEFAULTS, ...(d.research_switches || {}) };
         const agents = Array.isArray(d.agents_local) ? d.agents_local : [];
-        const sw = researchSwitchBox({ initial, agents, sessionsLine: true });
+        // The project's own switch table and kind (a lab project's: no checks).
+        const lab = d.tracking === true;
+        const sw = researchSwitchBox({ initial, agents, sessionsLine: true,
+                                       table: d.research_switch_table, lab });
         const apply = el("button", { class: "btn btn-secondary" }, ["Apply"]);
         const applyMsg = el("div", { class: "config-empty" });
         apply.onclick = () => {
             applyMsg.textContent = researchSwitchApply(project.name, initial, sw.value(),
-                                                       !!d.running) || "";
+                                                       !!d.running, sw.specs, lab) || "";
         };
         content.replaceChildren(sw.node, el("div", { class: "config-box-row" }, [apply]), applyMsg);
         if (initial.planner !== "on") return;
@@ -18793,7 +18863,7 @@ function appendResearchSwitchSection(box, tab, project, read) {
             let pb = null;
             try { pb = await pres.json(); } catch (e) { pb = null; }
             reason = pres.ok && pb && pb.ok && pb.result
-                ? researchPlannerLock(pb.result)
+                ? researchPlannerLock(pb.result, lab)
                 : "Can't turn off: the project's work packages could not be read" +
                   (pb && pb.error ? " (" + mgmtErrText(pb) + ")" : "") + ".";
         } catch (e) {
@@ -18807,10 +18877,10 @@ function appendResearchSwitchSection(box, tab, project, read) {
 // update (the server changes them on their own, never with other settings),
 // through the op dialog; nothing restarts. Returns a line for the section
 // when there is nothing to send.
-function researchSwitchApply(name, initial, now, running) {
+function researchSwitchApply(name, initial, now, running, specs, lab) {
     const payload = {};
     const lines = [];
-    RESEARCH_SWITCH_SPECS.forEach(([key, label, values]) => {
+    (specs || RESEARCH_SWITCH_SPECS).forEach(([key, label, values]) => {
         if (now[key] === initial[key]) return;
         payload[RESEARCH_SWITCH_FIELDS[key]] = now[key];
         const word = (values.find((v) => v[0] === now[key]) || [])[1] || now[key];
@@ -18828,7 +18898,8 @@ function researchSwitchApply(name, initial, now, running) {
             el("div", { class: "hint" }, [
                 running
                     ? "RS writes the agent's instructions again; nothing is restarted. New " +
-                      "sessions start with this setting. " + RESEARCH_RUNNING_SESSIONS_LINE
+                      "sessions start with this setting. " +
+                      (lab ? RESEARCH_LAB_RUNNING_SESSIONS_LINE : RESEARCH_RUNNING_SESSIONS_LINE)
                     : "The project is stopped: the change is saved and written into the " +
                       "agent's instructions at its next start; nothing is started.",
             ]),
@@ -18959,9 +19030,11 @@ function agentsBoxContent(name, d, cat, staged) {
     const referee = d.subagents === true ? (d.referee || { model: "", effort: "" }) : null;
     const refereePicker = referee && cat
         ? modelPicker(cat, "referee", "Referee",
-            "Checks a finding before you accept it. Now: " +
+            (d.tracking === true ? LAB_REFEREE_WHAT : "Checks a finding before you accept it.") +
+            " Now: " +
             (referee.model ? referee.model + (referee.effort ? ", " + referee.effort : "") : "not set") +
-            ". The next referee run uses a change.", { unchanged: true })
+            ". " + (d.tracking === true ? LAB_REFEREE_NEXT : "The next referee run uses a change."),
+            { unchanged: true })
         : null;
     // Its helper roles under Claude: the analyst and the surveyor. A change
     // rewrites their definitions, so the next one launched uses it; nothing
@@ -19076,8 +19149,9 @@ function agentsBoxContent(name, d, cat, staged) {
                 el("span", { class: "model-cap" }, ["thinking"]), piRefereeThinkS]),
         ]),
         el("div", { class: "hint" }, [
-            "Checks a finding before you accept it. Empty: the Agent model above. " +
-            "One of the two needs a model. The next referee run uses a change."]),
+            (d.tracking === true ? LAB_REFEREE_WHAT : "Checks a finding before you accept it.") +
+            " Empty: the Agent model above. One of the two needs a model. " +
+            (d.tracking === true ? LAB_REFEREE_NEXT : "The next referee run uses a change.")]),
     ]) : null;
     const piAnalystNode = referee ? el("div", { class: "field" }, [
         el("label", {}, ["Analyst"]),
@@ -19728,7 +19802,9 @@ function agentsBoxApply(name, d, f) {
         if (v.model) payload.referee_model = v.model;
         if (v.effort) payload.referee_effort = v.effort;
         if (v.model || v.effort) {
-            lines.push("Referee's model: the next referee run uses it; nothing is restarted.");
+            lines.push(d.tracking === true
+                ? "Referee's model: the next finding raised uses it; nothing is restarted."
+                : "Referee's model: the next referee run uses it; nothing is restarted.");
         }
     }
     if (f.helperPickers && f.on.has("claude")) {
@@ -19748,7 +19824,9 @@ function agentsBoxApply(name, d, f) {
             setOrReset("pi_referee_model", rm, wasM, null);
             setOrReset("pi_referee_thinking", rt, wasT, null);
             lines.push(`pi's Referee: ${rm || "the Agent model"}, thinking ` +
-                       `${rt || "pi's default"}; the next referee run uses it, nothing is restarted.`);
+                       `${rt || "pi's default"}; the next ` +
+                       (d.tracking === true ? "finding raised" : "referee run") +
+                       " uses it, nothing is restarted.");
         }
     }
     if (f.piAnalyst && f.on.has("pi")) {
