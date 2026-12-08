@@ -114,7 +114,7 @@ CREATE TABLE worker (
   kind         TEXT NOT NULL,                              -- the open word: "work session", "helper", "referee"
   kind_type    TEXT NOT NULL DEFAULT 'worker',
   name         TEXT NOT NULL,
-  state        TEXT NOT NULL,                              -- running | done | failed | stopped
+  state        TEXT NOT NULL,                              -- running | waiting | done
   parent_id    TEXT REFERENCES worker(id),                 -- launched by
   continues_id TEXT REFERENCES worker(id),                 -- a session that picks up an earlier one
   scope_id     TEXT REFERENCES work(id),                   -- the package it works in

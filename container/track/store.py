@@ -93,6 +93,11 @@ def _now():
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 
 
+def now():
+    """The time as the store writes it (UTC, to the microsecond); such texts sort in time order."""
+    return _now()
+
+
 class Store:
     """The tracking database in `data_dir` (created when missing), held open and locked until `close()`."""
 
@@ -383,6 +388,93 @@ class Store:
                 "VALUES (?,?,?,?,'running',?,?,?,?,?,?)",
                 (wid, mode, kind, name, parent_id, scope_id, runtime, runtime_id, _now(), self.latest_event()))
             return self.worker(wid), True
+
+    def update_worker(self, worker_id, *, state=None, last_message=None, brief=None, ended=None, kind=None, data=None):
+        """Change a worker's row. Only what is given changes.
+
+        `ended`: True sets `ended_at` to now, False clears it. `kind` must be a kind of worker in the vocabulary.
+        `data`: fields merged into the row's `data` (a field given as None is removed). Returns the row as a dict.
+        """
+        with self.transaction():
+            row = self._con.execute('SELECT data FROM worker WHERE id = ?', (worker_id,)).fetchone()
+            if row is None:
+                raise Refused('There is no worker %r in the record.' % worker_id)
+            sets, params = [], []
+            for column, value in (('state', state), ('last_message', last_message), ('brief', brief), ('kind', kind)):
+                if value is not None:
+                    sets.append('%s = ?' % column)
+                    params.append(value)
+            if ended is not None:
+                sets.append('ended_at = ?')
+                params.append(_now() if ended else None)
+            if data:
+                merged = json.loads(row[0])
+                for k, v in data.items():
+                    if v is None:
+                        merged.pop(k, None)
+                    else:
+                        merged[k] = v
+                sets.append('data = ?')
+                params.append(json.dumps(merged))
+            if sets:
+                self._con.execute('UPDATE worker SET %s WHERE id = ?' % ', '.join(sets), params + [worker_id])
+            return self.worker(worker_id)
+
+    def find_worker(self, runtime, runtime_id):
+        """The worker of this runtime and runtime id as a dict with `data` as a dict, or None (nothing is added)."""
+        with self.transaction():
+            row = self._con.execute('SELECT id FROM worker WHERE runtime = ? AND runtime_id = ?', (runtime, runtime_id)).fetchone()
+            w = row and self.worker(row[0])
+        if w:
+            w['data'] = json.loads(w['data'])
+        return w
+
+    def find_session_by_file(self, runtime, path):
+        """The session of this runtime whose row keeps `path` as its file (the latest such), as `find_worker` gives
+        it, or None."""
+        with self.transaction():
+            row = self._con.execute("SELECT id FROM worker WHERE runtime = ? AND mode = 'session' "
+                                    "AND json_extract(data, '$.file') = ? ORDER BY started_at DESC LIMIT 1",
+                                    (runtime, path)).fetchone()
+            w = row and self.worker(row[0])
+        if w:
+            w['data'] = json.loads(w['data'])
+        return w
+
+    def tracked_workers(self):
+        """Every session and helper row, sessions first, each as a dict with `data` as a dict."""
+        with self.transaction():
+            cur = self._con.execute("SELECT * FROM worker WHERE mode IN ('session', 'subagent') "
+                                    "ORDER BY mode = 'subagent', started_at")
+            keys = [d[0] for d in cur.description]
+            rows = [dict(zip(keys, r)) for r in cur.fetchall()]
+        for r in rows:
+            r['data'] = json.loads(r['data'])
+        return rows
+
+    def helpers_of(self, session_id):
+        """The helper rows launched by a session, each as a dict with `data` as a dict."""
+        with self.transaction():
+            cur = self._con.execute("SELECT * FROM worker WHERE parent_id = ? AND mode = 'subagent' ORDER BY started_at",
+                                    (session_id,))
+            keys = [d[0] for d in cur.description]
+            rows = [dict(zip(keys, r)) for r in cur.fetchall()]
+        for r in rows:
+            r['data'] = json.loads(r['data'])
+        return rows
+
+    def save_message(self, worker_id, packed, size):
+        """Keep a session's or helper's record: `packed` is the record packed with zlib, `size` its size before
+        packing. A worker may have several; the latest is the one shown. Returns the row's id."""
+        with self.transaction():
+            cur = self._con.execute("INSERT INTO message(worker_id, saved_at, packing, size, bytes) VALUES (?, ?, 'zlib', ?, ?)",
+                                    (worker_id, _now(), size, packed))
+            return cur.lastrowid
+
+    def last_saved(self, worker_id):
+        """When the worker's latest record was saved, or None when none was."""
+        with self.transaction():
+            return self._con.execute('SELECT max(saved_at) FROM message WHERE worker_id = ?', (worker_id,)).fetchone()[0]
 
     def latest_event(self):
         """The number of the latest event (0 when there is none)."""

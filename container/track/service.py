@@ -5,12 +5,17 @@ one JSON request to `POST /call`; the answer is JSON with the exit code, the tex
 recorded and what others changed since the caller's last call. Every verb is one entry of `VERBS`: its words, who
 may call it and its function. The parser, the help text and the refusal of a wrong caller all come from that list.
 
+The runtimes' hooks (through `rs-track-hook`) tell it, by `POST /event`, when a session or a helper starts and
+ends and when a session's turn starts and ends; it keeps each one's row and saves its file once it ended. It reads
+those files only through `runtimes.py`.
+
 Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host HOST] [--port PORT]`.
 """
 import argparse
 import json
 import mimetypes
 import os
+import queue
 import re
 import signal
 import socket
@@ -22,7 +27,8 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from store import DATA_DIR, Refused, Store
+from runtimes import READERS, Incomplete, Unreadable
+from store import DATA_DIR, Refused, Store, now
 
 # ------------------------------------------------------------------ exit codes (shared with the command)
 
@@ -40,6 +46,7 @@ PORT = 8446
 # container and the project's network, not by this address.
 HOST = '0.0.0.0'
 CALL_PATH = '/call'
+EVENT_PATH = '/event'       # what a runtime's hook tells the service: a session or helper started, a turn ended, ...
 
 # ------------------------------------------------------------------ the words of the record
 
@@ -86,12 +93,28 @@ INSTEAD = {
     SESSION: 'Ask the user to run it in the project\'s terminal.',
 }
 SESSION_KIND, HELPER_KIND = 'work session', 'helper'
+HELPER_TYPE_WORDS = 'a type of helper'          # the vocabulary's description of a helper type seen the first time
+
+# The states of a session's or a helper's row.
+RUNNING = 'running'        # it works
+WAITING = 'waiting'        # a session whose turn ended: it waits for the user
+DONE = 'done'              # it ended (or the service found its process gone)
+
+# What a runtime tells the service, by `POST /event`. A helper's events carry its id; a session's do not.
+SESSION_START, TURN_START, TURN_END, SESSION_END = 'session-start', 'turn-start', 'turn-end', 'session-end'
+HELPER_START, HELPER_END = 'helper-start', 'helper-end'
+EVENTS = (SESSION_START, TURN_START, TURN_END, SESSION_END, HELPER_START, HELPER_END)
+HELPER_EVENTS = (HELPER_START, HELPER_END)
+# The fields of an event besides runtime and event, with their JSON types; a field a runtime cannot give is left out.
+EVENT_FIELDS = {'session': str, 'file': str, 'cwd': str, 'pid': int,
+                'agent': str, 'agent_type': str, 'agent_file': str, 'last_message': str}
 
 CLAUDE_SESSION = 'CLAUDE_CODE_SESSION_ID'
 CLAUDE_HELPER = 'RS_TRACK_SUBAGENT'            # stamped on a helper's command by the hook before a shell command
 PI_SESSION = 'PI_SESSION_ID'
-PI_CHILD = 'PI_SUBAGENT_CHILD'                 # '1' in a pi helper
-PI_PARENT = 'PI_SUBAGENT_PARENT_SESSION'       # a pi helper's session
+PI_FILE = 'PI_SESSION_FILE'                    # the file of the pi session (or helper) that runs the command
+PI_CHILD = 'PI_SUBAGENT_CHILD'                 # '1' in a pi background helper
+PI_PARENT = 'PI_SUBAGENT_PARENT_SESSION'       # a pi background helper's session
 
 # ------------------------------------------------------------------ the verb list's shape
 
@@ -753,12 +776,94 @@ FAILED_TEXT = ('The tracking service hit an error of its own, and nothing of thi
                'Its log has the details; the same call can be tried again.')
 
 
+def process_start(pid):
+    """The start time of a process (field 22 of /proc/<pid>/stat, as text), or None when it is gone or a zombie.
+
+    A pid with the same start time is the same process; a reused pid has another start time.
+    """
+    try:
+        with open('/proc/%d/stat' % pid, 'rb') as f:
+            raw = f.read().decode('ascii', 'replace')
+    except OSError:
+        return None
+    fields = raw[raw.rfind(')') + 2:].split()      # the fields after the command name: state, ppid, ...
+    if len(fields) < 20 or fields[0] == 'Z':
+        return None
+    return fields[19]
+
+
+class Saver:
+    """Saves runtimes' files into the record, one at a time, on a thread of its own.
+
+    An event queues a file and is answered at once; the file is saved afterwards. Reading it, leaving out what its
+    runtime leaves out and packing it run outside the store's lock; only the insert of the packed record takes it,
+    so no call and no event waits for a large file.
+    """
+
+    def __init__(self, store):
+        self.store = store
+        self._queue = queue.Queue()
+        # A daemon thread, so that a service that fails before `stop` still ends; `stop` waits for it otherwise.
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def put(self, worker_id, runtime, path):
+        self._queue.put((worker_id, runtime, path))
+
+    def _run(self):
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            self._save(*item)
+
+    def _save(self, worker_id, runtime, path):
+        try:
+            packed, size = READERS[runtime].save(path)
+        except FileNotFoundError:
+            print('tracking service: %s is gone, so the record of worker %s was not saved.' % (path, worker_id),
+                  file=sys.stderr, flush=True)
+            return
+        except Unreadable as e:
+            print('tracking service: the record of worker %s was not saved: %s' % (worker_id, e.sentence),
+                  file=sys.stderr, flush=True)
+            return
+        except Exception:
+            # One file that fails must not end the saving of the others.
+            traceback.print_exc()
+            return
+        try:
+            self.store.save_message(worker_id, packed, size)
+        except Exception:
+            traceback.print_exc()
+
+    def stop(self):
+        """Finish the save in progress and save nothing more.
+
+        A save that has begun is finished, because its file is read and packed already in part and the insert is
+        one short transaction. Saves still queued are dropped: their rows are `done` with no record saved after
+        their end, which is what the start-up look saves at the service's next start.
+        """
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+        self._queue.put(None)
+        self._thread.join()
+
+
 class Service:
-    """Serves calls: works out who is calling, parses the words, runs the verb in one transaction, adds the tail."""
+    """Serves calls: works out who is calling, parses the words, runs the verb in one transaction, adds the tail.
+
+    Serves events too: a runtime's hook says a session or helper started, a turn started or ended, a session or
+    helper ended; the service keeps its row's state, last message and brief, and saves its file when it ended.
+    """
 
     def __init__(self, store, restart):
         self.store = store
         self.restart = restart      # ends the service as SIGTERM does (`rs-track restart`)
+        self.saver = Saver(store)
 
     def _session(self, runtime, runtime_id):
         s = self.store
@@ -775,23 +880,56 @@ class Service:
                           'tell which runtime is calling. Run rs-track from the shell of the session itself.')
         if not claude and not pi:
             return self.store.user()
+        # What pi's files say is read before the transaction, so that no call waits for a file. A foreground pi
+        # helper's command carries no marker: its own file's shape and first line name the session it belongs to.
+        # Any value marks a background helper, as for the pi extension and rs-memory (pi-subagents sets '1').
+        reader, background = READERS['pi'], bool(env.get(PI_CHILD))
+        parent_file = parent_id = helper_data = None
+        if pi and not background and env.get(PI_FILE):
+            parent_file = self._pi_read(reader.parent_of, env[PI_FILE])
+            if parent_file:
+                row = self.store.find_session_by_file('pi', parent_file)
+                parent_id = row['runtime_id'] if row else self._pi_read(reader.session_id, parent_file)
+        if pi and (background or parent_file) and env.get(PI_FILE) and self.store.find_worker('pi', pi) is None:
+            # A helper seen for the first time: its type and the call that started it, read as the look reads them.
+            meta = self._pi_read(reader.helper_meta, env[PI_FILE]) or {}
+            helper_data = {'type': meta.get('type'), 'data': {'started': now(), 'file': env[PI_FILE],
+                                                               'tool_call': meta.get('tool_call')}}
         with self.store.transaction():
             if claude:
                 runtime, session, helper = 'claude', self._session('claude', claude), env.get(CLAUDE_HELPER)
-            elif env.get(PI_CHILD) == '1':
+            elif background:
                 parent = env.get(PI_PARENT)
                 if not parent:
                     raise Refused('This call says it comes from a pi helper but names no session it belongs to, so the '
                                   'tracking service cannot record it. Run rs-track from the helper pi started.')
                 runtime, session, helper = 'pi', self._session('pi', parent), pi
+            elif parent_file:
+                runtime, session, helper = 'pi', self._session('pi', parent_id), pi
+                if not row:
+                    # Found by the id in the session's own file: its row keeps the file from now on.
+                    self.store.update_worker(session['id'], data={'file': parent_file})
             else:
                 runtime, session, helper = 'pi', self._session('pi', pi), None
             if not helper:
                 return session
-            w, _ = self.store.worker_for(runtime, helper, mode='subagent', kind=HELPER_KIND,
-                                         name='%s helper %s' % (runtime, helper), parent_id=session['id'],
-                                         scope_id=session['scope_id'])
+            w, added = self.store.worker_for(runtime, helper, mode='subagent', kind=HELPER_KIND,
+                                             name='%s helper %s' % (runtime, helper), parent_id=session['id'],
+                                             scope_id=session['scope_id'])
+            if added and helper_data:
+                w = self.store.update_worker(w['id'], kind=self._kind(helper_data['type']),
+                                             data={k: v for k, v in helper_data['data'].items() if v is not None})
             return w
+
+    def _pi_read(self, read, path):
+        """What `read` gives for a file a pi call names; a file that is not there or not readable refuses the call."""
+        try:
+            return read(path)
+        except FileNotFoundError:
+            raise Refused('This call names the pi session file %s, which is not there, so the tracking service cannot '
+                          'tell whose call it is. Run rs-track from the pi session or helper itself.' % path) from None
+        except Unreadable as e:
+            raise Refused('The tracking service cannot tell whose call this is: %s' % e.sentence) from None
 
     def call(self, words, cwd=None, env=None):
         """One call: returns the answer as a dict (exit, text, handle, changes)."""
@@ -842,10 +980,241 @@ class Service:
         # `pid` (and CLAUDE_PID in `env`) are carried for a later hold of a package; nothing is stored from them yet.
         return self.call(req['words'], req.get('cwd'), req.get('env'))
 
+    # -------------------------------------------------------------- events
+
+    def event_body(self, body):
+        """One request body of `POST /event`, as bytes: the answer as a dict (exit, text)."""
+        try:
+            ev = json.loads(body)
+        except (ValueError, RecursionError):
+            ev = None
+        ok = (isinstance(ev, dict) and ev.get('runtime') in READERS and ev.get('event') in EVENTS
+              and isinstance(ev.get('session'), str) and ev['session']
+              and set(ev) <= {'runtime', 'event'} | set(EVENT_FIELDS)
+              and all(type(ev[k]) is t for k, t in EVENT_FIELDS.items() if k in ev)
+              and (ev['event'] not in HELPER_EVENTS or (isinstance(ev.get('agent'), str) and ev['agent'])))
+        if not ok:
+            return {'exit': EXIT_REFUSED,
+                    'text': 'The event is not one the tracking service reads: it takes JSON with "runtime" (%s), "event" '
+                            '(%s), "session" (a text) and, as the runtime can give them, %s; a helper\'s events name '
+                            'the helper in "agent". Use rs-track-hook.'
+                            % (', '.join(READERS), ', '.join(EVENTS), ', '.join('"%s"' % k for k in EVENT_FIELDS if k != 'session'))}
+        return self.event(ev)
+
+    def event(self, ev):
+        """One event, checked already: the answer as a dict (exit, text)."""
+        handle = {SESSION_START: self._session_start, TURN_START: self._turn_start, TURN_END: self._turn_end,
+                  SESSION_END: self._session_end, HELPER_START: self._helper_start, HELPER_END: self._helper_end}
+        try:
+            return {'exit': EXIT_DONE, 'text': handle[ev['event']](READERS[ev['runtime']], ev)}
+        except Unreadable as e:
+            return {'exit': EXIT_REFUSED, 'text': 'The %s event was not kept: %s' % (ev['event'], e.sentence)}
+        except Refused as e:
+            return {'exit': EXIT_REFUSED, 'text': e.sentence}
+        except Exception:
+            traceback.print_exc()
+            return {'exit': EXIT_FAILED, 'text': FAILED_TEXT}
+
+    def _read(self, read, path):
+        """What `read` gives for a runtime's file, or None when there is no file (a session that never wrote one)."""
+        if not path:
+            return None
+        try:
+            return read(path)
+        except FileNotFoundError:
+            return None
+
+    def _helper(self, ev, session):
+        """The helper's row under its session (added when missing), inside the caller's transaction."""
+        w, _ = self.store.worker_for(ev['runtime'], ev['agent'], mode='subagent', kind=HELPER_KIND,
+                                     name='%s helper %s' % (ev['runtime'], ev['agent']), parent_id=session['id'],
+                                     scope_id=session['scope_id'])
+        return w
+
+    def _kind(self, kind):
+        """A helper's type as a kind of worker (added to the vocabulary the first time it is seen), or None."""
+        if kind:
+            self.store.define_kind(kind, 'worker', HELPER_TYPE_WORDS)
+        return kind or None
+
+    def _session_start(self, reader, ev):
+        data = {'started': now()}
+        for k in ('file', 'cwd', 'pid'):
+            if k in ev:
+                data[k] = ev[k]
+        if 'pid' in ev:
+            data['pid_start'] = process_start(ev['pid'])
+        with self.store.transaction():
+            w = self._session(ev['runtime'], ev['session'])
+            # A session that starts again (a resume) is running again, with its new process.
+            self.store.update_worker(w['id'], state=RUNNING, ended=False, data=data)
+        return 'session started'
+
+    def _turn_start(self, reader, ev):
+        with self.store.transaction():
+            w = self._session(ev['runtime'], ev['session'])
+            self.store.update_worker(w['id'], state=None if w['ended_at'] else RUNNING,
+                                     data={'file': ev['file']} if 'file' in ev else None)
+        return 'turn started'
+
+    def _session_file(self, ev, row):
+        return ev.get('file') or (row and row['data'].get('file'))
+
+    def _turn_end(self, reader, ev):
+        row = self.store.find_worker(ev['runtime'], ev['session'])
+        path = self._session_file(ev, row)
+        # The files are read before the transaction: no call waits for them.
+        last = self._read(reader.last_message, path)
+        brief = self._read(reader.brief, path) if not (row and row['brief']) else None
+        children = self._children(reader, ev, path, ending=False)
+        with self.store.transaction():
+            w = self._session(ev['runtime'], ev['session'])
+            # A turn's moment that arrives after the session's end (pi posts the turn's end without waiting, and
+            # the session's end right after it) leaves the session `done`: only a new start moves it again.
+            self.store.update_worker(w['id'], state=None if w['ended_at'] else WAITING, last_message=last, brief=brief,
+                                     data={'file': path} if path else None)
+            ended, _ = self._keep_children(ev['runtime'], w, children)
+        for wid, file in ended:
+            self.saver.put(wid, ev['runtime'], file)
+        return 'turn ended'
+
+    def _session_end(self, reader, ev):
+        row = self.store.find_worker(ev['runtime'], ev['session'])
+        path = self._session_file(ev, row)
+        last = self._read(reader.last_message, path)
+        children = self._children(reader, ev, path, ending=True)
+        with self.store.transaction():
+            w = self._session(ev['runtime'], ev['session'])
+            self.store.update_worker(w['id'], state=DONE, ended=True, last_message=last,
+                                     data={'file': path} if path else None)
+            ended, looked = self._keep_children(ev['runtime'], w, children)
+            helpers = self.store.helpers_of(w['id'])
+        if path and os.path.lexists(path):
+            self.saver.put(w['id'], ev['runtime'], path)
+        for wid, file in ended:
+            self.saver.put(wid, ev['runtime'], file)
+        for h in helpers:
+            hfile = h['data'].get('file')
+            saved = self.store.last_saved(h['id'])
+            # A helper the look found is saved by the look, once, when it ends.
+            if h['id'] not in looked and hfile and os.path.lexists(hfile) \
+                    and (saved is None or saved < h['data'].get('started', h['started_at'])):
+                self.saver.put(h['id'], ev['runtime'], hfile)
+        return 'session ended'
+
+    def _children(self, reader, ev, path, ending):
+        """The look at a session's helpers that its runtime's files show (a runtime whose helpers say nothing
+        themselves), read before the transaction: each found helper with what is to be kept on its row.
+
+        A helper that has ended, and at the session's end every helper, ends now when its row is not `done` yet:
+        its last message is read from its own file. What it was asked is read while its row has none.
+        """
+        out = []
+        for c in self._read(reader.children, path) or []:
+            row = self.store.find_worker(ev['runtime'], c['id'])
+            c = dict(c, ends=(c['ended'] or ending) and not (row and row['state'] == DONE))
+            c['last'] = self._read(reader.last_message, c['file']) if c['ends'] else None
+            c['brief'] = self._read(reader.brief, c['file']) if not (row and row['brief']) else None
+            out.append(c)
+        return out
+
+    def _keep_children(self, runtime, session, children):
+        """The rows of the helpers `_children` found, inside the caller's transaction: each added when missing,
+        under its session, with its type as its kind; those that end now are `done`. Returns (worker id, file) of
+        each that ended, for saving once the transaction is over, and the ids of every helper row looked at."""
+        ended, looked = [], set()
+        for c in children:
+            w, added = self.store.worker_for(runtime, c['id'], mode='subagent', kind=HELPER_KIND,
+                                             name='%s helper %s' % (runtime, c['id']), parent_id=session['id'],
+                                             scope_id=session['scope_id'])
+            data = {'file': c['file'], 'tool_call': c['tool_call'], 'started': now() if added else None}
+            fields = {'kind': self._kind(c['type']), 'brief': c['brief'],
+                      'data': {k: v for k, v in data.items() if v is not None}}
+            # Looked at again inside the transaction: a turn's end and the session's end may look at once, and
+            # only the first ends the helper and saves its file.
+            if c['ends'] and w['state'] != DONE:
+                fields.update(state=DONE, ended=True, last_message=c['last'])
+                ended.append((w['id'], c['file']))
+            self.store.update_worker(w['id'], **fields)
+            looked.add(w['id'])
+        return ended, looked
+
+    def _helper_file(self, reader, ev, row, session_row):
+        session_file = self._session_file(ev, session_row)
+        return (ev.get('agent_file') or (row and row['data'].get('file'))
+                or (reader.helper_file(session_file, ev['agent']) if session_file else None))
+
+    def _helper_start(self, reader, ev):
+        session_row = self.store.find_worker(ev['runtime'], ev['session'])
+        path = self._helper_file(reader, ev, None, session_row)
+        # The .meta.json may not be there yet at the start, or not be complete JSON yet (the runtime is writing it);
+        # either way it is read again at the end.
+        try:
+            meta = self._read(reader.helper_meta, path) or {}
+        except Incomplete:
+            meta = {}
+        data = {'started': now(), 'file': path, 'tool_call': meta.get('tool_call')}
+        with self.store.transaction():
+            session = self._session(ev['runtime'], ev['session'])
+            w = self._helper(ev, session)
+            if w['ended_at']:
+                # A helper's start that arrives after its end (each hook posts from its own process) leaves it
+                # `done`, as `_turn_start` leaves an ended session.
+                return 'helper started'
+            self.store.update_worker(w['id'], state=RUNNING, ended=False,
+                                     kind=self._kind(ev.get('agent_type') or meta.get('type')),
+                                     data={k: v for k, v in data.items() if v is not None})
+        return 'helper started'
+
+    def _helper_end(self, reader, ev):
+        session_row = self.store.find_worker(ev['runtime'], ev['session'])
+        row = self.store.find_worker(ev['runtime'], ev['agent'])
+        path = self._helper_file(reader, ev, row, session_row)
+        last = ev['last_message'] if 'last_message' in ev else self._read(reader.last_message, path)
+        brief = self._read(reader.brief, path) if not (row and row['brief']) else None
+        meta = self._read(reader.helper_meta, path) or {}
+        data = {'file': path, 'tool_call': meta.get('tool_call')}
+        with self.store.transaction():
+            session = self._session(ev['runtime'], ev['session'])
+            w = self._helper(ev, session)
+            self.store.update_worker(w['id'], state=DONE, ended=True, last_message=last, brief=brief,
+                                     kind=self._kind(ev.get('agent_type') or meta.get('type')),
+                                     data={k: v for k, v in data.items() if v is not None})
+        if path and os.path.lexists(path):
+            self.saver.put(w['id'], ev['runtime'], path)
+        return 'helper ended'
+
+    # -------------------------------------------------------------- the look at the service's start
+
+    def look(self):
+        """Bring the rows of sessions and helpers up to date with what happened while the service was not running.
+
+        A session whose recorded process still runs (the same pid with the same start time) is left as it is, and
+        so are its helpers. Every other session or helper that is not `done` is marked `done`: it ended without
+        saying so. Then every `done` row whose file is there and whose latest record was not saved after its end
+        (none was, or a save was dropped when the service ended) has its file queued for saving.
+        """
+        s = self.store
+        alive = set()
+        for w in s.tracked_workers():          # sessions first
+            if w['state'] != DONE:
+                if w['mode'] == 'session':
+                    pid, started = w['data'].get('pid'), w['data'].get('pid_start')
+                    if isinstance(pid, int) and started is not None and process_start(pid) == started:
+                        alive.add(w['id'])
+                        continue
+                elif w['parent_id'] in alive:
+                    continue
+                w = s.update_worker(w['id'], state=DONE, ended=True)
+                w['data'] = json.loads(w['data'])
+            path, saved = w['data'].get('file'), s.last_saved(w['id'])
+            if path and os.path.lexists(path) and (saved is None or saved < (w['ended_at'] or '')):
+                self.saver.put(w['id'], w['runtime'], path)
+
 
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if self.path != CALL_PATH:
+        if self.path not in (CALL_PATH, EVENT_PATH):
             return self._not_found()
         try:
             length = int(self.headers.get('Content-Length') or 0)
@@ -861,7 +1230,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         try:
-            out = json.dumps(self.server.service.call_body(body)).encode()
+            # An event counts as a call in progress: the service's end waits for its answer too.
+            serve = self.server.service.call_body if self.path == CALL_PATH else self.server.service.event_body
+            out = json.dumps(serve(body)).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(out)))
@@ -931,6 +1302,7 @@ def main(argv=None):
         server = _Server((a.host, a.port), _Handler)
         stop = threading.Event()
         server.service = Service(store, restart=stop.set)
+        server.service.look()       # before the first call: what ended while the service was not running
         signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
         serving = threading.Thread(target=server.serve_forever)
         serving.start()
@@ -940,6 +1312,7 @@ def main(argv=None):
         serving.join()
         server.finish_calls()       # waits for the calls in progress; a call that arrives later is answered 503
         server.server_close()
+        server.service.saver.stop()     # finishes the save in progress; the look saves the others at the next start
     finally:
         store.close()
     return EXIT_DONE
