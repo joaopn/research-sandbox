@@ -14792,7 +14792,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // box under Agents, on the defaults; the planner's start line names the
     // agents ticked (syncAgents keeps it level).
     const switchBox = isSubagents
-        ? researchSwitchBox({ initial: RESEARCH_SWITCH_DEFAULTS, agents: [],
+        ? researchSwitchBox({ initial: researchSwitchDefaults(isLab), agents: [],
                               table: RESEARCH_SWITCH_TABLES[isLab ? "lab" : "researcher"],
                               lab: isLab }) : null;
     const syncAgents = () => {
@@ -15291,8 +15291,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             // workflow). Lockstep: the three fields are in CREATE_WEBUI_FIELDS.
             if (switchBox) {
                 const sw = switchBox.value();
+                const defaults = researchSwitchDefaults(isLab);
                 Object.entries(RESEARCH_SWITCH_FIELDS).forEach(([k, f]) => {
-                    if (k in sw && sw[k] !== RESEARCH_SWITCH_DEFAULTS[k]) payload[f] = sw[k];
+                    if (k in sw && sw[k] !== defaults[k]) payload[f] = sw[k];
                 });
             }
             // Editor on by default; unchecking disables the code-server service.
@@ -18564,15 +18565,31 @@ const RESEARCH_SWITCH_TABLES = {
     },
     lab: {
         subagents: { values: ["on", "off"], per_session: true },
+        checks: { values: ["on", "off"], per_session: true },
         planner: { values: ["off", "on"], per_session: false },
     },
 };
+// A kind's values beyond the researcher's (RESEARCH_SWITCH_SPECS), with their
+// words, in the box's order after them: a lab project's checks are On or Off.
+const RESEARCH_SWITCH_MORE_VALUES = { checks: [["on", "On"]] };
+// A lab project's defaults (MIRROR of rscore.research_kind_defaults(True)):
+// its checks are on.
+const RESEARCH_LAB_SWITCH_DEFAULTS = { planner: "off", subagents: "on", checks: "on" };
+// What each subagents × checks setting of a lab project is good for.
 const RESEARCH_LAB_GOOD_FOR = {
-    off: "One line of inquiry the session works through itself, recording its findings " +
-         "as it goes and raising the ones that matter. Cheapest; you steer each step.",
-    on: "Breadth: analysts work in parallel, each recording its own findings with the " +
-        "question it answers and how to re-run it; the session raises the ones that " +
-        "matter. A sensible default.",
+    "off|on": "One line of inquiry the session works through itself, recording its " +
+              "findings as it goes and raising the ones that matter; each raised finding " +
+              "is re-run and read by a referee while the work goes on. You steer each step.",
+    "off|off": "One line of inquiry the session works through itself, recording its " +
+               "findings as it goes and raising the ones that matter. Cheapest; nothing " +
+               "is checked independently: you are the check.",
+    "on|on": "Breadth: analysts work in parallel, each recording its own findings with the " +
+             "question it answers and how to re-run it; the session raises the ones that " +
+             "matter, and each raised finding is re-run and read by a referee. A sensible " +
+             "default.",
+    "on|off": "Broad first sweeps: analysts work in parallel and the session raises the " +
+              "findings that matter. Fast and cheap per result; nothing is checked " +
+              "independently, so raised findings are leads.",
 };
 const RESEARCH_LAB_PLANNER_GOOD_FOR = {
     off: "One session holds the project at a time; another one opened meanwhile reads " +
@@ -18583,10 +18600,11 @@ const RESEARCH_LAB_PLANNER_GOOD_FOR = {
         "one session's worth of work. It costs you several tabs.",
 };
 const RESEARCH_LAB_RUNNING_SESSIONS_LINE = "Running sessions keep their own subagents " +
-    "until switched with /rs-mode (pi: /skill:rs-mode), which runs rs-track switch.";
+    "and checks until switched with /rs-mode (pi: /skill:rs-mode), which runs rs-track switch.";
 // The referee's line in a lab project: it checks a finding when the session
-// raises it (the researcher's checks one before it is accepted).
-const LAB_REFEREE_WHAT = "Checks a finding when it is raised.";
+// raises it, while checks are on (the researcher's checks one before it is
+// accepted).
+const LAB_REFEREE_WHAT = "Checks a finding when it is raised, while checks are on.";
 const LAB_REFEREE_NEXT = "The next finding raised uses a change.";
 
 // The box's rows for a switch table (the host's shape): the specs of the
@@ -18596,7 +18614,14 @@ function researchSwitchSpecs(table) {
     return RESEARCH_SWITCH_SPECS
         .filter(([key]) => table[key] && Array.isArray(table[key].values))
         .map(([key, label, values]) => [key, label,
-                                        values.filter(([v]) => table[key].values.includes(v))]);
+                                        values.concat(RESEARCH_SWITCH_MORE_VALUES[key] || [])
+                                            .filter(([v]) => table[key].values.includes(v))]);
+}
+
+// The switches' defaults of a kind of project: a lab project's, or the
+// researcher's.
+function researchSwitchDefaults(lab) {
+    return lab ? RESEARCH_LAB_SWITCH_DEFAULTS : RESEARCH_SWITCH_DEFAULTS;
 }
 
 // How sessions start with the planner on, naming only the agents the project
@@ -18633,7 +18658,8 @@ const RESEARCH_FLOW = {
 // planning session over one work session per package (planner on); with
 // subagents on, analysts fanning out from each working session; its results;
 // with checks on, a re-run + referee step after them, on the staged findings
-// (dashed: only some results) or on every result. Each part carries
+// (dashed: only some results) or on every result; a lab project's checks
+// (on) run on the raised findings (dashed too). Each part carries
 // data-part (you, session, planning, work, analyst, results, check); the
 // colours are the theme's (style.css .rs-flow).
 function researchFlowSvg(sw) {
@@ -18641,7 +18667,7 @@ function researchFlowSvg(sw) {
     const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;");
     const planner = sw.planner === "on";
     const subagents = sw.subagents === "on";
-    const checks = sw.checks === "staged" || sw.checks === "all";
+    const checks = sw.checks === "staged" || sw.checks === "all" || sw.checks === "on";
     const nodes = [], edges = [];
     const node = (part, x, y, w, h, label, sub) => {
         nodes.push(`<g class="rs-flow-node rs-flow-${part}" data-part="${part}">` +
@@ -18695,7 +18721,8 @@ function researchFlowSvg(sw) {
         }
         if (checks) {
             const c = node("check", chkX, mid - G.checkH / 2, G.checkW, G.checkH, "Re-run + referee",
-                           sw.checks === "all" ? "every result" : "staged findings");
+                           sw.checks === "all" ? "every result"
+                           : sw.checks === "on" ? "raised findings" : "staged findings");
             edge(res.right, res.mid, c.left, c.mid, sw.checks !== "all");
         }
         y += rowH + G.vGap;
@@ -18753,12 +18780,13 @@ function researchPlannerLock(r, lab) {
 function researchSwitchBox(opts) {
     const specs = researchSwitchSpecs(opts.table);
     const keys = specs.map(([key]) => key);
+    const lab = opts.lab === true;
+    const defaults = researchSwitchDefaults(lab);
     const now = {};
-    Object.keys(RESEARCH_SWITCH_DEFAULTS).filter((k) => keys.includes(k))
-        .forEach((k) => { now[k] = RESEARCH_SWITCH_DEFAULTS[k]; });
+    Object.keys(defaults).filter((k) => keys.includes(k))
+        .forEach((k) => { now[k] = defaults[k]; });
     Object.entries(opts.initial || {}).filter(([k]) => opts.table ? keys.includes(k) : true)
         .forEach(([k, v]) => { now[k] = v; });
-    const lab = opts.lab === true;
     let agents = opts.agents || [];
     let lock = "";
     const lockHint = el("div", { class: "hint research-lock" });
@@ -18795,8 +18823,8 @@ function researchSwitchBox(opts) {
         lockHint.textContent = lock;
         lockHint.style.display = lock ? "" : "none";
         drawing.innerHTML = researchFlowSvg(now);
-        goodFor.textContent = (lab ? RESEARCH_LAB_GOOD_FOR[now.subagents]
-                                   : RESEARCH_GOOD_FOR[now.subagents + "|" + now.checks]) || "";
+        goodFor.textContent = (lab ? RESEARCH_LAB_GOOD_FOR
+                                   : RESEARCH_GOOD_FOR)[now.subagents + "|" + now.checks] || "";
         plannerFor.textContent = (lab ? RESEARCH_LAB_PLANNER_GOOD_FOR
                                       : RESEARCH_PLANNER_GOOD_FOR)[now.planner] || "";
         startLine.textContent = now.planner === "on" ? researchStartLine(agents) : "";
@@ -18843,10 +18871,11 @@ function appendResearchSwitchSection(box, tab, project, read) {
             content.replaceChildren(el("div", { class: "config-empty" }, [d.research_switches_error]));
             return;
         }
-        const initial = { ...RESEARCH_SWITCH_DEFAULTS, ...(d.research_switches || {}) };
-        const agents = Array.isArray(d.agents_local) ? d.agents_local : [];
-        // The project's own switch table and kind (a lab project's: no checks).
+        // The project's own switch table and kind (a lab project's checks: on
+        // or off), over its kind's defaults.
         const lab = d.tracking === true;
+        const initial = { ...researchSwitchDefaults(lab), ...(d.research_switches || {}) };
+        const agents = Array.isArray(d.agents_local) ? d.agents_local : [];
         const sw = researchSwitchBox({ initial, agents, sessionsLine: true,
                                        table: d.research_switch_table, lab });
         const apply = el("button", { class: "btn btn-secondary" }, ["Apply"]);

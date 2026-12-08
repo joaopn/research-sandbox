@@ -1501,10 +1501,11 @@ class CreateRequest:
     pi_planner_thinking: str = ""
     pi_work_model: str = ""
     pi_work_thinking: str = ""
-    # A researcher project's two switches (RESEARCH_SWITCHES), what
-    # its new sessions start with: "" = the default (RESEARCH_SWITCH_DEFAULTS).
-    # Refused on any other workflow; written into the record's
-    # RESEARCH_SWITCHES_KEY object when either is given.
+    # A researcher or lab project's two switches (its kind's values,
+    # research_kind_switches), what its new sessions start with: "" = the
+    # kind's default (research_kind_defaults). Refused on any other
+    # workflow; written into the record's RESEARCH_SWITCHES_KEY object when
+    # either is given.
     subagents_switch: str = ""
     checks_switch: str = ""
     # Its planner (RESEARCH_SWITCHES["planner"]), a project setting only: on =
@@ -1881,12 +1882,12 @@ class CreateRequest:
                                                  tracking=research_tracking)
         harness = _validated_harness(_harness_shape(kw), dev=bool(manifest.get("dev")),
                                      agents=agents)
-        switches = _research_switch_args(kw)
+        switches = _research_switch_args(kw, research_tracking)
         if any(switches.values()) and not research_subagents:
             raise ValidationError("the subagents, checks and planner settings apply only to a "
                                   "researcher project")
-        # A switch or value the workflow's kind of project lacks (the lab
-        # type has no checks yet).
+        # A switch the workflow's kind of project lacks (its values were
+        # checked against the kind's above).
         _refuse_switches_of_other_kind(
             {k: switches[f] for k, f in RESEARCH_SWITCH_FIELDS.items() if switches[f]},
             research_tracking, f"a '{workflow_id}' project")
@@ -2491,7 +2492,8 @@ class UpdateRequest:
     # live on RS's router, on a running or a stopped project, on its own;
     # switching to locked also cuts the connections the project has open.
     egress: str | None = None
-    # A researcher project's two switches (RESEARCH_SWITCHES): "" =
+    # A researcher or lab project's two switches (its kind's values,
+    # checked against its record in _update_research_switches): "" =
     # unchanged. Changed on their own: written into the record, and into the
     # agent's instructions at once on a running project (no restart); what
     # new sessions start with, never a running session's.
@@ -2674,7 +2676,7 @@ class UpdateRequest:
             status_bar=_status_bar_arg(kw.get("status_bar")),
             block_account_links=_account_links_arg(kw.get("block_account_links")),
             egress=_egress_arg(kw.get("egress")),
-            **_research_switch_args(kw),
+            **_research_switch_args(kw, None),
             **harness,
             **vals,
         )
@@ -5407,16 +5409,16 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         marker[SUBAGENTS_RECORD_KEY] = True
         # Its two switches, only when the create chose one (from_kwargs
         # refused them elsewhere): every per-session switch of its kind
-        # named, the unchosen one at its default (a lab project: its own
-        # switches only, so no checks value). A record without them reads
-        # as the defaults.
+        # named, the unchosen one at its kind's default (a lab project's
+        # checks: on). A record without them reads as the defaults.
         # The planner is written only when chosen, so a record made without
         # it is exactly as before the planner existed.
         chosen = {k: getattr(req, f) for k, f in RESEARCH_SWITCH_FIELDS.items()
                   if getattr(req, f)}
         if chosen:
+            defaults = research_kind_defaults(req.research_tracking)
             marker[RESEARCH_SWITCHES_KEY] = {
-                **{k: RESEARCH_SWITCH_DEFAULTS[k]
+                **{k: defaults[k]
                    for k in research_kind_session_switches(req.research_tracking)},
                 **chosen}
     if req.research_companion:
@@ -10635,8 +10637,9 @@ SUBAGENTS_RECORD_KEY = "subagents"
 # session can switch it on); `checks` staged = a staged finding needs its
 # re-run and its referee before it is accepted, all = the same and every
 # result is staged and checked, off = a finding can be accepted unchecked. A
-# record without the object, or without one of its keys, reads as
-# RESEARCH_SWITCH_DEFAULTS (today's behaviour); a malformed object is an
+# record without the object, or without one of its keys, reads as its kind's
+# defaults (research_kind_defaults; a researcher's are
+# RESEARCH_SWITCH_DEFAULTS, today's behaviour); a malformed object is an
 # error, never read as the defaults. Never set on any other project.
 # SUBAGENTS_RECORD_KEY keeps meaning "a researcher project" (a companion
 # has neither).
@@ -10648,10 +10651,11 @@ SUBAGENTS_RECORD_KEY = "subagents"
 # the rs-mode skill neither carries nor names it (RESEARCH_SWITCH_KINDS),
 # and the record holds it only once it was chosen.
 RESEARCH_SWITCHES_KEY = "research_switches"
-# Every switch any kind of project has, with its values and its default (a
-# switch has the same values and default in every kind that has it): the
-# command line's choices and UpdateRequest.from_kwargs, which knows no type,
-# check against these.
+# Every switch any kind of project has, with the researcher type's values and
+# defaults (what rs-memory mirrors). A kind whose switch has other values or
+# another default names them in RESEARCH_SWITCH_KIND_VALUES and
+# RESEARCH_SWITCH_KIND_DEFAULTS; every reader takes a kind's through
+# research_kind_switches and research_kind_defaults.
 RESEARCH_SWITCHES = {"subagents": ("on", "off"), "checks": ("off", "staged", "all"),
                      "planner": ("off", "on")}
 RESEARCH_SWITCH_DEFAULTS = {"subagents": "on", "checks": "staged", "planner": "off"}
@@ -10661,12 +10665,18 @@ RESEARCH_SWITCH_DEFAULTS = {"subagents": "on", "checks": "staged", "planner": "o
 # manifest where there is no record yet (the create request, the rs-mode
 # skill's generator) and from the record afterwards. Without it (the
 # researcher type): subagents, checks, planner. With it (the lab type):
-# subagents and planner; its finding checks are not there yet, so its record
-# never holds a checks value. A kind gains a switch by one entry here.
+# subagents, checks, planner, its checks with values of their own. A kind
+# gains a switch by one entry here.
 RESEARCH_SWITCH_KINDS = {
     False: {"subagents": True, "checks": True, "planner": False},
-    True: {"subagents": True, "planner": False},
+    True: {"subagents": True, "checks": True, "planner": False},
 }
+# A kind's switches whose values and default are not the researcher's, by
+# `tracking`: a lab project's checks are on (raising a finding starts its
+# referee and its re-run, in the tracking service) or off, on by default. A
+# lab record made before its checks existed (no checks value) reads as on.
+RESEARCH_SWITCH_KIND_VALUES = {True: {"checks": ("on", "off")}}
+RESEARCH_SWITCH_KIND_DEFAULTS = {True: {"checks": "on"}}
 # The request fields that set them (CreateRequest, UpdateRequest), by switch.
 RESEARCH_SWITCH_FIELDS = {"subagents": "subagents_switch", "checks": "checks_switch",
                           "planner": "planner_switch"}
@@ -10684,13 +10694,15 @@ LAB_SWITCH_TEXT = SCRIPT_DIR / "workflows" / "lab.instructions.md"
 _RESEARCH_SWITCH_MARK_RE = re.compile(r"\A<!-- rs-switch: ([a-z]+(?: [a-z]+)*) -->\Z")
 # How texts that reach the operator name a kind's switches (by `tracking`): the
 # researcher type's words are today's.
-RESEARCH_SWITCH_WORDS = {False: "subagents and checks", True: "subagents and planner"}
+RESEARCH_SWITCH_WORDS = {False: "subagents and checks", True: "subagents, checks and planner"}
 
 
 def research_kind_switches(tracking: bool) -> "dict[str, tuple[str, ...]]":
-    """The switches of a kind of project (RESEARCH_SWITCH_KINDS), with their
-    values, in the table's order."""
-    return {k: RESEARCH_SWITCHES[k] for k in RESEARCH_SWITCH_KINDS[tracking is True]}
+    """The switches of a kind of project (RESEARCH_SWITCH_KINDS), with the
+    kind's values (RESEARCH_SWITCH_KIND_VALUES over RESEARCH_SWITCHES), in
+    the table's order."""
+    own = RESEARCH_SWITCH_KIND_VALUES.get(tracking is True, {})
+    return {k: own.get(k, RESEARCH_SWITCHES[k]) for k in RESEARCH_SWITCH_KINDS[tracking is True]}
 
 
 def research_kind_session_switches(tracking: bool) -> "tuple[str, ...]":
@@ -10700,8 +10712,22 @@ def research_kind_session_switches(tracking: bool) -> "tuple[str, ...]":
 
 
 def research_kind_defaults(tracking: bool) -> "dict[str, str]":
-    """The defaults of that kind's switches."""
-    return {k: RESEARCH_SWITCH_DEFAULTS[k] for k in RESEARCH_SWITCH_KINDS[tracking is True]}
+    """The defaults of that kind's switches (RESEARCH_SWITCH_KIND_DEFAULTS
+    over RESEARCH_SWITCH_DEFAULTS)."""
+    own = RESEARCH_SWITCH_KIND_DEFAULTS.get(tracking is True, {})
+    return {k: own.get(k, RESEARCH_SWITCH_DEFAULTS[k]) for k in RESEARCH_SWITCH_KINDS[tracking is True]}
+
+
+def research_switch_choices(switch: str) -> "tuple[str, ...]":
+    """Every value the switch has in any kind, the researcher's first: the
+    command line's choices only (it knows no project's kind; the requests
+    are checked against the kind's own values)."""
+    out: "list[str]" = []
+    for tracking in RESEARCH_SWITCH_KINDS:
+        for v in research_kind_switches(tracking).get(switch, ()):
+            if v not in out:
+                out.append(v)
+    return tuple(out)
 
 
 def _research_switch_blocks(text: str, tracking: bool) -> "list[tuple[tuple[str, tuple[str, ...]] | None, str]]":
@@ -10755,8 +10781,9 @@ def research_switch_pieces(text: str, tracking: bool) -> "dict[tuple[str, str], 
     to ""). The planner's passages are no session's to switch, and are left
     out."""
     session = research_kind_session_switches(tracking)
+    table = research_kind_switches(tracking)
     pieces: "dict[tuple[str, str], list[str]]" = {
-        (k, v): [] for k in session for v in RESEARCH_SWITCHES[k]}
+        (k, v): [] for k in session for v in table[k]}
     for key, t in _research_switch_blocks(text, tracking):
         if key is not None and key[0] in session and t.strip():
             for v in key[1]:
@@ -10782,9 +10809,13 @@ def read_research_switches(marker: dict) -> "dict[str, str]":
     return {**research_kind_defaults(tracking), **raw}
 
 
-def _research_switch_args(kw: dict) -> "dict[str, str]":
-    """The request's switch fields, shape-checked against every switch of
-    every kind (RESEARCH_SWITCHES): {field: value or ""}."""
+def _research_switch_args(kw: dict, tracking: "bool | None") -> "dict[str, str]":
+    """The request's switch fields, {field: value or ""}, each value checked
+    against the values of its kind (`tracking`: a create's, from the
+    workflow's manifest; the researcher's for any other workflow, which
+    refuses the switches afterwards). An update (None) does not know its
+    kind: its values are checked against the record's kind, before any
+    write (_update_research_switches)."""
     out: "dict[str, str]" = {}
     for k, f in RESEARCH_SWITCH_FIELDS.items():
         v = kw.get(f)
@@ -10793,25 +10824,27 @@ def _research_switch_args(kw: dict) -> "dict[str, str]":
         if not isinstance(v, str):
             raise ValidationError(f"the {k} setting must be a string")
         v = v.strip()
-        if v and v not in RESEARCH_SWITCHES[k]:
-            raise ValidationError(f"the {k} setting {v!r} is not one of "
-                                  f"{', '.join(RESEARCH_SWITCHES[k])}")
+        if v and tracking is not None:
+            values = research_kind_switches(tracking)[k]
+            if v not in values:
+                raise ValidationError(f"the {k} setting {v!r} is not one of "
+                                      f"{', '.join(values)}")
         out[f] = v
     return out
 
 
 def _refuse_switches_of_other_kind(chosen: "dict[str, str]", tracking: bool,
                                    project_shown: str) -> None:
-    """Refuse a chosen switch ({switch: value}) or value the project's kind
-    does not have, naming the project by its type (`project_shown`: "a 'lab'
-    project")."""
+    """Refuse a chosen switch ({switch: value}) the project's kind does not
+    have, naming the project by its type (`project_shown`: "a 'lab'
+    project"), or a value it does not have, naming the kind's values."""
     table = research_kind_switches(tracking)
     for k, v in chosen.items():
         if k not in table:
             raise ValidationError(f"the {k} setting does not apply to {project_shown}")
         if v not in table[k]:
             raise ValidationError(f"the {k} setting {v!r} is not one of "
-                                  f"{', '.join(table[k])} in {project_shown}")
+                                  f"{', '.join(table[k])}")
 
 
 def _helpers_missing_text(what: str, project: str, data: dict) -> str:
@@ -10853,9 +10886,9 @@ HARNESS_TEST_SKILL_TEMPLATE = "skill-test/SKILL.template.md"
 # into {{RS_SWITCH_<SWITCH>_<VALUE>}} with their headings one level down.
 HARNESS_RESEARCH_SKILL_TEMPLATE = "skill-research/SKILL.template.md"
 # The lab type's own rs-mode skill (laid in place of the research one where
-# RS_HARNESS_TRACKING is 1 as well): it switches the session's helpers through
-# `rs-track switch`, and carries the lab instructions' text of every value of
-# its kind's per-session switches.
+# RS_HARNESS_TRACKING is 1 as well): it switches the session's helpers and
+# checks through `rs-track switch`, and carries the lab instructions' text of
+# every value of its kind's per-session switches.
 HARNESS_LAB_SKILL_TEMPLATE = "skill-lab/SKILL.template.md"
 # The generated rs-mode skills, one per type that has switches: (the type's
 # workflow name, whose manifest gives its kind; its instructions; the
@@ -19106,7 +19139,10 @@ TRACK_KIT_LABEL = "research.track-kit"
 # switch`, `add finding --rerun` and its check of an analyst that ends having
 # recorded nothing (rs-track-hook's), and the host reads a lab project's
 # packages with `rs-track package list --json`.
-TRACK_KIT_VERSION = "5"
+# Version 6: the agents' hooks run the folder's wake program (rs-track-wake),
+# and the service runs a raised finding's checks with the folder's referee
+# task (referee.md).
+TRACK_KIT_VERSION = "6"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,
@@ -19153,6 +19189,8 @@ TRACK_SKILLS_SYNC_FAILED = (
 # container's text (a project can write that text, and it would reach the
 # operator's screen). {n} is a bounded integer read from the answer.
 TRACK_SKILLS_SYNC_DID_NOT_FINISH = "the command did not finish"
+TRACK_SKILLS_SYNC_NOT_UTF8 = "its answer was not UTF-8 text"
+TRACK_SKILLS_SYNC_EXEC_FAILED = "the command could not be run in the project's container"
 TRACK_SKILLS_SYNC_UNREADABLE = "its answer was not one RS reads"
 TRACK_SKILLS_SYNC_EXIT = "the sync ended with exit status {n}"
 TRACK_SKILLS_SYNC_PROBLEMS = (
@@ -19182,6 +19220,9 @@ TRACK_TOOL = f"{RS_LIB_DIR}/track/rs-track"
 # The program the agents' hooks and the pi extension run (in the image's
 # tracking folder; it tells the service what sessions and helpers do).
 TRACK_HOOK = f"{RS_LIB_DIR}/track/rs-track-hook"
+# The program Claude's wake hooks run (in the image's tracking folder; it
+# wakes an idle session when the service recorded something for it).
+TRACK_WAKE = f"{RS_LIB_DIR}/track/rs-track-wake"
 TRACK_AGENTS = ("claude", "pi")
 # The pi extension, read by the host from the repository at every write.
 TRACK_PI_EXT_SRC = SCRIPT_DIR / "container" / "track" / "rs-track.ts"
@@ -19189,7 +19230,13 @@ TRACK_PI_EXT_SRC = SCRIPT_DIR / "container" / "track" / "rs-track.ts"
 # start and end, a turn's start and end (StopFailure: a turn that ends in an
 # API error, which fires instead of Stop), a helper's start and end, and the
 # hook before each shell command (which stamps a helper's commands; a matcher is
-# an unanchored regular expression, so it is anchored to the tool Bash alone).
+# an unanchored regular expression, so it is anchored to the tool Bash alone);
+# then the wake program's three: the session's own wake file as a path to
+# watch, at its start; a changed wake file, which wakes the session
+# (asyncRewake); and what was recorded while the session was closed, at its
+# start (asyncRewake). Each has a command of its own: the merge leaves an entry
+# whose command the event already holds. Keys beyond event, matcher and command
+# go onto the hook.
 TRACK_CLAUDE_HOOKS = (
     {"event": "SessionStart", "command": TRACK_HOOK},
     {"event": "UserPromptSubmit", "command": TRACK_HOOK},
@@ -19199,10 +19246,14 @@ TRACK_CLAUDE_HOOKS = (
     {"event": "SubagentStart", "command": TRACK_HOOK},
     {"event": "SubagentStop", "command": TRACK_HOOK},
     {"event": "PreToolUse", "matcher": "^Bash$", "command": TRACK_HOOK},
+    {"event": "SessionStart", "command": f"{TRACK_WAKE} watch"},
+    {"event": "FileChanged", "command": f"{TRACK_WAKE} changed", "asyncRewake": True},
+    {"event": "SessionStart", "command": f"{TRACK_WAKE} pending", "asyncRewake": True},
 )
 # The merge into Claude's settings.json ($hooks: TRACK_CLAUDE_HOOKS): Claude's
 # own memory off (as the memory kit keeps it), and each entry appended unless an
-# entry of that event already holds its command. A `hooks` that is not an
+# entry of that event already holds its command, with the entry's keys beyond
+# event, matcher and command carried onto its hook. A `hooks` that is not an
 # object, or an event that is not a list, fails the write, never replaced.
 TRACK_CLAUDE_JQ = (
     'def has_cmd($c): any(.[]?; (.hooks // []) | any(.[]?; .command == $c));'
@@ -19214,7 +19265,8 @@ TRACK_CLAUDE_JQ = (
     ' then .hooks[$h.event] else error("a hook event is not a list") end)'
     ' | if (.hooks[$h.event] | has_cmd($h.command)) then .'
     ' else .hooks[$h.event] += [(if $h.matcher == null then {} else {"matcher": $h.matcher} end)'
-    ' + {"hooks": [{"type": "command", "command": $h.command}]}] end)')
+    ' + {"hooks": [{"type": "command", "command": $h.command}'
+    ' + ($h | del(.event, .matcher, .command))]}] end)')
 # One script for both agents, run as the agent user with HOME set: $1 is the
 # Claude hook entries as a JSON list, then the agents. Claude: the merge into
 # settings.json, only when the file is there (a settings file that is there but
@@ -19496,14 +19548,20 @@ def _track_skills_sync(container: str, progress=None) -> None:
         r = run(["docker", "exec", "-u", "1000", container, "sh", "-c", TRACK_SKILLS_SYNC_SCRIPT, "sh",
                  str(AGENT_SETTINGS_MAX_BYTES + 1), TRACK_TOOL, "skill", "sync"],
                 capture_output=True, timeout=TRACK_SKILLS_SYNC_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError, ValueError):
+    except (OSError, subprocess.TimeoutExpired):
         _report_warnings([TRACK_SKILLS_SYNC_FAILED.format(why=TRACK_SKILLS_SYNC_DID_NOT_FINISH)],
                          progress)
+        return
+    except ValueError:      # its output is not UTF-8 (UnicodeDecodeError)
+        _report_warnings([TRACK_SKILLS_SYNC_FAILED.format(why=TRACK_SKILLS_SYNC_NOT_UTF8)], progress)
+        return
+    if r.returncode != 0:   # the script's status is its last command's (head): this is docker exec's own
+        _report_warnings([TRACK_SKILLS_SYNC_FAILED.format(why=TRACK_SKILLS_SYNC_EXEC_FAILED)], progress)
         return
     # The container's text is read for two numbers only and never shown.
     out = r.stdout or ""
     status, _, rest = out.partition("\n")
-    if r.returncode != 0 or len(out) > AGENT_SETTINGS_MAX_BYTES or not re.fullmatch(r"[0-9]{1,3}", status):
+    if len(out.encode("utf-8")) > AGENT_SETTINGS_MAX_BYTES or not re.fullmatch(r"[0-9]{1,3}", status):
         _report_warnings([TRACK_SKILLS_SYNC_FAILED.format(why=TRACK_SKILLS_SYNC_UNREADABLE)], progress)
         return
     if int(status) != 0:
@@ -20001,7 +20059,7 @@ def _update_research_switches(req: "UpdateRequest", cfg: "Config", project: str,
     words = RESEARCH_SWITCH_WORDS[tracking]
     if (_dc_replace(req, subagents_switch="", checks_switch="", planner_switch="")
             != UpdateRequest(name=req.name)):
-        raise ValidationError(f"change the {words if tracking else 'subagents, checks and planner'} "
+        raise ValidationError("change the subagents, checks and planner "
                               "settings on their own, not together with other settings")
     if state != "ok":
         raise ValidationError("cannot change the subagents and checks settings: the project's "
@@ -20014,8 +20072,9 @@ def _update_research_switches(req: "UpdateRequest", cfg: "Config", project: str,
     except ValueError as e:
         raise ValidationError(_research_switches_unreadable(str(e), tracking))
     chosen = {k: getattr(req, f) for k, f in RESEARCH_SWITCH_FIELDS.items() if getattr(req, f)}
-    # A switch or value the project's kind lacks (a lab project has no checks
-    # yet), named by the record's type.
+    # A switch or value the project's kind lacks (a lab project's checks are
+    # on or off, a researcher's off, staged or all): the request could not
+    # check it, as it knows no kind.
     wf = data.get("workflow")
     _refuse_switches_of_other_kind(
         chosen, data.get(TRACKING_RECORD_KEY) is True,
@@ -20051,7 +20110,7 @@ def _update_research_switches(req: "UpdateRequest", cfg: "Config", project: str,
     progress.step("instructions", "writing the agent's instructions")
     found = _write_project_instructions(project, container, workspace_path, progress=progress)
     print(f"{project!r} now starts new sessions with {now}; a running session keeps its "
-          f"own {'subagents' if tracking else 'subagents and checks'} until it is switched "
+          "own subagents and checks until it is switched "
           "with /rs-mode.")
     _raise_old_instructions(found)
     return UpdateResult(project=project, rebuilt=False)

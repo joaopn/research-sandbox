@@ -3412,11 +3412,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a researcher or lab project's new sessions hand analyses to "
                         "parallel analysts (on) or do them themselves (off) (unset = on)")
     c.add_argument("--checks", dest="checks_switch", default="",
-                   choices=("",) + rscore.RESEARCH_SWITCHES["checks"], metavar="off|staged|all",
+                   choices=("",) + rscore.research_switch_choices("checks"),
+                   metavar="off|staged|all|on",
                    help="a researcher project's finding checks (a re-run and an "
                         "independent referee): needed for the findings the agent stages "
                         "(staged), staged and run on every result (all), or not needed (off) "
-                        "(unset = staged)")
+                        "(unset = staged); a lab project's: run when a session raises a "
+                        "finding (on) or not (off) (unset = on)")
     c.add_argument("--planner", dest="planner_switch", default="",
                    choices=("",) + rscore.RESEARCH_SWITCHES["planner"], metavar="on|off",
                    help="a researcher or lab project's work split into work packages, each "
@@ -3587,10 +3589,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "analysts on or off (unset = leave unchanged; on its own, with "
                         "--checks; running sessions keep theirs)")
     u.add_argument("--checks", dest="checks_switch", default="",
-                   choices=("",) + rscore.RESEARCH_SWITCHES["checks"], metavar="off|staged|all",
-                   help="what a researcher project's new sessions start with: "
-                        "finding checks off, staged or all (unset = leave unchanged; on its "
-                        "own, with --subagents; running sessions keep theirs)")
+                   choices=("",) + rscore.research_switch_choices("checks"),
+                   metavar="off|staged|all|on",
+                   help="what a researcher or lab project's new sessions start with: "
+                        "finding checks off, staged or all (a researcher project), on or off "
+                        "(a lab project) (unset = leave unchanged; on its own, with "
+                        "--subagents; running sessions keep theirs)")
     u.add_argument("--planner", dest="planner_switch", default="",
                    choices=("",) + rscore.RESEARCH_SWITCHES["planner"], metavar="on|off",
                    help="a researcher or lab project's work packages: on, or off (refused "

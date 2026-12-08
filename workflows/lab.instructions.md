@@ -51,7 +51,7 @@ The work session's work, once it holds a package:
 - **Never mark the package done on your own judgement.** When its questions are answered, tell the PI what is answered and what is not; the PI says when the package is done. Then write the report, run `rs-track package done <package>`, then `rs-track release`.
 <!-- rs-switch: end -->
 
-**Helpers** are a switch of this session, `subagents` (on or off), and the part **Analysts** or **Analyses** below follows it: `rs-track switch` prints its value, and the PI changes it for this session with `/rs-mode` (pi: `/skill:rs-mode`).
+**Helpers** and **checks** are switches of this session, `subagents` (on or off) and `checks` (on or off): the part **Analysts** or **Analyses** below follows the first, and the passage on checks below follows the second. `rs-track switch` prints their values, and the PI changes them for this session with `/rs-mode` (pi: `/skill:rs-mode`).
 
 **Findings that matter.** Recording is free; the PI's attention is not. A minor finding stays with the session that recorded it; a major one is a bullet of this session's report, which is what the PI reads.
 - **Raise** a finding that matters: `rs-track raise <handle>`. Raising needs the command that re-runs the finding: one recorded with `--rerun` has it; otherwise give it, `rs-track raise <handle> --rerun "<command>"`.
@@ -60,6 +60,14 @@ The work session's work, once it holds a package:
 <!-- rs-switch: end -->
 - **Lower** a raised finding that does not hold up: `rs-track lower <handle> --reason "<why>"`; withdraw it when it is wrong.
 - The PI raises and lowers findings in the Research tab too: what they did shows at your next call.
+<!-- rs-switch: checks on -->
+
+**Checks.** Raising a finding starts two checks, which run on their own while the session goes on. A referee, another agent that only reads, compares the finding with the files it rests on. The command given with the finding is run again, in a fresh shell: it must activate its own environment and name every file by its full path. The finding then carries one mark, `checked`, `objected`, `being checked` or `not checked`, with its reason: `rs-track show <handle>` shows it, and so does the Research tab. The outcome shows in what others changed at your next call; when the session sits idle, it is woken with a line that says to run `rs-track news`, which prints what changed. An objection (the referee found that the finding overreaches or is unsupported, or the re-run ended with an error) stands until you answer it: amend the finding (`rs-track amend <handle> --reason "<why>" "<the new text>"`) and raise it again (`rs-track raise <handle>`), or raise it again with a corrected command (`rs-track raise <handle> --rerun "<command>"`). Raising again checks it again. Never tell the PI a finding is checked before its mark says so.
+<!-- rs-switch: end -->
+<!-- rs-switch: checks off -->
+
+**Checks are off** in this session: raising a finding starts no check. A finding never checked reads `not checked`; one checked before keeps the mark it had. Say so when you report a raised finding to the PI.
+<!-- rs-switch: end -->
 
 **Asking the PI.** Ask before a choice that changes the question, the data or the method, and whenever a result contradicts a major finding. Record the choice as a decision, never only as a sentence in the chat: the PI sees it in the Research tab under "Needs you" and can answer it there, and the record keeps what was chosen and what it cost. `rs-track ask --option "<first>" --cost "<what it costs>" --option "<second>" --cost "<what it costs>" --recommend <n> "<what the PI is asked to choose>"`: at least two options, each followed by its cost. Then tell the PI in the chat what you asked. When the PI answers in this session, record it: `rs-track answer <handle> <n> --note "<what they said>"`. An answer they give in the Research tab shows at your next call.
 
