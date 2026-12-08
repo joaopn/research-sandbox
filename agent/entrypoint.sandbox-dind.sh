@@ -207,6 +207,17 @@ if [[ "${RS_SERVICE_READER:-disabled}" == "enabled" ]] \
     bash /opt/reader-dist/tools/reader-deploy.sh || true
 fi
 
+# --- tracking service: the host sets RS_TRACKING=1 from the project's record
+#     for a project of a type that keeps a research record; without it nothing
+#     is started. It is not one of the operator's switchable services (no
+#     RS_SERVICE_* variable). The loop runs as this script's user (the agents'
+#     user) and restarts the service whenever it ends; its output goes beside
+#     the Reader's log. Started in the background, so nothing in it can abort
+#     this boot.
+if [[ "${RS_TRACKING:-}" == "1" ]]; then
+    nohup /usr/local/lib/rs/track/rs-track-loop >> /tmp/rs-track.log 2>&1 < /dev/null &
+fi
+
 echo "=== Sandbox-dind ready ==="
 echo "Workspace:    /workspace"
 echo "Agent:        run \`claude\` or \`pi\` in this tab, whichever this project carries (locked egress; inner Docker available)"

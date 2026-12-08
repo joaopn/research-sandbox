@@ -65,6 +65,30 @@ COPY container/researcher/rs-memory-referee.md /usr/local/lib/rs/rs-memory-refer
 RUN chmod 755 /usr/local/lib/rs/rs-memory && chmod 644 /usr/local/lib/rs/rs-memory-referee.md
 LABEL research.memory-kit=13
 
+# The lab project type's tracking kit: the service, its store and schema, the
+# command rs-track and the loop that keeps the service running (started by the
+# entrypoint when RS_TRACKING=1), kept in RS's folder; the host links rs-track
+# onto PATH only in a project whose record says tracking: true. The folder's
+# destination names the folder (Docker copies a folder's contents). Files added
+# to the folder later need no line here: everything in it is 644, only the
+# folders and the two commands are 755. The label is the kit's version: the
+# host requires its own TRACK_KIT_VERSION (a lab create or start on an image
+# with an older kit, or none, stops with a Rebuild-all error). Bump both
+# together whenever the host's side or RS's texts start relying on something
+# new in the folder. The copy takes the whole folder as it is in the tree it
+# is built from, so the same RUN first removes every compiled Python file
+# (*.pyc) there and every __pycache__ folder this leaves empty: running the
+# tests leaves them in a developer's tree (git ignores them), and they are not
+# part of the kit.
+COPY container/track/ /usr/local/lib/rs/track/
+RUN find /usr/local/lib/rs/track -type f -name '*.pyc' -delete \
+    && find /usr/local/lib/rs/track -type d -name __pycache__ -empty -delete \
+    && ln -s track/rs-track /usr/local/lib/rs/rs-track \
+    && find /usr/local/lib/rs/track -type d -exec chmod 755 {} + \
+    && find /usr/local/lib/rs/track -type f -exec chmod 644 {} + \
+    && chmod 755 /usr/local/lib/rs/track/rs-track /usr/local/lib/rs/track/rs-track-loop
+LABEL research.track-kit=1
+
 COPY agent/entrypoint.sandbox-dind.sh /entrypoint.sh
 # This image's boot writes nothing into /workspace/.claude/ or /workspace/.pi/
 # (RS's files live in the agents' homes): the host refuses to create or start

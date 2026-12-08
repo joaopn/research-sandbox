@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# rs-track-loop — keeps the project's tracking service running. The project
+# container's entrypoint starts it in the background, as the agents' user, when
+# the container's environment has RS_TRACKING=1 (a project of a type that keeps
+# a research record); its output and the service's are appended to
+# /tmp/rs-track.log by that entrypoint.
+#
+# The service runs in the foreground; whenever it ends (it failed, its pid was
+# ended, or someone ran `rs-track restart`), it is started again after a pause.
+# Nothing else is watched: the service keeps its record under /workspace and
+# serves the same record after every start.
+#
+# What the service runs gets the agents' environment, which the loop sets
+# itself instead of relying on a shell start-up file: the agents' programs
+# folder in front of PATH, and the agents' launch settings.
+#
+# No `set -e`: a failure inside a pass must never end the loop.
+
+LAUNCH_ENV=/etc/rs-claude-launch-env.sh
+PYTHON=/opt/conda/bin/python                 # the image's own interpreter; never the first python3 on PATH
+SERVICE=/usr/local/lib/rs/track/service.py
+
+# The pause before the service is started again. Starting it takes a fraction
+# of a second (an interpreter, one file, one socket), so a deliberate
+# `rs-track restart` is back about this long after its answer, and a call made
+# meanwhile is told the service is not running. A service that fails at once
+# (a record it refuses, a port taken) is started once per pause: at this value
+# one start and one error in the log per second, a few percent of one core.
+# At half the value the failing case costs twice as much for a restart that is
+# hardly quicker; at ten times the value every restart leaves the record
+# unreachable for ten seconds.
+TRACK_RESTART_PAUSE_S=1
+
+if [ ! -f "$LAUNCH_ENV" ]; then
+    echo "rs-track-loop: $LAUNCH_ENV is missing, so the agents' launch settings cannot be set; this image is not the one this script belongs to, and the tracking service is not started." >&2
+    exit 1
+fi
+# shellcheck source=/dev/null
+. "$LAUNCH_ENV"
+export PATH="$HOME/.local/bin:$PATH"
+
+while true; do
+    "$PYTHON" "$SERVICE" --host 0.0.0.0
+    echo "rs-track-loop: the tracking service ended (exit $?); starting it again in ${TRACK_RESTART_PAUSE_S} s." >&2
+    sleep "$TRACK_RESTART_PAUSE_S"
+done

@@ -267,10 +267,11 @@ def parse(verb, words):
 # ------------------------------------------------------------------ the call's context
 
 class Ctx:
-    """Who is calling and from where: the store, the caller's worker row, its role, its package, its folder."""
+    """Who is calling and from where: the store, the caller's worker row, its role, its package, its folder; and
+    `restart`, which ends the service once the calls in progress are answered."""
 
-    def __init__(self, store, worker, cwd):
-        self.store, self.worker, self.cwd = store, worker, cwd
+    def __init__(self, store, worker, cwd, restart):
+        self.store, self.worker, self.cwd, self.restart = store, worker, cwd, restart
         self.me = worker['id']
         self.role = ROLE_OF_MODE[worker['mode']]
         if worker['mode'] == 'subagent':
@@ -621,6 +622,16 @@ def v_backup(ctx, a):
     return 'Backup written: %s' % ctx.store.backup(), None
 
 
+RESTART_TEXT = 'The tracking service is restarting; the same record is served again in a moment.'
+
+
+def v_restart(ctx, a):
+    # The service ends as it ends on SIGTERM: this answer and every other call in progress are written first,
+    # then the store is closed; the loop that runs the service starts it again.
+    ctx.restart()
+    return RESTART_TEXT, None
+
+
 def v_help(ctx, a):
     words = a.get('verb', [])
     if not words:
@@ -718,6 +729,7 @@ VERBS = [
         Arg('version', OPTION, 'the number of the version, as show prints it', required=True, type=int, meta='n'),
     ], ANYONE, v_restore, 'Put an earlier version of a text back.'),
     Verb('backup', [], ANYONE, v_backup, 'Write a copy of the record.'),
+    Verb('restart', [], ANYONE, v_restart, 'Restart the tracking service; the same record is served again.'),
     Verb('help', [Arg('verb', WORDS, 'a verb', meta='verb')], ANYONE, v_help, 'Show this text, or the words of one verb.'),
 ]
 
@@ -744,8 +756,9 @@ FAILED_TEXT = ('The tracking service hit an error of its own, and nothing of thi
 class Service:
     """Serves calls: works out who is calling, parses the words, runs the verb in one transaction, adds the tail."""
 
-    def __init__(self, store):
+    def __init__(self, store, restart):
         self.store = store
+        self.restart = restart      # ends the service as SIGTERM does (`rs-track restart`)
 
     def _session(self, runtime, runtime_id):
         s = self.store
@@ -788,7 +801,7 @@ class Service:
             if verb is None:
                 raise WrongWords('There is no verb "%s".' % ' '.join(words[:2]))
             args = parse(verb, words[len(verb.name.split()):] if words else [])
-            ctx = Ctx(self.store, worker, cwd)
+            ctx = Ctx(self.store, worker, cwd, self.restart)
             if ctx.role not in verb.who:
                 raise Refused('`rs-track %s` may be run by %s; this call comes from %s. %s'
                               % (verb.name, _who_words(verb.who), ROLE_WORDS[ctx.role], INSTEAD[ctx.role]))
@@ -916,8 +929,8 @@ def main(argv=None):
         return EXIT_REFUSED
     try:
         server = _Server((a.host, a.port), _Handler)
-        server.service = Service(store)
         stop = threading.Event()
+        server.service = Service(store, restart=stop.set)
         signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
         serving = threading.Thread(target=server.serve_forever)
         serving.start()

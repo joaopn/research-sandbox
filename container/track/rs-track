@@ -42,6 +42,9 @@ FORWARDED = ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'PI_SESSION_ID', 'PI_SESSIO
 FORWARDED_PREFIX = 'RS_TRACK_'
 
 BRING_BACK = 'Stopping the project and starting it again brings it back.'
+# Where no service listens: that is also what a call sees in the moment between a restart's end and its start.
+NOT_RUNNING = ('The tracking service of this project is not running. If it was just restarted it is back in a '
+               'moment: run the same call again. Otherwise, stopping the project and starting it again brings it back.')
 
 
 def _env():
@@ -73,7 +76,8 @@ def main(words):
         reply = conn.getresponse()
         status, raw = reply.status, reply.read()
     except ConnectionRefusedError:
-        return _no_service('The tracking service of this project is not running.')
+        print(NOT_RUNNING, file=sys.stderr)
+        return EXIT_NO_SERVICE
     except TimeoutError:
         return _no_service('The tracking service of this project did not answer within %d seconds.' % ANSWER_DEADLINE_S)
     except (OSError, http.client.HTTPException) as e:
