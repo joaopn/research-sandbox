@@ -27,7 +27,9 @@ model). Under pi it prints {"line": ..., "text": ...} for the extension, which s
 the model. RS_TRACK_ROLE (the role a session-role shortcut starts the agent in) goes with the start as `role`. For
 every other event it prints nothing but the rewritten command. It never stops the agent: when the service does not
 answer within its deadline, or refuses, it prints one line on standard error and exits 1 (never 2, which would
-block a stop); the session starts without the text then. Under the marker of a check's run it does
+block a stop); the session starts without the text then. A Claude Code session's start that fails so exits 0
+instead, with the sentence pi's extension shows the user (that the session's work is not being recorded, and why)
+as `systemMessage`. Under the marker of a check's run it does
 nothing at all. Python standard library only; it imports nothing of the service, and loads the HTTP client only when
 it posts, so that the hook before every shell command stays small.
 """
@@ -82,6 +84,11 @@ CLAUDE_EVENTS = {'SessionStart': 'session-start', 'UserPromptSubmit': 'turn-star
                  'StopFailure': 'turn-end',
                  'SessionEnd': 'session-end', 'SubagentStart': 'helper-start', 'SubagentStop': 'helper-end'}
 CLAUDE_HELPER_EVENTS = ('SubagentStart', 'SubagentStop')
+# The helper type of Claude Code's own side runs (an interactive session's runs after a turn, such as the suggested
+# next prompt): an empty text, with a SubagentStop and no SubagentStart, and no file ever written (measured on
+# 2.1.339). A helper the agent starts always has a type, `general-purpose` when none is named (measured). A side run
+# is not the agent's helper, so its events are not posted.
+SIDE_RUN_TYPE = ''
 STAMP_EVENT = 'PreToolUse'
 SHELL_TOOL = 'Bash'
 # The characters a helper's id may have before it is put into a command: letters, digits, - and _ (Claude Code's
@@ -225,6 +232,8 @@ def from_claude(raw):
     session = hook.get('session_id')
     if not (isinstance(session, str) and session):
         return fail('the %s hook named no session; nothing was kept.' % name)
+    if name in CLAUDE_HELPER_EVENTS and hook.get('agent_type') == SIDE_RUN_TYPE:
+        return EXIT_DONE
     event = {'runtime': 'claude', 'event': CLAUDE_EVENTS[name], 'session': session}
     fields = {'file': 'transcript_path', 'cwd': 'cwd'}
     if name in CLAUDE_HELPER_EVENTS:
@@ -240,7 +249,30 @@ def from_claude(raw):
     if name == 'SubagentStop' and hook.get('stop_hook_active') is True:
         event['stop_hook_active'] = True        # the service does not hold a stop already blocked
     held = hold_claude if name == 'SubagentStop' and hook.get('stop_hook_active') is not True else None
+    if name == 'SessionStart':
+        return start_claude(event)
     return post(event, show_claude, held)
+
+
+# The sentence a session is shown when its start is not kept, with the hook's own line as the reason: pi's extension
+# (rs-track.ts, `tell`) words it so, and the Claude Code hook gives the same.
+NOT_RECORDED = "rs-track: this session's work is not being recorded (%s)."
+
+
+def start_claude(event):
+    """A session's start under Claude Code. One the service refuses or does not answer is told to the user as pi tells
+    it: the hook's line goes into the sentence, given as `systemMessage` with exit 0 (Claude Code shows a SessionStart
+    hook's systemMessage to the user, measured in an interactive session of 2.1.339), and the session starts without
+    its text."""
+    import contextlib
+    import io
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code = post(event, show_claude)
+    if code == EXIT_DONE:
+        return code
+    print(json.dumps({'systemMessage': NOT_RECORDED % err.getvalue().strip()}))
+    return EXIT_DONE
 
 
 def from_arguments(argv):
