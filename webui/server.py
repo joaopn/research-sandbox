@@ -3596,11 +3596,12 @@ def _opened_detected(project: str, registry: list[dict]) -> list[int]:
 EXPORTED_PORTS_MAX_BYTES = 1 << 20
 
 # The reserved project-side ports (the project's ssh, the editor's front door,
-# the editor without its password, the reader). A registry entry on one, or a
+# the editor without its password, the reader, a lab project's tracking
+# service). A registry entry on one, or a
 # pass-through claim whose span crosses one, is never forwarded. MIRROR of
 # rscore._EXPORT_RESERVED_PORTS (this image cannot import it; set-equality is
 # pytest-pinned, like cli/workflow.py's WEB_RESERVED_PORTS).
-_EXPORT_RESERVED_PORTS = frozenset({22, 8443, 8444, 8445})
+_EXPORT_RESERVED_PORTS = frozenset({22, 8443, 8444, 8445, 8446})
 
 
 def _load_port_registry(f):

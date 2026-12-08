@@ -14394,6 +14394,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const isDev = !!manifest.dev;
     // a researcher project is its research agent (the memory kit): it needs one, as dev does
     const isResearcher = manifest.memory === true;
+    // a lab project is its research agent too (the tracking kit)
+    const isLab = manifest.tracking === true;
     // the researcher type: its helpers' and referee's models beside Agent
     const isSubagents = manifest.subagents === true;
     const showInBox = !isDev && (isDocker || boxCapable);
@@ -14813,6 +14815,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             : on.length ? ""
             : isDev ? "A dev project needs at least one agent."
             : isResearcher ? "A researcher project is its research agent: tick Claude or pi."
+            : isLab ? "A lab project is its research agent: tick Claude or pi."
             : "No agent: the project starts without one.";
         agentsHint.style.display = agentsHint.textContent ? "" : "none";
         statusBarCard.style.display = on.length ? "" : "none";
@@ -15147,9 +15150,12 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (isDev && !agentChecks.some((c) => c.cb.checked)) {
                 return "A dev project needs at least one agent to work its repo.";
             }
-            // The same floor for a researcher project (from_kwargs refuses it too).
+            // The same floor for a researcher or lab project (from_kwargs refuses it too).
             if (isResearcher && !agentChecks.some((c) => c.cb.checked)) {
                 return "A researcher project is its research agent: tick Claude or pi.";
+            }
+            if (isLab && !agentChecks.some((c) => c.cb.checked)) {
+                return "A lab project is its research agent: tick Claude or pi.";
             }
             // Mirror rscore.PI_MODEL_RE: pi's model id is written provider/model.
             if (agentOn("pi") && piModelI.value.trim()
@@ -19805,6 +19811,9 @@ function agentsBoxApply(name, d, f) {
         }
         if (d.memory === true && f.isDind && !AGENTS_BOX_ORDER.some((a) => f.on.has(a))) {
             return "A researcher project needs at least one agent to do its research.";
+        }
+        if (d.tracking === true && f.isDind && !AGENTS_BOX_ORDER.some((a) => f.on.has(a))) {
+            return "A lab project needs at least one agent to do its research.";
         }
         return null;
     };

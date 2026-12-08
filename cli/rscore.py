@@ -1431,6 +1431,11 @@ class CreateRequest:
     # `memory: true`), written into the record as COMPANION_RECORD_KEY beside
     # the memory key and read from there by rs-memory.
     research_companion: bool = False
+    # The lab type's research record (the tracking service and the rs-track
+    # command), DERIVED from the manifest's `tracking: true` like
+    # research_memory; written into the record as TRACKING_RECORD_KEY only
+    # when set, and read from there by every later step.
+    research_tracking: bool = False
     dev_repo: str = ""
     # The base branch the project's agent works. "" ⇒ the host resolves the
     # mirror's default at create (_resolve_dev_branch) — the resolved CONCRETE
@@ -1693,6 +1698,7 @@ class CreateRequest:
         research_memory = manifest.get("memory") is True
         research_subagents = manifest.get("subagents") is True
         research_companion = manifest.get("companion") is True
+        research_tracking = manifest.get("tracking") is True
         dev_repo = (kw.get("dev_repo") or "").strip()
         if dev_lane:
             if (project_type is not ProjectType.SANDBOX_DIND
@@ -1772,6 +1778,10 @@ class CreateRequest:
         if research_memory and not agents:
             raise ValidationError(
                 "a researcher project is its research agent — it cannot be "
+                "created agent-less; select Claude or pi")
+        if research_tracking and not agents:
+            raise ValidationError(
+                "a lab project is its research agent — it cannot be "
                 "created agent-less; select Claude or pi")
         # Fleet floor (STAGE_AGENT_DIST slice 2): EVERY dind project deploys claude
         # from the dist (no bake) — research flavor for the supervisor + worker/
@@ -1907,6 +1917,7 @@ class CreateRequest:
             research_memory=research_memory,
             research_subagents=research_subagents,
             research_companion=research_companion,
+            research_tracking=research_tracking,
             dev_repo=dev_repo,
             dev_branch=dev_branch,
             fetch=fetch,
@@ -3185,8 +3196,8 @@ class BoxPresetsRequest:
 # `port`/`label` act on the project's own supervisor netns — neither is
 # host-shaped, so both are broker-relayable. The TCP port space is the OS/protocol
 # bound (1-65535), not an invented cap. Reserved: the supervisor's own ssh (22) +
-# editor-stub (8443) + editor-upstream (8444) + reader (8445) ports and the
-# per-box editor publish range (8500-8599) + the per-box loopback publish range
+# editor-stub (8443) + editor-upstream (8444) + reader (8445) + a lab project's
+# tracking service (8446) ports and the per-box editor publish range (8500-8599) + the per-box loopback publish range
 # (8600-8699) — registering one would synthesize a confusing duplicate tab onto a
 # netns port the webui already serves (or collide with an allocated box publish).
 # 8444 is code-server itself, auth-less and loopback-only behind the 8443 stub:
@@ -3195,11 +3206,12 @@ class BoxPresetsRequest:
 # front. Lockstep: 22 == services.SERVICES["supervisor"].default_port; 8443 ==
 # services.SERVICES["code-server"].default_port == CODE_SERVER_STUB_PORT;
 # 8444 == CODE_SERVER_UPSTREAM_PORT (and code-server-deploy.sh's default); 8445 ==
-# services.SERVICES["reader"].default_port == READER_PORT; 8500-8599 ==
-# rs_sandbox.BOX_EDITOR_PORT_LO/HI; 8600-8699 == rs_sandbox.BOX_LOOPBACK_PORT_LO/HI.
+# services.SERVICES["reader"].default_port == READER_PORT; 8446 == TRACK_PORT
+# (the tracking service has no login: reserving it also keeps it off the
+# pass-through relay); 8500-8599 == rs_sandbox.BOX_EDITOR_PORT_LO/HI; 8600-8699 == rs_sandbox.BOX_LOOPBACK_PORT_LO/HI.
 _PORT_MIN = 1
 _PORT_MAX = 65535
-_EXPORT_RESERVED_PORTS = frozenset({22, 8443, 8444, 8445})
+_EXPORT_RESERVED_PORTS = frozenset({22, 8443, 8444, 8445, 8446})
 _EXPORT_BOX_EDITOR_PORT_LO = 8500
 _EXPORT_BOX_EDITOR_PORT_HI = 8599  # inclusive
 _EXPORT_BOX_LOOPBACK_PORT_LO = 8600
@@ -5222,6 +5234,10 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # one, or none).
     if req.research_memory and not _image_memory_kit(substrate_image):
         raise ValidationError(MEMORY_KIT_OLD_IMAGE_CREATE)
+    # A lab project needs the current tracking kit in the image (the service
+    # and its command): refuse before anything exists, the same way.
+    if req.research_tracking and not _image_track_kit(substrate_image):
+        raise ValidationError(TRACK_KIT_OLD_IMAGE_CREATE)
     if not container_running(ROUTER_CONTAINER):
         die(f"{ROUTER_CONTAINER} is not running. Run `research setup` first.")
     # A workflow that starts its own web app needs the loop baked into the
@@ -5396,6 +5412,11 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # written when set, so a researcher project's record is exactly as
         # before.
         marker[COMPANION_RECORD_KEY] = True
+    if req.research_tracking:
+        # The lab type: the tracking service, its command and every check that
+        # the project is its research agent key on it. Only written when set,
+        # so every other project's record is exactly as before.
+        marker[TRACKING_RECORD_KEY] = True
     if project_type == PROJECT_TYPE_SANDBOX_DIND:
         # The project container's own ~/.local gets EXACTLY the recorded agents
         # (_dind_agent_sets); a marker without this key is from before that and
@@ -5521,6 +5542,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         image=substrate_image,
         dind_mode=dind_mode,
         inner_firewall=inner_firewall,
+        tracking=req.research_tracking,
         project_type=project_type,
         substrate=substrate.value,
         service_flags=service_flags,
@@ -5713,6 +5735,10 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
             # command on PATH, the agents' hooks and settings, its skills.
             _status_bar_warnings(_apply_memory_kit(project, container_name, workspace_path,
                                                    local, progress=progress), progress)
+            # A lab project's tracking kit (its record says so): the command
+            # on PATH.
+            _status_bar_warnings(_apply_track_kit(project, container_name, workspace_path,
+                                                  local, progress=progress), progress)
             # Editor dist staged whenever cached so any box can RO-mount
             # /opt/editor-dist; deploy_local follows the RESOLVED code-server
             # flag (default ON since the editor-by-default slice — a
@@ -5961,6 +5987,14 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         progress.step("reader", "waiting for reader")
         if not _wait_for_service_ready(container_name, READER_PORT):
             print(f"warning: reader not listening on :{READER_PORT} after "
+                  f"{EDITOR_READY_TIMEOUT_S}s; it should come up shortly")
+    # A lab project's tracking service, started by the container's entrypoint.
+    # The editor's deadline fits: the service only opens one file and one
+    # socket, far less than an editor's start.
+    if req.research_tracking:
+        progress.step("tracking", "waiting for the tracking service")
+        if not _wait_for_service_ready(container_name, TRACK_PORT):
+            print(f"warning: tracking service not listening on :{TRACK_PORT} after "
                   f"{EDITOR_READY_TIMEOUT_S}s; it should come up shortly")
 
     # "ready" is the last milestone on both substrates: it follows every step
@@ -6796,6 +6830,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         # A researcher project's memory kit, into an agent just added.
         found += _apply_memory_kit(project, container, workspace_path, local,
                                    progress=progress)
+        # A lab project's tracking kit: its command on PATH.
+        found += _apply_track_kit(project, container, workspace_path, local,
+                                  progress=progress)
         # Running boxes follow live (an Add delivers the new agent wired; a
         # request that adds nothing is an Update). The editor extension: an Add
         # installs it only where none is (a supervisor that just gained claude);
@@ -8848,6 +8885,7 @@ def build_supervisor_docker_args(
     image: str,
     dind_mode: str,
     inner_firewall: bool = False,
+    tracking: bool = False,
     project_type: str = PROJECT_TYPE_RESEARCH,
     substrate: str = Substrate.DIND_SYSBOX.value,
     service_flags: dict[str, bool] | None = None,
@@ -8909,6 +8947,12 @@ def build_supervisor_docker_args(
         args += ["-e", "DOCKER_DIND=true"]
     if inner_firewall:
         args += ["-e", "RS_INNER_FIREWALL=1"]
+    # A lab project: the entrypoint starts the tracking service when it sees
+    # this (the caller reads it from the request at create and from the
+    # project's record at a recreate). False ⇒ nothing emitted, the container
+    # exactly as before.
+    if tracking:
+        args += ["-e", "RS_TRACKING=1"]
     # Per-service flags: webui reads the labels (outside-the-container truth);
     # entrypoint reads the env vars (inside-the-container truth). Both must
     # land on the same container in lockstep. The env var name normalizes '-' to
@@ -10938,8 +10982,10 @@ def _harness_subagents_env(container: str, marker: dict) -> list[str]:
 def _harness_paper_check_env(marker: dict) -> list[str]:
     """`-e` args that give the installer the paper check (its skill and the
     source-checker role) when the project's record carries `"memory": true`
-    (the researcher and companion types); none otherwise."""
-    if marker.get(MEMORY_RECORD_KEY) is not True:
+    (the researcher and companion types) or `"tracking": true` (the lab
+    type); none otherwise."""
+    if (marker.get(MEMORY_RECORD_KEY) is not True
+            and marker.get(TRACKING_RECORD_KEY) is not True):
         return []
     return ["-e", "RS_HARNESS_PAPER_CHECK=1"]
 
@@ -13285,6 +13331,14 @@ def _recreate_supervisor(
                        else SUPERVISOR_IMAGE)
     # Claude's model in its own settings file on a labelled image (I33 slice 3).
     model_in_settings = _label_is_set("image", substrate_image)
+    # A lab project's tracking service, from the project's record (never the
+    # old container's environment). Only a sandbox-dind project can be one; an
+    # absent or unreadable record means no service (_apply_track_kit says so
+    # for an unreadable one).
+    tracking = False
+    if md_ptype == PROJECT_TYPE_SANDBOX_DIND:
+        track_state, track_record = _read_marker_three_way(workspace_path)
+        tracking = track_state == "ok" and track_record.get(TRACKING_RECORD_KEY) is True
     docker_args = build_supervisor_docker_args(
         container_name=container,
         project=project,
@@ -13302,6 +13356,7 @@ def _recreate_supervisor(
         image=substrate_image,
         dind_mode=md["dind_mode"],
         inner_firewall=md["inner_firewall"],
+        tracking=tracking,
         project_type=md_ptype,
         substrate=md["substrate"],
         service_flags=flags,
@@ -13376,6 +13431,9 @@ def _recreate_supervisor(
         # A researcher project's memory kit, into the fresh container.
         found += _apply_memory_kit(project, container, workspace_path, local,
                                    progress=progress)
+        # A lab project's tracking kit: its command on PATH.
+        found += _apply_track_kit(project, container, workspace_path, local,
+                                  progress=progress)
         if editor_dist_present():
             _stage_editor_dist(container, deploy_local=flags.get("code-server", True))
         # A project whose own container no longer runs Claude (removed from it)
@@ -17310,6 +17368,8 @@ class OldInstructions:
                        # yet; `reason` is its fixed text)
                        # | "memory-kit" (a researcher project's memory could
                        # not be set up; `reason` is its fixed text)
+                       # | "track-kit" (a lab project's research record could
+                       # not be set up; `reason` is its fixed text)
                        # | "type" (the record names a type RS does not know,
                        # or the retired plain researcher's shape; no text was
                        # written; `reason` is its fixed text)
@@ -17324,7 +17384,7 @@ class OldInstructions:
         if self.kind == "box":
             return OLD_INSTRUCTIONS_BOX_ERROR.format(box=_shown_box(self.box))
         if self.kind in ("box-image", "status-bar", "app-pins", "rs-commands", "memory-kit",
-                         "type"):
+                         "track-kit", "type"):
             return self.reason
         if self.kind == "files":
             return OLD_FILES_PROJECT_ERROR.format(paths=_shown_old_paths("", self.paths))
@@ -18832,6 +18892,53 @@ MEMORY_KIT_LABELS_UNREADABLE = (
 MEMORY_KIT_AGENT_FAILED = (
     "the research memory could not be set up for {who} in this project (its settings "
     "or its /log command could not be written); stop the project and start it again")
+
+# The lab type's tracking kit: a project whose record says `tracking: true`
+# (the lab workflow) keeps its research record in one SQLite file behind a
+# service the container's entrypoint starts (RS_TRACKING=1, set from the
+# record), and its agents reach it through the rs-track command, which the
+# host puts on PATH. The service is not an operator's switch: it is not in
+# KNOWN_SERVICES and has no RS_SERVICE_* variable or service label.
+# The record's key, written at create only when set (so every other project's
+# record is as before) and read from there by every later step.
+TRACKING_RECORD_KEY = "tracking"
+# The image label that says which tracking kit the image carries.
+TRACK_KIT_LABEL = "research.track-kit"
+# The tracking kit's version in the project image. Bumped TOGETHER with the
+# label in agent/Dockerfile.sandbox-dind whenever the host starts relying on
+# something new in the image's tracking folder: an older image is refused at
+# create and reported at a start, never run.
+TRACK_KIT_VERSION = "1"
+# The tracking service's port inside the project container (the default of
+# container/track/service.py, pinned equal by a unit test). The create waits
+# for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,
+# _RESERVED_PORT_ROLES, webui/server.py, workflow.WEB_RESERVED_PORTS), which
+# also keeps it off the pass-through relay, which has no login.
+TRACK_PORT = 8446
+# The commands the tracking kit puts on PATH (RS_LIB_DIR holds them).
+TRACK_LINKS = ("rs-track",)
+TRACK_KIT_OLD_IMAGE_CREATE = (
+    "this RS's project image has an older tracking service than the lab project "
+    "type needs, or none: rebuild RS's images with Rebuild all on Host → Software, "
+    "then create the project again")
+TRACK_KIT_OLD_IMAGE = (
+    "this lab project's image has an older tracking service than RS needs, or none, "
+    "so its research record is not set up: rebuild RS's images with Rebuild all on "
+    "Host → Software, then stop the project and start it again")
+TRACK_KIT_OLD_CONTAINER = (
+    "this lab project is still running from an image with an older tracking service, "
+    "or none, so its research record is not set up: stop the project and start it again")
+TRACK_KIT_UNREADABLE = (
+    "RS could not read this project's settings ({folder}/project.json), so it could "
+    "not tell whether the project keeps a research record, and did not start the "
+    "tracking service or set up its command; the project's agent can repair the file, "
+    "then stop the project and start it again")
+TRACK_KIT_LINK_FAILED = (
+    "the research record command could not be put on this project's PATH; stop the "
+    "project and start it again")
+TRACK_KIT_LABELS_UNREADABLE = (
+    "RS could not read this project's container labels, so its research record was "
+    "not set up; stop the project and start it again")
 # One script for both agents, run as the agent user with HOME set: $1 is the
 # Claude hook entries as a JSON list, $2 the /log command's text, $3 the
 # retired entries (MEMORY_CLAUDE_RETIRED_HOOKS) as a JSON list, then the
@@ -18987,6 +19094,56 @@ def _apply_memory_kit(project: str, container: str, workspace_path: "Path",
         _report_warnings(["the project's earned skills were not copied into its agents' homes"],
                          progress)
     return items
+
+
+def _image_track_kit(image: str) -> bool:
+    """Whether a host image carries the current tracking kit (its label equals
+    TRACK_KIT_VERSION). A failed read, a missing image included, reads as no:
+    Rebuild all is the remedy."""
+    try:
+        r = run(["docker", "image", "inspect", "-f",
+                 '{{index .Config.Labels "' + TRACK_KIT_LABEL + '"}}', image],
+                capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and (r.stdout or "").strip() == TRACK_KIT_VERSION
+
+
+def _apply_track_kit(project: str, container: str, workspace_path: "Path",
+                     local: "Sequence[str]", *, home: str = _AGENT_HOME,
+                     progress=None) -> "list[OldInstructions]":
+    """The lab tracking kit into a RUNNING Docker-in-Docker project container:
+    the label check, then rs-track on PATH. Returns end-of-operation errors;
+    nothing for a project whose record says no tracking. `local` and `home`
+    are the agents it runs and their home, as for the memory kit."""
+    state, data = _read_marker_three_way(workspace_path)
+    if state == "absent":
+        return []
+    if state != "ok":
+        # A warning, the memory kit's posture for this record mid-start: every
+        # sandbox-dind project is read here, most of them not lab projects.
+        # The recreate passed no RS_TRACKING for it, so the service is not running.
+        _report_warnings([TRACK_KIT_UNREADABLE.format(folder=orch_files.SHOWN_FOLDER)],
+                         progress)
+        return []
+    if data.get(TRACKING_RECORD_KEY) is not True:
+        return []
+    labels = _container_labels(container)
+    if labels is None:
+        return [OldInstructions("track-kit", project, reason=TRACK_KIT_LABELS_UNREADABLE)]
+    if labels.get(TRACK_KIT_LABEL) != TRACK_KIT_VERSION:
+        text = (TRACK_KIT_OLD_CONTAINER if _image_track_kit(SANDBOX_DIND_IMAGE)
+                else TRACK_KIT_OLD_IMAGE)
+        return [OldInstructions("track-kit", project, reason=text)]
+    _link_rs_commands(container, TRACK_LINKS, on_old="skip")
+    try:
+        linked = run(["docker", "exec", container, "test", "-L", f"/usr/local/bin/{TRACK_LINKS[0]}"],
+                     capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        linked = False
+    if not linked:
+        return [OldInstructions("track-kit", project, reason=TRACK_KIT_LINK_FAILED)]
+    return []
 
 
 def _status_bar_toggle(project: str, container: str, workspace_path: "Path",
@@ -19791,6 +19948,9 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
         if data.get(MEMORY_RECORD_KEY) is True and not new_agents:
             raise ValidationError("a researcher project needs at least one agent "
                                   "to do its research")
+        if data.get(TRACKING_RECORD_KEY) is True and not new_agents:
+            raise ValidationError("a lab project needs at least one agent "
+                                  "to do its research")
         if "pi" in removed:
             try:
                 boxes = sorted(n for n, e in extension.load(workspace_path).items()
@@ -20024,6 +20184,7 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
         "kind": "docker" if docker else ("research" if research else "dind"),
         "dev": _workflow_is_dev(data), "agents": agents,
         "memory": data.get(MEMORY_RECORD_KEY) is True,
+        "tracking": data.get(TRACKING_RECORD_KEY) is True,
         "agents_local": local, "agents_staged": staged,
         "model_in_settings": _label_is_set("container", container),
         "harness": _read_harness(ws),
@@ -29327,6 +29488,7 @@ _RESERVED_PORT_ROLES = {
     8443: "the editor's login front door",
     8444: "the editor without its password",
     8445: "the reader",
+    8446: "the tracking service",
 }
 
 

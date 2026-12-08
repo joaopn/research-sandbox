@@ -1,0 +1,19 @@
+{
+  "name": "lab",
+  "group": "research",
+  "tags": [
+    "research",
+    "dind"
+  ],
+  "substrate": "dind-sysbox",
+  "image_overlay": "rs-sandbox-dind",
+  "agents": [
+    "claude"
+  ],
+  "services": {
+    "reader": true
+  },
+  "tracking": true,
+  "description": "One research agent whose work is kept in a research record: its questions, the work done and what was found. So far the project has the record and the service that keeps it; the Research tab where you read it, and the agent's helpers, come in later versions.",
+  "greeting": "Lab: one research agent that keeps a research record.\n\nRun `claude` or `pi` here, whichever this project carries. The agent works\non the data folders you gave the project, and the project keeps a record of\nthe research (its questions, the work done, what was found) in a service in\nthis container, under /workspace/.rs/track/.\n\nThis project type is built in steps: so far it has the record and its\nservice. The Research tab, where you will read the record, and the agent's\nhelpers come in later versions of RS.\n"
+}

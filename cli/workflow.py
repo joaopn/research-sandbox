@@ -76,14 +76,14 @@ _ALLOWED_KEYS = {"name", "substrate", "image_overlay", "repo", "ref", "setup",
                  "tabs", "mcp_exports", "resources", "services", "description",
                  "greeting", "title", "group", "tags", "agents", "dev", "web",
                  "instructions", "gitea_history", "memory", "subagents",
-                 "companion"}
+                 "companion", "tracking"}
 _WEB_KEYS = {"port", "label", "start"}
 # MIRROR of rscore's top-level exported-port rule (_EXPORT_RESERVED_PORTS and
 # the box editor + box loopback bands, _EXPORT_BOX_EDITOR_PORT_LO ..
 # _EXPORT_BOX_LOOPBACK_PORT_HI): a workflow's web app becomes a top-level
 # exported port, so its port must be one that rule accepts. This module stays
 # importable without rscore, hence the copy (pytest-pinned to the original).
-WEB_RESERVED_PORTS = frozenset({22, 8443, 8444, 8445})
+WEB_RESERVED_PORTS = frozenset({22, 8443, 8444, 8445, 8446})
 WEB_RESERVED_BAND = (8500, 8699)  # inclusive
 _TAB_KEYS = {"name", "port", "kind", "path"}
 _EXPORT_KEYS = {"name", "port", "transport"}
@@ -366,6 +366,20 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
             if m.get("subagents") is True:
                 out.append(p("companion and subagents cannot be set together"))
 
+    # tracking — the project's research record (one SQLite file behind a
+    # service in the project container, and the rs-track command): the lab
+    # type. Only on the rs-sandbox-dind image, which carries both, and never
+    # with dev.
+    if "tracking" in m:
+        if not isinstance(m["tracking"], bool):
+            out.append(p(f"tracking must be a boolean, got {m.get('tracking')!r}"))
+        elif m["tracking"]:
+            if not (m.get("substrate") == "dind-sysbox"
+                    and m.get("image_overlay") == "rs-sandbox-dind"):
+                out.append(p("tracking applies only to dind-sysbox with the rs-sandbox-dind image"))
+            if m.get("dev"):
+                out.append(p("tracking and dev cannot be set together"))
+
     extras = set(m) - _ALLOWED_KEYS
     if extras:
         out.append(p(f"unknown keys: {sorted(extras)}"))
@@ -464,7 +478,7 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, dict]:
         # RS-owned Gitea account in: built-in workflows only (the loader is the
         # one place that knows the source).
         for k in ("web", "instructions", "gitea_history", "memory",
-                  "subagents", "companion"):
+                  "subagents", "companion", "tracking"):
             if isinstance(m, dict) and k in m:
                 raise WorkflowError(
                     f"registry: entry {name!r}: {k} is reserved for the "
