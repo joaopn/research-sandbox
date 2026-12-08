@@ -5736,7 +5736,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
             _status_bar_warnings(_apply_memory_kit(project, container_name, workspace_path,
                                                    local, progress=progress), progress)
             # A lab project's tracking kit (its record says so): the command
-            # on PATH.
+            # on PATH, the agents' hooks and pi extension.
             _status_bar_warnings(_apply_track_kit(project, container_name, workspace_path,
                                                   local, progress=progress), progress)
             # Editor dist staged whenever cached so any box can RO-mount
@@ -6830,7 +6830,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         # A researcher project's memory kit, into an agent just added.
         found += _apply_memory_kit(project, container, workspace_path, local,
                                    progress=progress)
-        # A lab project's tracking kit: its command on PATH.
+        # A lab project's tracking kit: its command on PATH, the agents' hooks
+        # and pi extension.
         found += _apply_track_kit(project, container, workspace_path, local,
                                   progress=progress)
         # Running boxes follow live (an Add delivers the new agent wired; a
@@ -13431,7 +13432,8 @@ def _recreate_supervisor(
         # A researcher project's memory kit, into the fresh container.
         found += _apply_memory_kit(project, container, workspace_path, local,
                                    progress=progress)
-        # A lab project's tracking kit: its command on PATH.
+        # A lab project's tracking kit: its command on PATH, the agents' hooks
+        # and pi extension.
         found += _apply_track_kit(project, container, workspace_path, local,
                                   progress=progress)
         if editor_dist_present():
@@ -18907,8 +18909,10 @@ TRACK_KIT_LABEL = "research.track-kit"
 # The tracking kit's version in the project image. Bumped TOGETHER with the
 # label in agent/Dockerfile.sandbox-dind whenever the host starts relying on
 # something new in the image's tracking folder: an older image is refused at
-# create and reported at a start, never run.
-TRACK_KIT_VERSION = "1"
+# create and reported at a start, never run. Version 2: the host writes the
+# agents' hooks and pi extension, which run the folder's hook program
+# (rs-track-hook) and rely on its intake of the agents' files (runtimes.py).
+TRACK_KIT_VERSION = "2"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,
@@ -18939,6 +18943,70 @@ TRACK_KIT_LINK_FAILED = (
 TRACK_KIT_LABELS_UNREADABLE = (
     "RS could not read this project's container labels, so its research record was "
     "not set up; stop the project and start it again")
+TRACK_KIT_AGENT_FAILED = (
+    "the research record could not be set up for {who} in this project (its hooks "
+    "or its extension could not be written); stop the project and start it again")
+# The program the agents' hooks and the pi extension run (in the image's
+# tracking folder; it tells the service what sessions and helpers do).
+TRACK_HOOK = f"{RS_LIB_DIR}/track/rs-track-hook"
+TRACK_AGENTS = ("claude", "pi")
+# The pi extension, read by the host from the repository at every write.
+TRACK_PI_EXT_SRC = SCRIPT_DIR / "container" / "track" / "rs-track.ts"
+# Claude's hook entries the kit merges, in the memory kit's shape: a session's
+# start and end, a turn's start and end (StopFailure: a turn that ends in an
+# API error, which fires instead of Stop), a helper's start and end, and the
+# hook before each shell command (which stamps a helper's commands; a matcher is
+# an unanchored regular expression, so it is anchored to the tool Bash alone).
+TRACK_CLAUDE_HOOKS = (
+    {"event": "SessionStart", "command": TRACK_HOOK},
+    {"event": "UserPromptSubmit", "command": TRACK_HOOK},
+    {"event": "Stop", "command": TRACK_HOOK},
+    {"event": "StopFailure", "command": TRACK_HOOK},
+    {"event": "SessionEnd", "command": TRACK_HOOK},
+    {"event": "SubagentStart", "command": TRACK_HOOK},
+    {"event": "SubagentStop", "command": TRACK_HOOK},
+    {"event": "PreToolUse", "matcher": "^Bash$", "command": TRACK_HOOK},
+)
+# The merge into Claude's settings.json ($hooks: TRACK_CLAUDE_HOOKS): Claude's
+# own memory off (as the memory kit keeps it), and each entry appended unless an
+# entry of that event already holds its command. A `hooks` that is not an
+# object, or an event that is not a list, fails the write, never replaced.
+TRACK_CLAUDE_JQ = (
+    'def has_cmd($c): any(.[]?; (.hooks // []) | any(.[]?; .command == $c));'
+    ' .autoMemoryEnabled = false'
+    ' | .hooks = (if .hooks == null then {} elif (.hooks | type) == "object" then .hooks'
+    ' else error("hooks is not an object") end)'
+    ' | reduce $hooks[] as $h (.;'
+    ' .hooks[$h.event] = (if .hooks[$h.event] == null then [] elif (.hooks[$h.event] | type) == "array"'
+    ' then .hooks[$h.event] else error("a hook event is not a list") end)'
+    ' | if (.hooks[$h.event] | has_cmd($h.command)) then .'
+    ' else .hooks[$h.event] += [(if $h.matcher == null then {} else {"matcher": $h.matcher} end)'
+    ' + {"hooks": [{"type": "command", "command": $h.command}]}] end)')
+# One script for both agents, run as the agent user with HOME set: $1 is the
+# Claude hook entries as a JSON list, then the agents. Claude: the merge into
+# settings.json, only when the file is there (a settings file that is there but
+# not a readable file, or too large, fails); pi: the extension from stdin into
+# its extensions/ folder, only when pi's settings are there. Each file is
+# written through a temp name and a rename. Prints `<agent>=<on|absent|failed>`.
+TRACK_KIT_SCRIPT = (
+    'hooks="$1"; shift\n'
+    'cs="$HOME/.claude/settings.json"; pd="$HOME/.local/share/pi-agent/agent"\n'
+    'pf="$pd/extensions/rs-track.ts"\n'
+    'for a in "$@"; do\n'
+    'if [ "$a" = claude ]; then\n'
+    '  if [ ! -e "$cs" ] && [ ! -L "$cs" ]; then echo claude=absent; continue; fi\n'
+    f'  if [ -f "$cs" ] && [ "$(wc -c < "$cs")" -le {AGENT_SETTINGS_MAX_BYTES} ] '
+    f'&& jq --argjson hooks "$hooks" \'{TRACK_CLAUDE_JQ}\' "$cs" > "$cs.rs-tmp" '
+    '&& [ -s "$cs.rs-tmp" ] && mv "$cs.rs-tmp" "$cs"; then echo claude=on; '
+    'else rm -f "$cs.rs-tmp"; echo claude=failed; fi\n'
+    'elif [ "$a" = pi ]; then\n'
+    '  [ -f "$pd/settings.json" ] || { echo pi=absent; continue; }\n'
+    '  if rm -f "$pf.rs-tmp" && mkdir -p "$pd/extensions" && cat > "$pf.rs-tmp" '
+    '&& [ -s "$pf.rs-tmp" ] && mv -f "$pf.rs-tmp" "$pf"; then echo pi=on; '
+    'else rm -f "$pf.rs-tmp"; echo pi=failed; fi\n'
+    'fi\n'
+    'done\n'
+    ':\n')
 # One script for both agents, run as the agent user with HOME set: $1 is the
 # Claude hook entries as a JSON list, $2 the /log command's text, $3 the
 # retired entries (MEMORY_CLAUDE_RETIRED_HOOKS) as a JSON list, then the
@@ -19109,13 +19177,38 @@ def _image_track_kit(image: str) -> bool:
     return r.returncode == 0 and (r.stdout or "").strip() == TRACK_KIT_VERSION
 
 
+def _track_kit_exec(container: str, agents: "Sequence[str]",
+                    home: str = _AGENT_HOME) -> "dict[str, str]":
+    """Run TRACK_KIT_SCRIPT in a RUNNING container as the agent user: {agent:
+    state}; an agent the script did not answer for reads "failed"."""
+    agents = [a for a in agents if a in TRACK_AGENTS]
+    if not agents:
+        return {}
+    try:
+        ext = TRACK_PI_EXT_SRC.read_text(encoding="utf-8") if "pi" in agents else ""
+        r = run(["docker", "exec", "-i", "-u", "1000", "-e", f"HOME={home}", container,
+                 "sh", "-c", TRACK_KIT_SCRIPT, "sh", json.dumps(list(TRACK_CLAUDE_HOOKS)),
+                 *agents],
+                input=ext, capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+        out = r.stdout or ""
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError, ValueError):
+        out = ""
+    got: "dict[str, str]" = {}
+    for line in out.splitlines():
+        a, sep, v = line.strip().partition("=")
+        if sep and a in agents and v in ("on", "absent", "failed") and a not in got:
+            got[a] = v
+    return {a: got.get(a, "failed") for a in agents}
+
+
 def _apply_track_kit(project: str, container: str, workspace_path: "Path",
                      local: "Sequence[str]", *, home: str = _AGENT_HOME,
                      progress=None) -> "list[OldInstructions]":
     """The lab tracking kit into a RUNNING Docker-in-Docker project container:
-    the label check, then rs-track on PATH. Returns end-of-operation errors;
-    nothing for a project whose record says no tracking. `local` and `home`
-    are the agents it runs and their home, as for the memory kit."""
+    the label check, rs-track on PATH, then the agents' hooks and pi extension
+    (TRACK_KIT_SCRIPT). Returns end-of-operation errors; nothing for a project
+    whose record says no tracking. `local` and `home` are the agents it runs
+    and their home, as for the memory kit."""
     state, data = _read_marker_three_way(workspace_path)
     if state == "absent":
         return []
@@ -19143,7 +19236,14 @@ def _apply_track_kit(project: str, container: str, workspace_path: "Path",
         linked = False
     if not linked:
         return [OldInstructions("track-kit", project, reason=TRACK_KIT_LINK_FAILED)]
-    return []
+    # The agents' hooks and pi extension. Anything but "on" is reported, as the
+    # memory kit does: without the hooks no session of that agent is recorded,
+    # and an agent the project runs has its settings file by this point.
+    agents = [a for a in local if a in TRACK_AGENTS]
+    states = _track_kit_exec(container, agents, home)
+    return [OldInstructions("track-kit", project,
+                            reason=TRACK_KIT_AGENT_FAILED.format(who=_who(a)))
+            for a in agents if states.get(a) != "on"]
 
 
 def _status_bar_toggle(project: str, container: str, workspace_path: "Path",

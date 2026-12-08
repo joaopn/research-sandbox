@@ -71,8 +71,9 @@ LABEL research.memory-kit=13
 # onto PATH only in a project whose record says tracking: true. The folder's
 # destination names the folder (Docker copies a folder's contents). Files added
 # to the folder later need no line here: everything in it is 644, only the
-# folders and the two commands are 755. The label is the kit's version: the
-# host requires its own TRACK_KIT_VERSION (a lab create or start on an image
+# folders and the three programs (the command, the loop and the hook program
+# the agents' hooks run) are 755. The label is the kit's version: the host
+# requires its own TRACK_KIT_VERSION (a lab create or start on an image
 # with an older kit, or none, stops with a Rebuild-all error). Bump both
 # together whenever the host's side or RS's texts start relying on something
 # new in the folder. The copy takes the whole folder as it is in the tree it
@@ -86,8 +87,8 @@ RUN find /usr/local/lib/rs/track -type f -name '*.pyc' -delete \
     && ln -s track/rs-track /usr/local/lib/rs/rs-track \
     && find /usr/local/lib/rs/track -type d -exec chmod 755 {} + \
     && find /usr/local/lib/rs/track -type f -exec chmod 644 {} + \
-    && chmod 755 /usr/local/lib/rs/track/rs-track /usr/local/lib/rs/track/rs-track-loop
-LABEL research.track-kit=1
+    && chmod 755 /usr/local/lib/rs/track/rs-track /usr/local/lib/rs/track/rs-track-loop /usr/local/lib/rs/track/rs-track-hook
+LABEL research.track-kit=2
 
 COPY agent/entrypoint.sandbox-dind.sh /entrypoint.sh
 # This image's boot writes nothing into /workspace/.claude/ or /workspace/.pi/
