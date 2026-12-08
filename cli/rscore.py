@@ -18914,7 +18914,9 @@ TRACK_KIT_LABEL = "research.track-kit"
 # (rs-track-hook) and rely on its intake of the agents' files (runtimes.py).
 # Version 3: the web UI lists the Research tab, which is the page and the
 # reads the folder's service serves.
-TRACK_KIT_VERSION = "3"
+# Version 4: the host runs the service's `rs-track skill sync` at the end of the
+# kit, which copies the project's earned skills into the agents' skill folders.
+TRACK_KIT_VERSION = "4"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,
@@ -18948,6 +18950,45 @@ TRACK_KIT_LABELS_UNREADABLE = (
 TRACK_KIT_AGENT_FAILED = (
     "the research record could not be set up for {who} in this project (its hooks "
     "or its extension could not be written); stop the project and start it again")
+# The project's earned skills into its agents' skill folders, at the end of the
+# kit: two warnings of their own, as the memory kit's skill copy is a warning.
+TRACK_SKILLS_NO_SERVICE = (
+    "this lab project's tracking service did not answer in time, so its earned "
+    "skills were not copied into its agents' skill folders; stopping the project "
+    "and starting it again copies them")
+TRACK_SKILLS_SYNC_FAILED = (
+    "this lab project's earned skills were not copied into its agents' skill "
+    "folders ({why}); stopping the project and starting it again copies them")
+# The sync's answer as the host words it: fixed sentences, never the
+# container's text (a project can write that text, and it would reach the
+# operator's screen). {n} is a bounded integer read from the answer.
+TRACK_SKILLS_SYNC_DID_NOT_FINISH = "the command did not finish"
+TRACK_SKILLS_SYNC_UNREADABLE = "its answer was not one RS reads"
+TRACK_SKILLS_SYNC_EXIT = "the sync ended with exit status {n}"
+TRACK_SKILLS_SYNC_PROBLEMS = (
+    "this lab project's skill sync reported {n} earned skill folder(s) it could "
+    "not copy into its agents' skill folders; rs-track skill sync in the "
+    "project's terminal names them")
+# The sync in the container, as the agents' user: $1 is the cap of what the
+# host reads, the rest the command. It prints the command's exit status on the
+# first line, then the command's output, all of it cut at the cap; the host
+# reads one byte over the cap as unreadable (the bound _read_agent_settings
+# uses for an agent's settings file).
+TRACK_SKILLS_SYNC_SCRIPT = (
+    'c=$1; shift; o=$("$@" 2>&1); printf "%s\n%s" "$?" "$o" | head -c "$c"')
+# How long the host waits for the sync: the command waits for the service's
+# answer, which comes after the call before it in the service's lock (a
+# backup, or a large write, holds it for its whole run) and after the copying
+# of each active skill's files, and the command gives up by itself after its
+# own answer deadline (ANSWER_DEADLINE_S, 60 s, in container/track/rs-track)
+# with a sentence and a non-zero status. The host waits that long plus ten
+# seconds for `docker exec` to start the command and its interpreter in a
+# loaded container, so the command's own refusal arrives first. At half the
+# value the host would cut a sync the command still waits for; at ten times
+# it would hold a project's start for over ten minutes behind a stuck service.
+TRACK_SKILLS_SYNC_TIMEOUT_S = 70
+# The command, in the image's tracking folder (the link on PATH points here).
+TRACK_TOOL = f"{RS_LIB_DIR}/track/rs-track"
 # The program the agents' hooks and the pi extension run (in the image's
 # tracking folder; it tells the service what sessions and helpers do).
 TRACK_HOOK = f"{RS_LIB_DIR}/track/rs-track-hook"
@@ -19208,7 +19249,8 @@ def _apply_track_kit(project: str, container: str, workspace_path: "Path",
                      progress=None) -> "list[OldInstructions]":
     """The lab tracking kit into a RUNNING Docker-in-Docker project container:
     the label check, rs-track on PATH, then the agents' hooks and pi extension
-    (TRACK_KIT_SCRIPT). Returns end-of-operation errors; nothing for a project
+    (TRACK_KIT_SCRIPT), then the earned skills into the agents' skill folders
+    (_track_skills_sync). Returns end-of-operation errors; nothing for a project
     whose record says no tracking. `local` and `home` are the agents it runs
     and their home, as for the memory kit."""
     state, data = _read_marker_three_way(workspace_path)
@@ -19243,9 +19285,45 @@ def _apply_track_kit(project: str, container: str, workspace_path: "Path",
     # and an agent the project runs has its settings file by this point.
     agents = [a for a in local if a in TRACK_AGENTS]
     states = _track_kit_exec(container, agents, home)
-    return [OldInstructions("track-kit", project,
-                            reason=TRACK_KIT_AGENT_FAILED.format(who=_who(a)))
-            for a in agents if states.get(a) != "on"]
+    items = [OldInstructions("track-kit", project,
+                             reason=TRACK_KIT_AGENT_FAILED.format(who=_who(a)))
+             for a in agents if states.get(a) != "on"]
+    _track_skills_sync(container, progress)
+    return items
+
+
+def _track_skills_sync(container: str, progress=None) -> None:
+    """The project's earned skills into its agents' skill folders: `rs-track
+    skill sync` as the agents' user, once the tracking service's port answers
+    (a start does not otherwise wait for it). The service does the copying, as
+    the agents' user with their home; it removes nothing. A port that does not
+    answer in time, a sync that fails, and the sync's own warnings are
+    warnings, each worded by the host (the container's text is never shown)."""
+    if not _wait_for_service_ready(container, TRACK_PORT):
+        _report_warnings([TRACK_SKILLS_NO_SERVICE], progress)
+        return
+    try:
+        r = run(["docker", "exec", "-u", "1000", container, "sh", "-c", TRACK_SKILLS_SYNC_SCRIPT, "sh",
+                 str(AGENT_SETTINGS_MAX_BYTES + 1), TRACK_TOOL, "skill", "sync"],
+                capture_output=True, timeout=TRACK_SKILLS_SYNC_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError, ValueError):
+        _report_warnings([TRACK_SKILLS_SYNC_FAILED.format(why=TRACK_SKILLS_SYNC_DID_NOT_FINISH)],
+                         progress)
+        return
+    # The container's text is read for two numbers only and never shown.
+    out = r.stdout or ""
+    status, _, rest = out.partition("\n")
+    if r.returncode != 0 or len(out) > AGENT_SETTINGS_MAX_BYTES or not re.fullmatch(r"[0-9]{1,3}", status):
+        _report_warnings([TRACK_SKILLS_SYNC_FAILED.format(why=TRACK_SKILLS_SYNC_UNREADABLE)], progress)
+        return
+    if int(status) != 0:
+        _report_warnings([TRACK_SKILLS_SYNC_FAILED.format(
+            why=TRACK_SKILLS_SYNC_EXIT.format(n=int(status)))], progress)
+        return
+    # each folder the sync could not copy is one line of the shape "warning: ..."
+    problems = sum(1 for line in rest.splitlines() if line.startswith("warning: "))
+    if problems:
+        _report_warnings([TRACK_SKILLS_SYNC_PROBLEMS.format(n=problems)], progress)
 
 
 def _status_bar_toggle(project: str, container: str, workspace_path: "Path",
