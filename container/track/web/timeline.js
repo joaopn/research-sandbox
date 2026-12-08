@@ -8,11 +8,12 @@
    Every day is the reader's local day: a line's time, a day's header, the chart's days and hours. The chart's days
    are stepped by the calendar, so a day of 23 or 25 hours is one column. The days and the hours are two drawings,
    each drawn at its own size and scaled down to fit a narrower column: side by side on a wide page, one above the
-   other on a narrow one (timeline.css). The left column holds the filter's panel (FILTER), whose counts count events
-   here; its chips stand above the chart.
+   other on a narrow one (timeline.css). The left column is the one the views share (PARTS: Find, the project tree,
+   the filter's panel, whose counts count events here); the filter's chips stand above the chart. A name in an opened
+   line's card goes to that thing on the Graph (#graph/<id>, CONTENT.go).
 
-   Address: #timeline. Actions: tl-row <line>, tl-more, tl-day <yyyy-mm-dd>, tl-hour <0-23>, tog <fold key>, and the
-   filter's (f-...). A line is keyed by its first event's number. */
+   Address: #timeline. Actions: tl-row <line>, tl-more, tl-day <yyyy-mm-dd>, tl-hour <0-23>, tog <fold key>, the left
+   column's (p-...) and the filter's (f-...). A line is keyed by its first event's number. */
 (function () {
   'use strict';
   var esc = CONTENT.esc;
@@ -205,10 +206,12 @@
     style: 'timeline.css',
     lines: shownLines,   // the lines this view shows (newest first, each its events oldest first), for a reader of the view
     draw: function () {
-      return { main: '<div class="tview">' + FILTER.chipsHTML() + html() + '</div>', side: FILTER.panelHTML(true), steps: [{ label: 'Timeline', href: '#timeline' }] };
+      return { main: '<div class="tview">' + FILTER.chipsHTML() + html() + '</div>', side: PARTS.side('timeline', ''), steps: [{ label: 'Timeline', href: '#timeline' }] };
     },
+    after: PARTS.after,   // the Find box keeps the focus across a draw
     act: function (a, x) {
       if (a.slice(0, 2) === 'f-') return FILTER.act(a, x);
+      if (a.slice(0, 2) === 'p-') return PARTS.act(a, x);
       if (a === 'tl-row') { if (UI.open[x]) delete UI.open[x]; else UI.open[x] = true; return true; }
       if (a === 'tl-more') { UI.win += WIN; return true; }
       if (a === 'tl-day') { if (base().at[x] === undefined && !days().some(function (d) { return d.key === x; })) return false; UI.focus = x; FILTER.pickDay(x); return true; }

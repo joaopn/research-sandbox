@@ -4,10 +4,11 @@
    page is loaded.
 
    A filter is a plain object: one list of values per facet (kind: the type, pkg: the package, q: the question,
-   level, standing, state, who: the kind of the worker that recorded the piece, tag, fig: with a figure) and a range
-   of days (d0, d1: yyyy-mm-dd, the reader's local days). A piece is kept when, for every facet that has values, one
-   of its values is among them, and, with a range, the day it was recorded is in it. An event is kept when its piece
-   is, and, with a range, the day it happened is in it.
+   level, standing, state, who: the kind of the worker that recorded the piece, tag, fig: with a figure), a range
+   of days (d0, d1: yyyy-mm-dd, the reader's local days) and words (text: "names with these words", set by the Find
+   box's last line). A piece is kept when, for every facet that has values, one of its values is among them, with a
+   range the day it was recorded is in it, and with words every word is in its name (any case). An event is kept
+   when its piece is, and, with a range, the day it happened is in it.
 
    What a view calls:
      FILTER.pieces()            the ids of DB.universe() the filter keeps
@@ -23,8 +24,9 @@
      FILTER.get(), FILTER.set(f), FILTER.clear(), FILTER.isEmpty(f), FILTER.same(a, b), FILTER.matches(id, f, skip, at),
      FILTER.eventMatches(e, f, skip), FILTER.values(facet), FILTER.dayOf(event), FILTER.FACETS, FILTER.VIEWS
    Actions: f-show (the panel), f-open <facet> (a facet folds or unfolds), f-val <facet|value>, f-day <yyyy-mm-dd>,
-   f-unchip <facet|value>, f-clear, f-view <key> (a saved view; the active one again clears), f-tag <tag> (a card's tag:
-   the filter becomes that tag).
+   f-unchip <facet|value> (text|: the words), f-clear, f-view <key> (a saved view; the active one again clears), f-tag
+   <tag> (a card's tag: the filter becomes that tag), f-text <words> (the filter keeps names with these words, the
+   rest of it as it is).
    The pass over the events and the counts are made once per filter and per version of the record, and the counts
    only for the facets that are open. */
 var FILTER = (function () {
@@ -42,14 +44,16 @@ var FILTER = (function () {
   /* a value's name in a facet or a chip: package, question and tag names are cut to what a chip shows whole */
   var VALUE_CUT = 40;
 
-  function empty() { return { kind: [], pkg: [], q: [], level: [], standing: [], state: [], who: [], tag: [], fig: [], d0: '', d1: '' }; }
+  function empty() { return { kind: [], pkg: [], q: [], level: [], standing: [], state: [], who: [], tag: [], fig: [], d0: '', d1: '', text: '' }; }
+  function words(t) { return String(t || '').toLowerCase().split(/\s+/).filter(Boolean); }
   function norm(f) {
     var o = empty(); f = f || {};
     LISTS.forEach(function (k) { if (f[k] && f[k].length) o[k] = f[k].slice(); });
     o.d0 = f.d0 || ''; o.d1 = f.d1 || f.d0 || '';
+    o.text = words(f.text).join(' ');
     return o;
   }
-  function isEmpty(f) { f = f || F; return LISTS.every(function (k) { return !f[k] || !f[k].length; }) && !f.d0; }
+  function isEmpty(f) { f = f || F; return LISTS.every(function (k) { return !f[k] || !f[k].length; }) && !f.d0 && !f.text; }
   function same(a, b) { return JSON.stringify(norm(a)) === JSON.stringify(norm(b)); }
 
   var F = empty(), UI = { show: false, open: {} }, STAMP = 0, MEMO = {}, MEMOKEY = '';
@@ -84,13 +88,16 @@ var FILTER = (function () {
     if (facet === 'date') return [CONTENT.dayKey(DB.when(id))];
     return [];
   }
-  function listsMatch(id, f, skip) {
+  /* every word of the filter's text is in the name (as the page shows it), in any case */
+  function nameHas(id, ws) { var t = plain(DB.name(id)).toLowerCase(); return ws.every(function (w) { return t.indexOf(w) >= 0; }); }
+  function listsMatch(id, f, skip) {   // the facets' lists and the words: what does not depend on a day
     for (var i = 0; i < LISTS.length; i++) {
       var k = LISTS[i]; if (k === skip || !f[k] || !f[k].length) continue;
       var vs = valuesOf(id, k), hit = false;
       for (var j = 0; j < vs.length && !hit; j++) if (f[k].indexOf(vs[j]) >= 0) hit = true;
       if (!hit) return false;
     }
+    if (f.text && skip !== 'text' && !nameHas(id, words(f.text))) return false;
     return true;
   }
   function inRange(d, f) { return d >= f.d0 && d <= (f.d1 || f.d0); }
@@ -111,7 +118,7 @@ var FILTER = (function () {
   function events(skip) {
     skip = skip || '';
     return memo('events|' + skip, function () {
-      var evs = DB.events(), lists = LISTS.some(function (k) { return k !== skip && F[k].length; }), dates = F.d0 && skip !== 'date';
+      var evs = DB.events(), lists = LISTS.some(function (k) { return k !== skip && F[k].length; }) || (!!F.text && skip !== 'text'), dates = F.d0 && skip !== 'date';
       if (!lists && !dates) return evs;
       var days = dayIndex(), keep = Object.create(null);   // a piece is matched once in a pass, not at each of its events
       return evs.filter(function (e) {
@@ -218,6 +225,7 @@ var FILTER = (function () {
       if (k === 'date') { if (F.d0) h += chip(facetText('date'), 'date|'); return; }
       F[k].forEach(function (v) { h += chip((k === 'kind' ? '' : fc[1] + ': ') + valueLabel(k, v), k + '|' + v); });
     });
+    if (F.text) h += chip('Names with “' + F.text + '”', 'text|');
     return h + '<button type="button" class="clr" data-a="f-clear">clear</button></div>';
   }
 
@@ -231,7 +239,7 @@ var FILTER = (function () {
   function setDays(d0, d1) { var f = norm(F); f.d0 = d0 || ''; f.d1 = d1 || d0 || ''; changed(f); }
   function unchip(x) {
     var i = x.indexOf('|'), facet = x.slice(0, i), v = x.slice(i + 1), f = norm(F);
-    if (facet === 'date') { f.d0 = ''; f.d1 = ''; } else if (f[facet]) f[facet] = f[facet].filter(function (y) { return y !== v; });
+    if (facet === 'date') { f.d0 = ''; f.d1 = ''; } else if (facet === 'text') f.text = ''; else if (f[facet]) f[facet] = f[facet].filter(function (y) { return y !== v; });
     changed(f);
   }
   function act(a, x) {
@@ -243,6 +251,7 @@ var FILTER = (function () {
     if (a === 'f-clear') { changed(empty()); return true; }
     if (a === 'f-view') { var v = VIEWS.filter(function (y) { return y.key === x; })[0]; if (!v) return false; changed(same(v.f, F) ? empty() : v.f); return true; }
     if (a === 'f-tag') { changed({ tag: [x] }); return true; }
+    if (a === 'f-text') { var t = norm(F); t.text = x; changed(t); return true; }
     return false;
   }
 

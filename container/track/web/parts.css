@@ -1,0 +1,95 @@
+/* parts.css: what the Graph, the Timeline and the Table share beyond the card: the left column (parts.js: the Find box
+   and its hits, the project tree; the filters are filter.css's) and the pane's reading of a session's report, a helper
+   and a run (pane.js). The sizes and colours are the mock's. */
+/* ---------- the Find box and its hits ---------- */
+.find{margin:0 0 8px}
+.find input{width:100%;padding:5px 7px;border:1px solid var(--line2);border-radius:5px;background:var(--card);color:var(--ink);font:inherit}
+.find input:focus{outline:2px solid var(--accbg);border-color:var(--acc)}
+.qsr{margin-top:2px}
+.qsr .r{display:block;width:100%;text-align:left;border:0;border-radius:3px;padding:2px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink);font-size:12.5px;line-height:1.5}
+.qsr .r.hi,.qsr .r:hover{background:var(--accbg);text-decoration:none}
+.qsr .r .kw{color:var(--mute);font-size:11px;margin-right:5px}
+/* ---------- the project tree: the project and its packages, an opened one with its sessions ---------- */
+.ptree{margin:0 0 8px}
+.pbtn{display:none;border:0;padding:2px 0;color:var(--mute);font-size:13px;border-radius:0}
+.pbtn:hover{color:var(--ink)}
+.tree a{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink);padding:2px 4px;border-radius:3px}
+.tree a:hover{background:var(--accbg);text-decoration:none}
+.tree a.on{background:var(--accbg);font-weight:600}
+.tree .tr{display:flex;align-items:baseline}
+.tree .tr a{flex:1;min-width:0}
+.tree .tw{display:inline-block;width:12px;flex:none;color:var(--faint);cursor:pointer}
+.tree .tw:focus-visible{outline:2px solid var(--acc)}
+.tree .lv2{padding-left:18px;font-size:12px;color:var(--mute)}
+.tree .lv2.on{color:var(--ink)}
+/* a phone (the page's breakpoint, shell.css): the tree is folded behind its button, as the filters are behind theirs */
+@media (max-width:640px){
+  .pbtn{display:block}
+  .ptree:not(.shown) .tree{display:none}
+}
+/* a name in a card's text that goes to its thing on the Graph */
+a.ref{cursor:pointer}
+a.ref:hover{border-color:var(--acc);text-decoration:none}
+/* ---------- the pane: a session's report, a session without one, a helper, a run ---------- */
+.rep{font-size:14px;line-height:1.55;overflow-wrap:break-word;color:var(--ink)}
+.rep p{margin:0 0 9px;white-space:pre-wrap}
+.rep>.quiet{margin-bottom:8px}
+.rep h1{font-size:19px;line-height:1.32;font-weight:650;margin:6px 0 10px}
+.rep h2{font-size:17px;line-height:1.3;font-weight:650;margin:2px 0 6px;overflow-wrap:anywhere}
+.rep .lead{color:var(--ink)}
+.rep h3{font-size:13.5px;font-weight:650;margin:16px 0 4px;line-height:1.35}
+.rep h3 a{color:var(--ink)}
+.rep .rs h3,.rep>h3{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);font-weight:600;margin:16px 0 4px}
+.rep ul.bl,.wk ul.bl{margin:2px 0 4px;padding-left:18px}
+.rep ul.bl li{margin:0 0 9px;padding-left:2px}
+.pane ul.bl li{margin:0 0 9px;padding-left:2px}
+.pane .stm{display:inline}
+.pane .stm p{display:inline;margin:0}
+.pane .stm p+p{display:block;margin-top:6px}
+.pane .stm .tfold{margin:2px 0 0}
+.bm{white-space:nowrap;font-size:12px;margin-left:2px}
+.bm a.sd{color:inherit}
+.bm a.sd:hover{color:var(--acc);text-decoration:none}
+.rep .st-objected{color:var(--obj)}
+.rep ul.upd{margin:2px 0 4px;padding-left:18px}
+.rep ul.upd li{margin:0 0 4px}
+.rep ul.upd .ut{color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums}
+.rep .fig{margin:6px 0 2px}
+.rep .fig-s{max-width:240px}
+.rep .fig img{display:block;max-width:100%;border:1px solid var(--line);border-radius:4px;background:#ffffff}
+.rep .fig figcaption{font-size:12.5px;color:var(--mute);margin-top:3px}
+.wait{border-left:3px solid var(--mute);background:var(--panel);padding:8px 12px;margin:4px 0 12px;border-radius:0 5px 5px 0}
+.wait .wl{color:var(--mute);font-size:12px;font-weight:600;margin-bottom:3px;display:flex;align-items:center}
+.wait p:last-child{margin-bottom:0}
+.others{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;font-size:13px;margin:2px 0 6px}
+.others .lb,.srow .lb{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint);padding-top:2px}
+.others a.rn,.srow a.rn{display:block}
+.pls{margin:10px 0 4px;border-top:1px solid var(--line)}
+.pl{padding:7px 0;border-bottom:1px solid var(--line)}
+.pl .pn{font-weight:650;color:var(--ink)}
+.pl .ph{display:block;color:var(--ink)}
+.ln{padding:1px 0;display:flex;align-items:baseline;gap:0;flex-wrap:wrap}
+.ln a{min-width:0}
+.ln .quiet{margin-left:8px;white-space:nowrap}
+.tail{margin-top:18px;border-top:1px solid var(--line);padding-top:6px}
+.fd{margin:2px 0}
+.fdh{border:0;padding:2px 0;color:var(--mute);font-size:12.5px}
+.fdh::before{content:"▸ ";color:var(--faint)}
+.fd.on>.fdh::before{content:"▾ "}
+.fdh:hover{color:var(--acc)}
+.fdb{padding:2px 0 8px 14px}
+.lf{padding:3px 0}
+.lq{font-size:12px;margin:8px 0 1px;color:var(--mute)}
+.lq a{color:var(--mute)}
+.lf .lft .quiet,.lf .lft .st{margin-left:6px}
+.lf .lfs{color:var(--mute);font-size:12.5px;line-height:1.45}
+.lf .lfs p{margin:0}
+.pane .doors{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:10px 0 2px}
+.pane .door{border:1px solid var(--line2);color:var(--ink);border-radius:4px;padding:1px 9px;background:var(--card);font-size:12.5px;white-space:nowrap}
+.pane .door:hover{text-decoration:none;border-color:var(--acc);color:var(--acc)}
+.say{color:var(--need);font-size:12.5px;margin:6px 0 0}
+.nrl{color:var(--mute);font-size:13px;font-style:italic}
+.srow{display:grid;grid-template-columns:82px minmax(0,1fr);gap:8px;font-size:13px;line-height:1.45;margin:3px 0}
+.crh{display:block;font-size:16px;line-height:1.4;font-weight:600;color:var(--ink);margin:4px 0 10px;border-left:3px solid var(--acc);padding-left:10px}
+.card.wk h2{overflow-wrap:anywhere}
+.nofig{color:var(--mute);font-size:12.5px;font-style:italic;margin:4px 0}

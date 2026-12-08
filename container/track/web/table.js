@@ -1,12 +1,13 @@
 /* table.js: the Table tab of the Research page. The pieces of one type at a time (findings, questions, decisions,
    reports, sessions and helpers, checks, notes, references, files, then any other type of the record, the runs of
    checks and the registered jobs among them as "runs"), as rows with sortable columns; a row opens in place to the
-   piece's card (CONTENT.card). The left column holds the filter's panel (FILTER), its chips stand above the table; the
-   strip's counts and the rows are what the filter keeps. Packages and tags are not types of the strip.
+   piece's card (CONTENT.card), whose names go to their things on the Graph (#graph/<id>, CONTENT.go). The left column
+   is the one the views share (PARTS: Find, the project tree, the filter's panel); the filter's chips stand above the
+   table; the strip's counts and the rows are what the filter keeps. Packages and tags are not types of the strip.
 
    A click on a column's header sorts by it, a second click reverses; the record's own order is the first. A window of
    rows is drawn, with "N more". Address: #table. Actions: t-kind <type>, t-sort <column>, t-row <id>, t-more, tog
-   <fold key> (a long text of an opened card), and the filter's (f-...). */
+   <fold key> (a long text of an opened card), the left column's (p-...) and the filter's (f-...). */
 (function () {
   'use strict';
   var esc = CONTENT.esc, cap = CONTENT.cap, plain = CONTENT.plain;
@@ -97,10 +98,12 @@
     label: 'Table',
     style: 'table.css',
     draw: function () {
-      return { main: '<div class="tview">' + FILTER.chipsHTML() + html() + '</div>', side: FILTER.panelHTML(false), steps: [{ label: 'Table', href: '#table' }] };
+      return { main: '<div class="tview">' + FILTER.chipsHTML() + html() + '</div>', side: PARTS.side('table', ''), steps: [{ label: 'Table', href: '#table' }] };
     },
+    after: PARTS.after,   // the Find box keeps the focus across a draw
     act: function (a, x) {
       if (a.slice(0, 2) === 'f-') return FILTER.act(a, x);
+      if (a.slice(0, 2) === 'p-') return PARTS.act(a, x);
       if (a === 't-kind') {
         UI.kind = x; UI.sort = { key: '', dir: 1 }; UI.win = WIN;
         var f = FILTER.get(); if (f.kind.length) { f.kind = []; FILTER.set(f); }   // the strip overrides the filter's type

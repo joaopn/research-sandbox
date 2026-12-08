@@ -17,9 +17,19 @@
      actionHTML(events)              one line in words for the events of one action (the same worker, the same piece,
                                      the same verb, one after the other): who, what, which piece and the fields
      card(id, ui)                    everything about one piece or worker, read-only: what an opened line or row shows.
-                                     ui = {open: {key: true}, key}: key is the place (tl:<event>, tb:<piece>); every
-                                     fold of the card has a key that starts with it, so that opening a text in one
-                                     place does not open it in another.
+                                     ui = {open: {key: true}, key, sel, page, more}: key is the place (tl:<event>,
+                                     tb:<piece>, pane:<id>); every fold of the card has a key that starts with it, so
+                                     that opening a text in one place does not open it in another. more(id, ui), when
+                                     given, is asked for what the card shows of the piece beyond its own (the Graph's
+                                     pane: a question's findings, a package's sessions), put before its relations.
+     go(id, ui, inner, cls)          a name that carries what it names: a link to that thing on the Graph. The view
+                                     decides how it goes there: with ui.sel, as the action "sel <id>" (the Graph selects
+                                     it in place), else as the address #graph/<id> (another tab goes to the Graph,
+                                     which selects it). With ui.page (a page saved to a file) or no ui, a name is plain
+                                     text: no link and no action.
+     text(t, ui, k, cls), key(ui, k) a long text of a card, folded in its place, its handles as names; a fold's key
+     updateHTML(event)               a report's update line, drawn from its event
+   With ui.page every fold is open and shows no button: a page with no script cannot open one.
    Every text an agent or a tool wrote goes in through esc; no id and no handle is put in any text, title or label. */
 var CONTENT = (function () {
   'use strict';
@@ -29,7 +39,7 @@ var CONTENT = (function () {
   function two(n) { return (n < 10 ? '0' : '') + n; }
   function day(ts) { if (!ts) return ''; var d = new Date(ts); return d.getDate() + ' ' + MON[d.getMonth()]; }
   function hm(ts) { if (!ts) return ''; var d = new Date(ts); return two(d.getHours()) + ':' + two(d.getMinutes()); }
-  function isOpen(ui, k) { return !!(ui && ui.open && ui.open[k]); }
+  function isOpen(ui, k) { return !!(ui && (ui.page || (ui.open && ui.open[k]))); }
   function para(text, cls) { return String(text || '').split(/\n{2,}/).filter(function (p) { return p.trim(); }).map(function (p) { return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(p) + '</p>'; }).join(''); }
   /* a long text: longer than about a screen it shows its first paragraphs (a single long paragraph: up to the end of a
      sentence) and "Show all"; the text itself is unchanged */
@@ -37,7 +47,7 @@ var CONTENT = (function () {
   var KEEP = 600;       // characters shown while folded: the first paragraphs, about a third of a screen
   function foldText(text, ui, key, cls) {
     text = String(text || '');
-    if (text.length <= FOLD_AT) return para(text, cls);
+    if (text.length <= FOLD_AT || (ui && ui.page)) return para(text, cls);
     var open = isOpen(ui, key), btn = '<div class="tfold"><button type="button" class="act quiet" data-a="tog" data-x="' + esc(key) + '" aria-expanded="' + open + '">' + (open ? 'Show less' : 'Show all') + '</button></div>';
     if (open) return para(text, cls) + btn;
     var ps = text.split(/\n{2,}/).filter(function (p) { return p.trim(); }), head = [], n = 0;
@@ -57,19 +67,28 @@ var CONTENT = (function () {
      before a letter, a digit, "_", "/" or "\", nor before a "." or "-" that a letter, a digit or "_" follows (w2x,
      w2/, w2.txt, w2-old.csv); a "w2." that ends a sentence is a handle. */
   var HANDLE = /(?<![\p{L}\p{N}_.\/\\-])w[0-9]+(?![\p{L}\p{N}_\/\\]|[.-][\p{L}\p{N}_])/gu;
-  /* names(html, keep): html is escaped text, with tags of the page's own; the handles in its text (never inside a
+  /* names(html, keep, ui): html is escaped text, with tags of the page's own; the handles in its text (never inside a
      tag) become their pieces' names, or, keep on, stay and have the name after them. Escaping turns only & < > " '
      into entities, and a handle may stand beside each of them alike, so reading the escaped text finds the same
-     handles as reading the text. */
-  function names(html, keep) {
+     handles as reading the text. In a card's place (ui given, not a saved page) a name is a link to its piece (go). */
+  function names(html, keep, ui) {
     return html.split(/(<[^>]*>)/).map(function (part, i) {
       if (i % 2) return part;
       return part.replace(HANDLE, function (h) {
         var p = DB.byHandle(h); if (!p) return h;
-        var chip = '<span class="ref' + (keep ? ' after' : '') + '" title="' + esc(p.kind || p.type) + '">' + esc(p.name) + '</span>';
+        var chip = linking(ui) ? go(p.id, ui, esc(p.name), 'ref' + (keep ? ' after' : ''), p.kind || p.type) :
+          '<span class="ref' + (keep ? ' after' : '') + '" title="' + esc(p.kind || p.type) + '">' + esc(p.name) + '</span>';
         return keep ? h + chip : chip;
       });
     }).join('');
+  }
+  /* ---------- a name that carries what it names ---------- */
+  function linking(ui) { return !!ui && !ui.page; }
+  /* inner: the name's HTML (escaped); tip: a title (a kind, a full name), never an id */
+  function go(id, ui, inner, cls, tip) {
+    var t = tip ? ' title="' + esc(tip) + '"' : '';
+    if (!linking(ui) || !id) return '<span' + (cls ? ' class="' + cls + '"' : '') + t + '>' + inner + '</span>';
+    return '<a' + (cls ? ' class="' + cls + '"' : '') + ' href="#graph/' + esc(id) + '"' + (ui.sel ? ' data-a="sel" data-x="' + esc(id) + '"' : '') + t + '>' + inner + '</a>';
   }
   /* plain(text): the same replacement as text, no markup: each handle that names a piece becomes the piece's name. For
      what cannot hold a chip: a title, the record's heading, a step of the path, the link to a helper's session. */
@@ -97,10 +116,11 @@ var CONTENT = (function () {
     var p = w.mode === 'subagent' ? DB.worker(w.parent_id) : null;
     return p && p.mode === 'session' ? 'sessions/' + p.id + '/' + id : '';
   }
-  /* a worker named in a card: a session or a helper links to its record in the Sessions view; the user and a run do not */
-  function whoHTML(id) {
-    var a = sessionAddress(id), nm = esc(whoName(id)), full = plain(DB.name(id));
-    return a ? '<a href="#' + esc(a) + '"' + (full !== whoName(id) ? ' title="' + esc(full) + '"' : '') + '>' + nm + '</a>' : nm;
+  /* a worker named in a card: its name, cut, going to it on the Graph (go); the user is not a link */
+  function whoHTML(id, ui) {
+    var nm = esc(whoName(id)), full = plain(DB.name(id)), w = DB.worker(id);
+    if (!w || w.mode === 'researcher') return nm;
+    return go(id, ui, nm, '', full !== whoName(id) ? full : '');
   }
 
   /* ---------- marks: one drawing per state ---------- */
@@ -200,8 +220,9 @@ var CONTENT = (function () {
 
   /* ---------- the card of a piece or a worker ---------- */
   function key(ui, k) { return (ui && ui.key ? ui.key + '|' : '') + k; }
-  function text(t, ui, k, cls) { return names(foldText(t, ui, key(ui, k), cls)); }   // a long text, folded in this place, with its handles as names
-  function line(t) { return names(esc(t)); }
+  function text(t, ui, k, cls) { return names(foldText(t, ui, key(ui, k), cls), false, ui); }   // a long text, folded in this place, with its handles as names
+  function line(t, ui) { return names(esc(t), false, ui); }
+  function rn(id, ui) { return go(id, ui, mark(markOf(id)) + esc(plain(DB.name(id))), 'rn'); }   // a piece named on a line of its own
   function when(ts) { return ts ? day(ts) + ', ' + hm(ts) : ''; }
   /* fields a card shows in a place of their own: the level (in the card's quiet line), the mark and its reason, a
      check's outcome, the re-run command and a file's path (as code), a figure's caption (under the figure) */
@@ -212,18 +233,18 @@ var CONTENT = (function () {
       if (f === info.main || NOT_TEXTS[f] || info.fields[f].json !== 'text' || typeof d[f] !== 'string' || !d[f]) return;
       h += '<h3>' + esc(cap(FIELDWORD[f] || f.replace(/_/g, ' '))) + '</h3>' + text(d[f], ui, f);
     });
-    if (typeof d.rerun === 'string' && d.rerun) h += '<h3>To run it again</h3><p><code>' + line(d.rerun) + '</code></p>';
-    if (typeof d.path === 'string' && d.path) h += '<h3>File</h3><p><code>' + line(d.path) + '</code></p>';
+    if (typeof d.rerun === 'string' && d.rerun) h += '<h3>To run it again</h3><p><code>' + line(d.rerun, ui) + '</code></p>';
+    if (typeof d.path === 'string' && d.path) h += '<h3>File</h3><p><code>' + line(d.path, ui) + '</code></p>';
     return h;
   }
   var SKIP = { shows: 1, tagged: 1, checks: 1, includes: 1 };   // relations a card shows in a place of their own
-  function relationsHTML(id) {
+  function relationsHTML(id, ui) {
     var groups = [], at = {};
     function add(k, word, other) { if (!DB.row(other)) return; var g = at[k]; if (!g) { g = at[k] = { word: word, ids: [] }; groups.push(g); } if (g.ids.indexOf(other) < 0) g.ids.push(other); }
     DB.links(id).forEach(function (l) { if (!SKIP[l.relation]) add('o:' + l.relation, l.relation, l.to_id); });
     DB.linksTo(id).forEach(function (l) { if (!SKIP[l.relation]) add('i:' + l.relation, DB.readsBack(l.relation), l.from_id); });
     return groups.map(function (g) {
-      return '<div class="rel"><span class="lb">' + esc(cap(g.word)) + '</span><span>' + g.ids.map(function (x) { return '<span class="rn">' + mark(markOf(x)) + esc(plain(DB.name(x))) + '</span>'; }).join('') + '</span></div>';
+      return '<div class="rel"><span class="lb">' + esc(cap(g.word)) + '</span><span>' + g.ids.map(function (x) { return rn(x, ui); }).join('') + '</span></div>';
     }).join('');
   }
   function tagsHTML(id) {
@@ -236,19 +257,19 @@ var CONTENT = (function () {
     if (q && q !== id) bits.push(esc(plain(DB.name(q))));
     return bits.length ? '<div class="ctx">' + bits.join(' <span class="sep">›</span> ') + '</div>' : '';
   }
-  function decisionHTML(id, d) {
+  function decisionHTML(id, d, ui) {
     var os = Array.isArray(d.options) ? d.options : [], chosen = Array.isArray(d.chosen) ? d.chosen : [], h = '';
     if (!os.length) return '';
     var ans = DB.eventsOf(id).filter(function (e) { return e.verb === 'answered'; }).pop();
-    if (DB.state(id) !== 'open' && ans) h += '<p class="rec">' + mark('checked') + esc(whoName(ans.actor_id)) + ' answered, ' + esc(when(ans.at)) + '.' + (ans.note ? ' ' + line(ans.note) : '') + '</p>';
+    if (DB.state(id) !== 'open' && ans) h += '<p class="rec">' + mark('checked') + esc(whoName(ans.actor_id)) + ' answered, ' + esc(when(ans.at)) + '.' + (ans.note ? ' ' + line(ans.note, ui) : '') + '</p>';
     h += '<h3>Options</h3>';
     return h + os.map(function (o, i) {
       var n = i + 1, isRec = d.recommended === n, isChosen = chosen.indexOf(n) >= 0;
       var ch = (o.changes || []).filter(function (x) { return DB.row(x); });
-      return '<section class="od' + (isChosen ? ' chosen' : '') + '"><div class="odh"><span class="onum">' + n + '.</span> <b>' + line(o.text) + '</b>' +
+      return '<section class="od' + (isChosen ? ' chosen' : '') + '"><div class="odh"><span class="onum">' + n + '.</span> <b>' + line(o.text, ui) + '</b>' +
         (isChosen ? '<span class="rtag chosen">' + mark('checked') + 'chosen</span>' : '') + (isRec ? '<span class="rtag">recommended</span>' : '') + '</div>' +
-        (o.cost ? '<div class="ol"><span class="lb">Costs</span><span>' + line(o.cost) + '</span></div>' : '') +
-        (ch.length ? '<div class="ol"><span class="lb">Changes</span><span>' + ch.map(function (x) { return '<span class="rn">' + esc(plain(DB.name(x))) + '</span>'; }).join('') + '</span></div>' : '') + '</section>';
+        (o.cost ? '<div class="ol"><span class="lb">Costs</span><span>' + line(o.cost, ui) + '</span></div>' : '') +
+        (ch.length ? '<div class="ol"><span class="lb">Changes</span><span>' + ch.map(function (x) { return go(x, ui, esc(plain(DB.name(x))), 'rn'); }).join('') + '</span></div>' : '') + '</section>';
     }).join('');
   }
   function findingHTML(id, d, ui) {
@@ -256,14 +277,14 @@ var CONTENT = (function () {
     if (fg && DB.work(fg) && DB.work(fg).blob_hash) {
       var fr = DB.work(fg);
       h += '<figure class="fig"><img src="api/figure/' + encodeURIComponent(fr.blob_hash) + '" alt="' + esc(plain(fr.name)) + '" loading="lazy">' +
-        '<figcaption>' + esc(plain(fr.name)) + (fr.data && fr.data.caption && plain(fr.data.caption) !== plain(fr.name) ? ' · ' + line(fr.data.caption) : '') + '</figcaption></figure>';
+        '<figcaption>' + esc(plain(fr.name)) + (fr.data && fr.data.caption && plain(fr.data.caption) !== plain(fr.name) ? ' · ' + line(fr.data.caption, ui) : '') + '</figcaption></figure>';
     }
-    if (d.mark_reason && DB.standing(id) !== 'withdrawn' && DB.level(id) === 'major') h += '<p class="rec">' + esc(cap(d.mark || 'mark')) + ': ' + line(d.mark_reason) + '</p>';
+    if (d.mark_reason && DB.standing(id) !== 'withdrawn' && DB.level(id) === 'major') h += '<p class="rec">' + esc(cap(d.mark || 'mark')) + ': ' + line(d.mark_reason, ui) + '</p>';
     if (cs.length) {
       h += '<h3>Checks</h3>' + cs.map(function (c) {
         var cd = DB.data(c), by = DB.actor(c), runs = DB.rows('worker').filter(function (w) { return w.mode === 'job' && w.data && w.data.check === c; });
-        return '<div class="ckr"><div class="ckh">' + mark(markOf(c)) + '<b>' + esc(DB.kind(c)) + '</b> ' + esc(cd.outcome || DB.state(c)) +
-          (cd.outcome && DB.state(c) !== 'done' ? ' · ' + esc(DB.state(c)) : '') + (runs.length ? ' · ' + esc(whoName(runs[0].id)) : by ? ' · ' + whoHTML(by) : '') + ' · ' + esc(when(DB.when(c))) + '</div>' +
+        return '<div class="ckr"><div class="ckh">' + mark(markOf(c)) + '<b>' + esc(DB.kind(c)) + '</b> <span>' + esc(cd.outcome || DB.state(c)) +   // one item of the line: the spaces beside a name stay
+          (cd.outcome && DB.state(c) !== 'done' ? ' · ' + esc(DB.state(c)) : '') + (runs.length ? ' · ' + whoHTML(runs[0].id, ui) : by ? ' · ' + whoHTML(by, ui) : '') + ' · ' + esc(when(DB.when(c))) + '</span></div>' +
           (cd.body ? text(cd.body, ui, 'ck:' + c) : '') + '</div>';
       }).join('');
     }
@@ -273,10 +294,10 @@ var CONTENT = (function () {
     var fs = DB.targets(id, 'includes').filter(function (f) { return DB.work(f); }), order = [], by = {}, h = '';
     fs.forEach(function (f) { var q = DB.questionOf(f); if (!by[q]) { by[q] = []; order.push(q); } by[q].push(f); });
     if (fs.length) h += '<h3>Findings</h3>' + order.map(function (q) {
-      return (q ? '<div class="lq">' + esc(plain(DB.name(q))) + '</div>' : '') + '<ul class="bl">' + by[q].map(function (f) { return '<li>' + esc(plain(DB.name(f))) + ' ' + standingHTML(f) + '</li>'; }).join('') + '</ul>';
+      return (q ? '<div class="lq">' + go(q, ui, esc(plain(DB.name(q)))) + '</div>' : '') + '<ul class="bl">' + by[q].map(function (f) { return '<li>' + go(f, ui, esc(plain(DB.name(f)))) + ' ' + standingHTML(f) + '</li>'; }).join('') + '</ul>';
     }).join('');
     var ups = DB.eventsOf(id).filter(function (e) { return e.verb === 'updated'; });
-    if (ups.length) h += '<h3>Updates</h3><ul class="upd">' + ups.map(function (e) { return '<li>' + updateHTML(e) + '</li>'; }).join('') + '</ul>';
+    if (ups.length) h += '<h3>Updates</h3><ul class="upd">' + ups.map(function (e) { return '<li>' + updateHTML(e, ui) + '</li>'; }).join('') + '</ul>';
     return h;
   }
   /* A report's update line, drawn from its event: the day and time from the event's time (where the browser is), who
@@ -285,16 +306,16 @@ var CONTENT = (function () {
      actor words the line keeps are never shown (they may carry a runtime's id); a line not of that shape is shown up
      to its first " by ", without its actor part. */
   var UPDATE = /^"([\s\S]*?)" ([^"]+?) by ([\s\S]*)$/;
-  function updateHTML(e) {
+  function updateHTML(e, ui) {
     var t = String(e.note || '').replace(/^\d{4}-\d\d-\d\d \d\d:\d\d UTC: /, ''), m = UPDATE.exec(t), h = '<span class="ut">' + esc(when(e.at)) + '</span> ';
-    if (!m) { var by = t.indexOf(' by '); return h + line(by < 0 ? t : t.slice(0, by)); }
+    if (!m) { var by = t.indexOf(' by '); return h + line(by < 0 ? t : t.slice(0, by), ui); }
     var now = m[3].lastIndexOf('. Now '), who = whoName(e.actor_id);
-    var name = e.other_id && DB.row(e.other_id) ? esc(plain(DB.name(e.other_id))) : line(m[1]);   // the finding by its name now, as the rest of the card
-    return h + '"' + name + '" ' + line(m[2]) + (who ? ' by ' + esc(who) + (/…$/.test(who) ? '' : '.') : '.') + (now < 0 ? '' : ' ' + line(m[3].slice(now + 2)));
+    var name = e.other_id && DB.row(e.other_id) ? go(e.other_id, ui, '"' + esc(plain(DB.name(e.other_id))) + '"') : '"' + line(m[1], ui) + '"';   // the finding by its name now, as the rest of the card
+    return h + name + ' ' + line(m[2], ui) + (who ? ' by ' + esc(who) + (/…$/.test(who) ? '' : '.') : '.') + (now < 0 ? '' : ' ' + line(m[3].slice(now + 2), ui));
   }
-  function checkHTML(id, d) {
+  function checkHTML(id, d, ui) {
     var t = DB.targets(id, 'checks')[0];
-    return '<div class="stl">' + mark(markOf(id)) + esc(d.outcome || DB.state(id)) + '</div>' + (t && DB.row(t) ? '<div class="rel"><span class="lb">Checks</span><span><span class="rn">' + mark(markOf(t)) + esc(plain(DB.name(t))) + '</span></span></div>' : '');
+    return '<div class="stl">' + mark(markOf(id)) + esc(d.outcome || DB.state(id)) + '</div>' + (t && DB.row(t) ? '<div class="rel"><span class="lb">Checks</span><span>' + rn(t, ui) + '</span></div>' : '');
   }
   function workerCard(id, ui) {
     var w = DB.worker(id), a = sessionAddress(id), bits = [esc(w.kind)], h = '<article class="card c-worker">';
@@ -303,9 +324,9 @@ var CONTENT = (function () {
     bits.push(esc(when(w.started_at)) + (w.ended_at ? ' – ' + esc(day(w.ended_at) === day(w.started_at) ? hm(w.ended_at) : when(w.ended_at)) : ''));
     if (w.scope_id && DB.row(w.scope_id)) h += '<div class="ctx">' + esc(plain(DB.name(w.scope_id))) + '</div>';
     h += '<h2>' + esc(plain(DB.name(id))) + '</h2><div class="quiet">' + bits.join(' · ') + '</div>';
-    if (w.parent_id && DB.worker(w.parent_id) && w.mode !== 'session') h += '<div class="rel"><span class="lb">Launched by</span><span>' + whoHTML(w.parent_id) + '</span></div>';
+    if (w.parent_id && DB.worker(w.parent_id) && w.mode !== 'session') h += '<div class="rel"><span class="lb">Launched by</span><span>' + whoHTML(w.parent_id, ui) + '</span></div>';
     var chk = w.data && w.data.check && DB.work(w.data.check) ? w.data.check : '';
-    if (chk) h += '<div class="rel"><span class="lb">Ran</span><span><span class="rn">' + mark(markOf(chk)) + esc(plain(DB.name(chk))) + '</span></span></div>';
+    if (chk) h += '<div class="rel"><span class="lb">Ran</span><span>' + rn(chk, ui) + '</span></div>';
     if (w.last_message) h += '<h3>Its last message</h3>' + text(w.last_message, ui, 'last');
     if (a) h += '<div class="doors"><a class="door" href="#' + esc(a) + '">Open its record</a></div>';
     return h + '</article>';
@@ -318,19 +339,21 @@ var CONTENT = (function () {
     if (p.type === 'finding') bits.push(standingHTML(id));
     var h = '<article class="card c-' + esc(p.type) + '">' + ctxHTML(id) + '<h2>' + esc(plain(p.name)) + '</h2><div class="quiet">' + bits.join(' · ') + '</div>';
     if (info.main && typeof d[info.main] === 'string' && d[info.main] && plain(d[info.main]) !== plain(p.name)) h += text(d[info.main], ui, 'main', 'stmt');
-    if (p.type === 'decision') h += decisionHTML(id, d);
+    if (p.type === 'decision') h += decisionHTML(id, d, ui);
     if (p.type === 'finding') h += findingHTML(id, d, ui);
-    if (p.type === 'check') h += checkHTML(id, d);
+    if (p.type === 'check') h += checkHTML(id, d, ui);
     if (p.type === 'report') h += reportHTML(id, ui);
     if (p.type === 'file' && p.blob_hash) h += '<figure class="fig"><img src="api/figure/' + encodeURIComponent(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
     h += otherTexts(id, info, d, ui);
-    h += relationsHTML(id);
+    if (ui && ui.more) h += ui.more(id, ui);
+    h += relationsHTML(id, ui);
     var by = DB.actor(id);
-    h += '<div class="quiet by">' + (by ? 'Recorded by ' + whoHTML(by) + ', ' : 'Recorded ') + esc(when(p.made_at)) + '</div>';
+    h += '<div class="quiet by">' + (by ? 'Recorded by ' + whoHTML(by, ui) + ', ' : 'Recorded ') + esc(when(p.made_at)) + '</div>';
     return h + tagsHTML(id) + '</article>';
   }
 
   return { esc: esc, cut: cut, day: day, hm: hm, isOpen: isOpen, para: para, foldText: foldText, FOLD_AT: FOLD_AT,
     names: names, plain: plain, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
-    sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS, card: card };
+    sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS, card: card,
+    go: go, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML, tagsHTML: tagsHTML };
 })();
