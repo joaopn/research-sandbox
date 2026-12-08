@@ -17,12 +17,22 @@
          return { main: '<html of the view area>', side: '<html of the left column, or empty>',
                   steps: [{ label: 'Sessions', href: '#sessions' }, ...] };   // the path after "Home"
        },
-       act: function (a, x, el) { ...; return true; }   // (may be left out) true: draw again
+       act: function (a, x, el) { ...; return true; },  // (may be left out) true: draw again
+       after: function (route) { ... }                   // (may be left out) called after each of its draws
      });
+   draw may also give pane: '<html>' (a column at the right of the view area, present only while a draw gives one; under
+   the view area on a narrow page) and box: '<html>' (one box over the dimmed page, present only while a draw gives
+   one; the html is the box itself, the shell puts the dimmed page around it). Each region is rewritten only when its
+   html changed. A click on the dimmed page itself (not inside the box), pressed there too, calls act('closebox', ''):
+   a press inside the box released over the dimmed page (a text selection dragged past its edge) closes nothing. Escape calls
+   act('esc', ''), unless a text input that has the focus takes it. after(route) is called once the regions of a draw
+   are in the page: what a view keeps outside its html (a drawing's pan and zoom, the focus) is put back there. A view
+   that registered after is drawn again when the size of the view area changes (the page resized, the pane appeared),
+   since its drawing may depend on it.
    route = {view: 'sessions', parts: ['<session>', '<helper>'], address: 'sessions/<session>/<helper>'}.
    draw is called when the address changes or the view asks to be drawn again (changed: null), and after a look for
    changes changed rows of the record (changed: what DB.fold returned, {<table>: [keys]}). A click on an element
-   with data-a (and data-x) inside the view area or the left column calls act(data-a, data-x, element); so does Enter
+   with data-a (and data-x) inside the view area, the left column, the pane or the box calls act(data-a, data-x, element); so does Enter
    or Space on such an element that has the role of a button (a line, a row, a bar of a chart), under the same
    conditions. A link, a real button and an input are left to the browser, which activates them itself.
    A view that needs to be drawn again by itself (an answer of its own arrived) calls SHELL.draw(). It asks the
@@ -81,8 +91,13 @@ var SHELL = (function () {
     return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="logo.svg" alt="" width="36" height="36"></a>' +
       '<nav class="tabs" id="tabs" aria-label="Views"></nav><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
       '<div class="status" id="status" role="status"></div>' +
-      '<div class="cols"><nav class="left" id="side" aria-label="Filters"></nav><main class="mid"><div class="tabview" id="view"></div></main></div>';
+      '<div class="cols" id="cols"><nav class="left" id="side" aria-label="Filters"></nav><main class="mid"><div class="tabview" id="view"></div></main>' +
+      '<aside class="pane" id="pane" aria-label="What is selected"></aside></div><div id="box"></div>';
   }
+  /* the size of the view area, as 'width x height' ('' before it is laid out): a view with an after hook is drawn
+     again when it changes */
+  function viewSize() { var e = $('view'); return e && e.clientWidth ? e.clientWidth + 'x' + e.clientHeight : ''; }
+  var SIZE = '';
   function tabsHTML(r) {
     return ORDER.map(function (n) {
       var on = r.view === n;
@@ -114,10 +129,19 @@ var SHELL = (function () {
     else { LASTADDR[r.view] = r.address; out = v.draw(r, changed || null); }
     set('tabs', tabsHTML(r));
     set('status', esc(statusLine()));
+    var cols = $('cols'), hadPane = !!SHOWN.pane;
+    if (cols) cols.className = 'cols' + (out.pane ? ' haspane' : '');   // before the view is laid out: the pane takes its column
     var area = set('view', out.main || '');
     set('side', out.side || '');
+    set('pane', out.pane || '');
+    set('box', out.box ? '<div class="ovl" data-a="closebox" data-self="1">' + out.box + '</div>' : '');
     set('path', pathHTML(out.steps)); fitPath();
     if (DRAWN !== r.address) { if (area) area.scrollTop = 0; DRAWN = r.address; }   // another place reads from its top
+    var was = SIZE; SIZE = viewSize();
+    if (v && v.after && DB.loaded()) {
+      v.after(r);
+      if (out.pane && !hadPane && SIZE !== was) draw(null);   // the pane appeared and the view area changed: drawn for the area it has now
+    }
   }
   function say(line) { if (line === STATUS) return; STATUS = line; set('status', esc(statusLine())); }
   function notice(line) { if (NOTICES.indexOf(line) >= 0) return; NOTICES.push(line); set('status', esc(statusLine())); }
@@ -165,11 +189,25 @@ var SHELL = (function () {
   /* the elements the browser activates by itself: a keyboard handler of the page must leave them alone, or an Enter
      or a Space would act twice */
   var NATIVE = { A: 1, BUTTON: 1, INPUT: 1, SELECT: 1, TEXTAREA: 1, OPTION: 1, SUMMARY: 1 };
+  /* the regions whose elements with data-a reach the view's act */
+  function inRegion(el) { return inside(el, 'view') || inside(el, 'side') || inside(el, 'pane') || inside(el, 'box'); }
+  /* a text input with the focus keeps its own Escape (a search box clears) */
+  var TEXT_INPUTS = { text: 1, search: 1, email: 1, url: 1, tel: 1, password: 1, number: 1 };
+  function typing(el) {
+    var t = el && el.tagName ? String(el.tagName).toUpperCase() : '';
+    return t === 'TEXTAREA' || (t === 'INPUT' && !!TEXT_INPUTS[String((el.getAttribute && el.getAttribute('type')) || 'text').toLowerCase()]) || !!(el && el.isContentEditable);
+  }
+  function escaped(ev) {
+    var v = VIEWS[route().view];
+    if (typing(ev.target) || !v || !v.act || !DB.loaded()) return;
+    if (v.act('esc', '', null)) { ev.preventDefault(); draw(null); }
+  }
   function keyed(ev) {
+    if (ev.key === 'Escape') { escaped(ev); return; }
     if (ev.key !== 'Enter' && ev.key !== ' ') return;
     var el = ev.target, v = VIEWS[route().view];
     if (!el || !el.getAttribute || el.getAttribute('data-a') === null || el.getAttribute('role') !== 'button' || NATIVE[String(el.tagName).toUpperCase()]) return;
-    if (!v || !v.act || !DB.loaded() || !(inside(el, 'view') || inside(el, 'side'))) return;
+    if (!v || !v.act || !DB.loaded() || !inRegion(el)) return;
     ev.preventDefault();   // Space would scroll the view
     var a = el.getAttribute('data-a'), x = el.getAttribute('data-x') || '';
     if (v.act(a, x, el)) { draw(null); refocus(a, x); }
@@ -183,11 +221,19 @@ var SHELL = (function () {
     $('app').innerHTML = skeleton();
     if (!address() && home()) location.replace('#' + home());   // the page opens on the first tab; the replaced address leaves no history entry
     window.addEventListener('hashchange', function () { draw(null); });
-    window.addEventListener('resize', fitPath);
+    window.addEventListener('resize', function () {   // a view whose drawing depends on its area is drawn again for the area it has now
+      fitPath();
+      var v = VIEWS[route().view];
+      if (v && v.after && DB.loaded() && viewSize() !== SIZE) draw(null);
+    });
     document.addEventListener('visibilitychange', shown);
+    var PRESSED = null, RELEASED = null;   // where the latest press started and ended: the dimmed page closes the box only when it was pressed and released itself
+    document.addEventListener('pointerdown', function (ev) { PRESSED = ev.target; RELEASED = null; }, true);
+    document.addEventListener('pointerup', function (ev) { RELEASED = ev.target; }, true);
     document.addEventListener('click', function (ev) {
       var el = closest(ev.target, 'data-a'), v = VIEWS[route().view];
-      if (!el || !v || !v.act || !DB.loaded() || !(inside(el, 'view') || inside(el, 'side'))) return;
+      if (!el || !v || !v.act || !DB.loaded() || !inRegion(el)) return;
+      if (el.getAttribute('data-self') !== null && (ev.target !== el || PRESSED !== el || RELEASED !== el)) return;   // the dimmed page closes the box; a click inside the box, or one pressed or released inside it (the browser gives such a click to the dimmed page, which holds both), does not
       if (el.tagName === 'A' || el.tagName === 'BUTTON') ev.preventDefault();
       if (v.act(el.getAttribute('data-a'), el.getAttribute('data-x') || '', el)) draw(null);
     });

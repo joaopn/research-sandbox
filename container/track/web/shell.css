@@ -1,7 +1,8 @@
 /* shell.css: the page's layout. The top bar holds the logo and the tabs (the largest text in it, the current one
    marked by a bar under it); the path is on a thin line of its own directly under them, its first word under the
    first tab's word; the status line under the bar shows only when there is something to say; under it the left
-   column and the area where a view draws, which scrolls on its own. */
+   column and the area where a view draws, which scrolls on its own, and the pane at the right while a view gives
+   one; over the page, the box a view gives, on a dimmed page. */
 html,body{height:100%}
 body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-columns:minmax(0,1fr);height:100vh;overflow:hidden}
 #app{display:contents}
@@ -29,6 +30,41 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-colum
 .mid{display:grid;grid-template-rows:minmax(0,1fr);min-height:0;min-width:0}
 .tabview{min-height:0;overflow:auto}
 .tabview>.empty{padding:14px 18px}
+/* The pane: a column at the right of the view area, present while the view's draw gives one. Its widths are the
+   mock's: 460 px, and 620 px from 1700 px (where the left column is 250). */
+.pane{display:none;border-left:1px solid var(--line);overflow:auto;background:var(--card);min-width:0}
+.cols.haspane{grid-template-columns:208px minmax(0,1fr) 460px}
+.cols.haspane .pane{display:block}
+@media (min-width:1700px){ .cols.haspane{grid-template-columns:250px minmax(0,1fr) 620px} }
+/* Narrower than the left column (208), the pane (460) and the least width a drawing is given (400: a row of three
+   top-down boxes, 3 x 116 and two gaps of 8, with the trunk of wrapped rows, 14, and the drawing's margins), that is
+   below 1068 px, the pane goes under the view area, as wide as it; the page scrolls, and the view area keeps 70 % of
+   the window's height: the drawing fills the first screen, the start of the pane shows under it, and a strip is left
+   to scroll the page with a finger (the drawing itself takes the finger to move). */
+@media (max-width:1068px){
+  .cols.haspane{grid-template-columns:208px minmax(0,1fr);grid-template-rows:auto auto;overflow-y:auto;align-content:start}
+  .cols.haspane .left{grid-row:1 / span 2}
+  .cols.haspane .mid{height:70vh}
+  .cols.haspane .pane{grid-column:2;border-left:0;border-top:1px solid var(--line);overflow:visible}
+}
+/* The box over the page: the dimmed page around it closes it (a click on the page itself, not inside the box). */
+.ovl{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(24,26,30,.2);z-index:50;display:flex;align-items:center;justify-content:center}
+@media (prefers-color-scheme:dark){ .ovl{background:rgba(0,0,0,.45)} }
+/* The box itself (the mock's sizes): 860 px wide, at most 92 % of a narrower window, at most 86 % of the window's height;
+   a header with its × at the top right (the × stays in place over the header's 44 px of right padding), the content
+   under it in a scroller of its own (.cbb). A full chat (.cb-chat) takes those 86 % whether or not its record fills
+   them, so that its frame does not move when the record is read again or grows (the mock's box took only what its
+   content needed: its chats never changed while open). */
+.cbox{position:relative;width:min(860px,92vw);max-height:86vh;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line2);border-radius:8px;box-shadow:var(--shadow)}
+.cb-chat{height:86vh}   /* one class: the phone rule below (the box fills the screen) comes later and wins */
+.cbh{display:flex;gap:10px;align-items:baseline;padding:10px 44px 8px 20px;border-bottom:1px solid var(--line);font-size:14px;min-height:40px;flex:none;min-width:0}
+.cbh b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cbh .quiet{flex:none}
+.cbb{overflow:auto;padding:4px 20px 24px;flex:1;min-height:0}
+.cbb:focus{outline:none}
+.cbb:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.fx{position:absolute;right:6px;top:6px;border:0;font-size:18px;line-height:1;color:var(--mute);padding:2px 7px;z-index:2}
+.fx:hover{color:var(--acc)}
 /* A phone: beside the 208 px column the view would keep under 432 px, too little for a line of a list. The column
    goes above the view, and away while it is empty; the path starts at the bar's edge. */
 @media (max-width:640px){
@@ -38,4 +74,6 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-colum
   .left:empty{display:none}
   .path{padding-left:4px}
   .status{padding-left:12px}
+  .cols.haspane .mid,.cols.haspane .pane{flex:none}
+  .ovl>*{width:100vw;height:100vh;max-height:none;border-radius:0}   /* the box fills the screen (its × stays in it) */
 }
