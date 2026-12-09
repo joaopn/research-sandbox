@@ -1485,6 +1485,25 @@ def _verb_project_agents(args: dict, _progress=None) -> dict:
     return rscore.project_agents(req)
 
 
+# The reader of a stopped lab project's record (the Research page under
+# Services asks for it when it shows that project stopped): the project only.
+# Inline, ONE deadline taken at its first statement and shared by every docker
+# call in it (rscore.MCP_INLINE_DEADLINE_S); refused while the project has a
+# start/stop/update in flight (_INLINE_PROJECT_KEY) and by rscore while the
+# project runs. Its success is not audited (UNAUDITED_SUCCESS_VERBS): the
+# page asks for it at each look that finds the project stopped. A record the
+# reader refuses is such a success too (state "refused" with the store's
+# sentence, the reader left up answering it), not an audited refusal.
+TRACK_READER_WEBUI_FIELDS = frozenset({"project"})
+
+
+def _verb_track_reader(args: dict, _progress=None) -> dict:
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in TRACK_READER_WEBUI_FIELDS}
+    req = rscore.TrackReaderRequest.from_kwargs(**safe)  # may raise ValidationError
+    return rscore.track_reader(req, deadline)
+
+
 def _verb_project_packages(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in PROJECT_PACKAGES_WEBUI_FIELDS}
     req = rscore.ProjectPackagesRequest.from_kwargs(**safe)  # may raise ValidationError
@@ -2109,6 +2128,7 @@ VERBS = {
     "project_folders": _verb_project_folders,
     "project_agents": _verb_project_agents,
     "project_packages": _verb_project_packages,
+    "track_reader": _verb_track_reader,
     "project_folders_set": _verb_project_folders_set,
     "port_add": _verb_port_add,
     "port_remove": _verb_port_remove,
@@ -2165,7 +2185,7 @@ OPEN_VERBS = frozenset({"list", "status"})
 # them on every tab-strip refresh of an open project, so auditing each success
 # would bury real events (maintainer ruling 2026-10-24). Their refusals are
 # still audited like any other verb's.
-UNAUDITED_SUCCESS_VERBS = frozenset({"port_detect"})
+UNAUDITED_SUCCESS_VERBS = frozenset({"port_detect", "track_reader"})
 
 # Auth verbs live OUTSIDE VERBS — they grant no docker capability, so they are
 # handled on a distinct path in dispatch and never reach rscore. `logout`
@@ -3090,6 +3110,7 @@ _INLINE_PROJECT_KEY = {
     "port_add": "project", "port_remove": "project", "port_detect": "project",
     "box_web_address": "project",
     "mcp_wire": "project",
+    "track_reader": "project",
 }
 # Inline verbs that take the host-wide lifecycle flock (non-blocking).
 _INLINE_EXCLUSIVE = frozenset({"create", "destroy"})

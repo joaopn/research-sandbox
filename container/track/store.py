@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import urllib.parse
 import zlib
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -845,3 +846,108 @@ class Store:
             finally:
                 dest.close()
         return str(target)
+
+
+# ---------------------------------------------------------------------- a stopped project's record, read from a copy
+
+# What a reader of a copy answers instead of the record (no path: the sentence reaches the browser).
+COPY_NOT_A_RECORD = "This project's record is not a database of the tracking service, so it is not read."
+COPY_DAMAGED = "This project's record is damaged (SQLite's check of its pages failed), so it is not read."
+COPY_EMPTY = "This project's record is empty: nothing was recorded in it before the project stopped."
+COPY_NEWER = 'This record was written by a newer lab image: run Rebuild all, under Host → Software, to read it.'
+COPY_UNKNOWN = ("This record's tables are not those of the layout the Research page reads (layout %d), so it is not "
+                'read.' % LAYOUT_VERSION)
+
+
+def layout_objects(con):
+    """The objects a file's schema names: {(type, name, table)}, read from sqlite_master alone (nothing of them runs)."""
+    return set(con.execute('SELECT type, name, tbl_name FROM sqlite_master').fetchall())
+
+
+def layout_shape(con, objects):
+    """What `objects` (a file's own, already found equal to the layout's) hold, without the text that made them:
+    {(type, name, table): the columns of a table or an index as the pragmas list them}. Two files of one layout have
+    the same shape whatever the comments in that text (a comment of schema.sql changed after records were made with
+    it, so the text alone cannot tell a layout). Only the layout's own objects are ever handed here: a pragma over an
+    object the layout lacks (a virtual table) could run its module."""
+    shape = {}
+    for type, name, table in objects:
+        if type == 'table':
+            cols = con.execute('SELECT * FROM pragma_table_xinfo(?)', (name,)).fetchall()
+        elif type == 'index':
+            cols = con.execute('SELECT * FROM pragma_index_xinfo(?)', (name,)).fetchall()
+        else:
+            cols = None     # a trigger or a view: its presence and its name are its shape
+        shape[(type, name, table)] = cols
+    return shape
+
+
+def _layout():
+    """(the objects, the shape) of a record of this store's layout, made from schema.sql in memory."""
+    con = sqlite3.connect(':memory:')
+    try:
+        con.executescript(SCHEMA.read_text())
+        objects = layout_objects(con)
+        return objects, layout_shape(con, objects)
+    finally:
+        con.close()
+
+
+class ReadCopy(Store):
+    """A copy of a stopped project's record (`track.sqlite`, and `track.sqlite-wal` when there was one, in `data_dir`),
+    opened read-only for the read-only reader. The copy came from a project's folder, so it may hold anything the
+    project's agents wrote: it is opened with SQLite's settings for a file that cannot be trusted (defensive on, no
+    function the schema names, no view and no trigger runs, every cell's size checked, no memory mapping, temporary
+    data in memory), its pages are checked first, and it is read only when its layout version is this store's and its
+    tables, indexes, triggers and views are exactly those that version's schema makes. Otherwise `Refused`, with one
+    of the sentences above. SQLite writes only its own shared-memory file beside the copy (a read of a file that has a
+    write-ahead log needs one); the copy itself is never written. Every read of `Store` works on it; nothing writes."""
+
+    def __init__(self, data_dir):
+        self.data_dir = Path(data_dir)
+        self.path = self.data_dir / DB_NAME
+        self._lock = threading.Lock()
+        self._owner = None
+        if not self.path.is_file():
+            raise Refused(COPY_NOT_A_RECORD)
+        con = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(str(self.path)), uri=True,
+                              isolation_level=None, check_same_thread=False)
+        try:
+            con.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
+            con.setconfig(sqlite3.SQLITE_DBCONFIG_TRUSTED_SCHEMA, False)
+            con.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_VIEW, False)
+            con.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
+            con.execute('PRAGMA cell_size_check=ON')
+            con.execute('PRAGMA mmap_size=0')
+            con.execute('PRAGMA temp_store=MEMORY')     # the reader's root is read-only: no temporary file anywhere
+            try:
+                checked = [r[0] for r in con.execute('PRAGMA quick_check').fetchall()]
+                found = con.execute('PRAGMA user_version').fetchone()[0]
+                objects = con.execute('SELECT count(*) FROM sqlite_master').fetchone()[0]
+            except sqlite3.DatabaseError as e:
+                raise Refused(COPY_NOT_A_RECORD if e.sqlite_errorcode == sqlite3.SQLITE_NOTADB else COPY_DAMAGED) from None
+            if checked != ['ok']:
+                raise Refused(COPY_DAMAGED)
+            if found == 0 and objects == 0:
+                raise Refused(COPY_EMPTY)
+            if found > LAYOUT_VERSION:
+                raise Refused(COPY_NEWER)
+            try:
+                if found != LAYOUT_VERSION:
+                    raise Refused(COPY_UNKNOWN)
+                objects, shape = _layout()
+                # The names first: only when they are exactly the layout's are their columns read.
+                if layout_objects(con) != objects or layout_shape(con, objects) != shape:
+                    raise Refused(COPY_UNKNOWN)
+                types = {w: json.loads(f) for w, f in con.execute("SELECT word, fields FROM vocabulary WHERE type = 'type'")}
+                user = con.execute("SELECT id FROM worker WHERE mode = 'researcher'").fetchall()
+                project = con.execute("SELECT id FROM work WHERE type = 'scope' AND kind = 'project'").fetchall()
+            except (sqlite3.DatabaseError, ValueError, TypeError, RecursionError):
+                # TypeError: a type's `fields` that is not text (a number) cannot be parsed as JSON
+                raise Refused(COPY_UNKNOWN) from None
+            if len(user) != 1 or len(project) != 1:
+                raise Refused(COPY_UNKNOWN)
+        except BaseException:
+            con.close()
+            raise
+        self._con, self._types, self._user, self._project = con, types, user[0][0], project[0][0]

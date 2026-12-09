@@ -5169,6 +5169,11 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if container_exists(container_name):
         die(f"project {project!r} already exists (container {container_name}). "
             f"Use destroy first.")
+    # A reader left of an earlier project of this name (its destroy could not
+    # end it) would answer that project's record: ended before anything else.
+    not_ended = track_reader_end(project)
+    if not_ended:
+        die(not_ended + TRACK_READER_NOTHING_CHANGED)
     # A workspace folder the operator could not make refuses here, before any
     # side effect (docker creates a missing projects folder root-owned).
     _refuse_unwritable_projects_dir(project, workspace_path)
@@ -6055,6 +6060,12 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
     if not remnants:
         die(f"project {project!r} does not exist")
     progress.step("validate", "located project")
+    # The reader of its stopped record, when one runs: a failure warns and the
+    # destroy goes on, as the router's step does (the next create ends it).
+    not_ended = track_reader_end(project)
+    if not_ended:
+        print(f"warning: {not_ended}", file=sys.stderr)
+        progress.step("warning", not_ended)
 
     project_root = project_root_for(project, cfg)
     docker_volume = docker_volume_name_for(project)
@@ -12751,6 +12762,9 @@ def _image_build_specs() -> list:
         (SANDBOX_BOX_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.sandbox-box"),
         (SANDBOX_BOX_BROWSER_IMAGE,
          SCRIPT_DIR / "agent" / "Dockerfile.sandbox-box-browser"),
+        # The Research viewer and the readers of stopped lab projects' records
+        # (FROM miniconda3: no in-tree FROM dependency).
+        (RESEARCH_VIEWER_IMAGE, RESEARCH_VIEWER_DOCKERFILE),
     ]
     for role, image in sorted(role_mcp.ROLE_IMAGES.items()):
         dockerfile = SCRIPT_DIR / "agent" / f"Dockerfile.{role}"
@@ -12809,6 +12823,12 @@ def rebuild(progress=None) -> None:
     The shared MCP gateway's image and RS's image for package servers are
     rebuilt with it, best-effort."""
     _build_images(True, progress=progress)
+    # A RUNNING Research viewer is moved onto its new image here, so the new
+    # page is served at the tabs' next load (the MCP gateway's precedent
+    # below); a stopped one takes it at its next start. Readers already
+    # running keep theirs until their project's next start.
+    if container_running(RESEARCH_VIEWER_CONTAINER):
+        research_viewer_start(recreate=True)
     # RS's image for package servers, best-effort too. A server already
     # installed keeps running the image it was installed with; its Update
     # installs it again on this one.
@@ -13433,6 +13453,12 @@ def _recreate_supervisor(
     written there); the calling verb raises them once, after its last step."""
     found: list[OldInstructions] = []
     container = container_name_for(project)
+    # The reader of the stopped project's record ends before anything of the
+    # project is touched: the record changes once the project runs. One that
+    # will not end stops the start or update here.
+    not_ended = track_reader_end(project)
+    if not_ended:
+        raise ValidationError(not_ended + TRACK_READER_NOTHING_CHANGED)
     was_running = container_running(container)
     workspace_path = workspace_path_for(project, cfg)
 
@@ -21564,6 +21590,436 @@ def _probe_mcp(name: str, entry: dict) -> tuple[bool, str]:
     if r.returncode == 0:
         return True, ""
     return False, (r.stderr or r.stdout).strip()
+
+
+# ---------------------------------------------------------------------------
+# The Research viewer and the readers of stopped lab projects' records
+# ---------------------------------------------------------------------------
+# One image, rs-research-viewer, built from container/track like the lab
+# image's tracking service (agent/Dockerfile.research-viewer). The VIEWER is a
+# compose service beside the web interface (docker-compose.yml): it serves
+# only the Research page's files, for every lab project, on a network of its
+# own shared only with the web interface (`internal`: no way out). A READER is
+# one container per stopped lab project, started by the broker verb
+# `track_reader`: no network at all, the project's record streamed into its
+# memory-backed folder, its reads served through a socket file in its own
+# folder of the volume TRACK_READERS_VOLUME (which only the web interface
+# mounts whole). Nothing of a project's folder is ever bound into a reader.
+RESEARCH_VIEWER_IMAGE = "rs-research-viewer:latest"
+RESEARCH_VIEWER_DOCKERFILE = SCRIPT_DIR / "agent" / "Dockerfile.research-viewer"
+RESEARCH_VIEWER_CONTAINER = "rs-research-viewer"
+RESEARCH_VIEWER_SERVICE = "research-viewer"        # its compose service
+# Its network, shared with the web interface only (LOCKSTEP with
+# docker-compose.yml's `rs-research-front`, made by compose by name).
+RESEARCH_VIEWER_NETWORK = "rs-research-front"
+TRACK_READER_PREFIX = "rs-track-reader-"
+TRACK_READERS_VOLUME = "rs-track-readers"
+# The uid:gid every reader runs as: the image's own USER (LOCKSTEP with
+# agent/Dockerfile.research-viewer), which owns its folder of the volume.
+TRACK_READER_UID = 10001
+TRACK_READER_PROGRAM = "/opt/rs-track/service.py"
+TRACK_READER_COPY_DIR = "/srv/record"               # its memory-backed folder
+TRACK_READER_SOCKET_DIR = "/srv/socket"             # its folder of the volume
+TRACK_READER_SOCKET = TRACK_READER_SOCKET_DIR + "/track.sock"
+# Where the record lives in a project's folder, one level at a time, and its
+# two files (the second only while SQLite kept a write-ahead log at the stop).
+TRACK_RECORD_LEVELS = ("workspace", ".rs", "track")
+TRACK_RECORD_FILES = ("track.sqlite", "track.sqlite-wal")
+# The most bytes a reader takes: the record and its log together. The copy
+# goes through docker exec into the browser's request, which the web
+# interface waits 30 s for and every docker call of the verb shares
+# MCP_INLINE_DEADLINE_S of; 256 MiB streamed in 0.2 s on this box and SQLite's
+# page check of it took 0.2 s (2026-12-09), so the relay is not what bounds
+# it: the reader's memory is (the copy sits in its memory-backed folder, under
+# TRACK_READER_MEMORY_BYTES). The records of the demo's lab projects are a few
+# hundred KiB; saved chats and figures make a long project's grow to tens of
+# MiB. At half, a long project with many figures could no longer be read
+# while stopped; at ten times, each stopped project opened would hold up to
+# 2.5 GiB of the host's memory until its next start.
+TRACK_RECORD_MAX_BYTES = 256 * 1024 * 1024
+# A reader's memory: the copy (up to TRACK_RECORD_MAX_BYTES, in its tmpfs,
+# which counts against it) plus Python, SQLite and the largest read it builds
+# (`api/record`: every row but figures' and chats' bytes, as Python objects,
+# several times their text) — 512 MiB above the copy. At half, a record at
+# the limit whose rows are mostly text could end the reader in the middle of
+# a read; at ten times, a few stopped projects opened at once could hold most
+# of a host's memory. No swap beyond it (`--memory-swap` the same).
+TRACK_READER_MEMORY_BYTES = TRACK_RECORD_MAX_BYTES + 512 * 1024 * 1024
+# A reader's tasks: Python's server takes a thread per connection, the page
+# asks a few reads at once (a figure per box in view), and the host's exec of
+# the loader or of the state read adds one process. At half, a page with many
+# figures would be refused connections; at ten times, nothing is gained: the
+# reader runs no command of anyone's.
+TRACK_READER_PIDS = 64
+# The texts (browser-reachable: no host command, no host path).
+TRACK_READER_PROJECT_RUNS = (
+    "project {p!r} runs: its record is read from its own tracking service")
+TRACK_READER_NOT_LAB = "project {p!r} keeps no research record (it is not a lab project)"
+TRACK_READER_NO_RECORD = "project {p!r} has no research record yet"
+TRACK_READER_WALK = "the research record of project {p!r} could not be read: {why} at {where}"
+TRACK_READER_NOT_FILE = "it is not a regular file"
+TRACK_READER_LINKED = "it has more than one name (a hard link)"
+TRACK_READER_TOO_BIG = (
+    "the research record of project {p!r} is larger than a reader takes "
+    f"({TRACK_RECORD_MAX_BYTES // (1024 * 1024)} MiB)")
+TRACK_READER_NOT_LOADED = (
+    "the research record of project {p!r} could not be copied into its reader")
+TRACK_READER_STARTED_MEANWHILE = (
+    "project {p!r} was started while its record was being read; its record is "
+    "read from its own tracking service")
+TRACK_READER_NOT_ENDED = (
+    "the reader of project {p!r}'s stopped record ({c}) could not be ended")
+TRACK_READER_NOTHING_CHANGED = "; nothing of the project was changed"
+# The sentences a reader may answer for a copy it refuses: MIRROR of
+# container/track/store.py COPY_NOT_A_RECORD, COPY_DAMAGED, COPY_EMPTY,
+# COPY_NEWER and COPY_UNKNOWN (layout 1), in that order. Only these reach the
+# browser and the audit log; any other text a reader prints is not relayed.
+TRACK_COPY_REFUSALS = (
+    "This project's record is not a database of the tracking service, so it is not read.",
+    "This project's record is damaged (SQLite's check of its pages failed), so it is not read.",
+    "This project's record is empty: nothing was recorded in it before the project stopped.",
+    "This record was written by a newer lab image: run Rebuild all, under Host → Software, to read it.",
+    "This record's tables are not those of the layout the Research page reads (layout 1), so it is not read.",
+)
+
+
+def track_reader_name(project: str) -> str:
+    return f"{TRACK_READER_PREFIX}{project}"
+
+
+def _track_container_state(name: str, deadline: "float | None") -> str:
+    """running | stopped | absent, from `docker container inspect` (an image
+    may share a container's name)."""
+    r = _mcp_docker(["docker", "container", "inspect", "-f", "{{.State.Running}}", name],
+                    deadline)
+    if r.returncode != 0:
+        return "absent"
+    return "running" if r.stdout.strip() == "true" else "stopped"
+
+
+def track_reader_end(project: str, deadline: "float | None" = None) -> "str | None":
+    """End the reader of `project`'s record, when there is one: None when no
+    reader is left, else the sentence why it could not be ended. Its folder
+    of the volume is kept (it holds only the socket file, which the next
+    reader replaces); nothing of the project is touched."""
+    name = track_reader_name(project)
+    try:
+        if _track_container_state(name, deadline) == "absent":
+            return None
+        _mcp_docker(["docker", "rm", "-f", name], deadline)
+        if _track_container_state(name, deadline) == "absent":
+            return None
+    except ValidationError:
+        pass
+    return TRACK_READER_NOT_ENDED.format(p=project, c=name)
+
+
+def _track_path_flags() -> int:
+    """The levels down to the record: O_PATH needs only search permission and
+    O_NOFOLLOW|O_DIRECTORY refuses a link or a non-folder. Built at call time:
+    `os.O_PATH` is Linux-only and this module is imported on every platform."""
+    return os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _track_record_open(project: str, cfg: "Config") -> "list[tuple[str, int, int]]":
+    """Open a stopped lab project's record for its reader: [(file name, fd,
+    size)], the record first and its log when it has one. The project's folder
+    is the project's agents' to write, so it is walked one level at a time
+    from the projects folder, each level relative to the one above and none
+    followed if it is a link (a link anywhere on the way, to another project's
+    record included, refuses); each file is opened without following a link
+    and without waiting (a planted FIFO), and refused unless it is a regular
+    file with one name (a hard link could be another project's record) and
+    the two together are at most TRACK_RECORD_MAX_BYTES. Nothing is written
+    and nothing is read here: the caller streams the descriptors and closes
+    them. Every refusal is a ValidationError naming the level by its place in
+    the project, never a host path."""
+    path_flags = _track_path_flags()
+    file_flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY | os.O_CLOEXEC
+    levels = (project, *TRACK_RECORD_LEVELS)
+    dirs: list[int] = []
+    files: list[tuple[str, int, int]] = []
+    where = "the projects folder"
+    try:
+        try:
+            dirs.append(os.open(Path(cfg.projects_dir).expanduser().resolve(), path_flags))
+            for i, level in enumerate(levels):
+                where = "/".join(levels[1:i + 1]) or "the project's folder"
+                dirs.append(os.open(level, path_flags, dir_fd=dirs[-1]))
+            total = 0
+            for name in TRACK_RECORD_FILES:
+                where = "/".join((*TRACK_RECORD_LEVELS, name))
+                try:
+                    fd = os.open(name, file_flags, dir_fd=dirs[-1])
+                except FileNotFoundError:
+                    if name == TRACK_RECORD_FILES[0]:
+                        raise ValidationError(TRACK_READER_NO_RECORD.format(p=project)) from None
+                    continue
+                st = os.fstat(fd)
+                files.append((name, fd, st.st_size))
+                if not stat.S_ISREG(st.st_mode):
+                    raise ValidationError(TRACK_READER_WALK.format(
+                        p=project, why=TRACK_READER_NOT_FILE, where=where))
+                if st.st_nlink > 1:
+                    raise ValidationError(TRACK_READER_WALK.format(
+                        p=project, why=TRACK_READER_LINKED, where=where))
+                total += st.st_size
+                if total > TRACK_RECORD_MAX_BYTES:
+                    raise ValidationError(TRACK_READER_TOO_BIG.format(p=project))
+        except FileNotFoundError:
+            raise ValidationError(TRACK_READER_NO_RECORD.format(p=project)) from None
+        except OSError as e:
+            raise ValidationError(TRACK_READER_WALK.format(
+                p=project, why=(e.strerror or "it could not be opened").lower(), where=where)) from None
+    except BaseException:
+        for _, fd, _ in files:
+            os.close(fd)
+        raise
+    finally:
+        for fd in dirs:
+            os.close(fd)
+    return files
+
+
+def _track_reader_stream(reader: str, files: "list[tuple[str, int, int]]",
+                         deadline: float) -> None:
+    """Stream the record's files into a running reader as one tar stream
+    through `docker exec -i` (a detached run never delivers input; the
+    _stream_agent_dists precedent), into its loader, which keeps exactly
+    those names as regular files under TRACK_RECORD_MAX_BYTES, checks the
+    copy and renames it into place (or records the store's refusal). Its
+    exit code and output are not read: what came of the copy is asked of the
+    reader afterwards (_track_reader_copy). The whole exec runs under what is
+    left of the verb's deadline: past it the exec is killed."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ValidationError(_MCP_HOST_SLOW)
+    try:
+        proc = subprocess.Popen(
+            ["docker", "exec", "-i", reader, "python3", TRACK_READER_PROGRAM, "--reader-load",
+             "--data-dir", TRACK_READER_COPY_DIR, "--max-bytes", str(TRACK_RECORD_MAX_BYTES)],
+            # The loader's output is never read (its state is asked afterwards,
+            # _track_reader_copy): discarded, so nothing a reader prints is held here.
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        raise ValidationError(_MCP_HOST_DOWN) from None
+    watchdog = threading.Timer(left, proc.kill)
+    watchdog.start()
+    try:
+        try:
+            with tarfile.open(fileobj=proc.stdin, mode="w|") as tf:
+                for name, fd, size in files:
+                    ti = tarfile.TarInfo(name)
+                    ti.size, ti.mode = size, 0o600
+                    with open(fd, "rb", closefd=False) as fh:
+                        tf.addfile(ti, fh)
+        except OSError:
+            pass        # the loader stopped reading (or a file shrank): its exit says what was kept
+        finally:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+        proc.wait()             # until the loader ends (the watchdog bounds it)
+    finally:
+        watchdog.cancel()
+    if time.monotonic() >= deadline:
+        raise ValidationError(_MCP_HOST_SLOW)
+
+
+@dataclass(frozen=True)
+class TrackReaderRequest:
+    """Start (or find) the reader of a stopped lab project's record."""
+    project: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "TrackReaderRequest":
+        return cls(project=_require_name(kw.get("project")))
+
+
+def _track_reader_copy(reader: str, deadline: float) -> dict:
+    """What a running reader's copy is, as its own `--reader-state` says:
+    {"state": "loaded"}, {"state": "refused", "sentence": <one of
+    TRACK_COPY_REFUSALS>} or {"state": "loading"} — the last also for an
+    answer RS cannot read and for a sentence it does not know, so nothing
+    the reader prints reaches the browser or the audit log unless it is one
+    of the store's own sentences."""
+    try:
+        r = _mcp_docker(["docker", "exec", reader, "python3", TRACK_READER_PROGRAM,
+                         "--reader-state", "--data-dir", TRACK_READER_COPY_DIR], deadline)
+    except UnicodeDecodeError:      # an answer that is not UTF-8 text; the deadline's ValidationError passes on
+        r = None
+    try:
+        copy = json.loads(r.stdout) if r is not None and r.returncode == 0 else {}
+    except (ValueError, RecursionError):
+        copy = {}
+    if not isinstance(copy, dict):
+        copy = {}
+    if copy.get("state") == "loaded":
+        return {"state": "loaded"}
+    if copy.get("state") == "refused" and copy.get("sentence") in TRACK_COPY_REFUSALS:
+        return {"state": "refused", "sentence": copy["sentence"]}
+    return {"state": "loading"}
+
+
+def track_reader(req: TrackReaderRequest, deadline: float) -> dict:
+    """The reader of a stopped lab project's record, started when it is not
+    running: refused while the project runs; a reader already running whose
+    copy is complete, or was refused, is the answer at once (nothing is
+    started); any other reader of the project (exited, or left with a copy
+    cut short) is removed first. Then: the record is opened on the host
+    (_track_record_open: every refusal before anything starts), the readers'
+    volume and the project's folder in it made when missing, the reader
+    run, the record streamed into it, the project checked again (started
+    meanwhile: its reader is ended and the request refused) and the copy's
+    state read from the reader itself. Every docker call shares `deadline`.
+
+    Answers {"project", "reader", "state", "sentence"}: state "loaded"
+    (sentence None), or "refused" with the store's sentence why the record is
+    not read (empty, damaged, of a layout the reader does not read) — the
+    reader stays up answering that sentence to every read, so a refused copy
+    is an answer like a loaded one, not a failure of the request. A copy the
+    reader neither loaded nor refused (an error of its own, a stream cut
+    short) ends the reader, and the request fails with a fixed sentence."""
+    project = req.project
+    reader = track_reader_name(project)
+
+    def answer(copy: dict) -> dict:
+        return {"project": project, "reader": reader, "state": copy["state"],
+                "sentence": copy.get("sentence")}
+
+    state = _track_container_state(container_name_for(project), deadline)
+    if state == "absent":
+        raise ValidationError(f"no project named {project!r}")
+    if state == "running":
+        raise ValidationError(TRACK_READER_PROJECT_RUNS.format(p=project))
+    cfg = load_config()
+    if _read_marker_dict(workspace_path_for(project, cfg)).get(TRACKING_RECORD_KEY) is not True:
+        raise ValidationError(TRACK_READER_NOT_LAB.format(p=project))
+    if _track_container_state(reader, deadline) == "running":
+        copy = _track_reader_copy(reader, deadline)
+        if copy["state"] != "loading":
+            return answer(copy)
+    if track_reader_end(project, deadline) is not None:
+        raise ValidationError(TRACK_READER_NOT_ENDED.format(p=project, c=reader))
+    files = _track_record_open(project, cfg)
+    try:
+        if _mcp_docker(["docker", "volume", "inspect", TRACK_READERS_VOLUME], deadline).returncode != 0:
+            r = _mcp_docker(["docker", "volume", "create", TRACK_READERS_VOLUME], deadline)
+            if r.returncode != 0:
+                raise ValidationError(TRACK_READER_NOT_LOADED.format(p=project))
+        # The project's folder of the volume, owned by the readers' uid: made
+        # as root by a throwaway of the same image with only the two
+        # capabilities `install` needs (the volume's top is root's).
+        uid = str(TRACK_READER_UID)
+        r = _mcp_docker(["docker", "run", "--rm", "--network", "none", "--read-only",
+                         "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER",
+                         "--security-opt", "no-new-privileges", "--user", "0:0",
+                         "--mount", f"type=volume,src={TRACK_READERS_VOLUME},dst=/srv/readers,volume-nocopy",
+                         "--entrypoint", "install", RESEARCH_VIEWER_IMAGE,
+                         "-d", "-o", uid, "-g", uid, "-m", "0755", f"/srv/readers/{project}"], deadline)
+        if r.returncode != 0:
+            raise ValidationError(TRACK_READER_NOT_LOADED.format(p=project))
+        r = _mcp_docker(["docker", "run", "-d", "--name", reader,
+                         "--network", "none", "--read-only", "--cap-drop", "ALL",
+                         "--security-opt", "no-new-privileges",
+                         "--pids-limit", str(TRACK_READER_PIDS),
+                         "--memory", f"{TRACK_READER_MEMORY_BYTES}b",
+                         "--memory-swap", f"{TRACK_READER_MEMORY_BYTES}b",
+                         "--user", f"{uid}:{uid}",
+                         "--tmpfs", f"{TRACK_READER_COPY_DIR}:rw,noexec,nosuid,nodev,mode=0700,uid={uid},gid={uid}",
+                         "--mount", (f"type=volume,src={TRACK_READERS_VOLUME},dst={TRACK_READER_SOCKET_DIR},"
+                                     f"volume-subpath={project}"),
+                         RESEARCH_VIEWER_IMAGE, "--reader", "--socket", TRACK_READER_SOCKET,
+                         "--data-dir", TRACK_READER_COPY_DIR], deadline)
+        if r.returncode != 0:
+            track_reader_end(project, deadline)
+            raise ValidationError(TRACK_READER_NOT_LOADED.format(p=project))
+        # A stream past the deadline raises with no time left for a cleanup,
+        # and none is made: the reader is left with its copy cut short, which
+        # answers every read "being read", and the next request finds it
+        # "loading" and removes it first (the project's start, update, create
+        # and destroy end it too). No docker call runs past the deadline.
+        _track_reader_stream(reader, files, deadline)
+    finally:
+        for _, fd, _ in files:
+            os.close(fd)
+    if _track_container_state(container_name_for(project), deadline) != "stopped":
+        track_reader_end(project, deadline)
+        raise ValidationError(TRACK_READER_STARTED_MEANWHILE.format(p=project))
+    copy = _track_reader_copy(reader, deadline)
+    if copy["state"] == "loading":
+        track_reader_end(project, deadline)
+        raise ValidationError(TRACK_READER_NOT_LOADED.format(p=project))
+    return answer(copy)
+
+
+def research_viewer_up(recreate: bool = False) -> None:
+    """Bring the shared Research viewer up (compose, beside the web
+    interface), building its image from this tree first when it is missing
+    (cached: seconds). `recreate` re-creates a running one (its image was
+    rebuilt). Dies on failure, through docker_compose."""
+    if not run_quiet(["docker", "image", "inspect", RESEARCH_VIEWER_IMAGE]):
+        print(f"building {RESEARCH_VIEWER_IMAGE}...")
+        run_check(["docker", "build", "-f", str(RESEARCH_VIEWER_DOCKERFILE),
+                   "-t", RESEARCH_VIEWER_IMAGE, str(SCRIPT_DIR)])
+    docker_compose("--profile", "webui", "up", "-d", *(["--force-recreate"] if recreate else []),
+                   RESEARCH_VIEWER_SERVICE)
+
+
+def research_viewer_start(recreate: bool = False) -> None:
+    """research_viewer_up, or a warning with the reason it did not come up:
+    nothing else depends on the viewer, so it never stops a path that brings
+    the web interface up (that path wires the web interface first). Then the
+    web interface joins the viewer's network: only once the viewer is up does
+    that network surely exist (compose creates it with the viewer), so a web
+    interface from before the viewer, left running, joins it here on every
+    path that brings the viewer up."""
+    try:
+        research_viewer_up(recreate=recreate)
+    except SystemExit as e:
+        print(f"warning: the Research viewer did not come up: {getattr(e, 'die_message', e)}",
+              file=sys.stderr)
+    for problem in research_front_connect():
+        print(f"warning: {problem}", file=sys.stderr)
+
+
+def research_front_connect() -> list[str]:
+    """Connect the web interface to the viewer's network when both exist and
+    it is not connected yet: a web interface created before the viewer
+    existed joins the network only when compose re-creates it. Idempotent
+    (a network inspect and a container inspect when it is connected); never
+    raises; returns the problems as sentences (the callers warn)."""
+    problems: list[str] = []
+    try:
+        if not network_exists(RESEARCH_VIEWER_NETWORK):
+            return problems
+        r = run(["docker", "container", "inspect", "-f", "{{json .NetworkSettings.Networks}}",
+                 WEBUI_CONTAINER], capture_output=True)
+        if r.returncode != 0:
+            return problems                                # no web interface: nothing to connect
+        try:
+            nets = json.loads(r.stdout.strip() or "{}")
+        except (ValueError, RecursionError):
+            nets = {}
+        if isinstance(nets, dict) and RESEARCH_VIEWER_NETWORK in nets:
+            return problems
+        c = run(["docker", "network", "connect", RESEARCH_VIEWER_NETWORK, WEBUI_CONTAINER],
+                capture_output=True)
+        if c.returncode != 0:
+            problems.append(f"{WEBUI_CONTAINER} could not be connected to the Research viewer's "
+                            f"network {RESEARCH_VIEWER_NETWORK}: {(c.stderr or c.stdout).strip()[-200:]}")
+    except OSError as e:
+        problems.append(f"the Research viewer's network could not be checked: {e.strerror}")
+    return problems
+
+
+def resume_research_viewer_with_fleet(rebuild: bool = False) -> None:
+    """`research start`'s step: the viewer comes up whenever the web
+    interface is there (existence is the operator's signal, as for the web
+    interface itself), and the web interface joins its network when it is
+    not on it yet; a failure warns and the start carries on."""
+    if not _container_present(WEBUI_CONTAINER):
+        return
+    research_viewer_start(recreate=rebuild)
 
 
 # ---------------------------------------------------------------------------
@@ -34548,6 +35004,9 @@ def wire_webui_to_projects() -> None:
     # Aldine's front network when Aldine is on (a no-op otherwise).
     for problem in aldine_connect_front():
         print(f"warning: {problem}", file=sys.stderr)
+    # The Research viewer's network is joined by research_viewer_start, which
+    # every path that brings the webui up runs after this: only once the
+    # viewer is up does its network surely exist.
 
 
 def wire_router_to_projects() -> None:
@@ -35345,6 +35804,7 @@ def _webui_recreate_in_place(broker_run_dir: Path) -> None:
     _ensure_webui_volume_ownership(os.getuid(), os.getgid())
     docker_compose("--profile", "webui", "up", "-d", "webui")
     wire_webui_to_projects()
+    research_viewer_start()
 
 
 # Re-export every module-level name (incl. _underscore helpers) so

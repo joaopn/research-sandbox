@@ -97,6 +97,19 @@ At the right of the bar, **Needs you** counts the open decisions and **Waiting**
 
 The page's buttons are the user's only way to change the record from the browser: Raise and Lower a finding, Choose an option of an open decision, Close or Drop an open question with a line of why, and Take a backup. One more button, Open session, sends a verb that changes nothing in the record and acts only on the project's terminal: it brings a running session's window to the front, or resumes an ended one in a new window there (starting the terminal's session the way the terminal tab does when it is absent), and refuses a session running outside that terminal with a sentence that says so. Each sends the words of the same `rs-track` verb the user could type in the project's terminal, as the user. Only those verbs, in their buttons' forms, are served to a browser, and only when the browser says the request comes from the page's own address (the Research tab's, or the project's editor's): a page of another project or site, even in the same signed-in browser, can change nothing. A request that carries a browser's marks is treated as a browser's wherever it arrives from, so one that the project's editor relays to the service from inside the container gets the same rule; a page the project's own editor serves may therefore press the buttons, and nothing else.
 
+## The viewer and the readers
+
+Two more pieces are built to serve the Research tab from outside the projects. Today the tab is still served by the project's own tracking service: the viewer and the readers serve it once the web interface routes the tab to them, which is the next change. Both run the tracking service's own code from one image, `rs-research-viewer`, built with the rest of RS's images (Rebuild all builds it again).
+
+| | What it is for | Where it runs | What it can reach |
+|---|---|---|---|
+| **The viewer** | Holds the Research page's files (its views, buttons and drawing) for every lab project, and nothing else: no record, no reads, no buttons | One shared container, `rs-research-viewer`, beside the web interface; it comes up and goes down with it | Only the web interface, on a network the two share and nothing else joins, with no way out |
+| **A reader** | Answers the reads of a **stopped** lab project's record, so its Graph, Wiki, Sessions, Timeline and Table can stay readable; every button is answered "This project is stopped" | One container per stopped project, `rs-track-reader-<project>`, started when its record is asked for and ended when the project is created over, started, updated or destroyed | Nothing: it has no network at all. It answers through a socket file in its own folder of a volume, `rs-track-readers`, which only the web interface mounts whole |
+
+A reader gets its record from the host, never from the project's folder: RS walks to the record without following a link anywhere on the way, refuses anything but the record's two plain files under a size limit, and streams them into the reader's memory, where they are opened read-only with SQLite's settings for a file that cannot be trusted and read only if they are a record of the layout the reader knows. Nothing of the project's folder is bound into the reader, and no file of the project is written. A chat that was still running when the project stopped is not in the record, so a reader says so instead of showing it.
+
+The web interface's side, which sends a tab's page files to the viewer and a stopped project's reads to its reader, comes with the next change, together with the Research page under Services.
+
 ## Both agents
 
 Claude Code and pi get the same: the same command and service, the same instructions, the session hooks (Claude Code's settings, pi's extension), the analyst, the referee, the waking of an idle session and the saved chats. The one difference is a researcher's: under Claude Code a survey of the web goes to a surveyor helper, and under pi there is none yet.
@@ -134,6 +147,10 @@ Researcher and companion projects are untouched: they keep their memory command,
 **A session's chat is the runtime's own file.** It is saved into the record when the session ends, without the runtime's copies of requests, image bytes and repeated instructions, and the Sessions view hides tool output, thinking and the runtime's entries until asked. The record keeps what was said, at a fraction of the size.
 
 **Only the user's buttons write from the browser.** The page sends a button's verb as the user, and the service serves nothing else to a browser. The sign-in is the web interface's, which a browser also sends for a page on another port of the same host; the service's own check keeps such a page from writing.
+
+**The page is served apart from the project.** Once the web interface routes the Research tab to it (the next change), the Research page's files come from the shared viewer, built with RS's images, not from inside each project. A new version of the page then goes live for every lab project with a Rebuild all, without stopping a project and ending its sessions; the service inside the project, which the agents depend on, still changes only with the project's image.
+
+**A stopped project's record is read by a reader of its own, with no network.** Each reader holds one project's record and can reach nothing, so a record crafted to attack its reader cannot reach another project's record, the network or the host. It costs a container's start the first time a stopped project's record is opened.
 
 **Backups are made by hand.** Take a backup writes a copy beside the record. The user decides when one is worth keeping.
 

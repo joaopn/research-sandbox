@@ -1,0 +1,28 @@
+FROM continuumio/miniconda3:latest
+
+# rs-research-viewer — the lab type's Research page, served apart from the
+# projects, and the read-only reader of a stopped lab project's record.
+#
+# One image, two uses, both running the tracking service's own code
+# (container/track/service.py) on the conda Python every RS image roots in:
+#   - the viewer (`--pages`, the default command): one shared container, a
+#     compose service beside the web interface on a network only the two
+#     share. It serves the page's files for every lab project and nothing
+#     else: no record, no mount.
+#   - a reader (`--reader`): one container per stopped project, started by
+#     RS's host on request with no network at all, its record streamed into
+#     its memory-backed folder and served through a socket file.
+#
+# Runs as a uid of its own, never root (the readers' flags in cli/rscore.py
+# name the same uid: TRACK_READER_UID), with nothing written to its root.
+COPY container/track/ /opt/rs-track/
+RUN find /opt/rs-track -type f -name '*.pyc' -delete \
+    && find /opt/rs-track -type d -name __pycache__ -empty -delete \
+    && find /opt/rs-track -type d -exec chmod 755 {} + \
+    && find /opt/rs-track -type f -exec chmod 644 {} +
+
+ENV PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+EXPOSE 8446
+ENTRYPOINT ["python3", "-u", "/opt/rs-track/service.py"]
+CMD ["--pages"]

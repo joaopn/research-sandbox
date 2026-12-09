@@ -46,6 +46,9 @@ services:
       # project network and must keep its default route on rs-sandbox.
       rs-sandbox:
         gw_priority: 1
+      # The Research viewer's network (no gateway: internal), shared with
+      # the viewer alone.
+      rs-research-front: {}
     ports:
       # WEBUI_PORT is the *host* port; container always listens on 7777
       # internally (matches EXPOSE in webui/Dockerfile). WEBUI_BIND also
@@ -101,6 +104,24 @@ services:
       - ${RS_BROKER_DIR:-${HOME}/.research-sandbox/run}:/run/rs-broker:ro
     restart: unless-stopped
 
+  research-viewer:
+    # The lab type's Research page, served apart from the projects for every
+    # lab project: only the page's files, no record, no mount. Brought up by
+    # every path that brings the webui up (`research webui start`, the
+    # in-place recreate, `research start`), its image built by the image
+    # fleet (`_build_images`, from agent/Dockerfile.research-viewer), never
+    # by compose. Reached only by the webui, on a network the two share and
+    # nothing else joins; NOT on rs-sandbox (it has no login of its own).
+    profiles: ["webui"]
+    image: rs-research-viewer:latest
+    container_name: rs-research-viewer
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      - rs-research-front
+    restart: unless-stopped
+
 
 volumes:
   rs-router-rules:
@@ -115,6 +136,12 @@ volumes:
   # chowns this volume by name before every `up` on uid≠1000 hosts.
   rs-webui-state:
     name: rs-webui-state
+  # One folder per stopped lab project, each holding the socket file of that
+  # project's reader (which mounts only its own folder); the webui is to
+  # mount it whole, read-only. The broker also creates it by this name when
+  # a reader is asked for first.
+  rs-track-readers:
+    name: rs-track-readers
 
 networks:
   # Shared infrastructure network: has internet via Docker gateway.
@@ -127,3 +154,10 @@ networks:
   rs-sandbox:
     name: rs-sandbox
     driver: bridge
+  # The Research viewer's network: the viewer and the webui only, internal
+  # (no gateway, no way out). Made by compose by name, never through
+  # network_create_args.
+  rs-research-front:
+    name: rs-research-front
+    driver: bridge
+    internal: true

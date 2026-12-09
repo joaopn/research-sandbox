@@ -17,8 +17,12 @@ those files only through `runtimes.py`.
 Raising a finding starts its checks (checks.py: the list, how each is started and read, and the mark's rule): each
 runs as a process of its own, the service waits for it on a thread and records its outcome and the finding's mark.
 
+The same file runs outside the projects too, from RS's image rs-research-viewer: `--pages` serves only the Research
+page's files, for every project (the shared viewer); `--reader` serves the reads of a stopped project's record from a
+copy RS's host streamed into it (`--reader-load`), and nothing else (`ReaderService`).
+
 Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host HOST] [--port PORT] [--record FILE]
-[--workspace DIR]`.
+[--workspace DIR]`, or with `--pages`, `--reader --socket FILE`, `--reader-load --max-bytes N` or `--reader-state`.
 """
 import argparse
 import hashlib
@@ -30,11 +34,13 @@ import os
 import queue
 import re
 import shlex
+import shutil
 import signal
 import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import threading
 import traceback
 import urllib.parse
@@ -46,7 +52,7 @@ from pathlib import Path
 import checks
 import skills
 from runtimes import READERS, Incomplete, Unreadable, open_regular
-from store import DATA_DIR, Refused, Store, now
+from store import DATA_DIR, ReadCopy, Refused, Store, now
 
 # ------------------------------------------------------------------ exit codes (shared with the command)
 
@@ -3592,18 +3598,23 @@ class Service:
             elif packing != 'none':
                 raise ValueError('a session record packed as %r' % packing)
             answer['entries'] = reader.entries(io.BytesIO(content), places)
-        elif not path:
-            answer['unread'] = 'The runtime has not named a file for this record yet, and none was saved.'
         else:
-            try:
-                with open_regular(path) as f:
-                    answer['entries'] = reader.entries(f, places)
-            except FileNotFoundError:
-                answer['unread'] = ('The runtime\'s file of this record (%s) is not there, and no record of it '
-                                    'was saved after its end.' % path)
-            except Unreadable as e:
-                answer['unread'] = e.sentence
+            answer['entries'], answer['unread'] = self._from_file(reader, path, places)
         return answer
+
+    def _from_file(self, reader, path, places):
+        """(the entries, the sentence why there are none or None) of a record that was not saved after its end, read
+        from the runtime's own file."""
+        if not path:
+            return [], 'The runtime has not named a file for this record yet, and none was saved.'
+        try:
+            with open_regular(path) as f:
+                return reader.entries(f, places), None
+        except FileNotFoundError:
+            return [], ('The runtime\'s file of this record (%s) is not there, and no record of it was saved after its '
+                        'end.' % path)
+        except Unreadable as e:
+            return [], e.sentence
 
     def _resume(self, w):
         """(the command that resumes a session, None) or (None, the sentence why there is none)."""
@@ -3643,9 +3654,134 @@ class Service:
         self.checker.look()
 
 
+# ------------------------------------------------------------------ the read-only reader of a stopped project's record
+#
+# A stopped project's record is read by a reader of its own (`--reader`): the same image as the shared viewer, with
+# no network, started by RS's host for that project. The host walks to the project's record without following a
+# link and streams its two files into the reader (`--reader-load`); the reader keeps them in its own memory-backed
+# folder and serves the page's reads of that copy through a socket file in its own folder of a volume, which only
+# the web UI mounts whole. It reads the record and nothing else: no session's file, no check's folder, no process.
+
+READER_STOPPED = 'This project is stopped: start it to act on its record.'
+READER_NOT_SAVED = "This session's chat is not in the record while the project is stopped."
+READER_NO_OPEN = 'This project is stopped: start it to open or resume this session.'
+READER_LOADING = 'The record is being read; ask again in a moment.'
+READER_INCOMING = 'incoming'        # the copy's folder while its files arrive and are checked
+READER_RECORD = 'record'            # the same folder once the copy is complete and was read
+READER_REFUSED = 'refused'          # the sentence why the copy is not read, when it is not
+RECORD_FILES = ('track.sqlite', 'track.sqlite-wal')     # the copy: the record and its write-ahead log, when it had one
+READER_LOAD_TROUBLE = 'The copy of the record did not arrive as RS sends it, so it was not kept.'
+READER_LOAD_FAILED = 'The reader hit an error of its own while it read the copy of the record, so it was not kept.'
+# The reader's socket answers anyone who can reach its file. Only two can: the reader, whose folder of the volume
+# it is, and the web UI, which mounts the whole volume read-only and runs as the operator's uid, a uid the reader
+# cannot know. So the socket is open to every uid (a socket file's write bit is what connecting needs), and what
+# keeps others out is that no other container mounts the volume.
+READER_SOCKET_MODE = 0o666
+
+
+class ReaderService(Service):
+    """The read code of `Service` over a copy of a stopped project's record (`store.ReadCopy`), without its side
+    effects: no saver, checker or wake folder, no look at the start; no session can be opened or resumed; a chat only
+    from the records saved in the record; `live` false; every call answered "stopped" (`Handler.do_POST`)."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def _openable(self, workers):
+        for w in workers:
+            if w['mode'] == 'session':
+                w['can_open'], w['no_open'] = False, READER_NO_OPEN
+
+    def _resume(self, w):
+        return None, READER_NO_OPEN
+
+    def _from_file(self, reader, path, places):
+        return [], READER_NOT_SAVED       # the runtime's file is never opened: its name is the record's, not RS's
+
+    def _meta(self, point):
+        return dict(super()._meta(point), live=False)
+
+
+def _write_new(path, text):
+    """`text` into a new file at `path`, whole: written under a temporary name and renamed."""
+    part = path.with_name('.' + path.name + '.part')
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with open(fd, 'w') as f:
+        f.write(text)
+    os.rename(part, path)
+
+
+def reader_load(folder, limit, stream):
+    """`--reader-load`: read the record's copy from `stream` (a tar stream, as RS's host sends it) into `folder`,
+    the reader's memory-backed folder: the two files of `RECORD_FILES` (the first one required), regular files only,
+    together at most `limit` bytes, and nothing else. The files go into `incoming/`, are read as a record there and,
+    when that read succeeds, the folder is renamed `record/`; when the record is refused, the sentence why goes into
+    `refused` and is printed. Returns the exit code: EXIT_DONE, EXIT_REFUSED (the record refused: the reader answers
+    that sentence) or EXIT_FAILED (the stream was not RS's, a load ran here already, or the check of the copy failed with an error of
+    its own: nothing kept, no `refused` file)."""
+    folder = Path(folder)
+    incoming = folder / READER_INCOMING
+    try:
+        os.mkdir(incoming, 0o700)
+    except FileExistsError:
+        print('A copy of the record was loaded into this reader already.', file=sys.stderr)
+        return EXIT_FAILED
+    seen, total = [], 0
+    try:
+        with tarfile.open(fileobj=stream, mode='r|') as tf:
+            for m in tf:
+                total += m.size
+                if m.name not in RECORD_FILES or m.name in seen or not m.isreg() or total > limit:
+                    print(READER_LOAD_TROUBLE, file=sys.stderr)
+                    return EXIT_FAILED
+                seen.append(m.name)
+                fd = os.open(incoming / m.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with open(fd, 'wb') as out:
+                    shutil.copyfileobj(tf.extractfile(m), out)
+    except (tarfile.TarError, OSError):
+        print(READER_LOAD_TROUBLE, file=sys.stderr)
+        return EXIT_FAILED
+    if RECORD_FILES[0] not in seen:
+        print(READER_LOAD_TROUBLE, file=sys.stderr)
+        return EXIT_FAILED
+    try:
+        ReadCopy(incoming).close()
+    except Refused as e:
+        _write_new(folder / READER_REFUSED, e.sentence)
+        print(e.sentence)
+        return EXIT_REFUSED
+    except Exception:
+        # Not a refusal of the record: nothing is kept and no `refused` file is written, so the reader's state stays
+        # "loading" and RS's host ends it. The traceback is for whoever runs this by hand: RS's host never relays it.
+        traceback.print_exc()
+        print(READER_LOAD_FAILED, file=sys.stderr)
+        return EXIT_FAILED
+    os.rename(incoming, folder / READER_RECORD)
+    return EXIT_DONE
+
+
+def reader_state(folder):
+    """`--reader-state`: what the reader's copy is, as one JSON line: {"state": "loaded"}, {"state": "refused",
+    "sentence": ...} or {"state": "loading"} (no copy yet, or one that did not arrive whole)."""
+    folder = Path(folder)
+    if (folder / READER_RECORD).is_dir():
+        return {'state': 'loaded'}
+    try:
+        return {'state': 'refused', 'sentence': (folder / READER_REFUSED).read_text()}
+    except FileNotFoundError:
+        return {'state': 'loading'}
+
+
+# What the service is started as (`main`): the project's own service, the shared viewer of the page's files, or the
+# read-only reader of a stopped project's record.
+SERVICE, PAGES, READER = 'service', 'pages', 'reader'
+PAGES_NO_READ = ("The Research page's files are served here; its record is read from the project's own tracking "
+                 'service.')
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if self.path not in (CALL_PATH, EVENT_PATH):
+        if self.server.mode == PAGES or self.path not in (CALL_PATH, EVENT_PATH):
             return self._not_found()
         body = read_body(self.rfile, self.headers)      # before anything is decided or run
         if not self.server.begin_call():
@@ -3654,8 +3790,13 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         try:
-            # An event counts as a call in progress: the service's end waits for its answer too.
-            answer = self.server.service.post(self.path, self.client_address[0], self.headers, body)
+            # An event counts as a call in progress: the service's end waits for its answer too. A reader serves no
+            # call and no event, whoever sends it: its answer has the service's shape, so the page and the command
+            # show its sentence as they show a refusal.
+            if self.server.mode == READER:
+                answer = _answer(EXIT_REFUSED, READER_STOPPED)
+            else:
+                answer = self.server.service.post(self.path, self.client_address[0], self.headers, body)
             out = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -3677,6 +3818,8 @@ class _Handler(BaseHTTPRequestHandler):
         knows; nothing of it is ever joined to a folder."""
         path, _, query = self.path.partition('?')
         if path.startswith(API_PREFIX):
+            if self.server.mode == PAGES:
+                return self._json(404, {'error': PAGES_NO_READ})
             return self._read(path[len(API_PREFIX):], query)
         f = self.server.web.get(INDEX if path == '/' else path[1:]) if path.startswith('/') else None
         try:
@@ -3688,7 +3831,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, body, WEB_TYPES[f.suffix], 'no-cache')
 
     def _read(self, address, query):
-        service = self.server.service
+        try:
+            service = self.server.reading()
+        except ReadRefused as e:
+            return self._json(e.status, {'error': e.sentence})
         if address == 'record':
             serve = service.read_record
         elif address == 'changes':
@@ -3739,6 +3885,9 @@ class _Handler(BaseHTTPRequestHandler):
     def log_request(self, code='-', size='-'):
         pass        # one line per call would bury the errors in the log
 
+    def address_string(self):
+        return self.client_address[0] if self.client_address else 'the socket'   # a socket file's peer has no address
+
 
 class _Server(ThreadingHTTPServer):
     # A connection that is open and silent must not hold up the end, so the handler threads are not waited for;
@@ -3748,12 +3897,40 @@ class _Server(ThreadingHTTPServer):
     # arrive together (agents and their helpers calling at once); the system's own maximum bounds it instead.
     request_queue_size = socket.SOMAXCONN
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, mode=SERVICE, copy=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._calls = threading.Condition()
         self._in_progress = 0           # calls whose body was read and whose answer is not written yet
         self._ending = False
-        self.web = web_files()          # the page's files, read once: {name: path}
+        self.mode = mode
+        # the page's files, read once: {name: path}; a reader serves none (the viewer does)
+        self.web = {} if mode == READER else web_files()
+        self.service = None             # the project's service (set by `main`), or a reader's once its copy is read
+        self._copy = copy               # a reader's memory-backed folder (`reader_load` fills it)
+        self._refused = None            # a reader's sentence why its copy is not read
+        self._loading = threading.Lock()
+
+    def reading(self):
+        """The service that answers a read. A reader's is made at the first read after its copy is complete, from the
+        copy (`ReadCopy`); until then the read is answered "being read" (503), and a copy that is refused is answered
+        with the sentence why (422), at every read."""
+        if self.service is not None or self.mode != READER:
+            return self.service
+        with self._loading:
+            if self.service is None and self._refused is None:
+                state = reader_state(self._copy)
+                if state['state'] == 'loading':
+                    raise ReadRefused(503, READER_LOADING)
+                if state['state'] == 'refused':
+                    self._refused = state['sentence']
+                else:
+                    try:
+                        self.service = ReaderService(ReadCopy(Path(self._copy) / READER_RECORD))
+                    except Refused as e:
+                        self._refused = e.sentence
+            if self._refused is not None:
+                raise ReadRefused(422, self._refused)
+            return self.service
 
     def begin_call(self):
         """Count a call whose body was read as in progress; False when the end has begun (it is not served)."""
@@ -3776,18 +3953,82 @@ class _Server(ThreadingHTTPServer):
             self._calls.wait_for(lambda: self._in_progress == 0)
 
 
+class _SocketServer(_Server):
+    """The reader's server: the same, on a socket file (it has no network)."""
+    address_family = socket.AF_UNIX
+
+    def server_bind(self):
+        # The file a reader that ended before left behind is its own: removed by its name, then bound again.
+        try:
+            os.unlink(self.server_address)
+        except FileNotFoundError:
+            pass
+        self.socket.bind(self.server_address)
+        os.chmod(self.server_address, READER_SOCKET_MODE)
+        self.server_name, self.server_port = 'reader', 0
+
+
+def _serve(server, stop):
+    """Serve until SIGTERM (or `stop` set); then answer the calls in progress and close."""
+    signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
+    serving = threading.Thread(target=server.serve_forever)
+    serving.start()
+    where = server.server_address
+    print('%s listening on %s' % ({SERVICE: 'tracking service', PAGES: "the Research page's files",
+                                   READER: 'record reader'}[server.mode],
+                                  where if isinstance(where, str) else '%s:%d' % where[:2]), flush=True)
+    stop.wait()
+    server.shutdown()           # no new connections
+    serving.join()
+    server.finish_calls()       # waits for the calls in progress; a call that arrives later is answered 503
+    server.server_close()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description='The research tracking service.')
-    p.add_argument('--data-dir', default=DATA_DIR, help='the folder of the database (default: %(default)s)')
+    p.add_argument('--data-dir', default=DATA_DIR, help='the folder of the database (default: %(default)s); a '
+                                                       "reader's: the memory-backed folder its copy is loaded into")
     p.add_argument('--host', default=HOST, help='the address to listen on (default: %(default)s)')
     p.add_argument('--port', type=int, default=PORT, help='the port to listen on; 0 picks a free one (default: %(default)s)')
     p.add_argument('--record', default=RECORD, help="the project's record, read for its planner switch at each call "
                                                     'that depends on it (default: %(default)s)')
     p.add_argument('--workspace', default=WORKSPACE, help="the workspace's top folder, where a finding's checks run "
                                                           '(default: %(default)s)')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--pages', action='store_true', help="serve only the Research page's files, for every project "
+                                                           '(the shared viewer): no record, no read, no call')
+    mode.add_argument('--reader', action='store_true', help="serve the reads of a stopped project's record from the "
+                                                            'copy loaded into --data-dir, on the socket file --socket; '
+                                                            'no page file, no call')
+    mode.add_argument('--reader-load', action='store_true', help="load the record's copy, a tar stream on standard "
+                                                                 'input, into a reader\'s --data-dir (at most '
+                                                                 '--max-bytes), and check it')
+    mode.add_argument('--reader-state', action='store_true', help="print what a reader's copy in --data-dir is")
+    p.add_argument('--socket', help='the socket file a reader listens on')
+    p.add_argument('--max-bytes', type=int, help="the most bytes a reader's copy may hold, its two files together")
     a = p.parse_args(argv)
     # Absolute once, before any path is derived from it: a check's run starts in another folder.
     a.data_dir = os.path.abspath(a.data_dir)
+    if a.reader_load:
+        if a.max_bytes is None:
+            p.error('--reader-load takes --max-bytes')
+        return reader_load(a.data_dir, a.max_bytes, sys.stdin.buffer)
+    if a.reader_state:
+        print(json.dumps(reader_state(a.data_dir)))
+        return EXIT_DONE
+    if a.pages:
+        _serve(_Server((a.host, a.port), _Handler, mode=PAGES), threading.Event())
+        return EXIT_DONE
+    if a.reader:
+        if not a.socket:
+            p.error('--reader takes --socket')
+        server = _SocketServer(a.socket, _Handler, mode=READER, copy=a.data_dir)
+        try:
+            _serve(server, threading.Event())
+        finally:
+            if server.service is not None:
+                server.service.store.close()
+        return EXIT_DONE
     try:
         store = Store(a.data_dir)
     except Refused as e:
@@ -3798,21 +4039,12 @@ def main(argv=None):
         stop = threading.Event()
         server.service = Service(store, restart=stop.set, record=a.record, workspace=a.workspace)
         server.service.look()       # before the first call: what ended while the service was not running
-        signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
-        serving = threading.Thread(target=server.serve_forever)
-        serving.start()
-        print('tracking service listening on %s:%d' % server.server_address[:2], flush=True)
-        stop.wait()
-        server.shutdown()           # no new connections
-        serving.join()
-        server.finish_calls()       # waits for the calls in progress; a call that arrives later is answered 503
-        server.server_close()
+        _serve(server, stop)
         server.service.saver.stop()     # finishes the save in progress; the look saves the others at the next start
         server.service.checker.stop()   # records nothing more; a running check keeps running, the next start looks
     finally:
         store.close()
     return EXIT_DONE
-
 
 if __name__ == '__main__':
     sys.exit(main())

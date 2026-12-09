@@ -211,6 +211,8 @@ def cmd_start(args: argparse.Namespace) -> None:
     # the installation's pinned images (data kept). Never blocks the fleet: a
     # failure warns.
     rscore.resume_aldine_with_fleet()
+    # The Research viewer, whenever the browser UI is there. A failure warns.
+    rscore.resume_research_viewer_with_fleet(rebuild=args.rebuild)
     # The search service, only when the operator turned it on: rebuilt from
     # this tree (cached), re-created when its code or pins changed (the staged
     # images are kept), its route re-injected. A failure warns.
@@ -267,6 +269,8 @@ def cmd_stop(_: argparse.Namespace) -> None:
     # already coming apart.
     if not _stop_infra_container(WEBUI_CONTAINER):
         failed.append(WEBUI_CONTAINER)
+    if not _stop_infra_container(rscore.RESEARCH_VIEWER_CONTAINER):
+        failed.append(rscore.RESEARCH_VIEWER_CONTAINER)
     failed += _stop_shared_mcps()
     failed += _stop_mcp_run_servers()
     if not _stop_infra_container(rscore.MCP_GATEWAY_CONTAINER):
@@ -2577,6 +2581,7 @@ def cmd_webui(args: argparse.Namespace) -> None:
 
         if not rebuild and container_running(WEBUI_CONTAINER):
             wire_webui_to_projects()
+            rscore.research_viewer_start()
             print(f"webui already running at https://{bind}:{port}")
             return
         if rscore._container_present(WEBUI_CONTAINER):
@@ -2594,11 +2599,19 @@ def cmd_webui(args: argparse.Namespace) -> None:
         print(f"starting webui (bind {bind}:{port})...")
         docker_compose("--profile", "webui", "up", "-d", "webui")
         wire_webui_to_projects()
+        # The Research viewer beside it (its image built first when missing);
+        # a failure warns, after the wiring above.
+        rscore.research_viewer_start()
         print(f"webui:  https://{bind}:{port}")
         print(f"  (self-signed cert — your browser will warn on first visit; click through)")
         return
 
     if action == "stop":
+        # The Research viewer goes down with the web interface (stopped, not
+        # removed; the web interface's next start brings it back). One that
+        # will not stop warns (the helper says why) and the web interface
+        # still goes down.
+        rscore._stop_infra_container(rscore.RESEARCH_VIEWER_CONTAINER)
         if not rscore._container_present(WEBUI_CONTAINER):
             print("webui not running.")
             return
