@@ -23,6 +23,7 @@ Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host 
 import argparse
 import hashlib
 import io
+import ipaddress
 import json
 import mimetypes
 import os
@@ -493,11 +494,15 @@ class Verb:
     never is). The verbs that only read, and those that take or give back, say False.
     `reads`: the verb only reads the record, so a call from a check of a finding (which records nothing and changes
     nothing) is served; every other verb is refused to a check.
+    `button`: a button of the Research tab sends the verb, so a browser may send it; no other verb is served to a
+    browser. `button_options`: the options and switches the button gives (any other is refused to a browser); the
+    words in their places are the button's own, one value each.
     """
 
-    def __init__(self, name, args, who, fn, help, *, holds=True, reads=False):
+    def __init__(self, name, args, who, fn, help, *, holds=True, reads=False, button=False, button_options=()):
         self.name, self.args, self.who, self.fn, self.help = name, args, who, fn, help
         self.holds, self.reads = holds, reads
+        self.button, self.button_options = button, button_options
 
 
 class WrongWords(Exception):
@@ -1011,9 +1016,32 @@ def v_answer(ctx, a):
             raise Refused('%d names no option of %s: its options are numbered 1 to %d (rs-track show %s lists them).'
                           % (n, a['handle'], count, a['handle']))
     note = a.get('note', '')
-    s.edit(ctx.me, p['id'], 'chosen', a['options'], verb=ANSWERED, note=note)
-    n = s.edit(ctx.me, p['id'], 'state', DECISION_ANSWERED, verb=ANSWERED, note=note)
+    # The session that asked, or the latest that continues it. An answer by anyone else is done for that session: its
+    # events name it as their session, so they show in its "what others changed" wherever it works now (as a check's
+    # outcome does for the session that raised the finding), and it is woken once the answer is kept.
+    chain = asker_chain(s, p['id'])
+    asker = s.worker(chain[-1]) if chain and (ctx.session is None or ctx.session['id'] not in chain) else None
+    for_session = asker['id'] if asker else None
+    s.edit(ctx.me, p['id'], 'chosen', a['options'], verb=ANSWERED, note=note, session_id=for_session)
+    n = s.edit(ctx.me, p['id'], 'state', DECISION_ANSWERED, verb=ANSWERED, note=note, session_id=for_session)
+    if asker:
+        ctx.after.append(lambda: ctx.service.wake(asker, n))
     return '%s answered: option %s (version %d).' % (a['handle'], ', '.join(map(str, a['options'])), n), None
+
+
+def asker_chain(store, decision_id):
+    """The session that asked a decision (the session of its recording) and the sessions that continue it, oldest
+    first: each later row names the one before as the session it continues (`continues_id`, the same agent process
+    under a new session id), the latest started when several do. Empty for a decision no session recorded."""
+    recorded = store.events('recorded', work_id=decision_id)
+    if not recorded or recorded[0]['session_id'] is None:
+        return []
+    chain, sessions = [recorded[0]['session_id']], [w for w in store.tracked_workers() if w['mode'] == 'session']
+    while True:
+        later = [w['id'] for w in sessions if w['continues_id'] == chain[-1] and w['id'] not in chain]
+        if not later:
+            return chain
+        chain.append(later[-1])
 
 
 SEARCH_FILTERS = ('type', 'kind', 'state', 'level', 'tag', 'question')
@@ -1779,17 +1807,18 @@ VERBS = [
         HANDLE,
         REASON,
         Arg('dropped', SWITCH, 'the question is dropped rather than answered'),
-    ], ANYONE, v_close, 'Close a question, or drop it.'),
+    ], ANYONE, v_close, 'Close a question, or drop it.', button=True, button_options=('reason', 'dropped')),
     Verb('raise', [
         HANDLE,
         Arg('rerun', OPTION, 'the command that produces the finding again (needed unless it has one)', meta='command'),
-    ], (SESSION, USER), v_raise, 'Make a finding major.'),
-    Verb('lower', [HANDLE, Arg('reason', OPTION, 'why', meta='text')], (SESSION, USER), v_lower, 'Make a finding minor.'),
+    ], (SESSION, USER), v_raise, 'Make a finding major.', button=True),
+    Verb('lower', [HANDLE, Arg('reason', OPTION, 'why', meta='text')], (SESSION, USER), v_lower, 'Make a finding minor.',
+         button=True),
     Verb('answer', [
         HANDLE,
         Arg('options', WORDS, 'the number of each option chosen', required=True, type=int, meta='n'),
         Arg('note', OPTION, 'what the user said with the choice', meta='text'),
-    ], (SESSION, USER), v_answer, "Record the user's choice on a decision."),
+    ], (SESSION, USER), v_answer, "Record the user's choice on a decision.", button=True),
     Verb('search', [
         Arg('type', OPTION, 'only pieces of this type', meta='type'),
         Arg('kind', OPTION, 'only pieces of this kind', meta='kind'),
@@ -1808,7 +1837,7 @@ VERBS = [
     ], ANYONE, v_restore, 'Put an earlier version of a text back.'),
     Verb('news', [], ANYONE, v_news, 'Print only what others changed since your last call.', holds=False,
          reads=True),
-    Verb('backup', [], ANYONE, v_backup, 'Write a copy of the record.', holds=False),
+    Verb('backup', [], ANYONE, v_backup, 'Write a copy of the record.', holds=False, button=True),
     Verb('restart', [], ANYONE, v_restart, 'Restart the tracking service; the same record is served again.', holds=False),
     Verb('help', [Arg('verb', WORDS, 'a verb', meta='verb')], ANYONE, v_help, 'Show this text, or the words of one verb.',
          holds=False, reads=True),
@@ -2141,7 +2170,24 @@ def _change_line(store, e):
         if e['verb'] == CHECKED and e['field'] in CHECKED_VALUE_FIELDS and e['after'] is not None:
             value = checks.single_line(str(e['after']))
             line += ': ' + ('"%s"' % value if e['field'] == 'mark_reason' else value)
+        elif e['verb'] == ANSWERED and e['field'] == 'chosen' and e['after']:
+            line += ': "%s"' % chosen_words(store.piece(e['work_id'])['data']['options'], e['after'])
     return line + ' by %s' % actor_words(store, e['actor_id'])
+
+
+# The mark that ends an answer's line cut at the length of a mark's line of reason (`checks.MARK_REASON_MAX_CHARS`):
+# an option's text is the session's own one or two sentences, so the same bound keeps the line short in `rs-track
+# news` and leaves what was chosen readable.
+CHOSEN_CUT = ' [cut; rs-track show on the decision gives its options whole]'
+
+
+def chosen_words(options, chosen):
+    """What an answer chose, on one line: the text of each chosen option (numbered from 1), cut to the length of a
+    mark's line of reason."""
+    text = checks.single_line('; '.join(options[n - 1]['text'] for n in chosen if 1 <= n <= len(options)))
+    if len(text) <= checks.MARK_REASON_MAX_CHARS:
+        return text
+    return text[:checks.MARK_REASON_MAX_CHARS - len(CHOSEN_CUT)].rstrip() + CHOSEN_CUT
 
 
 FAILED_TEXT = ('The tracking service hit an error of its own, and nothing of this call was kept. '
@@ -2554,6 +2600,97 @@ class Checker:
         self._thread.join()
 
 
+# ------------------------------------------------------------------ a browser's request
+
+# Whose request is whose, and what a browser may send: `Service.post`. The headers it reads and its refusals:
+ORIGIN_HEADER = 'Origin'
+FETCH_SITE_HEADER = 'Sec-Fetch-Site'
+SAME_ORIGIN = 'same-origin'
+JSON_MEDIA_TYPE = 'application/json'
+CHUNKED = 'chunked'
+CHUNK_SIZE = re.compile(rb'[0-9A-Fa-f]+')      # a chunk's size: hexadecimal digits, nothing else
+BODY_UNREADABLE = ('The body of this request could not be read (a transfer coding other than chunked, a chunk size '
+                   'that is not a number, or a body cut short), so nothing was run.')
+BROWSER_EVENT = ("An event of a session or helper comes only from inside the project's container, and this one came "
+                 'from a browser, so it was not recorded: sessions started in the project\'s terminal send their own.')
+BROWSER_NOT_SAME_ORIGIN = ('This request came from a browser without its word that it comes from the Research tab\'s own '
+                           'page (%s: %s), so nothing was run. Either it did not come from the Research tab\'s page, '
+                           'or the page was not opened over https (a browser says where a request comes from only '
+                           "there): open the Research tab over https and press the button again, or give the command "
+                           "in the project's terminal." % (FETCH_SITE_HEADER, SAME_ORIGIN))
+BROWSER_NOT_JSON = ('This request came from a browser without the type the Research tab\'s buttons send (Content-Type: '
+                    "%s), so nothing was run: press the button in the Research tab, or give the command in the "
+                    "project's terminal." % JSON_MEDIA_TYPE)
+BROWSER_BODY = ('This request came from a browser with more than the words of a verb (a browser may not name a '
+                'session, a folder or a process), so nothing was run: press the button in the Research tab, or give '
+                "the command in the project's terminal.")
+BROWSER_NO_BUTTON = ("These words name no verb a button of the Research tab sends, so a browser may not send them and "
+                     "nothing was run: give the command in the project's terminal.")
+BROWSER_VERB = ("`rs-track %s` is not sent by any button of the Research tab, so a browser may not send it and nothing "
+                "was run: give it in the project's terminal.")
+BROWSER_FORM = ("`rs-track %s` was sent from a browser with %s, which its button in the Research tab never sends, so "
+                "nothing was run: give it that way in the project's terminal.")
+
+
+def from_container(address):
+    """Whether a request's peer address is the container's own (a loopback address, also as IPv4 in IPv6)."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    mapped = getattr(ip, 'ipv4_mapped', None)
+    return ip.is_loopback or (mapped is not None and mapped.is_loopback)
+
+
+def read_body(rfile, headers):
+    """A request's body as HTTP/1.1 frames it, as bytes; None when it cannot be read. With `Transfer-Encoding: chunked`
+    (in any case; it wins over a Content-Length, as HTTP/1.1 has it) the chunks are read up to the last one, of size 0
+    (a chunk's extensions ignored), then the trailers up to their empty line, read and ignored; another transfer
+    coding, a chunk size that is not hexadecimal digits, a chunk not ended by its line end or a body cut short is None.
+    The web UI's forward passes a body on that way, without its length. Else the body is read by its Content-Length
+    (none: an empty body; a length that is not a number: an empty body, which gets the wrong-shape answer). Every
+    connection is closed after its answer (the handler speaks HTTP/1.0), so no unread byte is left for another request."""
+    codings = headers.get_all('Transfer-Encoding')
+    if codings:
+        if ','.join(codings).strip().lower() != CHUNKED:
+            return None
+        chunks = []
+        while True:
+            line = rfile.readline()
+            size = line.split(b';', 1)[0].strip()
+            if not line.endswith(b'\n') or not CHUNK_SIZE.fullmatch(size) or int(size, 16) > sys.maxsize:
+                return None
+            size = int(size, 16)
+            if size == 0:
+                break
+            chunks.append(rfile.read(size))
+            if len(chunks[-1]) != size or rfile.readline() not in (b'\r\n', b'\n'):
+                return None
+        while True:
+            line = rfile.readline()
+            if not line.endswith(b'\n'):
+                return None
+            if line in (b'\r\n', b'\n'):
+                return b''.join(chunks)
+    try:
+        length = int(headers.get('Content-Length') or 0)
+    except ValueError:
+        length = None
+    if length is not None and not 0 <= length <= sys.maxsize:
+        length = None       # a length no read can take is treated as one that is not a number
+    return rfile.read(length) if length is not None else b''
+
+
+def browser_form(verb, args):
+    """Refuse a browser's call of a button's verb in a form its button never sends: an option or switch the button
+    does not give, or other than one value in a place that takes several."""
+    for a in verb.args:
+        if a.kind in (OPTION, SWITCH) and a.name in args and a.name not in verb.button_options:
+            raise Refused(BROWSER_FORM % (verb.name, '--' + a.name))
+        if a.kind == WORDS and len(args.get(a.name, ())) != 1:
+            raise Refused(BROWSER_FORM % (verb.name, 'other than one <%s>' % a.meta))
+
+
 class Service:
     """Serves calls: works out who is calling, parses the words, runs the verb in one transaction, adds the tail.
 
@@ -2776,17 +2913,23 @@ class Service:
             return None
         return session['holds_id'] or session['scope_id']
 
-    def call(self, words, cwd=None, env=None, pid=None):
-        """One call: returns the answer as a dict (exit, text, handle, changes). `pid` is the command's process."""
+    def call(self, words, cwd=None, env=None, pid=None, browser=False):
+        """One call: returns the answer as a dict (exit, text, handle, changes). `pid` is the command's process.
+        `browser`: the call is a button's in the Research tab: the user's, served only for a button's verb in its
+        button's form, and quiet (see `post`)."""
         try:
             # A call from a check is the user's, and reads only: whatever session variables it carries (a re-run that
             # starts an agent), it is told before any row is looked up or added.
             marked = bool((env or {}).get(checks.CHECK_MARKER))
             worker = self.store.user() if marked else self.caller(env)
             verb = find_verb(words) if words else find_verb(['help'])
+            if browser and (verb is None or not verb.button):
+                raise Refused(BROWSER_NO_BUTTON if verb is None else BROWSER_VERB % verb.name)
             if verb is None:
                 raise WrongWords('There is no verb "%s".' % ' '.join(words[:2]))
             args = parse(verb, words[len(verb.name.split()):] if words else [])
+            if browser:
+                browser_form(verb, args)
             role = ROLE_OF_MODE[worker['mode']]
             if marked and not verb.reads:
                 raise Refused('This call comes from a check of a finding (%s is set), and a check records nothing: '
@@ -2805,8 +2948,10 @@ class Service:
                 ctx = Ctx(self.store, self.store.worker(worker['id']), cwd, self.restart, service=self, agent=agent,
                           no_agent=no_agent, env=env)
                 self._check_hold(ctx, verb)
-                # A check's call reads for the check: it moves nobody's "what others changed" mark.
-                ctx.quiet = marked
+                # A check's call reads for the check: it moves nobody's "what others changed" mark. A button's call
+                # is the user's but not their terminal's: the page shows what changed itself, so the mark the user's
+                # terminal calls share stays where it was and the answer has no tail.
+                ctx.quiet = marked or browser
                 seen = self.store.worker(ctx.me)['seen_event']
                 text, handle = verb.fn(ctx, args)
                 # A session also sees what was done for it wherever it is (a check of a finding it raised in a
@@ -2858,6 +3003,43 @@ class Service:
                                              '(a list of texts) and, optionally, "cwd" (a text), "pid" (a number) and '
                                              '"env" (texts by name). Use rs-track.')
         return self.call(req['words'], req.get('cwd'), req.get('env'), req.get('pid'))
+
+    def post(self, path, peer, headers, body):
+        """One `POST` to `path` (/call or /event) from `peer` (its address), with its `headers` and its `body` read
+        already (bytes; None when it could not be read, see `read_body`): the answer as a dict. A body that could not
+        be read is refused, whoever sent it.
+
+        Whose request it is. The container's own (the command, the hooks, a check's run: Python programs that send
+        neither header below) only when its peer is a loopback address AND it carries neither an Origin nor a
+        Sec-Fetch-Site header (any value, empty included): served as before, a call or an event. Any other is a
+        browser's, whatever its peer: through the web UI's forward of the Research tab (another peer), or relayed by
+        the project's editor, which passes a page's request on to this port from loopback with the page's headers.
+
+        What a browser may send. The forward and the editor check only the sign-in cookie, which the browser also
+        sends with a request a page on another port of the same host makes, so: an event is refused; a call is served,
+        as a button's (the user's, quiet), only when the browser says it comes from the Research tab's own page
+        (Sec-Fetch-Site: same-origin), declares JSON (Content-Type: the media type, whatever its parameters) and sends
+        a verb's words alone (no session, folder or process), and only for a verb and form a button of the tab sends.
+        A page of another origin can send neither of the first two: a JSON body makes the browser ask first, without
+        the cookie, and the forward refuses that. Nothing of a refused request is run."""
+        if body is None:
+            return _answer(EXIT_REFUSED, BODY_UNREADABLE)
+        if from_container(peer) and headers.get(ORIGIN_HEADER) is None and headers.get(FETCH_SITE_HEADER) is None:
+            return (self.call_body if path == CALL_PATH else self.event_body)(body)
+        if path == EVENT_PATH:
+            return _answer(EXIT_REFUSED, BROWSER_EVENT)
+        if headers.get(FETCH_SITE_HEADER) != SAME_ORIGIN:
+            return _answer(EXIT_REFUSED, BROWSER_NOT_SAME_ORIGIN)
+        if (headers.get('Content-Type') or '').split(';')[0].strip().lower() != JSON_MEDIA_TYPE:
+            return _answer(EXIT_REFUSED, BROWSER_NOT_JSON)
+        try:
+            req = json.loads(body)
+        except (ValueError, RecursionError):
+            req = None
+        if not (isinstance(req, dict) and set(req) == {'words'} and isinstance(req['words'], list)
+                and all(isinstance(w, str) for w in req['words'])):
+            return _answer(EXIT_REFUSED, BROWSER_BODY)
+        return self.call(req['words'], browser=True)
 
     # -------------------------------------------------------------- events
 
@@ -3275,14 +3457,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path not in (CALL_PATH, EVENT_PATH):
             return self._not_found()
-        try:
-            length = int(self.headers.get('Content-Length') or 0)
-        except ValueError:
-            length = None
-        if length is not None and not 0 <= length <= sys.maxsize:
-            length = None       # a length no read can take is treated as one that is not a number
-        # With a length that is not a number no body is read; the empty body gets the wrong-shape answer.
-        body = self.rfile.read(length) if length is not None else b''
+        body = read_body(self.rfile, self.headers)      # before anything is decided or run
         if not self.server.begin_call():
             self.send_response(503)         # the service is ending: the call is not served
             self.send_header('Content-Length', '0')
@@ -3290,8 +3465,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             # An event counts as a call in progress: the service's end waits for its answer too.
-            serve = self.server.service.call_body if self.path == CALL_PATH else self.server.service.event_body
-            out = json.dumps(serve(body)).encode()
+            answer = self.server.service.post(self.path, self.client_address[0], self.headers, body)
+            out = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(out)))

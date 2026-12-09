@@ -259,10 +259,13 @@ class Store:
             w = parent
         return None
 
-    def _event(self, actor_id, verb, work_id, *, other_id=None, field=None, before=None, after=None, note=''):
+    def _event(self, actor_id, verb, work_id, *, other_id=None, field=None, before=None, after=None, note='',
+               session_id=None):
+        # The event's session: the actor's own, or `session_id`, the session the change was done for.
         cur = self._con.execute(
             'INSERT INTO event(at, actor_id, session_id, verb, work_id, other_id, field, before, after, note) VALUES (?,?,?,?,?,?,?,?,?,?)',
-            (_now(), actor_id, self._session_of(actor_id), verb, work_id, other_id, field, before, after, note))
+            (_now(), actor_id, self._session_of(actor_id) if session_id is None else session_id, verb, work_id,
+             other_id, field, before, after, note))
         return cur.lastrowid
 
     def _insert_work(self, actor_id, type, kind, name, state, data, scope_id, parent_id, question_id, blob_hash, note):
@@ -309,11 +312,13 @@ class Store:
             return text
         return json.loads(text)
 
-    def edit(self, actor_id, work_id, field, value, *, verb, note='', other_id=None):
+    def edit(self, actor_id, work_id, field, value, *, verb, note='', other_id=None, session_id=None):
         """Set one field of a piece and write its version (field, before, after, who, when; `note` is the reason).
 
         `field` is 'name', 'state' or a field of the type's data; a data field set to None is removed. The piece as
         it ends up is checked against its type's row. `verb` names the change (amended, raised, withdrawn, ...).
+        `session_id`: the session the change is done for, when it is not the actor's own (an answer to the session
+        that asked): the event names it as its session, so the change shows in that session's "what others changed".
         Returns the version's number (its event number).
         """
         with self.transaction():
@@ -337,7 +342,8 @@ class Store:
                 self._check_data(type, state, data)
                 self._con.execute('UPDATE work SET data = ? WHERE id = ?', (json.dumps(data), work_id))
             return self._event(actor_id, verb, work_id, other_id=other_id, field=field,
-                               before=self._encode(type, field, before), after=self._encode(type, field, value), note=note)
+                               before=self._encode(type, field, before), after=self._encode(type, field, value), note=note,
+                               session_id=session_id)
 
     def link(self, actor_id, from_id, relation, to_id, *, position=None, note='', verb='linked'):
         """Join two pieces of work by a relation, with its event (the far end as `other`). Returns the link's id."""

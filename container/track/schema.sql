@@ -159,7 +159,7 @@ CREATE TABLE event (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,           -- the order things happened in, in this project
   at          TEXT NOT NULL,
   actor_id    TEXT NOT NULL REFERENCES worker(id),
-  session_id  TEXT REFERENCES worker(id),                  -- the session the actor belongs to (itself, for a session)
+  session_id  TEXT REFERENCES worker(id),                  -- the session the actor belongs to (itself, for a session), or the session the change was done for: on an answer, the session that asked the decision or the latest one continuing it
   verb        TEXT NOT NULL,                               -- recorded, raised, lowered, amended, linked, tagged, answered, ...
   work_id     TEXT REFERENCES work(id),
   other_id    TEXT REFERENCES work(id),                    -- the other piece involved: a link's far end, the finding behind a report's update
