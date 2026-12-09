@@ -1,7 +1,7 @@
 ---
 title: Supervisor and workers
 parent: User guide
-nav_order: 10
+nav_order: 11
 ---
 # Supervisor and workers
 

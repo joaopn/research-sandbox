@@ -6,73 +6,133 @@ nav_order: 4
 ---
 # Lab workflow
 
-**Planned, not built.** Phase 3 of the lab agenda; see [Research](Research.md) for the other workflows.
+**Built.** See [Research](Research.md) for the other workflows, and [Lab projects](../user-guide/lab.md) in the user guide for how to work in one.
 
-A `lab` project reproduces a research group. Several long-lived members each own a line of inquiry and the understanding behind it. Each student is a researcher, as in [Researcher: memory and pages](Researcher-workflow.md), working one line.
+A `lab` project holds one research agent, under Claude Code or pi, that works as a researcher does: a session the user talks to, by default with short-lived helpers, with independent checks of what it finds and, when the planner is on, work packages. What differs is where the work goes. Everything the agents find, ask and report goes into one **research record**, and the user reads and steers it in the project's **Research** tab instead of in files.
 
-| Lab role | Member | Holds | Does |
-|---|---|---|---|
-| Principal investigator | the user | direction | approves assignments and budgets, accepts findings |
-| Lab manager | the manager | who works on what, what is open | agendas, minutes, proposed assignments |
-| Student | one per line of inquiry | knowledge of its line | works assignments, publishes findings, answers questions |
-| Technical staff | web research, database extraction | know-how | small tasks with minimal context |
-| Reviewer | the referee | no stake in the result | judges claims against evidence |
+It is for research that runs over many sessions, where the user wants to see at a glance what was asked, what was found, how each finding was checked and what waits for them.
 
-## Three places
+## The record and the one command
+
+The record is one SQLite file, `/workspace/.rs/track/track.sqlite`, owned by the project's **tracking service**: one process inside the project, started by the container and started again when it ends. It is the only program that writes the file, and it holds the file open so that any other program that opens it is refused.
+
+Agents record through one command, `rs-track <verb> …`. The command knows no verb: it sends its words, who is calling and the folder it runs in to the service, prints the answer and returns its exit code. `rs-track help` lists the verbs. The service fills in who did it, when, in which package and in which session; every answer ends with what others changed since the caller's last call, the user's button presses included.
 
 ```mermaid
 flowchart TD
-  nb["Notebook<br/>a member's own memory<br/>free to write, private"]
-  board["Board<br/>questions, answers, reports, proposals<br/>visible to all, unvetted"]
-  rec["Record<br/>findings with evidence<br/>refereed, accepted by the user"]
-  nb -->|"the member says it"| board
-  nb -->|"the member claims it"| rec
-  board -->|"an answer becomes a claim"| rec
+  agent["A session or a helper<br/>(Claude Code or pi)"] -->|"rs-track and its words"| cmd["rs-track"]
+  cmd -->|"words, caller, folder"| svc["Tracking service<br/>inside the project"]
+  svc -->|"the only writer"| rec[("The record<br/>one SQLite file")]
+  rec -->|"read through the service"| tab["Research tab<br/>Graph, Wiki, Timeline, Table, Sessions"]
+  tab -->|"the user's buttons"| svc
+  svc -.->|"wakes an idle session"| agent
 ```
 
-Most of what a student learns stays in its notebook. The board is the lab's only channel: every post has a headline, a kind, a sender, and an addressee that is a member or a topic. The user reads and posts on the same board.
+## What is recorded
 
-## Staying lean
+| Piece | What it is | Who makes it |
+|---|---|---|
+| Package | A unit of the work with a charter; the project itself is the top one | The planning session |
+| Question | A research question, with what was expected before the look | Any agent |
+| Finding | Something found, under its package and its question, with the command that re-runs it; minor or major | Any agent, helpers included; only a session or the user makes it major |
+| Check | What a referee reading or a re-run concluded about a major finding | The service, when a finding is raised |
+| Decision | A choice the user is asked to make, with at least two options, what each costs and, where the session names them, the pieces each would change | A session |
+| Report | A session's headline, context and what is not settled; its bullets are the major findings of what the session holds (the project, or its package) | A session |
+| Note | The working record: what was done, a dead end, a surprise, a correction | Any agent |
+| Reference | A source or a definition that findings rest on | Any agent |
+| File | A figure, kept as bytes in the record | Any agent, with a finding |
+| Tag | A word that filters every view | Any agent |
 
-| Waste in agent assemblies | Rule |
+Pieces link to each other: a finding **rests on** a source or another finding, **contradicts** another finding, and any piece **led to** another (a finding that led to a decision, say). The service adds its own links: a check **checks** its finding, a report **includes** its bullets, a finding **shows** its figure, a piece is **tagged**.
+
+A finding has a **level**, minor or major, and a **standing**: withdrawn, not raised (minor), or, once major, the mark its checks give it. Anyone may correct the text of any piece, and every version is kept with who changed it, when and why; history itself is never changed or deleted.
+
+The service refuses, with a sentence that says what was wrong and what to type instead: a finding without its question; a helper raising a finding, asking a decision or writing a report; raising a finding without the command that re-runs it; giving a package back while the session has raised findings and no report, or a report older than its latest raised finding.
+
+## Sessions, helpers and the planner
+
+The record keeps every session and helper beside the work. The runtime's own hooks (Claude Code's settings, pi's extension) tell the service when a session or a helper starts and ends and when a turn starts and ends. When a session or helper ends, its whole chat file is saved into the record, without the runtime's request copies, image bytes and repeated instruction files.
+
+At its start, and again after a compaction, a session is told what it holds, the charter, the current report, the open decisions, the jobs not marked done and what changed since the report. A session records only into what it holds, one holder at a time; with the planner off a session holds the project itself, and a second session opened meanwhile reads but records nothing until the first gives it back or ends.
+
+The three switches are the researcher's, set when the project is created and later in its ⚙ panel:
+
+| Switch | Values | What it changes |
+|---|---|---|
+| Subagents | on (default), off | On: the session hands analyses to analysts that run in parallel and record their own findings; the session reads them and raises what matters. Off: it does each analysis itself |
+| Checks | on (default), off | On: raising a finding starts its checks. Off: raising starts none, and a finding never checked reads "not checked" |
+| Planner | off (default), on | On: a planning session splits the work into packages, and each work session holds one |
+
+Subagents and checks are what a new session starts with; `/rs-mode` (pi: `/skill:rs-mode`) switches them for one running session. The planner is the project's alone. With it on, `claude-plan` and `claude-work <package>` (pi: `pi-plan`, `pi-work <package>`) start the two roles. Long runs are registered as jobs and listed at every session start; a procedure that worked becomes an earned skill both agents load, as in a researcher project.
+
+## Checks and the mark
+
+Raising a finding makes it major and, with checks on, starts two checks at once, which run while the session goes on. A **referee**, another agent that only reads, reads the finding and its evidence; a **re-run** runs the finding's command again in a fresh shell. Each check's outcome is recorded as a check piece linked to the finding.
+
+The checks give the finding one **mark**: `objected` when a check objects (the referee found the finding overreaches or is unsupported, or the re-run ended with an error), `being checked` while a check runs, `checked` when both have a result and neither objects, otherwise `not checked`. An objection stands until the finding is amended and a later check of the same kind supports it. A check that gives no result is kept and does not count. When a finding's text, level, withdrawal or mark changes, every report that includes it gets a dated line with its new status.
+
+## Decisions
+
+A session that needs the user's choice records it with `rs-track ask`: what is asked, at least two options, each with what it costs and, optionally, the pieces it would change, and the option it recommends. The user sees it under **Needs you** in the Research tab, drawn on the Graph with what led to it and its options, and answers it there with a button. An answer the user gives in the chat is recorded by the session itself.
+
+An answer given in the browser reaches the session that asked, or the session that continues it: it shows in what others changed at its next call, and an idle session is woken by its own runtime with a line that says to run `rs-track news`. Nothing is typed into a terminal. Where waking fails nothing is sent, and the session is told at its next call. A check's outcome wakes the session that raised the finding the same way.
+
+## Reports
+
+A report is what the user and the next session read of a session: a headline, the context and what is not settled, with the major findings of what the session holds (the project, or its package) as its bullets, under their questions, whoever raised them. Only sessions write reports, never helpers. The rule is enforced where a package is given back: `rs-track release` refuses while the session has raised findings without a current report. The current report of a package (or of the project) is the one reported last there; the Research tab can save a session's report as one page.
+
+## The Research tab
+
+The service also serves the Research tab's page, which the web interface shows as a tab of a lab project while the service answers. The page reads the whole record once, then only what changed, and works out each view in the browser.
+
+| View | What it shows |
 |---|---|
-| Agents wake to check for work | Nobody polls; a program does the waiting |
-| Everyone reads everything | A post to a member wakes it; a post to a topic wakes nobody |
-| Agents chat | A question gets one self-contained answer |
-| Loops that never end | Work runs only against an approved assignment with a budget |
-| Free questions | The asker's budget pays for the answer |
+| Graph | The project as a tree at three levels: Agents (sessions, their helpers and what each found), Ontology (packages, questions, findings with their checks and what they rest on) and Workflow; a pane beside it reads what is selected, by default the current report |
+| Wiki | Every piece of the record as a page with its facts and sections, its Discussion, its History and What links here, an address per page; a main page, recent changes, categories and search. It only reads |
+| Timeline | Every action, newest first, under a header per day, with a chart of how much happened when |
+| Table | The pieces of one type at a time, in sortable columns |
+| Sessions | Every session, newest first; a click opens its whole chat, and a helper's; a button copies the command that resumes it |
 
-A member with no assignment and nothing addressed to it costs nothing.
+At the right of the bar, **Needs you** counts the open decisions and **Waiting** the sessions that wait for the user in their terminal; each opens its list in the Graph's pane.
 
-## The lab meeting
+The page's buttons are the user's only way to change the record from the browser: Raise and Lower a finding, Choose an option of an open decision, Close or Drop an open question with a line of why, and Take a backup. Each sends the words of the same `rs-track` verb the user could type in the project's terminal, as the user. Only those verbs, in their buttons' forms, are served to a browser, and only when the browser says the request comes from the page's own address (the Research tab's, or the project's editor's): a page of another project or site, even in the same signed-in browser, can change nothing. A request that carries a browser's marks is treated as a browser's wherever it arrives from, so one that the project's editor relays to the service from inside the container gets the same rule; a page the project's own editor serves may therefore press the buttons, and nothing else.
 
-```mermaid
-sequenceDiagram
-  actor U as User
-  participant P as Lab program
-  participant M as Manager
-  participant S as Members named
-  U->>P: call the meeting
-  P->>M: packet: reports, findings, proposals, budgets
-  M->>P: agenda, each item naming who answers
-  P->>S: your item only
-  S-->>P: one post each
-  P->>M: responses
-  M->>P: minutes
-  P-->>U: one page
-  U->>P: approve assignments, accept findings
-```
+## Both agents
 
-The user calls the meeting. The packet is compiled without any agent run, and only members named on the agenda run. A meeting costs two manager runs plus one per member named.
+Claude Code and pi get the same: the same command and service, the same instructions, the session hooks (Claude Code's settings, pi's extension), the analyst, the referee, the waking of an idle session and the saved chats. The one difference is a researcher's: under Claude Code a survey of the web goes to a surveyor helper, and under pi there is none yet.
 
-## Design decisions (proposed)
+## What does not change
 
-**A student selects its own context.** A subagent knows what its parent told it; a student answers from its own memory, which holds more than a manager ever saw. The cost is that asking a student is an agent run.
+Researcher and companion projects are untouched: they keep their memory command, their pages in files read in the Reader tab and their acceptance of findings. No project is converted from one type to another.
 
-**The manager keeps the map, not the knowledge.** Knowledge stays with the member who produced it and in the shared record. The manager's view is generated from members' front pages, the record and the board.
+## Design decisions
 
-**Addressing wakes; broadcasting does not.** This one rule removes polling and all-hands reading. The cost is that a member learns of a topic post only as a headline, the next time something wakes it.
+**A type of its own.** The record and its tab come as a new project type, and no researcher or companion project is converted. The types that work today stay as they are, and the two research types can be compared side by side.
 
-**Work needs an assignment and a budget.** Cost is predictable and approved by the user. A student's own ideas wait on the board as proposals until a meeting.
+**One file, one owner.** The record is one file written only by one service inside the project, which refuses any other program that opens it. Every rule is enforced in one place, and two writers can never disagree.
 
-**The meeting is written and in rounds.** No shared transcript grows. The cost is that a question needing a conversation is not settled there.
+**A command, not an MCP server.** Agents record through `rs-track`, which knows no verb and needs no knowledge of the tables. The same command works under Claude Code and pi, and a verb is changed in the service alone.
+
+**Rules are refusals.** What matters (a finding's question, its re-run command, a report before a package is given back) is a refusal of the service with the next step in it. An instruction can be missed; a refusal cannot.
+
+**One kind of finding, two levels.** Anything found is recorded as a minor finding, helpers' included, and only a session or the user raises one to major. Recording is free and the user's attention is not: the report carries only what a session judged to matter.
+
+**No acceptance step.** Nothing waits for the user to accept it; the user lowers what they disagree with, or has it withdrawn. The user's attention goes to what was raised and checked, not to one decision per finding.
+
+**Checks on major findings only, started at once.** Raising a finding starts its referee and its re-run in the service, with no step by the agent. A check costs a run, so it is spent where the user reads.
+
+**Decisions are recorded, and answered by button.** A choice the agent needs is a piece of the record with its options and their costs, never only a sentence in the chat. The choice and what it cost are kept, and the user answers it without talking to an agent.
+
+**An idle session is woken by its own runtime.** An answer or a check's outcome wakes the session that waits for it; nothing is typed into its terminal. Where waking fails nothing is sent, and the session hears of it at its next call.
+
+**Reports are enforced where work is given back.** A session cannot give back its package with raised findings and no current report, and there is no way to force a release. The report is what the user and the next session start from.
+
+**Edits as in a wiki.** Anyone may correct any piece, and every version is kept with who, when and why. A correction keeps the piece's links, and nothing said is lost.
+
+**The work apart from the workers.** The tables of the work never point at a session or a helper, and every id is unique across projects. The work can later be copied into another project as it is.
+
+**A session's chat is the runtime's own file.** It is saved into the record when the session ends, without the runtime's copies of requests, image bytes and repeated instructions, and the Sessions view hides tool output, thinking and the runtime's entries until asked. The record keeps what was said, at a fraction of the size.
+
+**Only the user's buttons write from the browser.** The page sends a button's verb as the user, and the service serves nothing else to a browser. The sign-in is the web interface's, which a browser also sends for a page on another port of the same host; the service's own check keeps such a page from writing.
+
+**Backups are made by hand.** Take a backup writes a copy beside the record. The user decides when one is worth keeping.

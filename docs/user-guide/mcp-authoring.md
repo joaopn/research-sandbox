@@ -1,7 +1,7 @@
 ---
 title: Authoring an MCP server
 parent: User guide
-nav_order: 14
+nav_order: 15
 ---
 # Authoring an MCP server
 

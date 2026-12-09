@@ -35,11 +35,12 @@ flowchart TD
 | Page | Covers |
 |---|---|
 | [Projects](Projects.md) | What a project is, project types, agents, lifecycle |
-| [Research](Research.md) | The research workflows compared: three built, one planned |
+| [Research](Research.md) | The research workflows compared: four built, one planned |
 | ↳ [Research workflow](Research-workflow.md) | Built, research (legacy): how a supervisor plans, runs and reviews workers |
 | ↳ [Researcher: memory and pages](Researcher-workflow.md) | Built: the researcher, one long-lived agent with a memory, the pages it writes for the user, and a logbook; the companion, the same agent for one-off and mixed tasks |
 | ↳ [Researcher: helpers, checks and work packages](Researcher-with-subagents.md) | Built: the researcher's switches: by default it hands analyses to parallel helpers and has each staged finding re-run and refereed; a planner splits the work into packages |
-| ↳ [Lab workflow](Lab-workflow.md) | Planned: several researchers, a board, a lab meeting, budgets |
+| ↳ [Lab workflow](Lab-workflow.md) | Built: the researcher's way of working with its work in one research record, kept by a service in the project and written through one command, read and steered in the Research tab |
+| ↳ [Collective workflow](Collective-workflow.md) | Planned: several researchers, a board, a meeting, budgets, on the lab type's record and Research tab |
 | [Boxes](Boxes.md) | Box types; what a box can see of its project |
 | [MCP servers](MCP-servers.md) | The shared gateway, its server list, wiring to agents and boxes; the older per-project registry |
 | [Dev lane](Dev-lane.md) | Mirror, one fork per agent, pull requests, landing, collection |
@@ -65,9 +66,9 @@ Each page ends with its full list of design decisions and their costs; these are
 
 ### [Research](Research.md)
 
-- The existing research workflow, research (legacy), is the benchmark and is not changed; the lab-agenda workflows are added beside it: the researcher built, the lab planned. The companion stands beside them.
-- The lab-agenda workflows are independent and built in order: a researcher (its memory, then its helpers, checks and work packages, as switches of one type), then a lab.
-- Nothing becomes established knowledge without the user's acceptance; a referee advises the user and binds the agent.
+- The existing research workflow, research (legacy), is the benchmark and is not changed; the lab-agenda workflows are added beside it: the researcher built, the collective planned. The companion and the lab type stand beside them.
+- The lab-agenda workflows are independent and built in order: a researcher (its memory, then its helpers, checks and work packages, as switches of one type), then a collective.
+- In researcher and companion projects nothing becomes established knowledge without the user's acceptance, and agents write files the user reads; a referee advises the user and binds the agent. A lab project has no acceptance step, and its agents record through one command.
 - Tools before prose, and the same behaviour under Claude and pi.
 
 ### [Research workflow](Research-workflow.md)
@@ -97,7 +98,18 @@ Each page ends with its full list of design decisions and their costs; these are
 - Roles are skills inside the plain `claude` and `pi`; the shortcuts are new names, never a wrapper.
 - With the search service wired, all web access goes through it.
 
-The lab workflow's decisions are proposals until built; they are listed on [Lab workflow](Lab-workflow.md).
+### [Lab workflow](Lab-workflow.md)
+
+- A project type of its own; researcher and companion projects are not changed or converted.
+- One record, one file, written only by one service inside the project; agents record through one command, `rs-track`, that knows no verb.
+- Rules are refusals of the service: a finding's question, its re-run command, a report before work is given back.
+- One kind of finding, minor or major; only a session or the user raises one, and with checks on raising starts its referee and its re-run.
+- No acceptance step: the user lowers what they disagree with.
+- Decisions are pieces of the record, answered by button; the asking session is woken by its own runtime, and nothing is typed into a terminal.
+- Edits as in a wiki, every version kept; the work never points at its workers.
+- Only the Research tab's own buttons write from the browser, as the user.
+
+The collective workflow's decisions are proposals until built; they are listed on [Collective workflow](Collective-workflow.md).
 
 ### [Boxes](Boxes.md)
 

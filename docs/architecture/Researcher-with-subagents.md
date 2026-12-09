@@ -151,7 +151,7 @@ Under Claude the referee runs the model set for the whole installation in **Host
 
 ## Design decisions
 
-**Subagents keep nothing.** Knowledge stays with the researcher, in one memory. The cost is that long-lived workers with their own context are given up; the [Lab workflow](Lab-workflow.md) restores them.
+**Subagents keep nothing.** Knowledge stays with the researcher, in one memory. The cost is that long-lived workers with their own context are given up; the [Collective workflow](Collective-workflow.md) restores them.
 
 **Parallel and in the background by default.** The conversation never waits for an analysis, and each result arrives on its own. The cost is many runs at once, which is why the helpers default to a cheaper model than the researcher's.
 

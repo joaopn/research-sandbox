@@ -1,7 +1,7 @@
 ---
 title: Slugs, finalize, accept
 parent: User guide
-nav_order: 12
+nav_order: 13
 ---
 # Slugs, finalize, accept
 

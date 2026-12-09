@@ -6,7 +6,7 @@ nav_order: 1
 ---
 # Research workflow
 
-The `research` workflow, shown as **research (legacy)** in the New Project window, is the original research workflow, kept until the planned lab takes its parts. Its agent is a **supervisor**: it plans analyses with the user, runs each in a **worker** container inside the project, reviews the results and reports back. See [Research](Research.md) for the comparison with the other research workflows.
+The `research` workflow, shown as **research (legacy)** in the New Project window, is the original research workflow, kept until the planned collective takes its parts. Its agent is a **supervisor**: it plans analyses with the user, runs each in a **worker** container inside the project, reviews the results and reports back. See [Research](Research.md) for the comparison with the other research workflows.
 
 ```mermaid
 flowchart TD

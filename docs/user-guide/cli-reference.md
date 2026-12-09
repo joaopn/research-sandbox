@@ -1,7 +1,7 @@
 ---
 title: CLI reference
 parent: User guide
-nav_order: 22
+nav_order: 23
 ---
 # CLI reference
 

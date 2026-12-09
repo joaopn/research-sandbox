@@ -5,7 +5,7 @@ nav_order: 1
 ---
 # Projects
 
-A **project** is one container on the RS host, with its own agent, workspace folder and network. The user creates projects from the browser and picks a **workflow**, which decides what the container holds. The research workflows, three built and one planned, are described in [Research](Research.md).
+A **project** is one container on the RS host, with its own agent, workspace folder and network. The user creates projects from the browser and picks a **workflow**, which decides what the container holds. The research workflows, four built and one planned, are described in [Research](Research.md).
 
 ## What a project is
 
@@ -22,6 +22,7 @@ A workflow uses one of two container kinds. An **inner-Docker** project runs its
 | research, shown as research (legacy) | inner Docker | Claude only | operator default | A supervisor with analysis workers and role services; see [Research workflow](Research-workflow.md) |
 | researcher | inner Docker | Claude or pi | locked | One research agent with a memory, read in the always-on Reader tab, whose helpers, checks and work packages are switches; see [Researcher: memory and pages](Researcher-workflow.md) |
 | companion | inner Docker | Claude or pi | locked | A researcher for one-off and mixed tasks; see [The companion](Researcher-workflow.md#the-companion) |
+| lab | inner Docker | Claude or pi | locked | One research agent whose work goes into one research record, read and steered in the Research tab; its helpers, checks and work packages are switches; see [Lab workflow](Lab-workflow.md) |
 | sandbox-dind | inner Docker | Claude or pi | locked | An agent with its own Docker and boxes |
 | sandbox | single | none unless chosen | locked | A bare confined container |
 | dev | inner Docker | Claude or pi | locked | An agent on one repository's fork; see [Dev lane](Dev-lane.md) |
@@ -30,19 +31,19 @@ A workflow uses one of two container kinds. An **inner-Docker** project runs its
 | scientific-agent-skills | single | Claude | locked | A collection of scientific skills |
 | social-data-pipeline | inner Docker | Claude | locked | A social-data processing pipeline |
 
-The New Project window groups them as Research (researcher, companion, research (legacy)), Base (sandbox-dind, sandbox, dev) and Store (the rest). A store workflow clones a public repository at a fixed branch into the workspace and runs its setup once, at create; open-knowledge clones nothing and installs OpenKnowledge instead. Long-lived extra containers inside a project are [Boxes](Boxes.md).
+The New Project window groups them as Research (researcher, companion, lab, research (legacy)), Base (sandbox-dind, sandbox, dev) and Store (the rest). A store workflow clones a public repository at a fixed branch into the workspace and runs its setup once, at create; open-knowledge clones nothing and installs OpenKnowledge instead. Long-lived extra containers inside a project are [Boxes](Boxes.md).
 
 ## Agents
 
 RS ships two agents, **Claude Code** and **pi**. Claude signs in with a Claude account; pi uses an API key from OpenRouter or another provider. The agent software is downloaded once on the host (Host → Software) and copied into each project at boot, never baked into an image. Editor extensions shipped with an agent or with the editor are installed at each start of a project or box when the shipped version is newer than the installed one; an equal or newer installed version is kept, so a start never downgrades.
 
-A research project always runs Claude, because its supervision check is a Claude Code hook; the researcher, the companion and the planned lab run either agent (see [Research](Research.md)). A dev, researcher or companion project needs at least one agent; a bare sandbox has none unless one is chosen.
+A research project always runs Claude, because its supervision check is a Claude Code hook; the researcher, the companion, the lab and the planned collective run either agent (see [Research](Research.md)). A dev, researcher, companion or lab project needs at least one agent; a bare sandbox has none unless one is chosen.
 
 Each interactive agent shows RS's **status bar** under its prompt. Claude Code's bar shows the session's name, the model, how long the prompt cache stays warm, the session's cost and how full the context is; pi's bar also splits the cost into cache reads, writes and output, and shows a session's name on its folder line. It is on by default and switched per container in the Extensions boxes (New Project, Add box, the project's ⚙ window). Workers and role services never show it.
 
 A Claude session signed in with the operator's Anthropic account can reach four things outside its container: claude.ai **connectors** (they appear as tools, headless sessions included), **Remote Control** (the session can be driven from claude.ai or a phone), **Claude in Chrome** (Claude can drive the operator's browser) and claude.ai **artifacts** (Claude can publish pages to the operator's account). One switch per project and one per Claude box, **Block links to the Anthropic account**, turns all four off; it is on by default. While it is on, RS also keeps Claude Code's Chrome safety check on, so the start of Claude Code in a tab shows only the line about `rm`; where the operator allowed the links, Chrome works as Claude Code's bypass mode leaves it and Claude Code also prints a line about Chrome. It is shown only where Claude is the agent: for the project, chosen in Claude's tab of New Project; for a box, in the box window; both changed later in the project's ⚙ window, without a restart. Claude sessions started after a change follow it; research workers follow at their next spawn and role services at the project's next start. pi has none of these links, and nothing is written for it.
 
-Each container's command search path holds only the RS commands a person types there: `rs-worker` and `rs-role-mcp` in a research project, `rs-sandbox` where there is inner Docker, `rs-wt`, `rs-land`, `rs-manifest`, `rs-board` and `rs-docs` in a dev project or dev box, `rs-web-restart` where a web app runs, `rs-fetch` and `rs-sync` where fetch was chosen. A plain sandbox has none. RS's own helpers (the network guard, the web-app loop, the port forwarder, the stop hook) live in `/usr/local/lib/rs`.
+Each container's command search path holds only the RS commands a person types there: `rs-worker` and `rs-role-mcp` in a research project, `rs-track` in a lab project, `rs-sandbox` where there is inner Docker, `rs-wt`, `rs-land`, `rs-manifest`, `rs-board` and `rs-docs` in a dev project or dev box, `rs-web-restart` where a web app runs, `rs-fetch` and `rs-sync` where fetch was chosen. A plain sandbox has none. RS's own helpers (the network guard, the web-app loop, the port forwarder, the stop hook) live in `/usr/local/lib/rs`.
 
 RS gives each agent its instructions in one read-only file in the agent's home, `~/.claude/rules/rs-instructions.md`, which both agents load. RS rewrites it at every start, so edits to it are lost. The workspace's `.claude/` and `.pi/` folders are the user's; RS writes nothing there. Its skills (`/ok`, `/ok-ingest`), the research `/log` command and pi's MCP servers live in the agents' home folders.
 

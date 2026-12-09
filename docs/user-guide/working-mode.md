@@ -1,7 +1,7 @@
 ---
 title: Working mode and test policy
 parent: User guide
-nav_order: 18
+nav_order: 19
 ---
 # Working mode and test policy
 

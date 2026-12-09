@@ -4,7 +4,7 @@
 
 <h3>Research Sandbox</h3>
 
-Run AI agents in containers on your own machine, from the browser: a research lab, a long-lived researcher, coding agents on your repositories, notes and literature tools.<br>
+Run AI agents in containers on your own machine, from the browser: a supervised research workflow, a long-lived researcher, coding agents on your repositories, notes and literature tools.<br>
 Each project is one sealed container with its own network and egress rules, and none of your machine's credentials.
 
 [Install](docs/user-guide/install.md) ·
@@ -21,7 +21,7 @@ Each project is one sealed container with its own network and egress rules, and 
 ## What it does
 
 - **Projects**: one container per project, with its own agent, workspace and network. Create, start, stop and destroy them in the browser; destroying a project removes everything it ran.
-- **Workflows**: choose what a project is when you create it: a research lab, one researcher with a memory, a coding agent on a GitHub repository, an OpenKnowledge notes base, a bare sandbox, or a curated repository from the store.
+- **Workflows**: choose what a project is when you create it: a supervised research workflow, one researcher with a memory, a coding agent on a GitHub repository, an OpenKnowledge notes base, a bare sandbox, or a curated repository from the store.
 - **Agents**: Claude Code and pi, side by side and treated alike. Each signs in inside its project.
 - **Boxes**: extra containers inside an inner-Docker project: a web browser, a Zotero library, a notes base, a second agent on its own fork. Up to 12, added and removed while the project runs.
 - **Dev lane**: agents work your GitHub repositories through a private Gitea, one fork per agent, by pull request. You review and carry the work to GitHub; no agent holds a GitHub credential.
@@ -92,12 +92,14 @@ Everything also runs from the command line: [CLI reference](docs/user-guide/cli-
 Chosen in the New Project window. Inner-Docker projects can hold boxes and containers of their own.
 
 <details>
-<summary>9 workflows</summary>
+<summary>11 workflows</summary>
 
 | Workflow | Container | Agents | What you get |
 |---|---|---|---|
 | `research` | inner Docker | Claude | A supervisor that plans with you, runs each analysis in a worker container, reviews it, and logs the session |
 | `researcher` | inner Docker | Claude, pi | One agent on one line of inquiry for weeks, with a memory you read in the Reader tab; findings enter the record when you accept them |
+| `companion` | inner Docker | Claude, pi | A researcher for one-off and mixed tasks: one folder per task, your standing preferences remembered, and claims only when you ask |
+| `lab` | inner Docker | Claude, pi | One research agent whose questions, findings, your decisions and each session's report go into one research record, which you read and steer in the project's Research tab; helpers, checks and work packages are switches |
 | `dev` | inner Docker | Claude, pi | An agent on one GitHub repository's fork, with working modes and its own Docker for tests |
 | `sandbox-dind` | inner Docker | Claude, pi | A confined agent with its own Docker and boxes |
 | `sandbox` | single | Claude, pi | A bare confined container: terminal and editor |
@@ -106,7 +108,7 @@ Chosen in the New Project window. Inner-Docker projects can hold boxes and conta
 | `academic-research-skills` | single | Claude, pi | Research-writing skills: research, write, review, revise |
 | `scientific-agent-skills` | single | Claude, pi | A large collection of scientific and research skills |
 
-`research` always runs Claude; `dev` and `researcher` need at least one agent; the others may have none.
+`research` always runs Claude; `dev`, `researcher`, `companion` and `lab` need at least one agent; the others may have none.
 
 </details>
 

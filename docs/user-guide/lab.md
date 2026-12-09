@@ -1,0 +1,82 @@
+---
+title: Lab projects
+parent: User guide
+nav_order: 9
+---
+# Lab projects
+
+A **lab** project holds one research agent, Claude Code or pi, that works on your data over many sessions and keeps everything it does in one **research record**: the questions, what was found, how each finding was checked, the decisions it asks of you and a short report of each session. You read and steer the record in the project's **Research** tab, in the browser. It is for research that runs for weeks, where you want to see at a glance what was found and what waits for you, without reading files.
+
+How it works inside: [Lab workflow](../architecture/Lab-workflow.md).
+
+## Creating one
+
+Open **New Project** and pick the **lab** card in the Research group. The form is the one every project has, with two boxes of its own:
+
+- **Agents.** Tick Claude, pi or both: a lab project is its research agent, so at least one is needed. Beside the agent's model are the models of its helpers, its referee and its two session roles (planning session, work session), starting from **Host → Defaults**. Under pi the referee needs a model: set the Referee row, or the Agent row, on pi's tab.
+- **Workflow.** The three switches, each with a drawing of the workflow they make and a line on what that setting is good for.
+
+Add the folders that hold your data with **Add folders**: they appear read-only inside the project. A lab project's egress is locked by default, as for every type but the legacy research one. **Create** brings the project up; open its terminal and run `claude` or `pi`.
+
+## The switches
+
+| Switch | Values | What it does |
+|---|---|---|
+| Planner | Off (default), On | Off: one session works on the whole project at a time. On: a planning session splits the work into packages with you, and each work session works in one package, in its own tab |
+| Subagents | On (default), Off | On: the agent hands analyses to analysts that run in parallel and record their own findings; it raises the ones that matter. Off: it does each analysis itself, one at a time |
+| Checks | On (default), Off | On: every finding raised is re-run and read by a referee, and carries a mark. Off: nothing is checked, and a finding never checked reads "not checked" |
+
+The switches are set in the New Project window and changed later in the project's ⚙ window, under **Workflow**, with **Apply**; nothing restarts. Subagents and checks are what each new session starts with; to switch them for one running session only, type `/rs-mode` in it (pi: `/skill:rs-mode`). With the planner on, start the planning session with `claude-plan` (pi: `pi-plan`) in the project's terminal, and a work session on one package with `claude-work <package>` (pi: `pi-work <package>`). The planner can be turned off again once no package is open.
+
+With the planner off, one session at a time holds the project. A second session opened meanwhile can read the record but records nothing until the first one ends or gives the project back; the agent tells you when this happens.
+
+## Working in it
+
+Tell the agent what you want to find out and which data to use, as you would in any project. It records as it works, without being asked: each question it takes up, each finding under its question with the command that produces it again, the dead ends and surprises as notes, the sources a finding rests on. Recording is cheap, so most findings stay minor; the agent **raises** the ones that matter, and those are what you read.
+
+The agent **asks you** before a choice that changes the question, the data or the method, and when a result contradicts a major finding. It records the choice as a decision, with at least two options, what each costs and which it recommends, and tells you in the chat. Answer it in the chat, or with a button in the Research tab: either way the record keeps what you chose.
+
+When the work is done or you end the session, the agent writes its **report** (a headline, the context and what is not settled, with the major findings of what it holds as bullets, under their questions) and gives back what it held. It cannot give a package back with raised findings and no report. With the planner on, it never marks a package done on its own: it tells you what is answered, and you say when the package is done.
+
+You can correct anything by telling the agent: amend a finding's text, withdraw one that does not hold, add a question or a tag. Every version is kept.
+
+## The Research tab
+
+The tab shows while the project's tracking service runs. On a phone the project opens on it. Its bar has five views, and at the right two counts that open lists of what waits for you.
+
+- **Graph.** The project drawn as a tree, at one of three levels: Agents (you, the sessions, their helpers and what each found), Ontology (the project, its packages, their questions and findings, with each finding's checks and what it rests on) and Workflow (each package's work by kind of worker). Boxes open and close with a click; the badges switch kinds of box on and off; drag and zoom the drawing, and **Reset view** puts it back. The pane beside it reads what you select; with nothing selected it reads the project's current report. A report has **Save as a page**, and a helper **Open the full chat**.
+- **Wiki.** Every piece of the record as a page with its facts and its sections, with its Discussion, its History and What links here. A main page for the project, recent changes, categories and search; each page has its own address. The Wiki only reads.
+- **Timeline.** Everything that happened, newest first, under a header per day, one line per action; a line opens to its piece. Above it, a chart of how much happened on each day and in each hour; a day's bar narrows the view to it.
+- **Table.** The pieces of one type at a time (findings, questions, decisions, reports, sessions and helpers, checks, notes, references, files), in columns you sort by clicking their header; a row opens to its piece.
+- **Sessions.** Every session, newest first, with what it was asked, its runtime, when it ran, its state and its last message. Click one to read its whole chat, and a helper's from there. **Tool output**, **Thinking** and **Runtime entries** show what is hidden at first, and **Copy resume command** copies the command that resumes the session in the project's terminal, while the agent still has its file.
+
+The Graph, the Timeline and the Table share a left column: **Find** (by name), the project tree, and **Filters** (by type, package, question, level, standing, state, who, tag, figure and dates).
+
+- **Needs you** counts the open decisions. Its list, oldest first, marks "new" the ones asked since you last opened it. Select one and it is drawn on the Graph: what led to it, the session that asked, its options (the recommended one marked) and what each would change. The pane beside it reads the question, who asked and when, and each option with its cost and a **Choose** button. On the tree, the session that asked an open decision is outlined.
+- **Waiting** counts the sessions that wait for you in their terminal, and lists each with its last message.
+
+## The buttons
+
+| Button | Where | What it does |
+|---|---|---|
+| **Raise** | A minor finding in the pane; a session's findings left with it; a helper's findings; a question's minor findings | Makes the finding major. With checks on, its re-run and referee start; its mark shows when they end. A finding without a command to re-run it cannot be raised this way: the status line says why |
+| **Lower** | A major finding in the pane; a bullet of a report | Makes the finding minor |
+| **Choose** | Each option of an open decision, in the pane | Answers the decision. The session that asked is told at its next step, and an idle one is woken to read it |
+| **Close** / **Drop** | An open question, in the pane | Opens a line for why; confirm it to close the question as answered, or drop it as no longer asked |
+| **Take a backup** | Under the filters, in the left column | Writes a copy of the record; the status line names it |
+
+The page's status line says what each press did. The agent sees your presses at its next step. Everything else (adding a question or a tag, correcting a text, withdrawing a finding) you ask of the agent.
+
+Only the project's own pages can press these buttons: the Research tab, and a page the project's own editor serves. A link or a page of another project or another site, even in the same signed-in browser, changes nothing in the record.
+
+## When a session starts
+
+At its start, and again after its context is compacted, a session is told where the work stands: what it holds (the project or one package), the package's charter, the current report, the open decisions, the long runs not yet marked done, and what changed since that report. It also hears which switches it works under. A line in its terminal tells you what kind of session it is (a work session on the project or on a package, or the planning session).
+
+So a new session picks up where the last one stopped, without you carrying anything over.
+
+## The record and its backups
+
+The record is one file inside the project, `/workspace/.rs/track/track.sqlite`, kept across stops, starts and updates. Only the project's tracking service opens it, so do not open or edit it, from the terminal or the editor: read it in the Research tab, or with `rs-track search` and `rs-track show` in the project's terminal (`rs-track help` lists every verb).
+
+Backups are taken by hand: **Take a backup** in the Research tab, or `rs-track backup` in the project's terminal. Each copy goes to `/workspace/.rs/track/backups/`, named by the time it was taken. The skills the agent earned are files beside the record and are not in the copy.

@@ -1,7 +1,7 @@
 ---
 title: Anatomy of a research thread
 parent: User guide
-nav_order: 9
+nav_order: 10
 ---
 # Anatomy of a research thread
 
