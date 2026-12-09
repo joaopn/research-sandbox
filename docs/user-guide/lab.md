@@ -11,10 +11,9 @@ How it works inside: [Lab workflow](../architecture/Lab-workflow.md).
 
 ## Creating one
 
-Open **New Project** and pick the **lab** card in the Research group. The form is the one every project has, with two boxes of its own:
+Open **New Project** and pick the **lab** card in the Research group. The window opens on the workflow: its name and tagline at the top, with a **Details** button for the full description, and right under them the three switches, with a drawing of the workflow they make and a line on what that setting is good for. Then come the project's name and egress, side by side, and the **Agents** box:
 
 - **Agents.** Tick Claude, pi or both: a lab project is its research agent, so at least one is needed. Beside the agent's model are the models of its helpers, its referee and its two session roles (planning session, work session), starting from **Host → Defaults**. Under pi the referee needs a model: set the Referee row, or the Agent row, on pi's tab.
-- **Workflow.** The three switches, each with a drawing of the workflow they make and a line on what that setting is good for.
 
 Add the folders that hold your data with **Add folders**: they appear read-only inside the project. A lab project's egress is locked by default, as for every type but the legacy research one. **Create** brings the project up; open its terminal and run `claude` or `pi`.
 
