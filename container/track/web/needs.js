@@ -42,6 +42,8 @@
      Take a backup, under the left column's filters (PARTS.under, on the Graph, the Timeline and the Table): `backup`;
        the line names the copy as the service's answer names it.
      Open session, in the two lists: SHELL.openSession (shell.js), its own press and status line, disabled while it runs.
+   While the project is stopped (SHELL.live() false: the read-only reader answers) none of these is drawn, a question's
+   line of why neither, and a press sends nothing; what only reads stays (a closed question's who and why).
 
    Actions (data-a, data-x: ids and numbers only): sel <decision> (the Graph's: selects it, and so draws it), n-opt <i>
    (an option of the drawing, kept marked), n-read <id> (a thing of the drawing read in the pane; '' for the decision),
@@ -335,7 +337,7 @@ var NEEDS = (function () {
       (chosen ? '<span class="rtag chosen">' + C.mark('checked') + 'chosen</span>' : '') + (rec ? '<span class="rtag">recommended</span>' : '') + '</div>';
     if (o.cost) h += '<div class="ol"><span class="lb">Costs</span><span>' + esc(plain(o.cost)) + '</span></div>';
     if (ch.length) h += '<div class="ol"><span class="lb">Changes</span><span>' + ch.map(function (x) { return C.go(x, ui, C.mark(C.markOf(x)) + esc(plain(DB.name(x))), 'rn'); }).join('') + '</span></div>';
-    if (open) h += '<button type="button" class="pick" data-a="n-choose" data-x="' + esc(id + '|' + (i + 1)) + '"' + dis() + '>Choose “' + esc(C.cut(t, LINE_CUT)) + '”</button>';
+    if (open && SHELL.live()) h += '<button type="button" class="pick" data-a="n-choose" data-x="' + esc(id + '|' + (i + 1)) + '"' + dis() + '>Choose “' + esc(C.cut(t, LINE_CUT)) + '”</button>';
     return h + '</section>';
   }
   function optionsHTML(id, ui, cur) {
@@ -344,7 +346,7 @@ var NEEDS = (function () {
   }
   /* outside the drawing: the decision, with the door to its drawing */
   function card(id, ui) {
-    return '<article class="card dec">' + head(id, ui) + '<div class="doors">' + C.go(id, ui, isOpen(id) ? 'Decide on the graph' : 'Show it on the graph', 'door') + '</div>' + optionsHTML(id, ui, -1) + C.tagsHTML(id) + '</article>';
+    return '<article class="card dec">' + head(id, ui) + '<div class="doors">' + C.go(id, ui, isOpen(id) && SHELL.live() ? 'Decide on the graph' : 'Show it on the graph', 'door') + '</div>' + optionsHTML(id, ui, -1) + C.tagsHTML(id) + '</article>';
   }
   /* beside the drawing: the decision with the option under the pointer, or the one clicked, marked; or a thing of the
      drawing, with a line back to the decision */
@@ -409,7 +411,7 @@ var NEEDS = (function () {
   /* Raise on a minor finding, Lower on a major one, nothing on a withdrawn one (or one with no handle). which: 'raise'
      or 'lower', a place that offers only that one; '' either. */
   function level(id, which, quiet) {
-    if (DB.type(id) !== 'finding' || DB.state(id) === WITHDRAWN || !DB.handle(id)) return '';
+    if (!SHELL.live() || DB.type(id) !== 'finding' || DB.state(id) === WITHDRAWN || !DB.handle(id)) return '';
     var w = DB.level(id) === MAJOR ? 'lower' : 'raise';
     if (which && which !== w) return '';
     return button('n-' + w, id, w === 'lower' ? 'Lower' : 'Raise', quiet);
@@ -434,7 +436,7 @@ var NEEDS = (function () {
   /* a question's Close and Drop, or its line of why; on a question no longer open, who closed it and why */
   function questionPart(id, ui) {
     if (DB.state(id) !== QUESTION_OPEN) { if (REASON && REASON.id === id) REASON = null; return closedLine(id, ui); }
-    if (!DB.handle(id)) return '';
+    if (!DB.handle(id) || !SHELL.live()) return '';
     if (REASON && REASON.id === id) return reasonLine(id);
     return '<div class="acts">' + button('n-close', id, 'Close') + button('n-drop', id, 'Drop', true) + '</div>';
   }
@@ -447,7 +449,7 @@ var NEEDS = (function () {
     return '';
   }
   /* the left column's button (PARTS.under) */
-  function backupHTML() { return '<div class="pbk"><button type="button" data-a="p-backup"' + dis() + '>Take a backup</button></div>'; }
+  function backupHTML() { return !SHELL.live() ? '' : '<div class="pbk"><button type="button" data-a="p-backup"' + dis() + '>Take a backup</button></div>'; }
   /* what the pane reads, asked first by PANE.html: the two lists and a decision; '' for anything else */
   function pane(id, ui) {
     opened(id === 'needs');
@@ -459,7 +461,7 @@ var NEEDS = (function () {
 
   /* ---------- where decisions show inside other things: one line each, to its drawing ---------- */
   function lineHTML(id, ui) {
-    return '<div class="dln">' + C.go(id, ui, esc(plain(DB.name(id))), 'dn') + ' ' + C.go(id, ui, 'Decide on the graph', 'door') + '</div>';
+    return '<div class="dln">' + C.go(id, ui, esc(plain(DB.name(id))), 'dn') + ' ' + C.go(id, ui, SHELL.live() ? 'Decide on the graph' : 'Show it on the graph', 'door') + '</div>';
   }
   function inReport(sid, ui) {
     var ds = DB.decisionsOf(sid, true);
@@ -475,7 +477,7 @@ var NEEDS = (function () {
      the answer; the status line then says done (the page's own sentence) when the call was done, else the service's
      sentence (its first line) or the request's failure, with the handle sent as the piece's name. */
   function press(words, id, done) {
-    if (BUSY) return false;
+    if (BUSY || !SHELL.live()) return false;
     BUSY = { id: id };
     var sent = words[1] || '';
     function end(line) { BUSY = null; SHELL.confirm(line); SHELL.draw(); }
@@ -524,7 +526,7 @@ var NEEDS = (function () {
     if (a === 'n-choose') return choose(x);
     if (a === 'n-raise' || a === 'n-lower') return relevel(a.slice(2), x);
     if (a === 'n-close' || a === 'n-drop') {
-      if (!isOpenQuestion(x)) return false;
+      if (!isOpenQuestion(x) || !SHELL.live()) return false;
       REASON = { id: x, drop: a === 'n-drop', text: '' }; REFOCUS = { s: 0, e: 0 };
       return true;
     }

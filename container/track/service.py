@@ -77,6 +77,11 @@ INDEX = 'index.html'
 WEB_TYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
              '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml'}
 API_PREFIX = '/api/'
+# The read interface's version, said in the `meta` of `api/record` and `api/changes` (`api`): the page reads it to know
+# what the service that answers it offers. It moves when the page starts relying on a new read field or a new button
+# verb, so that a newer page shown for a project that runs an older service leaves out what that service lacks (a
+# service from before it says nothing, which the page reads as 0). 1: the reads say `api` and `live`; `open` is a verb.
+READ_API_VERSION = 1
 # A point: the number of the latest event and the id of the latest saved session record when a read was taken,
 # as one text. The page only hands it back; `api/changes` reads what came after it.
 POINT = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
@@ -3534,8 +3539,12 @@ class Service:
             w['can_open'], w['no_open'] = why is None, why
 
     def _meta(self, point):
-        """The user's worker id, the project's id, the service's time now and the point (inside the read)."""
-        return {'researcher_id': self.store.user()['id'], 'project_id': self.store.project(), 'now': now(), 'point': point}
+        """The user's worker id, the project's id, the service's time now and the point (inside the read); the read
+        interface's version (`api`) and whether the project runs (`live`)."""
+        # live: always true here, since this service runs only while its project does; only the read-only reader that
+        # answers for a stopped project says false (the page then hides every button that would change the record).
+        return {'researcher_id': self.store.user()['id'], 'project_id': self.store.project(), 'now': now(), 'point': point,
+                'api': READ_API_VERSION, 'live': True}
 
     def read_figure(self, digest):
         """`api/figure/<hash>`: (media type, the figure's bytes)."""

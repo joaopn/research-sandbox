@@ -50,7 +50,18 @@
 
    At the right of the bar, once the record is read, two doors: "Needs you" with the number of open decisions and
    "Waiting" with the number of sessions that wait, each a link to the Graph (#graph/needs, #graph/waiting), whose pane
-   lists them. A view's draw may give door: 'needs' or 'waiting', the door marked as the one open.
+   lists them. A view's draw may give door: 'needs' or 'waiting', the door marked as the one open. Before them, once the
+   record is read, the project's state: "Running" or "Stopped", with its mark, drawn as the doors are but plain text,
+   not a button.
+
+   Whether the project runs, and what its service offers. The meta of every read of the record (api/record,
+   api/changes) says live (true: the project runs, its tracking service answers; false: the project is stopped and a
+   read-only reader answers for it) and api (the read interface's version, service.py READ_API_VERSION). DB keeps the
+   latest answer's meta, as it keeps its point; an answer without live is a running project's, one without api a
+   service's from before the two (version 0). SHELL.live() is what every place that draws a button sending a verb asks:
+   while it is false no such button is drawn (Choose, Raise, Lower, Close and Drop with their line of why, Take a
+   backup, Open session) and a press that reaches an act anyway sends nothing. Open session is drawn only by a
+   service whose api is at least OPEN_SINCE_API too. An answer that changes either is drawn at once, as changed rows are.
 
    A button sends the words of a verb to the tracking service with SHELL.send(words): POST call (a relative address),
    the body JSON {"words": [...]} and nothing else, declared application/json; the browser adds the rest (its sign-in
@@ -94,7 +105,7 @@
    can_open false, no_open why); nothing for a worker that is not a session. The place's act calls
    SHELL.openSession(id), which sends `open <the session's id as its runtime names it>` with SHELL.send and says the
    service's answer or refusal (its first line) in the status line, the session's name in place of the id it sent;
-   true when it sent. */
+   true when it sent. Neither draws nor sends while the project is stopped or its service predates the verb (above). */
 var SHELL = (function () {
   'use strict';
   var esc = CONTENT.esc;
@@ -129,6 +140,11 @@ var SHELL = (function () {
   };
   /* the doors in the bar: the view whose pane lists what they count, and the two places there */
   var DOORS_VIEW = 'graph', DOORS = [['needs', 'Needs you'], ['waiting', 'Waiting']];
+  /* the project's state in the bar: its word, its mark (a dot while it runs, a square once it stopped) and its title */
+  var STATE_RUNNING = { cls: 'run', word: 'Running', title: 'The project runs: what you press here is done by its tracking service.',
+    svg: '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><circle cx="6" cy="6" r="3.5" fill="currentColor"/></svg>' };
+  var STATE_STOPPED = { cls: 'stop', word: 'Stopped', title: 'The project is stopped: this page reads its record and changes nothing.',
+    svg: '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1" fill="currentColor"/></svg>' };
 
   /* ---------- the columns' sizes ----------
      The defaults, as shell.css sets them (--left, --pane on .cols): 208 and 460 px (the mock's), 250 and 620 px on a
@@ -380,11 +396,23 @@ var SHELL = (function () {
     if (OFFER.editor) h += '<button type="button" class="btool bedit" id="edittool" data-sa="editor" title="' + EDITOR_TITLE + '" aria-label="' + EDITOR_TITLE + '">' + OPEN_TAB_SVG + '</button>';
     return h;
   }
-  /* the bar's right group: the web UI's buttons, then the doors; one of the two buttons that had the focus, drawn
+  /* ---------- whether the project runs, and the read interface's version (see the top of this file) ---------- */
+  /* false only when the latest read said so; before any read, and for a read that says nothing, the project runs */
+  function live() { return DB.meta().live !== false; }
+  /* the read interface's version the latest read said; 0 for a service from before it said one */
+  function apiVersion() { var v = DB.meta().api; return typeof v === 'number' && isFinite(v) ? v : 0; }
+  /* the project's state in the bar; '' until the record is read */
+  function stateHTML() {
+    if (!DB.loaded()) return '';
+    var st = live() ? STATE_RUNNING : STATE_STOPPED;
+    return '<span class="cstate ' + st.cls + '" title="' + esc(st.title) + '">' + st.svg + esc(st.word) + '</span>';
+  }
+
+  /* the bar's right group: the web UI's buttons, then the project's state and the doors; one of the two buttons that had the focus, drawn
      again, keeps it (a keyboard user pressed Terminal, and the web UI's answer redraws it) */
   function drawRight() {
     var fe = typeof document !== 'undefined' ? document.activeElement : null, fid = fe && fe.id;
-    set('doors', toolsHTML() + doorsHTML(DOOR));
+    set('doors', toolsHTML() + stateHTML() + doorsHTML(DOOR));
     if (fid === 'termtool' || fid === 'edittool') { var b = $(fid); if (b && b !== fe && b.focus) b.focus({ preventScroll: true }); }
   }
   /* the shell's own buttons (data-sa): a border's, the Terminal, the editor's */
@@ -423,9 +451,10 @@ var SHELL = (function () {
     var first = !DB.loaded();
     LOOKING = true;
     ask(first ? 'api/record' : 'api/changes?since=' + encodeURIComponent(DB.point())).then(function (answer) {
+      var was = first ? '' : live() + '/' + apiVersion();   // what the buttons drawn so far follow
       var changed = first ? (DB.load(answer), null) : DB.fold(answer);
       say('');
-      if (first || changed) draw(changed);
+      if (first || changed || live() + '/' + apiVersion() !== was) draw(changed);
       LOOKING = false; next();
     }).catch(function (e) {
       if (!e || !e.line) { if (typeof console !== 'undefined') console.error(e); e = { line: SAID.own + String(e && e.message || e) }; }
@@ -474,20 +503,25 @@ var SHELL = (function () {
 
   /* ---------- Open session (see the top of this file) ---------- */
   var EXIT_DONE = 0;   // the service's exit code of a call that was done (service.py EXIT_DONE)
+  /* The read interface's version from which the service has the verb `open` (service.py READ_API_VERSION): a service
+     from before it says no version (0) and lacks the verb, so its pages draw no Open session. */
+  var OPEN_SINCE_API = 1;
   /* A session's name where a refusal names the session sent: cut as needs.js cuts a name in the status line
      (LINE_CUT, 60 characters: the line holds two such names with its words at 1280 px). */
   var NAME_CUT = 60;
   var OPENING = '';   // the session whose press runs ('' none): every Open session button is disabled meanwhile
   function isSession(id) { var w = DB.worker(id); return !!w && w.mode === 'session' && !!w.runtime_id; }
+  /* whether the service that answers can open a session at all: the project runs, and its service has the verb */
+  function opens() { return live() && apiVersion() >= OPEN_SINCE_API; }
   function openButton(id, a, cls) {
-    if (!isSession(id)) return '';
+    if (!opens() || !isSession(id)) return '';
     var w = DB.worker(id), why = w.can_open === false ? String(w.no_open || 'This session cannot be opened.') : '';
     return '<button type="button" class="' + (cls || 'act') + ' opn" data-a="' + esc(a) + '" data-x="' + esc(id) + '"' +
       ' aria-label="' + esc('Open session “' + CONTENT.plain(DB.name(id)) + '”') + '"' + (why ? ' title="' + esc(why) + '"' : '') +
       (why || OPENING ? ' disabled' : '') + '>Open session</button>';
   }
   function openSession(id) {
-    if (OPENING || !isSession(id) || DB.worker(id).can_open === false) return false;
+    if (OPENING || !opens() || !isSession(id) || DB.worker(id).can_open === false) return false;
     var sent = DB.worker(id).runtime_id, name = '“' + CONTENT.cut(CONTENT.plain(DB.name(id)), NAME_CUT) + '”';
     function line(t) { return CONTENT.unhandle(String(t || '').split('\n')[0].split(sent).join(name), ''); }
     function end(t) { OPENING = ''; confirm(t); draw(null); }
@@ -570,5 +604,6 @@ var SHELL = (function () {
   function askFor(addr) { return ask(addr, true).then(function (answer) { say(''); return answer; }, function (e) { say(e.line); throw e; }); }
 
   return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, LOOK_MS: LOOK_MS,
-    send: send, confirm: confirm, stored: stored, store: store, showPane: showPane, openButton: openButton, openSession: openSession };
+    send: send, confirm: confirm, stored: stored, store: store, showPane: showPane, openButton: openButton, openSession: openSession,
+    live: live };
 })();

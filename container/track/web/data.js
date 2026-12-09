@@ -1,7 +1,10 @@
 /* data.js: the Research page's data layer. It holds the record as the tracking service sends it: the seven tables
    (vocabulary, work, link, blob, worker, message, event), each a list of rows keyed by the table's own columns (a
    row's `data` is an object), and `meta` (researcher_id: the user's worker id; project_id: the project's id; now:
-   the service's time; point: where the record was read).
+   the service's time; point: where the record was read; api: the read interface's version, absent from a service
+   before it (read as 0); live: false when the project is stopped and a read-only reader answers, absent or true while
+   it runs). The meta kept is the latest answer's, whether or not its rows changed anything; the shell reads api and
+   live from it (SHELL.live()).
    load(answer) takes the answer of api/record. fold(answer) folds in an answer of api/changes by the rows' keys: a
    row whose key is held already replaces it, a new one is added; it returns {<table>: [keys of the rows added or
    changed]}, or null when nothing changed. Nothing here writes to the service.

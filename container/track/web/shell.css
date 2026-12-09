@@ -1,5 +1,5 @@
 /* shell.css: the page's layout. The top bar holds the logo and the tabs (the largest text in it, the current one
-   marked by a bar under it), and at its right the two doors ("Needs you", "Waiting"); the path is on a thin line of its own directly under them, its first word under the
+   marked by a bar under it), and at its right the web UI's buttons (Terminal, the editor) when it offers them, the project's state ("Running", "Stopped") and the two doors ("Needs you", "Waiting"); the path is on a thin line of its own directly under them, its first word under the
    first tab's word; the status line under the bar shows only when there is something to say; under it the left
    column and the area where a view draws, which scrolls on its own, and the pane at the right while a view gives
    one; over the page, the box a view gives, on a dimmed page. */
@@ -21,6 +21,12 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-colum
 .cdoor:hover,.cdoor:focus,.cdoor.on{text-decoration:none;border-color:var(--acc);background:var(--accbg)}
 .cdoor.need{border-color:var(--need);color:var(--need)}
 .cdoor.need:hover,.cdoor.need:focus,.cdoor.need.on{background:var(--needbg);border-color:var(--need)}
+/* before the doors, the project's state (shell.js): drawn as a door is, but plain text that nothing marks under the
+   pointer; its mark in the colour of a running session's while it runs, quiet once it stopped */
+.cstate{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);border-radius:12px;padding:1px 10px;color:var(--ink);background:var(--card);white-space:nowrap;cursor:default}
+.cstate svg{flex:none}
+.cstate.run svg{color:var(--acc)}
+.cstate.stop{color:var(--mute)}
 /* before the doors, the web UI's two buttons (shell.js: the web UI offers them): Terminal, pressed while its column is
    open, and the editor's, its glyph alone; drawn as the doors are */
 .btool{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);border-radius:12px;padding:1px 10px;color:var(--ink);background:var(--card);white-space:nowrap;line-height:inherit}
