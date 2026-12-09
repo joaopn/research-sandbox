@@ -587,7 +587,10 @@ async function persistVault() {
 // harmless and self-consistent: row and map stay in step, and the row wins
 // for bookmarks since Import never rehydrates. Not duplication to "fix" in
 // either direction.
-const PROJECT_UI_FIELDS = ["hidden_services", "tab_columns", "column_ratios"];
+// research_terminal: the Research tab's own terminal, {open, ratio} (see
+// researchTerminalPref).
+const PROJECT_UI_FIELDS = ["hidden_services", "tab_columns", "column_ratios",
+                           "research_terminal"];
 
 function vaultSettings() {
     if (!state.vault.settings || typeof state.vault.settings !== "object") {
@@ -17551,8 +17554,17 @@ function ensureSearchBar() {
     return bar;
 }
 
+// The Research tab's own terminal, while it is shown beside the Research
+// frame, is the active terminal of that tab: the search bar opened from it
+// (Ctrl+F) searches it, and the active-terminal refits reach it.
 function activeTerminal() {
     if (!state.activeProject || !state.activeService) return null;
+    if (state.activeService === RESEARCH_ID) {
+        const pane = state.terminals[researchPaneKey(state.activeProject)];
+        if (pane && pane.container && !pane.container.classList.contains("hidden")) {
+            return pane;
+        }
+    }
     return state.terminals[tkey(state.activeProject, state.activeService)];
 }
 
@@ -17917,7 +17929,7 @@ function reconcileColumnRatios(project, nColumns) {
 // absolute child of the area and must survive — the selector names only
 // engine-owned classes.
 function sweepColumnChrome(area) {
-    area.querySelectorAll(".column-splitter, .column-drop-overlay")
+    area.querySelectorAll(".column-splitter, .column-drop-overlay, .research-split-border")
         .forEach((n) => n.remove());
 }
 
@@ -17969,6 +17981,9 @@ function positionColumnChrome(columns, ratios) {
         t.container.style.left = pctOf(lefts[col]);
         t.container.style.width = pctOf(ratios[col]);
     }
+    // The Research tab's terminal (in no column) and its frame share the
+    // Research column's rectangle while the split is on.
+    positionResearchSplit(columns, ratios);
 }
 
 // Geometry for the strip's column tab groups (desktop multi-column): group 0
@@ -18058,11 +18073,20 @@ function applyColumnLayout() {
     }
 
     sweepColumnChrome(area);
+    // The Research tab's own terminal is in no column: the loops below would
+    // hide it, so both arms show it exactly while the split is on (the kept
+    // state is open and the Research tab is its column's shown tab), and the
+    // border between it and the Research frame is engine chrome.
+    const split = researchSplitOn(columns);
+    const paneKey = researchPaneKey(state.activeProject);
+    if (split) addResearchSplitBorder(area);
     if (columns.length === 1) {
         // Single column: today's exact shape — no engine chrome; containers
         // fall back to the base inset:0 (stale rects from a fold MUST be
         // cleared or they survive over the base rule); visibility = the one
-        // active tab.
+        // active tab. The one exception is the Research split: the frame and
+        // its terminal get left/width inside the area, and lose them again
+        // (the clear below) as soon as the split is off.
         const activeKey = tkey(state.activeProject, state.columnActive[0]);
         for (const [k, t] of Object.entries(state.terminals)) {
             if (!t.container) continue;
@@ -18076,8 +18100,10 @@ function applyColumnLayout() {
                 continue;
             }
             clearContainerGeometry(t);
-            t.container.classList.toggle("hidden", k !== activeKey);
+            t.container.classList.toggle("hidden",
+                k === paneKey ? !split : k !== activeKey);
         }
+        if (split) positionResearchSplit(columns, ratios);
         scheduleColumnRefit();
         sendResearchOffer(state.activeProject);
         return;
@@ -18101,7 +18127,8 @@ function applyColumnLayout() {
         }
         const svcId = serviceOfKey(k);
         const col = columns.findIndex((c) => c.includes(svcId));
-        const show = col !== -1 && svcId === state.columnActive[col];
+        const show = k === paneKey ? !!split
+            : col !== -1 && svcId === state.columnActive[col];
         t.container.classList.toggle("hidden", !show);
     }
     positionColumnChrome(columns, ratios);
@@ -21618,49 +21645,202 @@ function moveTabInLayout(layout, id, target) {
 // The Research tab (`research`, a lab project's record page) is a framed
 // page of the project's own, so it cannot draw the terminal (its socket
 // takes only this page) nor know the editor's address. This page tells it
-// what it can offer, and opens or closes the project's terminal (`supervisor`)
-// as a column beside it on the page's word. The two messages:
+// what it can offer, and opens or closes a terminal of its own INSIDE the
+// Research tab's pane, to the right of the page, on the page's word. The two
+// messages:
 //   to the page:   {rs:"webui", v:1, terminal: null | {open, can, why},
 //                   editor: null | "<editor address>"}
 //   from the page: {rs:"research", v:1, act:"terminal"}
 // A project without a Research tab has no `research` pane: nothing is sent
 // to it and no word is accepted for it.
+//
+// The terminal connects exactly as the project's terminal tab does (the same
+// socket route and server command, so it attaches the same byobu session, or
+// creates it), but it is a pane of its own: it belongs to the Research TAB,
+// not to a column, so the engine shows it only while the Research tab is its
+// column's shown tab, splitting that tab's rectangle between the page (left)
+// and the terminal (right). Whether it is open and where the border sits are
+// kept per project (research_terminal, a PROJECT_UI_FIELDS entry). Desktop
+// layout only: on a phone nothing is created or opened.
 const RESEARCH_ID = "research";
 const RESEARCH_TERMINAL_ID = "supervisor";
 const RESEARCH_EDITOR_ID = "code-server";
+// The terminal pane's own id, used only in its state.terminals key and never
+// sent anywhere (its socket connects as RESEARCH_TERMINAL_ID). It must be
+// impossible as a tab id, or the pane would share a key with a tab: every tab
+// id is a static service name or a family built from [A-Za-z0-9._-] plus `:`
+// (box-term-, box-editor-, port-, pass-, git-<consumer>:<repo>, fetch-), so a
+// `#` can never appear in one.
+const RESEARCH_PANE_ID = "#research-terminal";
+// The page's share of the Research tab's pane before the border is first
+// dragged: half and half, neither side favoured.
+const RESEARCH_SPLIT_DEFAULT = 0.5;
+
+function researchPaneKey(projectName) {
+    return tkey(projectName, RESEARCH_PANE_ID);
+}
+
+// The kept state, decoded tolerantly: anything that is not the saved shape
+// reads as closed; the ratio (the page's share of the pane) falls back to
+// half and half and is clamped so each side keeps COLUMN_MIN_FRAC of it.
+function researchTerminalPref(project) {
+    const raw = project && project.research_terminal;
+    const ok = raw && typeof raw === "object";
+    const r = ok && typeof raw.ratio === "number" && Number.isFinite(raw.ratio)
+        ? raw.ratio : RESEARCH_SPLIT_DEFAULT;
+    return {
+        open: !!(ok && raw.open === true),
+        ratio: Math.max(COLUMN_MIN_FRAC, Math.min(1 - COLUMN_MIN_FRAC, r)),
+    };
+}
+
+// Written only on a press and on the border's release — the persistTabLayout
+// save path (row, then the project_ui map, then the vault).
+async function saveResearchTerminalPref(project, pref) {
+    project.research_terminal = { open: !!pref.open, ratio: pref.ratio };
+    syncProjectUiState(project);
+    await persistVault();
+}
+
+// The split of the shown project's Research tab, or null when it is off:
+// desktop, the kept state is open, the Research tab is its column's shown
+// tab, and the terminal pane exists. {project, rcol, ratio, pane}.
+function researchSplitOn(columns) {
+    const name = state.activeProject;
+    const cols = columns || (state.tabLayout && state.tabLayout.columns);
+    if (!name || !cols || mobileModeActive()) return null;
+    const project = state.vault?.projects.find((p) => p.name === name);
+    if (!project) return null;
+    const pref = researchTerminalPref(project);
+    if (!pref.open) return null;
+    const rcol = cols.findIndex((c) => c.includes(RESEARCH_ID));
+    if (rcol === -1 || state.columnActive[rcol] !== RESEARCH_ID) return null;
+    const pane = state.terminals[researchPaneKey(name)];
+    if (!pane || !pane.container) return null;
+    return { project, rcol, ratio: pref.ratio, pane };
+}
+
+// Make sure `project`'s Research terminal exists and is connected: create it
+// when absent; when its connection ended (a project stop/start), tear it
+// down and create it again. Nothing on a phone, nor without the project's
+// terminal service.
+function ensureResearchTerminal(project) {
+    if (mobileModeActive() || !project) return;
+    const svc = (state.projectServices[project.name] || {})[RESEARCH_TERMINAL_ID];
+    if (!svc) return;
+    const t = state.terminals[researchPaneKey(project.name)];
+    if (t && !t.disconnected) return;
+    if (t) closeResearchTerminal(project.name);
+    openSshTerminal(project, RESEARCH_TERMINAL_ID, svc, RESEARCH_PANE_ID);
+}
+
+// Close it: this view's connection ends, never the session. onclose is
+// nulled BEFORE the close (refreshService's idiom), or the late close event
+// would mark a terminal reopened under the same key disconnected.
+function closeResearchTerminal(projectName) {
+    const key = researchPaneKey(projectName);
+    const t = state.terminals[key];
+    if (!t) return;
+    try { if (t.ws) { t.ws.onclose = null; t.ws.close(); } } catch (_) {}
+    try { if (t.term) t.term.dispose(); } catch (_) {}
+    try { if (t.container) t.container.remove(); } catch (_) {}
+    delete state.terminals[key];
+}
+
+// Position-only: while the split is on, the Research frame takes the left
+// part of the Research column and the terminal the rest, the border between
+// them. `frac` overrides the kept ratio (the border drag's working value).
+function positionResearchSplit(columns, ratios, frac) {
+    const area = document.getElementById("terminal-area");
+    const split = researchSplitOn(columns);
+    if (!area || !split) return;
+    const r = frac === undefined ? split.ratio : frac;
+    let left = 0;
+    for (let i = 0; i < split.rcol; i++) left += ratios[i];
+    const width = ratios[split.rcol];
+    const frame = state.terminals[tkey(state.activeProject, RESEARCH_ID)];
+    if (frame && frame.container) {
+        frame.container.style.left = pctOf(left);
+        frame.container.style.width = pctOf(width * r);
+    }
+    split.pane.container.style.left = pctOf(left + width * r);
+    split.pane.container.style.width = pctOf(width * (1 - r));
+    const border = area.querySelector(".research-split-border");
+    if (border) border.style.left = `calc(${pctOf(left + width * r)} - 3px)`;
+}
+
+// Engine chrome: the border between the Research frame and its terminal,
+// added by applyColumnLayout while the split is on (sweepColumnChrome
+// removes it with the splitters).
+function addResearchSplitBorder(area) {
+    const border = el("div", { class: "research-split-border" });
+    installResearchBorderDrag(border);
+    area.appendChild(border);
+}
+
+// The border's drag — installColumnSplitterDrag's shape: pointer capture,
+// position-only per frame, refit + save on release; lostpointercapture is a
+// cancel path listened on the border AND the document (filtered by this
+// press's pointerId), both removed FIRST in the shared release handler,
+// before releasePointerCapture.
+function installResearchBorderDrag(border) {
+    border.onpointerdown = (ev) => {
+        const layout = state.tabLayout;
+        const area = document.getElementById("terminal-area");
+        const split = researchSplitOn();
+        if (!layout || !area || !split) return;
+        ev.preventDefault();
+        const project = split.project;
+        let left = 0;
+        for (let i = 0; i < split.rcol; i++) left += layout.ratios[i];
+        const width = layout.ratios[split.rcol];
+        let frac = split.ratio;
+        const onMove = (mv) => {
+            const rect = area.getBoundingClientRect();
+            if (rect.width <= 0 || width <= 0) return;
+            const f = ((mv.clientX - rect.left) / rect.width - left) / width;
+            frac = Math.max(COLUMN_MIN_FRAC, Math.min(1 - COLUMN_MIN_FRAC, f));
+            positionResearchSplit(layout.columns, layout.ratios, frac);
+        };
+        const onUp = async () => {
+            border.removeEventListener("lostpointercapture", onUp);
+            document.removeEventListener("lostpointercapture", onDocLost);
+            border.removeEventListener("pointermove", onMove);
+            border.removeEventListener("pointerup", onUp);
+            border.removeEventListener("pointercancel", onUp);
+            try { border.releasePointerCapture(ev.pointerId); } catch (_) {}
+            border.classList.remove("dragging");
+            document.body.style.userSelect = "";
+            scheduleColumnRefit();
+            const pref = researchTerminalPref(project);
+            await saveResearchTerminalPref(project, { open: pref.open, ratio: frac });
+        };
+        const onDocLost = (lv) => { if (lv.pointerId === ev.pointerId) onUp(); };
+        border.classList.add("dragging");
+        document.body.style.userSelect = "none";
+        try { border.setPointerCapture(ev.pointerId); } catch (_) {}
+        border.addEventListener("pointermove", onMove);
+        border.addEventListener("pointerup", onUp);
+        border.addEventListener("pointercancel", onUp);
+        border.addEventListener("lostpointercapture", onUp);
+        document.addEventListener("lostpointercapture", onDocLost);
+    };
+}
 
 // What the Research page of `projectName` may offer, worked out from the
-// state alone. terminal: null on a phone (no columns there), or when the
-// terminal or the Research tab is not a visible tab. open: the terminal is
-// the shown tab of another column than the Research tab's. can: false only
-// when a press could do nothing (the terminal shares the Research tab's
-// column and the layout already has the most columns; a split is refused).
-// editor: null on a phone (the editor stays off the phone) or when the
-// editor's tab is absent or hidden.
+// state alone. terminal: null on a phone, when the Research tab is not a
+// visible tab, or when the project has no terminal service; else open is
+// the kept state and a press can always do something. editor: null on a
+// phone (the editor stays off the phone) or when the editor's tab is absent
+// or hidden.
 function researchSurfaceOffer(projectName) {
     if (mobileModeActive()) return { rs: "webui", v: 1, terminal: null, editor: null };
     const project = state.vault.projects.find((p) => p.name === projectName);
     const enabled = state.projectServices[projectName] || {};
     const ids = visibleServiceIds(projectName, enabled);
     let terminal = null;
-    if (project && ids.includes(RESEARCH_ID) && ids.includes(RESEARCH_TERMINAL_ID)) {
-        const columns = reconcileTabLayout(project, ids, enabled);
-        const rcol = columns.findIndex((c) => c.includes(RESEARCH_ID));
-        const scol = columns.findIndex((c) => c.includes(RESEARCH_TERMINAL_ID));
-        // Column actives are the shown project's session state only.
-        const shown = projectName === state.activeProject ? state.columnActive[scol] : null;
-        if (scol !== rcol) {
-            terminal = { open: shown === RESEARCH_TERMINAL_ID, can: true, why: "" };
-        } else if (columns.length >= MAX_TAB_COLUMNS) {
-            terminal = {
-                open: false, can: false,
-                why: `This project's tabs are already in ${columns.length} columns, ` +
-                     "the most that fit: empty one of the columns by dragging its " +
-                     "tabs into another to open the terminal beside this one.",
-            };
-        } else {
-            terminal = { open: false, can: true, why: "" };
-        }
+    if (project && ids.includes(RESEARCH_ID) && enabled[RESEARCH_TERMINAL_ID]) {
+        terminal = { open: researchTerminalPref(project).open, can: true, why: "" };
     }
     const editor = ids.includes(RESEARCH_EDITOR_ID)
         ? (enabled[RESEARCH_EDITOR_ID].origin_url || null) : null;
@@ -21707,14 +21887,11 @@ function onResearchMessage(ev) {
     toggleResearchTerminal();
 }
 
-// Open or close the shown project's terminal as a column beside its
-// Research tab. In the Research tab's column: split it out right after that
-// column, shown and focused. Beside but not shown: show it. Shown beside:
-// move it back to the end of the Research tab's column, show the Research
-// tab and give it the focus back. The order is the tab drop's: move, save,
-// staleness check, redraw the strip, lay out, activate. Every path ends in
-// applyColumnLayout, which sends the new offer. One toggle at a time: a word
-// that arrives while one is under way (from its start until its layout is
+// Open or close the shown project's Research terminal: flip the kept state,
+// save it, open or close the pane, lay out (applyColumnLayout sends the next
+// offer), then put the cursor in the terminal on open, or give the focus
+// back to the Research frame on close. One toggle at a time: a word that
+// arrives while one is under way (from its start until its layout is
 // applied; a double click sends two) is dropped, not queued.
 let researchToggling = false;
 async function toggleResearchTerminal() {
@@ -21728,43 +21905,26 @@ async function toggleResearchTerminal() {
 }
 async function toggleResearchTerminalNow() {
     const name = state.activeProject;
-    const layout = state.tabLayout;
-    if (!name || !layout) return;
+    if (!name || mobileModeActive()) return;
     const offer = researchSurfaceOffer(name);
     if (!offer.terminal || !offer.terminal.can) return;
-    const rcol = layout.columns.findIndex((c) => c.includes(RESEARCH_ID));
-    const scol = layout.columns.findIndex((c) => c.includes(RESEARCH_TERMINAL_ID));
-    if (rcol === -1 || scol === -1) return;
     const project = state.vault.projects.find((p) => p.name === name);
-    const enabled = state.projectServices[name] || {};
-    if (scol === rcol) {
-        if (!moveTabInLayout(layout, RESEARCH_TERMINAL_ID,
-                             { type: "split", col: rcol, side: "after" })) return;
-        // Keep each column's shown tab with its column: the Research tab
-        // stays shown in its own, the new column right after shows the
-        // terminal, and the columns after it keep theirs.
-        state.columnActive[rcol] = RESEARCH_ID;
-        state.columnActive.splice(rcol + 1, 0, RESEARCH_TERMINAL_ID);
-    } else if (state.columnActive[scol] !== RESEARCH_TERMINAL_ID) {
-        activateService(RESEARCH_TERMINAL_ID);
-        return;
-    } else {
-        const before = layout.columns.length;
-        if (!moveTabInLayout(layout, RESEARCH_TERMINAL_ID,
-                             { type: "append", col: rcol })) return;
-        // The terminal's column folded away: the columns after it keep
-        // their shown tabs.
-        if (layout.columns.length < before) state.columnActive.splice(scol, 1);
-    }
-    await persistTabLayout(project, layout.columns, layout.ratios);
+    if (!project) return;
+    const pref = researchTerminalPref(project);
+    const open = !pref.open;
+    await saveResearchTerminalPref(project, { open, ratio: pref.ratio });
+    // A close always ends the view (a hidden one left behind would keep its
+    // connection); an open waits for the project to be shown again when the
+    // user switched away during the save — its Research tab opens it then.
+    if (!open) closeResearchTerminal(name);
     if (state.activeProject !== name) return;
-    renderServiceTabs(name, enabled);
+    if (open) ensureResearchTerminal(project);
     applyColumnLayout();
-    if (scol === rcol) {
-        activateService(RESEARCH_TERMINAL_ID);
+    if (open) {
+        const pane = state.terminals[researchPaneKey(name)];
+        if (pane && pane.term) pane.term.focus();
         return;
     }
-    activateService(RESEARCH_ID);
     const t = state.terminals[tkey(name, RESEARCH_ID)];
     if (t && t.iframe) t.iframe.focus();
 }
@@ -22193,6 +22353,14 @@ function activateService(serviceId, opts) {
     // returns early — or a reader→CLI re-activation would skip it.
     updateMobileKeybar();
 
+    // The Research tab brings its own terminal when the project keeps it
+    // open (created, or created again when its connection ended), before the
+    // engine below lays the two out. Desktop only.
+    if (serviceId === RESEARCH_ID && !mobileModeActive()
+            && researchTerminalPref(project).open) {
+        ensureResearchTerminal(project);
+    }
+
     if (mobileModeActive()) {
         // Mobile keeps the flat model: hide everything except the active.
         const activeKey = state.activeService ? tkey(state.activeProject, state.activeService) : null;
@@ -22330,6 +22498,11 @@ function installGlobalTermRefit() {
             for (const cid of state.columnActive) {
                 if (cid) keys.add(tkey(state.activeProject, cid));
             }
+            // The Research tab's own terminal, when shown (it is in no column).
+            const rpane = state.terminals[researchPaneKey(state.activeProject)];
+            if (rpane && rpane.container && !rpane.container.classList.contains("hidden")) {
+                keys.add(researchPaneKey(state.activeProject));
+            }
             for (const k of keys) {
                 const t = state.terminals[k];
                 if (t && t.fitAddon) { try { t.fitAddon.fit(); } catch (_) {} }
@@ -22435,7 +22608,10 @@ function installTouchScroll(term) {
     el.addEventListener("touchcancel", endOrCancel, { capture: true });
 }
 
-function openSshTerminal(project, serviceId, svc) {
+// `paneId` is the pane's own id in state.terminals, when it is not the tab
+// it connects as (the Research tab's terminal connects as `supervisor` under
+// RESEARCH_PANE_ID); the socket always connects as `serviceId`.
+function openSshTerminal(project, serviceId, svc, paneId) {
     const container = el("div", { class: "terminal-instance ssh-instance" });
     // Inset wrapper: gives the visual breathing room WITHOUT putting
     // padding on the element xterm-fit measures. See style.css comment
@@ -22503,7 +22679,7 @@ function openSshTerminal(project, serviceId, svc) {
     const ws = new WebSocket(wsUrl);
     ws.binaryType = "arraybuffer";
 
-    const key = tkey(project.name, serviceId);
+    const key = tkey(project.name, paneId || serviceId);
     state.terminals[key] = {
         term, fitAddon, searchAddon, ws, container, project, service: serviceId,
     };
@@ -22525,19 +22701,22 @@ function openSshTerminal(project, serviceId, svc) {
         if (typeof ev.data === "string") {
             let ctrl;
             try { ctrl = JSON.parse(ev.data); } catch (_) { return; }
-            await handleControl(project, serviceId, term, ws, ctrl);
+            await handleControl(project, key, term, ws, ctrl);
         } else {
             term.write(new Uint8Array(ev.data));
         }
     };
 
     ws.onclose = () => {
-        term.writeln("\r\n\x1b[90m[disconnected — click the tab again to reconnect]\x1b[0m");
-        const k = tkey(project.name, serviceId);
-        // Mark for teardown on the next activateService(serviceId) — the
+        const remedy = paneId === RESEARCH_PANE_ID
+            ? "close and open the terminal, or click the Research tab, to reconnect"
+            : "click the tab again to reconnect";
+        term.writeln(`\r\n\x1b[90m[disconnected — ${remedy}]\x1b[0m`);
+        // Mark for teardown on the next activateService(serviceId) (or, for
+        // the Research tab's terminal, the next ensureResearchTerminal) — the
         // fast-path early-return would otherwise just re-show the stale,
         // disconnected terminal without reopening the WS.
-        if (state.terminals[k]) state.terminals[k].disconnected = true;
+        if (state.terminals[key]) state.terminals[key].disconnected = true;
     };
 
     term.onData((d) => {
@@ -22944,7 +23123,9 @@ async function waitForWebApp({ post, sleep, isCurrent, attempts, pollMs }) {
     return { state: "timeout" };
 }
 
-async function handleControl(project, serviceId, term, ws, ctrl) {
+// `key` is the pane's state.terminals key (not always the tab it connects
+// as — see openSshTerminal's paneId).
+async function handleControl(project, key, term, ws, ctrl) {
     if (ctrl.type === "connected") {
         if (!project.host_key_fingerprint) {
             project.host_key_fingerprint = ctrl.fingerprint;
@@ -22965,11 +23146,10 @@ async function handleControl(project, serviceId, term, ws, ctrl) {
             project.host_key_fingerprint = ctrl.actual;
             await persistVault();
             term.writeln("\r\n\x1b[33m[host key updated; click the tab to reconnect]\x1b[0m");
-            const k = tkey(project.name, serviceId);
-            const t = state.terminals[k];
+            const t = state.terminals[key];
             if (t) {
                 try { t.ws.close(); } catch (_) {}
-                delete state.terminals[k];
+                delete state.terminals[key];
             }
         } else {
             term.writeln("\r\n\x1b[31m[host key mismatch — connection rejected]\x1b[0m");

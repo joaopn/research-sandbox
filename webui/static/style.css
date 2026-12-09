@@ -1013,6 +1013,22 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .terminal-area .column-splitter.dragging {
     background: var(--fg-accent);
 }
+/* Border between the Research tab's page and its own terminal, inside the
+   Research tab's pane — a column splitter's twin; the engine positions it
+   inline. */
+.terminal-area .research-split-border {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    background: var(--border);
+    cursor: col-resize;
+    z-index: 4;
+}
+.terminal-area .research-split-border:hover,
+.terminal-area .research-split-border.dragging {
+    background: var(--fg-accent);
+}
 /* Drag drop-zone tint over a target pane: full column = move-into, half
    column = the new column a split would create. */
 .terminal-area .column-drop-overlay {
