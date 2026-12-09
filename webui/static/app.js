@@ -14990,7 +14990,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // section above; the PAT moved down into the collapsed Authentication
     // sub-box, which now holds every credential/identity field for the clone.
     const cloneCb = el("input", { type: "checkbox" });
-    const cloneToggle = el("label", { class: "mgmt-check" }, [cloneCb, " clone a git repo"]);
+    const cloneToggle = el("label", { class: "mgmt-check" }, [cloneCb, " Clone a git repo"]);
     const cloneGroup = el("div", { class: "mgmt-docker-group" }, [
         el("div", { class: "field" }, [el("label", {}, ["Repo (https)"]), repoI]),
         el("div", { class: "field" }, [el("label", {}, ["Ref"]), refI]),
