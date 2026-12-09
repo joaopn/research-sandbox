@@ -2302,7 +2302,8 @@ const HOST_TAB_DIVIDER = "divider";
 
 // The Services tabs that act on Gitea: the strip hides them while Gitea is not
 // running. Gitea itself (its bar enables it), Reviews (its history needs no
-// Gitea; it says when Gitea is off), MCP, Aldine and Search always show.
+// Gitea; it says when Gitea is off), MCP, Aldine, Search and Research always
+// show.
 const SERVICES_GITEA_TABS = ["repos", "fetch"];
 // Whether Gitea runs, from the newest /broker/dev answer the Services page
 // read (noteServicesGitea): null until the first one, and then every tab shows,
@@ -2315,7 +2316,8 @@ const HOST_PAGES = {
         landing: "gitea",
         tabs: [["gitea", "Gitea"], ["repos", "Repos"], ["fetch", "Fetch"],
                ["reviews", "Reviews"], HOST_TAB_DIVIDER,
-               ["mcp", "MCP"], ["aldine", "Aldine"], ["search", "Search"]],
+               ["mcp", "MCP"], ["aldine", "Aldine"], ["search", "Search"],
+               ["research", "Research"]],
         shown: (k) => servicesGiteaRunning !== false || !SERVICES_GITEA_TABS.includes(k),
         get: () => servicesActiveTab,
         // Entering Search (a strip click or the page opening on it) picks its
@@ -2417,7 +2419,7 @@ function noteServicesGitea(gitea) {
 }
 
 // The one /broker/dev read Services makes for itself, when it opens on a tab
-// that does not read it (MCP, Aldine, Search): it only settles which tabs the strip
+// that does not read it (MCP, Aldine, Search, Research): it only settles which tabs the strip
 // shows. A failure changes nothing — the tabs on screen say what is wrong.
 async function servicesGiteaProbe() {
     let gitea = null;
@@ -2581,7 +2583,7 @@ function openHostPage(page, tab) {
     if (!view) return;
     setActiveNavEntry(page + "-entry");
     renderHostPage();
-    // MCP, Aldine and Search do not read Gitea's state; one read settles which tabs
+    // MCP, Aldine, Search and Research do not read Gitea's state; one read settles which tabs
     // the strip shows (the other tabs, Reviews included, learn it from their
     // own read).
     if (page === "services" && !SERVICES_GITEA_TABS.includes(servicesActiveTab)
@@ -5119,6 +5121,7 @@ function renderServicesInto(view) {
         seedSoftwareFromBroker();
         return renderSearchInto(view);
     }
+    if (tab === "research") return renderResearchInto(view);
     view.innerHTML = "";
     if (tab === "reviews") {
         // The review model above the review history. Its row fills through its
@@ -8709,6 +8712,285 @@ async function aldineOpen(view, errEl) {
         return;
     }
     w.location.href = r.url;
+}
+
+// ---- the Research page (Services → Research) --------------------------------
+// Every lab project's Research view, whether the project runs or not. A bar
+// lists the lab projects (the broker's project list, kept to those whose
+// record says `tracking: true`) with Running or Stopped; the picked project's
+// view sits in a frame under it. The view is the project's own Research tab
+// address (its session minted here from the Management session), so it and
+// the project's tab share the page's state. A stopped project's record is
+// read by a reader the broker starts on this page's ask: when the project is
+// picked, and at each look at the list that finds it stopped. The list is
+// looked at on open, on Refresh, and every SEARCH_LIST_POLL_MS while it is
+// shown, so a project stopped while its view is open gets its reader and the
+// view's next look shows Stopped. A reader the broker could not start is not
+// asked for again by the looks (the broker answers one call at a time, and a
+// failing start holds it for every page): the line under the bar says so,
+// and Refresh, a pick or a change of the project's state asks again. The
+// view gets no offer from this page
+// (sendResearchOffer reaches only a project's own tab, and
+// onResearchMessage ignores every word while a host page is open), so its
+// Terminal and Editor buttons are absent. Starting and stopping a project
+// stay the sidebar's.
+let researchPicked = null;     // the name whose view is shown, or null
+const RESEARCH_HINT =
+    "A lab project keeps a research record: its questions, findings, sessions " +
+    "and checks. Its Research view shows it here while the project runs and " +
+    "after it stopped. A stopped project's view reads the record as it was " +
+    "saved at the stop, and offers nothing that acts on it: start the project " +
+    "from the sidebar for that.";
+const RESEARCH_EMPTY_TEXT = "There is no lab project yet. New Project makes one.";
+const RESEARCH_PICK_TEXT = "Pick a project above to show its Research view.";
+const RESEARCH_RUNNING_TEXT = "Running";
+const RESEARCH_STOPPED_TEXT = "Stopped";
+const RESEARCH_RETRY_TEXT = "Press Refresh to try again.";
+const RESEARCH_READER_ODD_TEXT = "The broker's answer about this project's record was not one the page knows.";
+
+function renderResearchInto(view) {
+    view.innerHTML = "";
+    const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
+    refresh.onclick = () => rerenderView(view);
+    const list = el("div", { class: "research-list" }, [
+        el("span", { class: "mgmt-loading" }, ["…"]),
+    ]);
+    const bar = el("div", { class: "mgmt-row mgmt-infra-row research-bar" }, [list, refresh]);
+    const note = el("div", { class: "mgmt-empty research-note" });
+    note.hidden = true;
+    const below = el("div", { class: "mgmt-loading" }, ["Reading the lab projects…"]);
+    const body = el("div", { class: "research-body" }, [bar, note, below]);
+    view.appendChild(body);
+    // What a render and its looks share. `listState`: what the list showed
+    // ("failed", "empty" or "some"; a look that reads otherwise re-renders).
+    // `noReader`: the mount stopped because the picked project's reader could
+    // not be had (a look that finds the project running mounts it; the looks
+    // do not ask again until Refresh, a pick or a change of state). `readerFailed`: the last ask for the picked project's reader
+    // failed, so the looks do not ask again. `lastRunning`: the picked
+    // project's state at the last look (a change asks again). `asking`: a
+    // reader ask is under way. `readerNote`: the line under the bar is a
+    // reader ask's.
+    mountResearchView(view, {
+        body, list, note, below, listState: null, noReader: false,
+        readerFailed: false, lastRunning: null, asking: false, readerNote: false,
+    });   // async, own fetch path
+}
+
+// The lab projects: {projects: [{name, running}]} sorted by name, {status}
+// for the relay's own 401/403/503, {refused: text} when the broker answered
+// and refused, {failed: true} when the list could not be read.
+async function researchLabProjects() {
+    let res = null, body = null;
+    try {
+        res = await fetch("/broker/projects");
+        try { body = await res.json(); } catch (e) { body = null; }
+    } catch (e) { return { failed: true }; }
+    if (res.status === 401 || res.status === 403 || res.status === 503) return { status: res.status };
+    if (res.status !== 200 || !body) return { failed: true };
+    if (!body.ok || !Array.isArray(body.result)) return { refused: mgmtErrText(body) };
+    const rows = body.result.filter((r) => r && typeof r.project === "string"
+                                         && r.state !== "orphaned");
+    if (!rows.length) return { projects: [] };
+    let marks = null;
+    try {
+        const sres = await fetch(`/projects/status?names=${encodeURIComponent(rows.map((r) => r.project).join(","))}`);
+        if (sres.ok) marks = await sres.json();
+    } catch (e) { marks = null; }
+    if (!marks || typeof marks !== "object") return { failed: true };
+    const projects = rows
+        .filter((r) => marks[r.project] && marks[r.project].tracking === true)
+        .map((r) => ({ name: r.project, running: r.state === "running" }));
+    projects.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return { projects };
+}
+
+// The bar's list: one button per lab project, its state beside its name, the
+// picked one marked. A pick re-renders the page on that project.
+function paintResearchList(view, parts, projects) {
+    parts.list.replaceChildren(...projects.map((p) => {
+        const b = el("button", {
+            class: "btn-small research-pick" + (p.name === researchPicked ? " active" : ""),
+            "data-project": p.name,
+        }, [p.name, " ", el("span", {
+            class: "type-badge research-state " + (p.running ? "research-running" : "research-stopped"),
+        }, [p.running ? RESEARCH_RUNNING_TEXT : RESEARCH_STOPPED_TEXT])]);
+        b.onclick = () => {
+            researchPicked = p.name;
+            rerenderView(view);
+        };
+        return b;
+    }));
+}
+
+// The line under the bar: `text`, or hidden when empty. `fromReader`: the
+// line is a reader ask's (a look that finds the project running clears it).
+function researchNote(parts, text, fromReader) {
+    parts.note.textContent = text || "";
+    parts.note.hidden = !text;
+    parts.readerNote = !!(text && fromReader);
+}
+
+// Ask the broker for the reader of `name`'s stopped record. True: it runs
+// (its copy loaded, or refused with a sentence the view itself shows);
+// false: it could not be had, the line under the bar says why and that
+// Refresh tries again, and the looks stop asking (`readerFailed`); null: the
+// page went to the sign-in (a 401) or, outside a look of the poll (`quiet`
+// false), to the relay's outage card.
+async function researchAskReader(view, parts, name, quiet) {
+    parts.asking = true;
+    let status, body;
+    try {
+        ({ status, body } = await mcpPost("/broker/research/reader", { project: name }));
+    } finally {
+        parts.asking = false;
+    }
+    if (!parts.body.isConnected) return null;
+    const landing = view.__rsRender || renderResearchInto;
+    if (status === 401) { renderMgmtLogin(view, landing); return null; }
+    const redirect = quiet ? null : mgmtStatusRedirect(view, status, landing);
+    if (redirect) { redirect(); return null; }
+    let why = null;
+    if (status !== 200 && status !== 400) {
+        why = "The broker could not be reached to read this project's record.";
+    } else if (!body || !body.ok) {
+        why = mgmtErrText(body);
+    } else if (!body.result || (body.result.state !== "loaded" && body.result.state !== "refused")) {
+        why = RESEARCH_READER_ODD_TEXT;
+    }
+    if (why) {
+        parts.readerFailed = true;
+        researchNote(parts, why + " " + RESEARCH_RETRY_TEXT, true);
+        return false;
+    }
+    parts.readerFailed = false;
+    researchNote(parts, "");
+    return true;
+}
+
+async function mountResearchView(view, parts) {
+    const got = await researchLabProjects();
+    if (!parts.below.isConnected) return;
+    const landing = view.__rsRender || renderResearchInto;
+    const hint = () => el("div", { class: "hint" }, [RESEARCH_HINT]);
+    const say = (text) => parts.below.replaceWith(
+        el("div", { class: "mgmt-empty" }, [text]), hint());
+    if (got.status) return mgmtStatusRedirect(view, got.status, landing)();
+    // Every outcome below keeps looking: a list that could not be read, or
+    // that was empty, is drawn again once a look reads otherwise.
+    researchWatch(view, parts);
+    if (got.failed || got.refused !== undefined) {
+        parts.listState = "failed";
+        parts.list.replaceChildren(el("span", { class: "mcp-test mcp-test-bad" }, [
+            got.failed ? "The project list could not be read." : got.refused]));
+        return parts.below.replaceWith(hint());
+    }
+    const projects = got.projects;
+    parts.listState = projects.length ? "some" : "empty";
+    if (researchPicked && !projects.some((p) => p.name === researchPicked)) researchPicked = null;
+    paintResearchList(view, parts, projects);
+    if (!projects.length) return say(RESEARCH_EMPTY_TEXT);
+    if (!researchPicked) return say(RESEARCH_PICK_TEXT);
+    const picked = projects.find((p) => p.name === researchPicked);
+    parts.lastRunning = picked.running;
+    if (!picked.running) {
+        const ok = await researchAskReader(view, parts, picked.name, false);
+        if (ok === null || !parts.below.isConnected) return;
+        if (!ok) {
+            parts.noReader = true;
+            return parts.below.replaceWith(hint());
+        }
+    }
+    // Held through the sign-in too: a look in between must not ask for the
+    // reader again (it was just asked for, or the project runs).
+    parts.asking = true;
+    let status, body;
+    try {
+        ({ status, body } = await mcpPost("/broker/research/session", { project: picked.name }));
+    } finally {
+        parts.asking = false;
+    }
+    if (!parts.below.isConnected) return;
+    const redirect = mgmtStatusRedirect(view, status, landing);
+    if (redirect) return redirect();
+    if (status !== 200 || !body.ok || !body.url) {
+        researchNote(parts, status === 200 || status === 400 ? mgmtErrText(body)
+            : "The view could not be opened: the connection failed.");
+        return parts.below.replaceWith(hint());
+    }
+    // The project's Research tab's frame: the same sandbox and delegations.
+    const frame = el("iframe", {
+        class: "research-frame",
+        src: body.url,
+        sandbox: HTTP_FRAME_SANDBOX,
+        allow: "fullscreen; clipboard-read; clipboard-write",
+        allowfullscreen: "",
+    });
+    parts.below.replaceWith(frame);
+}
+
+// While the list is shown (this page, this tab, these nodes on screen): look
+// at the list every SEARCH_LIST_POLL_MS, repaint the bar, and ask for the
+// picked project's reader whenever it is found stopped — unless the last ask
+// failed and the project's state has not changed since (Refresh or a pick
+// asks again). A list read after one that failed, a list that went from
+// empty to not or back, and a picked project that is gone re-render the
+// page; so does a view whose mount stopped because its reader could not be
+// had, once the project runs. A look that finds the
+// picked project running clears a reader ask's line. One look at a time; a
+// sign-in that ended lands on the sign-in, every other failed read keeps what
+// is shown until the next look.
+function researchWatch(view, parts) {
+    let busy = false;
+    const timer = setInterval(async () => {
+        if (!parts.body.isConnected || state.hostPage !== "services"
+                || servicesActiveTab !== "research") {
+            clearInterval(timer);
+            return;
+        }
+        if (busy) return;
+        busy = true;
+        try {
+            const got = await researchLabProjects();
+            if (!parts.body.isConnected) return;
+            if (got.status === 401) {
+                clearInterval(timer);
+                renderMgmtLogin(view, view.__rsRender || renderResearchInto);
+                return;
+            }
+            if (!got.projects) return;
+            const now = got.projects.length ? "some" : "empty";
+            const picked = got.projects.find((p) => p.name === researchPicked);
+            if (now !== parts.listState || (researchPicked && !picked)) {
+                clearInterval(timer);
+                if (!picked) researchPicked = null;
+                rerenderView(view);
+                return;
+            }
+            paintResearchList(view, parts, got.projects);
+            if (!picked) return;
+            if (picked.running !== parts.lastRunning) {
+                // The project was started or stopped: ask again.
+                parts.lastRunning = picked.running;
+                parts.readerFailed = false;
+            }
+            let ok;
+            if (picked.running) {
+                if (parts.readerNote) researchNote(parts, "");
+                ok = true;
+            } else if (parts.readerFailed || parts.asking) {
+                return;
+            } else {
+                ok = await researchAskReader(view, parts, picked.name, true);
+            }
+            if (ok === null || !parts.body.isConnected) return;
+            if (ok && parts.noReader) {
+                clearInterval(timer);
+                rerenderView(view);
+            }
+        } finally {
+            busy = false;
+        }
+    }, SEARCH_LIST_POLL_MS);
 }
 
 // ---- the search service (Services → Search) --------------------------------
@@ -23004,6 +23286,17 @@ function sessionCredentials(project) {
     };
 }
 
+// The sandbox of a project's http tab frame (and of Services → Research's
+// view, which frames a project's Research tab): only the absolute minimum
+// the upstream needs. code-server needs scripts, same-origin (cookies),
+// forms, popups (its command-palette opens windows for some commands),
+// modals, and clipboard. Drop top-navigation: prevents iframe-escape.
+const HTTP_FRAME_SANDBOX = [
+    "allow-scripts", "allow-same-origin", "allow-forms",
+    "allow-popups", "allow-popups-to-escape-sandbox",
+    "allow-modals", "allow-downloads",
+].join(" ");
+
 async function openHttpService(project, serviceId, svc, opts) {
     const container = el("div", { class: "terminal-instance http-instance" });
     const status = el("div", { class: "http-status" }, ["Authenticating…"]);
@@ -23221,15 +23514,7 @@ async function openHttpService(project, serviceId, svc, opts) {
     const iframe = el("iframe", {
         class: "http-iframe",
         src: svc.origin_url,
-        // Only the absolute minimum sandbox the upstream needs. code-server
-        // needs scripts, same-origin (cookies), forms, popups (its
-        // command-palette opens windows for some commands), modals, and
-        // clipboard. Drop top-navigation: prevents iframe-escape.
-        sandbox: [
-            "allow-scripts", "allow-same-origin", "allow-forms",
-            "allow-popups", "allow-popups-to-escape-sandbox",
-            "allow-modals", "allow-downloads",
-        ].join(" "),
+        sandbox: HTTP_FRAME_SANDBOX,
         // The frame is CROSS-origin now (its own origin port), so Permissions-
         // Policy features whose default allowlist is 'self' — fullscreen (F11 /
         // the editor's toggle-fullscreen), clipboard — are denied unless the

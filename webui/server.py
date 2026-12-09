@@ -24,7 +24,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import asyncssh
-from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
+from aiohttp import web, ClientSession, ClientTimeout, TraceConfig, UnixConnector, WSMsgType
 from multidict import CIMultiDict
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -203,6 +203,29 @@ ALDINE_UPSTREAM_PORT = 3000
 # project folder ever exists for them) and no forwarding header is added for
 # them.
 SHARED_ORIGIN_KEYS = (GITEA_ORIGIN_KEY, ALDINE_ORIGIN_KEY)
+
+# The Research tab (`research`, a lab project's record page) stays on the
+# project's own origin port, and each request is split by its path
+# (_proxy_research): the reads (`api/…`) and the buttons' `call` go to the
+# project's tracking service, or to the reader of its stopped record when that
+# service cannot be connected to; every other path (the page's files) goes to
+# the shared Research viewer. LOCKSTEP with cli/rscore.py
+# RESEARCH_VIEWER_CONTAINER (the viewer's name on rs-research-front, the
+# network the two share) and the viewer's port, which is the service's own
+# (container/track/service.py PORT, services.py's `research` entry).
+RESEARCH_SERVICE_ID = "research"
+RESEARCH_VIEWER_HOST = "rs-research-viewer"
+RESEARCH_DATA_PREFIX = "api/"
+RESEARCH_CALL_PATH = "call"
+# The readers' volume (rscore.TRACK_READERS_VOLUME), mounted read-only here by
+# docker-compose.yml (LOCKSTEP): one folder per project, each holding the
+# socket file its reader listens on (rscore.TRACK_READER_SOCKET's name).
+TRACK_READERS_DIR = "/run/rs-track-readers"
+TRACK_READER_SOCKET_NAME = "track.sock"
+# Requests to the viewer and to a reader go without the browser's cookies:
+# neither reads them, and the session cookies of every project on this host
+# would otherwise reach them.
+RESEARCH_DROP_HEADERS = HOP_BY_HOP_HEADERS | frozenset({"cookie"})
 
 # In-memory mirror of ORIGIN_PORTS_FILE: port(int) → {"project", "service"}.
 # Loaded once at startup; every mutation persists synchronously. The table
@@ -990,6 +1013,89 @@ async def broker_aldine_session_handler(request: web.Request) -> web.Response:
         max_age=SESSION_TTL_SECONDS,
     )
     return response
+
+
+# --- the Research page (Services → Research) ---------------------------------
+# Every lab project's Research view, running or stopped. The view is the
+# project's own Research tab address (its origin port), so a stopped and a
+# running view share the page's state; its session is minted here from the
+# Management session, and a stopped project's reader is asked for here. The
+# tab's own requests (_proxy_research) never reach the broker.
+
+async def _research_project(request: web.Request) -> tuple[str | None, web.Response | None]:
+    """The `project` of a Research page POST: origin-checked, Management-
+    session-gated, the body's one field picked by hand. (name, None), or
+    (None, the refusal to answer with)."""
+    if not origin_ok(request):
+        return None, web.Response(status=403, text="origin rejected")
+    if _broker_session(request) is None:
+        return None, web.json_response(
+            {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    project = body.get("project") if isinstance(body, dict) else None
+    if not isinstance(project, str) or not PROJECT_NAME_RE.match(project):
+        return None, web.json_response(
+            {"ok": False, "error": {"kind": "bad_request",
+             "message": "a project name is required"}}, status=400)
+    return project, None
+
+
+async def broker_research_session_handler(request: web.Request) -> web.Response:
+    """POST /broker/research/session {project} — the session of a lab
+    project's Research view: the Aldine mint's shape (Management-session-
+    anchored, so under /broker/), but for the project itself. The project
+    must have a workspace and be a lab project (its record marker says
+    `tracking: true`, the Research tab's own listing rule); the project's
+    `research` origin port is allocated or reused, and the project's tab
+    cookie set, so the view and the project's own Research tab are one
+    origin with one page state. Whether the project runs is not checked:
+    the tab's requests find that out."""
+    project, refusal = await _research_project(request)
+    if refusal is not None:
+        return refusal
+    if _project_workspace(project) is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "not_found",
+             "message": f"There is no project named {project}."}}, status=200)
+    if _read_project_marker(project).get("tracking") is not True:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "validation",
+             "message": f"Project {project} keeps no research record "
+                        "(it is not a lab project)."}}, status=200)
+    port = _origin_port_for(project, RESEARCH_SERVICE_ID)
+    if port is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "exhausted",
+             "message": POOL_FULL_TEXT}}, status=200)
+    token = secrets.token_urlsafe(32)
+    SESSIONS[token] = {
+        "project": project,
+        "expires": time.time() + SESSION_TTL_SECONDS,
+    }
+    response = web.json_response(
+        {"ok": True, "url": f"https://{_request_host(request)}:{port}/"})
+    response.set_cookie(
+        services.session_cookie_name(PUBLISHED_PORT, project), token,
+        path="/",
+        httponly=True, secure=True, samesite="Strict",
+        max_age=SESSION_TTL_SECONDS,
+    )
+    return response
+
+
+async def broker_research_reader_handler(request: web.Request) -> web.Response:
+    """POST /broker/research/reader {project} — ask the broker for the reader
+    of a stopped lab project's record (verb `track_reader`, the project field
+    hand-picked): its answer {project, reader, state, sentence}, a refusal
+    as the verb's envelope, or the relay's 401/403/503."""
+    project, refusal = await _research_project(request)
+    if refusal is not None:
+        return refusal
+    status, body = await _relay(request, "track_reader", {"project": project})
+    return web.json_response(body, status=status)
 
 
 # --- the search service (Services → Search) ----------------------------------
@@ -4245,6 +4351,9 @@ def _project_summary(name: str) -> dict:
         # a dind project fewer than the staged set when the operator did not
         # tick claude. Config → Models and the Agents Update dialog read it.
         "agents_local": _agents_local_from_marker(marker),
+        # A lab project (its record says `tracking: true`, the Research tab's
+        # listing rule): Services → Research lists exactly these.
+        "tracking": marker.get("tracking") is True,
     }
 
 
@@ -4287,7 +4396,7 @@ def _project_disk_bytes(name: str) -> dict:
 
 async def projects_status_handler(request: web.Request) -> web.Response:
     """GET /projects/status?names=foo,bar — batched per-project marker
-    lookup: {name: {flavor, workflow} | {error: not_found}}.
+    lookup: {name: {flavor, workflow, agents…, tracking} | {error: not_found}}.
 
     Names are client-supplied (the SPA's vault drives the rail) and
     validated against PROJECT_NAME_RE before any filesystem access. Each
@@ -4532,15 +4641,25 @@ def _aldine_frame_ancestors(project: str, headers, frame_origin: str):
 async def _proxy_http(request: web.Request, upstream_url: str,
                       forward: dict[str, str] | None = None, *,
                       project: str = "",
-                      frame_origin: str = "") -> web.StreamResponse:
+                      frame_origin: str = "",
+                      drop: frozenset[str] = HOP_BY_HOP_HEADERS,
+                      connector=None,
+                      connect_timeout: float | None = None,
+                      unreachable=None) -> web.StreamResponse:
     """HTTP pass-through. Streams body both directions; preserves status,
     headers (minus hop-by-hop), and any Set-Cookie from upstream.
     `forward` (exported-port tabs only — see origin_proxy_handler) REPLACES
     those request headers upstream; None keeps the request exactly as before.
     `project`/`frame_origin`: the origin's sentinel or project and the webui
     page's origin — only the shared-Aldine origin's CSP is rewritten
-    (_aldine_frame_ancestors); every other origin's headers pass as before."""
-    headers_in = _filter_headers(request.headers, HOP_BY_HOP_HEADERS)
+    (_aldine_frame_ancestors); every other origin's headers pass as before.
+    The Research tab's lanes (_proxy_research) also pass: `drop`, the request
+    headers left out (the cookie-less set for the viewer and a reader);
+    `connector`, a reader's socket; `connect_timeout`, the bound on making the
+    connection; and `unreachable`, an async callable answering instead of the
+    502 when the connection could not be made at all — never once it was made,
+    so no byte of the request ever went anywhere before it is called."""
+    headers_in = _filter_headers(request.headers, drop)
     for k, v in (forward or {}).items():
         headers_in[k] = v
 
@@ -4555,8 +4674,19 @@ async def _proxy_http(request: web.Request, upstream_url: str,
     # No request timeout — code-server's WS workbench traffic and long polls
     # need to live as long as the user holds the tab. Connection close is
     # the source of truth for "done", not a wall clock.
-    timeout = ClientTimeout(total=None, sock_read=None)
-    async with ClientSession(timeout=timeout, auto_decompress=False) as sess:
+    timeout = ClientTimeout(total=None, sock_read=None, connect=connect_timeout)
+    # Whether the connection to the upstream was made: aiohttp sends nothing
+    # of the request before it is, so `unreachable` is taken only while this
+    # stays empty. A fresh session per request makes a fresh connection.
+    made: list[bool] = []
+
+    async def _connected(_session, _ctx, _params) -> None:
+        made.append(True)
+
+    trace = TraceConfig()
+    trace.on_connection_create_end.append(_connected)
+    async with ClientSession(timeout=timeout, auto_decompress=False,
+                             connector=connector, trace_configs=[trace]) as sess:
         # A down/unreachable upstream (e.g. the gitea iframe when gitea isn't
         # enabled) raises ClientError out of `sess.request` — return a clean 502
         # instead of aiohttp's generic 500 ("Server got itself in trouble"), the
@@ -4572,25 +4702,104 @@ async def _proxy_http(request: web.Request, upstream_url: str,
             )
             upstream_resp = await req_ctx.__aenter__()
         except Exception as e:                       # mirror _proxy_ws's connect guard
-            return web.Response(status=502, text=f"upstream unreachable: {e}")
+            if unreachable is None or made:
+                return web.Response(status=502, text=f"upstream unreachable: {e}")
+            req_ctx = None
+        if req_ctx is not None:
+            try:
+                headers_out = _aldine_frame_ancestors(
+                    project, _filter_headers(upstream_resp.headers, RESPONSE_DROP_HEADERS),
+                    frame_origin)
+                response = web.StreamResponse(
+                    status=upstream_resp.status,
+                    reason=upstream_resp.reason,
+                    headers=headers_out,
+                )
+                await response.prepare(request)
+                async for chunk in upstream_resp.content.iter_any():
+                    if not chunk:
+                        break
+                    await response.write(chunk)
+                await response.write_eof()
+                return response
+            finally:
+                await req_ctx.__aexit__(None, None, None)
+    # The connection was never made: the caller's other lane answers.
+    return await unreachable()
+
+
+def _reader_socket_fd(project: str) -> int | None:
+    """An O_PATH descriptor of `project`'s reader socket in the readers'
+    volume, or None when there is none to connect to. A reader writes its own
+    folder of the volume, so nothing there is followed: the project's folder
+    and the socket are each opened O_NOFOLLOW from the level above (a link in
+    either place is opened as the link itself, or refused), and what was
+    opened must be a socket. The caller connects through /proc/self/fd/<n>,
+    which names exactly this file, and closes the descriptor."""
+    if not PROJECT_NAME_RE.match(project):
+        return None
+    flags = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        top = os.open(TRACK_READERS_DIR, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        folder = os.open(project, flags | os.O_DIRECTORY, dir_fd=top)
+    except OSError:
+        return None
+    finally:
+        os.close(top)
+    try:
+        fd = os.open(TRACK_READER_SOCKET_NAME, flags, dir_fd=folder)
+    except OSError:
+        return None
+    finally:
+        os.close(folder)
+    try:
+        is_socket = stat.S_ISSOCK(os.fstat(fd).st_mode)
+    except OSError:
+        is_socket = False
+    if not is_socket:
+        os.close(fd)
+        return None
+    return fd
+
+
+async def _proxy_research(request: web.Request, project: str,
+                          tail: str) -> web.StreamResponse:
+    """The Research tab of `project`, split by path. The page's reads
+    (`api/…`) and its buttons' `call` go to the project's tracking service,
+    the connection bounded by TCP_PROBE_TIMEOUT_SECONDS; only when that
+    connection cannot be made do they go to the reader of its stopped record,
+    through the reader's socket; when that fails too, the browser gets the
+    proxy's 502. Every other path is the page's files, from the shared
+    viewer. Whether the project runs is never read from its files: the failed
+    connection is the signal. The viewer and the reader get no cookie."""
+    query = f"?{request.query_string}" if request.query_string else ""
+    is_ws = request.headers.get("Upgrade", "").lower() == "websocket"
+    port = int(services.SERVICES[RESEARCH_SERVICE_ID]["default_port"])
+    if is_ws or not (tail.startswith(RESEARCH_DATA_PREFIX) or tail == RESEARCH_CALL_PATH):
+        scheme = "ws" if is_ws else "http"
+        viewer_url = f"{scheme}://{RESEARCH_VIEWER_HOST}:{port}/{tail}{query}"
+        if is_ws:
+            return await _proxy_ws(request, viewer_url)
+        return await _proxy_http(request, viewer_url, drop=RESEARCH_DROP_HEADERS)
+
+    async def to_reader() -> web.StreamResponse:
+        fd = _reader_socket_fd(project)
+        if fd is None:
+            return web.Response(status=502, text="upstream unreachable: "
+                                "the project's service and its record's reader")
         try:
-            headers_out = _aldine_frame_ancestors(
-                project, _filter_headers(upstream_resp.headers, RESPONSE_DROP_HEADERS),
-                frame_origin)
-            response = web.StreamResponse(
-                status=upstream_resp.status,
-                reason=upstream_resp.reason,
-                headers=headers_out,
-            )
-            await response.prepare(request)
-            async for chunk in upstream_resp.content.iter_any():
-                if not chunk:
-                    break
-                await response.write(chunk)
-            await response.write_eof()
-            return response
+            return await _proxy_http(
+                request, f"http://localhost/{tail}{query}", drop=RESEARCH_DROP_HEADERS,
+                connector=UnixConnector(path=f"/proc/self/fd/{fd}"))
         finally:
-            await req_ctx.__aexit__(None, None, None)
+            os.close(fd)
+
+    return await _proxy_http(
+        request, f"http://{PROJECT_CONTAINER_PREFIX}{project}:{port}/{tail}{query}",
+        connect_timeout=TCP_PROBE_TIMEOUT_SECONDS, unreachable=to_reader)
 
 
 def _resolve_origin_upstream_port(project: str, service_id: str) -> int | None:
@@ -4798,6 +5007,11 @@ async def origin_proxy_handler(request: web.Request) -> web.StreamResponse:
         # (wss://<location.host>/collab), so it needs no forwarded Host/Proto.
         upstream_host = ALDINE_UPSTREAM_HOST
         upstream_port = ALDINE_UPSTREAM_PORT
+    elif service_id == RESEARCH_SERVICE_ID:
+        # A project's Research tab: its page's files from the shared viewer,
+        # its reads and calls from the project, or from its stopped record's
+        # reader (_proxy_research). Nothing here asks the broker.
+        return await _proxy_research(request, project, request.match_info.get("tail", ""))
     else:
         upstream_port = _resolve_origin_upstream_port(project, service_id)
         if upstream_port is None:
@@ -5037,6 +5251,8 @@ def main() -> None:
     app.router.add_get("/broker/aldine", broker_aldine_status_handler)
     app.router.add_post("/broker/aldine/off", broker_aldine_off_handler)
     app.router.add_post("/broker/aldine/session", broker_aldine_session_handler)
+    app.router.add_post("/broker/research/session", broker_research_session_handler)
+    app.router.add_post("/broker/research/reader", broker_research_reader_handler)
     app.router.add_get("/broker/search", broker_search_status_handler)
     app.router.add_get("/broker/search/settings", broker_search_settings_handler)
     app.router.add_post("/broker/search/settings", broker_search_settings_set_handler)

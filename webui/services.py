@@ -154,10 +154,13 @@ SERVICES = {
         "default_port": 8445,
         "upstream_path": "/",
     },
-    # The Research tab: a lab project's research record, served by its tracking
-    # service (container/track/service.py PORT, rscore TRACK_PORT). Not an
-    # operator's switch: _assemble_services probes and lists it only for a
-    # project whose record says `tracking: true`, and only while the port answers.
+    # The Research tab: a lab project's research record. Its reads and calls
+    # are its tracking service's (container/track/service.py PORT, rscore
+    # TRACK_PORT), or a stopped project's reader's; its page files are the
+    # shared Research viewer's, on the same port (server.py _proxy_research).
+    # Not an operator's switch: _assemble_services probes and lists it only for
+    # a project whose record says `tracking: true`, and only while the port
+    # answers; Services → Research opens it for a stopped one too.
     "research": {
         "label": "Research",
         "kind": "http",

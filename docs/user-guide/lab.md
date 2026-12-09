@@ -62,6 +62,16 @@ At the right of the bar, before those two counts, are two buttons for the tools 
 
 The two buttons show when the Research tab is open inside the web interface in its layout for a computer's screen, and the terminal opens only there; in a narrow window or on a phone the buttons are not shown and the project's terminal is its own tab.
 
+## Running and Stopped
+
+The page's bar says whether the project runs. **Running**: the page reads the project's own record as it is written, and every button works. **Stopped**: the page reads the record as it was saved when the project stopped, and the buttons that act (Raise, Lower, Choose, Close, Drop, Open session, Take a backup) are not shown, since nothing runs to act on. Graph, Wiki, Sessions, Timeline and Table all read as usual. A session's chat shows when the record saved it: a session that was still running when the project stopped has its chat saved at the project's next start, and until then its place says the chat is not in the record while the project is stopped.
+
+The badge and the buttons follow at the page's next look when the project is stopped or started. The project's own Research tab closes with its other tabs when the project stops; its record is then opened from Services → Research.
+
+## Services → Research
+
+**Services → Research** lists every lab project, running or stopped, each with its **Running** or **Stopped** badge. Pick one to show its Research view under the list: the same page as the project's Research tab, with the same remembered sizes and choices, and with the badge, buttons and limits above. The list is read again when the tab opens, on **Refresh**, and every few seconds while it is shown, so a project stopped or started elsewhere shows its new state here, and the view's next look follows. Opening a stopped project's view the first time after a while takes a moment while its record is read. When a stopped project's record cannot be opened, the line under the list says why and the page stops trying: press **Refresh** to try again (starting or stopping the project, or picking it again, tries again too). The view here has no **Terminal** or **Editor** button and opens no terminal: those belong to the project's own Research tab. Starting or stopping a project is done from the sidebar.
+
 ## The buttons
 
 | Button | Where | What it does |

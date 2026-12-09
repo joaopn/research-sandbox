@@ -99,7 +99,7 @@ The page's buttons are the user's only way to change the record from the browser
 
 ## The viewer and the readers
 
-Two more pieces are built to serve the Research tab from outside the projects. Today the tab is still served by the project's own tracking service: the viewer and the readers serve it once the web interface routes the tab to them, which is the next change. Both run the tracking service's own code from one image, `rs-research-viewer`, built with the rest of RS's images (Rebuild all builds it again).
+Two more pieces serve the Research tab from outside the projects. Both run the tracking service's own code from one image, `rs-research-viewer`, built with the rest of RS's images (Rebuild all builds it again).
 
 | | What it is for | Where it runs | What it can reach |
 |---|---|---|---|
@@ -108,7 +108,26 @@ Two more pieces are built to serve the Research tab from outside the projects. T
 
 A reader gets its record from the host, never from the project's folder: RS walks to the record without following a link anywhere on the way, refuses anything but the record's two plain files under a size limit, and streams them into the reader's memory, where they are opened read-only with SQLite's settings for a file that cannot be trusted and read only if they are a record of the layout the reader knows. Nothing of the project's folder is bound into the reader, and no file of the project is written. A chat that was still running when the project stopped is not in the record, so a reader says so instead of showing it.
 
-The web interface's side, which sends a tab's page files to the viewer and a stopped project's reads to its reader, comes with the next change, together with the Research page under Services.
+## How the web interface routes the Research tab
+
+The Research tab keeps the project's own tab address (its own origin port), so its sign-in and its remembered sizes and choices stay the project's. The web interface splits each of the tab's requests by its path:
+
+| Request | Goes to | When that fails |
+|---|---|---|
+| The page's reads (`api/…`) and its buttons' `call` | The project's tracking service, the connection given a few seconds | Only when the connection cannot be made at all (nothing of the request was sent): the project's reader, through its socket. When that fails too, the browser gets the usual error |
+| Every other path (the page's files) | The viewer | The usual error |
+
+Nothing on the Research tab's path reads a project's files: whether the project runs is a connection that fails. The viewer and a reader get the request without the browser's cookies, which neither needs. The web interface opens a reader's socket without following a link (a reader writes its own folder of the volume, so a link planted there leads nowhere), and nothing on the tab's path asks the broker.
+
+**Services → Research** lists every lab project (the broker's project list, kept to the projects whose record marker says `tracking: true`: one small read of each project's marker, the same read the sidebar's badges make) with Running or Stopped, read on opening, on Refresh and every few seconds while it is shown. Picking a project shows its Research view under the list, at the project's own tab address: its session is minted from the Management session, so a stopped and a running view share the page's state. Picking a stopped project, and every look at the list that finds the picked project stopped, asks the broker for its reader, so a project stopped while its view is open is read from its reader at the view's next look; that ask reads the project's marker on the host and, when no reader runs yet, opens the record's two files to copy them into one. When the broker cannot start the reader, the page stops asking for it and says so, until Refresh, another pick or a change of the project's state: the broker answers one call at a time, so a failing start repeated every few seconds would hold up every page. The web interface makes this view no offer, so it has no Terminal or Editor button and opens no terminal.
+
+```mermaid
+flowchart LR
+  B[Browser: Research tab or Services → Research] --> W[Web interface, the project's tab address]
+  W -- "page files" --> V[Viewer]
+  W -- "api/…, call" --> S[Project's tracking service]
+  W -. "connection cannot be made" .-> R[Reader of the stopped record]
+```
 
 ## Both agents
 
@@ -148,9 +167,11 @@ Researcher and companion projects are untouched: they keep their memory command,
 
 **Only the user's buttons write from the browser.** The page sends a button's verb as the user, and the service serves nothing else to a browser. The sign-in is the web interface's, which a browser also sends for a page on another port of the same host; the service's own check keeps such a page from writing.
 
-**The page is served apart from the project.** Once the web interface routes the Research tab to it (the next change), the Research page's files come from the shared viewer, built with RS's images, not from inside each project. A new version of the page then goes live for every lab project with a Rebuild all, without stopping a project and ending its sessions; the service inside the project, which the agents depend on, still changes only with the project's image.
+**The page is served apart from the project.** The Research page's files come from the shared viewer, built with RS's images, not from inside each project. A new version of the page then goes live for every lab project with a Rebuild all, without stopping a project and ending its sessions; the service inside the project, which the agents depend on, still changes only with the project's image.
 
 **A stopped project's record is read by a reader of its own, with no network.** Each reader holds one project's record and can reach nothing, so a record crafted to attack its reader cannot reach another project's record, the network or the host. It costs a container's start the first time a stopped project's record is opened.
+
+**Whether a project runs is learned from a connection, never from its files.** The tab's reads go to the project first and to its reader only when the project cannot be connected to; nothing on the tab's path reads a project's files, and a running project's record is never read from outside it. Services → Research reads only each project's marker (whether it is a lab project) at its looks, and the broker opens a stopped project's record only to start its reader.
 
 **Backups are made by hand.** Take a backup writes a copy beside the record. The user decides when one is worth keeping.
 

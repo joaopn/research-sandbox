@@ -102,6 +102,12 @@ services:
       # parent-dir (not socket-file) mount survives the daemon recreating the
       # socket. Broker off ⇒ the dir is empty/absent and management is inert.
       - ${RS_BROKER_DIR:-${HOME}/.research-sandbox/run}:/run/rs-broker:ro
+      # The readers of stopped lab projects' records: one folder per project,
+      # each holding its reader's socket file. Mounted whole and read-only
+      # (connecting to a socket needs no write to its folder); the webui opens
+      # a socket without following links. LOCKSTEP with webui/server.py
+      # TRACK_READERS_DIR.
+      - rs-track-readers:/run/rs-track-readers:ro
     restart: unless-stopped
 
   research-viewer:
@@ -137,9 +143,9 @@ volumes:
   rs-webui-state:
     name: rs-webui-state
   # One folder per stopped lab project, each holding the socket file of that
-  # project's reader (which mounts only its own folder); the webui is to
-  # mount it whole, read-only. The broker also creates it by this name when
-  # a reader is asked for first.
+  # project's reader (which mounts only its own folder); the webui mounts it
+  # whole, read-only. The broker also creates it by this name when a reader
+  # is asked for first.
   rs-track-readers:
     name: rs-track-readers
 

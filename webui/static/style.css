@@ -2291,7 +2291,8 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
    self-scoped under dev-* / aldine-* / mgmt-infra (no bare input/label rules —
    the .field-bleed discipline). */
 .dev-body,
-.aldine-body { display: flex; flex-direction: column; gap: 10px; }
+.aldine-body,
+.research-body { display: flex; flex-direction: column; gap: 10px; }
 /* The Gitea and Aldine tabs: the bar on top, the web UI taking the rest. The
    tab body fills the page below the top strip (36px + its 1px border) and the
    host view's 16px top/bottom padding — the page has no header of its own
@@ -2299,11 +2300,14 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
    LOCKSTEP with .service-tabs' height and .management-view's padding; the
    phone twin is under html.mobile. */
 .dev-gitea-body,
-.aldine-body { height: calc(100dvh - 69px); }
+.aldine-body,
+.research-body { height: calc(100dvh - 69px); }
 .dev-gitea-bar,
-.aldine-bar { flex-wrap: wrap; flex-shrink: 0; }
+.aldine-bar,
+.research-bar { flex-wrap: wrap; flex-shrink: 0; }
 .dev-gitea-frame,
-.aldine-frame {
+.aldine-frame,
+.research-frame {
     width: 100%;
     flex: 1 1 0;
     min-height: 0;
@@ -2311,6 +2315,15 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
     border-radius: 6px;
     background: var(--bg-card);
 }
+/* Services → Research: the lab projects in the bar, one button each with
+   its Running or Stopped badge (wrapping on a narrow screen), the picked one
+   marked; the line under the bar when a view could not be opened. */
+.research-list { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.research-pick { display: inline-flex; align-items: center; gap: 6px; }
+.research-pick.active { background: var(--bg-active); box-shadow: 0 -2px 0 var(--fg-accent) inset; }
+.research-note { flex-shrink: 0; }
+.research-state.research-running { border-color: var(--status-up); color: var(--status-up); }
+.research-state.research-stopped { border-color: var(--border-strong); color: var(--fg-muted); }
 .dev-repo-card {
     padding: 10px 12px;
     display: flex;
@@ -3216,7 +3229,8 @@ html.mobile .service-tabs .host-tab { font-size: 14px; }
 /* The Gitea and Aldine tabs under the 52px phone strip (+1px border) and
    the phone's 12px view padding — the desktop rule's twin. */
 html.mobile .dev-gitea-body,
-html.mobile .aldine-body { height: calc(100dvh - 77px); }
+html.mobile .aldine-body,
+html.mobile .research-body { height: calc(100dvh - 77px); }
 /* The page-tab group rule, as tall as the taller phone tabs read. */
 html.mobile .service-tabs .host-tab-divider { height: 24px; }
 html.mobile .service-tabs .projects-tab,
