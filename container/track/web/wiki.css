@@ -179,15 +179,15 @@
 .wiki ul.needs li { margin: 0 0 9px; line-height: 1.45; }
 .wiki ul.needs .q { font-size: 12.5px; }
 .wiki ul.mrc li { font-size: 13.5px; line-height: 1.45; margin-bottom: 6px; }
-/* narrow windows (round 12's 900 px and 620 px, plus the 20 px of the app's wider sidebar) */
-@media (max-width: 920px) {
-  .wiki .mainc { padding: 0 10px; }
-  .wiki .head { justify-content: stretch; }
-  .wiki .search { width: 100%; }
-  .wiki .content { padding: 14px 16px 22px; }
-  .wiki .mp-cols { display: block; }
-  .wiki table.infobox { width: 250px; margin-left: 14px; }
-}
+/* a narrow view area (round 12's 900 px window, plus the 20 px of the app's wider sidebar, less the left column): the
+   shell's class slim, decided from the columns' widths as they are, so that a hidden or narrowed left column gives the
+   page its room back (:where keeps these rules as weak as the phone's below, which come later and win) */
+:where(.cols.slim) .wiki .mainc { padding: 0 10px; }
+:where(.cols.slim) .wiki .head { justify-content: stretch; }
+:where(.cols.slim) .wiki .search { width: 100%; }
+:where(.cols.slim) .wiki .content { padding: 14px 16px 22px; }
+:where(.cols.slim) .wiki .mp-cols { display: block; }
+:where(.cols.slim) .wiki table.infobox { width: 250px; margin-left: 14px; }
 @media (max-width: 640px) {
   .wiki table.infobox { float: none; width: 100%; margin: 0 0 14px; }
   .wiki .diff { grid-template-columns: 1fr; }

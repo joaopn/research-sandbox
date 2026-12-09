@@ -21,6 +21,14 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-colum
 .cdoor:hover,.cdoor:focus,.cdoor.on{text-decoration:none;border-color:var(--acc);background:var(--accbg)}
 .cdoor.need{border-color:var(--need);color:var(--need)}
 .cdoor.need:hover,.cdoor.need:focus,.cdoor.need.on{background:var(--needbg);border-color:var(--need)}
+/* before the doors, the web UI's two buttons (shell.js: the web UI offers them): Terminal, pressed while its column is
+   open, and the editor's, its glyph alone; drawn as the doors are */
+.btool{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);border-radius:12px;padding:1px 10px;color:var(--ink);background:var(--card);white-space:nowrap;line-height:inherit}
+.btool svg{width:14px;height:14px;flex:none}
+.btool.bedit{padding:1px 7px}
+.btool:hover,.btool:focus-visible,.btool.on{border-color:var(--acc);background:var(--accbg)}
+.btool.on{color:var(--acc)}
+.btool:disabled{opacity:.5;cursor:default;border-color:var(--line2);background:var(--card)}
 /* 59 px: the logo (36), its margin (12) and the tab's own padding (11), so the path's first word sits under the
    first tab's word */
 .path{flex:0 0 100%;min-width:0;display:flex;align-items:center;gap:7px;padding:3px 0 4px 59px;border-top:1px solid var(--line);white-space:nowrap;overflow:hidden;font-size:12.5px;line-height:17px;color:var(--mute)}
@@ -32,29 +40,62 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-colum
 /* the status line's words start where the path's do (the bar's 8 px and the path's 59) */
 .status{padding:4px 12px 4px 67px;background:var(--panel);border-bottom:1px solid var(--line);font-size:12.5px;color:var(--ink)}
 .status:empty{padding:0;border:0}
-.cols{display:grid;grid-template-columns:208px minmax(0,1fr);min-height:0}
-@media (min-width:1700px){ .cols{grid-template-columns:250px minmax(0,1fr)} }
-.left{border-right:1px solid var(--line);overflow:auto;padding:8px 8px 30px;background:var(--panel)}
-.mid{display:grid;grid-template-rows:minmax(0,1fr);min-height:0;min-width:0}
+/* The columns (shell.js): the left column, its border, the view area, the pane's border and the pane, in five tracks;
+   a border's track has no width (the border draws over the line between the columns). The widths are the variables
+   --left and --pane: the mock's 208 and 460 px, 250 and 620 px from 1700 px; a width the user set is put on #cols by
+   the page and wins over both. A hidden column (hideleft, hidepane) is not displayed and its track has no width; its
+   border stays. */
+.cols{--left:208px;--pane:460px;display:grid;grid-template-columns:var(--left) 0 minmax(0,1fr);min-height:0}
+@media (min-width:1700px){ .cols{--left:250px;--pane:620px} }
+.left{grid-column:1;grid-row:1;border-right:1px solid var(--line);overflow:auto;padding:8px 8px 30px;background:var(--panel)}
+.mid{grid-column:3;grid-row:1;display:grid;grid-template-rows:minmax(0,1fr);min-height:0;min-width:0}
 .tabview{min-height:0;overflow:auto}
 .tabview>.empty{padding:14px 18px}
-/* The pane: a column at the right of the view area, present while the view's draw gives one. Its widths are the
-   mock's: 460 px, and 620 px from 1700 px (where the left column is 250). */
-.pane{display:none;border-left:1px solid var(--line);overflow:auto;background:var(--card);min-width:0}
-.cols.haspane{grid-template-columns:208px minmax(0,1fr) 460px}
+/* The pane: a column at the right of the view area, present while the view's draw gives one. */
+.pane{grid-column:5;grid-row:1;display:none;border-left:1px solid var(--line);overflow:auto;background:var(--card);min-width:0}
+.cols.haspane{grid-template-columns:var(--left) 0 minmax(0,1fr) 0 var(--pane)}
 .cols.haspane .pane{display:block}
-@media (min-width:1700px){ .cols.haspane{grid-template-columns:250px minmax(0,1fr) 620px} }
-/* Narrower than the left column (208), the pane (460) and the least width a drawing is given (400: a row of three
-   top-down boxes, 3 x 116 and two gaps of 8, with the trunk of wrapped rows, 14, and the drawing's margins), that is
-   below 1068 px, the pane goes under the view area, as wide as it; the page scrolls, and the view area keeps 70 % of
-   the window's height: the drawing fills the first screen, the start of the pane shows under it, and a strip is left
-   to scroll the page with a finger (the drawing itself takes the finger to move). */
-@media (max-width:1068px){
-  .cols.haspane{grid-template-columns:208px minmax(0,1fr);grid-template-rows:auto auto;overflow-y:auto;align-content:start}
-  .cols.haspane .left{grid-row:1 / span 2}
-  .cols.haspane .mid{height:70vh}
-  .cols.haspane .pane{grid-column:2;border-left:0;border-top:1px solid var(--line);overflow:visible}
-}
+.cols.hideleft{grid-template-columns:0 0 minmax(0,1fr)}
+.cols.haspane.hideleft{grid-template-columns:0 0 minmax(0,1fr) 0 var(--pane)}
+.cols.haspane.hidepane{grid-template-columns:var(--left) 0 minmax(0,1fr) 0 0}
+.cols.haspane.hideleft.hidepane{grid-template-columns:0 0 minmax(0,1fr) 0 0}
+.cols.hideleft .left,.cols.haspane.hidepane .pane{display:none}
+/* A border: dragged sideways it sets its column's width (6 px to grab, wholly at the right of the line, short of the Wiki's page tabs, over the
+   padding of the view area or of the pane: the scrollbars at the left of the line stay free to grab); its button, on
+   the line, hides the column, and while the column is hidden sits at the edge to show it again. The pane's border
+   shows while there is a pane: beside the view area a line, under it a bar (below). */
+.cbord{position:relative;z-index:6;min-width:0}
+.cb-l{grid-column:2;grid-row:1}
+.cb-p{grid-column:4;grid-row:1;display:none}
+.cols.haspane .cb-p{display:block}
+.cbord::before{content:"";position:absolute;top:0;bottom:0;left:0;width:6px;cursor:col-resize;touch-action:none}
+.cbord:hover::before,.cols.dragging .cbord::before{background:linear-gradient(to right,var(--acc) 2px,transparent 2px);opacity:.5}
+.cols.hideleft .cb-l::before,.cols.hidepane .cb-p::before{display:none}
+.cols.dragging{cursor:col-resize;user-select:none;-webkit-user-select:none}
+.chide{position:absolute;top:50%;left:-8px;width:16px;height:30px;margin-top:-15px;padding:0;border:1px solid var(--line2);border-radius:5px;background:var(--card);color:var(--mute);font-size:14px;line-height:1;z-index:1}
+.chide:hover,.chide:focus-visible{color:var(--acc);border-color:var(--acc)}
+.cols.hideleft .cb-l .chide{left:0;border-left:0;border-radius:0 5px 5px 0}
+.cols.hidepane .cb-p .chide{left:-16px;border-right:0;border-radius:5px 0 0 5px}
+/* The pane under the view area (narrow: the page decides, from the widths, when the view area would get its least
+   width or less beside it, shell.js): as wide as the view area; the page scrolls, and the view area keeps 70 % of the
+   window's height: the drawing fills the first screen, the start of the pane shows under it, and a strip is left to
+   scroll the page with a finger (the drawing itself takes the finger to move). The pane's border is then a bar between
+   the view area and the pane (a track of no height, over the pane's top line), its button the same one turned a
+   quarter (down: hide; up: show), not dragged. The pane hidden, the view area takes the whole height, the bar and its
+   button at its foot. */
+.cols.haspane.narrow{grid-template-columns:var(--left) 0 minmax(0,1fr);grid-template-rows:auto auto auto;overflow-y:auto;align-content:start}
+.cols.haspane.narrow.hideleft{grid-template-columns:0 0 minmax(0,1fr)}
+.cols.haspane.narrow .left,.cols.haspane.narrow .cb-l{grid-row:1 / span 3}
+.cols.haspane.narrow .mid{height:70vh}
+.cols.haspane.narrow .pane{grid-column:3;grid-row:3;border-left:0;border-top:1px solid var(--line);overflow:visible}
+.cols.haspane.narrow .cb-p{grid-column:3;grid-row:2}
+.cols.haspane.narrow .cb-p::before{display:none}
+.cols.haspane.narrow .cb-p .chide{left:50%;margin-left:-8px;top:0;transform:rotate(90deg)}   /* centred on the line (the base rule's margin-top is -15px) */
+.cols.haspane.narrow.hidepane{grid-template-rows:minmax(0,1fr) 0}
+.cols.haspane.narrow.hidepane .mid{height:auto}
+.cols.haspane.narrow.hidepane .cb-p .chide{left:50%;top:-8px}   /* wholly above the foot of the view area */
+.cols.haspane.narrow .cb-l .chide{top:35vh}   /* the left border's button at the middle of the view area, not of the page under it */
+.cols.haspane.narrow.hidepane .cb-l .chide{top:50%}
 /* The box over the page: the dimmed page around it closes it (a click on the page itself, not inside the box). */
 .ovl{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(24,26,30,.2);z-index:50;display:flex;align-items:center;justify-content:center}
 @media (prefers-color-scheme:dark){ .ovl{background:rgba(0,0,0,.45)} }
@@ -77,6 +118,7 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-colum
    goes above the view, and away while it is empty; the path starts at the bar's edge. */
 @media (max-width:640px){
   .cols{display:flex;flex-direction:column}
+  .cb-l,.cols.haspane .cb-p{display:none}   /* no border on a phone, nor the pane's bar: everything is stacked and nothing hides */
   .left{flex:none;border-right:0;border-bottom:1px solid var(--line);padding-bottom:8px}
   .mid{flex:1 1 auto}
   .left:empty{display:none}

@@ -59,7 +59,32 @@
    rejects with {line} when the request fails (the sign-in ended, no service answered, an answer that is not the
    service's). What the press did is said with SHELL.confirm(line): one line in the status line (escaped, as every
    line there), kept until the next click or key that acts in the page, or another address. The page writes that line
-   itself and never puts a handle in it. */
+   itself and never puts a handle in it.
+
+   The columns. The left column's width and the pane's are the page's own variables on #cols (--left, --pane), which
+   the grid rules read (shell.css); a border sits between the left column and the view area, and one between the view
+   area and the pane while there is one (both stable elements of the frame, never rewritten by a draw but for their
+   button). Dragging a border sets its column's width, between the limits below; during the drag only the variable
+   moves, and on release the view is drawn again (a drawing fits its new area). Each border's one button hides its
+   column (not displayed at all) and shows it again; hiding and showing draw the view again. Whether the pane sits
+   beside the view area or under it (the class narrow) is decided here from the widths as they are, at each draw, a
+   resize of the page, the release of a drag, a hide and a show; so is whether the view area is as narrow as a narrow
+   window's (the class slim, which the Wiki's narrow rule reads). A drag never brings the narrow layout on (below,
+   at the limits); a narrower page does. Under the view area the pane's border is a bar between the two, with the
+   same button (not dragged there); hidden, the pane leaves the view area its room. The widths set and what is
+   hidden are kept in this browser's storage per record (stored, store: the guarded helpers every part of the page
+   uses); before the record is read the defaults apply. On a phone (everything stacked) there is no border and nothing kept applies. A view's
+   draw that must show the pane (the doors' lists) calls SHELL.showPane().
+
+   The web UI around the page. Framed in the web UI's Research tab, the page hears what the web UI offers it in a
+   message {rs: "webui", v: 1, terminal: null | {open, can, why}, editor: null | "<address>"}, accepted only from its
+   direct parent, from an https address of the page's own host; anything else is ignored. Its offer draws two
+   buttons in the bar, before the doors (a button that had the focus keeps it when they are drawn again):
+   Terminal (pressed while the terminal's column is open; disabled with why as its title when it cannot open), whose
+   press posts {rs: "research", v: 1, act: "terminal"} to the parent at the address it heard from, and the page waits
+   for the web UI's next message to say whether the terminal is open; and the editor's button, whose press opens the
+   given address in a browser tab of its own, with no link back to this page. Without an accepted message there is
+   neither. */
 var SHELL = (function () {
   'use strict';
   var esc = CONTENT.esc;
@@ -95,6 +120,36 @@ var SHELL = (function () {
   /* the doors in the bar: the view whose pane lists what they count, and the two places there */
   var DOORS_VIEW = 'graph', DOORS = [['needs', 'Needs you'], ['waiting', 'Waiting']];
 
+  /* ---------- the columns' sizes ----------
+     The defaults, as shell.css sets them (--left, --pane on .cols): 208 and 460 px (the mock's), 250 and 620 px on a
+     page at least 1700 px wide. They apply while the user has set nothing; a width set wins over both. */
+  var LEFT_DEFAULT = 208, PANE_DEFAULT = 460, WIDE_PAGE = 1700, LEFT_WIDE = 250, PANE_WIDE = 620;
+  /* shell.css's phone rule: at most this wide, everything is stacked; there are no borders, and nothing kept applies */
+  var PHONE_PAGE = 640;
+  /* The least width the view area is given beside the pane: a row of three top-down boxes of the Graph (3 x 116 and two
+     gaps of 8), with the trunk of wrapped rows (14) and the drawing's margins. The pane goes under the view area when
+     the view area would get this or less beside it: with the default widths, on a page of at most 208 + 460 + 400 =
+     1068 px, as the page did before the widths could be set. */
+  var VIEW_MIN = 400;
+  /* The smallest width of the left column: its narrowest content, the filters' calendar of days (seven columns of
+     two-digit days at 12 px, about 18 px each with their gaps) inside the column's padding (8 + 8), with a little
+     room for the Find box's hint. The smallest width of the pane: a card's row of facts (its 120 px label column, the
+     8 px gap and a few words of value beside it) inside the pane's padding. */
+  var LEFT_MIN = 160, PANE_MIN = 320;
+  /* The largest widths: on a page of 1280 px (the laptop's width the page is drawn for) with the other column at its
+     default, a column at its largest would leave the view area exactly its least width (VIEW_MIN): 1280 - 460 - 400 =
+     420 for the left column, 1280 - 208 - 400 = 672 for the pane. That is too little (narrow above is "this or
+     less"), so on such a page a drag stops before it (drag, below). */
+  var LEFT_MAX = 420, PANE_MAX = 672;
+  /* The view area's width at or under which a view lays its content out as for a narrow window (the class slim): the
+     Wiki's narrow window of 920 px less the left column's 208 px. */
+  var VIEW_SLIM = 712;
+  /* px: a press on a border that moves less than this is not a drag (the Graph's value for its pan) */
+  var BORDER_DRAG = 4;
+  /* Where this browser keeps the columns' widths and what is hidden ({left, pane: px or null, hideLeft, hidePane}),
+     per record: the key ends with the project scope's id (DB.root()), as the "new" mark's does. */
+  var COLS_KEY = 'research-columns';
+
   /* ---------- the views ---------- */
   function view(spec) {
     if (!VIEWS[spec.name]) ORDER.push(spec.name);
@@ -116,7 +171,8 @@ var SHELL = (function () {
     return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="logo.svg" alt="" width="36" height="36"></a>' +
       '<nav class="tabs" id="tabs" aria-label="Views"></nav><div class="bdoors" id="doors"></div><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
       '<div class="status" id="status" role="status"></div>' +
-      '<div class="cols" id="cols"><nav class="left" id="side" aria-label="' + SIDE_LABEL + '"></nav><main class="mid"><div class="tabview" id="view"></div></main>' +
+      '<div class="cols" id="cols"><nav class="left" id="side" aria-label="' + SIDE_LABEL + '"></nav><div class="cbord cb-l" id="lbord" data-border="left"></div>' +
+      '<main class="mid"><div class="tabview" id="view"></div></main><div class="cbord cb-p" id="pbord" data-border="pane"></div>' +
       '<aside class="pane" id="pane" aria-label="What is selected"></aside></div><div id="box"></div>';
   }
   /* the size of the view area, as 'width x height' ('' before it is laid out): a view with an after hook is drawn
@@ -163,10 +219,11 @@ var SHELL = (function () {
     else if (!v) out = { main: '<p class="empty">There is nothing at this address. <a href="#' + esc(home()) + '">Home</a></p>', side: '', steps: [] };
     else { LASTADDR[r.view] = r.address; out = v.draw(r, changed || null); }
     set('tabs', tabsHTML(r));
-    set('doors', doorsHTML(out.door || ''));
+    DOOR = out.door || ''; drawRight();
     set('status', esc(statusLine()));
-    var cols = $('cols'), hadPane = !!SHOWN.pane;
-    if (cols) cols.className = 'cols' + (out.pane ? ' haspane' : '');   // before the view is laid out: the pane takes its column
+    var hadPane = !!SHOWN.pane;
+    HASPANE = !!out.pane;
+    var moved = layout();   // before the view is laid out: the pane takes its column, or goes under the view area
     var area = set('view', out.main || '');
     set('side', out.side || '');
     var sd = $('side'); if (sd && sd.setAttribute) sd.setAttribute('aria-label', (v && v.side) || SIDE_LABEL);
@@ -177,8 +234,154 @@ var SHELL = (function () {
     var was = SIZE; SIZE = viewSize();
     if (v && v.after && DB.loaded()) {
       v.after(r);
-      if (out.pane && !hadPane && SIZE !== was) draw(null);   // the pane appeared and the view area changed: drawn for the area it has now
+      if (((out.pane && !hadPane) || moved) && SIZE !== was) draw(null);   // the pane appeared, or the columns changed (the doors show a hidden pane), and the view area changed: drawn for the area it has now
     }
+  }
+
+  /* ---------- the columns: widths, borders, hiding (see the top of this file) ---------- */
+  var HASPANE = false, PREFS = null, PREFS_FOR = null, DRAG = null, LAID = '';
+  /* the browser's storage, guarded: without it (a private window, a sandbox that forbids it, a full store) nothing is
+     kept, nothing is read and nothing fails */
+  function stored(key) { try { return localStorage.getItem(key) || ''; } catch (e) { return ''; } }
+  function store(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* no storage: nothing kept */ } }
+  function colsKey() { return COLS_KEY + ':' + DB.root(); }
+  function width(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+  /* what this browser keeps for this record; before the record is read, the defaults (kept in memory only) */
+  function prefs() {
+    var on = DB.loaded() ? colsKey() : '';
+    if (PREFS && PREFS_FOR === on) return PREFS;
+    var p = null;
+    if (on) { try { p = JSON.parse(stored(on) || 'null'); } catch (e) { p = null; } }
+    if (!p || typeof p !== 'object') p = {};
+    PREFS = { left: width(p.left), pane: width(p.pane), hideLeft: p.hideLeft === true, hidePane: p.hidePane === true }; PREFS_FOR = on;
+    return PREFS;
+  }
+  function keep() { if (PREFS_FOR) store(PREFS_FOR, JSON.stringify(PREFS)); }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function pageWidth() { return typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 0; }   // 0: not known
+  function isPhone() { var w = pageWidth(); return w > 0 && w <= PHONE_PAGE; }
+  /* the two widths that apply now: the ones set, clamped again; else the defaults for this page's width */
+  function widths() {
+    var p = prefs(), wide = pageWidth() >= WIDE_PAGE;
+    var w = { left: p.left !== null ? clamp(p.left, LEFT_MIN, LEFT_MAX) : wide ? LEFT_WIDE : LEFT_DEFAULT,
+              pane: p.pane !== null ? clamp(p.pane, PANE_MIN, PANE_MAX) : wide ? PANE_WIDE : PANE_DEFAULT };
+    if (DRAG && DRAG.on) w[DRAG.which] = DRAG.w;   // a drag under way: the width being dragged (a draw meanwhile keeps it)
+    return w;
+  }
+  /* the state of the columns: which are hidden, whether the pane sits under the view area (hidden, where it would sit
+     shown: its border stays the bar under the view area), whether the view area is slim */
+  function columns() {
+    var p = prefs(), W = pageWidth(), phone = isPhone(), w = widths();
+    var hl = !phone && p.hideLeft, hp = !phone && HASPANE && p.hidePane, beside = HASPANE && !hp && !phone;
+    var left = hl ? 0 : w.left, narrow = HASPANE && (phone || (W > 0 && W - left - w.pane <= VIEW_MIN));
+    var slim = phone || (W > 0 && W - left - (beside && !narrow ? w.pane : 0) <= VIEW_SLIM);
+    return { phone: phone, w: w, hl: hl, hp: hp, narrow: narrow, slim: slim };
+  }
+  function setVar(el, name, v) { var s = el.style; if (!s || !s.setProperty) return; if (v === null) s.removeProperty(name); else s.setProperty(name, v + 'px'); }
+  /* a border's one button: it hides its column, or shows it again */
+  function borderHTML(which, hidden) {
+    var word = (hidden ? 'Show' : 'Hide') + ' the ' + (which === 'left' ? 'left' : 'right') + ' column', glyph = (which === 'left') !== hidden ? '‹' : '›';
+    return '<button type="button" class="chide" id="' + which + 'hide" data-sa="hide" data-x="' + which + '" aria-controls="' + (which === 'left' ? 'side' : 'pane') + '" aria-expanded="' + !hidden + '" aria-label="' + word + '" title="' + word + '">' + glyph + '</button>';
+  }
+  /* the columns laid out as they are now: the classes and the variables of #cols and the borders' buttons; true when
+     anything of it changed */
+  function layout() {
+    var cols = $('cols'); if (!cols) return false;
+    var c = columns(), p = prefs(), fe = typeof document !== 'undefined' ? document.activeElement : null, fid = fe && fe.id;
+    cols.className = 'cols' + (HASPANE ? ' haspane' : '') + (c.narrow ? ' narrow' : '') + (c.hl ? ' hideleft' : '') + (c.hp ? ' hidepane' : '') + (c.slim ? ' slim' : '') + (DRAG && DRAG.on ? ' dragging' : '');
+    var dw = DRAG && DRAG.on ? DRAG.which : '';   // the column being dragged: its width is written, set or not
+    var l = c.phone || (p.left === null && dw !== 'left') ? null : c.w.left, r = c.phone || (p.pane === null && dw !== 'pane') ? null : c.w.pane;
+    setVar(cols, '--left', l); setVar(cols, '--pane', r);
+    set('lbord', borderHTML('left', c.hl)); set('pbord', borderHTML('pane', c.hp));
+    if (fid === 'lefthide' || fid === 'panehide') { var b = $(fid); if (b && b !== fe && b.focus) b.focus(); }   // the button pressed, drawn again, keeps the focus
+    var now = cols.className + '|' + l + '|' + r, changed = now !== LAID; LAID = now;
+    return changed;
+  }
+  /* hide or show a column; the view drawn again for the area it has then */
+  function toggle(which) {
+    var p = prefs();
+    if (which === 'left') p.hideLeft = !p.hideLeft; else if (which === 'pane') p.hidePane = !p.hidePane; else return;
+    keep(); layout(); draw(null);
+  }
+  /* a view's draw that lists something in the pane shows the pane (the doors' lists); the draw lays the columns out */
+  function showPane() { var p = prefs(); if (p.hidePane) { p.hidePane = false; keep(); } }
+  /* a drag of a border: a press on it (not on its button), while its column is shown beside the view area */
+  function press(ev) {
+    if (ev.button !== 0 || DRAG) return;
+    var b = closest(ev.target, 'data-border'); if (!b || closest(ev.target, 'data-sa')) return;
+    var which = b.getAttribute('data-border'), c = columns();
+    if (c.phone || (which === 'left' ? c.hl : !HASPANE || c.hp || c.narrow)) return;
+    /* Besides its fixed limits, a drag leaves the view area MORE than its least width beside the pane, as things stand
+       at the press: at most the page's width less the other column's width (the pane's also while it is hidden, since
+       it comes back beside the view area; 0 for a hidden left column and for a pane under the view area) less VIEW_MIN less 1 px (VIEW_MIN itself is narrow), so a drag never brings the narrow layout on; never
+       less than where the drag starts. Without a pane there is nothing to keep: the fixed limits alone. */
+    var from = c.w[which], hi = which === 'left' ? LEFT_MAX : PANE_MAX, W = pageWidth();
+    var other = which === 'left' ? (HASPANE ? (c.narrow ? 0 : c.w.pane) : null) : (c.hl ? 0 : c.w.left);
+    if (other !== null && W > 0) hi = Math.min(hi, Math.max(W - other - VIEW_MIN - 1, from));
+    DRAG = { id: ev.pointerId, which: which, el: b, x: ev.clientX, from: from, w: from, hi: hi, on: false };
+    if (ev.preventDefault) ev.preventDefault();   // no text selection starts from the border (the browser would cancel the drag for it)
+  }
+  function drag(ev) {
+    if (!DRAG || ev.pointerId !== DRAG.id) return;
+    if (!(ev.buttons & 1)) { release(ev); return; }   // the button was let go where the page did not see it
+    var dx = ev.clientX - DRAG.x;
+    if (!DRAG.on) {
+      if (Math.abs(dx) < BORDER_DRAG) return;
+      DRAG.on = true; layout();   // the class dragging: the cursor and no text selection while it lasts
+      try { DRAG.el.setPointerCapture(ev.pointerId); } catch (e) { /* the drag goes on without capture */ }
+    }
+    var left = DRAG.which === 'left';
+    DRAG.w = clamp(DRAG.from + (left ? dx : -dx), left ? LEFT_MIN : PANE_MIN, DRAG.hi);
+    setVar($('cols'), left ? '--left' : '--pane', DRAG.w);   // only the variable moves
+  }
+  /* the drag ends (the button let go, the browser cancelled it, the capture lost): the width is kept, the columns laid
+     out again and the view drawn again */
+  function release(ev) {
+    if (!DRAG || ev.pointerId !== DRAG.id) return;
+    var d = DRAG; DRAG = null;
+    if (!d.on) return;
+    prefs()[d.which] = d.w; keep(); layout(); draw(null);
+  }
+
+  /* ---------- the web UI around the page: its offer, and the two buttons it draws ---------- */
+  var OFFER = null, DOOR = '';
+  /* an address of the page's own host over https, or null */
+  function ownHttps(s) {
+    var u; try { u = new URL(s); } catch (e) { return null; }
+    return u.protocol === 'https:' && u.hostname === location.hostname ? u : null;
+  }
+  function terminalOffer(t) { return t && typeof t === 'object' && typeof t.open === 'boolean' && typeof t.can === 'boolean' && typeof t.why === 'string' ? { open: t.open, can: t.can, why: t.why } : null; }
+  function heard(ev) {
+    if (window.parent === window || ev.source !== window.parent) return;
+    if (typeof ev.origin !== 'string' || !ownHttps(ev.origin)) return;
+    var d = ev.data; if (!d || typeof d !== 'object' || d.rs !== 'webui' || d.v !== 1) return;
+    OFFER = { origin: ev.origin, terminal: terminalOffer(d.terminal), editor: typeof d.editor === 'string' && ownHttps(d.editor) ? d.editor : null };
+    drawRight();
+  }
+  var TERMINAL_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M4.75 6.25l2 1.75-2 1.75M8.5 10h3"/></svg>';
+  /* the web UI's editor tabs' glyph (a box with an arrow leaving its top-right corner) */
+  var OPEN_TAB_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+    '<path d="M7 2.75H3.25a.5.5 0 0 0-.5.5v9.5a.5.5 0 0 0 .5.5h9.5a.5.5 0 0 0 .5-.5V9"/><path d="M9.5 2.75h3.75V6.5M13.25 2.75L7.5 8.5"/></svg>';
+  var EDITOR_TITLE = 'Open the editor in its own browser tab';
+  function toolsHTML() {
+    if (!OFFER) return '';
+    var t = OFFER.terminal, h = '';
+    if (t) h += '<button type="button" class="btool' + (t.open ? ' on' : '') + '" id="termtool" data-sa="terminal" aria-pressed="' + t.open + '"' + (t.can ? '' : ' disabled title="' + esc(t.why) + '"') + '>' + TERMINAL_SVG + '<span>Terminal</span></button>';
+    if (OFFER.editor) h += '<button type="button" class="btool bedit" id="edittool" data-sa="editor" title="' + EDITOR_TITLE + '" aria-label="' + EDITOR_TITLE + '">' + OPEN_TAB_SVG + '</button>';
+    return h;
+  }
+  /* the bar's right group: the web UI's buttons, then the doors; one of the two buttons that had the focus, drawn
+     again, keeps it (a keyboard user pressed Terminal, and the web UI's answer redraws it) */
+  function drawRight() {
+    var fe = typeof document !== 'undefined' ? document.activeElement : null, fid = fe && fe.id;
+    set('doors', toolsHTML() + doorsHTML(DOOR));
+    if (fid === 'termtool' || fid === 'edittool') { var b = $(fid); if (b && b !== fe && b.focus) b.focus({ preventScroll: true }); }
+  }
+  /* the shell's own buttons (data-sa): a border's, the Terminal, the editor's */
+  function shellAct(a, x) {
+    if (a === 'hide') toggle(x);
+    else if (a === 'terminal') { if (OFFER && OFFER.terminal && OFFER.terminal.can) window.parent.postMessage({ rs: 'research', v: 1, act: 'terminal' }, OFFER.origin); }
+    else if (a === 'editor') { if (OFFER && OFFER.editor) window.open(OFFER.editor, '_blank', 'noopener,noreferrer'); }
   }
   function say(line) { if (line === STATUS) return; STATUS = line; set('status', esc(statusLine())); }
   function notice(line) { if (NOTICES.indexOf(line) >= 0) return; NOTICES.push(line); set('status', esc(statusLine())); }
@@ -298,16 +501,22 @@ var SHELL = (function () {
     $('app').innerHTML = skeleton();
     if (!address() && home()) location.replace('#' + home());   // the page opens on the first tab; the replaced address leaves no history entry
     window.addEventListener('hashchange', function () { CONFIRM = ''; draw(null); });
-    window.addEventListener('resize', function () {   // a view whose drawing depends on its area is drawn again for the area it has now
-      fitPath();
+    window.addEventListener('resize', function () {   // the columns laid out for the page's new width; a view whose drawing depends on its area is drawn again for the area it has now
+      layout(); fitPath();
       var v = VIEWS[route().view];
       if (v && v.after && DB.loaded() && viewSize() !== SIZE) draw(null);
     });
+    window.addEventListener('message', heard);   // the web UI's offer
     document.addEventListener('visibilitychange', shown);
     var PRESSED = null, RELEASED = null;   // where the latest press started and ended: the dimmed page closes the box only when it was pressed and released itself
-    document.addEventListener('pointerdown', function (ev) { PRESSED = ev.target; RELEASED = null; }, true);
-    document.addEventListener('pointerup', function (ev) { RELEASED = ev.target; }, true);
+    document.addEventListener('pointerdown', function (ev) { PRESSED = ev.target; RELEASED = null; press(ev); }, true);   // a press on a border may start its drag
+    document.addEventListener('pointerup', function (ev) { RELEASED = ev.target; release(ev); }, true);
+    document.addEventListener('pointermove', drag);
+    document.addEventListener('pointercancel', release);
+    document.addEventListener('lostpointercapture', release);
     document.addEventListener('click', function (ev) {
+      var sa = closest(ev.target, 'data-sa');   // the shell's own buttons, on every tab
+      if (sa) { ev.preventDefault(); shellAct(sa.getAttribute('data-sa'), sa.getAttribute('data-x') || ''); return; }
       var el = closest(ev.target, 'data-a'), v = VIEWS[route().view];
       if (!el || !v || !v.act || !DB.loaded() || !inRegion(el)) return;
       if (el.getAttribute('data-self') !== null && (ev.target !== el || PRESSED !== el || RELEASED !== el)) return;   // the dimmed page closes the box; a click inside the box, or one pressed or released inside it (the browser gives such a click to the dimmed page, which holds both), does not
@@ -324,5 +533,5 @@ var SHELL = (function () {
   function askFor(addr) { return ask(addr, true).then(function (answer) { say(''); return answer; }, function (e) { say(e.line); throw e; }); }
 
   return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, LOOK_MS: LOOK_MS,
-    send: send, confirm: confirm };
+    send: send, confirm: confirm, stored: stored, store: store, showPane: showPane };
 })();

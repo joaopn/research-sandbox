@@ -30,7 +30,7 @@
    What needs the user, on the tree: the box that itself holds an open decision (the session that asked it; in the
    Ontology level, where decisions have no box, the package it was asked in) is outlined; a box with such a box below
    it that is not drawn (the box is closed, or that kind is switched off) carries a dot. The Key has both. #graph/needs
-   and #graph/waiting (the bar's doors) select those two lists, read in the pane.
+   and #graph/waiting (the bar's doors) select those two lists, read in the pane, and show the pane if it was hidden.
 
    A second drawing (the seam for drawing decisions on the graph): a module registers itself with GRAPH.second(spec),
    spec = {view(id, area) -> null, or {key, label, html, w, h} (its drawing for the thing selected, laid out for the
@@ -580,7 +580,7 @@ var GRAPH = (function () {
   function lastBox(path) { return LAST && LAST.level === S.level ? LAST.byPath[path] || null : null; }
   function size() { return OWN ? { w: OWN.w, h: OWN.h } : LAST ? { w: LAST.w, h: LAST.h } : null; }
   function view() { return LIVE || (OWN ? S.nv : S.gv); }
-  function setView(v) { if (OWN) S.nv = { key: OWN.key, w: OWN.w, h: OWN.h, k: v.k, x: v.x, y: v.y }; else S.gv = { k: v.k, x: v.x, y: v.y }; }
+  function setView(v) { if (OWN) S.nv = { key: OWN.key, w: OWN.w, h: OWN.h, k: v.k, x: v.x, y: v.y }; else { S.gv = { k: v.k, x: v.x, y: v.y }; S.whole = null; } }   // moved by the user: kept as it is when the area changes
   var ACT = {
     glevel: function (l) { if (!LEVELWORD[l]) return false; S.level = l; st(); S.gv = null; if (S.selId) reveal(S.selId); return true; },
     gclick: function (path) {   // a box: it opens or closes, keeps its place, and is selected; what it stands for reads in the pane
@@ -620,11 +620,17 @@ var GRAPH = (function () {
       return;
     }
     if (!LAST || LAST.level !== S.level) return;
-    var d = size();
-    if (!S.gv) S.gv = resetView(d, AREA, LAST.dir);
+    var d = size(), resized = !!S.whole && (S.whole.w !== AREA.w || S.whole.h !== AREA.h);
+    /* the whole drawing was in view and the area changed size (the page or a column resized, a column hidden or
+       shown): the whole drawing again, for the area it has now */
+    if (!S.gv || resized) S.gv = resetView(d, AREA, LAST.dir);
     else if (S.keep && LAST.byPath[S.keep.path]) S.gv = keepBox(S.gv, S.keep.at, LAST.byPath[S.keep.path]);
     if (S.scrollTo && LAST.byPath[S.scrollTo]) S.gv = showBox(S.gv, LAST.byPath[S.scrollTo], AREA);
     S.keep = null; S.scrollTo = '';
+    var r = resetView(d, AREA, LAST.dir), near = function (a, b) { return Math.abs(a - b) < 0.5; };
+    /* the view shows the whole drawing (nothing moved it since), kept with the width the drawing was laid out for: a
+       drawing laid out for another width than its area's is drawn again, and made whole again then */
+    S.whole = near(S.gv.k * 1000, r.k * 1000) && near(S.gv.x, r.x) && near(S.gv.y, r.y) ? { w: MEMO.w, h: AREA.h } : null;
   }
   function tf(v) { return 'translate(' + v.x.toFixed(2) + 'px,' + v.y.toFixed(2) + 'px) scale(' + v.k.toFixed(5) + ')'; }
   function applyView() { var c = $('gcv'), v = view(); if (c && v) c.style.transform = tf(v); }
@@ -718,7 +724,7 @@ var GRAPH = (function () {
       st();
       if (route.parts.length) {   // #graph/<id>: that thing (or a door's list) selected, then the address is #graph again
         var id = route.parts.length === 1 ? route.parts[0] : '';
-        if (isDoor(id)) { select(''); S.selId = id; }
+        if (isDoor(id)) { select(''); S.selId = id; SHELL.showPane(); }   // a door's list is read in the pane: a hidden pane shows again (nothing else shows it)
         else if (id && DB.row(id)) select(id); else { S.missing = true; S.said = ''; S.selId = ''; S.sel[S.level] = ''; }
         if (typeof location !== 'undefined' && location.replace) location.replace('#graph');
       }

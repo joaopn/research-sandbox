@@ -109,10 +109,8 @@ var NEEDS = (function () {
   function changes(o) { return (Array.isArray(o.changes) ? o.changes : []).filter(function (x) { return DB.row(x); }); }
 
   /* ---------- the "new" mark: this browser's memory of when it last opened the list ---------- */
-  function stored() { try { return localStorage.getItem(storeKey()) || ''; } catch (e) { return ''; } }   // no storage: no mark
-  function store(t) { try { localStorage.setItem(storeKey(), t); } catch (e) { /* no storage: nothing kept, no mark */ } }
-  function opened(isList) {   // the list read in the pane: on opening, the last opening is read, and this one kept
-    if (isList && !SEEN.open) { SEEN.prev = stored(); if (DB.now()) store(DB.now()); }
+  function opened(isList) {   // the list read in the pane: on opening, the last opening is read, and this one kept (the shell's guarded storage: without it, no mark)
+    if (isList && !SEEN.open) { SEEN.prev = SHELL.stored(storeKey()); if (DB.now()) SHELL.store(storeKey(), DB.now()); }
     SEEN.open = isList;
   }
   /* The list's route entered (#graph/needs, the bar's door or the path's step): an opening, even while the list was
