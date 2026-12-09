@@ -36,7 +36,7 @@
      Close and Drop on an open question (its pane, through the card's acts hook): each opens one line to type why, with
        its confirm (enabled only while the line holds more than spaces) and Cancel; the confirm sends
        `close <handle> --reason <the line as typed>`, and `--dropped` for Drop. The line is one word of the words,
-       whatever it holds.
+       whatever it holds. A question no longer open reads who closed or dropped it, when, and why (its `closed` event).
      Take a backup, under the left column's filters (PARTS.under, on the Graph, the Timeline and the Table): `backup`;
        the line names the copy as the service's answer names it.
 
@@ -65,7 +65,7 @@ var NEEDS = (function () {
   function storeKey() { return STORE_KEY + ':' + DB.root(); }
   /* The record's words the buttons go by (the service's): a finding's levels and its withdrawn state, a question's open
      state. */
-  var MAJOR = 'major', WITHDRAWN = 'withdrawn', QUESTION_OPEN = 'open';
+  var MAJOR = 'major', WITHDRAWN = 'withdrawn', QUESTION_OPEN = 'open', QUESTION_DROPPED = 'dropped';
   /* The words of the service's answer to a raise that started the finding's checks (service.py v_raise: "Its checks
      started: ..."): the line then says the finding is being checked. */
   var CHECKS_STARTED = 'Its checks started';
@@ -422,9 +422,16 @@ var NEEDS = (function () {
       '<button type="button" id="' + REASON_OK + '" class="act" data-a="n-send" data-x="' + esc(id) + '"' + (BUSY || !filled(REASON.text) ? ' disabled' : '') + '>' + (drop ? 'Drop' : 'Close') + '</button>' +
       '<button type="button" class="act quiet" data-a="n-cancel" data-x="">Cancel</button></div></div>';
   }
-  /* a question's Close and Drop, or its line of why; nothing on a question no longer open */
-  function questionPart(id) {
-    if (DB.state(id) !== QUESTION_OPEN) { if (REASON && REASON.id === id) REASON = null; return ''; }
+  /* a question no longer open: who closed or dropped it, when, and why (its latest `closed` event) */
+  function closedLine(id, ui) {
+    var ev = DB.eventsOf(id).filter(function (e) { return e.verb === 'closed' && e.field === 'state'; }).pop();
+    if (!ev) return '';
+    return '<p class="rec cls">' + (ev.after === QUESTION_DROPPED ? 'Dropped' : 'Closed') + ' by ' + C.whoHTML(ev.actor_id, ui) + ', ' + esc(C.when(ev.at)) +
+      (ev.note ? ': ' + C.names(esc(ev.note), false, ui) : '.') + '</p>';
+  }
+  /* a question's Close and Drop, or its line of why; on a question no longer open, who closed it and why */
+  function questionPart(id, ui) {
+    if (DB.state(id) !== QUESTION_OPEN) { if (REASON && REASON.id === id) REASON = null; return closedLine(id, ui); }
     if (!DB.handle(id)) return '';
     if (REASON && REASON.id === id) return reasonLine(id);
     return '<div class="acts">' + button('n-close', id, 'Close') + button('n-drop', id, 'Drop', true) + '</div>';
@@ -434,7 +441,7 @@ var NEEDS = (function () {
   function acts(id, ui) {
     var t = DB.type(id);
     if (t === 'finding') { var b = level(id, '', DB.level(id) === MAJOR); return b ? '<div class="acts">' + b + '</div>' : ''; }
-    if (t === 'question') return questionPart(id);
+    if (t === 'question') return questionPart(id, ui);
     return '';
   }
   /* the left column's button (PARTS.under) */
