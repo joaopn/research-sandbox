@@ -13,7 +13,7 @@ filter. By default it boots **un-authed and editor-off** — genuinely minimal.
 ## When to use
 
 - You want a disposable, network-confined scratch box — run a script, try a
-  package, poke at data — without standing up the whole research lab.
+  package, poke at data — without standing up the whole research workflow.
 - You don't need an agent or parallel workers.
 
 Reach for **research** if you want a supervising agent + workers; **sandbox-dind** if

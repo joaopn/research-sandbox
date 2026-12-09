@@ -6,7 +6,7 @@ up isolated boxes via `rs-sandbox`, with no supervising Claude session.
 ## What it is
 
 A `dind-sysbox` project using the `rs-sandbox-dind` overlay — the same isolated
-DIND substrate as the research lab, but with **no agent layer**: no supervisor
+DIND substrate as the research workflow, but with **no agent layer**: no supervisor
 Claude, no `rs-worker`. Its top-level container gives you a management shell whose
 job is to launch and tear down isolated boxes inside its inner Docker daemon.
 

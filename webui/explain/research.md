@@ -1,6 +1,6 @@
 # Research workflow
 
-The full research lab: a long-lived **supervisor** agent that plans with you,
+The full research workflow: a long-lived **supervisor** agent that plans with you,
 delegates work to disposable **analysis workers**, consults service **role-MCPs**,
 and hosts interactive **PI-role** sessions — all inside one isolated, egress-filtered
 project.
