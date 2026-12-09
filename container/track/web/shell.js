@@ -84,7 +84,17 @@
    press posts {rs: "research", v: 1, act: "terminal"} to the parent at the address it heard from, and the page waits
    for the web UI's next message to say whether the terminal is open; and the editor's button, whose press opens the
    given address in a browser tab of its own, with no link back to this page. Without an accepted message there is
-   neither. */
+   neither. After a press of Open session that the service did (below), when the web UI offers a terminal, the page
+   posts {rs: "research", v: 1, act: "terminal-open"} the same way: the web UI opens its terminal (never closes it) and
+   puts the cursor in it. Without an offer (the page opened at its own address, a phone) nothing is posted.
+
+   Open session. Every place that shows a session draws its button with SHELL.openButton(id, a, cls): a real button
+   carrying the place's own action (data-a a, data-x the session's id), disabled while any Open session press runs, and
+   disabled with the service's sentence as its title when the record says the session cannot be opened (its row's
+   can_open false, no_open why); nothing for a worker that is not a session. The place's act calls
+   SHELL.openSession(id), which sends `open <the session's id as its runtime names it>` with SHELL.send and says the
+   service's answer or refusal (its first line) in the status line, the session's name in place of the id it sent;
+   true when it sent. */
 var SHELL = (function () {
   'use strict';
   var esc = CONTENT.esc;
@@ -462,6 +472,33 @@ var SHELL = (function () {
     }, function () { fail(SAID.noAnswerSend); });   // no answer at all
   }
 
+  /* ---------- Open session (see the top of this file) ---------- */
+  var EXIT_DONE = 0;   // the service's exit code of a call that was done (service.py EXIT_DONE)
+  /* A session's name where a refusal names the session sent: cut as needs.js cuts a name in the status line
+     (LINE_CUT, 60 characters: the line holds two such names with its words at 1280 px). */
+  var NAME_CUT = 60;
+  var OPENING = '';   // the session whose press runs ('' none): every Open session button is disabled meanwhile
+  function isSession(id) { var w = DB.worker(id); return !!w && w.mode === 'session' && !!w.runtime_id; }
+  function openButton(id, a, cls) {
+    if (!isSession(id)) return '';
+    var w = DB.worker(id), why = w.can_open === false ? String(w.no_open || 'This session cannot be opened.') : '';
+    return '<button type="button" class="' + (cls || 'act') + ' opn" data-a="' + esc(a) + '" data-x="' + esc(id) + '"' +
+      ' aria-label="' + esc('Open session “' + CONTENT.plain(DB.name(id)) + '”') + '"' + (why ? ' title="' + esc(why) + '"' : '') +
+      (why || OPENING ? ' disabled' : '') + '>Open session</button>';
+  }
+  function openSession(id) {
+    if (OPENING || !isSession(id) || DB.worker(id).can_open === false) return false;
+    var sent = DB.worker(id).runtime_id, name = '“' + CONTENT.cut(CONTENT.plain(DB.name(id)), NAME_CUT) + '”';
+    function line(t) { return CONTENT.unhandle(String(t || '').split('\n')[0].split(sent).join(name), ''); }
+    function end(t) { OPENING = ''; confirm(t); draw(null); }
+    OPENING = id;
+    SHELL.send(['open', sent]).then(function (a) {
+      end(line(a.text));
+      if (a.exit === EXIT_DONE && OFFER && OFFER.terminal) window.parent.postMessage({ rs: 'research', v: 1, act: 'terminal-open' }, OFFER.origin);
+    }, function (e) { end(line(e && e.line ? e.line : String(e))); });
+    return true;
+  }
+
   /* ---------- the browser ---------- */
   function closest(el, attr) { while (el && el.getAttribute) { if (el.getAttribute(attr) !== null) return el; el = el.parentNode; } return null; }
   function inside(el, id) { for (; el; el = el.parentNode) if (el.id === id) return true; return false; }
@@ -533,5 +570,5 @@ var SHELL = (function () {
   function askFor(addr) { return ask(addr, true).then(function (answer) { say(''); return answer; }, function (e) { say(e.line); throw e; }); }
 
   return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, LOOK_MS: LOOK_MS,
-    send: send, confirm: confirm, stored: stored, store: store, showPane: showPane };
+    send: send, confirm: confirm, stored: stored, store: store, showPane: showPane, openButton: openButton, openSession: openSession };
 })();

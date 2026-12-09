@@ -8,8 +8,9 @@
    is not read again for the other. A read that fails says why, with "Read it again".
 
    Drawing: a head (in the tab: what it was asked; for a helper, the session that started it; the runtime; when it ran;
-   its state; for a session the button that copies the command resuming it, or the sentence why there is none; in the
-   box, whose own header names the helper: the runtime, when it ran and its state), the three checkboxes "Tool output",
+   its state; for a session its Open session button (SHELL.openButton, the action s-open, which the Sessions tab's act
+   hands to SHELL.openSession) and the button that copies the command resuming it, or the sentence why there is none;
+   in the box, whose own header names the helper: the runtime, when it ran and its state), the three checkboxes "Tool output",
    "Thinking" and "Runtime entries", all off at first, each with how many entries it would show; then the entries in
    order: what the user (for a helper: its session) said, what the agent said (a long text folded), each tool call on one
    line that opens to its input, a helper where the session started it (a link to its record in the Sessions tab), and,
@@ -134,11 +135,15 @@ var RECORD = (function () {
     bits.push(esc(DB.runtimeName(id)), esc(ran(w)), stateHTML(w));
     h += '<div class="sq">' + bits.join(' · ') + '</div>';
     if (!helper && a) {
+      var open = SHELL.openButton(id, 's-open');
       if (a.resume) {
         var done = P.copied === id, failed = P.uncopied === id;
-        h += '<div class="sres"><button type="button" class="act cpy' + (done ? ' done' : '') + '" data-a="s-copy" data-x="' + esc(id) + '" aria-live="polite">' + (done ? 'Copied' : failed ? 'Could not copy: select the command by hand' : 'Copy resume command') + '</button><code class="cmd">' + esc(a.resume) + '</code></div>' +
+        h += '<div class="sres">' + open + '<button type="button" class="act cpy' + (done ? ' done' : '') + '" data-a="s-copy" data-x="' + esc(id) + '" aria-live="polite">' + (done ? 'Copied' : failed ? 'Could not copy: select the command by hand' : 'Copy resume command') + '</button><code class="cmd">' + esc(a.resume) + '</code></div>' +
           '<p class="snote">Run it in the project\'s terminal. It works only while the runtime still has its own file of this session.</p>';
-      } else if (a.no_resume) h += '<p class="snote">' + esc(a.no_resume) + '</p>';
+      } else {
+        if (open) h += '<div class="sres">' + open + '</div>';
+        if (a.no_resume) h += '<p class="snote">' + esc(a.no_resume) + '</p>';
+      }
     }
     if (a && a.entries.length) h += boxesHTML(P, a);
     return h + '</div>';

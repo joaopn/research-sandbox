@@ -33,7 +33,10 @@
 .dln .door{font-size:13px}
 /* ---------- the doors' lists ---------- */
 .nds h2,.wts h2{margin-bottom:10px}
-.nds .ndr{display:block;padding:10px 12px;margin:0 -12px;border-top:1px solid var(--line);color:var(--ink)}
+.nds .ndw{margin:0 -12px;border-top:1px solid var(--line)}
+.nds .ndr{display:block;padding:10px 12px;color:var(--ink)}
+.nds .ndo{padding:0 12px 10px}
+.nds .ndo .act{margin-left:0}
 .nds .ndr:hover,.nds .ndr:focus{background:var(--needbg);text-decoration:none}
 .nds .ndr .dn{display:block;font-weight:650;font-size:14.5px;line-height:1.35;margin-bottom:2px}
 .nds .ndr .nw,.nds .ndr .ns{display:block;font-size:13px;line-height:1.5;color:var(--mute)}
@@ -44,6 +47,7 @@
 .wts .wte p{margin:4px 0 0;font-size:13.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:break-word}
 .wts .wte p .act.quiet{margin-left:2px}
 .wts .wte .tfold{margin:2px 0 0}
+.wts .wte .acts{margin:6px 0 0}
 /* ---------- the buttons that change the record (Raise, Lower, Close, Drop, Take a backup) ---------- */
 .acts{margin:8px 0 10px}
 .acts .act:first-child{margin-left:0}

@@ -18,7 +18,8 @@
    while it waits; the headline; the context; a planning session's packages, each with its current report's headline;
    the bullets under their questions (statement, standing, figure); "Not settled"; the questions it raised; the
    report's update lines (CONTENT.updateHTML, from their events); "Left with the session" (its minor findings) and its
-   helpers, folded; the door to its record in the Sessions tab, and "Save as a page".
+   helpers, folded; the door to its record in the Sessions tab, its Open session button (SHELL.openButton, the
+   Graph's action open, which hands it to SHELL.openSession), and "Save as a page".
    In the Graph's pane (ui.needs) the buttons of needs.js: Lower on a report's major bullets; Raise on a minor finding
    left with the session, of a helper, or of a question; a piece's card its own (a finding's Raise or Lower, a
    question's Close and Drop: the card's acts hook).
@@ -136,7 +137,7 @@ var PANE = (function () {
   var GONE = null;
   function doors(sid, rid, o) {
     if (o.page) return '';
-    var h = '<div class="doors">' + recordDoor(sid) + (rid ? '<button type="button" class="door" data-a="save" data-x="' + esc(rid) + '">Save as a page</button>' : '') + '</div>';
+    var h = '<div class="doors">' + recordDoor(sid) + SHELL.openButton(sid, 'open', 'door') + (rid ? '<button type="button" class="door" data-a="save" data-x="' + esc(rid) + '">Save as a page</button>' : '') + '</div>';
     return h + (rid && SAVE[rid] ? '<p class="say">' + esc(SAVE[rid]) + '</p>' : '') + (GONE ? '<p class="say">Not saved: that report is no longer in the record.</p>' : '');
   }
   function bulletHTML(f, o) {

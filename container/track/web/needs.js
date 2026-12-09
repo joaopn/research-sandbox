@@ -5,8 +5,10 @@
    first sentence of its ask after the ask's first line (where things stand; nothing when the ask is one line). Each
    selects its decision. The door "Waiting" (#graph/waiting) lists the sessions that wait, in DB.waiting()'s order (the
    order they started, oldest first): each with its waiting mark, its name (a link that selects it), its package, the
-   time of its latest event in the record (the record keeps no time of a turn's end), and its last message, cut with
-   "more" and "less" (the fold's key in the pane's place). Empty: "No session is waiting."
+   time of its latest event in the record (the record keeps no time of a turn's end), its last message, cut with
+   "more" and "less" (the fold's key in the pane's place), and its Open session button (SHELL.openButton). Empty: "No
+   session is waiting." Under "Needs you" a decision a session asked has that session's Open session button below its
+   line (the line itself is a link, which holds no button).
 
    A decision selected on the Graph (from the list, a link, #graph/<id>, "Decide on the graph") takes the Graph's
    drawing area (GRAPH.second): drawn left to right in the tree's own boxes, what led here (the pieces linked to it by
@@ -39,12 +41,13 @@
        whatever it holds. A question no longer open reads who closed or dropped it, when, and why (its `closed` event).
      Take a backup, under the left column's filters (PARTS.under, on the Graph, the Timeline and the Table): `backup`;
        the line names the copy as the service's answer names it.
+     Open session, in the two lists: SHELL.openSession (shell.js), its own press and status line, disabled while it runs.
 
    Actions (data-a, data-x: ids and numbers only): sel <decision> (the Graph's: selects it, and so draws it), n-opt <i>
    (an option of the drawing, kept marked), n-read <id> (a thing of the drawing read in the pane; '' for the decision),
    n-dec (the decision's box: its own reading again), n-choose <decision>|<n>, n-raise <finding>, n-lower <finding>,
-   n-close <question> and n-drop <question> (the line of why opened), n-send <question> (its confirm), n-cancel; the
-   left column's p-backup. */
+   n-close <question> and n-drop <question> (the line of why opened), n-send <question> (its confirm), n-cancel,
+   n-open <session>; the left column's p-backup. */
 var NEEDS = (function () {
   'use strict';
   var C = CONTENT, esc = C.esc, plain = C.plain;
@@ -362,7 +365,8 @@ var NEEDS = (function () {
       var p = DB.scopeOf(x), a = DB.askedBy(x), sit = plain(situation(x));
       var inner = '<span class="dn">' + esc(plain(DB.name(x))) + newMark(x) + '</span><span class="nw">' + (p && DB.row(p) ? '<span class="np">' + esc(plain(DB.name(p))) + '</span> · ' : '') +
         (a && DB.row(a) ? esc(C.whoName(a)) + ' asked, ' : 'Asked ') + esc(C.when(DB.when(x))) + '</span>' + (sit ? '<span class="ns">' + esc(sit) + '</span>' : '');
-      return C.go(x, ui, inner, 'ndr');
+      var open = a ? SHELL.openButton(a, 'n-open') : '';
+      return '<div class="ndw">' + C.go(x, ui, inner, 'ndr') + (open ? '<div class="ndo">' + open + '</div>' : '') + '</div>';
     }).join('') + '</article>';
   }
   /* each session's latest event in the record whose actor is the session or one of its helpers (not one done for it,
@@ -392,7 +396,7 @@ var NEEDS = (function () {
       var w = DB.worker(s), p = DB.scopeOf(s), at = last[s] || '';
       return '<div class="wait wte"><div class="wl">' + C.mark('waiting') + C.go(s, ui, esc(plain(DB.name(s))), 'wn') + '</div>' +
         '<div class="quiet">' + (p && DB.row(p) ? esc(plain(DB.name(p))) + ' · ' : '') + esc(at ? 'last recorded ' + C.when(at) : 'started ' + C.when(w.started_at)) + '</div>' +
-        lastHTML(s, ui) + '</div>';
+        lastHTML(s, ui) + '<div class="acts">' + SHELL.openButton(s, 'n-open') + '</div></div>';
     }).join('') + '</article>';
   }
 
@@ -525,6 +529,7 @@ var NEEDS = (function () {
       return true;
     }
     if (a === 'n-send') return sendReason(x);
+    if (a === 'n-open') return SHELL.openSession(x);
     if (a === 'n-cancel') { REASON = null; return true; }
     if (!ST.id || !isDecision(ST.id)) return false;
     if (a === 'n-opt') { var i = +x; if (!(i >= 0 && i < options(ST.id).length)) return false; ST.opt = i; ST.read = ''; return true; }

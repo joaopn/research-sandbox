@@ -3,13 +3,16 @@
    (api/session/<id>); a helper the session started opens its own record the same way.
 
    The list: one line per session: what it was asked (the first line of its brief; a session that was asked nothing
-   yet is named by its runtime and when it started), its runtime, when it ran, its state and its last message (two
-   lines at most; a longer one unfolds in place). The left column filters it by state; none ticked is all.
+   yet is named by its runtime and when it started), its runtime, when it ran, its state, its last message (two
+   lines at most; a longer one unfolds in place) and its Open session button (SHELL.openButton, its press
+   SHELL.openSession: the session shown in the project's terminal). The left column filters it by state; none ticked is
+   all.
    The filter stays in the left column while a record is open; changing it there shows the list.
 
    A record: a head that stays in view while the record scrolls (what it was asked; for a helper, the session that
    started it; the runtime; when it ran; its state; for a session the button that copies the command resuming it in
-   the project's terminal, or the sentence why there is none; the three checkboxes), then the entries in order:
+   the project's terminal, or the sentence why there is none, and its Open session button; the three checkboxes), then
+   the entries in order:
    what the user (for a helper: its session) said, what the agent said, each tool call on one line that opens to its
    input, and a helper where the session started it, which leads to the helper's own record. The checkboxes "Tool
    output", "Thinking" and "Runtime entries", all off at first, show those entries too, in a quieter style, each with
@@ -61,7 +64,7 @@
     var all = DB.sessions(), rows = all.filter(function (s) { return !UI.states.length || UI.states.indexOf(DB.worker(s).state) >= 0; });
     var h = '<div class="ses slist"><div class="scount">' + (rows.length === all.length ? all.length + (all.length === 1 ? ' session' : ' sessions') : rows.length + ' of ' + all.length + ' sessions') + ', newest first</div>';
     if (!all.length) return h + '<p class="empty">No session has run in this project yet. Each Claude Code or pi session started here appears in this list.</p></div>';
-    h += '<div class="sl sh" aria-hidden="true"><span>Session</span><span>Runtime</span><span>Ran</span><span>State</span><span>Last message</span></div>';
+    h += '<div class="sl sh" aria-hidden="true"><span>Session</span><span>Runtime</span><span>Ran</span><span>State</span><span>Last message</span><span></span></div>';
     if (!rows.length) return h + '<p class="empty">No session is in this state.</p></div>';
     return h + rows.map(function (s) {
       var w = DB.worker(s), lm = oneLine(w.last_message), open = !!UI.lm[s], long = plain(lm).length > LM_FOLD;   // measured as shown: each handle as its piece's name
@@ -69,7 +72,8 @@
         '<span class="snm"><a href="#sessions/' + esc(s) + '" title="' + esc(plain(label(s))) + '">' + names(esc(label(s))) + '</a></span>' +
         '<span class="q">' + esc(DB.runtimeName(s)) + '</span><span class="q">' + esc(ran(w)) + '</span>' + stateHTML(w) +
         '<span class="lm' + (open ? ' open' : '') + '">' + (lm ? '<span class="lmt">' + names(esc(lm)) + '</span>' : '<span class="none">nothing yet</span>') +
-        (long ? '<button type="button" class="act quiet" data-a="s-lm" data-x="' + esc(s) + '" aria-expanded="' + open + '">' + (open ? 'Show less' : 'Show all') + '</button>' : '') + '</span></div>';
+        (long ? '<button type="button" class="act quiet" data-a="s-lm" data-x="' + esc(s) + '" aria-expanded="' + open + '">' + (open ? 'Show less' : 'Show all') + '</button>' : '') + '</span>' +
+        '<span class="sop">' + SHELL.openButton(s, 's-open') + '</span></div>';
     }).join('') + '</div>';
   }
 
@@ -109,6 +113,7 @@
       if (a === 's-state') { var i = UI.states.indexOf(x); if (i >= 0) UI.states.splice(i, 1); else UI.states.push(x); return toList(); }
       if (a === 's-clear') { UI.states = []; return toList(); }
       if (a === 's-lm') { UI.lm[x] = !UI.lm[x]; return true; }
+      if (a === 's-open') return SHELL.openSession(x);   // the list's or a record's head
       if (a === 'tog' || a === 's-show' || a === 's-retry') return RECORD.act('sessions', a, x);   // a fold, a checkbox, "Read it again"
       if (a === 's-copy') {
         var ans = RECORD.answer(x), P = RECORD.state('sessions'); if (!ans || !ans.resume) return false;

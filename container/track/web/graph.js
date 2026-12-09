@@ -45,7 +45,8 @@
    a row, as a level draws it), boxSVG (its drawing), outline (its shape), estWidth, fitText and wrap2 (its text) and GL
    (its sizes).
    Actions: glevel, gclick, galso, gdepth, gcollapse, gdir, gzoom, gview, gpan, gkind, gkey, gback, esc, tog (a fold of
-   the pane), sel <id> (select a thing), save <report> (the report saved as a page), chat <helper> and closebox (below),
+   the pane), sel <id> (select a thing), save <report> (the report saved as a page), open <session> (its Open session,
+   shell.js), chat <helper> and closebox (below),
    the left column's (p-...), the filter's (f-...) and the second drawing's (n-...).
 
    A helper's full chat: the pane's door "Open the full chat" (chat <helper>) opens one centred box over the dimmed page
@@ -606,7 +607,8 @@ var GRAPH = (function () {
     closebox: function () { if (!S.box) return false; S.box = null; return true; },
     tog: function (k) { S.folds[k] = !S.folds[k]; return true; },
     sel: function (id) { if (!DB.row(id)) return false; select(id); return true; },   // a name in the pane, a hit of Find, an entry of the tree
-    save: function (rid) { PANE.save(rid); return false; }   // the page is handed to the download when its figures are read
+    save: function (rid) { PANE.save(rid); return false; },   // the page is handed to the download when its figures are read
+    open: function (id) { return SHELL.openSession(id); }   // a session's Open session, in the pane (shell.js)
   };
 
   /* ---------- the hook: after the regions are in the page ---------- */
