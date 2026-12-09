@@ -2315,12 +2315,23 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
     border-radius: 6px;
     background: var(--bg-card);
 }
-/* Services → Research: the lab projects in the bar, one button each with
-   its Running or Stopped badge (wrapping on a narrow screen), the picked one
-   marked; the line under the bar when a view could not be opened. */
-.research-list { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 auto; min-width: 0; }
-.research-pick { display: inline-flex; align-items: center; gap: 6px; }
-.research-pick.active { background: var(--bg-active); box-shadow: 0 -2px 0 var(--fg-accent) inset; }
+/* Services → Research: the bar's dropdown of the lab projects with the
+   picked one's Running or Stopped badge beside it (the dropdown shrinks to
+   the bar on a narrow screen, a long name cut short inside it); the line
+   under the bar when a view could not be opened. */
+.research-list { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.research-select {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    padding: 4px 8px;
+    font-size: 13px;
+    background: var(--bg-input);
+    color: var(--fg-base);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    text-overflow: ellipsis;
+}
 .research-note { flex-shrink: 0; }
 .research-state.research-running { border-color: var(--status-up); color: var(--status-up); }
 .research-state.research-stopped { border-color: var(--border-strong); color: var(--fg-muted); }
@@ -3345,6 +3356,9 @@ html.mobile .project-config-box .config-tab.active { box-shadow: inset 0 -2px 0 
 /* 16px inputs stop iOS Safari's auto-zoom-on-focus (fires below 16px), which
    otherwise leaves the page zoomed after unlocking the vault. */
 html.mobile .field input, html.mobile .field textarea { font-size: 16px; }
+/* The phone's text size in the Research page's dropdown, as in its fields
+   (a smaller one makes a phone zoom the page when it opens). */
+html.mobile .research-select { font-size: 16px; }
 
 /* Host pages and the floating boxes' content squeezed to one column. */
 html.mobile .management-view { padding: 12px; }

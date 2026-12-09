@@ -8716,9 +8716,10 @@ async function aldineOpen(view, errEl) {
 
 // ---- the Research page (Services → Research) --------------------------------
 // Every lab project's Research view, whether the project runs or not. A bar
-// lists the lab projects (the broker's project list, kept to those whose
-// record says `tracking: true`) with Running or Stopped; the picked project's
-// view sits in a frame under it. The view is the project's own Research tab
+// holds a dropdown of the lab projects (the broker's project list, kept to
+// those whose record says `tracking: true`), each with Running or Stopped,
+// and the picked project's badge; the picked project's view sits in a frame
+// under it. The view is the project's own Research tab
 // address (its session minted here from the Management session), so it and
 // the project's tab share the page's state. A stopped project's record is
 // read by a reader the broker starts on this page's ask: when the project is
@@ -8742,9 +8743,13 @@ const RESEARCH_HINT =
     "saved at the stop, and offers nothing that acts on it: start the project " +
     "from the sidebar for that.";
 const RESEARCH_EMPTY_TEXT = "There is no lab project yet. New Project makes one.";
-const RESEARCH_PICK_TEXT = "Pick a project above to show its Research view.";
+const RESEARCH_PICK_TEXT = "Pick a project in the dropdown above to show its Research view.";
 const RESEARCH_RUNNING_TEXT = "Running";
 const RESEARCH_STOPPED_TEXT = "Stopped";
+// The dropdown's first option while no project is picked, and what joins an
+// option's name to its state ("lab-pi — Running").
+const RESEARCH_PICK_OPTION = "Pick a project…";
+const RESEARCH_OPTION_JOIN = " — ";
 const RESEARCH_RETRY_TEXT = "Press Refresh to try again.";
 const RESEARCH_READER_ODD_TEXT = "The broker's answer about this project's record was not one the page knows.";
 
@@ -8804,22 +8809,56 @@ async function researchLabProjects() {
     return { projects };
 }
 
-// The bar's list: one button per lab project, its state beside its name, the
-// picked one marked. A pick re-renders the page on that project.
+// The bar's dropdown of the lab projects, each option "<name> — <state>",
+// with "Pick a project…" first while none is picked, and beside it the picked
+// project's Running or Stopped badge. Choosing a project re-renders the page
+// on it. A look repaints it without disturbing a dropdown the user has open
+// or just changed: nothing is touched when the names and states are the same,
+// a change of state only relabels the options, and only a change of names
+// builds them again; the selection is kept and the focus never moved.
 function paintResearchList(view, parts, projects) {
-    parts.list.replaceChildren(...projects.map((p) => {
-        const b = el("button", {
-            class: "btn-small research-pick" + (p.name === researchPicked ? " active" : ""),
-            "data-project": p.name,
-        }, [p.name, " ", el("span", {
-            class: "type-badge research-state " + (p.running ? "research-running" : "research-stopped"),
-        }, [p.running ? RESEARCH_RUNNING_TEXT : RESEARCH_STOPPED_TEXT])]);
-        b.onclick = () => {
-            researchPicked = p.name;
+    if (!projects.length) {
+        parts.list.replaceChildren();
+        parts.select = null;
+        parts.listKey = null;
+        return;
+    }
+    const key = JSON.stringify(projects.map((p) => [p.name, p.running]));
+    const names = JSON.stringify(projects.map((p) => p.name));
+    const label = (p) => p.name + RESEARCH_OPTION_JOIN
+        + (p.running ? RESEARCH_RUNNING_TEXT : RESEARCH_STOPPED_TEXT);
+    let select = parts.select;
+    if (!select || !select.isConnected) {
+        select = el("select", { class: "research-select", "aria-label": "Lab project" });
+        select.onchange = () => {
+            const name = select.value;
+            if (!name || name === researchPicked) return;
+            researchPicked = name;
             rerenderView(view);
         };
-        return b;
-    }));
+        parts.select = select;
+        parts.listKey = null;
+        parts.listNames = null;
+        parts.badge = el("span", { class: "type-badge research-state" });
+        parts.list.replaceChildren(select, parts.badge);
+    }
+    if (parts.listKey === key) return;
+    if (parts.listNames === names) {
+        const options = Array.from(select.options).filter((o) => o.value);
+        projects.forEach((p, i) => { options[i].textContent = label(p); });
+    } else {
+        const options = projects.map((p) => el("option", { value: p.name }, [label(p)]));
+        if (!researchPicked) options.unshift(el("option", { value: "" }, [RESEARCH_PICK_OPTION]));
+        select.replaceChildren(...options);
+        select.value = researchPicked || "";
+    }
+    parts.listKey = key;
+    parts.listNames = names;
+    const picked = projects.find((p) => p.name === researchPicked);
+    parts.badge.className = "type-badge research-state"
+        + (picked ? (picked.running ? " research-running" : " research-stopped") : "");
+    parts.badge.textContent = picked
+        ? (picked.running ? RESEARCH_RUNNING_TEXT : RESEARCH_STOPPED_TEXT) : "";
 }
 
 // The line under the bar: `text`, or hidden when empty. `fromReader`: the
