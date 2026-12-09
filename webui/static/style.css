@@ -2256,8 +2256,23 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
     height: auto;
     max-height: 340px;   /* same cap as the switches' drawing above */
 }
-/* Project name and Egress side by side. */
+/* Project name and the agent badges side by side. */
 .create-research-card .create-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+/* The badges' caption is a <span> (a <label> in a .field is the name's own
+   title); it copies .field label's look so the two captions line up. */
+.create-research-card .create-row-caption {
+    display: block;
+    font-size: 12px;
+    margin-bottom: 4px;
+    color: var(--fg-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+/* The Settings box: each tickbox (clone a git repo, Share folders) on a line
+   of its own. The box's .mgmt-check is inline, so the two would share a line
+   while the clone group is hidden; 8px is the gap the box keeps under its
+   head, and the egress field's own 12px bottom margin absorbs it. */
+.create-research-card .create-settings .mgmt-check { display: flex; width: fit-content; margin-top: 8px; }
 
 /* Box window: the agent cards and the model/effort row sit on one line — "which
    agent, and which model it runs on" is one decision. The row hides itself when no
@@ -3392,7 +3407,8 @@ html.mobile .modal-backdrop .card {
     overflow-y: auto;
 }
 /* The research workflows' New Project window on a phone: one column — the
-   header wraps, the switches sit above their drawing, name above egress. */
+   header wraps, the switches sit above their drawing, the name above the
+   agent badges. */
 html.mobile .create-research-card .create-research-head { flex-wrap: wrap; }
 html.mobile .create-research-card .research-switches { flex-basis: 100%; }
 html.mobile .create-research-card .create-row { grid-template-columns: 1fr; }

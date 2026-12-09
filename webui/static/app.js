@@ -14844,17 +14844,20 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // A box like Extensions and Sharing, but open by default (the agents are
     // the first thing most creates change). Folding only hides: the payload
     // reads the badges, the switch and the tabs as before.
-    const agentsSection = collapsibleBox("Agents", [
-        el("div", { class: "agents-head" }, [
-            el("div", { class: "box-opt-cards agent-badges" }, agentChecks.map((c) => c.card)),
-        ]),
+    // The research workflows' window puts the badges and their hint beside the
+    // project name (agentsField below) and keeps only the agents' settings
+    // here, as "Agent settings", folded.
+    const agentBadges = el("div", { class: "box-opt-cards agent-badges" },
+                           agentChecks.map((c) => c.card));
+    const agentsSection = collapsibleBox(researchWindow ? "Agent settings" : "Agents", [
+        researchWindow ? null : el("div", { class: "agents-head" }, [agentBadges]),
         harnessSwitch ? harnessSwitch.node : null,
         policySwitch ? policySwitch.node : null,
         agentTabsRow,
         agentPanelsWrap,
-        agentsHint,
+        researchWindow ? null : agentsHint,
     ], "agents-section");
-    setCollapsibleOpen(agentsSection, true);
+    if (!researchWindow) setCollapsibleOpen(agentsSection, true);
     // The research workflows' window (companion, researcher, lab) shows the
     // switches at its top instead (researchTop below), so no fold here.
     const switchSection = switchBox && !researchWindow
@@ -15036,8 +15039,11 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // it), so the check below is an affordance. Same shape as the clone group:
     // a `.mgmt-check` toggle OUTSIDE any `.field` (the `.field` bleed rule),
     // the group collapsed until ticked; the explanation rides an ⓘ.
+    // The research workflows' window calls the tickbox "Share folders" (it
+    // sits in Settings there, with no Sharing box to name the topic).
+    const mountLabel = researchWindow ? "Share folders" : "Add folders";
     const mountCb = el("input", { type: "checkbox" });
-    const mountToggle = el("label", { class: "mgmt-check" }, [mountCb, " Add folders"]);
+    const mountToggle = el("label", { class: "mgmt-check" }, [mountCb, " " + mountLabel]);
     const mountI = el("input", { type: "text", autocomplete: "off",
                                 placeholder: "my-dataset, surveys/2024" });
     const mountInfo = infoIcon(
@@ -15067,8 +15073,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // The tokens the payload sends: split on commas, trimmed, empties dropped.
     const mountPaths = () => parseFolderList(mountI.value);
     // The Sharing box: everything that adds folders to the project, in a box
-    // that opens folded, like Extensions above it.
-    const sharingBox = collapsibleBox("Sharing", [
+    // that opens folded, like Extensions above it. The research workflows'
+    // window has none: its folders sit in Settings (settingsBox below).
+    const sharingBox = researchWindow ? null : collapsibleBox("Sharing", [
         mountToggle,
         mountGroup,
     ], "create-sharing");
@@ -15110,10 +15117,32 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
 
     const nameField = el("div", { class: "field" }, [el("label", {}, ["Project name"]), nameI]);
     const egressField = el("div", { class: "field" }, [el("label", {}, ["Egress"]), egressS]);
+    // The research workflows' window: the agent badges beside the project
+    // name (a <span> caption, since a <label> in a .field is forced block and
+    // uppercase), with the agents' hint under them; and one folded Settings
+    // box holding egress, the clone group and the shared folders. Folding
+    // only hides: the payload reads the same controls.
+    const agentsField = researchWindow ? el("div", { class: "field" }, [
+        el("span", { class: "create-row-caption" }, ["Agents"]),
+        agentBadges,
+        agentsHint,
+    ]) : null;
+    const settingsBox = researchWindow ? collapsibleBox("Settings", [
+        egressField,
+        ...(showClone ? [cloneToggle, cloneGroup] : []),
+        mountToggle,
+        mountGroup,
+    ], "create-settings") : null;
+    // A refusal that names a control in the folded Settings box opens it
+    // first, so the error never points at a hidden field.
+    const inSettings = (msg) => {
+        if (settingsBox) setCollapsibleOpen(settingsBox, true);
+        return msg;
+    };
     // The research workflows' window opens on the workflow: its name and
     // tagline with a Details button (the full description), then the hero —
     // the switches with their drawing (researcher, lab) or the fixed figure
-    // (companion) — then the name and egress on one row.
+    // (companion) — then the name and the agent badges on one row.
     let researchTop = [];
     if (researchWindow) {
         const detailsBtn = el("button", { type: "button", class: "explain-btn",
@@ -15141,7 +15170,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         researchTop = [
             head,
             heroContent ? el("div", { class: "create-research-hero" }, [heroContent]) : null,
-            el("div", { class: "create-row" }, [nameField, egressField]),
+            el("div", { class: "create-row" }, [nameField, agentsField]),
             ...(isDev ? [devGroup] : []),
         ];
     }
@@ -15176,8 +15205,10 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             switchSection,
             enableField,
             extensionsBox,
-            ...(showClone ? [cloneToggle, cloneGroup] : []),
-            sharingBox,
+            ...(researchWindow ? [settingsBox] : [
+                ...(showClone ? [cloneToggle, cloneGroup] : []),
+                sharingBox,
+            ]),
             el("div", { class: "hint" }, [
                 "Creating stages container images and can take 10–30s (longer cold).",
             ]),
@@ -15226,22 +15257,25 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             }
             // Mirror from_kwargs: an in-box repo needs a ref (pin the clone).
             if (showClone && cloneCb.checked && repoI.value.trim() && !refI.value.trim()) {
-                return "A workflow repo requires a ref.";
+                return inSettings("A workflow repo requires a ref.");
             }
             // Mirror the broker gate's first refusal (an absolute path); the
             // data-folder check itself is server-side only.
             if (mountCb.checked) {
                 const paths = mountPaths();
-                // A folder error opens Sharing (it may have been folded since
-                // the tick) and puts the cursor in the field it names.
+                // A folder error opens the box holding the field (Sharing, or
+                // Settings in the research workflows' window; it may have been
+                // folded since the tick) and puts the cursor in it.
                 const bad = paths.find((s) => s.startsWith("/") || s.startsWith("~"));
                 if (!paths.length || bad) {
-                    setCollapsibleOpen(sharingBox, true);
+                    setCollapsibleOpen(settingsBox || sharingBox, true);
                     mountI.focus();
                 }
                 // Ticked with nothing typed would silently create a project with no
                 // mount (the payload omits an empty list) — say so instead.
-                if (!paths.length) return "Enter at least one folder, or untick \"Add folders\".";
+                if (!paths.length) {
+                    return "Enter at least one folder, or untick \"" + mountLabel + "\".";
+                }
                 if (bad) return "Folder paths are relative to RS's data folder (got: " + bad + ").";
             }
             // Mirror the from_kwargs auth refusals so they surface in the form
@@ -15250,15 +15284,15 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (showInBox && cloneCb.checked) {
                 const sshKey = sshKeyT.disabled ? "" : sshKeyT.value.trim();
                 if (sshKey && patI.value.trim()) {
-                    return "Supply either a GitHub PAT or a GitHub SSH key, not both.";
+                    return inSettings("Supply either a GitHub PAT or a GitHub SSH key, not both.");
                 }
                 const repo = repoI.value.trim();
                 if (sshKey && repo) {
                     let host = "";
                     try { host = new URL(repo).hostname; } catch (e) { host = ""; }
                     if (host !== "github.com") {
-                        return "The GitHub SSH key configures github.com only — " +
-                               "point at a github.com repo or drop the key.";
+                        return inSettings("The GitHub SSH key configures github.com only — " +
+                                          "point at a github.com repo or drop the key.");
                     }
                 }
             }
