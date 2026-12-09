@@ -50,10 +50,17 @@ The tab shows while the project's tracking service runs. On a phone the project 
 - **Table.** The pieces of one type at a time (findings, questions, decisions, reports, sessions and helpers, checks, notes, references, files), in columns you sort by clicking their header; a row opens to its piece.
 - **Sessions.** Every session, newest first, with what it was asked, its runtime, when it ran, its state and its last message. Click one to read its whole chat, and a helper's from there. **Tool output**, **Thinking** and **Runtime entries** show what is hidden at first, and **Copy resume command** copies the command that resumes the session in the project's terminal, while the agent still has its file.
 
-The Graph, the Timeline and the Table share a left column: **Find** (by name), the project tree, and **Filters** (by type, package, question, level, standing, state, who, tag, figure and dates).
+The Graph, the Timeline and the Table share a left column: **Find** (by name), the project tree, and **Filters** (by type, package, question, level, standing, state, who, tag, figure and dates). Both this column and the pane at the right can be made wider or narrower by dragging their border, and hidden with the small button on that border; the border stays, with the button that brings the column back. The sizes are remembered in this browser, per project. When the page is too narrow for the pane beside the view, the pane sits under it, where it can still be hidden.
 
 - **Needs you** counts the open decisions. Its list, oldest first, marks "new" the ones asked since you last opened it. Select one and it is drawn on the Graph: what led to it, the session that asked, its options (the recommended one marked) and what each would change. The pane beside it reads the question, who asked and when, and each option with its cost and a **Choose** button. On the tree, the session that asked an open decision is outlined.
-- **Waiting** counts the sessions that wait for you in their terminal, and lists each with its last message.
+- **Waiting** counts the sessions that wait for you in their terminal, and lists each with its last message. Both lists are read in the right column, and bring it back if it was hidden.
+
+At the right of the bar, before those two counts, are two buttons for the tools you leave the page for:
+
+- **Terminal** opens the project's terminal as a column to the right of the Research tab, with the cursor in it, so you talk to the agent and watch the record side by side. Press it again to close the column. Drag the border between the two to size them; the arrangement is kept for the project, like any arrangement of its tabs. With the terminal open the page is half as wide, so on a laptop screen the pane sits under the view; drag the border between the terminal and the Research tab to give the page more room (on a wider screen, hiding the left column is enough).
+- **Editor** opens the project's editor in a browser tab of its own, to keep in another window. It shows while the project's editor is on and its tab is not hidden.
+
+The two buttons show when the Research tab is open inside the web interface in its layout for a computer's screen; in a narrow window or on a phone the tab strip switches to the terminal.
 
 ## The buttons
 
