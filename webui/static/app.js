@@ -18037,6 +18037,7 @@ function applyColumnLayout() {
         sweepColumnChrome(area);
         for (const t of Object.values(state.terminals)) clearContainerGeometry(t);
         state.tabLayout = null;
+        sendResearchOffer(state.activeProject);
     };
     if (!state.activeProject || mobileModeActive()) { reset(); return; }
     const project = state.vault?.projects.find((p) => p.name === state.activeProject);
@@ -18078,6 +18079,7 @@ function applyColumnLayout() {
             t.container.classList.toggle("hidden", k !== activeKey);
         }
         scheduleColumnRefit();
+        sendResearchOffer(state.activeProject);
         return;
     }
 
@@ -18105,6 +18107,7 @@ function applyColumnLayout() {
     positionColumnChrome(columns, ratios);
     paintColumnActives();
     scheduleColumnRefit();
+    sendResearchOffer(state.activeProject);
 }
 
 // Splitter between column `boundary` and `boundary+1`: pointer-captured
@@ -21610,6 +21613,162 @@ function moveTabInLayout(layout, id, target) {
     return true;
 }
 
+// ---- the Research tab's Terminal and Editor buttons ------------------------
+
+// The Research tab (`research`, a lab project's record page) is a framed
+// page of the project's own, so it cannot draw the terminal (its socket
+// takes only this page) nor know the editor's address. This page tells it
+// what it can offer, and opens or closes the project's terminal (`supervisor`)
+// as a column beside it on the page's word. The two messages:
+//   to the page:   {rs:"webui", v:1, terminal: null | {open, can, why},
+//                   editor: null | "<editor address>"}
+//   from the page: {rs:"research", v:1, act:"terminal"}
+// A project without a Research tab has no `research` pane: nothing is sent
+// to it and no word is accepted for it.
+const RESEARCH_ID = "research";
+const RESEARCH_TERMINAL_ID = "supervisor";
+const RESEARCH_EDITOR_ID = "code-server";
+
+// What the Research page of `projectName` may offer, worked out from the
+// state alone. terminal: null on a phone (no columns there), or when the
+// terminal or the Research tab is not a visible tab. open: the terminal is
+// the shown tab of another column than the Research tab's. can: false only
+// when a press could do nothing (the terminal shares the Research tab's
+// column and the layout already has the most columns; a split is refused).
+// editor: null on a phone (the editor stays off the phone) or when the
+// editor's tab is absent or hidden.
+function researchSurfaceOffer(projectName) {
+    if (mobileModeActive()) return { rs: "webui", v: 1, terminal: null, editor: null };
+    const project = state.vault.projects.find((p) => p.name === projectName);
+    const enabled = state.projectServices[projectName] || {};
+    const ids = visibleServiceIds(projectName, enabled);
+    let terminal = null;
+    if (project && ids.includes(RESEARCH_ID) && ids.includes(RESEARCH_TERMINAL_ID)) {
+        const columns = reconcileTabLayout(project, ids, enabled);
+        const rcol = columns.findIndex((c) => c.includes(RESEARCH_ID));
+        const scol = columns.findIndex((c) => c.includes(RESEARCH_TERMINAL_ID));
+        // Column actives are the shown project's session state only.
+        const shown = projectName === state.activeProject ? state.columnActive[scol] : null;
+        if (scol !== rcol) {
+            terminal = { open: shown === RESEARCH_TERMINAL_ID, can: true, why: "" };
+        } else if (columns.length >= MAX_TAB_COLUMNS) {
+            terminal = {
+                open: false, can: false,
+                why: `This project's tabs are already in ${columns.length} columns, ` +
+                     "the most that fit: empty one of the columns by dragging its " +
+                     "tabs into another to open the terminal beside this one.",
+            };
+        } else {
+            terminal = { open: false, can: true, why: "" };
+        }
+    }
+    const editor = ids.includes(RESEARCH_EDITOR_ID)
+        ? (enabled[RESEARCH_EDITOR_ID].origin_url || null) : null;
+    return { rs: "webui", v: 1, terminal, editor };
+}
+
+// The origin of a pane's loaded address, or null when it does not parse.
+function researchPaneOrigin(t) {
+    if (!t || !t.iframe || !t.loadedUrl) return null;
+    try { return new URL(t.loadedUrl).origin; } catch (_) { return null; }
+}
+
+// Send the offer to `projectName`'s Research page, at its own address only.
+// No Research pane loaded, no content window, an address that does not
+// parse: nothing is sent. Never throws (the layout engine calls it).
+function sendResearchOffer(projectName) {
+    if (!projectName) return;
+    const t = state.terminals[tkey(projectName, RESEARCH_ID)];
+    const origin = researchPaneOrigin(t);
+    if (!origin) return;
+    const w = t.iframe.contentWindow;
+    if (!w) return;
+    try { w.postMessage(researchSurfaceOffer(projectName), origin); } catch (_) {}
+}
+
+// The page's word. The page is the project's own, so it is trusted only
+// this far: the message comes from the shown project's Research frame, at
+// that frame's address, no host page is open, not on a phone, and the
+// user's focus is in that frame (a real press puts it there) — so a page
+// cannot move the keyboard into its terminal while the user types
+// elsewhere. Anything else is ignored, silently.
+function onResearchMessage(ev) {
+    const d = ev.data;
+    if (!d || typeof d !== "object" || d.rs !== "research" || d.v !== 1
+        || d.act !== "terminal") return;
+    if (state.hostPage || mobileModeActive()) return;
+    const name = state.activeProject;
+    if (!name) return;
+    const t = state.terminals[tkey(name, RESEARCH_ID)];
+    const origin = researchPaneOrigin(t);
+    if (!origin || !ev.source || ev.source !== t.iframe.contentWindow) return;
+    if (ev.origin !== origin) return;
+    if (document.activeElement !== t.iframe) return;
+    toggleResearchTerminal();
+}
+
+// Open or close the shown project's terminal as a column beside its
+// Research tab. In the Research tab's column: split it out right after that
+// column, shown and focused. Beside but not shown: show it. Shown beside:
+// move it back to the end of the Research tab's column, show the Research
+// tab and give it the focus back. The order is the tab drop's: move, save,
+// staleness check, redraw the strip, lay out, activate. Every path ends in
+// applyColumnLayout, which sends the new offer. One toggle at a time: a word
+// that arrives while one is under way (from its start until its layout is
+// applied; a double click sends two) is dropped, not queued.
+let researchToggling = false;
+async function toggleResearchTerminal() {
+    if (researchToggling) return;
+    researchToggling = true;
+    try {
+        await toggleResearchTerminalNow();
+    } finally {
+        researchToggling = false;
+    }
+}
+async function toggleResearchTerminalNow() {
+    const name = state.activeProject;
+    const layout = state.tabLayout;
+    if (!name || !layout) return;
+    const offer = researchSurfaceOffer(name);
+    if (!offer.terminal || !offer.terminal.can) return;
+    const rcol = layout.columns.findIndex((c) => c.includes(RESEARCH_ID));
+    const scol = layout.columns.findIndex((c) => c.includes(RESEARCH_TERMINAL_ID));
+    if (rcol === -1 || scol === -1) return;
+    const project = state.vault.projects.find((p) => p.name === name);
+    const enabled = state.projectServices[name] || {};
+    if (scol === rcol) {
+        if (!moveTabInLayout(layout, RESEARCH_TERMINAL_ID,
+                             { type: "split", col: rcol, side: "after" })) return;
+        // Keep each column's shown tab with its column: the Research tab
+        // stays shown in its own, the new column right after shows the
+        // terminal, and the columns after it keep theirs.
+        state.columnActive[rcol] = RESEARCH_ID;
+        state.columnActive.splice(rcol + 1, 0, RESEARCH_TERMINAL_ID);
+    } else if (state.columnActive[scol] !== RESEARCH_TERMINAL_ID) {
+        activateService(RESEARCH_TERMINAL_ID);
+        return;
+    } else {
+        const before = layout.columns.length;
+        if (!moveTabInLayout(layout, RESEARCH_TERMINAL_ID,
+                             { type: "append", col: rcol })) return;
+        // The terminal's column folded away: the columns after it keep
+        // their shown tabs.
+        if (layout.columns.length < before) state.columnActive.splice(scol, 1);
+    }
+    await persistTabLayout(project, layout.columns, layout.ratios);
+    if (state.activeProject !== name) return;
+    renderServiceTabs(name, enabled);
+    applyColumnLayout();
+    if (scol === rcol) {
+        activateService(RESEARCH_TERMINAL_ID);
+        return;
+    }
+    activateService(RESEARCH_ID);
+    const t = state.terminals[tkey(name, RESEARCH_ID)];
+    if (t && t.iframe) t.iframe.focus();
+}
+
 // ---- tab drag-to-reorder (desktop only) ------------------------------------
 
 // A press is a CLICK below this slop and a DRAG above it — click-to-activate
@@ -22731,6 +22890,11 @@ async function openHttpService(project, serviceId, svc, opts) {
         allow: "fullscreen; clipboard-read; clipboard-write",
         allowfullscreen: "",
     });
+    // The Research page learns what it can offer once it has loaded (the
+    // refresh button and a change of mode build a new frame).
+    if (serviceId === RESEARCH_ID) {
+        iframe.addEventListener("load", () => sendResearchOffer(project.name));
+    }
     container.removeChild(status);
     container.appendChild(iframe);
 
@@ -22840,6 +23004,8 @@ window.addEventListener("DOMContentLoaded", () => {
     installMobileProjectsOutsideClose();
     installRailOutsideClickHandlers();
     installHostStatsResume();
+    // The Research page's word (one listener for the page's whole life).
+    window.addEventListener("message", onResearchMessage);
     if (loadStored()) renderUnlock();
     else renderSetup();
 });
