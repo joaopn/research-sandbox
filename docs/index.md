@@ -47,7 +47,7 @@ python research.py webui start
 
 Open https://localhost:7777, accept the self-signed certificate, and set the same master password in the browser.
 
-Put datasets in `data/` inside the clone. A project's **Add folders** picks folders there and mounts them read-only:
+Put datasets in `data/` inside the clone. **Share folders**, in the New Project window's Settings box, picks folders there and mounts them read-only:
 
 ```
 research-sandbox/
