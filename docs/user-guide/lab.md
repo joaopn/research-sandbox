@@ -57,10 +57,10 @@ The Graph, the Timeline and the Table share a left column: **Find** (by name), t
 
 At the right of the bar, before those two counts, are two buttons for the tools you leave the page for:
 
-- **Terminal** opens the project's terminal as a column to the right of the Research tab, with the cursor in it, so you talk to the agent and watch the record side by side. Press it again to close the column. Drag the border between the two to size them; the arrangement is kept for the project, like any arrangement of its tabs. With the terminal open the page is half as wide, so on a laptop screen the pane sits under the view; drag the border between the terminal and the Research tab to give the page more room (on a wider screen, hiding the left column is enough).
+- **Terminal** opens a terminal inside the Research tab, to the right of the page, with the cursor in it, so you talk to the agent and watch the record side by side. It is the same session as the project's terminal tab: what you type in one shows in the other, and if no session is running it starts one that the terminal tab then shows too. Press the button again to close it; the session keeps running. Drag the border between the page and the terminal to size them. Whether the terminal is open, and where the border sits, are kept for the project: the Research tab comes back with its terminal after a reload. The terminal belongs to the Research tab, so showing another tab of the same column hides both, and coming back shows both. With the terminal open the page is half as wide, so on a laptop screen the pane sits under the view; drag the border to give the page more room (on a wider screen, hiding the left column is enough). After the project is stopped and started, the terminal shows it was disconnected: close and open it, or click the Research tab, to connect it again.
 - **Editor** opens the project's editor in a browser tab of its own, to keep in another window. It shows while the project's editor is on and its tab is not hidden.
 
-The two buttons show when the Research tab is open inside the web interface in its layout for a computer's screen; in a narrow window or on a phone the tab strip switches to the terminal.
+The two buttons show when the Research tab is open inside the web interface in its layout for a computer's screen, and the terminal opens only there; in a narrow window or on a phone the buttons are not shown and the project's terminal is its own tab.
 
 ## The buttons
 
