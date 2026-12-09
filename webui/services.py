@@ -180,6 +180,10 @@ SERVICES = {
     # orphaned by the rename — harmless (label-reading iterates
     # KNOWN_SERVICES, so missing labels default to enabled) and cleared
     # naturally on the next `research project update`.
+    # LOCKSTEP: the tracking service starts this same byobu session detached
+    # when its Open session button finds it absent (container/track/service.py
+    # TERMINAL_START: session name, folder, greeting then bash); a change to
+    # one is a change to both.
     "supervisor": {
         "label": "Supervisor (CLI)",
         "kind": "ssh",

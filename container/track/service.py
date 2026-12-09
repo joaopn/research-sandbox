@@ -33,6 +33,7 @@ import shlex
 import signal
 import socket
 import stat
+import subprocess
 import sys
 import threading
 import traceback
@@ -667,6 +668,9 @@ class Ctx:
         self.service, self.agent, self.no_agent, self.env = service, agent, no_agent, env or {}
         self.quiet = False      # set by a verb whose answer is for a program (JSON): no "what others changed" tail
         self.after = []         # what the call does once its transaction is kept (start a raise's checks)
+        # A verb that acts outside the record (the project's terminal) does it once the transaction is kept, so that
+        # no other call waits on the record's lock meanwhile: a function whose sentence is the answer (it may refuse).
+        self.outside = None
         self.me = worker['id']
         self.role = ROLE_OF_MODE[worker['mode']]
         if worker['mode'] == 'subagent':
@@ -1744,6 +1748,158 @@ def v_skill_list(ctx, a):
     return skills.listing(ctx.store.data_dir), None
 
 
+# ------------------------------------------------------------------ opening a session in the project's terminal
+
+# The project's terminal is the byobu (tmux) session the web UI's terminal tab attaches to. When it is not there, the
+# service starts it detached the way that tab would. LOCKSTEP: webui/services.py SERVICES["supervisor"]["command"]
+# runs the same `byobu new-session` (this session name, this folder, the greeting then bash); a change to one is a
+# change to both.
+TERMINAL_SESSION = 'main'
+TERMINAL_START = ['byobu', 'new-session', '-d', '-s', TERMINAL_SESSION, '-c', '/workspace', '--',
+                  'bash', '-c', 'cat /workspace/.orchestrator/greeting 2>/dev/null; exec bash']
+# A target that names that session exactly (tmux matches a bare name as a prefix too: `main` would find `main2`).
+TERMINAL_TARGET = '=' + TERMINAL_SESSION
+# Seconds one tmux or byobu call may take before the press is answered with a sentence. A tmux command to the local
+# server answers in milliseconds; the slowest call is the start of the terminal's session, where byobu runs its own
+# set-up scripts first (0.06 s for the whole press measured on the dev box, a first start in a fresh home included),
+# so this leaves a container busy with an agent's build a wide margin. At ten times, a terminal that hangs (a stopped
+# server) would keep the button's press waiting most of a minute before it says anything; much lower, a loaded
+# container's first start could be cut short while it would have worked. No lock of the record is held meanwhile
+# (`Ctx.outside`).
+TERMINAL_TIMEOUT = 5
+OPEN_NOT_SESSION = ('%s is %s, not a session: `rs-track open` takes a session, as its runtime names it (the id that '
+                    'claude --resume or pi --session takes).')
+OPEN_NOT_IN_TERMINAL = ("This session runs, but not in the project's terminal (it was started in the editor's "
+                        "terminal, over SSH or in a box), so it cannot be shown there.")
+OPEN_SHOWN = "The session is brought to the front in the project's terminal."
+OPEN_SHOWN_LATER = ("A later session that continues this one is running: it is brought to the front in the project's "
+                    "terminal.")
+OPEN_RESUMED = "The session was resumed in a new window of the project's terminal."
+
+
+def continuation(sessions, row):
+    """The newest session that continues `row` (`continues_id` followed forward, the latest started when several
+    continue one), or None. `sessions`: every session row."""
+    chain, found = [row['id']], None
+    while True:
+        later = sorted((w for w in sessions if w['continues_id'] == chain[-1] and w['id'] not in chain),
+                       key=lambda w: (w['started_at'], w['id']))
+        if not later:
+            return found
+        found = later[-1]
+        chain.append(found['id'])
+
+
+def open_target(sessions, row):
+    """What Open session acts on for the session `row`: (the session, whether its agent process runs). The newest
+    session that continues it when that one's process runs; else the session itself."""
+    later = continuation(sessions, row)
+    if later is not None and alive(later):
+        return later, True
+    return row, alive(row)
+
+
+def terminal(*args):
+    """Run one tmux command (an argument list, never a shell line): (its exit code, its output, its error output),
+    or Refused with a sentence when it cannot be run or takes too long."""
+    return _run_tmux(['tmux'] + list(args))
+
+
+def _run_tmux(argv):
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=TERMINAL_TIMEOUT,
+                              check=False)
+    except FileNotFoundError:
+        raise Refused('%s is not installed in this container, so the project\'s terminal cannot be reached.'
+                      % argv[0]) from None
+    except subprocess.TimeoutExpired:
+        raise Refused("The project's terminal did not answer within %d seconds (%s %s), so nothing more was done."
+                      % (TERMINAL_TIMEOUT, argv[0], argv[1])) from None
+    except OSError as e:
+        raise Refused("The project's terminal could not be reached (%s %s: %s)."
+                      % (argv[0], argv[1], e.strerror)) from None
+    return done.returncode, done.stdout.decode('utf-8', 'replace'), done.stderr.decode('utf-8', 'replace').strip()
+
+
+def _terminal_ok(*args):
+    """Run one tmux command that must succeed: its output, or Refused with tmux's own words."""
+    code, out, err = terminal(*args)
+    if code != 0:
+        raise Refused("The project's terminal refused `tmux %s`%s, so nothing more was done."
+                      % (args[0], ' (%s)' % err if err else ''))
+    return out
+
+
+def show_session(pid, later):
+    """Bring the byobu window holding process `pid` to the front of the project's terminal: its pane is the one whose
+    first process is `pid` or one of its parents. Refused when no pane of the terminal's session holds it."""
+    code, out, _ = terminal('list-panes', '-s', '-t', TERMINAL_TARGET, '-F', '#{pane_pid} #{pane_id}')
+    panes = {}
+    for line in out.splitlines() if code == 0 else ():     # no server or no such session: no pane holds it
+        first, _, pane = line.partition(' ')
+        if first.isdigit() and pane:
+            panes[int(first)] = pane
+    p = pid
+    while p > 1 and p not in panes:
+        p = process_parent(p)
+    if p not in panes:
+        raise Refused(OPEN_NOT_IN_TERMINAL)
+    _terminal_ok('select-window', '-t', panes[p])
+    _terminal_ok('select-pane', '-t', panes[p])
+    return OPEN_SHOWN_LATER if later else OPEN_SHOWN
+
+
+def resume_session(folder, name, command):
+    """Open a new window of the project's terminal in `folder`, named `name`, type `command` into it and bring it to
+    the front; the terminal's session is started first when it is not there."""
+    if terminal('has-session', '-t', TERMINAL_TARGET)[0] != 0:
+        _run_tmux(TERMINAL_START)        # a start that fails (another press started it meanwhile) is judged below
+        if terminal('has-session', '-t', TERMINAL_TARGET)[0] != 0:
+            raise Refused("The project's terminal (byobu session %s) is not running and could not be started, so the "
+                          "session was not resumed." % TERMINAL_SESSION)
+    # tmux expands formats in a window's name and its folder, `#(...)` running a command: every `#` of the two is
+    # doubled (`##` is a literal `#`), so the record's texts are taken as they are.
+    pane = _terminal_ok('new-window', '-P', '-F', '#{pane_id}', '-t', TERMINAL_TARGET + ':', '-n',
+                        name.replace('#', '##'), '-c', folder.replace('#', '##')).strip()
+    _terminal_ok('send-keys', '-t', pane, '-l', command)
+    _terminal_ok('send-keys', '-t', pane, 'Enter')
+    _terminal_ok('select-window', '-t', pane)
+    return OPEN_RESUMED
+
+
+def v_open(ctx, a):
+    """Find what to open inside the transaction; act on the terminal once it is kept (`ctx.outside`)."""
+    given, s = a['session'], ctx.store
+    if JOB_HANDLE.fullmatch(given):
+        raise Refused(OPEN_NOT_SESSION % (given, 'a job'))
+    if re.fullmatch(r'w[0-9]+', given):
+        try:
+            piece = s.piece(s.resolve(given))
+        except Refused:
+            piece = None
+        if piece is not None:
+            raise Refused(OPEN_NOT_SESSION % (given, 'a %s of the record' % piece['type']))
+    workers = s.tracked_workers()
+    sessions = [w for w in workers if w['mode'] == 'session']
+    row = next((w for w in workers if w['runtime_id'] == given), None)
+    if row is None:
+        raise Refused('There is no session %s in this record: `rs-track open` takes a session, as its runtime names '
+                      'it (the id that claude --resume or pi --session takes).' % given)
+    if row['mode'] != 'session':
+        raise Refused(OPEN_NOT_SESSION % (given, 'a helper of a session') + ' Open its session instead.')
+    target, running = open_target(sessions, row)
+    if running:
+        pid, later = target['data']['pid'], target['id'] != row['id']
+        ctx.outside = lambda: show_session(pid, later)
+        return '', None
+    command, why = ctx.service._resume(target)
+    if command is None:
+        raise Refused(why)
+    folder, name = target['data']['cwd'], target['name']
+    ctx.outside = lambda: resume_session(folder, name, command)
+    return '', None
+
+
 NAME = Arg('name', OPTION, 'the short name shown for it (default: the first line of the text)', meta='text')
 REASON = Arg('reason', OPTION, 'why', required=True, meta='text')
 HANDLE = Arg('handle', WORD, 'the handle of the piece (w12)', required=True)
@@ -1902,6 +2058,10 @@ VERBS = [
     Verb('skill sync', [], ANYONE, v_skill_sync, "Copy the active skills into the agents' skill folders.", holds=False),
     Verb('skill list', [], ANYONE, v_skill_list, 'List the earned skills with their uses.', holds=False,
          reads=True),
+    Verb('open', [Arg('session', WORD, "the session, as its runtime names it (the id claude --resume or pi --session "
+                              'takes)', required=True)],
+         (USER,), v_open, "Show a session in the project's terminal: a running one brought to the front, an ended one "
+                          'resumed in a new window.', holds=False, button=True),
 ]
 
 
@@ -2964,6 +3124,8 @@ class Service:
                 lines = [_change_line(self.store, e) for e in changes]
             for then in ctx.after:
                 then()
+            if ctx.outside is not None:
+                text = ctx.outside()
             if role == SESSION and not ctx.quiet:
                 # The session's mark moved up to `shown`: its wake file names no news up to there (after the
                 # transaction and the call's deferred work, under the wake files' own lock).
@@ -3321,12 +3483,14 @@ class Service:
     # reading. A read moves nobody's "what others changed" mark. Each returns what the handler sends.
 
     def read_record(self):
-        """`api/record`: every row of the seven tables (no bytes of figures or session records), `meta`, the point."""
+        """`api/record`: every row of the seven tables (no bytes of figures or session records), `meta`, the point.
+        Each session's row also says whether it can be opened in the project's terminal (`_openable`)."""
         s = self.store
         with s.transaction():
             tables = {t: s.table(t) for t in s.TABLES}
             meta = self._meta(make_point(s.latest_event(), s.latest_message()))
         out = {t: for_page(rows) for t, rows in tables.items()}
+        self._openable(out['worker'])
         out['meta'] = meta
         return out
 
@@ -3335,7 +3499,8 @@ class Service:
 
         The events after it (every one), the current row of each piece they name and the links they made, the
         figures' entries of those pieces, the session records saved after it, every worker and vocabulary row
-        (both change without an event, and are few), `meta` and the new point.
+        (both change without an event, and are few; each session's row marked by `_openable`), `meta` and the new
+        point.
         """
         m = POINT.fullmatch(since or '')
         s = self.store
@@ -3352,8 +3517,21 @@ class Service:
                       'event': s.events_after(event_number)}
             meta = self._meta(make_point(latest_event, latest_message))
         out = {t: for_page(rows) for t, rows in tables.items()}
+        self._openable(out['worker'])
         out['meta'] = meta
         return out
+
+    def _openable(self, workers):
+        """Mark each session among `workers` (rows as the page reads them; every session row is among them) with
+        whether its Open session button can act (`can_open`) and, when not, the sentence why (`no_open`, else None).
+        A session whose agent process runs (or whose newest continuation's does) can always be opened: whether it
+        runs in the project's terminal is found at the press. Any other can when it can be resumed, else `no_open` is
+        `_resume`'s sentence. Read after the transaction: it looks at processes and files, not at the record."""
+        sessions = [w for w in workers if w['mode'] == 'session']
+        for w in sessions:
+            target, running = open_target(sessions, w)
+            why = None if running else self._resume(target)[1]
+            w['can_open'], w['no_open'] = why is None, why
 
     def _meta(self, point):
         """The user's worker id, the project's id, the service's time now and the point (inside the read)."""
@@ -3375,10 +3553,11 @@ class Service:
         """`api/session/<worker id>`: one session's or helper's record, parsed for showing by its runtime's reader.
 
         The answer: the worker's row; the command that resumes it (`resume`), or, for a session that cannot be
-        resumed, the sentence why (`no_resume`; a helper has neither); the entries in order; and, when the record
-        cannot be read, the sentence why (`unread`). It is read from the runtime's own file while the worker is not
-        `done` or its latest record was not saved after its end, from that saved record otherwise. The row, its
-        helpers and the saved record's bytes are read in one transaction; unpacking and parsing come after it.
+        resumed, the sentence why (`no_resume`; a helper has neither); a session's row marked by `_openable`; the
+        entries in order; and, when the record cannot be read, the sentence why (`unread`). It is read from the
+        runtime's own file while the worker is not `done` or its latest record was not saved after its end, from that
+        saved record otherwise. The row, its helpers and the saved record's bytes are read in one transaction;
+        unpacking and parsing come after it.
         """
         s = self.store
         with s.transaction():
@@ -3386,6 +3565,7 @@ class Service:
             if w is None or w['mode'] not in ('session', 'subagent'):
                 raise ReadRefused(404, 'There is no session or helper %r in this record.' % worker_id)
             helpers = s.helpers_of(worker_id) if w['mode'] == 'session' else []
+            sessions = [r for r in s.table('worker') if r['mode'] == 'session' and r['id'] != worker_id]
             saved = s.last_saved(worker_id)
             from_file = w['state'] != DONE or saved is None or saved < (w['ended_at'] or '')
             record = None if from_file else s.latest_record(worker_id)
@@ -3395,6 +3575,7 @@ class Service:
         answer = {'worker': w, 'resume': None, 'no_resume': None, 'entries': [], 'unread': None}
         if w['mode'] == 'session':
             answer['resume'], answer['no_resume'] = self._resume(w)
+            self._openable(for_page(sessions) + [w])
         if record is not None:
             packing, content = record
             if packing == 'zlib':
