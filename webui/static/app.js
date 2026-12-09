@@ -22012,11 +22012,14 @@ function sendResearchOffer(projectName) {
 // that frame's address, no host page is open, not on a phone, and the
 // user's focus is in that frame (a real press puts it there) — so a page
 // cannot move the keyboard into its terminal while the user types
-// elsewhere. Anything else is ignored, silently.
+// elsewhere. Anything else is ignored, silently. Two words: "terminal" (the
+// page's Terminal button: open or close) and "terminal-open" (after the
+// page's Open session showed a session in the project's terminal: open it,
+// never close it), under the same checks.
 function onResearchMessage(ev) {
     const d = ev.data;
     if (!d || typeof d !== "object" || d.rs !== "research" || d.v !== 1
-        || d.act !== "terminal") return;
+        || (d.act !== "terminal" && d.act !== "terminal-open")) return;
     if (state.hostPage || mobileModeActive()) return;
     const name = state.activeProject;
     if (!name) return;
@@ -22025,7 +22028,32 @@ function onResearchMessage(ev) {
     if (!origin || !ev.source || ev.source !== t.iframe.contentWindow) return;
     if (ev.origin !== origin) return;
     if (document.activeElement !== t.iframe) return;
-    toggleResearchTerminal();
+    if (d.act === "terminal-open") openResearchTerminal();
+    else toggleResearchTerminal();
+}
+
+// The page's "terminal-open": the shown project's Research terminal opened
+// when its kept state is closed (the press's own path, its one-at-a-time
+// guard included), never closed. Already open: connected again if its
+// connection ended, then the cursor put in it. While a toggle is under way
+// the word is dropped, as a press's is (that toggle decides).
+async function openResearchTerminal() {
+    if (researchToggling) return;
+    const name = state.activeProject;
+    if (!name || mobileModeActive()) return;
+    const project = state.vault.projects.find((p) => p.name === name);
+    if (!project) return;
+    if (!researchTerminalPref(project).open) {
+        await toggleResearchTerminal();
+        return;
+    }
+    const t = state.terminals[researchPaneKey(name)];
+    if (!t || t.disconnected) {
+        ensureResearchTerminal(project);
+        applyColumnLayout();
+    }
+    const pane = state.terminals[researchPaneKey(name)];
+    if (pane && pane.term) pane.term.focus();
 }
 
 // Open or close the shown project's Research terminal: flip the kept state,
