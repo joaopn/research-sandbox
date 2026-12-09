@@ -76,7 +76,7 @@ _ALLOWED_KEYS = {"name", "substrate", "image_overlay", "repo", "ref", "setup",
                  "tabs", "mcp_exports", "resources", "services", "description",
                  "greeting", "title", "group", "tags", "agents", "dev", "web",
                  "instructions", "gitea_history", "memory", "subagents",
-                 "companion", "tracking"}
+                 "companion", "tracking", "tagline"}
 _WEB_KEYS = {"port", "label", "start"}
 # MIRROR of rscore's top-level exported-port rule (_EXPORT_RESERVED_PORTS and
 # the box editor + box loopback bands, _EXPORT_BOX_EDITOR_PORT_LO ..
@@ -243,6 +243,12 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
     # slug (file stem, NAME_RE) and can't hold "[user]/[repo]"; `title` carries it.
     if "title" in m and not _is_str(m["title"]):
         out.append(p("title must be a non-empty string"))
+
+    # tagline — one functional sentence the create card shows instead of the
+    # description, and the create window under the workflow's name (the full
+    # description stays one Details click away).
+    if "tagline" in m and not _is_str(m["tagline"]):
+        out.append(p("tagline must be a non-empty string"))
 
     # dev — marks the gitea dev lane (STAGE_DEV_GITEA): a dev-flagged workflow
     # REQUIRES --dev-repo at create. Semantic coupling (must derive the
