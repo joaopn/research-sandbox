@@ -14405,6 +14405,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const isLab = manifest.tracking === true;
     // the researcher type: its helpers' and referee's models beside Agent
     const isSubagents = manifest.subagents === true;
+    // The research workflows' window (companion and researcher carry memory,
+    // lab tracking): wider, the workflow front and center (researchTop below).
+    const researchWindow = isResearcher || isLab;
     const showInBox = !isDev && (isDocker || boxCapable);
 
     // Agent model + effort. Every workflow has an agent the researcher talks to,
@@ -14852,7 +14855,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         agentsHint,
     ], "agents-section");
     setCollapsibleOpen(agentsSection, true);
-    const switchSection = switchBox
+    // The research workflows' window (companion, researcher, lab) shows the
+    // switches at its top instead (researchTop below), so no fold here.
+    const switchSection = switchBox && !researchWindow
         ? collapsibleBox("Workflow", [switchBox.node], "research-switch-section") : null;
     if (switchSection) setCollapsibleOpen(switchSection, true);
     syncAgents();
@@ -15103,11 +15108,50 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         ]),
     ]);
 
+    const nameField = el("div", { class: "field" }, [el("label", {}, ["Project name"]), nameI]);
+    const egressField = el("div", { class: "field" }, [el("label", {}, ["Egress"]), egressS]);
+    // The research workflows' window opens on the workflow: its name and
+    // tagline with a Details button (the full description), then the hero —
+    // the switches with their drawing (researcher, lab) or the fixed figure
+    // (companion) — then the name and egress on one row.
+    let researchTop = [];
+    if (researchWindow) {
+        const detailsBtn = el("button", { type: "button", class: "explain-btn",
+                                          title: "Show the full description" }, ["Details"]);
+        detailsBtn.onclick = (ev) => {
+            ev.preventDefault(); ev.stopPropagation(); openWorkflowDetails(manifest);
+        };
+        const head = el("div", { class: "create-research-head" }, [
+            el("div", { class: "create-research-title" }, [
+                el("div", { class: "create-research-name" }, [
+                    (manifest.title || workflow) + (manifest.source === "byo" ? " (byo)" : ""),
+                ]),
+                manifest.tagline
+                    ? el("div", { class: "create-research-tagline" }, [manifest.tagline]) : null,
+            ]),
+            detailsBtn,
+        ]);
+        let heroContent = null;
+        if (switchBox) {
+            heroContent = switchBox.node;
+        } else if (isResearcher && !isSubagents) {
+            heroContent = el("div", { class: "create-companion-figure" });
+            heroContent.innerHTML = companionFigureSvg();
+        }
+        researchTop = [
+            head,
+            heroContent ? el("div", { class: "create-research-hero" }, [heroContent]) : null,
+            el("div", { class: "create-row" }, [nameField, egressField]),
+            ...(isDev ? [devGroup] : []),
+        ];
+    }
+
     mgmtConfirmThenTail(view, {
         title: "New project",
         tailTitle: "Creating project",
         verb: "create",
         confirmLabel: "Create",
+        cardClass: researchWindow ? "create-research-card" : undefined,
         // The dev variant runs on the broker's DETACHED dev lane: no OP_RUNS
         // entry (GET /broker/op/<id> stays "unknown" by design), so it needs
         // the terminal-first build-log tail, not the checklist tail.
@@ -15115,17 +15159,19 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         // The docker substrate stages no inner images and wires no workers.
         checklist: isDocker ? "create_docker" : undefined,
         body: [
-            el("div", { class: "field" }, [
-                el("label", {}, ["Workflow"]),
-                el("div", { class: "mgmt-selected-workflow" }, [
-                    workflow + (manifest.source === "byo" ? " (byo)" : ""),
+            ...(researchWindow ? researchTop : [
+                el("div", { class: "field" }, [
+                    el("label", {}, ["Workflow"]),
+                    el("div", { class: "mgmt-selected-workflow" }, [
+                        workflow + (manifest.source === "byo" ? " (byo)" : ""),
+                    ]),
+                    manifest.description
+                        ? el("div", { class: "hint" }, [manifest.description]) : null,
                 ]),
-                manifest.description
-                    ? el("div", { class: "hint" }, [manifest.description]) : null,
+                nameField,
+                ...(isDev ? [devGroup] : []),
+                egressField,
             ]),
-            el("div", { class: "field" }, [el("label", {}, ["Project name"]), nameI]),
-            ...(isDev ? [devGroup] : []),
-            el("div", { class: "field" }, [el("label", {}, ["Egress"]), egressS]),
             agentsSection,
             switchSection,
             enableField,
@@ -15457,17 +15503,21 @@ function renderWorkflowsScreen(view, result) {
     const bucketOf = (m) =>
         (["research", "base", "store"].includes(m.group) ? m.group : "store");
     const buildCard = (m) => {
-        // A built-in with a baked doc → Explain (the in-app explainer); any other
-        // repo-bearing card → Explain opens the repo's GitHub README. Both
-        // stopPropagation so they don't also trigger the card's create dialog.
+        // A built-in with a baked doc → Details (the in-app explainer); a card
+        // with a tagline → Details (its full description, from the manifest);
+        // any other repo-bearing card → Details opens the repo's GitHub README.
+        // All stopPropagation so they don't also trigger the card's create dialog.
         let action = null;
-        if (explain.has(m.name)) {
-            action = el("button", { class: "explain-btn", title: "Open the explainer" }, ["Explain"]);
-            action.onclick = (ev) => { ev.stopPropagation(); openExplain(m.name); };
+        if (explain.has(m.name) || m.tagline) {
+            action = el("button", { class: "explain-btn",
+                                    title: explain.has(m.name) ? "Open the explainer"
+                                                               : "Show the full description" },
+                        ["Details"]);
+            action.onclick = (ev) => { ev.stopPropagation(); openWorkflowDetails(m); };
         } else if (m.repo) {
             const url = m.repo.replace(/\.git$/, "") + "#readme";
             action = el("a", { class: "explain-btn", href: url, target: "_blank",
-                               rel: "noopener noreferrer", title: "Open the repo README" }, ["Explain"]);
+                               rel: "noopener noreferrer", title: "Open the repo README" }, ["Details"]);
             action.onclick = (ev) => { ev.stopPropagation(); };
         }
         const tags = Array.isArray(m.tags) ? m.tags : [];
@@ -15479,7 +15529,9 @@ function renderWorkflowsScreen(view, result) {
                 m.title || m.name,
                 m.source === "byo" ? el("span", { class: "workflows-byo" }, ["byo"]) : null,
             ]),
-            el("div", { class: "workflows-card-desc" }, [m.description || ""]),
+            // The tagline when the manifest has one (the full description is
+            // one Details click away, and stays the card's hover text).
+            el("div", { class: "workflows-card-desc" }, [m.tagline || m.description || ""]),
             el("div", { class: "workflows-card-actions" }, [tagsEl, action]),
         ]);
         card.onclick = () => mgmtCreateDialog(view, m, agents, nodePresent, dataDir,
@@ -15553,20 +15605,36 @@ function explainErrorEl(name) {
     ]);
 }
 
-async function openExplain(name) {
+// Open the floating box (one at a time) with `children` in its doc area;
+// returns {box, doc}.
+function openExplainBox(children) {
     closeExplainBox();   // one at a time
     const closeBtn = el("button", { class: "explain-popover-close", title: "Close" }, ["×"]);
     closeBtn.onclick = closeExplainBox;
     // The doc HTML is scoped under .explain-doc so the SVG's self-scoped <style>
     // applies (same as the prior host-page render).
-    const doc = el("div", { class: "explain-doc" }, [
-        el("div", { class: "mgmt-loading" }, ["Loading…"]),
-    ]);
+    const doc = el("div", { class: "explain-doc" }, children);
     const box = el("div", { class: "explain-popover" }, [closeBtn, doc]);
     document.body.appendChild(box);
     explainBox = box;
     document.addEventListener("pointerdown", onExplainOutsidePointer, true);
     document.addEventListener("keydown", onExplainKeydown, true);
+    return { box, doc };
+}
+
+// A workflow's Details: its built-in explainer where it has one, else a box
+// built from its manifest (name, tagline, full description), as text.
+function openWorkflowDetails(m) {
+    if ((state.explainIndex || []).includes(m.name)) return openExplain(m.name);
+    openExplainBox([
+        el("h1", {}, [m.title || m.name]),
+        m.tagline ? el("p", {}, [el("strong", {}, [m.tagline])]) : null,
+        m.description ? el("p", {}, [m.description]) : null,
+    ]);
+}
+
+async function openExplain(name) {
+    const { box, doc } = openExplainBox([el("div", { class: "mgmt-loading" }, ["Loading…"])]);
 
     let res;
     try {
@@ -18768,6 +18836,70 @@ function researchFlowSvg(sw) {
     }
     return `<svg class="rs-flow" viewBox="0 0 ${width} ${height}" width="${width}" ` +
         `height="${height}" role="img" aria-label="The workflow these settings make" ` +
+        `xmlns="http://www.w3.org/2000/svg">${edges.join("")}${nodes.join("")}</svg>`;
+}
+
+// The companion figure's geometry, in its own units (the SVG is drawn at that
+// size and scaled to the create window's width): padding, the gaps between
+// columns and rows, the heights of a one-line and a two-line node, and each
+// column's width. The columns are wider and the gaps longer than
+// RESEARCH_FLOW's because this figure spans the whole window rather than a
+// column beside the switches: a ~575-unit-wide drawing scales about 1.6x
+// into the desktop window, so its 10px text reads near 16px, not larger.
+// The two right-hand columns are sized for their longest second line
+// ("journal · in flight · preferences", "pages you read").
+const COMPANION_FLOW = {
+    pad: 6, hGap: 44, vGap: 16, nodeH: 22, subH: 30,
+    youW: 50, agentW: 90, partW: 170, readerW: 120,
+};
+
+// The companion workflow, as a fixed SVG string (set through innerHTML by the
+// caller: an el()-built <svg> is an inert HTML element). Left to right: you;
+// the agent; from it, the task folders (one per task) and the memory; the
+// task folders read in the Reader tab. Same parts and classes as
+// researchFlowSvg (style.css .rs-flow); each part carries data-part (you,
+// agent, tasks, memory, reader).
+function companionFigureSvg() {
+    const G = COMPANION_FLOW;
+    const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const nodes = [], edges = [];
+    const node = (part, x, y, w, h, label, sub) => {
+        nodes.push(`<g class="rs-flow-node rs-flow-${part}" data-part="${part}">` +
+            `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5"/>` +
+            (sub
+                ? `<text x="${x + w / 2}" y="${y + h / 2 - 5}" text-anchor="middle" ` +
+                  `dominant-baseline="central">${esc(label)}</text>` +
+                  `<text class="rs-flow-sub" x="${x + w / 2}" y="${y + h / 2 + 7}" ` +
+                  `text-anchor="middle" dominant-baseline="central">${esc(sub)}</text>`
+                : `<text x="${x + w / 2}" y="${y + h / 2}" text-anchor="middle" ` +
+                  `dominant-baseline="central">${esc(label)}</text>`) + "</g>");
+        return { left: x, right: x + w, mid: y + h / 2 };
+    };
+    const edge = (a, b) => edges.push(
+        `<line class="rs-flow-edge" x1="${a.right}" y1="${a.mid}" x2="${b.left}" y2="${b.mid}"/>`);
+    const youX = G.pad;
+    const agentX = youX + G.youW + G.hGap;
+    const partX = agentX + G.agentW + G.hGap;
+    const readerX = partX + G.partW + G.hGap;
+    const width = readerX + G.readerW + G.pad;
+    const row0 = G.pad;
+    const row1 = row0 + G.subH + G.vGap;
+    const height = row1 + G.subH + G.pad;
+    const mid = height / 2;
+    const you = node("you", youX, mid - G.nodeH / 2, G.youW, G.nodeH, "You");
+    const agent = node("agent", agentX, mid - G.nodeH / 2, G.agentW, G.nodeH, "Agent");
+    const tasks = node("tasks", partX, row0, G.partW, G.subH, "Task folders", "one per task");
+    const memory = node("memory", partX, row1, G.partW, G.subH, "Memory",
+                        "journal · in flight · preferences");
+    const reader = node("reader", readerX, row0, G.readerW, G.subH, "Reader tab", "pages you read");
+    edge(you, agent);
+    edge(agent, tasks);
+    edge(agent, memory);
+    edge(tasks, reader);
+    return `<svg class="rs-flow" viewBox="0 0 ${width} ${height}" width="${width}" ` +
+        `height="${height}" role="img" aria-label="How a companion project works: you talk ` +
+        `to the agent, which keeps one folder per task and a light memory; you read the ` +
+        `task folders' pages in the Reader tab" ` +
         `xmlns="http://www.w3.org/2000/svg">${edges.join("")}${nodes.join("")}</svg>`;
 }
 
