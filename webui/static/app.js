@@ -14405,9 +14405,6 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const isLab = manifest.tracking === true;
     // the researcher type: its helpers' and referee's models beside Agent
     const isSubagents = manifest.subagents === true;
-    // The research workflows' window (companion and researcher carry memory,
-    // lab tracking): wider, the workflow front and center (researchTop below).
-    const researchWindow = isResearcher || isLab;
     const showInBox = !isDev && (isDocker || boxCapable);
 
     // Agent model + effort. Every workflow has an agent the researcher talks to,
@@ -14562,21 +14559,23 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
 
     // Enable presets — only for a workflow that has a worker/sandbox layer
     // (research flavor). A bare box / sandbox host has none, so the backend would
-    // silently drop these tokens; gating the group's visibility avoids that
-    // no-op footgun. (CREATE_WEBUI_FIELDS still allows `enable`; we just don't
-    // send it where it does nothing.)
+    // silently drop these tokens; the group sits in Settings only there, which
+    // avoids that no-op footgun. (CREATE_WEBUI_FIELDS still allows `enable`; we
+    // just don't send it where it does nothing.) Not a `.field`: its tickboxes
+    // would take the `.field` input and label rules (the bleed), so the caption
+    // is a <span> styled like the name row's.
     const checks = MGMT_ENABLE_PRESETS.map((p) => {
         const cb = el("input", { type: "checkbox", value: p });
         return { p, cb, label: el("label", { class: "mgmt-check" }, [cb, " " + p]) };
     });
-    const enableField = el("div", { class: "field" }, [
-        el("label", {}, ["Enable"]),
+    const enableField = el("div", { class: "create-enable" }, [
+        el("span", { class: "create-row-caption" }, ["Enable"]),
         el("div", { class: "mgmt-checks" }, checks.map((c) => c.label)),
     ]);
-    if (!hasWorkerLayer) enableField.style.display = "none";
 
-    // The Agents box (I33): badges that turn agents on and off, and one tab
-    // per agent that is on, holding that agent's model settings.
+    // The agents (I33): badges beside the project name that turn agents on
+    // and off, and in the Agent settings box one tab per agent that is on,
+    // holding that agent's model settings.
     // The badges show what the project container will actually RUN, which the
     // create path decides per workflow (code-dictated, not a preference):
     //  - a workflow with no agent selection (research, identified as today's
@@ -14727,9 +14726,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         modelFields.length ? modelFields : [el("div", { class: "hint" }, [
             "Model choices are unavailable right now; Claude starts on its defaults.",
         ])]);
-    // The working mode (I33), dev workflows only: the switch sits between the
-    // badges and the tabs, and a mode that uses RS's subagents adds their rows
-    // to every agent tab (the agents RS installs whatever the mode; the rows
+    // The working mode (I33), dev workflows only: the switch sits in the
+    // window's hero beside the repo fields, and a mode that uses RS's subagents
+    // adds their rows to every agent tab (the agents RS installs whatever the mode; the rows
     // only matter where the loop launches them).
     const harnessClaude = isDev ? harnessClaudeRows(cat) : null;
     const harnessPi = isDev ? harnessPiRows() : null;
@@ -14747,7 +14746,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     };
     const harnessSwitch = isDev ? harnessModeSwitch(syncHarnessRows) : null;
     // The test policy sits directly under the working mode, on the same
-    // workflows.
+    // workflows (the hero's right column).
     const policySwitch = isDev ? testPolicySwitch(null) : null;
     if (harnessClaude) claudePanel.appendChild(harnessClaude.node);
     if (harnessPi) piPanel.appendChild(harnessPi.node);
@@ -14778,8 +14777,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         stagedAgents.filter((n) => agentPanels[n]).map((n) => agentPanels[n]));
     const agentsHint = el("div", { class: "hint" });
     // RS's status bar (#524): one line under the prompt of every agent in the
-    // project container, on by default. Shown only while an agent is on (the
-    // Agents box below hides it otherwise — no control that does nothing).
+    // project container, on by default. Shown only while an agent is on
+    // (syncAgents below hides it otherwise — no control that does nothing).
     const statusBarCb = el("input", { type: "checkbox" });
     statusBarCb.checked = true;
     const statusBarCard = el("div", {
@@ -14794,8 +14793,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         statusBarCard.classList.toggle("selected", statusBarCb.checked);
     };
     let activeAgentTab = "";
-    // The researcher workflow's switches (researcher projects only): its own
-    // box under Agents, on the defaults; the planner's start line names the
+    // The researcher workflow's switches (researcher and lab projects): the
+    // window's hero, on the defaults; the planner's start line names the
     // agents ticked (syncAgents keeps it level).
     const switchBox = isSubagents
         ? researchSwitchBox({ initial: researchSwitchDefaults(isLab), agents: [],
@@ -14841,28 +14840,16 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             syncAgents();
         };
     });
-    // A box like Extensions and Sharing, but open by default (the agents are
-    // the first thing most creates change). Folding only hides: the payload
-    // reads the badges, the switch and the tabs as before.
-    // The research workflows' window puts the badges and their hint beside the
-    // project name (agentsField below) and keeps only the agents' settings
-    // here, as "Agent settings", folded.
+    // The badges and their hint sit beside the project name (agentsField
+    // below); this folded box keeps only the agents' settings, one tab per
+    // agent that is on. Folding only hides: the payload reads the badges and
+    // the tabs as before.
     const agentBadges = el("div", { class: "box-opt-cards agent-badges" },
                            agentChecks.map((c) => c.card));
-    const agentsSection = collapsibleBox(researchWindow ? "Agent settings" : "Agents", [
-        researchWindow ? null : el("div", { class: "agents-head" }, [agentBadges]),
-        harnessSwitch ? harnessSwitch.node : null,
-        policySwitch ? policySwitch.node : null,
+    const agentsSection = collapsibleBox("Agent settings", [
         agentTabsRow,
         agentPanelsWrap,
-        researchWindow ? null : agentsHint,
     ], "agents-section");
-    if (!researchWindow) setCollapsibleOpen(agentsSection, true);
-    // The research workflows' window (companion, researcher, lab) shows the
-    // switches at its top instead (researchTop below), so no fold here.
-    const switchSection = switchBox && !researchWindow
-        ? collapsibleBox("Workflow", [switchBox.node], "research-switch-section") : null;
-    if (switchSection) setCollapsibleOpen(switchSection, true);
     syncAgents();
     // The model halves of the payload, by agent: Claude's pairs only while
     // Claude is on (a project without Claude has no Claude to configure), pi's
@@ -14981,8 +14968,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     authGroup.style.display = "none";
     authCb.onchange = () => { authGroup.style.display = authCb.checked ? "" : "none"; };
     // The Extensions box — the extensions as bordered cards in a box that
-    // opens folded, like the box window's; the agents have their own box
-    // above (I33), open by default. Folding only hides: the payload reads every card as before.
+    // opens folded, like the box window's; the agents' settings have their own
+    // folded box above (I33). Folding only hides: the payload reads every card as before.
     const extensionsBox = collapsibleBox("Extensions", [
         // Node is substrate-agnostic (all flavors); reader is dind-only;
         // rs-fetch is any-workflow-but-dev (the dev supervisor is the
@@ -15032,18 +15019,16 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const showClone = showInBox && !manifest.web;
     if (!showClone) cloneCb.checked = false;
 
-    // Add folders (read-only, at /workspace/mnt/<name>/ — the webui path to
-    // what the host CLI's --mount does), on every workflow, dev included.
-    // Paths are RELATIVE to RS's data folder; the broker appends the folder and
-    // refuses anything else (an absolute path, "..", a link, a location outside
-    // it), so the check below is an affordance. Same shape as the clone group:
-    // a `.mgmt-check` toggle OUTSIDE any `.field` (the `.field` bleed rule),
-    // the group collapsed until ticked; the explanation rides an ⓘ.
-    // The research workflows' window calls the tickbox "Share folders" (it
-    // sits in Settings there, with no Sharing box to name the topic).
-    const mountLabel = researchWindow ? "Share folders" : "Add folders";
+    // Share folders (read-only, at /workspace/mnt/<name>/ — the webui path to
+    // what the host CLI's --mount does), on every workflow, dev included, in
+    // the Settings box. Paths are RELATIVE to RS's data folder; the broker
+    // appends the folder and refuses anything else (an absolute path, "..", a
+    // link, a location outside it), so the check below is an affordance. Same
+    // shape as the clone group: a `.mgmt-check` toggle OUTSIDE any `.field`
+    // (the `.field` bleed rule), the group collapsed until ticked; the
+    // explanation rides an ⓘ.
     const mountCb = el("input", { type: "checkbox" });
-    const mountToggle = el("label", { class: "mgmt-check" }, [mountCb, " " + mountLabel]);
+    const mountToggle = el("label", { class: "mgmt-check" }, [mountCb, " Share folders"]);
     const mountI = el("input", { type: "text", autocomplete: "off",
                                 placeholder: "my-dataset, surveys/2024" });
     const mountInfo = infoIcon(
@@ -15072,13 +15057,6 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     };
     // The tokens the payload sends: split on commas, trimmed, empties dropped.
     const mountPaths = () => parseFolderList(mountI.value);
-    // The Sharing box: everything that adds folders to the project, in a box
-    // that opens folded, like Extensions above it. The research workflows'
-    // window has none: its folders sit in Settings (settingsBox below).
-    const sharingBox = researchWindow ? null : collapsibleBox("Sharing", [
-        mountToggle,
-        mountGroup,
-    ], "create-sharing");
 
     // Dev variant inputs — its OWN url/PAT fields, NOT the light-path repoI/patI
     // (different semantics: this URL is mirrored into the shared Gitea and the
@@ -15098,7 +15076,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                "off it, and targets it with pull requests. Must already exist on " +
                "the repo.",
     });
-    const devGroup = el("div", { class: "mgmt-docker-group" }, [
+    // The dev window's hero, on the left (beside the working mode and the
+    // test policy): the fields only a dev project has.
+    const devGroup = el("div", { class: "create-dev-repo" }, [
         el("div", { class: "field" }, [el("label", {}, ["GitHub repo (https)"]), devUrlI]),
         el("div", { class: "field" }, [
             el("label", { title: devBranchI.getAttribute("title") }, ["Branch"]),
@@ -15117,62 +15097,60 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
 
     const nameField = el("div", { class: "field" }, [el("label", {}, ["Project name"]), nameI]);
     const egressField = el("div", { class: "field" }, [el("label", {}, ["Egress"]), egressS]);
-    // The research workflows' window: the agent badges beside the project
-    // name (a <span> caption, since a <label> in a .field is forced block and
-    // uppercase), with the agents' hint under them; and one folded Settings
-    // box holding egress, the clone group and the shared folders. Folding
-    // only hides: the payload reads the same controls.
-    const agentsField = researchWindow ? el("div", { class: "field" }, [
+    // The agent badges beside the project name (a <span> caption, since a
+    // <label> in a .field is forced block and uppercase), with the agents'
+    // hint under them; and one folded Settings box holding egress, the worker
+    // presets (a workflow with a worker layer), the clone group and the shared
+    // folders. Folding only hides: the payload reads the same controls.
+    const agentsField = el("div", { class: "field" }, [
         el("span", { class: "create-row-caption" }, ["Agents"]),
         agentBadges,
         agentsHint,
-    ]) : null;
-    const settingsBox = researchWindow ? collapsibleBox("Settings", [
+    ]);
+    const settingsBox = collapsibleBox("Settings", [
         egressField,
+        ...(hasWorkerLayer ? [enableField] : []),
         ...(showClone ? [cloneToggle, cloneGroup] : []),
         mountToggle,
         mountGroup,
-    ], "create-settings") : null;
-    // A refusal that names a control in the folded Settings box opens it
-    // first, so the error never points at a hidden field.
+    ], "create-settings");
+    // A refusal that names a control in a folded box opens that box first,
+    // so the error never points at a hidden field.
     const inSettings = (msg) => {
-        if (settingsBox) setCollapsibleOpen(settingsBox, true);
+        setCollapsibleOpen(settingsBox, true);
         return msg;
     };
-    // The research workflows' window opens on the workflow: its name and
-    // tagline with a Details button (the full description), then the hero —
-    // the switches with their drawing (researcher, lab) or the fixed figure
-    // (companion) — then the name and the agent badges on one row.
-    let researchTop = [];
-    if (researchWindow) {
-        const detailsBtn = el("button", { type: "button", class: "explain-btn",
-                                          title: "Show the full description" }, ["Details"]);
-        detailsBtn.onclick = (ev) => {
-            ev.preventDefault(); ev.stopPropagation(); openWorkflowDetails(manifest);
-        };
-        const head = el("div", { class: "create-research-head" }, [
-            el("div", { class: "create-research-title" }, [
-                el("div", { class: "create-research-name" }, [
-                    (manifest.title || workflow) + (manifest.source === "byo" ? " (byo)" : ""),
-                ]),
-                manifest.tagline
-                    ? el("div", { class: "create-research-tagline" }, [manifest.tagline]) : null,
+    const inAgentSettings = (msg) => {
+        setCollapsibleOpen(agentsSection, true);
+        return msg;
+    };
+    // Every New Project window opens on the workflow: its name and its card's
+    // text (the tagline, else the description) with the card's Details
+    // control, then the hero where the workflow has one — the switches with
+    // their drawing (researcher, lab), the fixed figure (companion), or the
+    // repo fields beside the working mode and the test policy (dev) — then
+    // the name and the agent badges on one row.
+    const headText = manifest.tagline || manifest.description;
+    const head = el("div", { class: "create-head" }, [
+        el("div", { class: "create-title" }, [
+            el("div", { class: "create-name" }, [
+                (manifest.title || workflow) + (manifest.source === "byo" ? " (byo)" : ""),
             ]),
-            detailsBtn,
+            headText ? el("div", { class: "create-tagline" }, [headText]) : null,
+        ]),
+        workflowDetailsAction(manifest),
+    ]);
+    let heroContent = null;
+    if (switchBox) {
+        heroContent = switchBox.node;
+    } else if (isResearcher && !isSubagents) {
+        heroContent = el("div", { class: "create-companion-figure" });
+        heroContent.innerHTML = companionFigureSvg();
+    } else if (isDev) {
+        heroContent = el("div", { class: "create-dev-hero" }, [
+            devGroup,
+            el("div", { class: "create-dev-switches" }, [harnessSwitch.node, policySwitch.node]),
         ]);
-        let heroContent = null;
-        if (switchBox) {
-            heroContent = switchBox.node;
-        } else if (isResearcher && !isSubagents) {
-            heroContent = el("div", { class: "create-companion-figure" });
-            heroContent.innerHTML = companionFigureSvg();
-        }
-        researchTop = [
-            head,
-            heroContent ? el("div", { class: "create-research-hero" }, [heroContent]) : null,
-            el("div", { class: "create-row" }, [nameField, agentsField]),
-            ...(isDev ? [devGroup] : []),
-        ];
     }
 
     mgmtConfirmThenTail(view, {
@@ -15180,7 +15158,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         tailTitle: "Creating project",
         verb: "create",
         confirmLabel: "Create",
-        cardClass: researchWindow ? "create-research-card" : undefined,
+        // Every window takes the create card; one with a hero is wider.
+        cardClass: heroContent ? "create-card create-card-wide" : "create-card",
         // The dev variant runs on the broker's DETACHED dev lane: no OP_RUNS
         // entry (GET /broker/op/<id> stays "unknown" by design), so it needs
         // the terminal-first build-log tail, not the checklist tail.
@@ -15188,27 +15167,12 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         // The docker substrate stages no inner images and wires no workers.
         checklist: isDocker ? "create_docker" : undefined,
         body: [
-            ...(researchWindow ? researchTop : [
-                el("div", { class: "field" }, [
-                    el("label", {}, ["Workflow"]),
-                    el("div", { class: "mgmt-selected-workflow" }, [
-                        workflow + (manifest.source === "byo" ? " (byo)" : ""),
-                    ]),
-                    manifest.description
-                        ? el("div", { class: "hint" }, [manifest.description]) : null,
-                ]),
-                nameField,
-                ...(isDev ? [devGroup] : []),
-                egressField,
-            ]),
+            head,
+            heroContent ? el("div", { class: "create-hero" }, [heroContent]) : null,
+            el("div", { class: "create-row" }, [nameField, agentsField]),
             agentsSection,
-            switchSection,
-            enableField,
             extensionsBox,
-            ...(researchWindow ? [settingsBox] : [
-                ...(showClone ? [cloneToggle, cloneGroup] : []),
-                sharingBox,
-            ]),
+            settingsBox,
             el("div", { class: "hint" }, [
                 "Creating stages container images and can take 10–30s (longer cold).",
             ]),
@@ -15245,15 +15209,16 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 return "A lab project is its research agent: tick Claude or pi.";
             }
             // Mirror rscore.PI_MODEL_RE: pi's model id is written provider/model.
+            // pi's fields sit in the folded Agent settings box.
             if (agentOn("pi") && piModelI.value.trim()
                 && !PI_MODEL_PATTERN.test(piModelI.value.trim())) {
-                return "Write pi's model as provider/model, e.g. " +
-                       "openrouter/anthropic/claude-opus-latest.";
+                return inAgentSettings("Write pi's model as provider/model, e.g. " +
+                                       "openrouter/anthropic/claude-opus-latest.");
             }
             if (harnessPi && harnessSwitch && agentOn("pi")
                     && harnessModeRoles(harnessSwitch.value()).length) {
                 const bad = harnessPi.invalid();
-                if (bad) return bad;
+                if (bad) return inAgentSettings(bad);
             }
             // Mirror from_kwargs: an in-box repo needs a ref (pin the clone).
             if (showClone && cloneCb.checked && repoI.value.trim() && !refI.value.trim()) {
@@ -15263,18 +15228,17 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             // data-folder check itself is server-side only.
             if (mountCb.checked) {
                 const paths = mountPaths();
-                // A folder error opens the box holding the field (Sharing, or
-                // Settings in the research workflows' window; it may have been
-                // folded since the tick) and puts the cursor in it.
+                // A folder error opens the box holding the field (Settings; it
+                // may have been folded since the tick) and puts the cursor in it.
                 const bad = paths.find((s) => s.startsWith("/") || s.startsWith("~"));
                 if (!paths.length || bad) {
-                    setCollapsibleOpen(settingsBox || sharingBox, true);
+                    setCollapsibleOpen(settingsBox, true);
                     mountI.focus();
                 }
                 // Ticked with nothing typed would silently create a project with no
                 // mount (the payload omits an empty list) — say so instead.
                 if (!paths.length) {
-                    return "Enter at least one folder, or untick \"" + mountLabel + "\".";
+                    return "Enter at least one folder, or untick \"Share folders\".";
                 }
                 if (bad) return "Folder paths are relative to RS's data folder (got: " + bad + ").";
             }
@@ -15527,33 +15491,17 @@ function renderWorkflowsScreen(view, result) {
     }
     agents.forEach((a) => { if (a) a.isDefault = a.name === defaultAgent; });
     const nodePresent = !!result.node_present;   // STAGE_NODE_SEED: Node tickbox affordance
-    // RS's data folder, named in the create dialog's "Add folders" ⓘ (every
+    // RS's data folder, named in the create dialog's "Share folders" ⓘ (every
     // browser folder path is relative to it). Refetched per render (no cache).
     const dataDir = typeof result.data_dir === "string" ? result.data_dir : "";
     const giteaEnabled = !!result.gitea_enabled;   // offers a history workflow's switch
-    const explain = new Set(state.explainIndex || []);
     // A card's section: its declared group, else Store — the catch-all for a
     // group-less manifest (e.g. a future BYO entry).
     const bucketOf = (m) =>
         (["research", "base", "store"].includes(m.group) ? m.group : "store");
     const buildCard = (m) => {
-        // A built-in with a baked doc → Details (the in-app explainer); a card
-        // with a tagline → Details (its full description, from the manifest);
-        // any other repo-bearing card → Details opens the repo's GitHub README.
-        // All stopPropagation so they don't also trigger the card's create dialog.
-        let action = null;
-        if (explain.has(m.name) || m.tagline) {
-            action = el("button", { class: "explain-btn",
-                                    title: explain.has(m.name) ? "Open the explainer"
-                                                               : "Show the full description" },
-                        ["Details"]);
-            action.onclick = (ev) => { ev.stopPropagation(); openWorkflowDetails(m); };
-        } else if (m.repo) {
-            const url = m.repo.replace(/\.git$/, "") + "#readme";
-            action = el("a", { class: "explain-btn", href: url, target: "_blank",
-                               rel: "noopener noreferrer", title: "Open the repo README" }, ["Details"]);
-            action.onclick = (ev) => { ev.stopPropagation(); };
-        }
+        // Details, as the workflow's New Project window shows it.
+        const action = workflowDetailsAction(m);
         const tags = Array.isArray(m.tags) ? m.tags : [];
         const tagsEl = el("div", { class: "workflow-tags" },
             tags.map((t) => el("span", { class: "workflow-tag tag-" + t }, [t])));
@@ -15654,6 +15602,33 @@ function openExplainBox(children) {
     document.addEventListener("pointerdown", onExplainOutsidePointer, true);
     document.addEventListener("keydown", onExplainKeydown, true);
     return { box, doc };
+}
+
+// A workflow's Details control, shared by its card and its New Project window
+// so the two always agree: a built-in with a baked doc → a button opening the
+// in-app explainer; a manifest with a tagline → a button opening its full
+// description; any other repo-bearing manifest → a link to the repo's GitHub
+// README; otherwise none (null). Both stop the click there, so a card's
+// Details never also opens its create window.
+function workflowDetailsAction(m) {
+    const explained = (state.explainIndex || []).includes(m.name);
+    if (explained || m.tagline) {
+        const btn = el("button", { type: "button", class: "explain-btn",
+                                   title: explained ? "Open the explainer"
+                                                    : "Show the full description" },
+                       ["Details"]);
+        btn.onclick = (ev) => { ev.stopPropagation(); openWorkflowDetails(m); };
+        return btn;
+    }
+    if (m.repo) {
+        const url = m.repo.replace(/\.git$/, "") + "#readme";
+        const link = el("a", { class: "explain-btn", href: url, target: "_blank",
+                               rel: "noopener noreferrer", title: "Open the repo README" },
+                        ["Details"]);
+        link.onclick = (ev) => { ev.stopPropagation(); };
+        return link;
+    }
+    return null;
 }
 
 // A workflow's Details: its built-in explainer where it has one, else a box

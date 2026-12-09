@@ -1596,8 +1596,6 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .explain-doc svg { max-width: 100%; height: auto; margin: 8px 0 4px; }
 .explain-error h2 { margin-top: 0; }
 
-/* Read-only selected-workflow line in the create dialog (the card was the picker). */
-.mgmt-selected-workflow { font-weight: 600; color: var(--fg-base); padding: 6px 0; }
 /* Local UI settings page (theme, …). */
 .settings-screen { max-width: 600px; }
 
@@ -2002,9 +2000,6 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .box-collapsible:not(.open) > .box-collapse-body { display: none; }
 /* A phone has no hover and a fingertip is wider than one text line. */
 html.mobile .box-collapse-head { padding: 8px 0; }
-/* The create dialog's Sharing box: a top margin so the inline clone tickbox
-   above does not sit on its border. */
-.box-collapsible.create-sharing { margin-top: 8px; }
 .box-opt-group { margin: 8px 0; }
 .box-opt-caption {
     font-size: 12px;
@@ -2137,20 +2132,10 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
 }
 .model-row select:disabled { opacity: 0.55; }
 
-/* Create dialog — the Agents box (I33; a collapsible box, open by default): a
-   row of badges that turn agents on and off, one tab per agent that is on, and
-   that agent's settings below. The badges are .box-opt-card toggles (selected
-   = on, locked = held on); the box head carries the title. */
-.agents-section .agents-head {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-bottom: 8px;
-}
-.agents-section .agents-head > label { margin: 0; }
-/* The Agents box opens with the badges on their own row under its head. */
-.agents-section.box-collapsible .agents-head { margin-bottom: 10px; }
+/* Create dialog — the agents (I33): a row of badges beside the project name
+   that turn agents on and off, and in the folded Agent settings box one tab per
+   agent that is on, with that agent's settings below. The badges are
+   .box-opt-card toggles (selected = on, locked = held on). */
 .agent-badge { padding: 4px 12px; }
 .agent-tabs {
     display: flex;
@@ -2211,32 +2196,38 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
 .rs-flow text.rs-flow-sub { fill: var(--fg-muted); font-size: 8.5px; }
 .rs-flow .rs-flow-edge { stroke: var(--fg-faint); stroke-width: 1; }
 .rs-flow .rs-flow-dashed { stroke-dasharray: 3 3; }
-/* The New Project window of the research workflows (companion, researcher,
-   lab; app.js cardClass "create-research-card"): the workflow front and
+/* The New Project window, every workflow (app.js cardClass "create-card", plus
+   "create-card-wide" when the window has a hero): the workflow front and
    center. Every rule is scoped under the card, so the same switch box in a
    project's ⚙ → Workflow keeps its own look.
-   1000px: the switches' column (260px, below) plus a drawing column wide
-   enough to show the researcher drawing (~460 units wide) at about 1.4x, so
-   its 10px text reads near 14px; 94vw keeps a margin on narrower windows.
+   720px without a hero: the width of the Add box window (.box-add-card),
+   enough for the name and the agent badges side by side.
+   1000px with one: the switches' column (260px, below) plus a drawing column
+   wide enough to show the researcher drawing (~460 units wide) at about 1.4x,
+   so its 10px text reads near 14px; it also gives the dev window's repo
+   fields and its two switches a column each. 94vw keeps a margin on narrower
+   windows.
    Specificity (0,3,0) stays below html.mobile .modal-backdrop .card (0,3,1),
    so a phone still gets its full-width sheet. */
-.modal-backdrop .card.create-research-card { width: min(1000px, 94vw); max-width: min(1000px, 94vw); }
-/* The header: the workflow's name (large) with its tagline under it, the
-   Details button on the right. */
-.create-research-card .create-research-head {
+.modal-backdrop .card.create-card { width: min(720px, 94vw); max-width: min(720px, 94vw); }
+.modal-backdrop .card.create-card-wide { width: min(1000px, 94vw); max-width: min(1000px, 94vw); }
+/* The header: the workflow's name (large) with its tagline (or description)
+   under it, the Details control on the right. */
+.create-card .create-head {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 16px;
     margin-bottom: 14px;
 }
-.create-research-card .create-research-title { min-width: 0; }
-.create-research-card .create-research-name { font-size: 22px; font-weight: 600; color: var(--fg-base); }
-.create-research-card .create-research-tagline { font-size: 14px; color: var(--fg-muted); margin-top: 2px; }
-.create-research-card .create-research-head .explain-btn { flex-shrink: 0; }
-/* The hero: the switches with their drawing, or the companion figure, across
-   the full width, set off from the fields below by a rule. */
-.create-research-card .create-research-hero {
+.create-card .create-title { min-width: 0; }
+.create-card .create-name { font-size: 22px; font-weight: 600; color: var(--fg-base); }
+.create-card .create-tagline { font-size: 14px; color: var(--fg-muted); margin-top: 2px; }
+.create-card .create-head .explain-btn { flex-shrink: 0; }
+/* The hero: the switches with their drawing, the companion figure, or the dev
+   window's repo fields and switches, across the full width, set off from the
+   fields below by a rule. */
+.create-card .create-hero {
     margin-bottom: 16px;
     padding-bottom: 14px;
     border-bottom: 1px solid var(--border);
@@ -2244,23 +2235,28 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
 /* Switches left, drawing right. 260px fits the widest switch row (three
    value cards: Off, Staged, All) on one line; the drawing takes the rest,
    wrapping under the switches only below ~700px of window. */
-.create-research-card .research-switches { flex: 0 0 260px; }
-.create-research-card .research-flow-col { flex: 1 1 420px; }
+.create-card .research-switches { flex: 0 0 260px; }
+.create-card .research-flow-col { flex: 1 1 420px; }
 /* The drawings fill their column. 340px caps the tallest one (the planner's
    three work sessions, about 170 units tall, at full scale) so the fields
    below stay in view on a laptop screen; shorter drawings never reach it. */
-.create-research-card .research-flow svg { width: 100%; height: auto; max-height: 340px; }
-.create-research-card .create-companion-figure svg {
+.create-card .research-flow svg { width: 100%; height: auto; max-height: 340px; }
+.create-card .create-companion-figure svg {
     display: block;
     width: 100%;
     height: auto;
     max-height: 340px;   /* same cap as the switches' drawing above */
 }
+/* The dev window's hero: the repo fields left, the working mode and the test
+   policy right, in two equal columns (the name row's split below); 24px keeps
+   the two columns' fields visibly apart. */
+.create-card .create-dev-hero { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
 /* Project name and the agent badges side by side. */
-.create-research-card .create-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
-/* The badges' caption is a <span> (a <label> in a .field is the name's own
-   title); it copies .field label's look so the two captions line up. */
-.create-research-card .create-row-caption {
+.create-card .create-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+/* The badges' and the worker presets' captions are <span>s (a <label> in a
+   .field is the field's own title); they copy .field label's look so the
+   captions line up. */
+.create-card .create-row-caption {
     display: block;
     font-size: 12px;
     margin-bottom: 4px;
@@ -2268,11 +2264,16 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
     text-transform: uppercase;
     letter-spacing: 0.5px;
 }
+/* The worker presets (Enable) in Settings: not a .field (the bleed), so the
+   .field's own 12px gap under it is kept here. */
+.create-card .create-enable { margin-bottom: 12px; }
 /* The Settings box: each tickbox (clone a git repo, Share folders) on a line
    of its own. The box's .mgmt-check is inline, so the two would share a line
    while the clone group is hidden; 8px is the gap the box keeps under its
-   head, and the egress field's own 12px bottom margin absorbs it. */
-.create-research-card .create-settings .mgmt-check { display: flex; width: fit-content; margin-top: 8px; }
+   head, and the egress field's own 12px bottom margin absorbs it. The Enable
+   presets sit in their own wrapping row, which the rule only moves down by
+   the same 8px under its caption. */
+.create-card .create-settings .mgmt-check { display: flex; width: fit-content; margin-top: 8px; }
 
 /* Box window: the agent cards and the model/effort row sit on one line — "which
    agent, and which model it runs on" is one decision. The row hides itself when no
@@ -3406,12 +3407,13 @@ html.mobile .modal-backdrop .card {
     max-height: 90dvh;
     overflow-y: auto;
 }
-/* The research workflows' New Project window on a phone: one column — the
-   header wraps, the switches sit above their drawing, the name above the
-   agent badges. */
-html.mobile .create-research-card .create-research-head { flex-wrap: wrap; }
-html.mobile .create-research-card .research-switches { flex-basis: 100%; }
-html.mobile .create-research-card .create-row { grid-template-columns: 1fr; }
+/* The New Project window on a phone: one column — the header wraps, the
+   switches sit above their drawing, the dev repo fields above its switches,
+   the name above the agent badges. */
+html.mobile .create-card .create-head { flex-wrap: wrap; }
+html.mobile .create-card .research-switches { flex-basis: 100%; }
+html.mobile .create-card .create-dev-hero { grid-template-columns: 1fr; }
+html.mobile .create-card .create-row { grid-template-columns: 1fr; }
 /* The floating boxes as phone sheets: full width, from just under the top. */
 html.mobile .float-backdrop { padding: 8px 3vw; }
 html.mobile .float-backdrop .float-box {
