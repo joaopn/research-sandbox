@@ -3596,6 +3596,8 @@ def main(argv=None):
     p.add_argument('--workspace', default=WORKSPACE, help="the workspace's top folder, where a finding's checks run "
                                                           '(default: %(default)s)')
     a = p.parse_args(argv)
+    # Absolute once, before any path is derived from it: a check's run starts in another folder.
+    a.data_dir = os.path.abspath(a.data_dir)
     try:
         store = Store(a.data_dir)
     except Refused as e:
