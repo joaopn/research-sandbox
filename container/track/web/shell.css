@@ -82,6 +82,7 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-colum
   .left:empty{display:none}
   .path{padding-left:4px}
   .status{padding-left:12px}
+  .bar .tabs .tab{padding:3px 7px 0;font-size:15px}   /* five tabs in one row at 390 px */
   .cols.haspane .mid,.cols.haspane .pane{flex:none}
   .ovl>*{width:100vw;height:100vh;max-height:none;border-radius:0}   /* the box fills the screen (its × stays in it) */
 }

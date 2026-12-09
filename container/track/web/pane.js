@@ -37,6 +37,9 @@
    image), makes the page and hands it to the browser's download; a figure that cannot be read saves nothing and says
    so under the button, and so does a report that is no longer in the record.
    chainOf(id) is the path line's chain: what holds a thing, top first, and the thing.
+   For the Wiki's article of a report and of a finding: reportParts(rid, ui), a report's own parts as the pane draws
+   them ({headline, context, body, updates}: no part of the session's, no button); figure(f, ui), a finding's figure as the pane
+   draws it.
 
    What needs the user: with ui.needs (the Graph's second drawing, needs.js), the pane asks it first for what it reads
    (the lists of the bar's doors, a decision), and a session's report and a package's card add what it gives (their
@@ -152,21 +155,19 @@ var PANE = (function () {
     if (rid) {
       var others = reportsOf(sid).filter(function (r) { return r !== rid; }).reverse();
       if (others.length && !o.page) h += '<div class="others"><span class="lb">Its other reports</span><span>' + others.map(function (r) { return nm(r, o, 'rn', plain(DB.name(DB.work(r).scope_id)) + ': ' + plain(DB.name(r))); }).join('') + '</span></div>';
-      h += '<h1>' + esc(plain(d.headline || DB.name(rid))) + '</h1>' + txt(d.context, o, 'ctx', 'lead');
+      var own = ownParts(rid, o);
+      h += own.headline + own.context;
       var packs = planned(sid);
       if (packs.length) h += '<div class="pls">' + packs.map(function (p) {
         var cr = currentReport(p);
         return '<div class="pl">' + (cr ? nm(cr, o, 'pn', plain(DB.name(p))) + ' <span class="ph">' + esc(plain(DB.data(cr).headline || DB.name(cr))) + '</span>' : nm(p, o, 'pn') + ' <span class="ph quiet">no report yet</span>') + '</div>';
       }).join('') + '</div>';
-      var g = byQuestion(bullets(rid));
-      g.order.forEach(function (q) { h += '<section class="rq"><h3>' + (q ? nm(q, o) : 'With no question') + '</h3><ul class="bl">' + g.by[q].map(function (f) { return bulletHTML(f, o); }).join('') + '</ul></section>'; });
-      if (d.unsure) h += '<section class="rs"><h3>Not settled</h3>' + txt(d.unsure, o, 'unsure') + '</section>';
+      h += own.body;
     }
     h += needsIn(sid, o);
     var qs = raisedQuestions(sid);
     if (qs.length) h += '<section class="rs"><h3>Questions this raised</h3>' + qs.map(function (q) { return ln(q, o, ' <span class="quiet">' + esc(DB.state(q)) + '</span>'); }).join('') + '</section>';
-    var ups = rid ? DB.eventsOf(rid).filter(function (e) { return e.verb === 'updated'; }) : [];
-    if (ups.length) h += '<section class="rs"><h3>Updates</h3><ul class="upd">' + ups.map(function (e) { return '<li>' + CONTENT.updateHTML(e, o.ui) + '</li>'; }).join('') + '</ul></section>';
+    if (rid) h += own.updates;
     var left = leftWith(sid);
     h += '<div class="tail">';
     if (left.length) h += fold(o, 'left', 'Left with the session', left.length, function () {
@@ -180,6 +181,17 @@ var PANE = (function () {
     });
     h += helpersFold(sid, o);
     return h + doors(sid, rid, o) + '</div></article>';
+  }
+  /* A report's own parts, as the pane draws them: headline, context, body (its bullets under their questions, what is
+     not settled), updates (its dated update lines). The rest of a session's report (where the
+     session waits, a planning session's packages, its questions, what was left with it, the doors) is the session's. */
+  function ownParts(rid, o) {
+    var d = DB.data(rid), body = '', g = byQuestion(bullets(rid));
+    g.order.forEach(function (q) { body += '<section class="rq"><h3>' + (q ? nm(q, o) : 'With no question') + '</h3><ul class="bl">' + g.by[q].map(function (f) { return bulletHTML(f, o); }).join('') + '</ul></section>'; });
+    if (d.unsure) body += '<section class="rs"><h3>Not settled</h3>' + txt(d.unsure, o, 'unsure') + '</section>';
+    var ups = DB.eventsOf(rid).filter(function (e) { return e.verb === 'updated'; });
+    return { headline: '<h1>' + esc(plain(d.headline || DB.name(rid))) + '</h1>', context: txt(d.context, o, 'ctx', 'lead'), body: body,
+      updates: ups.length ? '<section class="rs"><h3>Updates</h3><ul class="upd">' + ups.map(function (e) { return '<li>' + CONTENT.updateHTML(e, o.ui) + '</li>'; }).join('') + '</ul></section>' : '' };
   }
   /* a session that wrote no report: its state, what it was asked, its last message, where it worked, what it recorded */
   function noReportHTML(sid, o) {
@@ -373,6 +385,7 @@ var PANE = (function () {
   }
 
   return { html: html, more: more, chainOf: chainOf, page: page, fileName: fileName, save: save,
+    reportParts: function (rid, ui) { return ownParts(rid, { ui: ui }); }, figure: function (f, ui) { return figureHTML(f, { ui: ui }); },
     reportsOf: reportsOf, reportOf: reportOf, currentReport: currentReport, sessionOfReport: sessionOfReport, bullets: bullets,
     raisedQuestions: raisedQuestions, leftWith: leftWith, home: home };
 })();

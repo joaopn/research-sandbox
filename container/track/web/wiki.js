@@ -1,0 +1,375 @@
+/* wiki.js: the Wiki tab of the Research page (WIKI): every piece of the record as a page with an address of its own,
+   in a frame of the Wiki's own (wiki.css). Its pages of a piece are WPAGES's (wikipages.js); this file draws the frame
+   around them, reads the addresses and registers the view, second among the tabs.
+
+   Addresses: #wiki, the main page; #wiki/<piece id>, the piece's article; #wiki/<piece id>/discussion, .../history,
+   .../links, its other views. The pages that are not a piece are rows of one table of special pages (SPECIAL, by the
+   address's first part after wiki; '' is the main page): WIKI.special(name, draw) adds one, where draw(rest, win) gets
+   the address's parts after the name (as in the address, not decoded) and the page's windows (win.n(key, step): how
+   many items its list of that key shows; "Show more", the action wk-more <key>, adds step, WPAGES.LIST_WIN when none
+   was given) and gives {title, body, steps, tab, q} (steps: the path's steps after "Wiki"; tab: the word of its page
+   tab, "Page" when left out; q: the words the search box shows) or null when the address names nothing there. An
+   address that names nothing (an id of no piece, a worker's id: a worker is not a page; a view word the Wiki does not
+   know; a name of no special page; a category no piece is in; a part that cannot be decoded) says "No such page", with
+   a link to the main page.
+
+   The special pages: the main page (the project's name and charter; its packages, or with none the project itself,
+   each with its kind and state, its charter's first paragraph, its current report's headline and a line of counts;
+   "Needs you" with every open decision; the latest MAIN_CHANGES changes); #wiki/recent, Recent changes (every action
+   of the record, newest first, under a heading per day, WPAGES.CHANGES_WIN at a time); #wiki/all, All pages (the
+   categories by group, with their counts, then the tags); #wiki/category/<key>, a category (its pieces A to Z by name
+   under letter headings, LIST_WIN at a time); #wiki/search/<words>, the search (below). A category's key and the
+   search's words are encoded in the address (encodeURIComponent) and decoded in one place, decoded().
+   The search: the words are the decoded address split at white space, as written (never a pattern), case aside; a
+   piece is a hit when every word is in its name or in one of its texts (the text fields its type names but those that
+   hold a state, NOT_PROSE; a decision's options), each as shown (its handles as names); hits with every word in the name first, then by type and name. A
+   hit shows the sentence of its texts that holds the most words, with the words marked: found in the plain text,
+   each part escaped after. What it searches in is built when a search is drawn, kept while the number of events is
+   the same (WPAGES.kept).
+
+   The frame: the left column is the Wiki's own (Main page, Recent changes, All pages, the packages, each a link to its
+   article, and on a piece's page "What links here"), not the column the other views share (Find, the tree, the filters,
+   Take a backup). The main column: the search box at its top right; on a piece's page the page tabs (at the left Article
+   and Discussion with its count, at the right Read, History and What links here with their counts); the title (the
+   piece's name, its handles as names), at its right a link to the piece on the Graph where the Graph can show it ("Decide
+   on the graph" for an open decision, "Show on the graph" otherwise: a plain address, #graph/<id>); the page; on an
+   article its categories at the bottom (each a link to its page); on a piece's page a foot line with when
+   the piece last changed (its newest event). The path reads Wiki, the page, the view.
+
+   One current piece with the Graph, through the shell's hooks: piece(route) says the piece whose page is shown; tab(left)
+   sends the Wiki's tab, from the Graph with a piece selected, to that piece's article (unless the Wiki's last page is
+   already one of that piece's, which it keeps); otherwise the tab goes where it went before.
+
+   A line of changes (Recent changes, the main page) is the mock's: the time, the piece (its name, a link to its
+   article, and what it is), then who and what was done (CONTENT.actionHTML, the name not said again).
+
+   It only reads: no button but the search box's and the windows' ("Show more", "Show earlier changes", "Show more
+   results"); its actions are its own (wk-more <window>, wk-sec <section>); the search box is a form whose submission
+   writes the search's address. The box's words are kept here (Q), not in the page: what is typed is kept as it is
+   typed, and arriving at a search page makes them that page's words; a draw (the record changed, the tab left and
+   opened again) puts them back, and the focus and the selection the box had (after), as Find does. */
+var WIKI = (function () {
+  'use strict';
+  var C = CONTENT, esc = C.esc, plain = C.plain;
+  var VIEWS = { discussion: 'Discussion', history: 'History', links: 'What links here' };
+  var SUB = { discussion: 'Discussion', history: 'History: every version, newest first', links: 'What links here' };
+  var SPECIAL = Object.create(null);
+  var WINS = {}, STEPS = {}, ADDR = '', PIECE = '';   // the windows' sizes and steps, by page and list; the address and the piece last drawn
+  var BOX = 'wksin', Q = '', REFOCUS = null;   // the search box's id; its words; its focus and selection when a draw replaces it
+  /* The latest changes on the main page: the mock's value, a column beside the packages about one screen high. */
+  var MAIN_CHANGES = 8;
+  /* The most search results drawn before "Show more results", and how many more it adds: the mock's value. A result
+     is its name and a sentence, about three lines: fifty fill some six screens. A common word matches thousands of
+     pieces of a large record, and each result's sentence is found and marked as it is drawn; at five hundred a press
+     of a key that draws the page again would format five hundred of them; at ten a search for a word in many names
+     would need presses before reaching the hits in texts. */
+  var SWIN = 50;
+  /* A decision's first sentence on the main page ends at a ".", "?" or "!" before a space and a capital at least this
+     many characters in (the mock's value): an initial, "e.g." or a numbered line's "1." nearer the start is no end. */
+  var MINCUT = 25;
+  var lack = WPAGES.lack, link = WPAGES.link;
+  function q(h) { return '<span class="q">' + h + '</span>'; }
+  function count(n, one, many) { return n + ' ' + (n === 1 ? one : many || C.plural(one)); }
+  function str(v) { return typeof v === 'string' ? v : ''; }
+  function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+
+  function special(name, draw) { SPECIAL[name] = draw; }
+  special('', function (rest) { return rest.length ? null : mainPage(); });
+  special('recent', function (rest, w) { return rest.length ? null : recentPage(w); });
+  special('all', function (rest) { return rest.length ? null : allPage(); });
+  special('category', function (rest, w) { var k = decoded(rest); return k === null ? null : categoryPage(k, w); });
+  special('search', function (rest, w) { var s = decoded(rest); return s === null ? null : searchPage(s, w); });
+  /* the one place an address's own words are decoded: null when they cannot be (a malformed %-sequence) */
+  function decoded(rest) { try { return decodeURIComponent(rest.join('/')); } catch (e) { return null; } }
+  function catHref(key) { return '#wiki/category/' + encodeURIComponent(key).replace(/%3A/g, ':'); }
+
+  /* ---------- the changes: one line per action (CONTENT.actions), newest first ---------- */
+  function lines() { return WPAGES.kept('lines', function () { return C.actions(DB.events()).reverse(); }); }
+  function change(l, at) {   // the time, the piece (its name, a link to its article, and what it is), who, what was done (the mock's line)
+    var e = l[0], id = e.work_id && DB.work(e.work_id) ? e.work_id : '';
+    return '<li class="ch" data-verb="' + esc(e.verb) + '"><span class="ht">' + esc(at) + '</span> ' +
+      (id ? link(id) + ' ' + q(esc('(' + WPAGES.whatIs(id) + ')')) : q('a piece no longer in the record')) + '<span class="sep"> — </span>' + C.actionHTML(l, WPAGES.who(e.actor_id), '') + '</li>';
+  }
+
+  /* ---------- the main page ---------- */
+  function firstSentence(t) {   // the first line of the text's first paragraph, up to its first sentence's end
+    var p = (String(t || '').split(/\n[ \t]*\n/).filter(function (x) { return x.trim(); })[0] || '').replace(/^\n+/, '').split('\n')[0], re = /[.?!](?=\s+["'“(\[A-Z])/g, m;
+    while ((m = re.exec(p))) if (m.index + 1 >= MINCUT) return p.slice(0, m.index + 1);
+    return p;
+  }
+  function countsLine(p) {
+    var fs = WPAGES.inScope(p, 'finding'), ma = fs.filter(function (f) { return DB.level(f) === 'major'; }), mi = fs.length - ma.length;
+    var od = WPAGES.inScope(p, 'decision').filter(function (d) { return DB.state(d) === 'open'; }).length;
+    return [esc(count(DB.questionsOf(p).length, 'question')), esc(count(ma.length, 'major finding')) + (ma.length ? ' (' + WPAGES.standings(ma) + ')' : ''),
+      esc(count(mi, 'minor finding')), esc(count(od, 'open decision'))].join(' · ');
+  }
+  function scopeBlock(p, noCharter) {   // a package (or the project, its charter already shown in full above)
+    var cr = PANE.currentReport(p), ch = noCharter ? '' : str(DB.data(p).charter).split(/\n\s*\n/).filter(function (x) { return x.trim(); })[0] || '';
+    return '<div class="pkg"><h3>' + link(p) + '</h3><div class="pkq">' + esc(DB.kind(p) + ' · ' + DB.state(p)) + '</div>' + (ch ? WPAGES.txt(ch) : '') +
+      (cr && DB.work(cr) ? '<p class="headline">' + link(cr, esc(plain(str(DB.data(cr).headline) || DB.name(cr)))) + '</p>' : lack('No report yet.')) +
+      '<div class="pkc">' + countsLine(p) + '</div></div>';
+  }
+  function mainPage() {
+    var r = DB.root(), ps = DB.packages().filter(function (p) { return DB.work(p); }), ds = DB.openDecisions().filter(function (d) { return DB.work(d); });
+    var h = '<div class="mp-top"><div class="mp-name">' + (r ? link(r) : '') + '</div>' + (r && str(DB.data(r).charter).trim() ? '<div class="mp-charter">' + WPAGES.txt(DB.data(r).charter) + '</div>' : lack('The project has no charter yet.')) + '</div>';
+    h += '<div class="mp-cols"><div class="mp-main"><h2 class="mph">' + (ps.length ? 'Packages' : 'The project') + '</h2>' +
+      (ps.length ? ps.map(function (p) { return scopeBlock(p, false); }).join('') : r ? scopeBlock(r, true) : lack('The record holds no project.')) + '</div><div class="mp-side">';
+    h += '<div class="mp-box mp-needs"><h2 class="mph">Needs you <span class="n">(' + ds.length + ')</span></h2>' + (ds.length ? '<ul class="needs">' + ds.map(function (d) {
+      var s = DB.scopeOf(d), t = plain(firstSentence(DB.data(d).ask)).trim() || plain(DB.name(d));
+      return '<li>' + link(d, esc(t)) + '<div class="q">' + (s && DB.work(s) ? link(s) + ' · ' : '') + esc(C.day(DB.when(d))) + '</div></li>';
+    }).join('') + '</ul>' : lack('Nothing is waiting for a decision.')) + '</div>';
+    var cs = lines().slice(0, MAIN_CHANGES);
+    h += '<div class="mp-box"><h2 class="mph">Recent changes</h2>' + (cs.length ? '<ul class="mrc">' + cs.map(function (l) { return change(l, C.when(l[0].at)); }).join('') + '</ul>' : lack('Nothing has been recorded yet.')) +
+      '<p class="more"><a href="#wiki/recent">All recent changes</a></p></div>';
+    return { title: 'Main page', body: h + '</div></div>', steps: [], tab: 'Main page' };
+  }
+
+  /* ---------- Recent changes ---------- */
+  function recentPage(w) {
+    var ls = lines(), n = w.n('recent', WPAGES.CHANGES_WIN), day = '', h = '<p class="countline">' + esc(count(ls.length, 'change')) + ', newest first.</p><div class="recent">';
+    ls.slice(0, n).forEach(function (l) {
+      var d = C.dayKey(l[0].at);
+      if (d !== day) { h += (day ? '</ul>' : '') + '<h2 class="day">' + esc(C.dayLong(l[0].at)) + '</h2><ul class="changes">'; day = d; }
+      h += change(l, C.hm(l[0].at));
+    });
+    h += (day ? '</ul>' : '') + '</div>' + (ls.length > n ? WPAGES.more('recent', 'Show earlier changes', n + ' of ' + ls.length + ' shown') : '');
+    return { title: 'Recent changes', body: h };
+  }
+
+  /* ---------- the categories: every piece's (WPAGES.categories), by key, in the order All pages lists them ---------- */
+  var GROUPS = [['type', 'By type'], ['level', 'Findings by level'], ['standing', 'Findings by standing'], ['notekind', 'Notes by kind'], ['filekind', 'Files by kind'], ['pkg', 'By package']];
+  var TYPES = ['scope', 'question', 'finding', 'check', 'decision', 'report', 'note', 'reference', 'file', 'tag'], LEVELS = ['major', 'minor', 'none'];
+  function gi(g) { for (var i = 0; i < GROUPS.length; i++) if (GROUPS[i][0] === g) return i; return GROUPS.length; }
+  function rank(c) {   // its place in its group: the types and the levels in their own order, the packages as recorded, the rest by name
+    var w = c.key.slice(c.group.length + 1), i;
+    if (c.group === 'type') { i = TYPES.indexOf(w); return i < 0 ? TYPES.length : i; }
+    if (c.group === 'level') return LEVELS.indexOf(w);
+    return 0;
+  }
+  function cats() {
+    return WPAGES.kept('cats', function () {
+      var by = Object.create(null), list = [];
+      DB.rows('work').forEach(function (p) {
+        WPAGES.categories(p.id).forEach(function (c) {
+          var k = by[c.key];
+          if (!k) { k = by[c.key] = { key: c.key, label: c.label, group: c.key.slice(0, c.key.indexOf(':')), ids: [] }; list.push(k); }
+          k.ids.push(p.id);
+        });
+      });
+      list.sort(function (a, b) {
+        return gi(a.group) - gi(b.group) || rank(a) - rank(b) || (a.group === 'pkg' ? cmp(DB.when(a.key.slice(4)), DB.when(b.key.slice(4))) : 0) ||
+          cmp(a.label.toLowerCase(), b.label.toLowerCase()) || cmp(a.key, b.key);
+      });
+      return { by: by, list: list };
+    });
+  }
+  function allPage() {
+    var cs = cats().list, tags = DB.rows('work').filter(function (p) { return p.type === 'tag'; }).map(function (p) { return { id: p.id, n: plain(p.name) }; });
+    var h = '<p class="countline">' + esc(count(DB.rows('work').length, 'page') + ' in ' + count(cs.length, 'category', 'categories')) + '.</p>';
+    GROUPS.forEach(function (g) {
+      var mine = cs.filter(function (c) { return c.group === g[0]; }); if (!mine.length) return;
+      h += '<h2>' + esc(g[1]) + '</h2><ul class="items cols cats">' + mine.map(function (c) { return '<li><a href="' + esc(catHref(c.key)) + '">' + esc(c.label) + '</a> <span class="n">' + c.ids.length + '</span></li>'; }).join('') + '</ul>';
+    });
+    tags.sort(function (a, b) { return cmp(a.n.toLowerCase(), b.n.toLowerCase()) || cmp(a.id, b.id); });
+    h += '<h2>Tags</h2>' + (tags.length ? '<ul class="items cols">' + tags.map(function (t) { return '<li>' + link(t.id) + '</li>'; }).join('') + '</ul>' : lack('No tag yet.'));
+    return { title: 'All pages', body: h };
+  }
+
+  /* ---------- a category: its pieces A to Z by name, under a heading per letter (digits first, any other first character last) ---------- */
+  function letter(n) { var c = n.charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : /[0-9]/.test(c) ? '0–9' : 'Other'; }
+  function lrank(l) { return l === '0–9' ? 0 : l === 'Other' ? 27 : l.charCodeAt(0) - 64; }
+  function categoryPage(key, w) {
+    var c = cats().by[key]; if (!c) return null;
+    var ms = WPAGES.kept('cat|' + key, function () {
+      return c.ids.map(function (id) { var n = plain(DB.name(id)).trim(); return { id: id, lo: n.toLowerCase(), l: letter(n) }; })
+        .sort(function (a, b) { return lrank(a.l) - lrank(b.l) || cmp(a.lo, b.lo) || cmp(DB.when(a.id), DB.when(b.id)) || cmp(a.id, b.id); });
+    });
+    var n = w.n('cat'), gs = [], cur = null;
+    ms.slice(0, n).forEach(function (m) { if (!cur || cur.l !== m.l) { cur = { l: m.l, ids: [] }; gs.push(cur); } cur.ids.push(m.id); });
+    var h = '<p class="countline">' + esc(count(ms.length, 'page')) + ' in this category, from A to Z.</p><div class="catlist">' + gs.map(function (g) {
+      return '<div class="lgrp"><h3>' + esc(g.l) + '</h3><ul>' + g.ids.map(function (x) { return '<li>' + link(x) + ' ' + q(esc(WPAGES.whatIs(x))) + '</li>'; }).join('') + '</ul></div>';
+    }).join('') + '</div>' + (ms.length > n ? WPAGES.more('cat', 'Show more', (ms.length - n) + ' more') : '');
+    var t = 'Category: ' + c.label;
+    return { title: t, body: h, tab: 'Category', steps: [{ label: 'All pages', href: '#wiki/all' }, { label: t, href: catHref(key) }] };
+  }
+
+  /* ---------- search ---------- */
+  /* lower case, each character alone, so that the places found in it are the places in the text (a character whose
+     lower case is longer is kept as it is) */
+  function low(s) { var l = s.toLowerCase(); return l.length === s.length ? l : s.replace(/[\s\S]/g, function (ch) { var x = ch.toLowerCase(); return x.length === 1 ? x : ch; }); }
+  function words(s) { return low(s).split(/\s+/).filter(Boolean); }
+  /* The text fields that hold a state, not prose: the vocabulary types them as text like the prose fields (and its
+     "amend" mark leaves out the re-run command, which is prose), so they are named here and not searched. A search
+     for one of their words would list every piece in that state, its state's word as the sentence found. */
+  var NOT_PROSE = {
+    level: 1,        // a finding's level: minor or major (the Findings by level categories list them)
+    mark: 1,         // a finding's check mark: checked, objected, being checked (its standing)
+    outcome: 1,      // a check's outcome: supported, overreaches, unsupported
+    path: 1,         // a file's place on the disk: its folders' words are no text of the work
+    media_type: 1    // a file's type, image/png and the like
+  };
+  function textsOf(p) {   // its prose as shown: the text fields its type names but the states (NOT_PROSE), a decision's options' texts and costs; handles as names
+    var f = DB.typeInfo(p.type).fields, d = p.data || {}, out = [];
+    Object.keys(f).forEach(function (k) { if (f[k].json === 'text' && !NOT_PROSE[k] && str(d[k])) out.push(plain(d[k])); });
+    if (Array.isArray(d.options)) d.options.forEach(function (o) { if (o) ['text', 'cost'].forEach(function (k) { if (str(o[k])) out.push(plain(o[k])); }); });
+    return out;
+  }
+  function hay() {
+    return WPAGES.kept('hay', function () {
+      return DB.rows('work').map(function (p) { var n = plain(p.name), ts = textsOf(p); return { id: p.id, nlo: low(n), texts: ts, lo: low(n + '\n' + ts.join('\n')) }; });
+    });
+  }
+  function sentenceAt(line, at) {   // the sentence of a line around a place in it (the mock's)
+    var re = /[.?!](?=\s+["'“(\[A-Z])/g, m, start = 0, end = line.length;
+    while ((m = re.exec(line))) { if (m.index < at) start = m.index + 1; else { end = m.index + 1; break; } }
+    return line.slice(start, end).trim();
+  }
+  function matched(hit, ws) {   // the line of its texts that holds the most words; of it, the sentence of the first word found
+    var best = '', bestN = 0;
+    hit.texts.forEach(function (t) { t.split('\n').forEach(function (ln) { var lo = low(ln), k = ws.filter(function (x) { return lo.indexOf(x) >= 0; }).length; if (k > bestN) { bestN = k; best = ln; } }); });
+    if (!best) return '';
+    var lo = low(best), at = -1;
+    ws.forEach(function (x) { var i = lo.indexOf(x); if (i >= 0 && (at < 0 || i < at)) at = i; });
+    return sentenceAt(best, at);
+  }
+  function marked(line, ws) {   // where the words are, found in the plain line; each part escaped after, the words in <b>
+    var lo = low(line), sp = [], out = '', at = 0;
+    ws.forEach(function (x) { for (var i = lo.indexOf(x); i >= 0; i = lo.indexOf(x, i + x.length)) sp.push([i, i + x.length]); });
+    sp.sort(function (a, b) { return a[0] - b[0] || b[1] - a[1]; });
+    var run = null;
+    sp.concat([[Infinity, Infinity]]).forEach(function (s) {
+      if (run && s[0] <= run[1]) { run[1] = Math.max(run[1], s[1]); return; }
+      if (run) { out += esc(line.slice(at, run[0])) + '<b>' + esc(line.slice(run[0], run[1])) + '</b>'; at = run[1]; }
+      run = s.slice();
+    });
+    return out + esc(line.slice(at));
+  }
+  function searchPage(s, w) {
+    var ws = words(s), page = { title: 'Search results', q: s };
+    if (!ws.length) { page.body = lack('Type words in the search box to find pages by their names and texts.'); return page; }
+    var hits = hay().filter(function (h) { return ws.every(function (x) { return h.lo.indexOf(x) >= 0; }); }).map(function (h) {
+      return { h: h, name: ws.every(function (x) { return h.nlo.indexOf(x) >= 0; }) ? 0 : 1, tw: WPAGES.typeWords(DB.type(h.id)) };
+    });
+    if (!hits.length) { page.body = lack('No page holds the words “' + s.trim() + '”.'); return page; }
+    hits.sort(function (a, b) { return a.name - b.name || cmp(a.tw, b.tw) || cmp(a.h.nlo, b.h.nlo) || cmp(a.h.id, b.h.id); });
+    var n = w.n('search', SWIN);
+    page.body = '<p class="countline">' + esc(count(hits.length, 'page') + (hits.length === 1 ? ' holds' : ' hold')) + ' these words.</p><ul class="results">' + hits.slice(0, n).map(function (x) {
+      var ln = matched(x.h, ws);
+      return '<li><div class="rh">' + link(x.h.id, undefined) + ' ' + q(esc(WPAGES.whatIs(x.h.id))) + '</div>' + (ln ? '<div class="rline">' + marked(ln, ws) + '</div>' : '') + '</li>';
+    }).join('') + '</ul>' + (hits.length > n ? WPAGES.more('search', 'Show more results', n + ' of ' + hits.length + ' shown') : '');
+    return page;
+  }
+
+  /* ---------- the address ---------- */
+  function parse(parts, w) {
+    var first = parts.length ? parts[0] : '';
+    if (has(SPECIAL, first)) { var sp = SPECIAL[first](parts.slice(1), w); return sp ? { kind: 'special', name: first, page: sp } : null; }
+    if (!DB.work(first) || parts.length > 2) return null;
+    if (parts.length === 1) return { kind: 'piece', id: first, view: 'article' };
+    return has(VIEWS, parts[1]) ? { kind: 'piece', id: first, view: parts[1] } : null;
+  }
+
+  /* ---------- the page ---------- */
+  function win(addr) { return { n: function (key, step) { var k = addr + '|' + key; if (step) STEPS[k] = step; return WINS[k] || step || WPAGES.LIST_WIN; } }; }
+  function tab(href, label, on, n, cls) {
+    return '<li class="tab' + (on ? ' on' : '') + (cls ? ' ' + cls : '') + '"><a href="' + esc(href) + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(label) + (n !== undefined ? ' <span class="n">(' + n + ')</span>' : '') + '</a></li>';
+  }
+  function pieceTabs(id, view) {
+    var c = WPAGES.counts(id), a = '#wiki/' + id;
+    return '<ul class="tabs-l">' + tab(a, 'Article', view !== 'discussion') + tab(a + '/discussion', 'Discussion', view === 'discussion', c.discussion, c.discussion ? '' : 'empty') + '</ul>' +
+      '<ul class="tabs-r">' + tab(view === 'discussion' ? a + '/discussion' : a, 'Read', view === 'article' || view === 'discussion') + tab(a + '/history', 'History', view === 'history', c.history) +
+      tab(a + '/links', 'What links here', view === 'links', c.links) + '</ul>';
+  }
+  function plainTabs(href, label) { return '<ul class="tabs-l">' + tab(href, label, true) + '</ul><ul class="tabs-r">' + tab(href, 'Read', true) + '</ul>'; }
+  function tool(id) {
+    if (!WPAGES.canShow(id)) return '';
+    return '<div class="tool"><a href="#graph/' + esc(id) + '">' + (DB.type(id) === 'decision' && DB.state(id) === 'open' ? 'Decide on the graph' : 'Show on the graph') + '</a></div>';
+  }
+  function page(route) {
+    var addr = route.address, r = parse(route.parts, win(addr));
+    if (!r) return { ok: false, title: 'No such page', tabs: plainTabs('#' + addr, 'Page'), body: '<p class="lack">There is no page at this address.</p><p><a href="#wiki">Main page</a></p>', steps: [{ label: 'No such page', href: '#' + addr }] };
+    if (r.kind === 'special') {
+      var sp = r.page;
+      return { ok: true, special: r.name, main: r.name === '', title: sp.title, tabs: plainTabs('#' + addr, sp.tab || 'Page'), body: sp.body, q: sp.q,
+        steps: sp.steps || [{ label: sp.title, href: '#' + addr }] };
+    }
+    var id = r.id, v = r.view, w = win(addr), got = v === 'article' ? WPAGES.article(id, w) : WPAGES[v](id, w), name = plain(DB.name(id));
+    var steps = [{ label: name, href: '#wiki/' + id }];
+    if (v !== 'article') steps.push({ label: VIEWS[v], href: '#wiki/' + id + '/' + v });
+    return { ok: true, id: id, view: v, title: name, tabs: pieceTabs(id, v), body: got.html, sub: SUB[v] || '', tool: tool(id),
+      cats: v === 'article' ? WPAGES.categories(id) : null, last: WPAGES.last(id), steps: steps };
+  }
+  function frame(p) {
+    var h = '<div class="wiki"><div class="mainc">';
+    h += '<header class="head"><form class="search" role="search"><input id="' + BOX + '" type="search" name="q" autocomplete="off" spellcheck="false" placeholder="Search this wiki" aria-label="Search this wiki" value="' + esc(Q) + '"><button type="submit">Search</button></form></header>';
+    h += '<nav class="tabs" aria-label="This page">' + p.tabs + '</nav>';
+    h += '<div class="content">' + (p.tool || '') + '<h1 class="title' + (p.main ? ' mp-title' : '') + '">' + esc(p.title) + '</h1>' + (p.sub ? '<div class="sub">' + esc(p.sub) + '</div>' : '') + '<div class="body">' + p.body + '</div>';
+    if (p.cats && p.cats.length) h += '<div class="catlinks"><span class="cl">Categories:</span> <ul>' + p.cats.map(function (c) { return '<li><a href="' + esc(catHref(c.key)) + '">' + esc(c.label) + '</a></li>'; }).join('') + '</ul></div>';
+    h += '</div>' + (p.last ? '<footer class="foot">This page last changed ' + esc(C.when(p.last)) + '.</footer>' : '') + '</div></div>';
+    return h;
+  }
+  function side(p) {
+    function li(href, label, on) { return '<li' + (on ? ' class="on"' : '') + '><a href="' + esc(href) + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(label) + '</a></li>'; }
+    var ps = DB.packages().filter(function (x) { return DB.work(x); });
+    return '<div class="wside"><div class="portal first"><ul>' + li('#wiki', 'Main page', !!p.main) + li('#wiki/recent', 'Recent changes', p.special === 'recent') + li('#wiki/all', 'All pages', p.special === 'all') + '</ul></div>' +
+      (ps.length ? '<div class="portal"><h3>Packages</h3><ul>' + ps.map(function (x) { return li('#wiki/' + x, plain(DB.name(x)), p.id === x); }).join('') + '</ul></div>' : '') +
+      (p.id ? '<div class="portal"><h3>This page</h3><ul>' + li('#wiki/' + p.id + '/links', 'What links here', p.view === 'links') + '</ul></div>' : '') + '</div>';
+  }
+
+  /* ---------- the view ---------- */
+  function draw(route) {
+    var p = page(route), a = typeof document !== 'undefined' ? document.activeElement : null;
+    if (route.address !== ADDR && p.special === 'search') Q = p.q;   // arrived at a search page: the box holds its words
+    REFOCUS = a && a.id === BOX ? { s: a.selectionStart, e: a.selectionEnd } : null;   // the box is drawn again: it keeps the focus (after)
+    ADDR = route.address; PIECE = p.id || '';
+    return { main: frame(p), side: side(p), steps: [{ label: 'Wiki', href: '#wiki' }].concat(p.steps || []) };
+  }
+  function act(a, x) {
+    if (a === 'wk-more') { var k = ADDR + '|' + x, st = STEPS[k] || WPAGES.LIST_WIN; WINS[k] = (WINS[k] || st) + st; return true; }
+    if (a === 'wk-sec') {   // the contents list: the view area scrolls to the section; nothing is drawn again
+      var el = /^wks[0-9-]+$/.test(x) && typeof document !== 'undefined' ? document.getElementById(x) : null;
+      if (el && el.scrollIntoView) el.scrollIntoView();
+      return false;
+    }
+    return false;
+  }
+  /* after the Wiki's draw: the search box that had the focus has it again, with its selection */
+  function after() {
+    var r = REFOCUS; REFOCUS = null;
+    var el = r && document.getElementById(BOX);
+    if (!el || document.activeElement === el) return;
+    el.focus({ preventScroll: true });
+    try { el.setSelectionRange(r.s, r.e); } catch (e) { /* a box that holds no selection keeps its caret at the end */ }
+  }
+  /* what is typed in the search box is kept (nothing is drawn, nothing navigates); listened to once, on the document */
+  function listenBox() { document.addEventListener('input', function (ev) { if (ev.target && ev.target.id === BOX) Q = String(ev.target.value || ''); }); }
+  if (typeof document !== 'undefined' && document.addEventListener) listenBox();
+  /* the search box: its submission goes to the search's address (the words encoded); listened to once, on the document */
+  function listen() {
+    document.addEventListener('submit', function (ev) {
+      var f = ev.target; if (!f || !f.classList || !f.classList.contains('search') || !f.closest || !f.closest('.wiki')) return;
+      ev.preventDefault();
+      var q = f.querySelector('input');
+      location.hash = 'wiki/search/' + encodeURIComponent(String(q && q.value || '').trim());
+    });
+  }
+  if (typeof document !== 'undefined' && document.addEventListener && document.querySelector) listen();
+
+  SHELL.view({
+    name: 'wiki',
+    label: 'Wiki',
+    style: 'wiki.css',
+    side: 'Wiki',
+    draw: draw,
+    act: act,
+    after: after,
+    piece: function (route) {   // a special page is no piece's (and is not drawn again to say so)
+      if (has(SPECIAL, route.parts.length ? route.parts[0] : '')) return '';
+      var r = parse(route.parts, win(route.address)); return r && r.kind === 'piece' ? r.id : '';
+    },
+    tab: function (left) { return left.view === 'graph' && left.piece && DB.work(left.piece) && left.piece !== PIECE ? 'wiki/' + left.piece : ''; }
+  });
+
+  return { special: special, parse: parse, page: page, VIEWS: VIEWS, MAIN_CHANGES: MAIN_CHANGES, SWIN: SWIN };
+})();

@@ -8,8 +8,9 @@
    ArrowUp move the highlight, Enter chooses the highlighted line, Escape clears the box while it has the focus.
    The tree: the project and its packages; an opened one lists its sessions with their state marks (the package of
    what is selected is open until folded). A session that asked an open decision carries the dot of what needs the
-   user, and so does a folded package that lists such a session. A click on a hit or a tree entry selects that thing on the Graph: on the
-   Graph the action sel <id> (CONTENT.go with ui.sel), on another tab the address #graph/<id>. On a narrow page (the
+   user, and so does a folded package that lists such a session. A click on a hit or a tree entry on the Graph selects that
+   thing there (the action sel <id>, CONTENT.go with ui.sel); on another tab it opens a piece's article in the Wiki
+   (#wiki/<id>) and a session's place on the Graph (#graph/<id>). On a narrow page (the
    page's phone breakpoint, parts.css) the tree is folded behind a "Project" button, as the filters are behind theirs,
    so that the view is on the first screen.
 
@@ -49,7 +50,7 @@ var PARTS = (function () {
   function kindOf(id) { return DB.isWorker(id) || DB.type(id) === 'scope' ? DB.kind(id) : DB.type(id); }
   /* how many things the filter keeps with these words added */
   function filtered(text) { var f = FILTER.get(); f.text = text; return DB.universe().filter(function (id) { return FILTER.matches(id, f); }).length; }
-  function place() { return VIEW === 'graph' ? { sel: true } : {}; }   // how a name goes to the Graph from this view (CONTENT.go)
+  function place() { return VIEW === 'graph' ? { sel: true } : {}; }   // on the Graph a name selects; elsewhere it opens its article or its place on the Graph (CONTENT.go)
   function resultsHTML() {
     if (!words(Q).length) return '';
     var hs = hits(Q), ui = place();

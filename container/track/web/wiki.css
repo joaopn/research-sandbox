@@ -1,0 +1,245 @@
+/* wiki.css: the Wiki tab's look (the mock's, accepted): quiet grey chrome around a white article column, a serif title
+   and section headings, blue links, a box of facts at the right, a contents box, the categories at the bottom; light
+   and dark (prefers-color-scheme). No web font, no image: nothing is fetched.
+   Every rule is scoped to the Wiki's own elements: its main column (.wiki) and its left column (.wside); its colours
+   are custom properties of its own (--wk-...), set on those two, so that a card, a mark or a report drawn inside the
+   Wiki keeps the page's colours (base.css) and nothing outside the Wiki changes. The first block undoes, inside the
+   Wiki, what base.css sets on the same elements and classes (a piece a text names is a plain link here, not a
+   chip). Then what the Wiki adds to the mock's look for the record's own parts (a report's parts, a decision's
+   options, a figure, the History's changes), the narrow page, and the two links between the Wiki and the Graph:
+   "Open as page" in the Graph's pane (.opage) and "Show on the graph" at the right of an article's title
+   (.wiki .tool). */
+.wiki, .wside { --wk-bg: #f4f5f6; --wk-paper: #ffffff; --wk-ink: #202122; --wk-quiet: #54595d; --wk-faint: #72777d; --wk-rule: #c8ccd1; --wk-rule2: #eaecf0;
+  --wk-box: #f8f9fa; --wk-link: #3366cc; --wk-link-v: #3366cc; --wk-tab: #eef1f5; --wk-open: #a35200; --wk-mark: #14866d; --wk-obj: #b32424;
+  --wk-was: #fef6e7; --wk-was-b: #f0c98a; --wk-now: #eaf3ff; --wk-now-b: #a3c4f0; --wk-hl: #fff3c4; --wk-del: #fbd1a8; --wk-ins: #b8d6fb;
+  --wk-serif: Georgia, "Linux Libertine", "Liberation Serif", "Times New Roman", serif;
+  --wk-sans: system-ui, -apple-system, "Segoe UI", "Liberation Sans", Arial, sans-serif;
+  --wk-mono: ui-monospace, "Liberation Mono", Menlo, Consolas, monospace; }
+@media (prefers-color-scheme: dark) {
+  .wiki, .wside { --wk-bg: #15171a; --wk-paper: #1d2024; --wk-ink: #e3e5e8; --wk-quiet: #a9afb6; --wk-faint: #8b9198; --wk-rule: #3c4249; --wk-rule2: #2b3036;
+    --wk-box: #23272c; --wk-link: #8fb3ff; --wk-link-v: #8fb3ff; --wk-tab: #23272c; --wk-open: #f0a35e; --wk-mark: #4fc39c; --wk-obj: #ff8a8a;
+    --wk-was: #3a2e1a; --wk-was-b: #7a5a28; --wk-now: #1b2a40; --wk-now-b: #3d5f8f; --wk-hl: #4a3f12; --wk-del: #7a4a14; --wk-ins: #2c5592; }
+}
+/* what the page's base.css sets on elements and classes the Wiki also uses, undone inside the Wiki (the rules below set
+   the rest): a tag's pill, a mark's colour, code's size, a button's and a link's hover and focus */
+.wiki .tabs .tab, .wiki .tabs .tab:hover, .wiki .tabs .tab.on, .wiki .tabs .tab.empty { border: 0; border-radius: 0; padding: 0; margin-bottom: 0; color: inherit; font-weight: inherit; }
+.wiki .tag { background: none; cursor: auto; white-space: normal; max-width: none; gap: normal; }
+.wiki a.ref { color: var(--wk-link); background: none; border: 0; border-radius: 0; padding: 0; cursor: pointer; }
+.wiki .mk { color: inherit; flex: initial; }
+.wiki code { font-weight: inherit; font-style: inherit; line-height: inherit; overflow-wrap: normal; }
+.wiki button:hover { border-color: var(--wk-rule); }
+.wiki a:focus, .wside a:focus { text-decoration: none; }
+.wiki a, .wside a { color: var(--wk-link); text-decoration: none; }
+.wiki a:hover, .wside a:hover { text-decoration: underline; }
+.wiki a:focus-visible, .wside a:focus-visible, .wiki button:focus-visible, .wiki input:focus-visible { outline: 2px solid var(--wk-link); outline-offset: 1px; }
+.wiki { background: var(--wk-bg); color: var(--wk-ink); font: 15px/1.6 var(--wk-sans); min-height: 100%; color-scheme: light dark; }
+.wside { padding: 6px 2px 0 8px; font: 13.5px/1.45 var(--wk-sans); color: var(--wk-ink); }
+.wside .portal { margin: 0 0 16px; }
+.wside .portal h3 { font: 600 12px/1.4 var(--wk-sans); color: var(--wk-faint); margin: 0 0 4px; padding-bottom: 3px; border-bottom: 1px solid var(--wk-rule); letter-spacing: .02em; }
+.wside .portal ul { list-style: none; margin: 0; padding: 0; }
+.wside .portal li { margin: 0 0 5px; }
+.wside .portal li.on > a { color: var(--wk-ink); font-weight: 600; }
+.wiki .mainc { min-width: 0; padding: 0 22px 0 6px; }
+.wiki .head { display: flex; justify-content: flex-end; padding: 10px 0 8px; max-width: 1060px; }
+.wiki .search { display: flex; width: 380px; max-width: 100%; }
+.wiki .search input { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 5px 9px; border: 1px solid var(--wk-rule); border-right: 0; border-radius: 2px 0 0 2px; background: var(--wk-paper); color: var(--wk-ink); }
+.wiki .search button { font: inherit; font-size: 14px; padding: 4px 12px; border: 1px solid var(--wk-rule); border-radius: 0 2px 2px 0; background: var(--wk-box); color: var(--wk-ink); cursor: pointer; }
+/* page tabs */
+.wiki .tabs { display: flex; justify-content: space-between; align-items: flex-end; font-size: 13.5px; max-width: 1060px; }
+.wiki .tabs ul { list-style: none; display: flex; margin: 0; padding: 0; }
+.wiki .tabs .tab { margin-right: 2px; }
+.wiki .tabs-r .tab { margin: 0 0 0 2px; }
+.wiki .tabs .tab a { display: block; padding: 6px 12px 5px; background: var(--wk-tab); border: 1px solid var(--wk-rule); border-bottom: 0; color: var(--wk-link); position: relative; top: 1px; }
+.wiki .tabs .tab.on a { background: var(--wk-paper); color: var(--wk-ink); font-weight: 600; }
+.wiki .tabs .tab.empty a { color: var(--wk-faint); }
+.wiki .tabs .n { color: var(--wk-faint); font-weight: 400; }
+/* the article column */
+.wiki .content { background: var(--wk-paper); border: 1px solid var(--wk-rule); padding: 18px 28px 26px; max-width: 1060px; }
+.wiki .content::after { content: ""; display: block; clear: both; }
+.wiki h1.title { font: 400 30px/1.25 var(--wk-serif); margin: 0 0 4px; padding-bottom: 4px; border-bottom: 1px solid var(--wk-rule); overflow-wrap: anywhere; }
+.wiki h1.mp-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.wiki .sub { color: var(--wk-quiet); font-size: 13.5px; margin: 2px 0 6px; }
+.wiki .body { margin-top: 12px; }
+.wiki .body p, .wiki .body ul, .wiki .body ol { max-width: 46em; }
+.wiki .body h2 { font: 400 23px/1.3 var(--wk-serif); margin: 26px 0 8px; padding-bottom: 3px; border-bottom: 1px solid var(--wk-rule); overflow: hidden; }
+.wiki .body h3 { font: 700 16px/1.4 var(--wk-sans); margin: 18px 0 6px; }
+.wiki .body p { margin: 0 0 10px; }
+.wiki .opening p:first-child { margin-top: 0; }
+.wiki .lack { color: var(--wk-quiet); font-style: italic; }
+.wiki .q { color: var(--wk-faint); font-size: 92%; }
+.wiki .sep { color: var(--wk-faint); }
+.wiki .n { color: var(--wk-faint); font-weight: 400; }
+.wiki ul.tl { margin: 0 0 10px; padding-left: 1.4em; }
+.wiki ul.tl li { margin: 0 0 3px; }
+.wiki code, .wiki pre { font-family: var(--wk-mono); font-size: 13px; }
+.wiki code.path { overflow-wrap: anywhere; background: var(--wk-box); border: 1px solid var(--wk-rule2); padding: 1px 5px; border-radius: 2px; }
+.wiki pre.code { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--wk-box); border: 1px solid var(--wk-rule2); padding: 8px 10px; margin: 0 0 10px; max-width: 46em; }
+.wiki .open { color: var(--wk-open); font-weight: 600; }
+.wiki .st { white-space: nowrap; color: var(--wk-quiet); font-size: 92%; }
+.wiki .mk { vertical-align: -1px; margin-right: 3px; }
+.wiki .mk .m-line { fill: none; stroke: var(--wk-mark); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.wiki .mk .m-fill { fill: var(--wk-mark); }
+.wiki .mk .m-ring { fill: none; stroke: var(--wk-mark); stroke-width: 1.3; }
+.wiki .mk-objected .m-line { stroke: var(--wk-obj); }
+.wiki .mk-objected .m-fill { fill: var(--wk-obj); }
+/* the box of facts */
+.wiki table.infobox { float: right; clear: right; width: 290px; margin: 0 0 14px 22px; border: 1px solid var(--wk-rule); background: var(--wk-box); border-collapse: collapse; font-size: 13.5px; line-height: 1.45; }
+.wiki table.infobox caption { font: 700 14.5px/1.4 var(--wk-sans); padding: 7px 8px; background: var(--wk-rule2); border: 1px solid var(--wk-rule); border-bottom: 0; text-align: center; caption-side: top; }
+.wiki table.infobox th { text-align: left; vertical-align: top; padding: 5px 8px; white-space: nowrap; font-weight: 600; border-top: 1px solid var(--wk-rule2); }
+.wiki table.infobox td { vertical-align: top; padding: 5px 8px; border-top: 1px solid var(--wk-rule2); overflow-wrap: anywhere; }
+.wiki table.infobox code.path { word-break: break-all; }
+/* contents */
+.wiki .toc { display: inline-block; border: 1px solid var(--wk-rule); background: var(--wk-box); padding: 8px 14px 8px 12px; margin: 6px 0 8px; font-size: 13.5px; line-height: 1.5; max-width: 30em; }
+.wiki .toct { font-weight: 700; text-align: center; margin-bottom: 4px; }
+.wiki .toc ol { list-style: none; margin: 0; padding: 0; }
+.wiki .toc ol ol { padding-left: 1.6em; }
+.wiki .toc .tn { color: var(--wk-ink); margin-right: 3px; }
+/* lists of pieces and things in place */
+.wiki ul.items { margin: 0 0 10px; padding-left: 1.4em; }
+.wiki ul.items li { margin: 0 0 5px; }
+.wiki ul.cols { columns: 3 15em; column-gap: 2em; }
+.wiki ul.cols li { break-inside: avoid; }
+.wiki .inplace { margin: 0 0 14px; max-width: 46em; }
+.wiki .inplace .iph { font-weight: 600; margin-bottom: 2px; }
+.wiki .inplace .iph .st { font-weight: 400; margin-left: 4px; }
+.wiki .inplace p { margin-bottom: 6px; }
+.wiki .inplace .src { font-size: 13px; }
+.wiki .qtext { margin-bottom: 8px; }
+.wiki .qtext p { font-style: italic; }
+.wiki p.more { margin: 4px 0 12px; }
+.wiki ul.entries { list-style: none; padding: 0; margin: 0 0 10px; max-width: 46em; }
+.wiki ul.entries > li { margin: 0 0 10px; padding-left: 0; }
+.wiki li.dated { display: flex; gap: 10px; }
+.wiki li.dated .dl { flex: 0 0 auto; font-size: 13px; padding-top: 1px; white-space: nowrap; min-width: 9.6em; }
+.wiki li.dated .et { flex: 1 1 auto; min-width: 0; }
+.wiki li.dated .et p:last-child, .wiki li.dated .et ul:last-child { margin-bottom: 0; }
+.wiki .dmade { margin: 2px 0 0 1em; }
+.wiki .dmade .lbl { color: var(--wk-faint); }
+.wiki p.headline { font-weight: 600; }
+.wiki .tag { display: inline-block; font-size: 12px; line-height: 1.3; padding: 0 6px; margin-left: 6px; border: 1px solid var(--wk-mark); color: var(--wk-mark); border-radius: 2px; vertical-align: 1px; }
+/* discussion */
+.wiki .entry { max-width: 46em; }
+.wiki .emeta { color: var(--wk-quiet); font-size: 13.5px; margin: -2px 0 8px; }
+.wiki .emeta b { color: var(--wk-ink); }
+/* history */
+.wiki ul.hist { list-style: none; padding: 0; margin: 0; max-width: 56em; }
+.wiki ul.hist li.hv { padding: 7px 0; border-bottom: 1px solid var(--wk-rule2); }
+.wiki .ht { color: var(--wk-quiet); font-variant-numeric: tabular-nums; margin-right: 6px; }
+.wiki .hw { font-weight: 600; }
+.wiki .diff { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 4px; font-size: 14px; }
+.wiki .diff.one { grid-template-columns: 1fr; }
+.wiki .diff .was { background: var(--wk-was); border-left: 3px solid var(--wk-was-b); padding: 6px 10px; }
+.wiki .diff .now { background: var(--wk-now); border-left: 3px solid var(--wk-now-b); padding: 6px 10px; }
+.wiki .diff p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.wiki .diff del { text-decoration: none; background: var(--wk-del); border-radius: 2px; }
+.wiki .diff ins { text-decoration: none; background: var(--wk-ins); border-radius: 2px; }
+.wiki .dlb { font-size: 12px; color: var(--wk-quiet); font-weight: 600; margin-bottom: 2px; }
+/* recent changes, search, categories */
+.wiki .countline { color: var(--wk-quiet); }
+.wiki h2.day { font: 700 15px/1.4 var(--wk-sans) !important; border: 0 !important; margin: 18px 0 4px !important; }
+.wiki ul.changes, .wiki ul.mrc { list-style: none; padding: 0; margin: 0; }
+.wiki ul.changes li, .wiki ul.mrc li { margin: 0 0 3px; padding-left: 1.2em; text-indent: -1.2em; }
+.wiki ul.changes .ht { display: inline-block; min-width: 3em; text-indent: 0; }
+.wiki .morebtn { font: inherit; font-size: 14px; padding: 4px 12px; border: 1px solid var(--wk-rule); background: var(--wk-box); color: var(--wk-ink); border-radius: 2px; cursor: pointer; }
+.wiki ul.results { list-style: none; padding: 0; margin: 0; max-width: 52em; }
+.wiki ul.results li { margin: 0 0 12px; }
+.wiki .rn { font-size: 16px; }
+.wiki .rline { font-size: 14px; color: var(--wk-quiet); }
+.wiki .rline b { color: var(--wk-ink); background: var(--wk-hl); font-weight: 600; }
+.wiki .catlist { columns: 3 16em; column-gap: 2em; }
+.wiki .lgrp { break-inside: avoid-column; }
+.wiki .lgrp h3 { margin: 10px 0 2px !important; font-size: 15px !important; }
+.wiki .lgrp ul { list-style: none; margin: 0; padding: 0; }
+.wiki .lgrp li { margin: 0 0 3px; font-size: 14px; overflow-wrap: anywhere; }
+.wiki ul.cats li { margin-bottom: 4px; }
+.wiki .catlinks { clear: both; margin-top: 26px; border: 1px solid var(--wk-rule); background: var(--wk-box); padding: 6px 10px; font-size: 13.5px; }
+.wiki .catlinks .cl { font-weight: 600; }
+.wiki .catlinks ul { display: inline; list-style: none; margin: 0; padding: 0; }
+.wiki .catlinks li { display: inline; }
+.wiki .catlinks li + li::before { content: " | "; color: var(--wk-faint); }
+.wiki .foot { font-size: 12.5px; color: var(--wk-quiet); padding: 10px 2px 30px; max-width: 1060px; }
+/* the main page */
+.wiki .mp-top { border: 1px solid var(--wk-rule); background: var(--wk-box); padding: 14px 20px 6px; margin-bottom: 18px; }
+.wiki .mp-name { font: 400 28px/1.25 var(--wk-serif); margin-bottom: 8px; }
+.wiki .mp-name a { color: var(--wk-ink); }
+.wiki .mp-charter p { max-width: none; }
+.wiki .mp-cols { display: flex; gap: 22px; align-items: flex-start; }
+.wiki .mp-main { flex: 1 1 60%; min-width: 0; }
+.wiki .mp-side { flex: 1 1 38%; min-width: 0; }
+.wiki .body h2.mph { margin-top: 0; font-size: 20px; }
+.wiki .mp-box { border: 1px solid var(--wk-rule); padding: 10px 14px 6px; margin-bottom: 16px; }
+.wiki .mp-needs { border-color: var(--wk-open); }
+.wiki .mp-needs h2.mph { color: var(--wk-open); }
+.wiki .pkg { margin: 0 0 16px; padding-bottom: 12px; border-bottom: 1px solid var(--wk-rule2); }
+.wiki .pkg h3 { font: 400 18px/1.35 var(--wk-serif) !important; margin: 0 0 1px !important; }
+.wiki .pkq { color: var(--wk-faint); font-size: 13px; margin-bottom: 4px; }
+.wiki .pkg p { margin-bottom: 6px; }
+.wiki .pkc { color: var(--wk-quiet); font-size: 13px; }
+.wiki ul.needs { list-style: none; padding: 0; margin: 0; }
+.wiki ul.needs li { margin: 0 0 9px; line-height: 1.45; }
+.wiki ul.needs .q { font-size: 12.5px; }
+.wiki ul.mrc li { font-size: 13.5px; line-height: 1.45; margin-bottom: 6px; }
+/* narrow windows (round 12's 900 px and 620 px, plus the 20 px of the app's wider sidebar) */
+@media (max-width: 920px) {
+  .wiki .mainc { padding: 0 10px; }
+  .wiki .head { justify-content: stretch; }
+  .wiki .search { width: 100%; }
+  .wiki .content { padding: 14px 16px 22px; }
+  .wiki .mp-cols { display: block; }
+  .wiki table.infobox { width: 250px; margin-left: 14px; }
+}
+@media (max-width: 640px) {
+  .wiki table.infobox { float: none; width: 100%; margin: 0 0 14px; }
+  .wiki .diff { grid-template-columns: 1fr; }
+}
+
+/* ---------- what the Wiki adds for the record's own parts ---------- */
+.wiki .wtext p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.wiki .body .card { font-size: 14.5px; max-width: 46em; color: var(--ink); background: none; }
+.wiki .wrep h1 { font: 600 19px/1.35 var(--wk-sans); margin: 4px 0 10px; color: var(--wk-ink); }
+.wiki .wrep .lead { color: var(--wk-ink); }
+.wiki .wrep h3 { font: 700 15px/1.4 var(--wk-sans); margin: 16px 0 4px; color: var(--wk-ink); text-transform: none; letter-spacing: 0; }
+.wiki .wrep .rs h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--wk-quiet); }
+.wiki .wrep ul.bl, .wiki .wrep ul.upd { margin: 2px 0 6px; padding-left: 18px; }
+.wiki .wrep ul.bl li { margin: 0 0 9px; }
+.wiki .wrep .stm, .wiki .wrep .stm p { display: inline; margin: 0; }
+.wiki .wrep .bm { white-space: nowrap; font-size: 12.5px; margin-left: 4px; color: var(--wk-quiet); }
+.wiki .wrep .bm a.sd { color: inherit; }
+.wiki .wrep ul.upd .ut { color: var(--wk-quiet); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.wiki .fig { margin: 6px 0 12px; }
+.wiki .fig img { display: block; max-width: 100%; max-height: 520px; border: 1px solid var(--wk-rule); border-radius: 2px; background: #ffffff; }
+.wiki .fig figcaption { font-size: 13px; color: var(--wk-quiet); margin-top: 4px; }
+.wiki .nofig { color: var(--wk-quiet); font-style: italic; }
+.wiki .wopts .od { margin: 6px 0 10px; }
+.wiki .wq { margin: 0 0 14px; }
+.wiki .wq h3 { margin-top: 12px; }
+.wiki .st-objected { color: var(--wk-obj); }
+.wiki .hch { font-size: 14px; color: var(--wk-quiet); margin: 4px 0 2px; }
+.wiki .hn { color: var(--wk-quiet); }
+.wiki ul.hist .who { font-weight: 600; }
+.wiki ul.hist .pn { font-style: italic; }
+.wiki p.more { margin: 4px 0 12px; }
+.wiki .catlinks li { color: var(--wk-ink); }
+/* "Show on the graph" at the right of an article's title, quiet */
+.wiki .tool { float: right; margin: 12px 0 0 16px; font-size: 13px; line-height: 1.4; }
+.wiki .tool a { color: var(--wk-quiet); text-decoration: underline; text-decoration-color: var(--wk-rule); }
+.wiki .tool a:hover { color: var(--wk-link); }
+/* "Open as page" in the Graph's pane, quiet, above its content (the page's colours: it is drawn outside the Wiki) */
+.opage { float: right; margin: 0 0 4px 12px; font-size: 12px; line-height: 1.4; position: relative; z-index: 1; }
+.opage a { color: var(--mute); text-decoration: underline; text-decoration-color: var(--line2); }
+.opage a:hover { color: var(--acc); }
+/* a phone: the Wiki's left column goes above the page (shell.css); its lists run on as lines, and the page tabs wrap */
+@media (max-width: 640px) {
+  .wside { padding: 0 2px; }
+  .wside .portal { margin: 0 0 6px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+  .wside .portal h3 { border: 0; margin: 0; padding: 0; }
+  .wside .portal ul { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+  .wside .portal li { margin: 0; }
+  .wiki .mainc { padding: 0 6px; }
+  .wiki .tabs { flex-wrap: wrap; justify-content: flex-start; gap: 4px 0; }
+  .wiki .tabs .tab a { padding: 5px 8px 4px; }
+  .wiki .tabs-r { margin-left: auto; }
+  .wiki .content { padding: 12px 12px 20px; }
+  .wiki h1.title { font-size: 25px; }
+  .wiki .tool { float: none; margin: 0 0 4px; }
+}

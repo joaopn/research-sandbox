@@ -13,12 +13,15 @@
        name: 'sessions',          // the first part of its addresses, and its tab's key
        label: 'Sessions',         // its tab's word
        style: 'sessions.css',     // (may be left out) a style sheet of this folder the view needs
+       side: 'Filters',           // (may be left out) the name of its left column, read by a screen reader (SIDE_LABEL)
        draw: function (route, changed) {
          return { main: '<html of the view area>', side: '<html of the left column, or empty>',
                   steps: [{ label: 'Sessions', href: '#sessions' }, ...] };   // the path after "Home"
        },
        act: function (a, x, el) { ...; return true; },  // (may be left out) true: draw again
-       after: function (route) { ... }                   // (may be left out) called after each of its draws
+       after: function (route) { ... },                  // (may be left out) called after each of its draws
+       piece: function (route) { ... },                  // (may be left out) the piece of the record it shows now, or ''
+       tab: function (left) { ... }                      // (may be left out) where its tab's link goes, or '' (below)
      });
    draw may also give pane: '<html>' (a column at the right of the view area, present only while a draw gives one; under
    the view area on a narrow page) and box: '<html>' (one box over the dimmed page, present only while a draw gives
@@ -40,7 +43,10 @@
    status line (as the record's own reads do) and rejects. What the page finds in the record and cannot read (a
    value that does not parse) is said with SHELL.notice(line): once, kept in the status line while no read fails.
    The tabs are in the order the views registered. A view registered under a name already taken replaces the
-   earlier one in its place.
+   earlier one in its place. A tab's link goes to its view's last address; a view that gives tab(left) may name
+   another one, given the view being left: left = {view: its name, piece: what its piece(route) says it shows ('' when
+   it says nothing)}. tab answers an address (without the #) or '' for the last one. This is how one current piece is
+   carried between the Graph and the Wiki: each says which piece it shows, and each sends its tab to that piece.
 
    At the right of the bar, once the record is read, two doors: "Needs you" with the number of open decisions and
    "Waiting" with the number of sessions that wait, each a link to the Graph (#graph/needs, #graph/waiting), whose pane
@@ -70,6 +76,7 @@ var SHELL = (function () {
      once. */
   var LOOK_MS = 2000;
   var STEP_CUT = 48;   // characters of a step's name in the path: four steps still fit the bar at 1366 px
+  var SIDE_LABEL = 'Filters';   // the left column's name when its view gives none
   var VIEWS = {}, ORDER = [], LASTADDR = {}, SHOWN = {}, DRAWN = '', STATUS = '', NOTICES = [], CONFIRM = '';
 
   /* what the page says when a read fails: one quiet line under the bar, never a dialog */
@@ -109,7 +116,7 @@ var SHELL = (function () {
     return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="logo.svg" alt="" width="36" height="36"></a>' +
       '<nav class="tabs" id="tabs" aria-label="Views"></nav><div class="bdoors" id="doors"></div><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
       '<div class="status" id="status" role="status"></div>' +
-      '<div class="cols" id="cols"><nav class="left" id="side" aria-label="Filters"></nav><main class="mid"><div class="tabview" id="view"></div></main>' +
+      '<div class="cols" id="cols"><nav class="left" id="side" aria-label="' + SIDE_LABEL + '"></nav><main class="mid"><div class="tabview" id="view"></div></main>' +
       '<aside class="pane" id="pane" aria-label="What is selected"></aside></div><div id="box"></div>';
   }
   /* the size of the view area, as 'width x height' ('' before it is laid out): a view with an after hook is drawn
@@ -117,9 +124,10 @@ var SHELL = (function () {
   function viewSize() { var e = $('view'); return e && e.clientWidth ? e.clientWidth + 'x' + e.clientHeight : ''; }
   var SIZE = '';
   function tabsHTML(r) {
+    var cur = VIEWS[r.view], ok = DB.loaded(), left = { view: r.view, piece: ok && cur && cur.piece ? cur.piece(r) || '' : '' };
     return ORDER.map(function (n) {
-      var on = r.view === n;
-      return '<a class="tab' + (on ? ' on' : '') + '" href="#' + esc(LASTADDR[n] || n) + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(VIEWS[n].label) + '</a>';
+      var on = r.view === n, to = !on && ok && VIEWS[n].tab ? VIEWS[n].tab(left) || '' : '';
+      return '<a class="tab' + (on ? ' on' : '') + '" href="#' + esc(to || LASTADDR[n] || n) + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(VIEWS[n].label) + '</a>';
     }).join('');
   }
   /* the two doors, with their counts (a count of zero shown as a number too); '' until the record is read */
@@ -161,6 +169,7 @@ var SHELL = (function () {
     if (cols) cols.className = 'cols' + (out.pane ? ' haspane' : '');   // before the view is laid out: the pane takes its column
     var area = set('view', out.main || '');
     set('side', out.side || '');
+    var sd = $('side'); if (sd && sd.setAttribute) sd.setAttribute('aria-label', (v && v.side) || SIDE_LABEL);
     set('pane', out.pane || '');
     set('box', out.box ? '<div class="ovl" data-a="closebox" data-self="1">' + out.box + '</div>' : '');
     set('path', pathHTML(out.steps)); fitPath();

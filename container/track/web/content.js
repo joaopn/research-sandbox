@@ -6,9 +6,11 @@
      para(text, cls)                 text as paragraphs (a blank line parts two)
      foldText(text, ui, key, cls)    a long text: its beginning and "Show all"; ui = {open: {key: true}} says which
                                      folds of a place are open. The button is data-a="tog" data-x="<key>": the view's
-                                     act() turns ui.open[key] on or off and draws again.
+                                     act() turns ui.open[key] on or off and draws again. With ui.whole (the Wiki) or
+                                     ui.page a text is always whole, with no button.
      isOpen(ui, key)                 whether a fold is open
-     names(html, keep), plain(text)  the handles (w12) in a text shown as their pieces' names (below)
+     names(html, keep), plain(text)  the handles (w12) in a text shown as their pieces' names (below); HANDLE, the
+                                     pattern of a handle in a text (global: read it with replace or match)
      unhandle(text, handle)          a sentence of the service for the status line: the handle the page sent, and
                                      every other handle, as its piece's name (below)
      cap, plural, bytes              a word with a capital, a word's plural, a size in bytes in words
@@ -16,8 +18,14 @@
      whoName(id)                     what a line calls a worker: its name (what it was asked, cut; "You" for the user)
      sessionAddress(id)              the address of a session's or a helper's record in the Sessions view, or ''
      mark(m), standingHTML(id)       the drawing of a state (checked, objected, ...); a finding's standing in words
-     actionHTML(events)              one line in words for the events of one action (the same worker, the same piece,
-                                     the same verb, one after the other): who, what, which piece and the fields
+     actions(events)                 the events (in time order) as actions: one list per action, oldest first (below)
+     actionHTML(events, who, pn)     one line in words for the events of one action (the same worker, the same piece,
+                                     the same verb, one after the other): who, what, which piece and the fields; who,
+                                     when given, is the HTML of who did it (else the worker's name, plain); pn, when
+                                     given, the HTML of the piece's name ('' leaves it out: a line on its own page)
+     fieldWord(field), VALUED        how a line names a field; the fields named with their value (state, level, ...)
+     optionsHTML(id, ui)             a decision's options: each its text, cost and what it would change, the
+                                     recommended and the chosen marked (as its card draws them)
      card(id, ui)                    everything about one piece or worker, read-only: what an opened line or row shows.
                                      ui = {open: {key: true}, key, sel, page, more}: key is the place (tl:<event>,
                                      tb:<piece>, pane:<id>); every fold of the card has a key that starts with it, so
@@ -26,11 +34,13 @@
                                      pane: a question's findings, a package's sessions), put before its relations.
                                      acts(id, ui), when given, is asked for what goes under the piece's text (the
                                      Graph's pane: a finding's Raise or Lower, a question's Close and Drop).
-     go(id, ui, inner, cls)          a name that carries what it names: a link to that thing on the Graph. The view
-                                     decides how it goes there: with ui.sel, as the action "sel <id>" (the Graph selects
-                                     it in place), else as the address #graph/<id> (another tab goes to the Graph,
-                                     which selects it). With ui.page (a page saved to a file) or no ui, a name is plain
-                                     text: no link and no action.
+     go(id, ui, inner, cls)          a name that carries what it names: the one place a name gets its link. With
+                                     ui.sel (the Graph's pane, its lists and the decision's drawing) it selects the
+                                     thing on the Graph in place: the action "sel <id>", with the address #graph/<id>.
+                                     Otherwise a piece of the record goes to its article in the Wiki (#wiki/<id>), and
+                                     a session, a helper or a run (a worker: no page of its own) to the Graph, which
+                                     selects it (#graph/<id>). With ui.page (a page saved to a file) or no ui, a name is
+                                     plain text: no link and no action.
      text(t, ui, k, cls), key(ui, k) a long text of a card, folded in its place, its handles as names; a fold's key
      updateHTML(event)               a report's update line, drawn from its event
    With ui.page every fold is open and shows no button: a page with no script cannot open one.
@@ -51,7 +61,7 @@ var CONTENT = (function () {
   var KEEP = 600;       // characters shown while folded: the first paragraphs, about a third of a screen
   function foldText(text, ui, key, cls) {
     text = String(text || '');
-    if (text.length <= FOLD_AT || (ui && ui.page)) return para(text, cls);
+    if (text.length <= FOLD_AT || (ui && (ui.page || ui.whole))) return para(text, cls);
     var open = isOpen(ui, key), btn = '<div class="tfold"><button type="button" class="act quiet" data-a="tog" data-x="' + esc(key) + '" aria-expanded="' + open + '">' + (open ? 'Show less' : 'Show all') + '</button></div>';
     if (open) return para(text, cls) + btn;
     var ps = text.split(/\n{2,}/).filter(function (p) { return p.trim(); }), head = [], n = 0;
@@ -74,13 +84,14 @@ var CONTENT = (function () {
   /* names(html, keep, ui): html is escaped text, with tags of the page's own; the handles in its text (never inside a
      tag) become their pieces' names, or, keep on, stay and have the name after them. Escaping turns only & < > " '
      into entities, and a handle may stand beside each of them alike, so reading the escaped text finds the same
-     handles as reading the text. In a card's place (ui given, not a saved page) a name is a link to its piece (go). */
+     handles as reading the text. In a card's place (ui given, not a saved page) a name is a link to its piece (go),
+     the handles in the name itself read as names too. */
   function names(html, keep, ui) {
     return html.split(/(<[^>]*>)/).map(function (part, i) {
       if (i % 2) return part;
       return part.replace(HANDLE, function (h) {
         var p = DB.byHandle(h); if (!p) return h;
-        var chip = linking(ui) ? go(p.id, ui, esc(p.name), 'ref' + (keep ? ' after' : ''), p.kind || p.type) :
+        var chip = linking(ui) ? go(p.id, ui, esc(nameOf(p, {})), 'ref' + (keep ? ' after' : ''), p.kind || p.type) :
           '<span class="ref' + (keep ? ' after' : '') + '" title="' + esc(p.kind || p.type) + '">' + esc(p.name) + '</span>';
         return keep ? h + chip : chip;
       });
@@ -92,12 +103,19 @@ var CONTENT = (function () {
   function go(id, ui, inner, cls, tip) {
     var t = tip ? ' title="' + esc(tip) + '"' : '';
     if (!linking(ui) || !id) return '<span' + (cls ? ' class="' + cls + '"' : '') + t + '>' + inner + '</span>';
-    return '<a' + (cls ? ' class="' + cls + '"' : '') + ' href="#graph/' + esc(id) + '"' + (ui.sel ? ' data-a="sel" data-x="' + esc(id) + '"' : '') + t + '>' + inner + '</a>';
+    var to = ui.sel || !DB.work(id) ? 'graph' : 'wiki';   // on the Graph it selects; elsewhere a piece has its article, a worker its place on the Graph
+    return '<a' + (cls ? ' class="' + cls + '"' : '') + ' href="#' + to + '/' + esc(id) + '"' + (ui.sel ? ' data-a="sel" data-x="' + esc(id) + '"' : '') + t + '>' + inner + '</a>';
   }
   /* plain(text): the same replacement as text, no markup: each handle that names a piece becomes the piece's name. For
      what cannot hold a chip: a title, the record's heading, a step of the path, the link to a helper's session. */
   function plain(t) {
-    return String(t || '').replace(HANDLE, function (h) { var p = DB.byHandle(h); return p ? p.name : h; });
+    return String(t || '').replace(HANDLE, function (h) { var p = DB.byHandle(h); return p ? nameOf(p, {}) : h; });
+  }
+  /* a piece's name, the handles in it as their pieces' names too (a name that names a piece by its handle); a piece
+     met again on the way (names that name each other) is named by its own name as it is */
+  function nameOf(p, seen) {
+    seen[p.id] = 1;
+    return String(p.name).replace(HANDLE, function (h) { var q = DB.byHandle(h); return !q ? h : seen[q.id] ? q.name : nameOf(q, seen); });
   }
 
   /* unhandle(text, handle): a sentence the service answered to a button's words, as the status line shows it. The
@@ -163,6 +181,38 @@ var CONTENT = (function () {
     return '<span class="st st-' + esc(st.replace(/ /g, '-')) + '">' + mark(markOf(id)) + esc(st) + '</span>';
   }
 
+  /* ---------- the events as actions (the Timeline's lines, a piece's History in the Wiki) ---------- */
+  /* How far apart, at most, two events of one action are, in milliseconds. The service writes an action's events in
+     one transaction, one after the other. Measured on two records made by real sessions (Claude Code, pi) and on a
+     scripted one: the events of one call followed each other within 0.08 ms in the real sessions' records, within
+     0.26 ms in the scripted one; two calls of an agent are a process start (of rs-track) apart, and the closest two
+     calls of the real sessions came 1.2 s apart; a script posting calls straight to the service, with no process
+     start between them, came 1.4 ms apart. Ten milliseconds leaves room for a loaded machine, where the scheduler or
+     a pause of the service's interpreter can put a few milliseconds between two statements of one transaction, and
+     is far below a process start, so two calls of an agent are never one line. At half the value an action on a
+     loaded machine can read as two lines, each of them true; at ten times (100 ms) two calls of a fast script could
+     read as one. Calls a script posts straight to the service a few milliseconds apart read as one line when they
+     are the same verb on the same piece, its time still right to the minute. An action whose events fall on both
+     sides of local midnight is one line under the earlier day. */
+  var ACTION_MS = 10;
+  /* a time of the record (yyyy-mm-ddThh:mm:ss.ffffffZ) in milliseconds, its microseconds kept */
+  function ms(at) { var m = /^(.*?)(\.\d+)?Z$/.exec(at); return m ? Date.parse(m[1] + 'Z') + (m[2] ? +m[2] * 1000 : 0) : NaN; }   // a time of another shape: its event is a line of its own
+  /* One line per action: events are one line when they are by the same worker, on the same piece, with the same
+     verb, their numbers follow each other in the record, and each is within ACTION_MS of the one before it; every
+     event is in exactly one line. evs: the events, in time order. Returns the lines oldest first, each a list of its
+     events oldest first. The events of one action are all on one piece, so the actions of a piece's own events are
+     the lines of the whole record that are about it.
+     Reading one line per event instead is: return evs.map(function (e) { return [e]; }). */
+  function actions(evs) {
+    var out = [], cur = null, last = null;
+    evs.forEach(function (e) {
+      if (last && last.actor_id === e.actor_id && last.work_id === e.work_id && last.verb === e.verb && e.id === last.id + 1 && ms(e.at) - ms(last.at) <= ACTION_MS) cur.push(e);
+      else { cur = [e]; out.push(cur); }
+      last = e;
+    });
+    return out;
+  }
+
   /* ---------- an action in words ---------- */
   /* The verbs the service writes: w, the verb's past form, before the piece's name; tail, words after it; own, the
      fields the verb itself changes, with the value it sets ('*': any), which the line does not name again; of, a verb
@@ -215,17 +265,22 @@ var CONTENT = (function () {
     return word;
   }
   function pieceName(id) { return id && DB.row(id) ? '<span class="pn">' + esc(plain(DB.name(id))) + '</span>' : '<span class="pn">a piece no longer in the record</span>'; }
-  function actionHTML(evs) {
-    var e = evs[0], vb = VERBS[e.verb];
-    var h = '<span class="who">' + esc(whoName(e.actor_id)) + '</span> ';
+  /* pn, when given, is the HTML that names the line's piece (the Wiki: a link to its article); '' leaves the name out,
+     for a line on the piece's own page: "raised it", "amended the hedge", "gave the re-run command" */
+  function actionHTML(evs, who, pn) {
+    var e = evs[0], vb = VERBS[e.verb], own = pn === '';
+    if (pn === undefined) pn = pieceName(e.work_id);
+    var it = own ? 'it' : pn;
+    var h = '<span class="who">' + (who === undefined ? esc(whoName(e.actor_id)) : who) + '</span> ';
     if (!vb) {   // a verb this page does not know: as the event has it, with its field
-      return h + '<span class="vb">' + esc(e.verb) + '</span> ' + pieceName(e.work_id) +
+      return h + '<span class="vb">' + esc(e.verb) + '</span> ' + it +
         evs.filter(function (x) { return x.field; }).map(function (x) { return ' <span class="vb">(' + esc(x.field) + ')</span>'; }).join('');
     }
     var fs = [], seen = {};
     evs.forEach(function (x) { var p = vb.link ? '' : fieldPhrase(x, vb); if (p && !seen[p]) { seen[p] = 1; fs.push(p); } });
-    if (vb.of && fs.length === 1 && !VALUED[e.field]) return h + '<span class="vb">' + esc(vb.w) + ' the ' + fs[0] + ' of</span> ' + pieceName(e.work_id);
-    h += '<span class="vb">' + esc(vb.w) + '</span> ' + pieceName(e.work_id) + (vb.tail ? ' <span class="vb">' + esc(vb.tail) + '</span>' : '');
+    if (vb.of && fs.length === 1 && !VALUED[e.field]) return h + '<span class="vb">' + esc(vb.w) + ' the ' + fs[0] + (own ? '</span>' : ' of</span> ' + pn);
+    if (own && / of$/.test(vb.w)) h += '<span class="vb">' + esc(vb.w.replace(/ of$/, '')) + '</span>';   // "gave the re-run command of": on its own page, no "of it"
+    else h += '<span class="vb">' + esc(vb.w) + '</span> ' + it + (vb.tail ? ' <span class="vb">' + esc(vb.tail) + '</span>' : '');
     if (vb.link) h += evs.map(function (x) { return ', <span class="vb">' + esc(x.verb === 'tagged' ? 'with the tag' : x.field || 'with') + '</span> ' + pieceName(x.other_id); }).join('');
     if (vb.about) { var os = []; evs.forEach(function (x) { if (x.other_id && os.indexOf(x.other_id) < 0) os.push(x.other_id); }); if (os.length) h += ' <span class="vb">about</span> ' + os.map(pieceName).join(', '); }
     if (fs.length) h += ': <span class="fl">' + fs.join(', ') + '</span>';
@@ -272,12 +327,15 @@ var CONTENT = (function () {
     return bits.length ? '<div class="ctx">' + bits.join(' <span class="sep">›</span> ') + '</div>' : '';
   }
   function decisionHTML(id, d, ui) {
-    var os = Array.isArray(d.options) ? d.options : [], chosen = Array.isArray(d.chosen) ? d.chosen : [], h = '';
+    var os = Array.isArray(d.options) ? d.options : [], h = '';
     if (!os.length) return '';
     var ans = DB.eventsOf(id).filter(function (e) { return e.verb === 'answered'; }).pop();
     if (DB.state(id) !== 'open' && ans) h += '<p class="rec">' + mark('checked') + esc(whoName(ans.actor_id)) + ' answered, ' + esc(when(ans.at)) + '.' + (ans.note ? ' ' + line(ans.note, ui) : '') + '</p>';
-    h += '<h3>Options</h3>';
-    return h + os.map(function (o, i) {
+    return h + '<h3>Options</h3>' + optionsHTML(id, ui);
+  }
+  function optionsHTML(id, ui) {
+    var d = DB.data(id), os = Array.isArray(d.options) ? d.options : [], chosen = Array.isArray(d.chosen) ? d.chosen : [];
+    return os.map(function (o, i) {
       var n = i + 1, isRec = d.recommended === n, isChosen = chosen.indexOf(n) >= 0;
       var ch = (o.changes || []).filter(function (x) { return DB.row(x); });
       return '<section class="od' + (isChosen ? ' chosen' : '') + '"><div class="odh"><span class="onum">' + n + '.</span> <b>' + line(o.text, ui) + '</b>' +
@@ -370,5 +428,7 @@ var CONTENT = (function () {
   return { esc: esc, cut: cut, day: day, hm: hm, isOpen: isOpen, para: para, foldText: foldText, FOLD_AT: FOLD_AT,
     names: names, plain: plain, unhandle: unhandle, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
     sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS, card: card,
-    go: go, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML, tagsHTML: tagsHTML };
+    go: go, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML, tagsHTML: tagsHTML,
+    HANDLE: HANDLE, actions: actions, fieldWord: function (f) { return FIELDWORD[f] || String(f || '').replace(/_/g, ' '); }, VALUED: VALUED,
+    optionsHTML: optionsHTML };
 })();

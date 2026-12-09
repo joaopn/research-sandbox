@@ -10,7 +10,8 @@
    each drawn at its own size and scaled down to fit a narrower column: side by side on a wide page, one above the
    other on a narrow one (timeline.css). The left column is the one the views share (PARTS: Find, the project tree,
    the filter's panel, whose counts count events here); the filter's chips stand above the chart. A name in an opened
-   line's card goes to that thing on the Graph (#graph/<id>, CONTENT.go).
+   line's card goes to the piece's article in the Wiki (#wiki/<id>), or a worker's place on the Graph (#graph/<id>):
+   CONTENT.go.
 
    Address: #timeline. Actions: tl-row <line>, tl-more, tl-day <yyyy-mm-dd>, tl-hour <0-23>, tog <fold key>, the left
    column's (p-...) and the filter's (f-...). A line is keyed by its first event's number. */
@@ -46,36 +47,9 @@
     return 'oth';
   }
 
-  /* How far apart, at most, two events of one action are, in milliseconds. The service writes an action's events in
-     one transaction, one after the other. Measured on two records made by real sessions (Claude Code, pi) and on a
-     scripted one: the events of one call followed each other within 0.08 ms in the real sessions' records, within
-     0.26 ms in the scripted one; two calls of an agent are a process start (of rs-track) apart, and the closest two
-     calls of the real sessions came 1.2 s apart; a script posting calls straight to the service, with no process
-     start between them, came 1.4 ms apart. Ten milliseconds leaves room for a loaded machine, where the scheduler or
-     a pause of the service's interpreter can put a few milliseconds between two statements of one transaction, and
-     is far below a process start, so two calls of an agent are never one line. At half the value an action on a
-     loaded machine can read as two lines, each of them true; at ten times (100 ms) two calls of a fast script could
-     read as one. Calls a script posts straight to the service a few milliseconds apart read as one line when they
-     are the same verb on the same piece, its time still right to the minute. An action whose events fall on both
-     sides of local midnight is one line under the earlier day. */
-  var ACTION_MS = 10;
-  /* a time of the record (yyyy-mm-ddThh:mm:ss.ffffffZ) in milliseconds, its microseconds kept */
-  function ms(at) { var m = /^(.*?)(\.\d+)?Z$/.exec(at); return m ? Date.parse(m[1] + 'Z') + (m[2] ? +m[2] * 1000 : 0) : NaN; }   // a time of another shape: its event is a line of its own
-  /* One line per action: events are one line when they are by the same worker, on the same piece, with the same
-     verb, their numbers follow each other in the record, and each is within ACTION_MS of the one before it; every
-     event is in exactly one line. Made from every event of the record, so the lines do not depend on the filter
-     (the filter keeps or drops events; a line shows those of its events it keeps). evs: every event, in time order.
-     Returns the lines oldest first, each a list of its events oldest first.
-     Reading one line per event instead is: return evs.map(function (e) { return [e]; }). */
-  function lines(evs) {
-    var out = [], cur = null, last = null;
-    evs.forEach(function (e) {
-      if (last && last.actor_id === e.actor_id && last.work_id === e.work_id && last.verb === e.verb && e.id === last.id + 1 && ms(e.at) - ms(last.at) <= ACTION_MS) cur.push(e);
-      else { cur = [e]; out.push(cur); }
-      last = e;
-    });
-    return out;
-  }
+  /* One line per action (CONTENT.actions): made from every event of the record, so the lines do not depend on the
+     filter (the filter keeps or drops events; a line shows those of its events it keeps). */
+  var lines = CONTENT.actions;
 
   var UI = { focus: '', open: {}, folds: {}, win: WIN, stamp: -1 };
 

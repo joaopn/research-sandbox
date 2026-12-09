@@ -1,0 +1,433 @@
+/* wikipages.js: the Wiki's pages of a piece of the record (WPAGES), as HTML strings: its article, its Discussion, its
+   History and What links here. The frame around them, the addresses and the other pages are wiki.js's.
+
+   Every page only reads. The shared parts it draws (a mark, a name, a decision's options, a report's own parts) get
+   the Wiki's ui, UI = {whole: true}: never the buttons' hook (needs, acts), never the Graph's selecting (sel), never a
+   saved page's plain names (page). So with CONTENT.go a piece's name is a link to its article (#wiki/<id>) and a
+   worker's to its place on the Graph (#graph/<id>); every text is whole (no fold, no "Show all"); a text's handles are
+   its pieces' names, as links (CONTENT.names). No text, title or label holds an id or a handle: ids are only in
+   addresses. Its only actions are its own: wk-more <window> (a long list shows more) and wk-sec <section> (the
+   contents list scrolls to a section).
+
+     article(id)          the title's text (the piece's main text, whole), a box of facts at the right, a contents
+                          list when there are TOC_AT sections or more, the sections that have something, per type:
+                          finding, question, decision, report, scope (the project, a package), check, note, reference,
+                          file, tag (any other type: as a note)
+     discussion(id)       a finding's checks, then the notes linked with the piece by "led to" (either way) and the
+                          notes it rests on; "Nothing here." when there is none
+     history(id)          its actions, newest first (CONTENT.actions, the Timeline's lines), CHANGES_WIN at a time:
+                          when, who, what was done (CONTENT.actionHTML, the piece's name left out); a changed text before and after with the changed words marked, a changed
+                          state, level, mark or outcome old → new
+     links(id)            the pieces that link to it, by relation in the words read from its side (DB.readsBack), then
+                          the pieces whose texts name it by its handle
+     counts(id)           {discussion, history, links}: the numbers on its page tabs
+     categories(id)       its categories, [{key, label}]: by type; a finding's level and standing; a note's kind; a
+                          file's kind; its package. A key is its group and the record's own words or id
+                          ("notekind:a reading"): the category pages' addresses encode it.
+     whatIs(id)           what a piece is, in words ("major finding", "check, re-run")
+     last(id)             the time of its newest event ('' when none)
+     canShow(id)          whether the Graph can show it (GRAPH.canShow)
+     wdiff(before, after) the word diff of two texts: [before, after] as HTML, the words only one side has marked
+                          (del, ins); each word escaped, its handles as names, after the diff
+     kept(k, fn)          what fn() gives, kept while the number of events is the same (the other pages' indexes)
+     more(key, words, note) a window's button (wk-more <key>) with a quiet note beside it
+   win: a window's state is given by the frame, {n(key, step) -> how many items it shows; step, when given, is how many
+   it shows first and each press adds (LIST_WIN otherwise)}. */
+var WPAGES = (function () {
+  'use strict';
+  var C = CONTENT, esc = C.esc, plain = C.plain, cap = C.cap;
+  var UI = { whole: true };
+  /* A contents list when an article has three sections or more: the mock's value. With two, the sections are on the
+     first screen; with three, the last starts below it. */
+  var TOC_AT = 3;
+  /* The most items a list of an article, a Discussion or What links here shows before "Show more", and how many more
+     it adds. A tag carried by thousands of pieces, a package of thousands of files, a piece named in hundreds of texts:
+     drawing them all would format thousands of lines at every draw of the page. A hundred lines is about four
+     screens, long enough that most lists of a real record show whole (the pi and Claude Code records hold lists of
+     under fifty); at ten (one screen) a question's findings would already need a press; at a thousand a package of
+     files takes some 100 ms to draw. */
+  var LIST_WIN = 100;
+  /* The word diff fills a table of (words before) x (words after) numbers: its time and memory grow with that
+     product. 250,000 cells (two texts of 500 words each) are about 1 MB and a few milliseconds; a History with
+     twenty such changes still draws in about a tenth of a second. At ten times (2.5 million cells, 10 MB per change)
+     a long text's History would stall the page; at half, texts of some 350 words would lose their marks. A change
+     above it shows the text before and after whole, without marks. */
+  var DIFF_MAX_CELLS = 250000;
+  /* The most lines of changes Recent changes and a piece's History show before "Show earlier changes", and how many
+     more it adds: the mock's value for Recent changes. A History line may hold a text before and after with its words
+     marked, so a piece amended hundreds of times would draw hundreds of diffs at once; a hundred lines is about four
+     screens of plain lines, and some 100 ms of a long text's diffs at the word diff's limit. At ten the latest day's
+     changes of a busy session would already need presses; at a thousand Recent changes formats a thousand lines at
+     every draw of the page. */
+  var CHANGES_WIN = 100;
+
+  /* ---------- indexes: built when a page that needs them is drawn, kept while the number of events is the same ---------- */
+  var IX = { n: -1 };
+  function ix() { var n = DB.rows('event').length; if (IX.n !== n) IX = { n: n }; return IX; }
+  /* what fn() gives, kept under k while the number of events is the same */
+  function kept(k, fn) { var x = ix(); if (x['k:' + k] === undefined) x['k:' + k] = fn(); return x['k:' + k]; }
+  function byTime(ids) { return ids.slice().sort(function (a, b) { var x = DB.when(a), y = DB.when(b); return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0; }); }
+  /* the pieces of a scope, by type, in the order they were recorded */
+  function inScope(scope, type) {
+    var x = ix();
+    if (!x.scope) {
+      var by = Object.create(null);
+      DB.rows('work').forEach(function (p) { if (p.scope_id && p.id !== p.scope_id) { var s = by[p.scope_id] = by[p.scope_id] || Object.create(null); (s[p.type] = s[p.type] || []).push(p.id); } });
+      Object.keys(by).forEach(function (s) { Object.keys(by[s]).forEach(function (t) { by[s][t] = byTime(by[s][t]); }); });
+      x.scope = by;
+    }
+    return (x.scope[scope] && x.scope[scope][type]) || [];
+  }
+  /* the pieces whose texts (name and every text of its data) name a piece by its handle: {piece: [pieces naming it]} */
+  function texts(v, out) {
+    if (typeof v === 'string') out.push(v);
+    else if (Array.isArray(v)) v.forEach(function (u) { texts(u, out); });
+    else if (v && typeof v === 'object') Object.keys(v).forEach(function (k) { texts(v[k], out); });
+    return out;
+  }
+  function namedIn(id) {
+    var x = ix();
+    if (!x.named) {
+      var inn = Object.create(null);
+      DB.rows('work').forEach(function (p) {
+        var seen = Object.create(null);
+        texts([p.name, p.data], []).forEach(function (t) {
+          (String(t).match(C.HANDLE) || []).forEach(function (h) {
+            var q = DB.byHandle(h); if (!q || q.id === p.id || seen[q.id]) return;
+            seen[q.id] = 1; (inn[q.id] = inn[q.id] || []).push(p.id);
+          });
+        });
+      });
+      x.named = inn;
+    }
+    return x.named[id] || [];
+  }
+  /* a piece's actions, oldest first */
+  function acts(id) { var x = ix(); x.acts = x.acts || Object.create(null); return x.acts[id] || (x.acts[id] = C.actions(DB.eventsOf(id))); }
+  function last(id) { var es = DB.eventsOf(id); return es.length ? es[es.length - 1].at : ''; }
+
+  /* ---------- words ---------- */
+  var TYPEWORDS = { scope: 'Project and packages', question: 'Questions', finding: 'Findings', check: 'Checks', decision: 'Decisions', report: 'Reports',
+    note: 'Notes', reference: 'References', file: 'Files', tag: 'Tags' };
+  function typeWords(t) { return TYPEWORDS[t] || cap(C.plural(t)); }
+  function whatIs(id) {
+    var p = DB.work(id); if (!p) return DB.isWorker(id) ? DB.kind(id) : '';
+    if (p.type === 'scope') return p.kind;
+    if (p.type === 'finding') return (DB.level(id) || 'unranked') + ' finding';
+    return p.type + (p.kind && p.kind !== p.type ? ', ' + p.kind : '');
+  }
+  function categories(id) {
+    var p = DB.work(id); if (!p) return [];
+    var out = [{ key: 'type:' + p.type, label: typeWords(p.type) }];
+    if (p.type === 'finding') {
+      var lv = DB.level(id) || 'none', st = DB.standing(id);
+      out.push({ key: 'level:' + lv, label: lv === 'none' ? 'Findings with no level' : cap(lv) + ' findings' });
+      if (st) out.push({ key: 'standing:' + st, label: 'Findings: ' + st });
+    }
+    if (p.type === 'note') out.push({ key: 'notekind:' + p.kind, label: 'Notes: ' + p.kind });
+    if (p.type === 'file') out.push({ key: 'filekind:' + p.kind, label: 'Files: ' + p.kind });
+    if (p.scope_id && p.scope_id !== id && DB.work(p.scope_id)) out.push({ key: 'pkg:' + p.scope_id, label: plain(DB.name(p.scope_id)) });
+    return out;
+  }
+
+  /* ---------- small pieces ---------- */
+  function link(id, inner) { return C.go(id, UI, inner === undefined ? esc(plain(DB.name(id))) : inner); }
+  function who(wid) { return wid && DB.row(wid) ? C.whoHTML(wid, UI) : 'not recorded'; }
+  function whoWhen(wid, at) { return who(wid) + (at ? ', ' + esc(C.when(at)) : ''); }
+  function txt(t) { return '<div class="wtext">' + C.names(C.para(t), false, UI) + '</div>'; }
+  function lack(words) { return '<p class="lack">' + esc(words) + '</p>'; }
+  function q(h) { return '<span class="q">' + h + '</span>'; }
+  function str(v) { return typeof v === 'string' ? v : ''; }
+  function standing(id) { return C.standingHTML(id); }
+  function item(id, extra) { return '<li>' + link(id) + ' ' + q(esc(whatIs(id))) + (extra || '') + '</li>'; }
+  function only(ids) { var seen = Object.create(null); return ids.filter(function (x) { if (seen[x] || !DB.work(x)) return false; seen[x] = 1; return true; }); }
+  /* a window's button: its words, and a quiet note beside it */
+  function more(key, words, note) { return '<p class="more"><button type="button" class="morebtn" data-a="wk-more" data-x="' + esc(key) + '">' + esc(words) + '</button> <span class="q">' + esc(note) + '</span></p>'; }
+  /* a list in a window: its first win.n(key) items, and "Show more" while it holds more */
+  function windowed(win, key, ids, one, open, close) {
+    var n = win.n(key), h = (open === undefined ? '<ul class="items">' : open) + ids.slice(0, n).map(one).join('') + (close === undefined ? '</ul>' : close);
+    if (ids.length > n) h += more(key, 'Show more', (ids.length - n) + ' more');
+    return h;
+  }
+  function list(win, key, ids, extra) { return windowed(win, key, ids, function (x) { return item(x, extra ? extra(x) : ''); }); }
+
+  /* ---------- the box of facts, the sections, the contents ---------- */
+  function infobox(caption, rows) {
+    return '<table class="infobox"><caption>' + esc(caption) + '</caption><tbody>' + rows.filter(function (r) { return r && r[1] !== '' && r[1] !== null && r[1] !== undefined; }).map(function (r) {
+      return '<tr><th scope="row">' + esc(r[0]) + '</th><td>' + r[1] + '</td></tr>';
+    }).join('') + '</tbody></table>';
+  }
+  function pkgRow(id) { var s = DB.scopeOf(id); return s && s !== id && DB.work(s) ? ['Package', link(s)] : null; }
+  function tagsRow(id) { var ts = DB.tags(id).filter(function (t) { return DB.work(t); }); return ts.length ? ['Tags', ts.map(function (t) { return link(t); }).join(', ')] : null; }
+  function standings(ids) {
+    var n = {}, order = [];
+    ids.forEach(function (f) { var s = DB.standing(f); if (!n[s]) { n[s] = 0; order.push(s); } n[s]++; });
+    return order.map(function (s) { return n[s] + ' ' + esc(s); }).join(', ');
+  }
+  function sec(title, html, subs) { return { title: title, html: html || '', subs: subs || [] }; }
+  function assemble(id, open, box, secs) {
+    secs = secs.filter(function (s) { return s.html || s.subs.length; });
+    var h = box + open;
+    if (secs.length >= TOC_AT) {
+      var a = '#wiki/' + esc(id);
+      h += '<nav class="toc" aria-label="Contents"><div class="toct">Contents</div><ol>' + secs.map(function (s, i) {
+        return '<li><a href="' + a + '" data-a="wk-sec" data-x="wks' + (i + 1) + '"><span class="tn">' + (i + 1) + '</span> ' + esc(s.title) + '</a>' +
+          (s.subs.length ? '<ol>' + s.subs.map(function (u, j) { return '<li><a href="' + a + '" data-a="wk-sec" data-x="wks' + (i + 1) + '-' + (j + 1) + '"><span class="tn">' + (i + 1) + '.' + (j + 1) + '</span> ' + esc(u.title) + '</a></li>'; }).join('') + '</ol>' : '') + '</li>';
+      }).join('') + '</ol></nav>';
+    }
+    secs.forEach(function (s, i) {
+      h += '<h2 id="wks' + (i + 1) + '">' + (s.head || esc(s.title)) + '</h2>' + s.html + s.subs.map(function (u, j) { return '<h3 id="wks' + (i + 1) + '-' + (j + 1) + '">' + esc(u.title) + '</h3>' + u.html; }).join('');
+    });
+    return { html: h, sections: secs.length };
+  }
+  /* the pieces at either end of a relation, as two sections in the relation's own words */
+  function both(win, id, rel) {
+    var out = only(DB.targets(id, rel)), inn = only(DB.sources(id, rel));
+    return [sec(cap(rel), out.length ? list(win, 'out:' + rel, out) : ''), sec(cap(DB.readsBack(rel)), inn.length ? list(win, 'in:' + rel, byTime(inn)) : '')];
+  }
+  function opening(t) { return str(t).trim() ? '<div class="opening">' + txt(t) + '</div>' : ''; }
+  function main(id) { var info = DB.typeInfo(DB.type(id)), d = DB.data(id); return info.main ? str(d[info.main]) : ''; }
+
+  /* ---------- a finding ---------- */
+  function inPlace(f) { return '<div class="inplace"><div class="iph">' + link(f) + ' ' + standing(f) + '</div>' + txt(str(DB.data(f).statement)) + '</div>'; }
+  function finding(id, win) {
+    var p = DB.work(id), d = p.data || {}, qid = p.question_id && DB.work(p.question_id) ? p.question_id : '';
+    var box = infobox(cap(whatIs(id)), [['Level', esc(DB.level(id) || 'not recorded')], ['Standing', standing(id)], ['State', esc(p.state)], pkgRow(id),
+      qid ? ['Question', link(qid)] : null, ['Recorded by', who(DB.actor(id))], ['When', esc(C.when(p.made_at))], tagsRow(id)]);
+    var secs = [sec('What it covers', d.covers ? txt(d.covers) : ''), sec('Hedge', d.hedge ? txt(d.hedge) : ''),
+      sec('To run it again', str(d.rerun) ? '<pre class="code">' + esc(plain(d.rerun)) + '</pre>' : lack('It has no command to run it again.')),
+      sec('Figure', PANE.figure(id, UI))];
+    var ro = only(DB.targets(id, 'rests on'));
+    secs.push(sec(cap('rests on'), ro.length ? list(win, 'rests', ro) : ''));
+    secs = secs.concat(both(win, id, 'contradicts'), both(win, id, 'led to'));
+    var inr = only(DB.sources(id, 'includes'));
+    secs.push(sec(cap(DB.readsBack('includes')), inr.length ? list(win, 'reports', byTime(inr)) : ''));
+    var sib = qid ? DB.findingsOf(qid).filter(function (x) { return x !== id; }) : [];
+    secs.push(sec('See also', sib.length ? list(win, 'sib', sib, function (x) { return ' · ' + standing(x); }) : ''));
+    return assemble(id, opening(d.statement), box, secs);
+  }
+
+  /* ---------- a question ---------- */
+  function question(id, win) {
+    var p = DB.work(id), d = p.data || {}, ma = DB.findingsOf(id, 'major'), mi = DB.findingsOf(id, 'minor');
+    var box = infobox('Question', [['Kind', esc(p.kind)], pkgRow(id), ['Recorded by', whoWhen(DB.actor(id), p.made_at)], ['State', esc(p.state)],
+      ['Major findings', ma.length + (ma.length ? ' (' + standings(ma) + ')' : '')], ['Minor findings', String(mi.length)], tagsRow(id)]);
+    var secs = [sec(cap(C.fieldWord('expect')), d.expect ? txt(d.expect) : '')];
+    if (ma.length || mi.length) secs.push(sec('Findings', ma.length ? windowed(win, 'major', ma, inPlace, '', '') : lack('No major findings.'),
+      mi.length ? [{ title: 'Minor findings', html: list(win, 'minor', mi) }] : []));
+    secs = secs.concat(both(win, id, 'led to'));
+    return assemble(id, opening(d.text), box, secs);
+  }
+
+  /* ---------- a decision ---------- */
+  function answerOf(id) { return DB.eventsOf(id).filter(function (e) { return e.verb === 'answered'; }).pop() || null; }
+  function decision(id, win) {
+    var p = DB.work(id), d = p.data || {}, ans = p.state !== 'open' ? answerOf(id) : null, lines = str(d.ask).split('\n');
+    var first = lines[0] || '', rest = lines.slice(1).join('\n').trim();
+    var box = infobox('Decision', [['State', p.state === 'open' ? '<span class="open">open</span>' : esc(p.state)], pkgRow(id), ['Asked by', whoWhen(DB.askedBy(id), p.made_at)],
+      ans ? ['Answered by', whoWhen(ans.actor_id, ans.at)] : null, tagsRow(id)]);
+    var os = Array.isArray(d.options) ? d.options : [], ch = Array.isArray(d.chosen) ? d.chosen : [];
+    var secs = [sec('Where things stand', rest ? txt(rest) : ''), sec('Options', os.length ? '<div class="card wopts">' + C.optionsHTML(id, UI) + '</div>' : lack('No options were recorded.'))];
+    if (p.state !== 'open') {
+      var picked = ch.map(function (n) { var o = os[n - 1]; return o ? '<li>' + C.names(esc(str(o.text)), false, UI) + '</li>' : ''; }).join('');
+      secs.push(sec('Answer', (picked ? '<ul class="tl">' + picked + '</ul>' : lack('No option was recorded as chosen.')) + (ans && ans.note ? txt(ans.note) : '')));
+    }
+    secs = secs.concat(both(win, id, 'led to').reverse());   // what led to it first
+    return assemble(id, plain(first).trim() && plain(first).trim() !== plain(p.name).trim() ? opening(first) : '', box, secs);
+  }
+
+  /* ---------- a report: its own parts as the pane draws them ---------- */
+  function report(id) {
+    var sid = PANE.sessionOfReport(id), rep = DB.eventsOf(id).filter(function (e) { return e.verb === 'reported'; }).pop();
+    var box = infobox('Report', [pkgRow(id), sid && DB.row(sid) ? ['Written by', who(sid)] : null, ['Last reported', rep ? esc(C.when(rep.at)) : 'not yet'], tagsRow(id)]);
+    var own = PANE.reportParts(id, UI), same = plain(str(DB.data(id).headline) || DB.name(id)).trim() === plain(DB.name(id)).trim();
+    return { html: box + '<div class="card wrep">' + (same ? '' : own.headline) + own.context + own.body + own.updates + '</div>', sections: 0 };   // its headline is its title
+  }
+
+  /* ---------- the project, a package ---------- */
+  function scope(id, win) {
+    var p = DB.work(id), d = p.data || {}, qs = DB.questionsOf(id), fs = inScope(id, 'finding'), ks = DB.childScopes(id);
+    var ma = fs.filter(function (f) { return DB.level(f) === 'major'; }), mi = fs.filter(function (f) { return DB.level(f) !== 'major'; });
+    var ds = inScope(id, 'decision'), open = ds.filter(function (x) { return DB.state(x) === 'open'; }), done = ds.filter(function (x) { return DB.state(x) !== 'open'; });
+    var ss = DB.workersIn(id).filter(function (w) { return DB.worker(w).mode === 'session'; }), files = inScope(id, 'file'), ns = inScope(id, 'note');
+    var box = infobox(cap(p.kind), [['State', esc(p.state)], ['Questions', String(qs.length)], ['Major findings', ma.length + (ma.length ? ' (' + standings(ma) + ')' : '')],
+      ['Minor findings', String(mi.length)], ['Open decisions', open.length ? '<span class="open">' + open.length + '</span>' : '0'], ['Sessions', String(ss.length)],
+      ['Files', String(files.length)], ks.length ? ['Packages', String(ks.length)] : null, tagsRow(id)]);
+    var cr = PANE.currentReport(id), secs = [sec('Charter', d.charter ? txt(d.charter) : '')];
+    secs.push(sec('Report', cr ? '<p class="headline">' + C.names(esc(str(DB.data(cr).headline) || DB.name(cr)), false, UI) + '</p>' + txt(str(DB.data(cr).context)) + '<p class="more">' + link(cr, 'Read the report') + '</p>' : lack('No report yet.')));
+    secs.push(sec('Packages', ks.length ? windowed(win, 'pkgs', ks, function (k) {
+      return '<div class="inplace"><div class="iph">' + link(k) + ' ' + q(esc(DB.state(k))) + '</div>' + txt(str(DB.data(k).charter).split(/\n\s*\n/)[0] || '') + '</div>';
+    }, '', '') : ''));
+    secs.push(sec('Questions', qs.length ? windowed(win, 'qs', qs, function (x) {
+      var qma = DB.findingsOf(x, 'major'), qmi = DB.findingsOf(x, 'minor');
+      return '<div class="wq"><h3>' + link(x) + ' ' + q(esc(DB.state(x))) + '</h3>' + (qma.length ? qma.map(inPlace).join('') : lack('No major findings.')) +
+        (qmi.length ? '<p class="q">' + esc(qmi.length + (qmi.length === 1 ? ' minor finding' : ' minor findings')) + '</p>' : '') + '</div>';
+    }, '', '') : ''));
+    secs.push(sec('Needs you', open.length ? list(win, 'open', open) : ''));
+    secs.push(sec('Decisions made', done.length ? windowed(win, 'done', done, function (x) {
+      var dd = DB.data(x), os = Array.isArray(dd.options) ? dd.options : [], c = (Array.isArray(dd.chosen) ? dd.chosen : []).map(function (n) { return os[n - 1]; }).filter(Boolean);
+      return '<li>' + link(x) + '<div class="dmade"><span class="lbl">Chosen:</span> ' + (c.length ? c.map(function (o) { return C.names(esc(str(o.text)), false, UI); }).join('; ') : '<span class="lack">not recorded</span>') + '</div></li>';
+    }, '<ul class="entries">') : ''));
+    var kinds = [], byk = {};
+    ns.forEach(function (n) { var k = DB.kind(n); if (!byk[k]) { byk[k] = []; kinds.push(k); } byk[k].push(n); });
+    secs.push(sec('Notes', '', kinds.map(function (k) { return { title: cap(k) + ' (' + byk[k].length + ')', html: list(win, 'notes:' + k, byk[k]) }; })));
+    secs.push(sec('Files', files.length ? list(win, 'files', files) : ''));
+    return assemble(id, '', box, secs);
+  }
+
+  /* ---------- a check ---------- */
+  function check(id, win) {
+    var p = DB.work(id), d = p.data || {}, t = only(DB.targets(id, 'checks'))[0];
+    var run = DB.rows('worker').filter(function (w) { return w.mode === 'job' && w.data && w.data.check === id; })[0];
+    var box = infobox('Check', [['Kind', esc(p.kind)], ['Outcome', C.mark(C.markOf(id)) + esc(d.outcome || 'none yet')], ['State', esc(p.state)], t ? ['Finding', link(t)] : null,
+      ['Run by', run ? who(run.id) : who(DB.actor(id))], ['When', esc(C.when(p.made_at))], tagsRow(id)]);
+    return assemble(id, str(d.body).trim() ? opening(d.body) : lack('No text was recorded for this check.'), box, both(win, id, 'led to'));
+  }
+
+  /* ---------- a note, a reference, and a piece of any other type ---------- */
+  function note(id, win) {
+    var p = DB.work(id), d = p.data || {};
+    var box = infobox(cap(p.type), [['Kind', esc(p.kind)], pkgRow(id), ['Recorded by', who(DB.actor(id))], ['When', esc(C.when(p.made_at))],
+      str(d.locator) ? [cap(C.fieldWord('locator')), C.names(esc(d.locator), false, UI)] : null, tagsRow(id)]);
+    var secs = both(win, id, 'led to'), ro = only(DB.sources(id, 'rests on'));
+    secs.push(sec(cap(DB.readsBack('rests on')), ro.length ? list(win, 'restsin', byTime(ro)) : ''));
+    return assemble(id, opening(main(id)), box, secs);
+  }
+
+  /* ---------- a file ---------- */
+  var IMAGE = /^image\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;   // a media type of an image (pane.js's)
+  function file(id, win) {
+    var p = DB.work(id), d = p.data || {}, mt = str(d.media_type);
+    var box = infobox('File', [['Kind', esc(p.kind)], pkgRow(id), mt ? ['Media type', esc(mt)] : null, typeof d.size === 'number' ? ['Size', esc(C.bytes(d.size))] : null,
+      str(d.path) ? ['Path', '<code class="path">' + esc(plain(d.path)) + '</code>'] : null, ['Recorded by', who(DB.actor(id))], tagsRow(id)]);
+    var img = '';
+    if (p.blob_hash) img = mt && !IMAGE.test(mt) ? lack('A file of type ' + mt + ', not an image: it is not shown here.') :
+      '<figure class="fig"><img src="api/figure/' + encodeURIComponent(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
+    var sh = only(DB.sources(id, 'shows'));
+    return assemble(id, opening(d.caption) + img, box, [sec(cap(DB.readsBack('shows')), sh.length ? list(win, 'shows', byTime(sh), function (x) { return ' · ' + standing(x); }) : '')]);
+  }
+
+  /* ---------- a tag: what carries it, by type ---------- */
+  function tag(id, win) {
+    var on = only(DB.sources(id, 'tagged')), types = [], by = {};
+    byTime(on).forEach(function (x) { var t = DB.type(x); if (!by[t]) { by[t] = []; types.push(t); } by[t].push(x); });
+    var box = infobox('Tag', [['Carried by', String(on.length)]]);
+    return assemble(id, on.length ? '' : lack('Nothing carries this tag.'), box, types.map(function (t) { return sec(typeWords(t), list(win, 'tag:' + t, by[t])); }));
+  }
+
+  function article(id, win) {
+    var t = DB.type(id);
+    if (t === 'finding') return finding(id, win);
+    if (t === 'question') return question(id, win);
+    if (t === 'decision') return decision(id, win);
+    if (t === 'report') return report(id, win);
+    if (t === 'scope') return scope(id, win);
+    if (t === 'check') return check(id, win);
+    if (t === 'file') return file(id, win);
+    if (t === 'tag') return tag(id, win);
+    return note(id, win);   // a note, a reference, and any other type: its text, its facts, what it led to and came from
+  }
+
+  /* ---------- Discussion ---------- */
+  function notes(ids) { return ids.filter(function (x) { return DB.type(x) === 'note'; }); }
+  function discussionOf(id) {
+    var cs = DB.type(id) === 'finding' ? only(DB.checks(id)) : [];
+    return only(cs.concat(byTime(notes(DB.sources(id, 'led to'))), byTime(notes(DB.targets(id, 'led to'))), byTime(notes(DB.targets(id, 'rests on')))));
+  }
+  function discussion(id) {
+    var es = discussionOf(id), n = {};
+    if (!es.length) return { html: lack('Nothing here.'), sections: 0 };
+    return assemble(id, '', '', es.map(function (x) {
+      var p = DB.work(x), title = cap(p.kind || p.type), d = p.data || {};
+      if (p.type === 'check') { n[p.kind] = (n[p.kind] || 0) + 1; title += ' ' + n[p.kind]; }
+      var meta = (p.type === 'check' ? C.mark(C.markOf(x)) + '<b>' + esc(d.outcome || p.state) + '</b> · ' : '') + whoWhen(DB.actor(x), p.made_at);
+      var body = main(x);
+      var s = sec(title, '<div class="entry"><div class="emeta">' + meta + '</div>' + (body.trim() ? txt(body) : lack(p.type === 'check' ? 'No text was recorded for this check.' : 'It holds only its name: ' + plain(p.name))) + '</div>');
+      s.head = link(x, esc(title)); return s;
+    }));
+  }
+
+  /* ---------- History ---------- */
+  /* the mock's word diff: the words of each text (the spaces between them kept), a longest common subsequence of the
+     words, and the words only one side has marked; a run of marked words is one mark. Each word is made plain (its
+     handles as names) and escaped after the diff, never before. */
+  function wdiff(a, b) {
+    var A = String(a || '').split(/(\s+)/), B = String(b || '').split(/(\s+)/), wa = [], wb = [], i, j;
+    for (i = 0; i < A.length; i += 2) wa.push(A[i]);
+    for (j = 0; j < B.length; j += 2) wb.push(B[j]);
+    var n = wa.length, m = wb.length;
+    if (n * m > DIFF_MAX_CELLS) return [whole(a), whole(b)];
+    var L = [];
+    for (i = 0; i <= n; i++) L.push(new Int32Array(m + 1));
+    for (i = n - 1; i >= 0; i--) for (j = m - 1; j >= 0; j--) L[i][j] = wa[i] === wb[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    var ka = [], kb = []; i = 0; j = 0;
+    while (i < n && j < m) { if (wa[i] === wb[j]) { ka[i] = kb[j] = true; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++; }
+    function out(T, keep, tag) {
+      var h = '', open = false;
+      for (var k = 0; k < T.length; k += 2) {
+        var ch = !!T[k] && !keep[k / 2], next = k + 2 < T.length && !!T[k + 2] && !keep[(k + 2) / 2], ws = T[k + 1] || '';
+        if (ch && !open) { h += '<' + tag + '>'; open = true; }
+        h += esc(plain(T[k]));
+        if (open && !next) { h += '</' + tag + '>'; open = false; }
+        if (ws) h += /\n/.test(ws) ? ws.replace(/[^\n]/g, '').replace(/\n/g, '<br>') : ' ';
+      }
+      return h + (open ? '</' + tag + '>' : '');
+    }
+    return [out(A, ka, 'del'), out(B, kb, 'ins')];
+  }
+  function whole(t) { return esc(plain(t)).replace(/\n/g, '<br>'); }
+  var LINKS = { linked: 1, tagged: 1 };   // verbs whose field is a relation, not a field of the piece
+  function isText(e) {
+    if (!e.field || LINKS[e.verb] || C.VALUED[e.field]) return false;
+    var f = DB.typeInfo(DB.type(e.work_id)).fields[e.field];
+    return e.field === 'name' || !!(f && f.json === 'text');
+  }
+  function changeHTML(e) {
+    if (!e.field || LINKS[e.verb] || e.verb === 'recorded') return '';
+    if (C.VALUED[e.field]) return '<div class="hch">' + esc(cap(C.fieldWord(e.field))) + ': ' + esc(plain(e.before === null || e.before === undefined ? 'none' : e.before)) + ' → ' + esc(plain(e.after === null || e.after === undefined ? 'none' : e.after)) + '</div>';
+    if (!isText(e)) return '';
+    var dd = wdiff(e.before || '', e.after || '');
+    return '<div class="diff"><div class="was"><div class="dlb">Before</div>' + (e.before ? '<p>' + dd[0] + '</p>' : lack('empty')) + '</div><div class="now"><div class="dlb">After</div>' + (e.after ? '<p>' + dd[1] + '</p>' : lack('empty')) + '</div></div>';
+  }
+  function history(id, win) {   // the piece's own page: its name is not said again on its lines
+    var ls = acts(id).slice().reverse(), n = win.n('hist', CHANGES_WIN);
+    if (!ls.length) return { html: lack('The record holds no event of this piece.'), sections: 0 };
+    return { html: '<ul class="hist">' + ls.slice(0, n).map(function (l) {
+      var e = l[0], notes = [];
+      l.forEach(function (x) { if (x.note && notes.indexOf(x.note) < 0) notes.push(x.note); });
+      return '<li class="hv" data-verb="' + esc(e.verb) + '"><span class="ht">' + esc(C.when(e.at)) + '</span> ' + C.actionHTML(l, who(e.actor_id), '') +
+        (notes.length && e.verb !== 'updated' ? '<span class="hn"> · ' + notes.map(function (t) { return C.names(esc(t), false, UI); }).join(' · ') + '</span>' : '') +
+        l.map(changeHTML).join('') + '</li>';
+    }).join('') + '</ul>' + (ls.length > n ? more('hist', 'Show earlier changes', n + ' of ' + ls.length + ' shown') : ''), sections: 0 };
+  }
+
+  /* ---------- What links here ---------- */
+  function linksHere(id) {
+    var groups = [], by = {};
+    DB.linksTo(id).forEach(function (l) {
+      if (!DB.work(l.from_id)) return;
+      var g = by[l.relation]; if (!g) { g = by[l.relation] = { rel: l.relation, word: DB.readsBack(l.relation), items: [] }; groups.push(g); }
+      if (g.items.indexOf(l.from_id) < 0) g.items.push(l.from_id);
+    });
+    groups.forEach(function (g) { g.items = byTime(g.items); });
+    var inn = only(namedIn(id));
+    if (inn.length) groups.push({ rel: '', word: 'named in the text of', items: byTime(inn) });
+    return groups;
+  }
+  function links(id, win) {
+    var gs = linksHere(id);
+    if (!gs.length) return { html: lack('Nothing links here.'), sections: 0 };
+    return { html: gs.map(function (g, i) {
+      return '<h2 class="lg">' + esc(cap(g.word)) + ' <span class="n">(' + g.items.length + ')</span></h2>' + list(win, 'lg' + i, g.items);
+    }).join(''), sections: gs.length };
+  }
+  function counts(id) {
+    var n = 0; linksHere(id).forEach(function (g) { n += g.items.length; });
+    return { discussion: discussionOf(id).length, history: acts(id).length, links: n };
+  }
+
+  return { article: article, discussion: discussion, history: history, links: links, counts: counts, categories: categories, whatIs: whatIs,
+    last: last, canShow: function (id) { return GRAPH.canShow(id); }, wdiff: wdiff, typeWords: typeWords, inScope: inScope, namedIn: namedIn,
+    kept: kept, more: more, who: who, link: link, txt: txt, lack: lack, standings: standings,
+    UI: UI, LIST_WIN: LIST_WIN, CHANGES_WIN: CHANGES_WIN, TOC_AT: TOC_AT, DIFF_MAX_CELLS: DIFF_MAX_CELLS };
+})();

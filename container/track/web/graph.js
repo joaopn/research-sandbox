@@ -13,7 +13,10 @@
    no tree (a note, a decision) reads in the pane with no box selected. The left column is the one the three views
    share (PARTS: Find, the project tree, the filters); a hit or a tree entry selects too. The filter (FILTER) dims a
    box when neither it nor anything under it matches. Address: #graph; #graph/<id> selects that thing, at the level
-   where it sits, and is then replaced by #graph. The level, the direction, the open boxes, the badges, the selection
+   where it sits, and is then replaced by #graph. A piece selected has "Open as page" above the pane's content, a link
+   to its article in the Wiki. One current piece with the Wiki (the shell's hooks): the Graph says which piece is
+   selected (piece), and its tab, from an article, selects that article's piece (tab); canShow(id) says whether the
+   Graph can show a piece (the Wiki's "Show on the graph"). The level, the direction, the open boxes, the badges, the selection
    and the view are kept in memory here, not in the address.
 
    While agents work the record changes every few seconds: the drawing's text is made again only when what it shows
@@ -501,7 +504,26 @@ var GRAPH = (function () {
     var id = S.selId && (DB.row(S.selId) || isDoor(S.selId)) ? S.selId : '', ui = { open: S.folds, key: 'pane:' + id, sel: true };
     if (SECOND) { ui.needs = SECOND; ui.drawn = !!OWN; }
     var h = PANE.html(id, ui);
-    return '<div class="read">' + (S.said ? '<p class="say">' + esc(S.said) + '</p>' : '') + (h || '<p class="empty">Nothing is recorded yet.</p>') + '</div>';
+    var page = id && DB.work(id) ? '<div class="opage"><a href="#wiki/' + esc(id) + '">Open as page</a></div>' : '';   // a piece has an article in the Wiki; a worker or a list has none
+    return '<div class="read">' + (S.said ? '<p class="say">' + esc(S.said) + '</p>' : '') + page + (h || '<p class="empty">Nothing is recorded yet.</p>') + '</div>';
+  }
+  /* ---------- one current piece across the Graph and the Wiki (the shell's piece and tab hooks) ---------- */
+  function selectedPiece() { return S && S.selId && DB.work(S.selId) ? S.selId : ''; }
+  /* the Graph's tab, from the Wiki's article of a piece: that piece selected (a piece already selected stays as it is) */
+  function tabFrom(left) { return left.view === 'wiki' && left.piece && DB.work(left.piece) && left.piece !== selectedPiece() ? 'graph/' + left.piece : ''; }
+  /* whether the Graph can show a piece: a decision in its own drawing, or a box in some level with the kinds switched
+     on there now (a level not yet shown, with its kinds as it starts). Each piece's answer is kept while what the
+     trees read (treeSig) and the kinds switched off are the same: the Wiki asks it at every draw of an article, and a
+     walk of the three trees of a large record takes some milliseconds. */
+  var SHOWN = { key: null, by: null };
+  function canShow(id) {
+    if (!DB.work(id)) return false;
+    if (SECOND && SECOND.view && DB.type(id) === 'decision') return true;
+    st();
+    var key = treeSig() + '\u0004' + JSON.stringify(S.off);
+    if (SHOWN.key !== key) SHOWN = { key: key, by: Object.create(null) };
+    if (SHOWN.by[id] === undefined) SHOWN.by[id] = DB.levels().some(function (l) { var lv = l[0]; return !!find(lv, id, S.off[lv] || defaultOff(lv)); });
+    return SHOWN.by[id];
   }
   /* ---------- a helper's full chat, in the centred box ---------- */
   function inChat(el) { for (; el && el !== document; el = el.parentNode) if (el.id === 'box') return true; return false; }
@@ -728,6 +750,9 @@ var GRAPH = (function () {
       return !!r;
     },
     after: after,
+    piece: function () { return selectedPiece(); },
+    tab: tabFrom,
+    canShow: canShow,
     /* the seam for drawing decisions on the graph: the hook, and what such a drawing is drawn with */
     second: second, boxFor: boxFor, boxSVG: boxSVG, outline: outline, estWidth: estWidth, fitText: fitText, wrap2: wrap2, GL: GL
   };

@@ -1,7 +1,8 @@
 /* table.js: the Table tab of the Research page. The pieces of one type at a time (findings, questions, decisions,
    reports, sessions and helpers, checks, notes, references, files, then any other type of the record, the runs of
    checks and the registered jobs among them as "runs"), as rows with sortable columns; a row opens in place to the
-   piece's card (CONTENT.card), whose names go to their things on the Graph (#graph/<id>, CONTENT.go). The left column
+   piece's card (CONTENT.card), whose names go to their pieces' articles in the Wiki (#wiki/<id>) and a worker's to
+   its place on the Graph (#graph/<id>): CONTENT.go. The left column
    is the one the views share (PARTS: Find, the project tree, the filter's panel); the filter's chips stand above the
    table; the strip's counts and the rows are what the filter keeps. Packages and tags are not types of the strip.
 
