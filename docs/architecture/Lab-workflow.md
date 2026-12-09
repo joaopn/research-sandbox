@@ -23,7 +23,7 @@ flowchart TD
   agent["A session or a helper<br/>(Claude Code or pi)"] -->|"rs-track and its words"| cmd["rs-track"]
   cmd -->|"words, caller, folder"| svc["Tracking service<br/>inside the project"]
   svc -->|"the only writer"| rec[("The record<br/>one SQLite file")]
-  rec -->|"read through the service"| tab["Research tab<br/>Graph, Wiki, Timeline, Table, Sessions"]
+  rec -->|"read through the service"| tab["Research tab<br/>Graph, Wiki, Sessions, Timeline, Table"]
   tab -->|"the user's buttons"| svc
   svc -.->|"wakes an idle session"| agent
 ```
