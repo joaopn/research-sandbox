@@ -48,6 +48,15 @@
      took(id)            the packages a session took; workersIn(scope) the workers of a package; planners() the
                          sessions that recorded packages; madeBy(worker, type) the pieces (of a type) it recorded
      shapeOf(id), markOf(id)   a box's outline and its one state mark; isWorker(id)
+   What needs the user (an open decision; a session that waits):
+     openDecisions()     the decisions still open, oldest first
+     waiting()           the sessions whose turn ended and that wait for the user, oldest first
+     askedBy(id)         the session that asked a decision: the worker of its `recorded` event
+     decisionsOf(id, openOnly)   the decisions a session asked (only the open ones), oldest first
+     holds(id)           whether a thing itself holds an open decision: the session that asked it, the decision, the
+                         package (or the project) it was asked in
+     handle(id)          a piece's handle, as the service reads it ("w" and the number of its `recorded` event); '' for
+                         a piece with none. The page sends it in a button's words and never shows it.
    What depends on the links and the pieces is worked out once per version of the record and dropped when it moves;
    what depends on the events alone (written once, never changed) is kept by the number of events, since the version
    moves at every look that finds any worker row changed. */
@@ -227,6 +236,24 @@ var DB = (function () {
       return byTime(D.work.filter(function (p) { return p.type === 'finding' && p.question_id === q && (!lvl || p.data.level === lvl); }).map(function (p) { return p.id; }));
     });
   }
+
+  /* ---------- what needs the user ---------- */
+  var DECISION_OPEN = 'open';      // a decision's state while it waits for an answer (the service's DECISION_OPEN)
+  var SESSION_WAITING = 'waiting'; // a session's state once its turn ended, until it runs again (the service's)
+  function openDecisions() { return memo('opend', function () { return byTime(D.work.filter(function (p) { return p.type === 'decision' && p.state === DECISION_OPEN; }).map(function (p) { return p.id; })); }); }
+  function waiting() { return memo('waiting', function () { return byTime(D.worker.filter(function (w) { return w.mode === 'session' && w.state === SESSION_WAITING; }).map(function (w) { return w.id; })); }); }
+  function askedBy(id) { return type(id) === 'decision' ? actor(id) : ''; }
+  function decisionsOf(wid, openOnly) { return byTime(madeBy(wid, 'decision').filter(function (d) { return !openOnly || state(d) === DECISION_OPEN; })); }
+  function holds(id) {
+    return memo('hold|' + id, function () {
+      if (worker(id)) return decisionsOf(id, true).length > 0;
+      var p = work(id); if (!p) return false;
+      if (p.type === 'decision') return p.state === DECISION_OPEN;
+      if (p.type === 'scope') return openDecisions().some(function (d) { return scopeOf(d) === id; });
+      return false;
+    });
+  }
+  function handle(id) { var e = work(id) ? rec(id) : null; return e ? 'w' + e.id : ''; }
 
   /* ---------- a finding's standing ---------- */
   var MARKS = { checked: 1, objected: 1, 'being checked': 1 };   // the marks the service writes on a finding that has checks
@@ -432,5 +459,6 @@ var DB = (function () {
     findingsOf: findingsOf, standing: standing, universe: universe,
     levels: function () { return LEVELS; }, treeFor: treeFor, defaultOpen: defaultOpen, isWorker: isWorker, kids: kids, childScopes: childScopes,
     questionsOf: questionsOf, madeBy: madeBy, took: took, workersIn: workersIn, planners: planners, homeParent: homeParent, sessionsAt: sessionsAt, strays: strays,
-    continuesAbove: continuesAbove, shapeOf: shapeOf, markOf: markOf };
+    continuesAbove: continuesAbove, shapeOf: shapeOf, markOf: markOf,
+    openDecisions: openDecisions, waiting: waiting, askedBy: askedBy, decisionsOf: decisionsOf, holds: holds, handle: handle };
 })();

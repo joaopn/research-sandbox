@@ -24,10 +24,26 @@
    on the screen when the layout moved it. The pointer, wheel and focus listeners are on the document, registered once
    (the drawing's element is replaced at a redraw, and a listener on it would be lost with a drag under way).
 
-   The seam for drawing decisions on the graph: the view's object exports boxFor (a box for a row, as a level draws it),
-   boxSVG (its drawing) and outline (its shape). Actions: glevel, gclick, galso, gdepth, gcollapse, gdir, gzoom, gview,
-   gpan, gkind, gkey, esc, tog (a fold of the pane), sel <id> (select a thing), save <report> (the report saved as a
-   page), chat <helper> and closebox (below), the left column's (p-...) and the filter's (f-...).
+   What needs the user, on the tree: the box that itself holds an open decision (the session that asked it; in the
+   Ontology level, where decisions have no box, the package it was asked in) is outlined; a box with such a box below
+   it that is not drawn (the box is closed, or that kind is switched off) carries a dot. The Key has both. #graph/needs
+   and #graph/waiting (the bar's doors) select those two lists, read in the pane.
+
+   A second drawing (the seam for drawing decisions on the graph): a module registers itself with GRAPH.second(spec),
+   spec = {view(id, area) -> null, or {key, label, html, w, h} (its drawing for the thing selected, laid out for the
+   area {w, h}); pane(id, ui) -> the pane's html for id, or '' (PANE asks it first: ui.needs is spec); inReport(session,
+   ui), inScope(package, ui) -> what a session's report and a package's card add; act(a, x) for its actions (n-...);
+   after() (may be left out), called after each draw of the Graph}.
+   While view gives a drawing, it takes the drawing area in place of the tree, under one row with "Back to the tree",
+   its label and the zoom; it is moved and zoomed as the tree is, with a view of its own (the tree's is kept, so the
+   tree comes back as it was left). Back (gback) shows the tree again with the thing still selected, until it is
+   selected again; selecting anything shows that thing's second drawing, if it has one. The pane's ui then carries
+   drawn: true. What the second drawing is drawn with is the tree's own, exported by name on GRAPH: boxFor (a box for
+   a row, as a level draws it), boxSVG (its drawing), outline (its shape), estWidth, fitText and wrap2 (its text) and GL
+   (its sizes).
+   Actions: glevel, gclick, galso, gdepth, gcollapse, gdir, gzoom, gview, gpan, gkind, gkey, gback, esc, tog (a fold of
+   the pane), sel <id> (select a thing), save <report> (the report saved as a page), chat <helper> and closebox (below),
+   the left column's (p-...), the filter's (f-...) and the second drawing's (n-...).
 
    A helper's full chat: the pane's door "Open the full chat" (chat <helper>) opens one centred box over the dimmed page
    (the shell's box region): a header with the helper's name, as the page names it, its kind and the ×, and under it its
@@ -38,7 +54,7 @@
    While it is open the record is read again when the helper's row changes (RECORD.read, at each draw); the shell
    rewrites the box only when its text changed, and the after-draw hook puts the scroller back where it was read and
    the focus where it was. */
-(function () {
+var GRAPH = (function () {
   'use strict';
   var esc = CONTENT.esc, plain = CONTENT.plain, cap = CONTENT.cap;
 
@@ -70,7 +86,7 @@
   /* ---------- the view's state, in memory ---------- */
   var S = null;
   function st() {
-    if (!S) S = { level: 'agents', dir: 'td', open: {}, off: {}, sel: {}, selId: '', missing: false, said: '', key: false, gv: null, keep: null, scrollTo: '', folds: {}, box: null };
+    if (!S) S = { level: 'agents', dir: 'td', open: {}, off: {}, sel: {}, selId: '', missing: false, said: '', key: false, gv: null, keep: null, scrollTo: '', folds: {}, box: null, back: '', nv: null };
     if (!S.open[S.level]) { S.open[S.level] = DB.defaultOpen(S.level); S.off[S.level] = defaultOff(S.level); S.sel[S.level] = ''; }
     return S;
   }
@@ -82,9 +98,10 @@
      their names, states and data, and the links they follow. An event counts when it is a `took`, changes a name, is
      on a piece of a type the levels draw (but for a tag put on it), or is on a piece something rests on (a box of the
      Ontology level, whatever its type); a link's event is on the piece it starts from, with the relation as its field,
-     so the links the levels follow (shows, checks, rests on) are among these. A note, a report and its update lines, a
-     tag, a decision count for nothing. */
-  var DRAWN = { scope: 1, question: 1, finding: 1, file: 1, check: 1, reference: 1 };
+     so the links the levels follow (shows, checks, rests on) are among these. A decision's events count too: whether
+     it is open outlines the session that asked it and its package. A note, a report and its update lines, a tag count
+     for nothing. */
+  var DRAWN = { scope: 1, question: 1, finding: 1, file: 1, check: 1, reference: 1, decision: 1 };
   function drawnEvent(e) {
     if (e.verb === 'took' || e.field === 'name') return true;
     if (!e.work_id || e.verb === 'tagged') return false;
@@ -157,6 +174,20 @@
     return r;
   }
 
+  /* ---------- what needs the user, on the tree ----------
+     holds: the box itself holds an open decision (the session that asked it; a package only in the Ontology level,
+     where decisions have no box); has: it does, or something below it does, drawn or not (a cross-reference is not
+     descended) */
+  function holds(nd) { return !!nd.ref && (DB.type(nd.ref) === 'scope' ? nd.level === 'ontology' && DB.holds(nd.ref) : DB.holds(nd.ref)); }
+  function has(nd) {
+    if (nd._has !== undefined) return nd._has;
+    nd._has = false;
+    var r = holds(nd), kids = nd.xref ? [] : rawKids(nd);
+    for (var i = 0; i < kids.length && !r; i++) if (!kids[i].xref && has(kids[i])) r = true;
+    nd._has = r;
+    return r;
+  }
+
   /* ---------- layout ---------- */
   /* open: {path: 1}; opts: {dir: 'lr' | 'td', off: {kind: true}, wrapW (top-down: the widest a row of children may
      get), test(id) -> bool (the filter; null for none), fkey}. Linear in the boxes shown. */
@@ -168,6 +199,10 @@
       var all = nd.xref ? [] : drawnKids(nd, off), n = all.length, isOpen = !!open[path] && n > 0;
       var b = { node: nd, path: path, depth: depth, x: 0, y: 0, w: G.BW, h: G.BH, n: n, open: isOpen, kids: [], rows: null };
       b.kind = kindOf(nd); b.look = lookOf(b.kind);
+      b.need = holds(nd);   // the outline: only the box that itself holds an open decision
+      /* the dot: a box that holds one is below this box and not drawn (this box is closed, or its kind is switched off);
+         one that is drawn leaves the boxes above it unmarked */
+      b.hint = !b.need && !nd.xref && rawKids(nd).some(function (c) { return (!isOpen || all.indexOf(c) < 0) && has(c); });
       byPath[path] = b; boxes.push(b);
       if (isOpen) for (var i = 0; i < all.length; i++) {
         if (boxes.length >= lim) { cut = true; break; }
@@ -259,15 +294,18 @@
     return s;
   }
   function hasGlyph(shape) { return shape === 'decision' || shape === 'report'; }
+  /* the dot on a box that holds a box that needs the user, below it and not drawn: the mock's place (on the box's top
+     edge, 14 px in from its right end, clear of the state mark below it and the "+N" mark) and size (3.6 px) */
+  var HINT_IN = 14, HINT_R = 3.6;
   /* a state mark, about 11 px across, centred on (cx, cy): the cards' own drawing of it */
   function markAt(m, cx, cy) { return '<g class="gm" transform="translate(' + (cx - 5.5) + ',' + (cy - 5.5) + ')">' + CONTENT.mark(m) + '</g>'; }
-  /* one box. b: {x, y, w, h, name, shape, look, kind, mark, dim, n, open, path, node: {xref, ref}};
+  /* one box. b: {x, y, w, h, name, shape, look, kind, mark, need, hint, dim, n, open, path, node: {xref, ref}};
      o: {dir, sel (this box is the selection), a, x (its click target; default gclick <path>)} */
   function boxSVG(b, o) {
     o = o || {};
     var nd = b.node || {}, x = b.x, y = b.y, w = b.w, hh = b.h, td = o.dir === 'td', badge = !!b.n, gl = hasGlyph(b.shape), mk = b.mark && MARKWORD[b.mark] ? b.mark : '';
     var bl = badge ? (b.open ? '–' : '+' + b.n) : '', br = td ? 8 : GL.BADGE, bw = Math.max(2 * br, 7 + bl.length * 5.6);   // the "+N" mark: a pill as wide as its number
-    var cls = 'gb s-' + b.shape + ' k-' + (b.look || 'plain') + (o.sel ? ' sel' : '') + (b.mark === 'objected' ? ' obj' : '') + (b.mark === 'withdrawn' || b.mark === 'dropped' ? ' gone' : '') + (b.dim ? ' dim' : '');
+    var cls = 'gb s-' + b.shape + ' k-' + (b.look || 'plain') + (o.sel ? ' sel' : '') + (b.need ? ' need' : '') + (b.mark === 'objected' ? ' obj' : '') + (b.mark === 'withdrawn' || b.mark === 'dropped' ? ' gone' : '') + (b.dim ? ' dim' : '');
     var xr = nd.xref && nd.ref ? 15 : 0, band = b.shape === 'session' ? 1.5 : 0, tx = x + (td ? 7 : 9) + (gl ? 13 : 0);
     var room = w - (td ? 7 : 9) - (gl ? 13 : 0) - (mk ? 15 : 0) - xr - (badge && !td ? bw / 2 + 3 : 0) - (td ? 5 : 7), bold = b.shape === 'you' || b.shape === 'scope';
     var tip = b.name + (b.kind ? ' · ' + b.kind : '');
@@ -279,14 +317,15 @@
     } else h += '<text class="gn" x="' + tx + '" y="' + (y + hh / 2 + band + 0.5) + '" dominant-baseline="central">' + esc(fitText(b.name, bold ? room / 1.12 : room, 12)) + '</text>';
     if (mk) h += markAt(mk, x + w - (badge && !td ? bw / 2 + 12 : 12) - xr, y + hh / 2 + band);
     if (xr) h += '<g class="ga" data-a="galso" data-x="' + esc(b.path) + '" role="button" aria-label="Go to its own place"><title>Go to its own place</title><rect x="' + (x + w - 17) + '" y="' + (y + hh / 2 - 8) + '" width="15" height="16" rx="2"></rect><text x="' + (x + w - 9.5) + '" y="' + (y + hh / 2) + '" text-anchor="middle" dominant-baseline="central">↗</text></g>';
+    if (b.hint) h += '<circle class="hint" cx="' + (x + w - HINT_IN) + '" cy="' + y + '" r="' + HINT_R + '"><title>Needs you, inside</title></circle>';
     if (badge) { var bx = td ? x + w / 2 : x + w, by = td ? y + hh + 5 : y + hh / 2; h += '<g class="bdg"><rect x="' + (bx - bw / 2) + '" y="' + (by - br) + '" width="' + bw + '" height="' + 2 * br + '" rx="' + br + '"></rect><text x="' + bx + '" y="' + by + '" text-anchor="middle" dominant-baseline="central">' + bl + '</text></g>'; }
     return h + '</g>';
   }
-  /* a box for a row outside any tree, looking as it does in a level's tree: set its x, y (and w, h) and hand it to
-     boxSVG */
+  /* a box for a row outside any tree, looking as it does in a level's tree (its outline if it holds an open decision):
+     set its x, y (and w, h) and hand it to boxSVG */
   function boxFor(ref, level, dir) {
     var nd = { key: ref, ref: ref, nk: 'row', level: level || 'ontology' }, k = kindOf(nd), G = GL[dir === 'lr' ? 'lr' : 'td'];
-    return { node: nd, path: '', x: 0, y: 0, w: G.BW, h: G.BH, n: 0, open: false, kids: [], kind: k, look: lookOf(k), shape: shapeOf(nd), mark: DB.markOf(ref), name: boxName(nd), dim: false };
+    return { node: nd, path: '', x: 0, y: 0, w: G.BW, h: G.BH, n: 0, open: false, kids: [], kind: k, look: lookOf(k), shape: shapeOf(nd), mark: DB.markOf(ref), name: boxName(nd), need: holds(nd), hint: false, dim: false };
   }
   function dimOf(a, b) { return a.dim && b.dim ? ' dim' : ''; }
   /* the links: a bus below a box (top-down), curves from a box's right edge (left to right); and the thick stroke
@@ -341,6 +380,8 @@
     function shape(s, cls) { return '<svg class="gr" viewBox="0 0 40 20" width="40" height="20"><g class="gb s-' + s + ' k-plain' + (cls ? ' ' + cls : '') + '">' + outline(s, 1, 2, 38, 16) + '</g></svg>'; }
     function mk(m) { return '<svg class="gr" viewBox="0 0 40 20" width="40" height="20">' + markAt(m, 20, 10) + '</svg>'; }
     var rows = [[mk('running'), 'running'], [mk('waiting'), 'waiting in the terminal'], [mk('checked'), 'checked'], [mk('checking'), 'being checked'], [mk('objected'), 'objected'],
+      [shape('session', 'need'), 'needs you'],
+      ['<svg class="gr" viewBox="0 0 40 20" width="40" height="20"><g class="gb k-plain">' + outline('subagent', 1, 3, 38, 16) + '</g><circle class="hint" cx="27" cy="3" r="3.2"></circle></svg>', 'needs you, inside'],
       [shape('major', 'obj'), 'objected'], [shape('subagent', 'sel'), 'selected'],
       ['<svg class="gr" viewBox="0 0 40 20" width="40" height="20"><path class="gc" d="M20,2 V18"></path></svg>', 'continues the one before']];
     return '<div class="gkey">' + rows.map(function (r) { return '<span class="gk">' + r[0] + esc(r[1]) + '</span>'; }).join('') + '</div>';
@@ -404,6 +445,13 @@
   var PAN = 60;        // px: what an arrow key moves the drawing, about one row of boxes top-down (the mock's value)
   var GBOX_PAD = 22;   // px the drawing area is narrower than the view area: the padding around it (10 + 10) and its border (1 + 1), graph.css
   var AREA = { w: AREA0.w, h: AREA0.h }, LAST = null, MEMO = { sig: null, html: '' }, LIVE = null, G = null, NOCLICK = false, FOCUS = '', READ = null;
+  /* the second drawing: the module that draws one (GRAPH.second), and the one shown at the last draw ({key, w, h, area:
+     the area it was laid out for}), null while the tree is shown */
+  var SECOND = null, OWN = null;
+  function second(spec) { SECOND = spec; }
+  /* the bar's two doors: what #graph/<door> selects, read in the pane (SECOND.pane), and the word of its step in the path */
+  var DOORS = { needs: 'Needs you', waiting: 'Waiting' };
+  function isDoor(id) { return Object.prototype.hasOwnProperty.call(DOORS, id); }
   function hasDom() { return typeof document !== 'undefined' && !!document.querySelector; }
   function $(id) { return hasDom() ? document.getElementById(id) : null; }
   function inBox(el) { for (; el && el !== document; el = el.parentNode) if (el.id === 'gbox') return el; return null; }
@@ -440,15 +488,19 @@
     h += '<button type="button" data-a="gcollapse">Collapse</button>';
     h += '<span class="gkeyw"><button type="button" data-a="gkey" aria-expanded="' + S.key + '"' + (S.key ? ' class="on"' : '') + '>Key</button>' + (S.key ? '<div class="gkeyp">' + keyHTML() + '</div>' : '') + '</span>';
     h += '<span class="dens gdir" role="group" aria-label="Direction of the tree">' + seg('gdir', 'td', S.dir === 'td', '↓', 'Top-down') + seg('gdir', 'lr', S.dir === 'lr', '→', 'Left to right') + '</span>';
-    h += '<span class="gzm"><span class="dens" role="group" aria-label="Zoom"><button type="button" data-a="gzoom" data-x="out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" data-a="gzoom" data-x="in" title="Zoom in" aria-label="Zoom in">+</button></span>' +
-      '<button type="button" data-a="gview" title="Show the whole drawing">Reset view</button></span></div>';
-    return h;
+    return h + zoomHTML() + '</div>';
+  }
+  function zoomHTML() {   // the same for the tree and the second drawing
+    return '<span class="gzm"><span class="dens" role="group" aria-label="Zoom"><button type="button" data-a="gzoom" data-x="out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" data-a="gzoom" data-x="in" title="Zoom in" aria-label="Zoom in">+</button></span>' +
+      '<button type="button" data-a="gview" title="Show the whole drawing">Reset view</button></span>';
   }
 
   /* ---------- the pane: what is selected, read (PANE); a name in it selects that thing (the action sel) ---------- */
   function paneHTML() {
     if (S.missing) return '<div class="read"><p class="empty">There is nothing at this address in the record. Pick a box in the drawing.</p></div>';
-    var id = S.selId && DB.row(S.selId) ? S.selId : '', h = PANE.html(id, { open: S.folds, key: 'pane:' + id, sel: true });
+    var id = S.selId && (DB.row(S.selId) || isDoor(S.selId)) ? S.selId : '', ui = { open: S.folds, key: 'pane:' + id, sel: true };
+    if (SECOND) { ui.needs = SECOND; ui.drawn = !!OWN; }
+    var h = PANE.html(id, ui);
     return '<div class="read">' + (S.said ? '<p class="say">' + esc(S.said) + '</p>' : '') + (h || '<p class="empty">Nothing is recorded yet.</p>') + '</div>';
   }
   /* ---------- a helper's full chat, in the centred box ---------- */
@@ -477,6 +529,7 @@
 
   /* the path: what holds the selection, top first, and the selection; each step selects its thing */
   function steps() {
+    if (isDoor(S.selId)) return [{ label: 'Graph', href: '#graph' }, { label: DOORS[S.selId], href: '#graph/' + S.selId }];
     return [{ label: 'Graph', href: '#graph' }].concat(PANE.chainOf(S.selId).map(function (id) { return { label: plain(DB.name(id)), href: '#graph/' + id }; }));
   }
 
@@ -490,7 +543,7 @@
   }
   /* select a thing: in the current level when it has a box there, else at the first level that has one */
   function select(id) {
-    S.missing = false; S.said = ''; S.box = null; FOUND.cut = false;
+    S.missing = false; S.said = ''; S.box = null; FOUND.cut = false; S.back = '';
     S.selId = id === DB.researcher() ? '' : id;
     if (!S.selId) { S.sel[S.level] = ''; return; }
     if (reveal(S.selId)) return;
@@ -503,8 +556,9 @@
 
   /* ---------- actions ---------- */
   function lastBox(path) { return LAST && LAST.level === S.level ? LAST.byPath[path] || null : null; }
-  function size() { return LAST ? { w: LAST.w, h: LAST.h } : null; }
-  function view() { return LIVE || S.gv; }
+  function size() { return OWN ? { w: OWN.w, h: OWN.h } : LAST ? { w: LAST.w, h: LAST.h } : null; }
+  function view() { return LIVE || (OWN ? S.nv : S.gv); }
+  function setView(v) { if (OWN) S.nv = { key: OWN.key, w: OWN.w, h: OWN.h, k: v.k, x: v.x, y: v.y }; else S.gv = { k: v.k, x: v.x, y: v.y }; }
   var ACT = {
     glevel: function (l) { if (!LEVELWORD[l]) return false; S.level = l; st(); S.gv = null; if (S.selId) reveal(S.selId); return true; },
     gclick: function (path) {   // a box: it opens or closes, keeps its place, and is selected; what it stands for reads in the pane
@@ -519,9 +573,10 @@
     gdepth: function (n) { S.open[S.level] = openDepth(S.level, +n, S.off[S.level]); S.gv = null; return true; },
     gcollapse: function () { S.open[S.level] = {}; S.gv = null; return true; },
     gdir: function (x) { S.dir = x === 'lr' ? 'lr' : 'td'; S.gv = null; return true; },
-    gzoom: function (x) { var v = view(); if (v) S.gv = zoomBy(v, x === 'out' ? 1 / ZSTEP : ZSTEP, AREA.w / 2, AREA.h / 2, size(), AREA); return true; },   // about the area's centre
-    gview: function () { if (LAST) S.gv = resetView(size(), AREA, LAST.dir); return true; },
-    gpan: function (x) { var v = view(), p = String(x).split(','); if (v) S.gv = panBy(v, +p[0] || 0, +p[1] || 0); return true; },
+    gzoom: function (x) { var v = view(); if (v) setView(zoomBy(v, x === 'out' ? 1 / ZSTEP : ZSTEP, AREA.w / 2, AREA.h / 2, size(), AREA)); return true; },   // about the area's centre
+    gview: function () { if (OWN) setView(resetView(size(), AREA, OWN_DIR)); else if (LAST) S.gv = resetView(size(), AREA, LAST.dir); return true; },
+    gpan: function (x) { var v = view(), p = String(x).split(','); if (v) setView(panBy(v, +p[0] || 0, +p[1] || 0)); return true; },
+    gback: function () { if (!OWN) return false; S.back = S.selId; S.nv = null; return true; },   // the tree again; the thing stays selected
     gkind: function (k) { var o = S.off[S.level]; if (o[k]) delete o[k]; else o[k] = true; return true; },   // the view is kept
     gkey: function () { S.key = !S.key; return true; },
     esc: function () { if (S.box) { S.box = null; return true; } if (!S.key) return false; S.key = false; return true; },   // the box first, else the Key
@@ -533,7 +588,15 @@
   };
 
   /* ---------- the hook: after the regions are in the page ---------- */
+  /* the second drawing starts at its reset view, laid out left to right (at the left, centred down), whenever it is
+     entered, changes size or is another one */
+  var OWN_DIR = 'lr';
   function settleView() {
+    if (OWN) {
+      var n = S.nv;
+      if (!n || n.key !== OWN.key || n.w !== OWN.w || n.h !== OWN.h) setView(resetView(size(), AREA, OWN_DIR));
+      return;
+    }
     if (!LAST || LAST.level !== S.level) return;
     var d = size();
     if (!S.gv) S.gv = resetView(d, AREA, LAST.dir);
@@ -546,12 +609,13 @@
   function after() {
     if (!hasDom()) return;
     PARTS.after();   // the Find box had the focus: it keeps it
+    if (SECOND && SECOND.after) SECOND.after();   // the second drawing's module: what of the pane had the focus keeps it
     afterBox();
     var g = $('gbox'); if (!g) return;
     if (g.clientWidth > 0) AREA = { w: g.clientWidth, h: g.clientHeight };
     /* the first drawing was laid out for an area that is not the one it got (the pane appeared with it): no view is
        made from it; it is drawn again for this area, and the view made then */
-    if (!S.gv && AREA.w !== MEMO.w) { window.setTimeout(function () { SHELL.draw(); }, 0); return; }
+    if (OWN ? AREA.w !== OWN.area.w || AREA.h !== OWN.area.h : !S.gv && AREA.w !== MEMO.w) { window.setTimeout(function () { SHELL.draw(); }, 0); return; }
     settleView(); applyView();
     if (G && G.on) g.classList.add('drag');   // a drag under way, on a drawing drawn again: it goes on
     if (FOCUS && !inBox(document.activeElement)) {   // the drawing had the focus: it keeps it
@@ -565,7 +629,7 @@
 
   /* ---------- gestures: on the document, once ---------- */
   function live(v) { LIVE = v; applyView(); }
-  function commit() { if (LIVE) S.gv = LIVE; LIVE = null; }
+  function commit() { if (LIVE) setView(LIVE); LIVE = null; }
   function area(g, ev) { var r = g.getBoundingClientRect(); return { x: ev.clientX - r.left - g.clientLeft, y: ev.clientY - r.top - g.clientTop }; }
   function listen() {
     var wt = 0;
@@ -611,7 +675,7 @@
       if (g.scrollTop || g.scrollLeft) { g.scrollTop = 0; g.scrollLeft = 0; }
       var t = ev.target; if (t === g || !t.getBoundingClientRect || !(t.matches && t.matches(':focus-visible'))) return;
       var r = g.getBoundingClientRect(), b = t.getBoundingClientRect(), x0 = b.left - r.left - g.clientLeft, y0 = b.top - r.top - g.clientTop;
-      commit(); S.gv = showBox(v, { x: (x0 - v.x) / v.k, y: (y0 - v.y) / v.k, w: b.width / v.k, h: b.height / v.k }, AREA); applyView();
+      commit(); setView(showBox(v, { x: (x0 - v.x) / v.k, y: (y0 - v.y) / v.k, w: b.width / v.k, h: b.height / v.k }, AREA)); applyView();
     });
     /* the drawing focused: + and - zoom, 0 resets, the arrows move */
     document.addEventListener('keydown', function (ev) {
@@ -630,23 +694,33 @@
     BOX_LIMIT: BOX_LIMIT,
     draw: function (route) {
       st();
-      if (route.parts.length) {   // #graph/<id>: that thing selected, then the address is #graph again
+      if (route.parts.length) {   // #graph/<id>: that thing (or a door's list) selected, then the address is #graph again
         var id = route.parts.length === 1 ? route.parts[0] : '';
-        if (id && DB.row(id)) select(id); else { S.missing = true; S.said = ''; S.selId = ''; S.sel[S.level] = ''; }
+        if (isDoor(id)) { select(''); S.selId = id; }
+        else if (id && DB.row(id)) select(id); else { S.missing = true; S.said = ''; S.selId = ''; S.sel[S.level] = ''; }
         if (typeof location !== 'undefined' && location.replace) location.replace('#graph');
       }
       st();
       measureArea();
       var a = hasDom() ? document.activeElement : null;
       FOCUS = a && inBox(a) ? (a.getAttribute && a.getAttribute('data-a') === 'gclick' ? a.getAttribute('data-x') : 'gbox') : '';
-      var main = '<div class="gpane">' + FILTER.chipsHTML() + controlsHTML() + badgesHTML(S.level, S.off[S.level]) + drawing() + '</div>';
+      var own = SECOND && S.selId && DB.row(S.selId) && S.back !== S.selId ? SECOND.view(S.selId, { w: AREA.w, h: AREA.h }) : null, main;
+      if (own) {   // the second drawing, in place of the tree's controls, badges and drawing
+        OWN = { key: own.key, w: own.w, h: own.h, area: { w: AREA.w, h: AREA.h } };
+        main = '<div class="gpane">' + FILTER.chipsHTML() + '<div class="glvl gownr"><button type="button" data-a="gback">‹ Back to the tree</button><span class="gown">' + esc(own.label) + '</span>' + zoomHTML() + '</div>' +
+          '<div class="gbox gbown" id="gbox" tabindex="0" aria-label="The drawing: drag to move it, turn the wheel to zoom"><div class="gcv" id="gcv">' + own.html + '</div></div></div>';
+      } else {
+        OWN = null;
+        main = '<div class="gpane">' + FILTER.chipsHTML() + controlsHTML() + badgesHTML(S.level, S.off[S.level]) + drawing() + '</div>';
+      }
       var box = boxHTML();   // before the pane: a box whose helper is gone is said there
-      return { main: main, side: PARTS.side('graph', S.selId), pane: paneHTML(), box: box, steps: steps() };
+      return { main: main, side: PARTS.side('graph', S.selId), pane: paneHTML(), box: box, steps: steps(), door: isDoor(S.selId) ? S.selId : '' };
     },
     act: function (a, x) {
       st(); commit();   // a gesture still under way ends here
       if (a.slice(0, 2) === 'f-') { S.key = false; return FILTER.act(a, x); }
       if (a.slice(0, 2) === 'p-') return PARTS.act(a, x);
+      if (a.slice(0, 2) === 'n-') return !!(SECOND && SECOND.act && SECOND.act(a, x));
       if (S.box && (a === 'tog' || a === 's-show' || a === 's-retry') && RECORD.act('box', a, x)) return true;   // the chat's own (its keys start with its place's)
       var f = ACT[a]; if (!f) return false;
       var r = f(x);
@@ -654,9 +728,10 @@
       return !!r;
     },
     after: after,
-    /* the seam for drawing decisions on the graph */
-    boxFor: boxFor, boxSVG: boxSVG, outline: outline
+    /* the seam for drawing decisions on the graph: the hook, and what such a drawing is drawn with */
+    second: second, boxFor: boxFor, boxSVG: boxSVG, outline: outline, estWidth: estWidth, fitText: fitText, wrap2: wrap2, GL: GL
   };
   if (hasDom() && typeof window !== 'undefined' && window.addEventListener) listen();
   SHELL.view(SPEC);
+  return SPEC;
 })();

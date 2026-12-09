@@ -19,6 +19,9 @@
    the bullets under their questions (statement, standing, figure); "Not settled"; the questions it raised; the
    report's update lines (CONTENT.updateHTML, from their events); "Left with the session" (its minor findings) and its
    helpers, folded; the door to its record in the Sessions tab, and "Save as a page".
+   In the Graph's pane (ui.needs) the buttons of needs.js: Lower on a report's major bullets; Raise on a minor finding
+   left with the session, of a helper, or of a question; a piece's card its own (a finding's Raise or Lower, a
+   question's Close and Drop: the card's acts hook).
 
    The reads: a session's reports are the reports whose `recorded` event is of that session; of them, "its report" is
    the one whose latest `reported` event is the newest. A package's (or the project's) current report is the report
@@ -33,7 +36,11 @@
    escaped. PANE.fileName(rid) names the file. PANE.save(rid) reads the figures (not those the record says are no
    image), makes the page and hands it to the browser's download; a figure that cannot be read saves nothing and says
    so under the button, and so does a report that is no longer in the record.
-   chainOf(id) is the path line's chain: what holds a thing, top first, and the thing. */
+   chainOf(id) is the path line's chain: what holds a thing, top first, and the thing.
+
+   What needs the user: with ui.needs (the Graph's second drawing, needs.js), the pane asks it first for what it reads
+   (the lists of the bar's doors, a decision), and a session's report and a package's card add what it gives (their
+   open decisions, the "Needs you" section). Elsewhere (the Timeline's and the Table's cards, a saved page) none of it. */
 var PANE = (function () {
   'use strict';
   var esc = CONTENT.esc, plain = CONTENT.plain, cap = CONTENT.cap, mark = CONTENT.mark, markOf = CONTENT.markOf;
@@ -130,8 +137,10 @@ var PANE = (function () {
     return h + (rid && SAVE[rid] ? '<p class="say">' + esc(SAVE[rid]) + '</p>' : '') + (GONE ? '<p class="say">Not saved: that report is no longer in the record.</p>' : '');
   }
   function bulletHTML(f, o) {
-    return '<li><div class="stm">' + txt(DB.data(f).statement || DB.name(f), o, 'stm:' + f) + '</div> <span class="bm">' + CONTENT.go(f, o.ui, CONTENT.standingHTML(f), 'sd') + '</span>' + figureHTML(f, o) + '</li>';
+    return '<li><div class="stm">' + txt(DB.data(f).statement || DB.name(f), o, 'stm:' + f) + '</div> <span class="bm">' + CONTENT.go(f, o.ui, CONTENT.standingHTML(f), 'sd') + level(f, o, 'lower') + '</span>' + figureHTML(f, o) + '</li>';
   }
+  /* a finding's Raise or Lower (which: the one this place offers), in the Graph's pane only (needs.js) */
+  function level(f, o, which) { return o.ui && o.ui.needs && !o.page ? o.ui.needs.level(f, which, true) : ''; }
 
   /* ---------- a session's report ---------- */
   function reportHTML(sid, rid, o) {
@@ -153,6 +162,7 @@ var PANE = (function () {
       g.order.forEach(function (q) { h += '<section class="rq"><h3>' + (q ? nm(q, o) : 'With no question') + '</h3><ul class="bl">' + g.by[q].map(function (f) { return bulletHTML(f, o); }).join('') + '</ul></section>'; });
       if (d.unsure) h += '<section class="rs"><h3>Not settled</h3>' + txt(d.unsure, o, 'unsure') + '</section>';
     }
+    h += needsIn(sid, o);
     var qs = raisedQuestions(sid);
     if (qs.length) h += '<section class="rs"><h3>Questions this raised</h3>' + qs.map(function (q) { return ln(q, o, ' <span class="quiet">' + esc(DB.state(q)) + '</span>'); }).join('') + '</section>';
     var ups = rid ? DB.eventsOf(rid).filter(function (e) { return e.verb === 'updated'; }) : [];
@@ -164,7 +174,7 @@ var PANE = (function () {
       return b.order.map(function (q) {
         return '<div class="lq">' + (q ? nm(q, o) : 'With no question') + '</div>' + b.by[q].map(function (f) {
           var st = DB.data(f).statement;   // its statement under its name, unless it says the same
-          return '<div class="lf"><div class="lft">' + nm(f, o) + '</div>' + (st && plain(st) !== plain(DB.name(f)) ? '<div class="lfs">' + txt(st, o, 'lfs:' + f) + '</div>' : '') + '</div>';
+          return '<div class="lf"><div class="lft">' + nm(f, o) + level(f, o, 'raise') + '</div>' + (st && plain(st) !== plain(DB.name(f)) ? '<div class="lfs">' + txt(st, o, 'lfs:' + f) + '</div>' : '') + '</div>';
         }).join('');
       }).join('');
     });
@@ -184,12 +194,16 @@ var PANE = (function () {
     if (fs.length) h += '<section class="rs"><h3>Findings recorded · ' + fs.length + '</h3>' + g.order.map(function (q) {
       return (q ? '<div class="lq">' + nm(q, o) + '</div>' : '') + g.by[q].map(function (f) { return '<div class="lf"><div class="lft">' + nm(f, o) + ' ' + CONTENT.standingHTML(f) + '</div></div>'; }).join('');
     }).join('') + '</section>';
+    h += needsIn(sid, o);
     var ns = madeUnder(sid, 'note');
     h += '<div class="tail">';
     if (ns.length) h += fold(o, 'notes', 'Notes recorded', ns.length, function () { return ns.map(function (x) { return ln(x, o, ' <span class="quiet">' + esc(DB.kind(x)) + ' · ' + esc(CONTENT.day(DB.when(x))) + '</span>'); }).join(''); });
     h += helpersFold(sid, o);
     return h + doors(sid, '', o) + '</div></article>';
   }
+
+  /* what a session's report adds of what needs the user (its open decisions), in the Graph's pane */
+  function needsIn(sid, o) { return o.ui && o.ui.needs && !o.page ? o.ui.needs.inReport(sid, o.ui) : ''; }
 
   /* ---------- a helper, a check's run, a registered job ---------- */
   function startLine(id) { var w = DB.worker(id); return esc(w.kind) + ' · ' + mark(markOf(id)) + esc(w.state) + ' · ' + esc(CONTENT.day(w.started_at) + ', ' + CONTENT.hm(w.started_at)); }
@@ -199,7 +213,7 @@ var PANE = (function () {
     if (w.parent_id && DB.worker(w.parent_id)) h += '<div class="rel"><span class="lb">Launched by</span><span>' + CONTENT.whoHTML(w.parent_id, o.ui) + '</span></div>';
     if (w.brief) h += '<h3>It was asked</h3>' + txt(w.brief, o, 'brief');
     if (w.last_message) h += '<h3>Its last message</h3>' + txt(w.last_message, o, 'last');
-    if (fs.length) h += '<h3>Findings</h3>' + fs.map(function (f) { return '<div class="lf"><div class="lft">' + mark(markOf(f)) + nm(f, o) + ' <span class="quiet">' + esc(DB.state(f) === 'withdrawn' ? 'withdrawn' : DB.level(f)) + '</span></div></div>'; }).join('');
+    if (fs.length) h += '<h3>Findings</h3>' + fs.map(function (f) { return '<div class="lf"><div class="lft">' + mark(markOf(f)) + nm(f, o) + ' <span class="quiet">' + esc(DB.state(f) === 'withdrawn' ? 'withdrawn' : DB.level(f)) + '</span>' + level(f, o, 'raise') + '</div></div>'; }).join('');
     if (cs.length) h += '<h3>Checked</h3>' + cs.map(function (c) { var t = DB.targets(c, 'checks')[0]; return t && DB.row(t) ? ln(t, o, ' <span class="quiet">' + mark(markOf(c)) + esc(DB.data(c).outcome || DB.state(c)) + '</span>') : ''; }).join('');
     if (ks.length) h += '<h3>Its helpers</h3>' + ks.map(function (k) { return ln(k, o, ' <span class="quiet">' + esc(DB.kind(k)) + '</span>'); }).join('');
     return h + '<div class="doors"><button type="button" class="door" data-a="chat" data-x="' + esc(id) + '">Open the full chat</button></div></article>';
@@ -228,9 +242,10 @@ var PANE = (function () {
     if (t === 'question') {
       var ma = DB.findingsOf(id, 'major'), mi = DB.findingsOf(id, 'minor');
       if (ma.length) h += '<h3>Findings</h3><ul class="bl">' + ma.map(function (f) { return '<li><div class="stm">' + txt(DB.data(f).statement || DB.name(f), o, 'stm:' + f) + '</div> <span class="bm">' + CONTENT.go(f, ui, CONTENT.standingHTML(f), 'sd') + '</span></li>'; }).join('') + '</ul>';
-      if (mi.length) h += fold(o, 'minor', 'Minor', mi.length, function () { return mi.map(function (f) { return ln(f, o, DB.state(f) === 'withdrawn' ? ' <span class="quiet">withdrawn</span>' : ''); }).join(''); });
+      if (mi.length) h += fold(o, 'minor', 'Minor', mi.length, function () { return mi.map(function (f) { return ln(f, o, DB.state(f) === 'withdrawn' ? ' <span class="quiet">withdrawn</span>' : level(f, o, 'raise')); }).join(''); });
     } else if (t === 'scope') {
       var cr = currentReport(id), ks = DB.childScopes(id), ss = DB.workersIn(id).filter(function (x) { return DB.worker(x).mode === 'session'; }), qs = DB.questionsOf(id);
+      if (ui && ui.needs) h += ui.needs.inScope(id, ui);
       if (cr) h += '<h3>Its current report</h3>' + nm(cr, o, 'crh', plain(DB.data(cr).headline || DB.name(cr)));
       if (ks.length) h += '<h3>Packages</h3>' + ks.map(function (x) { return ln(x, o); }).join('');
       if (ss.length) h += '<h3>Sessions</h3>' + ss.map(function (x) { return ln(x, o, ' <span class="quiet">' + esc(CONTENT.day(DB.when(x))) + '</span>'); }).join('');
@@ -246,6 +261,8 @@ var PANE = (function () {
   function html(id, ui) {
     var o = { ui: ui }, at = id || '';
     if (GONE) { if (GONE.at === null) GONE.at = at; else if (GONE.at !== at) GONE = null; }
+    var nh = ui && ui.needs ? ui.needs.pane(id, ui) : '';
+    if (nh) return nh;
     if (!id || id === DB.researcher()) {
       var hm = home();
       if (hm.sid) return reportHTML(hm.sid, hm.rid || reportOf(hm.sid), o);
@@ -261,7 +278,7 @@ var PANE = (function () {
     if (DB.type(id) === 'report') { var s = sessionOfReport(id); if (DB.worker(s)) return reportHTML(s, id, o); }
     return CONTENT.card(id, withMore(ui));
   }
-  function withMore(ui) { var u = {}; for (var k in ui) u[k] = ui[k]; u.more = more; return u; }
+  function withMore(ui) { var u = {}; for (var k in ui) u[k] = ui[k]; u.more = more; if (ui && ui.needs) u.acts = ui.needs.acts; return u; }
 
   /* ---------- the path line: what holds a thing, top first, and the thing ---------- */
   function scopeChain(sc) { var out = [], n = {}; while (sc && sc !== DB.root() && DB.work(sc) && !n[sc]) { n[sc] = 1; out.unshift(sc); sc = DB.work(sc).scope_id; } return out; }

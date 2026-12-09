@@ -9,6 +9,8 @@
                                      act() turns ui.open[key] on or off and draws again.
      isOpen(ui, key)                 whether a fold is open
      names(html, keep), plain(text)  the handles (w12) in a text shown as their pieces' names (below)
+     unhandle(text, handle)          a sentence of the service for the status line: the handle the page sent, and
+                                     every other handle, as its piece's name (below)
      cap, plural, bytes              a word with a capital, a word's plural, a size in bytes in words
      dayKey(time), dayLong(time)     the day of a time where the browser is, as yyyy-mm-dd and as "Monday 8 December"
      whoName(id)                     what a line calls a worker: its name (what it was asked, cut; "You" for the user)
@@ -22,6 +24,8 @@
                                      that opening a text in one place does not open it in another. more(id, ui), when
                                      given, is asked for what the card shows of the piece beyond its own (the Graph's
                                      pane: a question's findings, a package's sessions), put before its relations.
+                                     acts(id, ui), when given, is asked for what goes under the piece's text (the
+                                     Graph's pane: a finding's Raise or Lower, a question's Close and Drop).
      go(id, ui, inner, cls)          a name that carries what it names: a link to that thing on the Graph. The view
                                      decides how it goes there: with ui.sel, as the action "sel <id>" (the Graph selects
                                      it in place), else as the address #graph/<id> (another tab goes to the Graph,
@@ -94,6 +98,16 @@ var CONTENT = (function () {
      what cannot hold a chip: a title, the record's heading, a step of the path, the link to a helper's session. */
   function plain(t) {
     return String(t || '').replace(HANDLE, function (h) { var p = DB.byHandle(h); return p ? p.name : h; });
+  }
+
+  /* unhandle(text, handle): a sentence the service answered to a button's words, as the status line shows it. The
+     handle the page sent is its piece's name in quotes; any other handle that names a piece is that piece's name; a
+     handle that names none (nothing the page sent can) is said in words, so that the line never holds a handle. */
+  function unhandle(t, sent) {
+    return String(t || '').replace(HANDLE, function (h) {
+      var p = DB.byHandle(h); if (!p) return 'a piece not in the record';
+      return h === sent ? '“' + plain(p.name) + '”' : plain(p.name);
+    });
   }
 
   /* ---------- words ---------- */
@@ -339,6 +353,7 @@ var CONTENT = (function () {
     if (p.type === 'finding') bits.push(standingHTML(id));
     var h = '<article class="card c-' + esc(p.type) + '">' + ctxHTML(id) + '<h2>' + esc(plain(p.name)) + '</h2><div class="quiet">' + bits.join(' · ') + '</div>';
     if (info.main && typeof d[info.main] === 'string' && d[info.main] && plain(d[info.main]) !== plain(p.name)) h += text(d[info.main], ui, 'main', 'stmt');
+    if (ui && ui.acts) h += ui.acts(id, ui);
     if (p.type === 'decision') h += decisionHTML(id, d, ui);
     if (p.type === 'finding') h += findingHTML(id, d, ui);
     if (p.type === 'check') h += checkHTML(id, d, ui);
@@ -353,7 +368,7 @@ var CONTENT = (function () {
   }
 
   return { esc: esc, cut: cut, day: day, hm: hm, isOpen: isOpen, para: para, foldText: foldText, FOLD_AT: FOLD_AT,
-    names: names, plain: plain, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
+    names: names, plain: plain, unhandle: unhandle, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
     sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS, card: card,
     go: go, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML, tagsHTML: tagsHTML };
 })();

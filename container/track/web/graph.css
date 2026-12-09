@@ -1,6 +1,7 @@
 /* graph.css: the Graph tab (graph.js): its controls, the badges of the kinds, the Key, the drawing area (a canvas:
-   dragged and zoomed, it never scrolls) and the drawing (boxes by shape and kind, their marks, the links), and the
-   pane's reading column. The kinds' colours are the mock's: each look a fill, a stroke and an edge, light and dark. */
+   dragged and zoomed, it never scrolls) and the drawing (boxes by shape and kind, their marks, the links, the outline
+   and the dot of what needs the user), the row over a second drawing, and the pane's reading column. The kinds'
+   colours are the mock's: each look a fill, a stroke and an edge, light and dark. */
 .gpane{display:flex;flex-direction:column;height:100%;padding:7px 10px 6px;min-height:0}
 .glvl{display:flex;flex-wrap:wrap;gap:5px 8px;align-items:center;flex:none;margin-bottom:5px;position:relative}
 .glvl .gdir button{padding:1px 8px}
@@ -8,6 +9,12 @@
 .glvl .gdep .dens{margin-left:3px}
 .glvl .gzm{margin-left:auto;display:flex;gap:5px;flex:none}
 .glvl .gzm .dens button{padding:1px 8px}
+/* narrower gaps and buttons than elsewhere: the controls hold one row at 1280 px */
+.glvl{column-gap:5px}.glvl button,.glvl .gdir button,.glvl .gzm .dens button{padding:1px 4px}
+/* the second drawing's row: "Back to the tree", its label (cut to the room left), the zoom */
+.glvl.gownr{flex-wrap:nowrap}
+.glvl .gown{flex:1 1 auto;min-width:0;color:var(--mute);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.glvl.gownr>button{flex:none}
 .dens{display:inline-flex}
 .dens button{border-radius:0;margin-left:-1px}
 .dens button:first-child{border-radius:4px 0 0 4px;margin-left:0}
@@ -78,6 +85,11 @@
 .gr .gb.s-major .bx{stroke:var(--ke,var(--mute));stroke-width:1.6}
 .gr .gb.s-minor .bx{stroke-dasharray:3 2.5}
 .gr .gb.s-you .gn,.gr .gb.s-scope .gn{font-weight:650}
+/* what needs the user (the mock's): the box that holds an open decision outlined in its colour, thicker than any kind's
+   outline; the dot on a box that holds one below it, not drawn */
+.gr .gb.need .bx,.gr .gb.need .fold,.gr .gb.need .band{stroke:var(--need)}
+.gr .gb.need .bx{stroke-width:2}
+.gr .hint{fill:var(--need);stroke:var(--card);stroke-width:1.5}
 .gr .gb.obj .bx{stroke:var(--obj);stroke-width:2}
 .gr .gb.sel .bx,.gr .gb.sel .fold{stroke:var(--acc);stroke-width:2.6;stroke-dasharray:none}
 .gr .gb:hover .bx,.gr .gb:focus-visible .bx{stroke:var(--acc)}

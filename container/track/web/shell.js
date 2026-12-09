@@ -40,7 +40,20 @@
    status line (as the record's own reads do) and rejects. What the page finds in the record and cannot read (a
    value that does not parse) is said with SHELL.notice(line): once, kept in the status line while no read fails.
    The tabs are in the order the views registered. A view registered under a name already taken replaces the
-   earlier one in its place. */
+   earlier one in its place.
+
+   At the right of the bar, once the record is read, two doors: "Needs you" with the number of open decisions and
+   "Waiting" with the number of sessions that wait, each a link to the Graph (#graph/needs, #graph/waiting), whose pane
+   lists them. A view's draw may give door: 'needs' or 'waiting', the door marked as the one open.
+
+   A button sends the words of a verb to the tracking service with SHELL.send(words): POST call (a relative address),
+   the body JSON {"words": [...]} and nothing else, declared application/json; the browser adds the rest (its sign-in
+   cookie, where the page comes from). It resolves with the service's answer {exit, text} (a refusal included: the
+   service answers it as it answers the terminal) and then reads the record's changes at once, not at the next look; it
+   rejects with {line} when the request fails (the sign-in ended, no service answered, an answer that is not the
+   service's). What the press did is said with SHELL.confirm(line): one line in the status line (escaped, as every
+   line there), kept until the next click or key that acts in the page, or another address. The page writes that line
+   itself and never puts a handle in it. */
 var SHELL = (function () {
   'use strict';
   var esc = CONTENT.esc;
@@ -57,7 +70,7 @@ var SHELL = (function () {
      once. */
   var LOOK_MS = 2000;
   var STEP_CUT = 48;   // characters of a step's name in the path: four steps still fit the bar at 1366 px
-  var VIEWS = {}, ORDER = [], LASTADDR = {}, SHOWN = {}, DRAWN = '', STATUS = '', NOTICES = [];
+  var VIEWS = {}, ORDER = [], LASTADDR = {}, SHOWN = {}, DRAWN = '', STATUS = '', NOTICES = [], CONFIRM = '';
 
   /* what the page says when a read fails: one quiet line under the bar, never a dialog */
   var SAID = {
@@ -67,8 +80,13 @@ var SHELL = (function () {
     own: 'This page hit an error of its own and keeps asking: ',
     /* a view's own read (one session's record) is not asked again by itself: what it says when it fails */
     noAnswerOnce: 'The tracking service does not answer, or is restarting, so this could not be read.',
-    ownOnce: 'This page hit an error of its own: '
+    ownOnce: 'This page hit an error of its own: ',
+    /* a button's words that could not be sent: nothing was done */
+    signedOutSend: 'Your sign-in to the web UI has ended, so this was not done: sign in again there, then press again.',
+    noAnswerSend: 'The tracking service does not answer, or is restarting, so this was not done.'
   };
+  /* the doors in the bar: the view whose pane lists what they count, and the two places there */
+  var DOORS_VIEW = 'graph', DOORS = [['needs', 'Needs you'], ['waiting', 'Waiting']];
 
   /* ---------- the views ---------- */
   function view(spec) {
@@ -89,7 +107,7 @@ var SHELL = (function () {
   function set(id, h) { var e = $(id); if (e && SHOWN[id] !== h) { e.innerHTML = h; SHOWN[id] = h; } return e; }
   function skeleton() {
     return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="logo.svg" alt="" width="36" height="36"></a>' +
-      '<nav class="tabs" id="tabs" aria-label="Views"></nav><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
+      '<nav class="tabs" id="tabs" aria-label="Views"></nav><div class="bdoors" id="doors"></div><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
       '<div class="status" id="status" role="status"></div>' +
       '<div class="cols" id="cols"><nav class="left" id="side" aria-label="Filters"></nav><main class="mid"><div class="tabview" id="view"></div></main>' +
       '<aside class="pane" id="pane" aria-label="What is selected"></aside></div><div id="box"></div>';
@@ -102,6 +120,15 @@ var SHELL = (function () {
     return ORDER.map(function (n) {
       var on = r.view === n;
       return '<a class="tab' + (on ? ' on' : '') + '" href="#' + esc(LASTADDR[n] || n) + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(VIEWS[n].label) + '</a>';
+    }).join('');
+  }
+  /* the two doors, with their counts (a count of zero shown as a number too); '' until the record is read */
+  function doorsHTML(on) {
+    if (!DB.loaded()) return '';
+    var n = { needs: DB.openDecisions().length, waiting: DB.waiting().length };
+    return DOORS.map(function (d) {
+      var cur = on === d[0];
+      return '<a class="cdoor' + (d[0] === 'needs' ? ' need' : '') + (cur ? ' on' : '') + '" href="#' + DOORS_VIEW + '/' + d[0] + '"' + (cur ? ' aria-current="true"' : '') + '>' + esc(d[1]) + ' <b>' + n[d[0]] + '</b></a>';
     }).join('');
   }
   function pathHTML(steps) {
@@ -128,6 +155,7 @@ var SHELL = (function () {
     else if (!v) out = { main: '<p class="empty">There is nothing at this address. <a href="#' + esc(home()) + '">Home</a></p>', side: '', steps: [] };
     else { LASTADDR[r.view] = r.address; out = v.draw(r, changed || null); }
     set('tabs', tabsHTML(r));
+    set('doors', doorsHTML(out.door || ''));
     set('status', esc(statusLine()));
     var cols = $('cols'), hadPane = !!SHOWN.pane;
     if (cols) cols.className = 'cols' + (out.pane ? ' haspane' : '');   // before the view is laid out: the pane takes its column
@@ -145,7 +173,9 @@ var SHELL = (function () {
   }
   function say(line) { if (line === STATUS) return; STATUS = line; set('status', esc(statusLine())); }
   function notice(line) { if (NOTICES.indexOf(line) >= 0) return; NOTICES.push(line); set('status', esc(statusLine())); }
-  function statusLine() { return STATUS || NOTICES.join(' '); }   // a failing read first; what the record holds that cannot be read otherwise
+  function confirm(line) { CONFIRM = String(line || ''); set('status', esc(statusLine())); }
+  function unconfirm() { if (CONFIRM) confirm(''); }
+  function statusLine() { return STATUS || [CONFIRM].concat(NOTICES).filter(Boolean).join(' '); }   // a failing read first; then what a button did; what the record holds that cannot be read
 
   /* ---------- the reads ---------- */
   /* Every address is relative (api/record, not /api/record): the page is served at the root of the web UI's forward
@@ -164,24 +194,61 @@ var SHELL = (function () {
       });
     }, function () { throw { line: noAnswer }; });   // no answer at all: the service is not there (opened straight from it)
   }
+  /* One look at a time: LOOKING while one is asked; AGAIN, a look wanted at once (a served call) while one is under way,
+     made as soon as it is answered; TIMER, the next look's wait; STOPPED, the page cannot follow the record any more. */
+  var LOOKING = false, AGAIN = false, TIMER = 0, STOPPED = false;
   function look() {
     var first = !DB.loaded();
+    LOOKING = true;
     ask(first ? 'api/record' : 'api/changes?since=' + encodeURIComponent(DB.point())).then(function (answer) {
       var changed = first ? (DB.load(answer), null) : DB.fold(answer);
       say('');
       if (first || changed) draw(changed);
-      next();
+      LOOKING = false; next();
     }).catch(function (e) {
       if (!e || !e.line) { if (typeof console !== 'undefined') console.error(e); e = { line: SAID.own + String(e && e.message || e) }; }
       say(e.line);
-      if (!e.stop) next();
+      LOOKING = false;
+      if (e.stop) STOPPED = true; else next();
     });
   }
   /* A look that comes due while the page is hidden (another browser tab in front, a minimised window) is not made: it waits, and
      is made at once when the page is shown again. */
   var WAITING = false;
-  function next() { window.setTimeout(function () { if (document.hidden) WAITING = true; else look(); }, LOOK_MS); }
+  function next() {
+    if (AGAIN) { AGAIN = false; look(); return; }
+    TIMER = window.setTimeout(function () { TIMER = 0; if (document.hidden) WAITING = true; else look(); }, LOOK_MS);
+  }
   function shown() { if (!document.hidden && WAITING) { WAITING = false; look(); } }
+  /* the record read again at once (a button's call was served): the look under way is followed by another, or the
+     waiting one is made now */
+  function soon() {
+    if (STOPPED || !DB.loaded()) return;
+    if (LOOKING) { AGAIN = true; return; }
+    if (TIMER) { window.clearTimeout(TIMER); TIMER = 0; }
+    WAITING = false; look();
+  }
+
+  /* ---------- a button's words, sent ---------- */
+  var CALL = 'call';   // the service's address for a call, relative as every address of the page
+  function send(words) {
+    function fail(line) { throw { line: line }; }
+    return fetch(CALL, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ words: words }) }).then(function (r) {
+      if (r.status === 200) {
+        return r.json().then(function (a) {
+          if (!a || typeof a.exit !== 'number' || typeof a.text !== 'string') fail(SAID.ownOnce + 'the answer to the call is not the service\'s.');
+          soon();
+          return { exit: a.exit, text: a.text };
+        }, function () { fail(SAID.ownOnce + 'the answer to the call is not JSON.'); });
+      }
+      if (r.status === 401) fail(SAID.signedOutSend);   // the web UI's forward: its session ended (plain text)
+      if (r.status === 502 || r.status === 503) fail(SAID.noAnswerSend);   // the forward reaches no service, or the service is ending
+      return r.text().then(function (t) {
+        var sentence = ''; try { var j = JSON.parse(t); sentence = j.text || j.error || ''; } catch (e) { sentence = ''; }
+        fail('The tracking service answered with an error (' + r.status + ')' + (sentence ? ': ' + sentence : '.') + ' Nothing was done.');
+      });
+    }, function () { fail(SAID.noAnswerSend); });   // no answer at all
+  }
 
   /* ---------- the browser ---------- */
   function closest(el, attr) { while (el && el.getAttribute) { if (el.getAttribute(attr) !== null) return el; el = el.parentNode; } return null; }
@@ -209,6 +276,7 @@ var SHELL = (function () {
     if (!el || !el.getAttribute || el.getAttribute('data-a') === null || el.getAttribute('role') !== 'button' || NATIVE[String(el.tagName).toUpperCase()]) return;
     if (!v || !v.act || !DB.loaded() || !inRegion(el)) return;
     ev.preventDefault();   // Space would scroll the view
+    unconfirm();
     var a = el.getAttribute('data-a'), x = el.getAttribute('data-x') || '';
     if (v.act(a, x, el)) { draw(null); refocus(a, x); }
   }
@@ -220,7 +288,7 @@ var SHELL = (function () {
   function boot() {
     $('app').innerHTML = skeleton();
     if (!address() && home()) location.replace('#' + home());   // the page opens on the first tab; the replaced address leaves no history entry
-    window.addEventListener('hashchange', function () { draw(null); });
+    window.addEventListener('hashchange', function () { CONFIRM = ''; draw(null); });
     window.addEventListener('resize', function () {   // a view whose drawing depends on its area is drawn again for the area it has now
       fitPath();
       var v = VIEWS[route().view];
@@ -235,6 +303,7 @@ var SHELL = (function () {
       if (!el || !v || !v.act || !DB.loaded() || !inRegion(el)) return;
       if (el.getAttribute('data-self') !== null && (ev.target !== el || PRESSED !== el || RELEASED !== el)) return;   // the dimmed page closes the box; a click inside the box, or one pressed or released inside it (the browser gives such a click to the dimmed page, which holds both), does not
       if (el.tagName === 'A' || el.tagName === 'BUTTON') ev.preventDefault();
+      unconfirm();
       if (v.act(el.getAttribute('data-a'), el.getAttribute('data-x') || '', el)) draw(null);
     });
     document.addEventListener('keydown', keyed);
@@ -245,5 +314,6 @@ var SHELL = (function () {
 
   function askFor(addr) { return ask(addr, true).then(function (answer) { say(''); return answer; }, function (e) { say(e.line); throw e; }); }
 
-  return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, LOOK_MS: LOOK_MS };
+  return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, LOOK_MS: LOOK_MS,
+    send: send, confirm: confirm };
 })();

@@ -1,0 +1,60 @@
+/* needs.css: "Needs you" (needs.js): a decision drawn in the Graph's area (drawn with the tree's own boxes and links,
+   graph.css), the decision in the pane beside it, the lists of the bar's doors, a decision as one line in a report
+   or a package's card, and the buttons that change the record (Raise, Lower, Close and Drop with their line of why,
+   Take a backup in the left column). The mock's styles, but for the option under the pointer, marked in the pane where every option
+   is written out. */
+/* ---------- the drawing ---------- */
+.gr.fv .fcap{font-size:10.5px;fill:var(--mute);letter-spacing:.02em}
+.gr.fv .frec{font-size:10px;fill:var(--mute);font-style:italic}
+.gr.fv .fbr{cursor:pointer}
+.gr.fv .fbr .hit{fill:var(--acc);fill-opacity:0;stroke:none}
+.gr.fv .fbr:hover .hit{fill-opacity:.05}
+.gr.fv .fbr.on .hit{fill-opacity:.09}
+.gr.fv .fbr:hover .ge,.gr.fv .fbr.on .ge{stroke:var(--acc);stroke-width:1.5}
+.gr.fv .fbr.dim .frec{opacity:.45}
+.gr.fv .fbr.dim .gb{opacity:.5}
+.gr.fv .fbr.dim:hover .gb{opacity:1}
+/* ---------- a decision in the pane ---------- */
+.dec .chz{color:var(--ink);font-size:14px;margin:2px 0 10px}
+.dec .chz .mk{color:var(--acc)}
+.dec>.doors{margin:8px 0 12px}
+.card.dec .od{border-left-color:var(--line2);background:none;padding:2px 0 2px 12px;margin:10px 0 14px}
+.card.dec .od.chosen{border-left-color:var(--acc)}
+.card.dec .od.on{border-left-color:var(--acc);background:var(--panel);border-radius:0 6px 6px 0;padding:7px 12px 9px}
+.card .od .pick{display:block;max-width:100%;margin:8px 0 0;border-color:var(--need);color:var(--need);font-weight:600;font-size:13px;padding:2px 12px;text-align:left;white-space:normal;background:var(--card)}
+.card .od .pick:hover{background:var(--needbg)}
+.card .od .pick:disabled{opacity:.5;cursor:default}
+.card .od .rtag .mk{color:var(--acc)}
+.fback{display:block;font-size:12.5px;margin:-4px 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* ---------- a decision as one line (a report's section, a package's card) ---------- */
+.rep .needs h3,.card .needs h3{color:var(--need)}
+.dln{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;padding:2px 0}
+.dln .dn{font-weight:650;color:var(--ink)}
+.dln .door{font-size:13px}
+/* ---------- the doors' lists ---------- */
+.nds h2,.wts h2{margin-bottom:10px}
+.nds .ndr{display:block;padding:10px 12px;margin:0 -12px;border-top:1px solid var(--line);color:var(--ink)}
+.nds .ndr:hover,.nds .ndr:focus{background:var(--needbg);text-decoration:none}
+.nds .ndr .dn{display:block;font-weight:650;font-size:14.5px;line-height:1.35;margin-bottom:2px}
+.nds .ndr .nw,.nds .ndr .ns{display:block;font-size:13px;line-height:1.5;color:var(--mute)}
+.nds .ndr .np{color:var(--ink)}
+.newm{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--acc);border:1px solid var(--acc);border-radius:8px;padding:0 5px;margin-left:6px;font-weight:600;vertical-align:1px;white-space:nowrap}
+.wts .wte{margin:10px 0 0}
+.wts .wte .wl a{color:var(--ink);font-size:13.5px;min-width:0;overflow-wrap:anywhere}
+.wts .wte p{margin:4px 0 0;font-size:13.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:break-word}
+.wts .wte p .act.quiet{margin-left:2px}
+.wts .wte .tfold{margin:2px 0 0}
+/* ---------- the buttons that change the record (Raise, Lower, Close, Drop, Take a backup) ---------- */
+.acts{margin:8px 0 10px}
+.acts .act:first-child{margin-left:0}
+.acts .act.quiet:first-child{padding-left:0}
+.act:disabled,.act:disabled:hover,.pbk button:disabled{opacity:.5;cursor:default;background:none;border-color:var(--line2)}
+.act.quiet:disabled{border-color:transparent}
+.rsn{margin:8px 0 10px;padding:8px 10px;background:var(--panel);border:1px solid var(--line);border-radius:5px}
+.rsn label{display:block;font-size:12.5px;color:var(--mute);margin-bottom:5px}
+.rsr{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.rsr input{flex:1 1 180px;min-width:0;padding:4px 7px;border:1px solid var(--line2);border-radius:4px;background:var(--card);color:var(--ink);font:inherit}
+.rsr input:focus{outline:2px solid var(--accbg);border-color:var(--acc)}
+.rsr .act{margin-left:0;padding:1px 10px}
+.pbk{margin:12px 0 0;padding-top:8px;border-top:1px solid var(--line)}
+.pbk button{font-size:12.5px;color:var(--ink);background:var(--card)}

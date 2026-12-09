@@ -7,7 +7,8 @@
    the action f-text <words>, with its chip) and says how many things the filter would then keep. ArrowDown and
    ArrowUp move the highlight, Enter chooses the highlighted line, Escape clears the box while it has the focus.
    The tree: the project and its packages; an opened one lists its sessions with their state marks (the package of
-   what is selected is open until folded). A click on a hit or a tree entry selects that thing on the Graph: on the
+   what is selected is open until folded). A session that asked an open decision carries the dot of what needs the
+   user, and so does a folded package that lists such a session. A click on a hit or a tree entry selects that thing on the Graph: on the
    Graph the action sel <id> (CONTENT.go with ui.sel), on another tab the address #graph/<id>. On a narrow page (the
    page's phone breakpoint, parts.css) the tree is folded behind a "Project" button, as the filters are behind theirs,
    so that the view is on the first screen.
@@ -19,6 +20,8 @@
                                  true: draw again
      PARTS.after()               from the view's after hook: the Find box that had the focus when the column was drawn
                                  again gets it back, with its caret
+   What a module adds under the filters (needs.js: Take a backup) it registers with PARTS.under({html(), act(a, x)}):
+   html() is drawn there, and act is asked for the column's actions this file does not know (true: draw again).
    What is typed is answered here, without drawing the page: the box's own listeners (registered once, on the document)
    write its hits in place. */
 var PARTS = (function () {
@@ -29,6 +32,8 @@ var PARTS = (function () {
      whole by the filter line. */
   var FIND_HITS = 8;
   var Q = '', HI = 0, VIEW = '', CUR = '', TREE = {}, SHOWTREE = false, REFOCUS = null;
+  /* what goes under the filters, from the module that offers it (needs.js: Take a backup): {html(), act(a, x)}, or null */
+  var UNDER = null;
 
   /* ---------- Find ---------- */
   function words(t) { return String(t || '').toLowerCase().split(/\s+/).filter(Boolean); }
@@ -56,14 +61,15 @@ var PARTS = (function () {
   function clear(input) { Q = ''; HI = 0; if (input) input.value = ''; paint(); }
 
   /* ---------- the project tree ---------- */
+  function needDot(on) { return on ? '<i class="nd" role="img" aria-label="Needs you"></i>' : ''; }
   function treeHTML() {
     var cur = CUR && DB.row(CUR) ? DB.scopeOf(CUR) : '', ui = place(), h = '';
     [DB.root()].concat(DB.packages()).forEach(function (s) {
       if (!s) return;
       var ss = DB.workersIn(s).filter(function (w) { return DB.worker(w).mode === 'session'; }), open = TREE[s] !== undefined ? TREE[s] : s === cur, nm = plain(DB.name(s));
       h += '<div class="tr">' + (ss.length ? '<span class="tw" data-a="p-tree" data-x="' + esc(s) + '" role="button" tabindex="0" aria-expanded="' + open + '" aria-label="' + esc((open ? 'Fold ' : 'Unfold ') + nm) + '">' + (open ? '▾' : '▸') + '</span>' : '<span class="tw"></span>') +
-        CONTENT.go(s, ui, esc(nm), 'lv1' + (CUR === s ? ' on' : ''), nm) + '</div>';
-      if (open) ss.forEach(function (w) { var wn = plain(DB.name(w)); h += CONTENT.go(w, ui, CONTENT.mark(CONTENT.markOf(w)) + esc(wn), 'lv2' + (CUR === w ? ' on' : ''), wn); });
+        CONTENT.go(s, ui, needDot(!open && ss.some(DB.holds)) + esc(nm), 'lv1' + (CUR === s ? ' on' : ''), nm) + '</div>';
+      if (open) ss.forEach(function (w) { var wn = plain(DB.name(w)); h += CONTENT.go(w, ui, needDot(DB.holds(w)) + CONTENT.mark(CONTENT.markOf(w)) + esc(wn), 'lv2' + (CUR === w ? ' on' : ''), wn); });
     });
     return '<div class="ptree' + (SHOWTREE ? ' shown' : '') + '"><button type="button" class="pbtn" data-a="p-show" aria-expanded="' + SHOWTREE + '">' + (SHOWTREE ? '▾ ' : '▸ ') + 'Project</button><div class="tree">' + h + '</div></div>';
   }
@@ -74,12 +80,12 @@ var PARTS = (function () {
     var a = typeof document !== 'undefined' ? document.activeElement : null;
     REFOCUS = a && a.id === 'qsin' ? { s: a.selectionStart, e: a.selectionEnd } : null;   // the column is drawn again: the box keeps the focus (after)
     return '<div class="find"><input id="qsin" type="text" placeholder="Find" autocomplete="off" spellcheck="false" aria-label="Find a thing by its name" value="' + esc(Q) + '">' +
-      '<div class="qsr" id="qsres">' + resultsHTML() + '</div></div>' + treeHTML() + FILTER.panelHTML(view === 'timeline');
+      '<div class="qsr" id="qsres">' + resultsHTML() + '</div></div>' + treeHTML() + FILTER.panelHTML(view === 'timeline') + (UNDER ? UNDER.html() : '');
   }
   function act(a, x) {
     if (a === 'p-tree') { var cur = CUR && DB.row(CUR) ? DB.scopeOf(CUR) : '', now = TREE[x] !== undefined ? TREE[x] : x === cur; TREE[x] = !now; return true; }
     if (a === 'p-show') { SHOWTREE = !SHOWTREE; return true; }
-    return false;
+    return !!(UNDER && UNDER.act(a, x));
   }
   function after() {
     var r = REFOCUS; REFOCUS = null;
@@ -112,6 +118,6 @@ var PARTS = (function () {
   }
   if (typeof document !== 'undefined' && document.addEventListener && document.querySelector) listen();
 
-  return { FIND_HITS: FIND_HITS, side: side, act: act, after: after, hits: hits, filtered: filtered,
+  return { FIND_HITS: FIND_HITS, side: side, act: act, after: after, hits: hits, filtered: filtered, under: function (spec) { UNDER = spec; },
     set: function (text, hi) { Q = String(text || ''); HI = hi || 0; } };   // set: what the box holds, for a reader of the column with no document
 })();
