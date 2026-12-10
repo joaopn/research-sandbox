@@ -107,6 +107,8 @@ RESUME = {'claude': 'cd %s && claude --resume %s', 'pi': 'cd %s && pi --session 
 NO_RESUME_FILE = ('The runtime no longer has this session\'s own file, so it cannot resume it. '
                   'Its record saved here stays readable.')
 NO_RESUME_FOLDER = 'The folder this session ran in is not known, so no command can resume it.'
+# What opening or reading a session the import recorded says instead: its project's name fills the place.
+IMPORTED_SESSION = 'This session was imported from %s, and its chat was not copied.'
 
 
 def web_files(folder=WEB_DIR):
@@ -1266,7 +1268,11 @@ def _require_planning(ctx, what):
 
 
 def _runtime_words(row):
-    """A session by its runtime and the id its runtime gave it: 'claude session <id>'."""
+    """A session by its runtime and the id its runtime gave it: 'claude session <id>'; a session the import recorded,
+    which no id names, by the project it was imported from."""
+    d = row['data'] if isinstance(row['data'], dict) else json.loads(row['data'])
+    if d.get('imported') is not None:
+        return '%s session imported from %s' % (row['runtime'] or 'a', d['imported'])
     return '%s session %s' % (row['runtime'], row['runtime_id'])
 
 
@@ -2914,27 +2920,33 @@ def provenance(source, where):
     return 'imported from %s: %s' % (source, where)
 
 
-def write_plan(store, writer, plan, ids, source, question_id=None):
-    """Record one plan of the import's bundle (importer.py) and its dated changes, by the import's worker row `writer`,
-    each with its own time, inside the caller's transaction; `ids` maps the bundle's keys to the record's ids and gets
-    this plan's. A refusal names the file the plan comes from."""
+def write_plan(store, writer, plan, ids, source, question_id=None, bundle=None, sessions=None):
+    """Record one plan of the import's bundle (importer.py) and its dated changes, each with its own time, inside the
+    caller's transaction: each write by the imported session that made it (`bundle.session_of`, `sessions` mapping a
+    session's key to its row's id), else by the import's worker row `writer`; with no `bundle`, every write by
+    `writer`. `ids` maps the bundle's keys to the record's ids and gets this plan's. A refusal names the file the plan
+    comes from."""
     s, t = store, plan['type']
     project = s.project()
     scope_id = project if not plan['scope'] else ids['pkg:' + plan['scope']]
     if question_id is None and plan['question']:
         question_id = ids[plan['question']]
+
+    def by(op=None):
+        key = bundle.session_of(plan, op) if bundle is not None else None
+        return writer if key is None else sessions[key]
     try:
         with s.imported_at(plan['at']):
             if t == 'note':
                 s.define_kind(plan['kind'], 'note')
-            wid, _ = s.record(writer, t, plan['kind'], plan['name'], state=plan['state'], data=plan['data'],
+            wid, _ = s.record(by(), t, plan['kind'], plan['name'], state=plan['state'], data=plan['data'],
                               scope_id=project if t == 'scope' else scope_id, question_id=question_id,
                               note=provenance(source, plan['where']))
         ids[plan['key']] = wid
         name, runs = plan['name'], {}
         for op in plan['ops']:
             with s.imported_at(op['at']):
-                name = _write_op(s, writer, wid, scope_id, name, op, runs)
+                name = _write_op(s, by(op), wid, scope_id, name, op, runs)
     except Refused as e:
         raise Refused('%s: the lab record refused it: %s' % (plan['where'], e.sentence)) from None
     return wid
@@ -3012,9 +3024,21 @@ def write_link(store, writer, link, ids):
         store.link(writer, ids[link['from']], link['relation'], ids[link['to']], position=link['position'])
 
 
-def import_bundle(store, b):
+def _imported_session(store, session, kind, scope_id, source):
+    """The row of one of the bundle's sessions, dated at its start: no runtime id, launched by the user, in `scope_id`,
+    named as a session is once it takes that (`take`), `data.imported` the project it comes from."""
+    with store.imported_at(session['start']):
+        return store.add_session(store.user()['id'], scope_id, kind, store.piece(scope_id)['name'],
+                                 session['runtime'], {'imported': source})
+
+
+def import_bundle(store, b, project_kind):
     """Record everything of a bundle that is not held, inside the caller's transaction: the import's worker row (done
-    once it is written), each plan, each link whose two ends are recorded. Returns (the worker's id, the ids by key,
+    once it is written); the researcher's sessions, the project's memory's of `project_kind` (a planning session with
+    the lab project's planner on, a work session with it off, as `plan` and `take` make them) and a package's as work
+    sessions; each plan, by the session that made each of its writes or by the import's row; each link whose two
+    ends are recorded, by the import's row. Each session then gets its `took` event on the project or its package,
+    dated at its start, and ends done at its end, holding nothing. Returns (the import's worker id, the ids by key,
     the held plans by key, the links that wait)."""
     s = store
     have = {p['name'] for p in s.scopes(PACKAGE_KIND)}
@@ -3025,17 +3049,29 @@ def import_bundle(store, b):
     s.define_kind(IMPORTER_KIND, 'worker', IMPORTER_WORDS)
     writer = s.add_run(s.user()['id'], s.project(), IMPORTER_KIND, 'import from %s' % b.source,
                        {'source': b.source, 'folder': b.folder})
+    sessions = {x['key']: _imported_session(s, x, project_kind, s.project(), b.source)
+                for x in b.sessions if not x['scope']}
     ids, held, pending = {}, {}, []
     for p in b.plans:
         if p['flags']:
             held[p['key']] = p
             continue
-        write_plan(s, writer, p, ids, b.source)
+        write_plan(s, writer, p, ids, b.source, bundle=b, sessions=sessions)
+        if p['type'] == 'scope':
+            # A package's work sessions, once the package is recorded.
+            sessions.update((x['key'], _imported_session(s, x, SESSION_KIND, ids[p['key']], b.source))
+                            for x in b.sessions if x['scope'] and 'pkg:' + x['scope'] == p['key'])
     for link in b.links:
         if link['from'] in ids and link['to'] in ids:
             write_link(s, writer, link, ids)
         else:
             pending.append(link)
+    for x in b.sessions:
+        sid = sessions[x['key']]
+        with s.imported_at(x['start']):
+            s.add_event(sid, TOOK, s.project() if not x['scope'] else ids['pkg:' + x['scope']])
+        with s.imported_at(x['end']):
+            s.update_worker(sid, state=DONE, ended=True)
     s.update_worker(writer, state=DONE, ended=True)
     return writer, ids, held, pending
 
@@ -3057,7 +3093,9 @@ def import_check(root, source):
         store = Store(tmp)
         try:
             with store.transaction():
-                writer, ids, held, pending = import_bundle(store, b)
+                # With no lab project's record here, the project's sessions are work sessions, as with the planner
+                # off: both kinds are seeded words of every record, and nothing of this record is kept or reported.
+                writer, ids, held, pending = import_bundle(store, b, SESSION_KIND)
                 for plan in held.values():
                     q = None
                     if not plan['question']:
@@ -3173,10 +3211,11 @@ class ImportRunner:
             source = req['source']
             root = Path(self.service.workspace) / req['folder']
             bundle = importer.read_bundle(root, source, req['folder'])
+            project_kind = PLANNING_KIND if planner_on(self.service.record) else SESSION_KIND
             made = _Made()
             try:
                 with self.store.transaction():
-                    _writer, ids, held, pending = import_bundle(self.store, bundle)
+                    _writer, ids, held, pending = import_bundle(self.store, bundle, project_kind)
                     # The user's "what others changed" starts after the import: it is the project's starting record,
                     # not news, and the user's first call would otherwise list every piece of it.
                     self.store.set_seen(self.store.user()['id'], self.store.latest_event())
@@ -4284,8 +4323,8 @@ class Service:
         resumed, the sentence why (`no_resume`; a helper has neither); a session's row marked by `_openable`; the
         entries in order; and, when the record cannot be read, the sentence why (`unread`). It is read from the
         runtime's own file while the worker is not `done` or its latest record was not saved after its end, from that
-        saved record otherwise. The row, its helpers and the saved record's bytes are read in one transaction;
-        unpacking and parsing come after it.
+        saved record otherwise; a session the import recorded has no record, and `unread` says it was imported. The
+        row, its helpers and the saved record's bytes are read in one transaction; unpacking and parsing come after it.
         """
         s = self.store
         with s.transaction():
@@ -4298,6 +4337,11 @@ class Service:
             from_file = w['state'] != DONE or saved is None or saved < (w['ended_at'] or '')
             record = None if from_file else s.latest_record(worker_id)
         w = for_page([w])[0]
+        if w['data'].get('imported') is not None:
+            resume, no_resume = self._resume(w)
+            self._openable(for_page(sessions) + [w])
+            return {'worker': w, 'resume': resume, 'no_resume': no_resume, 'entries': [],
+                    'unread': IMPORTED_SESSION % w['data']['imported']}
         reader, path = READERS[w['runtime']], w['data'].get('file')
         places = [{'worker': h['id'], 'name': h['name'], 'tool_call': h['data'].get('tool_call')} for h in helpers]
         answer = {'worker': w, 'resume': None, 'no_resume': None, 'entries': [], 'unread': None}
@@ -4331,6 +4375,8 @@ class Service:
 
     def _resume(self, w):
         """(the command that resumes a session, None) or (None, the sentence why there is none)."""
+        if w['data'].get('imported') is not None:
+            return None, IMPORTED_SESSION % w['data']['imported']
         path, folder = w['data'].get('file'), w['data'].get('cwd')
         if not path or not os.path.lexists(path):
             return None, NO_RESUME_FILE

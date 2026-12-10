@@ -11,11 +11,12 @@ generated pages) are not read.
 
 What it reads is mapped onto the lab record's own types as a bundle of plans (`Bundle`): one plan per piece to record
 (its type, kind, name, data, date and the dated changes that follow, oldest first), the links between pieces, the
-flags, the earned skills to copy and what each kind counts. Nothing here touches the record: the service writes the
-plans (service.py, `write_plan`), each change with the date the researcher's files give it. An entry the mapping
-cannot place by itself is flagged and held: a finding or a fact with no question (the lab's every finding answers
-one), an evidence file found nowhere. Every sentence here names a file by its path under the folder read, in plain
-words, because it reaches the browser.
+flags, the earned skills to copy and what each kind counts, and the researcher's sessions as each memory's dated
+entries show them, with the session each dated write falls in (`Bundle.session_of`). Nothing here touches the
+record: the service writes the plans (service.py, `write_plan`), each change with the date the researcher's files
+give it. An entry the mapping cannot place by itself is flagged and held: a finding or a fact with no question (the
+lab's every finding answers one), an evidence file found nowhere. Every sentence here names a file by its path under
+the folder read, in plain words, because it reaches the browser.
 
 Python standard library only.
 """
@@ -71,6 +72,10 @@ NOTE_KINDS = ('did', 'dead-end', 'decision', 'surprise', 'correction')
 JOURNAL_KINDS = NOTE_KINDS + ('checkpoint', 'accept', 'strike', 'logbook', 'skill', 'consolidation', 'session-end',
                               'charter', 'package')
 JOURNAL_FIELDS = ('kind', 'session', 'time')
+SESSION_END = 'session-end'         # the journal entry rs-memory writes at a session's end when the memory changed
+# The runtimes a session's label names: rs-memory's label is "<agent> <pi's session id>", the id empty for Claude Code,
+# the agent "unknown" when it could not tell.
+RUNTIMES = ('claude', 'pi')
 LOGBOOK_FIELDS = ('entry', 'covers')
 FRONT_PAGE_DONE = re.compile(r'consolidated through J-[1-9][0-9]* into front page ([0-9]+)\Z')
 
@@ -109,6 +114,7 @@ LINKED_ENTRY = re.compile(r'(?:\A|/)(?:results/([FD]-[1-9][0-9]*)/|staging/([FD]
 FACT_TAG = 'fact about the data'
 NOTE_BELIEF, NOTE_IN_FLIGHT, NOTE_NO_RERUN, NOTE_RETRACTION = 'belief', 'in flight', 'no re-run', 'retraction'
 FLAG_NO_QUESTION, FLAG_MISSING_EVIDENCE = 'no-question', 'missing-evidence'
+IMPORT_ROW_OPS = ('check', 'checked')       # a check's run and its outcome: the import's own, never a session's
 
 
 class Unimportable(Exception):
@@ -833,20 +839,32 @@ def standing(rec):
 
 
 class Bundle:
-    """What the import records: `plans` in the order they are written (packages, questions, findings, notes,
-    reports), `links` (written once both ends are), `flags`, `skills` and `skill_log` (the files to copy and the log's
-    lines), `counts`. A plan: {key, scope (the package's name, '' for the project), type, kind, name, state, data, at,
-    question (a plan's key or None), where (the file, for the record's history), ops (dated, oldest first), flags
-    (ids)}."""
+    """What the import records: `sessions` (the researcher's sessions as its memories show them), `plans` in the order
+    they are written (packages, questions, findings, notes, reports), `links` (written once both ends are), `flags`,
+    `skills` and `skill_log` (the files to copy and the log's lines), `counts`. A plan: {key, scope (the package's
+    name, '' for the project), type, kind, name, state, data, at, question (a plan's key or None), where (the file,
+    for the record's history), ops (dated, oldest first), flags (ids)}. A session: {key, scope (the memory's: the
+    package's name, '' for the project's), runtime ('claude', 'pi' or None), start, end}."""
 
     def __init__(self, source, folder):
         self.source, self.folder = source, folder
-        self.plans, self.links, self.flags = [], [], []
+        self.sessions, self.plans, self.links, self.flags = [], [], [], []
         self.skills, self.skill_log = [], []
         self.counts = {}
 
     def count(self, what, n=1):
         self.counts[what] = self.counts.get(what, 0) + n
+
+    def session_of(self, plan, op=None):
+        """The key of the session that made a plan's record (`op` None) or one of its dated changes: the first session
+        of the plan's memory whose span (its start to its end, both included) holds the write's date; None when none
+        does, and for a check's run and its outcome, which stay the import's own. A package's scope is the project's
+        memory's (its plan's scope is ''), so the planning session that holds its creation records it."""
+        if op is not None and op['op'] in IMPORT_ROW_OPS:
+            return None
+        at = (op or plan)['at']
+        return next((s['key'] for s in self.sessions if s['scope'] == plan['scope'] and s['start'] <= at <= s['end']),
+                    None)
 
 
 class Mapper:
@@ -891,6 +909,8 @@ class Mapper:
                 links.append({x: link[x] for x in ('from', 'relation', 'to', 'at', 'position')})
         self.b.links = links
         self.b.count('links', len(links))
+        for mem in self.memories:
+            self.sessions(mem)
         self.skills()
         return self.b
 
@@ -908,6 +928,41 @@ class Mapper:
 
     def link(self, src, relation, dst, at, why, position=None):
         self.b.links.append({'from': src, 'relation': relation, 'to': dst, 'at': at, 'position': position, 'why': why})
+
+    # -------------------------------------------------------------- the sessions
+
+    def sessions(self, mem):
+        """The sessions a memory shows, as stretches of its dated entries (its journal entries, and its claims as they
+        were staged), each carrying the session label rs-memory wrote on it. In time order (the times are to the
+        second: within one, the claims first, then the journal's entries in the order the journal numbers them), a
+        stretch ends at a session-end entry, or before an entry whose label is not the stretch's (another pi session
+        id, another agent); the last one ends at its last entry. A stretch is a session from its first entry's date to
+        its end's, of the runtime its label names."""
+        entries = [(lab_time(e.one('time')), 1, n, e.one('kind') == SESSION_END, e.one('session', ''))
+                   for n, (e, _path) in sorted(mem.journal.items())]
+        for c in mem.claims.values():
+            at, first = self.versions(c)[0]
+            entries.append((at, 0, 0, False, first.one('session', '')))
+        entries.sort(key=lambda x: x[:3])
+        stretches, cur = [], None
+        for at, _order, _n, mark, label in entries:
+            if cur is not None and label != cur['label']:
+                stretches.append(cur)
+                cur = None
+            if cur is None:
+                cur = {'label': label, 'start': at}
+            cur['end'] = at
+            if mark:
+                stretches.append(cur)
+                cur = None
+        if cur is not None:
+            stretches.append(cur)
+        scope = mem.package or ''
+        for st in stretches:
+            agent = st['label'].split(' ', 1)[0]
+            self.b.sessions.append({'key': 'session:%d' % (len(self.b.sessions) + 1), 'scope': scope,
+                                    'runtime': agent if agent in RUNTIMES else None, 'start': st['start'],
+                                    'end': st['end']})
 
     # -------------------------------------------------------------- a package
 

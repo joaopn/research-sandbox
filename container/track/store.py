@@ -537,6 +537,17 @@ class Store:
                               (wid, kind, name, parent_id, scope_id, self._stamp(), json.dumps(data)))
             return wid
 
+    def add_session(self, parent_id, scope_id, kind, name, runtime, data):
+        """Add the worker row of a session no runtime id names (mode `session`, running, of `kind`, `runtime` None
+        when unknown) launched by `parent_id`, in `scope_id`: a session of another project's research, which the
+        import records. Returns its id."""
+        with self.transaction():
+            wid = new_id()
+            self._con.execute("INSERT INTO worker(id, mode, kind, name, state, parent_id, scope_id, runtime, "
+                              "started_at, data) VALUES (?, 'session', ?, ?, 'running', ?, ?, ?, ?, ?)",
+                              (wid, kind, name, parent_id, scope_id, runtime, self._stamp(), json.dumps(data)))
+            return wid
+
     def runs(self, kinds, state=None, check=None):
         """The worker rows of mode `job` of the given kinds (in `state`, when given; the run of one check, when
         `check` names it), in the order they were added, each with `data` as a dict."""
