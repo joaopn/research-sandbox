@@ -51,6 +51,11 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --role-mcp-upstream ROLE=CSV   Pin an explicit upstream list for a --enable'd role-mcp (repeatable)
 --harness-mode <mode>      Working mode a dev project's agent starts in (none, direct, doer-checker, checker-doer, planner-doer-checker)
 --test-policy <policy>     Test policy a dev project starts on: light (default) or full
+--import-from PROJECT      (lab workflow) Start from a stopped researcher project's research: its workspace copied
+                           into /workspace/imported/PROJECT/, its research imported into the record. The new project
+                           starts signed out; entries the import could not place are finished by running
+                           bash finish-import.sh in its terminal after signing in. PROJECT is not changed and must
+                           stay stopped while it is copied
 ```
 
 #### Authenticating the clone

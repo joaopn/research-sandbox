@@ -18,6 +18,32 @@ Open **New Project** and pick the **lab** card in the Research group. The window
 
 **Create** brings the project up; open its terminal and run `claude` or `pi`.
 
+### Starting from a researcher project
+
+A third folded box, **Import**, starts the new lab project from the research of a researcher project on this machine. Its list shows your researcher projects. A running one is listed as needing to be stopped and cannot be picked: stop it from the sidebar, then open the window again. Leave the list on **No import** for a project that starts empty.
+
+This is a one-time copy, not a conversion. With a researcher project picked, **Create** first reads that project's research. When it can be read, the create makes the lab project as usual and also:
+
+- **copies the researcher project's files** into one folder of the new project, `imported/<researcher project>/`. The researcher project's own settings and the instructions written for its agent are left out; its data, its memory, its logbook and its pages are all there;
+- **fills the research record**: its questions, its findings with their earlier versions, the re-runs and referee readings each finding had (its mark is worked out from them, as for the lab's own checks), what it knew about the data, the items of its front page, its journal notes, its logbook entries as reports, its work packages and its earned skills. Each entry keeps its original date, and its history says it came from the import.
+
+The create's progress list shows the extra steps. The copy takes as long as the data does. Meanwhile the rest of the browser keeps working; another create or removal is refused as busy until this one ends, and a start, stop or update of another project waits its turn. The researcher project itself is only read: it is not changed, and you can start it and keep working in it afterwards. No sign-in is copied: the new project starts signed out, like every new project, and you sign in to Claude Code or pi in it as usual.
+
+**When the create refuses.** Nothing is made, and the message says why:
+
+| What you see | What to do |
+|---|---|
+| The researcher project must be stopped first | Stop it from the sidebar, then create again |
+| Its research cannot be imported, followed by one line per problem, each naming a file under the researcher project's folder and what is wrong with it | Have the problem fixed in the researcher project (its agent can read the line), then create again. Nothing is skipped silently: a file that cannot be read stops the whole import |
+| Only a lab project can be created from a researcher project's research | Pick the lab card |
+| An earlier project of the same name left files in the way | Remove that project, or choose another name |
+
+If the researcher project is started while its files are being copied, the create stops with an error after the new project was made: remove the new project, stop the researcher project, and create again.
+
+**Finishing the import.** A few entries have no single right place in the lab record: a finding the researcher never tied to a question (every lab finding answers one), or an evidence file that is no longer there. The import holds those back and waits for you. When there are any, the project's folder gets one script, `finish-import.sh`, and the Research tab's status line says how many decisions wait and to run `bash finish-import.sh` in the project's terminal; the create's progress list says so too. Once you have signed in, run it there (`bash finish-import.sh pi` starts pi instead of Claude Code). It starts the agent in the terminal with the import's instructions, and the agent goes through the held entries with you: it picks the question such a finding answers or asks a new one, records in the finding's hedge what became of a missing file, and asks you whenever the right choice is not clear from the files. Each decision is written into the record at once, with the entry's original dates. If you end the session before it is done, the script says how many decisions still wait; run it again to go on. When nothing is left, the script removes itself. The run is an ordinary session of yours, kept in the record like any other. With nothing held back, there is no script.
+
+**Afterwards** nothing of the import itself is left in the project, only what it brought: the record's entries, the earned skills and the copied folder, and the session in which you ran the script. No instructions, skills or settings were written for the import, and its working files and the script are removed when it ends. The pages in the copied folder were written for the researcher project's agent ("say accept F-3"); read them as history, not as instructions for the lab.
+
 ## The switches
 
 | Switch | Values | What it does |

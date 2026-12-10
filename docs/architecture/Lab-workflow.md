@@ -135,11 +135,85 @@ Claude Code and pi get the same: the same command and service, the same instruct
 
 ## What does not change
 
-Researcher and companion projects are untouched: they keep their memory command, their pages in files read in the Reader tab and their acceptance of findings. No project is converted from one type to another.
+Researcher and companion projects are untouched: they keep their memory command, their pages in files read in the Reader tab and their acceptance of findings. A project never changes its type. A new lab project can be started from a stopped researcher project's research (below), but that is a one-time copy: the researcher project is only read, and afterwards the two go their own ways.
+
+## Starting from a researcher project
+
+The New Project window's lab card has a folded **Import** box listing the researcher projects (the command line has the same option, see the [CLI reference](../user-guide/cli-reference.md)). A create with an import does two things on top of a plain create: it copies the researcher project's workspace into `/workspace/imported/<project>/` of the new one, and fills the new record from the copy. What the copy cannot place by itself waits for the user, who finishes it from the project's terminal after signing in. No sign-in is copied: the new project starts signed out, like every project. Because the copy takes as long as the data, the broker runs such a create in a detached child that the browser tails, holding the machine-wide lock of project actions like any create.
+
+```mermaid
+sequenceDiagram
+  participant H as RS (host)
+  participant S as Researcher project (stopped)
+  participant T as Throwaway containers
+  participant L as New lab project
+  participant U as User, in the project's terminal
+  H->>S: stopped? a current researcher project?
+  H->>T: dry run of the import over the source, read-only, no network
+  T-->>H: imports, or the list of errors (nothing made)
+  H->>T: copy the workspace into the new one's imported folder
+  H->>L: the import request, the brief and the script, before the container starts
+  H->>L: start
+  L->>L: tracking service imports in one transaction, puts finish-import.sh in the workspace, then serves
+  H->>L: rs-track import status, a failure is the create's error
+  U->>L: signs in, runs bash finish-import.sh
+  L->>L: the agent decides the flags with the user, then the import folder and the script are removed
+```
+
+**The strict check.** Before anything exists, RS checks that the source is a current researcher project (not a companion, not the retired plain researcher type) and stopped, and that nothing an earlier project of the new name left is in the way. Then the lab image's own tracking service reads the source's workspace in a throwaway container (no network, no capabilities, a read-only root, the source mounted read-only) exactly as the import will. Any file it cannot read the way the researcher's memory tool writes it is an error naming that file, and the create is refused with every such line: a missing memory folder, a link or a non-regular file anywhere it reads, an entry that does not follow the grammar, an unknown kind, field or relation, a relation to an id that does not exist, two entries with one id, a malformed check, package or skill file. An image whose tracking kit is older than the host's is refused too. Nothing is skipped and nothing is guessed.
+
+**The copy.** A second throwaway container, with the same limits, copies the source's tree into the new workspace's `imported/<project>/`, the only folder it can write. Some names at the top of the source are left out: RS's settings and records (`.orchestrator`, `.rs`), every sign-in stash a restart can leave, the role services', boxes' and workers' folders, the mount points of shared folders, and the old agent's instruction files (`CLAUDE.md`, `AGENTS.md`, `.claude`, `.pi`), so that the researcher agent's instructions never reach the lab agent. The same names deeper down are copied. Afterwards RS checks that the source is still stopped (a start from the command line takes no lock); if it was started, the create fails.
+
+
+**The deterministic stage.** RS writes the import's request, the agent's brief and the finishing script into the new workspace (`/workspace/.rs/track/import/`, folders the copy's container made as the agents' user) before the container starts; the brief and the script are RS's own text, never baked into the image. The tracking service, at its start and before it serves, reads the copy with the same parser as the dry run and writes everything it can place in one transaction, by one hidden worker row, "import from <project>", each piece and each change with the date the researcher's files give it. The import lands whole or not at all: on a failure the request stays with its reason, the Research tab says it, and the next start tries again. The create waits for the service with no deadline, since the service imports before it listens, then reads `rs-track import status`: an import that failed is the create's error at its end, and entries that wait are a note in its progress.
+
+| Researcher | Lab record |
+|---|---|
+| The project's memory | the project scope |
+| A work package, its charter and state | a package scope with that charter and state, its memory in it |
+| Line of inquiry items, open threads | open questions |
+| Beliefs, in-flight items | notes of kind `belief`, `in flight` |
+| A question, open or answered | an open question; a closed one, led to from the entry that answers it |
+| A finding accepted (current or contested) / staged | a finding, major / minor |
+| A finding struck, withdrawn by a retraction, superseded | a finding withdrawn, with the strike's reason, the retraction's statement, or "superseded by …", at that date |
+| A fact about the data | a finding tagged `fact about the data` |
+| Title, statement, scope, hedge, topic | name, statement, covers, hedge, a tag per topic |
+| `answers`, `contradicts`, `depends-on` | the finding's question, `contradicts`, `rests on` |
+| Earlier versions | the finding's earlier versions, replayed oldest first with their dates |
+| A re-run or a referee reading in the finding's checks | a check piece of the lab's own kind with its outcome and dates; the mark follows by the lab's rule |
+| An evidence file | a file piece the finding shows: an image kept as bytes, any other file by its path in the copy |
+| Journal notes (did, dead-end, decision, surprise, correction) | notes of those kinds |
+| A logbook entry | a report that includes the major findings it links |
+| Earned skills | the lab's skills folder, with their log |
+
+What holds no research of its own (system journal entries, jobs, sessions, old front pages, the generated pages) is not imported; it stays readable in the copied folder.
+
+**Flags and the finishing script.** Two kinds of entry have no single right place: a finding or fact with no question (every lab finding answers one), and an evidence file found in neither the copy nor its old place. The deterministic stage flags and holds them, unwritten, and the service puts the script `finish-import.sh` at the workspace's top while any wait; the reads' `meta.import` says how many, and the Research tab's status line names the script. The user signs in to Claude Code or pi as usual and runs `bash finish-import.sh` in the project's terminal. The script asks the service whether anything still waits; if so it starts the project's agent there, interactively (Claude Code when it is installed, else pi; an argument picks the other), with one first message: read the import's brief and follow it. The brief tells the agent where the copy is, what each flag means, to decide each with `rs-track import resolve` (an existing question, a new question, a sentence for the finding's hedge), and to ask the user whenever an entry is unclear rather than guess. `import resolve` is the verb of a session or the user, and every decision goes through the service's own checks, so the result fits the schema whatever is decided. A decided flag comes off the list at once, and a held entry is written when its last flag is decided, with its original dates. When the agent ends, the script asks again: with decisions left it says how many and stays, to be run again; with none it removes itself. The run is an ordinary session of the user's, recorded like any other. Claude Code and pi get the same script and brief.
+
+**The traces.**
+
+| What | Where, while pending | How it goes |
+|---|---|---|
+| The request, the brief, the flags, the held entries, the script's source, the failure reason | the import folder in the tracking service's data folder | each removed by name when the last flag is decided; then the folder |
+| `finish-import.sh` | the workspace's top, only while flags wait | removes itself when nothing is left; the service removes it too when it is still the file it put there, byte for byte |
+| Hooks, instructions, skills, commands for the import | none | — |
+| The status line | read from the import folder | goes with the folder |
+| Which project was imported | not stored in the new project's settings | — |
+| The dry-run and copy containers | throwaway | removed when they exit |
+
+What stays by design: the imported pieces and their history (each says it came from the import), the copied folder with the data and the evidence, the copied earned skills, and the session in which the user ran the script, an ordinary session of theirs.
 
 ## Design decisions
 
-**A type of its own.** The record and its tab come as a new project type, and no researcher or companion project is converted. The types that work today stay as they are, and the two research types can be compared side by side.
+**A type of its own.** The record and its tab come as a new project type, and no project ever changes its type. The types that work today stay as they are, and the two research types can be compared side by side. A lab project can start from a researcher project's research, as a copy (below).
+
+**An import is a one-time copy, and the source is never touched.** The new lab project gets its own copy of the researcher project's files and research, and the researcher project can keep working. RS reads the source only inside throwaway containers that mount it read-only; it must be stopped, so that what is copied is one consistent state. A conversion in place would have had to rewrite or guess at a live project's files; a copy costs disk space and the time of the copy.
+
+**The deterministic stage errors and never guesses.** Every researcher file is read strictly, and anything that cannot be read the way the memory tool writes it refuses the create before anything is made, naming the file. Only the two cases a careful reading still cannot place (a finding with no question, an evidence file that is gone) are held, as flags decided later through the service's own checks. A skipped file would be research silently lost; an error names it, and the user can fix it and try again.
+
+**The decisions are made interactively, in the user's own session, after their own sign-in.** The held entries are decided by the project's agent started from the user's terminal, not by a run in the background. The agent can ask the user when an entry is unclear, instead of guessing, and the user sees every decision as it is made. Because the run needs the project to be signed in, nothing of the researcher project's sign-in is copied, and each project keeps its own sign-in, as every project does. The cost: the held entries are not in the record until the user has signed in and run the script.
+
+**Nothing of the import is written where an agent picks it up by itself.** The import's brief, flags and held entries live in a folder of the tracking service's data, which the agents' instructions never point at; the only thing in the workspace is the script, which does nothing until the user runs it, and which the agent reads only as the first message of that run. No instruction file, skill, command or hook is added for the import, and its files and the script are removed when it ends. Every lab project, imported or not, then carries exactly the same instructions, and no future session can mistake the import's brief for its own task.
 
 **One file, one owner.** The record is one file written only by one service inside the project, which refuses any other program that opens it. Every rule is enforced in one place, and two writers can never disagree.
 
