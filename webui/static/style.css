@@ -617,6 +617,9 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .project-config-box .config-check input,
 .float-settings .config-check input { cursor: pointer; }
 .project-config-box .config-check.floor { opacity: 0.6; cursor: default; }
+/* ⚙ → Alerts while Settings → General → "Alert me for every project" is on:
+   the tick is on, disabled and greyed with its label. */
+.project-config-box .mgmt-check.alerts-all { opacity: 0.6; cursor: default; }
 .project-config-box .config-empty { color: var(--fg-faint); font-size: 12px; }
 /* A web-page port's tab address (Ports box): one long unbroken URL in a
    narrow box, so it must wrap anywhere; user-select:all makes one click take it. */
@@ -1284,6 +1287,43 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     margin-top: 0;
     padding-top: 0;
     border-top: none;
+}
+/* Settings: Reset layout… at the bottom of the section list (the list is a
+   flex column; on a phone the button sits at the bottom of the box instead,
+   below), and its confirm box, placed by app.js above the button inside the
+   layout (makeResetLayout sets left and bottom; the margin is the gap). The
+   mock's sizes. */
+.float-settings .config-layout { position: relative; }
+.float-settings .config-tabs .config-reset-btn {
+    margin-top: auto;
+    width: 100%;
+}
+.float-settings .config-reset-pop {
+    position: absolute;
+    z-index: 2;
+    box-sizing: border-box;
+    width: min(330px, 100%);
+    margin-bottom: 6px;
+    padding: 12px 14px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
+    font-size: 12px;
+}
+.float-settings .config-reset-pop[hidden] { display: none; }
+.float-settings .config-reset-title { font-weight: 600; }
+.float-settings .config-reset-list {
+    color: var(--fg-muted);
+    margin: 6px 0 0 18px;
+    padding: 0;
+}
+.float-settings .config-reset-list li { margin: 2px 0; }
+.float-settings .config-reset-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 10px;
 }
 /* Settings → Terminal's Cursor: the select with its Blink tick beside it. */
 .float-settings .config-inline {
@@ -3457,6 +3497,9 @@ html.mobile .float-backdrop .float-box.float-settings {
     max-height: calc(100dvh - 16px);
 }
 html.mobile .sidebar-svc-list { max-width: none; }
+/* Settings on a phone: Reset layout… at the bottom of the box, at its own
+   width (the layout is a column there). */
+html.mobile .float-settings .config-reset-btn { align-self: flex-start; }
 
 /* 16px inputs stop iOS Safari's auto-zoom-on-focus (fires below 16px), which
    otherwise leaves the page zoomed after unlocking the vault. */

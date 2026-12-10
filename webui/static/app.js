@@ -106,6 +106,33 @@ const UNLOCK_LANDINGS = [
     ["search", "Search"],
     ["research", "Research"],
 ];
+// Settings → General → Alerts → "Play a sound with each alert", kept in this
+// browser: "on" plays ALERT_TONE with each corner notice; absent = silent.
+// (The "Alert me for every project" switch lives in the vault beside the
+// per-project arming: settings.activity_armed_all, readAlertAll.)
+// ALERT_TONE: one short sine beep generated in the page (no sound file): a
+// pitch near A5 that cuts through speech without being shrill, long enough to
+// notice and short enough not to annoy, at a gain well under full scale. The
+// fade (an exponential ramp to FLOOR, which must be above 0) avoids the click
+// a hard stop makes.
+const ALERT_SOUND_KEY = "rs-webui-alert-sound";
+const ALERT_TONE = { hz: 880, seconds: 0.18, gain: 0.2, floor: 0.0001 };
+// Settings → General → Security → "Lock the vault after", kept in this
+// browser: one of IDLE_LOCK_CHOICES' keys other than "" (minutes without use);
+// absent = never. IDLE_LOCK_CHECK_MS is how often the idle clock looks, which
+// bounds how late the lock can come after the chosen time (and how often an
+// editor frame holding the keyboard is noticed as use): half a minute is a
+// thirtieth of the shortest choice, and a check costs next to nothing.
+const IDLE_LOCK_KEY = "rs-webui-idle-lock";
+const IDLE_LOCK_CHOICES = [
+    ["", "Never (default)"],
+    ["15", "15 minutes without use"],
+    ["30", "30 minutes without use"],
+    ["60", "1 hour without use"],
+    ["240", "4 hours without use"],
+];
+const IDLE_LOCK_CHECK_MS = 30 * 1000;
+const MINUTE_MS = 60 * 1000;
 const PBKDF2_ITERATIONS = 600000;
 // Unified login, split derivations: the ONE master password yields (a) the
 // vault key (PBKDF2 over the random per-vault salt above — never transmitted)
@@ -952,6 +979,30 @@ function pruneArmedProject(name) {
     s.activity_armed = s.activity_armed.filter((n) => n !== name);
 }
 
+// Settings → General → Alerts → "Alert me for every project": while on, every
+// project counts as armed (projectAlerts), ones created later included; each
+// project's own arming (activity_armed) is left as it is, so turning this off
+// gives every project back its own choice. Kept beside activity_armed in the
+// vault settings: the same tolerant NON-creating read (it runs on every
+// paint), and one writer.
+function readAlertAll() {
+    const s = state.vault && state.vault.settings;
+    return !!(s && s.activity_armed_all === true);
+}
+
+async function setAlertAll(on) {
+    if (!state.vault) return;
+    if (on) vaultSettings().activity_armed_all = true;
+    else delete vaultSettings().activity_armed_all;
+    try { await persistVault(); } catch (_) { /* kept in memory; the next save writes it */ }
+    paintActivityBoxes();
+}
+
+// Whether a hand-back in project `name` raises an alert.
+function projectAlerts(name) {
+    return readAlertAll() || readArmedProjects().includes(name);
+}
+
 // ---- screens ---------------------------------------------------------------
 
 function renderSetup() {
@@ -1173,6 +1224,11 @@ async function renderDashboard(opts = {}) {
     // here, after this render's own activation, so only what the operator
     // opens from now on makes it give way.
     const landing = opts.unlock ? { vault: state.vault, seq: navOpenSeq } : null;
+    // The idle lock's clock starts at the unlock (the unlock itself is use).
+    if (opts.unlock) {
+        noteIdleUse();
+        scheduleIdleLock();
+    }
     if (opts.skipBrokerLogin) {
         syncSidebarFromBroker();
         seedLifecycleFromBroker();
@@ -2972,10 +3028,11 @@ function renderHostInto(view) {
 // phone), the ⚙ window's layout: Appearance (interface + terminal theme,
 // layout, editor zoom), Terminal (CLI width + font size, font, cursor,
 // scrollback, copy-on-select), Sidebar (the service entries and the CPU/RAM
-// bars) and General (groups under headings: Projects). They apply at once
-// against the page behind the box; the font size and family go through the
-// deferred syncTermFontSize like every other site. The box opens on
-// Appearance; which section was picked is not remembered.
+// bars) and General (groups under headings: Projects, Alerts, Security), with
+// Reset layout… under the list (makeResetLayout). They apply at once against
+// the page behind the box; the font size and family go through the deferred
+// syncTermFontSize like every other site. The box opens on Appearance; which
+// section was picked is not remembered.
 function renderSettingsInto(view) {
     view.innerHTML = "";
     const tabs = el("div", { class: "config-tabs", role: "tablist" });
@@ -3013,7 +3070,14 @@ function renderSettingsInto(view) {
     appendSidebarSettings(pane("Sidebar", "sidebar"));
     appendGeneralSettings(pane("General", "general"));
     select("appearance");
-    view.appendChild(el("div", { class: "config-layout" }, [tabs, panes]));
+    const layout = el("div", { class: "config-layout" }, [tabs, panes]);
+    // Reset layout… under the section list; on a phone, where the list is a
+    // row along the top, at the bottom of the box.
+    const reset = makeResetLayout(layout);
+    if (mobileModeActive()) layout.appendChild(reset.btn);
+    else tabs.appendChild(reset.btn);
+    layout.appendChild(reset.pop);
+    view.appendChild(layout);
 }
 
 const SIDEBAR_SERVICES_HINT =
@@ -3051,7 +3115,8 @@ function appendSidebarSettings(pane) {
 // ---- Settings → General -------------------------------------------------------
 // Groups under a heading each (.config-group-h; the first has no rule above
 // it). Projects: where a project lands, and what the page shows after an
-// unlock. A later group appends its own heading and sections after these.
+// unlock. Alerts: every project alerts (vault), and the tone (this browser).
+// Security: the idle lock.
 
 const PROJECT_LANDING_HINT =
     "Where a project opens the first time you open it after loading the page. Later, "
@@ -3059,6 +3124,15 @@ const PROJECT_LANDING_HINT =
 const UNLOCK_LANDING_HINT =
     "What the page opens on when you unlock it. A page whose entry is not in the sidebar "
     + "can still be chosen; a project that is gone or stopped falls back to the welcome page.";
+const ALERT_ALL_HINT =
+    "Every project, including ones created later, alerts you when a session hands back. "
+    + "While this is on, each project's ⚙ → Alerts shows its tick on and greyed.";
+const ALERT_SOUND_HINT =
+    "A short tone with the corner notice. Browsers stay silent until you have clicked "
+    + "somewhere in the page once after loading it.";
+const IDLE_LOCK_HINT =
+    "Use is a key, click or touch in this page; typing in an editor tab counts too. "
+    + "Locking signs out of Management and closes every terminal, as Lock vault does.";
 
 // "editor" or "" (the terminal, the default).
 function projectLanding() {
@@ -3094,6 +3168,167 @@ function appendGeneralSettings(pane) {
     unlock.className = "config-unlock-landing";
     section([label("After unlocking, show"), unlock,
              el("div", { class: "config-hint" }, [UNLOCK_LANDING_HINT])]);
+
+    pane.appendChild(el("div", { class: "config-group-h" }, ["Alerts"]));
+    const all = el("input", { type: "checkbox", class: "config-alert-all" });
+    all.checked = readAlertAll();
+    all.onchange = async () => {
+        if (all.checked && "Notification" in window && Notification.permission === "default") {
+            // asked once, on this click (browsers only ask on a user action)
+            try { await Notification.requestPermission(); } catch (_) { /* no prompt */ }
+        }
+        // the tick may have changed while the browser's prompt was open
+        await setAlertAll(all.checked);
+    };
+    section([el("label", { class: "config-check" }, [all, el("span", {}, ["Alert me for every project"])]),
+             el("div", { class: "config-hint" }, [ALERT_ALL_HINT])]);
+    const sound = el("input", { type: "checkbox", class: "config-alert-sound" });
+    sound.checked = alertSoundOn();
+    sound.onchange = () => setAlertSound(sound.checked);
+    section([el("label", { class: "config-check" }, [sound, el("span", {}, ["Play a sound with each alert"])]),
+             el("div", { class: "config-hint" }, [ALERT_SOUND_HINT])]);
+
+    pane.appendChild(el("div", { class: "config-group-h" }, ["Security"]));
+    const idle = makeChoiceSelect(IDLE_LOCK_CHOICES, String(idleLockMinutes() || ""),
+                                  (v) => setIdleLockMinutes(v));
+    idle.className = "config-idle-lock";
+    section([label("Lock the vault after"), idle,
+             el("div", { class: "config-hint" }, [IDLE_LOCK_HINT])]);
+}
+
+// ---- Settings: Reset layout… --------------------------------------------------
+// A danger button at the bottom of the section list (on a phone, where the
+// list is a row along the top, at the bottom of the box) opening a small
+// confirm box above it. Escape or a click outside the confirm box closes it
+// and leaves Settings open: its listeners are WINDOW capture listeners, which
+// run before the Settings box's own document capture ones (openFloatBox) and
+// stop the Escape, and a click on the dim, from reaching them. They yield to
+// an open Explain or dialog, as the box's own do.
+
+const RESET_LAYOUT_ITEMS = [
+    "every project's tab columns and their widths",
+    "the tab Services, Host and Search reopen on",
+    "the sort of every table",
+    "the sidebar's width",
+];
+const RESET_LAYOUT_KEEPS =
+    "Keeps everything in Settings, your saved projects, hidden tabs, the sidebar's order and alerts.";
+function makeResetLayout(layout) {
+    const btn = el("button", { type: "button", class: "btn btn-danger config-reset-btn",
+                               title: "Reset this browser's layout" }, ["Reset layout…"]);
+    const cancel = el("button", { type: "button", class: "btn btn-secondary" }, ["Cancel"]);
+    const confirm = el("button", { type: "button", class: "btn btn-danger" }, ["Reset layout"]);
+    const pop = el("div", { class: "config-reset-pop", role: "dialog",
+                            "aria-label": "Reset this browser's layout" }, [
+        el("div", { class: "config-reset-title" }, ["Reset this browser's layout?"]),
+        el("ul", { class: "config-reset-list" }, RESET_LAYOUT_ITEMS.map((t) => el("li", {}, [t]))),
+        el("div", { class: "config-hint" }, [RESET_LAYOUT_KEEPS]),
+        el("div", { class: "config-reset-actions" }, [cancel, confirm]),
+    ]);
+    pop.hidden = true;
+    // As the Settings box's own dim close: a press that BEGAN outside the
+    // confirm box closes it at its click (a selection dragged out of it does
+    // not), and that click goes no further when it lands on the dim.
+    let downOutside = false;
+    const yields = () => !!explainBox || !!document.querySelector(".modal-backdrop");
+    const onKey = (ev) => {
+        if (!pop.isConnected) return hide();
+        if (ev.key !== "Escape" || yields()) return;
+        ev.stopPropagation();
+        ev.preventDefault();
+        hide();
+    };
+    const onDown = (ev) => {
+        if (!pop.isConnected) return hide();
+        downOutside = !yields() && !pop.contains(ev.target) && !btn.contains(ev.target);
+    };
+    const onClick = (ev) => {
+        if (!pop.isConnected) return hide();
+        if (!downOutside) return;
+        downOutside = false;
+        if (ev.target && ev.target.classList && ev.target.classList.contains("float-backdrop")) {
+            ev.stopPropagation();
+        }
+        hide();
+    };
+    function hide() {
+        pop.hidden = true;
+        downOutside = false;
+        window.removeEventListener("keydown", onKey, true);
+        window.removeEventListener("pointerdown", onDown, true);
+        window.removeEventListener("click", onClick, true);
+    }
+    const show = () => {
+        // above the button, its left edge on the button's (the layout is the
+        // confirm box's positioning box)
+        const lr = layout.getBoundingClientRect();
+        const br = btn.getBoundingClientRect();
+        pop.style.left = `${br.left - lr.left}px`;
+        pop.style.bottom = `${lr.bottom - br.top}px`;
+        pop.hidden = false;
+        window.addEventListener("keydown", onKey, true);
+        window.addEventListener("pointerdown", onDown, true);
+        window.addEventListener("click", onClick, true);
+        cancel.focus();
+    };
+    btn.onclick = () => (pop.hidden ? show() : hide());
+    cancel.onclick = () => hide();
+    confirm.onclick = async () => {
+        hide();
+        await resetLayout();
+    };
+    return { btn, pop };
+}
+
+// Reset layout: clears what RESET_LAYOUT_ITEMS lists and applies it at once.
+// The tab columns and their widths go from the vault's per-project map AND
+// from every sidebar row (rows mirror the map; persistTabLayout copies a
+// row's fields back into the map, so a row left holding them would bring the
+// old layout back at the next arrangement). Applied without a dashboard
+// re-render (which would close every terminal and this box): the open
+// project's strip and columns are redrawn from the cleared fields (the
+// refreshActiveServices sequence), the sidebar takes its default width, and an
+// open page showing a sorted table is drawn again.
+async function resetLayout() {
+    if (state.vault) {
+        const map = projectUiMap();
+        for (const [name, entry] of Object.entries(map)) {
+            if (!entry || typeof entry !== "object") continue;
+            delete entry.tab_columns;
+            delete entry.column_ratios;
+            if (Object.keys(entry).length === 0) delete map[name];
+        }
+        for (const p of state.vault.projects) {
+            delete p.tab_columns;
+            delete p.column_ratios;
+        }
+        try { await persistVault(); } catch (_) { /* kept in memory; the next save writes it */ }
+    }
+    const tabKeys = [];
+    try {
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith(HOST_TAB_STORAGE_PREFIX)) tabKeys.push(k);
+        }
+    } catch (_) { /* storage refused: nothing kept to remove */ }
+    for (const k of [...tabKeys, ...LAYOUT_SORT_KEYS, RAIL_WIDTH_KEY]) writeLocal(k, null);
+
+    searchKbSort = { ...SEARCH_KB_SORT_DEFAULT };
+    searchKbPage = 0;
+    state.railWidth = RAIL_WIDTH_DEFAULT;
+    applyRailWidth(state.railWidth);
+    const name = state.activeProject;
+    if (name && state.vault && !mobileModeActive()) {
+        // one column, showing the tab that had the focus
+        if (state.activeService) state.columnActive = [state.activeService];
+        renderServiceTabs(name, state.projectServices[name] || {});
+        applyColumnLayout();
+        if (state.activeService) markActiveTab(state.activeService);
+    }
+    scheduleColumnRefit();
+    const kbShown = searchActiveTab === "kb" && (state.hostPage === "search"
+        || (state.hostPage === "services" && servicesActiveTab === "search"));
+    if ((state.hostPage === "host" && hostActiveTab === "projects") || kbShown) renderHostPage();
 }
 
 // One row of the service entries: handle, tick, icon, name; dimmed when off.
@@ -5243,6 +5478,9 @@ const MGMT_SORT_STORE = "rs-webui-mgmt-sort";
 const MGMT_SORT_COLUMNS = [["name", "Project"], ["workflow", "Workflow"], ["state", "State"],
                            ["ssh", "SSH"], ["size", "Size"]];
 const MGMT_SORT_DEFAULT = { key: "name", dir: "asc" };
+// Every table sort kept in this browser, for Settings → Reset layout… (the
+// Search sites table's sort lives in memory only: searchKbSort).
+const LAYOUT_SORT_KEYS = [MGMT_SORT_STORE];
 
 // A stored sort, validated; anything else is the default.
 function decodeMgmtSort(raw) {
@@ -11867,7 +12105,8 @@ const SEARCH_KB_ADDR_TAIL_RE = /[.,;:!?)\]}'"]+$/;
 // The sites table's view, kept across the page's re-renders (every write
 // re-reads the page): the sorted column and its direction (1 = ascending), the
 // page on screen (0 = the first) and the filter as typed.
-let searchKbSort = { key: "site", dir: 1 };
+const SEARCH_KB_SORT_DEFAULT = { key: "site", dir: 1 };
+let searchKbSort = { ...SEARCH_KB_SORT_DEFAULT };
 let searchKbPage = 0;
 let searchKbFilter = "";
 
@@ -18075,7 +18314,10 @@ function applyActivityAnswer(gen, result) {
     state.activity = result;
     paintActivityBoxes();
     if (result) {
-        const r = activityPings(state.activitySeen || {}, result, readArmedProjects());
+        // every project in the answer counts as armed while Settings → General
+        // → "Alert me for every project" is on
+        const armed = readAlertAll() ? Object.keys(result) : readArmedProjects();
+        const r = activityPings(state.activitySeen || {}, result, armed);
         state.activitySeen = r.seen;
         for (const [name, items] of Object.entries(r.rings)) notifyHandback(name, items);
     }
@@ -18169,6 +18411,7 @@ function notifyHandback(name, items) {
     const detail = Object.entries(entry.byWho).map(([w, k]) => `${activityWho(w)}: ${k}`).join(" · ");
     entry.body.textContent = pingNoticeText(name, entry.count);
     entry.body.title = `${detail} — open the project`;
+    if (alertSoundOn()) playAlertTone();
     const away = document.hidden || !document.hasFocus();
     if (away) markTitle();
     if (away && "Notification" in window && Notification.permission === "granted") {
@@ -18184,6 +18427,41 @@ function notifyHandback(name, items) {
             state.pingNotes.set(name, note);
         } catch (_) { /* a browser that refuses page notifications */ }
     }
+}
+
+// Settings → General → Alerts → "Play a sound with each alert" (per browser).
+function alertSoundOn() {
+    return readLocal(ALERT_SOUND_KEY) === "on";
+}
+
+function setAlertSound(on) {
+    writeLocal(ALERT_SOUND_KEY, on ? "on" : null);
+}
+
+// One ALERT_TONE, generated in the page with the Web Audio API. A browser
+// without the API, or one that keeps audio blocked until the page has had a
+// click, plays nothing and says nothing. One context for the page, made at the
+// first tone (browsers cap how many a page may hold).
+let alertAudio = null;
+function playAlertTone() {
+    try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        if (!alertAudio) alertAudio = new Ctx();
+        const ctx = alertAudio;
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t0 = ctx.currentTime;
+        osc.type = "sine";
+        osc.frequency.value = ALERT_TONE.hz;
+        gain.gain.setValueAtTime(ALERT_TONE.gain, t0);
+        gain.gain.exponentialRampToValueAtTime(ALERT_TONE.floor, t0 + ALERT_TONE.seconds);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + ALERT_TONE.seconds);
+    } catch (_) { /* no sound: the notice still shows */ }
 }
 
 const TITLE_MARK = "● ";
@@ -18243,7 +18521,7 @@ function paintActivityBoxes() {
         holder.replaceChildren();
         holder.removeAttribute("title");
         const bell = row && row.querySelector(".activity-bell");
-        if (bell) paintBell(bell, !!name && readArmedProjects().includes(name));
+        if (bell) paintBell(bell, !!name && projectAlerts(name));
         const entry = data && name ? data[name] : null;
         if (!entry || entry.skip || entry.error) continue;
         // a start/stop/update in flight: its container's file may still hold
@@ -18268,7 +18546,64 @@ function formatBytes(n) {
     return v >= 10 ? `${Math.round(v)} ${units[i]}` : `${v.toFixed(1)} ${units[i]}`;
 }
 
+// ---- the idle lock (Settings → General → Security) ---------------------------
+// While the vault is unlocked and a time is chosen, a clock checks every
+// IDLE_LOCK_CHECK_MS how long the page has gone without use and locks the
+// vault (lockVault, as the Lock vault button) once the chosen time has passed.
+// Use = a key, pointer press, wheel or touch anywhere in the page (document
+// capture listeners, passive, installed once at load so the last use is known
+// whatever the setting was), and, at each check, an editor frame holding the
+// keyboard: keys typed inside a framed editor never reach this page, so a
+// focused frame in a focused page counts as use. A change of the setting
+// applies at once and is measured from the last use. The clock stops at the
+// lock and starts again at the unlock.
+let idleLastUse = Date.now();
+let idleTimer = null;
+const IDLE_USE_EVENTS = ["keydown", "pointerdown", "wheel", "touchstart"];
+
+function noteIdleUse() {
+    idleLastUse = Date.now();
+}
+
+function installIdleUseListeners() {
+    for (const type of IDLE_USE_EVENTS) {
+        document.addEventListener(type, noteIdleUse, { capture: true, passive: true });
+    }
+}
+
+// Minutes without use before the lock; 0 = never.
+function idleLockMinutes() {
+    const v = readLocal(IDLE_LOCK_KEY);
+    return v && IDLE_LOCK_CHOICES.some(([k]) => k === v) ? parseInt(v, 10) : 0;
+}
+
+function setIdleLockMinutes(v) {
+    writeLocal(IDLE_LOCK_KEY, v && IDLE_LOCK_CHOICES.some(([k]) => k === v) ? v : null);
+    scheduleIdleLock();
+}
+
+function stopIdleLock() {
+    if (idleTimer) { clearInterval(idleTimer); idleTimer = null; }
+}
+
+// (Re)starts the clock when the vault is unlocked and a time is chosen;
+// stops it otherwise.
+function scheduleIdleLock() {
+    stopIdleLock();
+    if (!state.vault || !idleLockMinutes()) return;
+    idleTimer = setInterval(checkIdleLock, IDLE_LOCK_CHECK_MS);
+}
+
+function checkIdleLock() {
+    const minutes = idleLockMinutes();
+    if (!state.vault || !minutes) { stopIdleLock(); return; }
+    const active = document.activeElement;
+    if (document.hasFocus() && active && active.tagName === "IFRAME") noteIdleUse();
+    if (Date.now() - idleLastUse >= minutes * MINUTE_MS) lockVault();
+}
+
 function lockVault() {
+    stopIdleLock();
     closeFloatBox();
     if (state.probeTimer) { clearInterval(state.probeTimer); state.probeTimer = null; }
     if (state.servicesTimer) { clearInterval(state.servicesTimer); state.servicesTimer = null; }
@@ -21105,7 +21440,11 @@ function activitySkipped(name) {
 function appendAlertsSection(box, project) {
     const section = el("div", { class: "config-section" });
     const tick = el("input", { type: "checkbox" });
-    tick.checked = readArmedProjects().includes(project.name);
+    // Settings → General → "Alert me for every project" on: the tick shows on
+    // and cannot change; the project's own choice stays saved underneath.
+    const all = readAlertAll();
+    tick.checked = all || readArmedProjects().includes(project.name);
+    tick.disabled = all;
     tick.onchange = async () => {
         const on = tick.checked;
         if (on && "Notification" in window && Notification.permission === "default") {
@@ -21115,9 +21454,14 @@ function appendAlertsSection(box, project) {
         // the tick may have changed while the browser's prompt was open
         await setProjectArmed(project.name, tick.checked);
     };
-    section.appendChild(el("label", { class: "mgmt-check" }, [
+    section.appendChild(el("label", { class: "mgmt-check" + (all ? " alerts-all" : "") }, [
         tick, el("span", {}, ["Alert me when a session here hands back"]),
     ]));
+    if (all) {
+        section.appendChild(el("div", { class: "config-hint alerts-all-note" }, [
+            "Settings → General has alerts on for every project.",
+        ]));
+    }
     box.appendChild(section);
     box.appendChild(el("div", { class: "config-hint" }, [
         "A session of this project or one of its boxes finishing its turn and "
@@ -24247,6 +24591,7 @@ window.addEventListener("DOMContentLoaded", () => {
     state.termCursorBlink = loadTermCursorBlink();
     state.termScrollback = loadTermScrollback();
     state.termCopyOnSelect = loadTermCopyOnSelect();
+    installIdleUseListeners();
     // Mobile class before the first render — the unlock/setup cards are
     // already styled by the html.mobile scope.
     applyMobileClass();
