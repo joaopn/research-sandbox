@@ -509,8 +509,13 @@ html.mobile .project-rail .rail-separator { cursor: default; }
    (768px less the browser's chrome) less a margin; a taller section (Agents)
    scrolls inside it. The minimum width keeps the list beside a pane at the
    width every section was laid out for (280px), with the same gap and
-   paddings (64px). */
-.project-config-box {
+   paddings (64px).
+   The Settings box (.float-settings, app.js renderSettingsInto) takes the same
+   section layout: the rules below that it shares name it beside
+   .project-config-box (only the ⚙ window's own rules read the size
+   variables here). */
+.project-config-box,
+.float-settings {
     --config-tabs-w: 130px;
     --config-win-w: calc(var(--config-tabs-w) + 16px + 420px + 20px + 48px);
     --config-win-h: 560px;
@@ -531,19 +536,22 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     overflow: hidden;
     resize: both;
 }
-.float-project-config .float-body {
+.float-project-config .float-body,
+.float-settings .float-body {
     flex: 1 1 auto;
     min-height: 0;
     display: flex;
 }
-.project-config-box .config-layout {
+.project-config-box .config-layout,
+.float-settings .config-layout {
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
     display: flex;
     gap: 16px;
 }
-.project-config-box .config-tabs {
+.project-config-box .config-tabs,
+.float-settings .config-tabs {
     flex: 0 0 var(--config-tabs-w);
     display: flex;
     flex-direction: column;
@@ -552,7 +560,8 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     border-right: 1px solid var(--border);
     padding-right: 8px;
 }
-.project-config-box .config-tab {
+.project-config-box .config-tab,
+.float-settings .config-tab {
     text-align: left;
     background: none;
     border: none;
@@ -562,43 +571,51 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     font: inherit;
     cursor: pointer;
 }
-.project-config-box .config-tab:hover { color: var(--fg-base); background: var(--border); }
+.project-config-box .config-tab:hover,
+.float-settings .config-tab:hover { color: var(--fg-base); background: var(--border); }
 /* The picked section: the active-tab ground with an accent edge on the side
    that faces its pane (the bottom on a phone, where the list is a row). */
-.project-config-box .config-tab.active {
+.project-config-box .config-tab.active,
+.float-settings .config-tab.active {
     color: var(--fg-base);
     font-weight: 600;
     background: var(--bg-active);
     box-shadow: inset 2px 0 0 var(--fg-accent);
 }
-.project-config-box .config-panes {
+.project-config-box .config-panes,
+.float-settings .config-panes {
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
     display: flex;
 }
-.project-config-box .config-pane {
+.project-config-box .config-pane,
+.float-settings .config-pane {
     flex: 1 1 auto;
     min-width: 0;
     overflow-y: auto;
     padding-right: 4px;
 }
-.project-config-box .config-pane > .config-section + .config-section { margin-top: 10px; }
-.project-config-box .config-section-label {
+.project-config-box .config-pane > .config-section + .config-section,
+.float-settings .config-pane > .config-section + .config-section { margin-top: 10px; }
+.project-config-box .config-section-label,
+.float-settings .config-section-label {
     font-size: 11px;
     text-transform: uppercase;
     letter-spacing: 0.5px;
     color: var(--fg-muted);
     margin-bottom: 6px;
 }
-.project-config-box .config-check {
+.project-config-box .config-check,
+.float-settings .config-check {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 4px 2px;
     cursor: pointer;
 }
-.project-config-box .config-check input { cursor: pointer; }
+.project-config-box .config-check input,
+.float-settings .config-check input { cursor: pointer; }
 .project-config-box .config-check.floor { opacity: 0.6; cursor: default; }
 .project-config-box .config-empty { color: var(--fg-faint); font-size: 12px; }
 /* A web-page port's tab address (Ports box): one long unbroken URL in a
@@ -630,7 +647,8 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .project-config-box .config-box-row > .close-tab-btn { flex-shrink: 0; }
 /* The address still takes its own full-width line under the label. */
 .project-config-box .config-box-row > .config-port-addr { flex-basis: 100%; }
-.project-config-box .config-hint {
+.project-config-box .config-hint,
+.float-settings .config-hint {
     margin-top: 8px;
     color: var(--fg-faint);
     font-size: 11px;
@@ -1240,7 +1258,64 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     overflow-y: auto;
     padding: 20px 24px 24px;
 }
-.float-backdrop .float-settings { width: min(560px, 100%); }
+/* Settings: its section list (--config-tabs-w) and the gap beside a pane
+   wide enough for the service-entries list with its hint (the mock's 700px
+   in all, paddings included); one height whichever section shows (the
+   mock's 520px, room for the tallest, Sidebar, under the heading), never
+   taller than the other floating boxes may be (88vh). The pane scrolls. */
+.float-backdrop .float-settings {
+    width: min(700px, 100%);
+    height: min(520px, 88vh);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+/* Settings → Sidebar's service entries: one row per service (drag handle,
+   tick, icon, name), dimmed while unticked. The list is the drop caret's
+   positioning box. Its width (360px, the mock's) keeps a row's tick close
+   to its name; a phone takes the full width. touch-action: none on the
+   handle lets a finger drag it instead of scrolling the pane. */
+.sidebar-svc-list {
+    position: relative;
+    max-width: 360px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+}
+.sidebar-svc-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    background: var(--bg-input);
+}
+.sidebar-svc-row + .sidebar-svc-row { border-top: 1px solid var(--border); }
+.sidebar-svc-row.dragging { background: var(--border); }
+.sidebar-svc-grip {
+    color: var(--fg-faint);
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    line-height: 1;
+}
+.sidebar-svc-check {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+}
+.sidebar-svc-check input { cursor: pointer; }
+.sidebar-svc-row.off .sidebar-svc-name,
+.sidebar-svc-row.off .nav-icon { color: var(--fg-faint); }
+.sidebar-svc-drop {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    margin-top: -1px;
+    background: var(--fg-accent);
+    pointer-events: none;
+}
 .float-head {
     display: flex;
     align-items: center;
@@ -1595,9 +1670,6 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .explain-doc th, .explain-doc td { border: 1px solid var(--border); padding: 6px 10px; }
 .explain-doc svg { max-width: 100%; height: auto; margin: 8px 0 4px; }
 .explain-error h2 { margin-top: 0; }
-
-/* Local UI settings page (theme, …). */
-.settings-screen { max-width: 600px; }
 
 .management-view {
     flex: 1;
@@ -3340,8 +3412,10 @@ html.mobile .float-backdrop .float-box.float-project-config {
     height: calc(100dvh - 16px);
     max-height: calc(100dvh - 16px);
 }
-html.mobile .project-config-box .config-layout { flex-direction: column; gap: 10px; }
-html.mobile .project-config-box .config-tabs {
+html.mobile .project-config-box .config-layout,
+html.mobile .float-settings .config-layout { flex-direction: column; gap: 10px; }
+html.mobile .project-config-box .config-tabs,
+html.mobile .float-settings .config-tabs {
     flex: 0 0 auto;
     flex-direction: row;
     overflow-x: auto;
@@ -3350,8 +3424,17 @@ html.mobile .project-config-box .config-tabs {
     border-bottom: 1px solid var(--border);
     padding: 0 0 6px;
 }
-html.mobile .project-config-box .config-tab { flex: 0 0 auto; white-space: nowrap; }
-html.mobile .project-config-box .config-tab.active { box-shadow: inset 0 -2px 0 var(--fg-accent); }
+html.mobile .project-config-box .config-tab,
+html.mobile .float-settings .config-tab { flex: 0 0 auto; white-space: nowrap; }
+html.mobile .project-config-box .config-tab.active,
+html.mobile .float-settings .config-tab.active { box-shadow: inset 0 -2px 0 var(--fg-accent); }
+/* Settings on a phone: the floating boxes' sheet at the screen's height, its
+   section list a row along the top, like the ⚙ window's above. */
+html.mobile .float-backdrop .float-box.float-settings {
+    height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 16px);
+}
+html.mobile .sidebar-svc-list { max-width: none; }
 
 /* 16px inputs stop iOS Safari's auto-zoom-on-focus (fires below 16px), which
    otherwise leaves the page zoomed after unlocking the vault. */
@@ -3363,7 +3446,6 @@ html.mobile .research-select { font-size: 16px; }
 /* Host pages and the floating boxes' content squeezed to one column. */
 html.mobile .management-view { padding: 12px; }
 html.mobile .workflows-screen,
-html.mobile .settings-screen,
 html.mobile .sw-section { max-width: none; }
 html.mobile .workflows-grid { grid-template-columns: 1fr; }
 html.mobile .box-preset-cards { grid-template-columns: 1fr; }

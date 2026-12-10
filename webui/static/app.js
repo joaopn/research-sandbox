@@ -52,6 +52,13 @@ const RAIL_WIDTH_MAX = 480;
 // default height.
 const CONFIG_PANEL_WIDTH_KEY = "rs-webui-config-panel-width";
 const CONFIG_PANEL_HEIGHT_KEY = "rs-webui-config-panel-height";
+// Settings → Sidebar, kept in this browser. SIDEBAR_SERVICES_KEY: the
+// services that get their own sidebar entry and their order, a JSON list of
+// {key, on} (sidebarServices decodes it tolerantly). HOST_STATS_SHOWN_KEY:
+// "off" hides the host CPU/RAM bars and stops reading them; absent or "on"
+// shows them (the default).
+const SIDEBAR_SERVICES_KEY = "rs-webui-sidebar-services";
+const HOST_STATS_SHOWN_KEY = "rs-webui-host-stats-shown";
 const PBKDF2_ITERATIONS = 600000;
 // Unified login, split derivations: the ONE master password yields (a) the
 // vault key (PBKDF2 over the random per-vault salt above — never transmitted)
@@ -432,7 +439,7 @@ const state = {
                              // unlock, cleared on lock, NEVER persisted)
     vault: null,             // { version, projects, settings } | null
     activeProject: null,     // string | null
-    hostPage: null,          // "services" | "host" | null
+    hostPage: null,          // a HOST_PAGES key ("services", "host", "search", "gitea", "aldine", "research") | null
     explainIndex: null,      // string[] of workflows with a rendered Explain doc (/static/explain/index.json); null = unfetched
     workingModes: null,      // [{id, label, description, subagents}] from /broker/working-modes; null = unfetched or failed (workingModesError says why)
     workingModesError: "",
@@ -1104,8 +1111,6 @@ async function renderDashboard(opts = {}) {
             // completion notices come back.
             seedLifecycleFromBroker();
             seedSoftwareFromBroker();
-            // Whether the sidebar shows Search (the search service's settings).
-            learnSearchSidebar();
         });
     }
 }
@@ -1858,13 +1863,15 @@ function makeProjectRail() {
     // openAddProjectModal is reached from there now, not a rail button.)
     rail.appendChild(el("div", { class: "rail-spacer" }));
     // Host CPU/RAM bars, directly above the nav group's divider — painted from
-    // the cached sample so a rail rebuild never blanks them.
+    // the cached sample so a rail rebuild never blanks them. While Settings →
+    // Sidebar has the bars off, the block is built without them and shows only
+    // the stale-broker note, when there is one.
     const hostStats = makeHostStats();
     paintHostStats(hostStats);
     rail.appendChild(hostStats);
-    // New Project + Services + Host + Settings sit together at the BOTTOM of the rail —
-    // the host-side create + lifecycle + UI surfaces, distinct from the vault
-    // bookmarks above.
+    // New Project, the service entries ticked in Settings → Sidebar, Services,
+    // Host and Settings sit together at the BOTTOM of the rail — the host-side
+    // create + lifecycle + UI surfaces, distinct from the vault bookmarks above.
     rail.appendChild(makeBottomNav());
 
     // Theme + Editor-zoom moved to the Settings box; the footer keeps Lock vault.
@@ -1882,8 +1889,84 @@ function makeProjectRail() {
 // lives server-side. start/stop are confirm-gated (they recreate / interrupt
 // a supervisor — costly, deliberate).
 
-// The bottom rail nav: New Project / Services / Host / Settings, each
-// on its OWN line (the .rail-nav-group stacks them vertically). The entry of
+// The services Settings → Sidebar can give an entry of their own, in their
+// default order: [key, label, title, open]. The key names the host page the
+// entry opens (its nav class is key + "-entry", which is how makeBottomNav
+// marks the open one) and its NAV_ICON_SVG icon. Each page shows what the
+// service's Services tab shows.
+const SIDEBAR_SERVICES = [
+    ["gitea", "Gitea", "Gitea — the dev lane's Gitea, as on Services → Gitea",
+     () => openHostPage("gitea")],
+    ["aldine", "Aldine", "Aldine — the shared LaTeX editor, as on Services → Aldine",
+     () => openHostPage("aldine")],
+    ["search", "Search", "Search — ask the searcher, its activity and its settings",
+     () => openSearchPage()],
+    ["research", "Research", "Research — a lab project's record, as on Services → Research",
+     () => openHostPage("research")],
+];
+
+// The Settings → Sidebar choices, read from this browser's storage once and
+// then held here, so a browser that refuses storage still keeps a choice
+// until the page is reloaded. null = not read yet.
+let sidebarServicesHeld = null;
+let hostStatsShownHeld = null;
+
+// [{key, on}] for every SIDEBAR_SERVICES entry, in the chosen order. A saved
+// list is read tolerantly: an item that is not an object, names no known
+// service or repeats one is skipped, `on` is true only when it is exactly
+// true, and a service the list does not name is appended, off, in default
+// order (a service added later, or a damaged list). No saved list = all off,
+// in default order.
+function sidebarServices() {
+    if (sidebarServicesHeld) return sidebarServicesHeld.map((s) => ({ ...s }));
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(SIDEBAR_SERVICES_KEY) || "null"); }
+    catch (e) { saved = null; }
+    const known = SIDEBAR_SERVICES.map((d) => d[0]);
+    const out = [];
+    if (Array.isArray(saved)) {
+        for (const item of saved) {
+            if (!item || typeof item !== "object") continue;
+            if (!known.includes(item.key) || out.some((o) => o.key === item.key)) continue;
+            out.push({ key: item.key, on: item.on === true });
+        }
+    }
+    for (const key of known) {
+        if (!out.some((o) => o.key === key)) out.push({ key, on: false });
+    }
+    sidebarServicesHeld = out;
+    return out.map((s) => ({ ...s }));
+}
+
+// Keep a new list (every service, in order) and redraw the sidebar with it.
+function setSidebarServices(list) {
+    sidebarServicesHeld = list.map((s) => ({ key: s.key, on: s.on === true }));
+    try { localStorage.setItem(SIDEBAR_SERVICES_KEY, JSON.stringify(sidebarServicesHeld)); }
+    catch (e) { /* not kept past a reload */ }
+    refreshProjectRail();
+}
+
+function hostStatsShown() {
+    if (hostStatsShownHeld === null) {
+        let saved = null;
+        try { saved = localStorage.getItem(HOST_STATS_SHOWN_KEY); } catch (e) { saved = null; }
+        hostStatsShownHeld = saved !== "off";
+    }
+    return hostStatsShownHeld;
+}
+
+// Off: the bars leave the sidebar; the read behind them keeps running, since
+// it is also how the page learns the broker needs restarting (the note that
+// stays in their place). On: they come back at once from the held sample.
+function setHostStatsShown(on) {
+    hostStatsShownHeld = !!on;
+    try { localStorage.setItem(HOST_STATS_SHOWN_KEY, on ? "on" : "off"); }
+    catch (e) { /* not kept past a reload */ }
+    refreshProjectRail();
+}
+
+// The bottom rail nav: New Project / the service entries ticked in Settings →
+// Sidebar / Services / Host / Settings, each on its OWN line (the .rail-nav-group stacks them vertically). The entry of
 // the open host page carries .active, derived HERE from state.hostPage: every
 // rail rebuild (create, destroy, a drag) re-creates this group, so a highlight
 // set once at open would vanish with the first rebuild.
@@ -1897,16 +1980,17 @@ function makeBottomNav() {
     };
     // Explain docs are ephemeral floating popovers now (dismissed on outside
     // click), not persistent rail tabs — so the bottom nav has no doc entries.
-    // Search sits directly above Services when the search service's settings
-    // say so (state.searchSidebar, learned at sign-in and after a save of the
-    // switch); it carries no count, so nothing reads in the background for it.
+    // Between New Project and Services: one entry per service ticked in
+    // Settings → Sidebar, in its saved order. None carries a count, so nothing
+    // reads in the background for them.
+    const services = sidebarServices().filter((s) => s.on).map((s) => {
+        const [key, label, title, open] = SIDEBAR_SERVICES.find((d) => d[0] === s.key);
+        return mk(key + "-entry", key, label, title, open);
+    });
     return el("div", { class: "rail-nav-group" }, [
         mk("workflows-entry", "newProject", "New Project",
            "New Project — pick a workflow, or import an existing project", openWorkflows),
-        state.searchSidebar === true
-            ? mk("search-entry", "search", "Search",
-                 "Search — ask the searcher, its activity and its settings", openSearchPage)
-            : null,
+        ...services,
         mk("services-entry", "services", "Services",
            "Services — Gitea, repos, fetch, reviews, MCP, Aldine, Search", () => openServices()),
         mk("host-entry", "host", "Host",
@@ -1921,7 +2005,7 @@ function makeBottomNav() {
 // be mistaken for a project row's ⚙.
 //
 // Icon geometry from Lucide (https://lucide.dev): folder-plus, search, layers,
-// server, sliders-horizontal, lock.
+// server, sliders-horizontal, lock, git-branch, pen-line, flask-conical.
 //   ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis
 //   2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are
 //   held by Lucide Contributors 2022.
@@ -1977,6 +2061,16 @@ const NAV_ICON_SVG = (() => {
         lock: svg(
             '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>' +
             '<path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
+        // The Settings → Sidebar service entries (Search has its own above).
+        gitea: svg(
+            '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/>' +
+            '<circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>'),
+        aldine: svg(
+            '<path d="M12 20h9"/>' +
+            '<path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/>'),
+        research: svg(
+            '<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/>' +
+            '<path d="M8.5 2h7"/><path d="M7 16h10"/>'),
     };
 })();
 
@@ -2266,6 +2360,9 @@ function mobileLandingService(name, visible, enabled) {
 //    were. .host-tab is deliberately not .tab: the service-tab code (global
 //    un-highlight, drag, the mobile whitelist) keys on .tab and must never
 //    touch these.
+//  * SINGLE-VIEW pages (HOST_PAGES: Gitea, Aldine, Research — the sidebar
+//    entries ticked in Settings → Sidebar) own the strip the same way, but
+//    their .host-strip holds the chip alone: one view, no tabs.
 //  * LEGACY pages keep the old look: the project's tabs are hidden inline and
 //    the project chip stays (on a phone it is the only drawer opener). No page
 //    is legacy today — New Project and Settings are floating boxes over the
@@ -2339,7 +2436,7 @@ const HOST_PAGES = {
         get: () => hostActiveTab,
         set: (k) => { hostActiveTab = k; },
     },
-    // The sidebar's Search entry (settings.sidebar): the same four tabs as
+    // The sidebar's Search entry (Settings → Sidebar): the same four tabs as
     // Services → Search's sub-tabs, as the page's own strip. `count(key)` is
     // the number a tab's label carries (hostTabCount).
     search: {
@@ -2352,13 +2449,42 @@ const HOST_PAGES = {
         get: () => searchActiveTab,
         set: (k) => { searchActiveTab = k; },
     },
+    // The other Settings → Sidebar entries: single-view pages, each showing
+    // what its Services tab shows. The strip carries the page's name and no
+    // tabs.
+    gitea: singleViewHostPage("Gitea"),
+    aldine: singleViewHostPage("Aldine"),
+    research: singleViewHostPage("Research"),
 };
+
+// A host page with one view and no tabs (see HOST_PAGES above).
+function singleViewHostPage(title) {
+    return { title, landing: null, tabs: [], get: () => null, set: () => {} };
+}
 
 function hostPageRenderer(page) {
     if (page === "services") return renderServicesInto;
     if (page === "host") return renderHostInto;
     if (page === "search") return renderSearchPageInto;
+    if (page === "gitea") return renderGiteaPageInto;
+    if (page === "aldine") return renderAldinePageInto;
+    if (page === "research") return renderResearchInto;
     return null;
+}
+
+// The sidebar's Gitea and Aldine pages: exactly what Services renders for
+// those tabs (renderServicesInto), under the page's own strip.
+function renderGiteaPageInto(view) {
+    view.innerHTML = "";
+    const body = el("div", { class: "dev-body" });
+    view.appendChild(body);
+    return renderDevGiteaTab(view, body);
+}
+
+function renderAldinePageInto(view) {
+    // Its row is a build-lane target: learn a Turn on running elsewhere.
+    seedSoftwareFromBroker();
+    return renderAldineInto(view);
 }
 
 // The tab keys a page's strip shows now, in order (dividers left out).
@@ -2507,8 +2633,9 @@ function mountHostStrip() {
         };
         return tab;
     });
+    // A single-view page (no tabs) shows its chip alone, with no rule after it.
     strip.appendChild(el("div", { class: "host-strip" },
-        [chip, el("div", { class: "tab-group-divider" }), ...tabs]));
+        tabs.length ? [chip, el("div", { class: "tab-group-divider" }), ...tabs] : [chip]));
 }
 
 function setActiveNavEntry(cls) {
@@ -2593,7 +2720,7 @@ function openHostPage(page, tab) {
 }
 
 function openHost(tab) { openHostPage("host", tab); }
-// The Search page (the sidebar entry that settings.sidebar adds). It opens on
+// The Search page (its sidebar entry, ticked in Settings → Sidebar). It opens on
 // its remembered tab whatever the service was doing at the last look: the
 // page's status read decides again.
 function openSearchPage(tab) {
@@ -2717,38 +2844,190 @@ function renderHostInto(view) {
     return renderManagementInto(view);
 }
 
-// Settings (a floating box): the local UI settings (interface + terminal
-// theme, layout, editor zoom, CLI width + font size — all client-side). They
-// apply at once against the page behind the box; the font size goes through
-// the deferred syncTermFontSize like every other site.
+// Settings (a floating box): the local UI settings, all kept in this browser,
+// in sections down the left (one shown at a time; a row along the top on a
+// phone), the ⚙ window's layout: Appearance (interface + terminal theme,
+// layout, editor zoom), Terminal (CLI width + font size) and Sidebar (the
+// service entries and the CPU/RAM bars). They apply at once against the page
+// behind the box; the font size goes through the deferred syncTermFontSize
+// like every other site. The box opens on Appearance; which section was
+// picked is not remembered.
 function renderSettingsInto(view) {
     view.innerHTML = "";
-    view.appendChild(el("div", { class: "settings-screen" }, [
-        el("div", { class: "field" }, [
-            el("label", {}, ["Interface theme"]),
-            makeThemeSelector(),
-        ]),
-        el("div", { class: "field" }, [
-            el("label", {}, ["Terminal theme"]),
-            makeTermThemeSelector(),
-        ]),
-        el("div", { class: "field" }, [
-            el("label", {}, ["Layout"]),
-            makeLayoutSelector(),
-        ]),
-        el("div", { class: "field" }, [
-            el("label", {}, ["Editor zoom"]),
-            makeIframeZoomSelector(),
-        ]),
-        el("div", { class: "field" }, [
-            el("label", {}, ["CLI width"]),
-            makeCliWidthSelector(),
-        ]),
-        el("div", { class: "field" }, [
-            el("label", {}, ["CLI font size"]),
-            makeTermFontSizeSelector(),
-        ]),
+    const tabs = el("div", { class: "config-tabs", role: "tablist" });
+    const panes = el("div", { class: "config-panes" });
+    const sections = [];
+    const select = (name) => {
+        for (const s of sections) {
+            const on = s.name === name;
+            s.tab.classList.toggle("active", on);
+            s.tab.setAttribute("aria-selected", on ? "true" : "false");
+            s.pane.style.display = on ? "" : "none";
+        }
+    };
+    const pane = (title, name) => {
+        const tab = el("button", { type: "button", class: "config-tab config-tab-" + name,
+                                   role: "tab" }, [title]);
+        const p = el("div", { class: "config-pane config-pane-" + name, role: "tabpanel" });
+        tab.onclick = () => select(name);
+        sections.push({ name, tab, pane: p });
+        tabs.appendChild(tab);
+        panes.appendChild(p);
+        return p;
+    };
+    const field = (label, control) => el("div", { class: "field" }, [el("label", {}, [label]), control]);
+
+    const appearance = pane("Appearance", "appearance");
+    appearance.appendChild(field("Interface theme", makeThemeSelector()));
+    appearance.appendChild(field("Terminal theme", makeTermThemeSelector()));
+    appearance.appendChild(field("Layout", makeLayoutSelector()));
+    appearance.appendChild(field("Editor zoom", makeIframeZoomSelector()));
+    const terminal = pane("Terminal", "terminal");
+    terminal.appendChild(field("CLI width", makeCliWidthSelector()));
+    terminal.appendChild(field("CLI font size", makeTermFontSizeSelector()));
+    appendSidebarSettings(pane("Sidebar", "sidebar"));
+    select("appearance");
+    view.appendChild(el("div", { class: "config-layout" }, [tabs, panes]));
+}
+
+const SIDEBAR_SERVICES_HINT =
+    "A ticked service gets its own entry at the bottom of the sidebar, above Services, "
+    + "showing the same view as its Services tab. Drag a row by its handle to change "
+    + "the order. Services keeps all its tabs either way.";
+const HOST_STATS_HINT =
+    "Off hides the two bars above the sidebar's buttons. A note that the broker needs "
+    + "restarting still shows there.";
+
+// Settings → Sidebar: the service entries (a tick and a drag handle per row)
+// and the CPU/RAM bars' tick. Every change is kept and redraws the sidebar at
+// once. No .field here: its label and input rules would bend the ticks.
+function appendSidebarSettings(pane) {
+    const list = el("div", { class: "sidebar-svc-list" });
+    const paint = () => {
+        list.replaceChildren(...sidebarServices().map((s) => sidebarServiceRow(s, list, paint)));
+    };
+    paint();
+    pane.appendChild(el("div", { class: "config-section" }, [
+        el("div", { class: "config-section-label" }, ["Service entries"]),
+        list,
+        el("div", { class: "config-hint" }, [SIDEBAR_SERVICES_HINT]),
     ]));
+    const stats = el("input", { type: "checkbox" });
+    stats.checked = hostStatsShown();
+    stats.onchange = () => setHostStatsShown(stats.checked);
+    pane.appendChild(el("div", { class: "config-section" }, [
+        el("label", { class: "config-check" }, [
+            stats, el("span", {}, ["Show the CPU and memory bars"])]),
+        el("div", { class: "config-hint" }, [HOST_STATS_HINT]),
+    ]));
+}
+
+// One row of the service entries: handle, tick, icon, name; dimmed when off.
+function sidebarServiceRow(s, list, paint) {
+    const [key, label] = SIDEBAR_SERVICES.find((d) => d[0] === s.key);
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = s.on;
+    const row = el("div", { class: "sidebar-svc-row" + (s.on ? "" : " off"), "data-svc": key });
+    cb.onchange = () => {
+        const next = sidebarServices();
+        const mine = next.find((x) => x.key === key);
+        if (mine) mine.on = cb.checked;
+        row.classList.toggle("off", !cb.checked);
+        setSidebarServices(next);
+    };
+    const grip = el("span", { class: "sidebar-svc-grip", title: "Drag to change the order" }, ["⠿"]);
+    armSidebarServiceDrag(grip, row, list, paint);
+    row.append(grip, el("label", { class: "sidebar-svc-check" }, [
+        cb, navIcon(key), el("span", { class: "sidebar-svc-name" }, [label])]));
+    return row;
+}
+
+// Drag a service row by its handle. Pointer capture on the handle with
+// mathematical hit-testing (the rail drag's shape, armProjectDrag): the
+// insertion index is the first row whose middle lies below the pointer,
+// rects re-read on every move. A caret in the list shows where the row
+// lands; the release keeps the new order and redraws the list and the
+// sidebar. lostpointercapture (on the handle and on the document, filtered
+// by this press's pointerId) cancels, and cleanup removes both first.
+function armSidebarServiceDrag(grip, row, list, paint) {
+    grip.onpointerdown = (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        const startX = ev.clientX, startY = ev.clientY;
+        let dragging = false;
+        let indicator = null;
+        let target = null;
+        const resolveTarget = (mv) => {
+            const lr = list.getBoundingClientRect();
+            if (mv.clientX < lr.left || mv.clientX > lr.right) return null;
+            const rows = Array.from(list.querySelectorAll(".sidebar-svc-row"));
+            let index = rows.length;
+            for (let i = 0; i < rows.length; i++) {
+                const r = rows[i].getBoundingClientRect();
+                if (mv.clientY < r.top + r.height / 2) { index = i; break; }
+            }
+            return { index, rows };
+        };
+        // The caret sits in the list (position: relative), at the top edge of
+        // the row the dragged one would go before, or under the last row.
+        const showFeedback = (t) => {
+            if (indicator) { indicator.remove(); indicator = null; }
+            if (!t || !t.rows.length) return;
+            const anchor = t.rows[Math.min(t.index, t.rows.length - 1)];
+            const edgeY = t.index < t.rows.length
+                ? anchor.offsetTop : anchor.offsetTop + anchor.offsetHeight;
+            indicator = el("div", { class: "sidebar-svc-drop" });
+            indicator.style.top = `${edgeY}px`;
+            list.appendChild(indicator);
+        };
+        const onMove = (mv) => {
+            if (!dragging) {
+                if (Math.abs(mv.clientX - startX) < TAB_DRAG_SLOP_PX
+                    && Math.abs(mv.clientY - startY) < TAB_DRAG_SLOP_PX) return;
+                dragging = true;
+                row.classList.add("dragging");
+                document.body.style.userSelect = "none";
+            }
+            target = resolveTarget(mv);
+            showFeedback(target);
+        };
+        const cleanup = () => {
+            grip.removeEventListener("lostpointercapture", onCancel);
+            document.removeEventListener("lostpointercapture", onDocLost);
+            grip.removeEventListener("pointermove", onMove);
+            grip.removeEventListener("pointerup", onUp);
+            grip.removeEventListener("pointercancel", onCancel);
+            try { grip.releasePointerCapture(ev.pointerId); } catch (_) {}
+            if (indicator) indicator.remove();
+            indicator = null;
+            row.classList.remove("dragging");
+            document.body.style.userSelect = "";
+        };
+        const onCancel = () => { cleanup(); };
+        const onDocLost = (lv) => { if (lv.pointerId === ev.pointerId) onCancel(); };
+        const onUp = () => {
+            const didDrag = dragging;
+            const t = target;
+            cleanup();
+            if (!didDrag || !t) return;
+            const keys = t.rows.map((r) => r.getAttribute("data-svc"));
+            const from = t.rows.indexOf(row);
+            if (from < 0) return;
+            const to = t.index > from ? t.index - 1 : t.index;
+            if (to === from) return;
+            const [moved] = keys.splice(from, 1);
+            keys.splice(to, 0, moved);
+            const now = sidebarServices();
+            setSidebarServices(keys.map((k) => now.find((x) => x.key === k)).filter(Boolean));
+            paint();
+        };
+        try { grip.setPointerCapture(ev.pointerId); } catch (_) {}
+        grip.addEventListener("pointermove", onMove);
+        grip.addEventListener("pointerup", onUp);
+        grip.addEventListener("pointercancel", onCancel);
+        grip.addEventListener("lostpointercapture", onCancel);
+        document.addEventListener("lostpointercapture", onDocLost);
+    };
 }
 
 // Services → MCP: the shared MCP gateway and its server list. A server is an
@@ -5227,7 +5506,7 @@ async function devBackupFill(view, backdrop, panel, onFacts) {
         // 401/403/503 and a verb's refusal as HTTP 200 with {ok:false}. They must
         // not collapse into one error card — a 503 means the broker is
         // unreachable, which is a different remedy from a refused verb.
-        const redirect = mgmtStatusRedirect(view, res.status, renderServicesInto);
+        const redirect = mgmtStatusRedirect(view, res.status, view.__rsRender || renderServicesInto);
         if (redirect) return land(redirect);
     }
     let dev, art = {};
@@ -5567,7 +5846,8 @@ async function renderDevGiteaTab(view, body) {
             fetch("/broker/dev/board-export").catch(() => null),
         ]);
     } catch (e) { return renderMgmtUnavailable(body); }
-    if (devRes.status === 401) return renderMgmtLogin(view, renderServicesInto);
+    // Its page re-renders (Services or the sidebar's Gitea page).
+    if (devRes.status === 401) return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
     if (devRes.status === 403) return renderMgmtRejected(body);
     // _relay's 503 body is PARSEABLE JSON ({ok:false, broker_unavailable}) —
     // without this peel a broker outage would fall through to the verb-error
@@ -5628,7 +5908,7 @@ async function renderDevGiteaTab(view, body) {
         // /broker/-prefixed: the Management session cookie is Path=/broker.
         res = await fetch("/broker/dev/gitea-session", { method: "POST" });
     } catch (e) { return renderMgmtUnavailable(body); }
-    if (res.status === 401) return renderMgmtLogin(view, renderServicesInto);
+    if (res.status === 401) return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
     if (res.status === 403) return renderMgmtRejected(body);
     let data;
     try { data = await res.json(); } catch (e) { data = {}; }
@@ -8981,8 +9261,10 @@ async function mountResearchView(view, parts) {
 function researchWatch(view, parts) {
     let busy = false;
     const timer = setInterval(async () => {
-        if (!parts.body.isConnected || state.hostPage !== "services"
-                || servicesActiveTab !== "research") {
+        // Services → Research or the sidebar's Research page.
+        const shown = state.hostPage === "research"
+            || (state.hostPage === "services" && servicesActiveTab === "research");
+        if (!parts.body.isConnected || !shown) {
             clearInterval(timer);
             return;
         }
@@ -9185,7 +9467,7 @@ const SEARCH_CLOCK_TICK_MS = 1000;
 let searchVpnPoll = null;
 // What the last change on the page reported, shown once by the render that
 // follows it (every change re-reads the page). {where: "bar" | "token" |
-// "searcher" | "vpnbox" | "vpn" | "layout" | "ask", text, bad}.
+// "searcher" | "vpnbox" | "vpn" | "ask", text, bad}.
 let searchFlash = null;
 
 // The bar's state from one status answer (`a` = the search_status result):
@@ -9458,8 +9740,8 @@ function renderSearchScreen(view, a, settings, settingsErr, vpn, vpnErr) {
 }
 
 // Settings: the bar (on/off, Clear ended), what the service is, the sign-in
-// with Test, the searcher, the VPN version's box (and, while it is ticked, the
-// VPN section) and the sidebar switch.
+// with Test, the searcher and the VPN version's box (and, while it is ticked,
+// the VPN section).
 function searchSettingsPane(view, a, settings, settingsErr, flash, vpn, vpnErr) {
     const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
     refresh.onclick = () => rerenderView(view);
@@ -9475,27 +9757,8 @@ function searchSettingsPane(view, a, settings, settingsErr, flash, vpn, vpnErr) 
     if (settings) {
         view.appendChild(searchVpnBoxSection(view, settings, flash));
         if (searchVpnVersionOn(settings)) view.appendChild(searchVpnSection(view, vpn, vpnErr, flash));
-        view.appendChild(searchLayoutSection(view, settings, flash));
     }
     paintSoftwareLabels();
-}
-
-// Whether the sidebar shows Search: read once when the sidebar is built after
-// the broker sign-in (and set again by a save of the switch). A failed read
-// means no entry. The rail is rebuilt only when the answer changes it.
-async function learnSearchSidebar() {
-    let on = false;
-    try {
-        const res = await fetch("/broker/search/settings");
-        if (res.status === 200) {
-            const b = await res.json();
-            on = !!(b && b.ok && b.result && b.result.settings
-                    && b.result.settings.sidebar === true);
-        }
-    } catch (e) { on = false; }
-    if (on === (state.searchSidebar === true)) { state.searchSidebar = on; return; }
-    state.searchSidebar = on;
-    refreshProjectRail();
 }
 
 // Sign-in: whether a credential is stored (never its value), a field to paste
@@ -9774,7 +10037,7 @@ function searchSavedFields(cur) {
 // Searcher: the one searcher's name, model and effort, searches at once, the
 // contact address, the browser tiers and (with the VPN version on) the exits
 // tried per site, saved together (the broker replaces
-// the whole file, so the saved sidebar switch and VPN box go with them). The
+// the whole file, so the saved `sidebar` field and VPN box go with them). The
 // same settings serve both MCP servers, search and search-vpn.
 function searchSearcherSection(view, cfg, cfgErr, flash) {
     const landing = view.__rsRender || renderSearchInto;
@@ -9874,8 +10137,9 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
             at_once: n, contact: contact.value.trim(), recent: kept,
             tiers: { browser: tierBoxes.browser.checked, stealth: tierBoxes.stealth.checked },
             exits_per_site: exits,
-            // The sidebar switch and the VPN box save at once, so the saved
-            // values are their state.
+            // The VPN box saves at once, so the saved value is its state.
+            // `sidebar` (a switch this page no longer shows) goes back as
+            // saved: the broker requires every field.
             sidebar: cur.sidebar === true,
             vpn: cur.vpn === true,
         });
@@ -10301,56 +10565,6 @@ function searchVpnExitForm(view, landing) {
         acts,
     ]);
     return { node, replace: (name) => setTarget(name) };
-}
-
-const SEARCH_SIDEBAR_HINT =
-    "Adds Search to the sidebar, above Services. Opening it shows Quick Search, "
-    + "Activity and Settings as its tabs, the way a project shows its terminal and "
-    + "editor. Services → Search stays where it is. Kept on the host with the "
-    + "searcher, so every browser shows the same.";
-
-// Layout: the switch that shows Search in the sidebar. It saves by itself, at
-// once, with the searcher as it is saved (the broker replaces the whole file;
-// unsaved edits in the form above are not sent), then rebuilds the sidebar.
-function searchLayoutSection(view, cfg, flash) {
-    const landing = view.__rsRender || renderSearchInto;
-    const cur = cfg.settings || cfg.defaults || {};
-    const box = el("input", { type: "checkbox" });
-    box.checked = cur.sidebar === true;
-    const errEl = el("span", { class: "mgmt-reviewer-err" }, []);
-    let busy = false;
-    box.onchange = async () => {
-        if (busy) return;
-        const want = box.checked;
-        busy = true;
-        box.disabled = true;
-        errEl.textContent = "";
-        const { status, body } = await mcpPost("/broker/search/settings",
-                                               { ...searchSavedFields(cur), sidebar: want });
-        busy = false;
-        box.disabled = false;
-        const redirect = mgmtStatusRedirect(view, status, landing);
-        if (redirect) return redirect();
-        if (status !== 200 || !body.ok) {
-            box.checked = !want;
-            errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
-            return undefined;
-        }
-        state.searchSidebar = want;
-        refreshProjectRail();
-        searchFlash = { where: "layout", text: searchSavedText("Saved.", body.result) };
-        return rerenderView(view);
-    };
-    return el("div", { class: "mgmt-infra" }, [
-        el("h3", { class: "mgmt-infra-title" }, ["Layout"]),
-        el("div", { class: "mgmt-row mgmt-infra-row searchsvc-switch-row" }, [
-            el("label", { class: "mgmt-check searchsvc-switch" }, [
-                box, el("span", {}, ["Show Search in the sidebar"])]),
-            errEl,
-        ]),
-        searchFlashEl("layout", flash),
-        el("div", { class: "mgmt-settings-hint" }, [SEARCH_SIDEBAR_HINT]),
-    ]);
 }
 
 // Seconds as m:ss ("—" when the broker gave none).
@@ -13548,7 +13762,8 @@ const SW_PAGE_TARGETS = {
     search: (view) => renderSearchInto(view),
 };
 
-// The tab body of such a target, when that tab is on screen.
+// The tab body of such a target, when that tab is on screen (under Services
+// or as the target's own sidebar page).
 function swPageView(target) {
     // Search's bar is on its Settings tab, under Services or on its own page.
     if (target === "search") {
@@ -13556,8 +13771,9 @@ function swPageView(target) {
             || (state.hostPage === "services" && servicesActiveTab === "search");
         return onPage && searchActiveTab === "settings" ? hostBody() : null;
     }
-    if (state.hostPage !== "services" || servicesActiveTab !== target) return null;
-    return hostBody();
+    const onPage = state.hostPage === target
+        || (state.hostPage === "services" && servicesActiveTab === target);
+    return onPage ? hostBody() : null;
 }
 
 // Re-show a finished build from its logs (the notice's click): read-only, no
@@ -17253,9 +17469,14 @@ function makeHostStats() {
         el("span", { class: "host-stat-label" }, [label]),
         el("span", { class: "host-stat-text" }),
     ]);
-    const block = el("div", { class: "host-stats", title: "Open Host" }, [
+    // With the bars off (Settings → Sidebar) the block holds only the note;
+    // a click on it still opens Host, where the broker's state is.
+    const bars = hostStatsShown() ? [
         bar("cpu", "CPU:", "Host CPU in use, averaged over the last minute — click to open Host"),
         bar("ram", "RAM:", "Host memory in use / total — click to open Host"),
+    ] : [];
+    const block = el("div", { class: "host-stats", title: "Open Host" }, [
+        ...bars,
         el("div", { class: "host-stat-note", "data-stat": "stale", hidden: "" },
             ["The broker is running older code than is installed on the host — restart the broker to load it."]),
     ]);
@@ -17271,6 +17492,13 @@ function makeHostStats() {
 // not attached yet, and a query would find the outgoing rail's.
 function paintHostStats(node) {
     if (!node) return;
+    const note = node.querySelector('.host-stat-note[data-stat="stale"]');
+    // Built without the bars: the block shows the stale note or nothing.
+    if (!node.querySelector(".host-stat-bar")) {
+        node.hidden = !state.brokerStale;
+        note.hidden = !state.brokerStale;
+        return;
+    }
     const s = state.hostStats;
     node.hidden = !s;
     if (!s) return;
@@ -17283,7 +17511,7 @@ function paintHostStats(node) {
     set("cpu", s.cpu, s.cpu == null ? "…" : `${Math.round(s.cpu * 100)} %`);
     set("ram", s.memUsed / s.memTotal,
         `${(s.memUsed / BYTES_PER_GB).toFixed(1)}/${(s.memTotal / BYTES_PER_GB).toFixed(1)} GB`);
-    node.querySelector('.host-stat-note[data-stat="stale"]').hidden = !state.brokerStale;
+    note.hidden = !state.brokerStale;
 }
 
 // The painted figures are older than the CPU window: the webui has not
@@ -17876,7 +18104,6 @@ function lockVault() {
     // The fold empties, and a sidebar sync still in flight can't refill it.
     state.stoppedProjects = [];
     railWorkflowLabels.clear();
-    state.searchSidebar = false;
     sidebarSyncApplied = sidebarSyncSeq = sidebarSyncSeq + 1;
     // a locked vault shows no project: close the browser notifications that name one
     if (state.pingNotes) {
