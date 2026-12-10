@@ -1661,6 +1661,14 @@ async def broker_create_handler(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         return web.json_response(
             {"ok": False, "error": {"kind": "bad_request"}}, status=400)
+    # A create that imports a researcher project runs in the broker's
+    # detached child (the copy takes as long as the data): one synchronous
+    # relay that answers at once with the op_id or the refusal, then the
+    # browser tails the op's logs terminal-first (no OP_RUNS entry).
+    if body.get("import_from"):
+        name = body.get("name")
+        return await _lane_relay(request, "create", body,
+                                 name if isinstance(name, str) and name else "op")
     return await _start_op(request, "create", body, BROKER_OP_TIMEOUT_S)
 
 

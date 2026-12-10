@@ -328,6 +328,14 @@ def cmd_broker_run_dev_box(args: argparse.Namespace) -> None:
     broker.run_dev_box(args.op_id, args.verb)
 
 
+def cmd_broker_run_create_import(args: argparse.Namespace) -> None:
+    """Hidden: the detached child of a create that imports a researcher
+    project. Spawned by the daemon via _spawn_create_import_child, holding the
+    lifecycle flock through the inherited `lock_fd`; never an operator
+    command. The args JSON arrives on STDIN (a create can carry secrets)."""
+    broker.run_create_import(args.op_id, args.lock_fd)
+
+
 def cmd_broker_run_lifecycle(args: argparse.Namespace) -> None:
     """Hidden: the detached lifecycle-lane child (one per project start / stop /
     update; they run one at a time host-wide, a later one waiting its turn).
@@ -519,6 +527,7 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         agents=([] if args.no_agents else args.agents),
         dev_repo=args.dev_repo,
         dev_branch=args.dev_branch,
+        import_from=args.import_from,
         supervisor_model=args.supervisor_model,
         supervisor_effort=args.supervisor_effort,
         worker_model=args.worker_model, worker_effort=args.worker_effort,
@@ -553,6 +562,9 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         # operator's own terminal is fine (WORKFLOW_TAXONOMY_S4 rule 4).
         die(f"{e.log_msg}: {e.client_detail}" if e.client_detail else e.log_msg)
     _print_create_report(res, cfg)
+    # The import's end-of-operation error, after the project's details.
+    if res.import_error:
+        die(res.import_error)
 
 
 def cmd_agent_pull(args: argparse.Namespace) -> None:
@@ -3215,6 +3227,10 @@ def build_parser() -> argparse.ArgumentParser:
     rlc.add_argument("verb")                      # start | stop | update | agents_update
     rlc.add_argument("args_json")
     rlc.set_defaults(func=cmd_broker_run_lifecycle)
+    rci = brk_sub.add_parser("__run-create-import", help=argparse.SUPPRESS)  # detached create child
+    rci.add_argument("op_id")                     # args JSON rides stdin (secrets)
+    rci.add_argument("lock_fd", type=int)         # the lifecycle flock, inherited
+    rci.set_defaults(func=cmd_broker_run_create_import)
 
     img = sub.add_parser("images", help="image version pins (manifest + freshness)")
     img_sub = img.add_subparsers(dest="subcommand", required=True)
@@ -3458,6 +3474,17 @@ def build_parser() -> argparse.ArgumentParser:
                         "cloned, named in the agent's instructions, and targeted "
                         "by its pull requests. Defaults to the repo's default "
                         "branch. Must already exist.")
+    c.add_argument("--import-from", dest="import_from", metavar="PROJECT",
+                   default="",
+                   help="(lab workflow) start the new project from a stopped "
+                        "researcher project's research: its workspace is copied "
+                        "into /workspace/imported/PROJECT/ and its research is "
+                        "imported into the new project's record. The new project "
+                        "starts signed out like any other; entries the import "
+                        "could not place are finished from the project's "
+                        "terminal after signing in (its Research tab says how). "
+                        "PROJECT itself is not changed and must stay stopped "
+                        "while it is copied.")
     c.set_defaults(func=cmd_project_create)
 
     a = proj_sub.add_parser("attach", help="docker exec + byobu attach")

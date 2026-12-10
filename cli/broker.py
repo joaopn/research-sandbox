@@ -191,6 +191,17 @@ LIFECYCLE_LOCKS_DIR = BROKER_DIR / "lifecycle-locks"
 LIFECYCLE_LOCK = rscore.LIFECYCLE_LOCK_PATH      # one path for the lane and the host verbs
 LIFECYCLE_HOLDER = BROKER_DIR / "lifecycle.holder"
 
+# A create that imports a researcher project (`import_from`) copies that
+# project's workspace, which takes as long as its data, so it runs in a
+# detached child the browser tails, never on the accept thread. Like the
+# inline create it holds LIFECYCLE_LOCK for its whole run: the parent takes
+# the flock non-blocking (refusing busy exactly as the inline create does) and
+# hands its descriptor to the child, which keeps it until it ends. One
+# {pid, project} file per op, written by the PARENT after a successful spawn
+# and unlinked by the child's finally; build_alive covers these ops.
+CREATE_IMPORT_LOCKS_DIR = BROKER_DIR / "create-import-locks"
+_CREATE_IMPORT_CHILD_ARG = "__run-create-import"
+
 # Max bytes returned per op_full_tail poll. Bounds ONE reply frame — a fleet-build
 # full log grows to MBs, and the whole point of tailing is not to ship it all at
 # once. The webui advances its `from` byte cursor and polls again, so this is
@@ -1072,7 +1083,8 @@ def _verb_build_alive(args: dict, _progress=None) -> dict:
     # children write done/fail before their finally unlinks the lock).
     if not alive:
         alive = (_review_lock_alive(op_id) or _dev_box_lock_alive(op_id)
-                 or _lifecycle_op(op_id) is not None)
+                 or _lifecycle_op(op_id) is not None
+                 or _create_import_lock_alive(op_id))
     return {"alive": bool(alive)}
 
 
@@ -1230,6 +1242,12 @@ CREATE_WEBUI_FIELDS = frozenset({
     # The block on Claude's links to the Anthropic account: IN-BOX, a plain
     # bool — it writes Claude's own settings inside the container.
     "block_account_links",
+    # The researcher project a lab project is made from: a project NAME
+    # (from_kwargs holds it to the name grammar and refuses it on any other
+    # workflow), nothing host-shaped. Its source is only read, inside
+    # throwaway containers (no sign-in is copied). A create carrying it runs
+    # in the detached create-import child (dispatch).
+    "import_from",
 })
 
 # The webui-settable subset of UpdateRequest fields. `rebuild` is
@@ -1295,7 +1313,10 @@ UPDATE_WEBUI_FIELDS = frozenset({
 })
 
 
-def _verb_create(args: dict, progress=None) -> dict:
+def _create_kwargs(args: dict) -> dict:
+    """The create request's fields from a relayed body: CREATE_WEBUI_FIELDS,
+    plus `mount` through the data-folder gate (below). May raise
+    ValidationError."""
     safe = {k: v for k, v in args.items() if k in CREATE_WEBUI_FIELDS}
     # The webui's mounted folders (the maintainer-ruled host-root boundary:
     # "only accept relative paths, and in the backend append the host's
@@ -1308,7 +1329,11 @@ def _verb_create(args: dict, progress=None) -> dict:
     raw_mount = args.get("mount")
     if raw_mount is not None:
         safe["mount"] = rscore.resolve_data_mount_paths(rscore._as_tuple(raw_mount))
-    req = rscore.CreateRequest.from_kwargs(**safe)  # may raise ValidationError
+    return safe
+
+
+def _verb_create(args: dict, progress=None) -> dict:
+    req = rscore.CreateRequest.from_kwargs(**_create_kwargs(args))  # may raise ValidationError
     return dataclasses.asdict(rscore.create(req, progress=progress))
 
 
@@ -3339,6 +3364,158 @@ def run_lifecycle(op_id: str, verb: str, args_json: str) -> None:
             lock_f.close()                        # releases the flock
 
 
+# ---------------------------------------------------------------------------
+# Create-import lane (a create carrying `import_from`)
+#
+# token → op_id → gitea gate → pre-spawn validation (from_kwargs over the
+# filtered fields; no docker) → busy refusal (a lifecycle op in flight, or the
+# flock held) → the flock taken → spawn a DETACHED child holding the flock's
+# descriptor → the parent writes the per-op lock → reply started:true. The
+# child owns the op log and runs the create; everything docker-shaped (the
+# source checks, the dry run, the copy) is child-side, so its refusals end the
+# op with their text. The args ride the child's STDIN: a create's fields can
+# carry a GitHub PAT or SSH key.
+# ---------------------------------------------------------------------------
+
+
+def _create_import_lock_path(op_id: str) -> Path:
+    return CREATE_IMPORT_LOCKS_DIR / f"{op_id}.json"
+
+
+def _write_create_import_lock(op_id: str, pid: int, project) -> None:
+    CREATE_IMPORT_LOCKS_DIR.mkdir(parents=True, exist_ok=True)
+    _create_import_lock_path(op_id).write_text(
+        json.dumps({"pid": pid, "project": project}))
+
+
+def _release_create_import_lock(op_id: str) -> None:
+    with contextlib.suppress(FileNotFoundError, OSError):
+        _create_import_lock_path(op_id).unlink()
+
+
+def _create_import_lock_alive(op_id: str) -> bool:
+    """True iff this op's lock names a RUNNING create-import child for it."""
+    try:
+        holder = json.loads(_create_import_lock_path(op_id).read_text())
+    except (FileNotFoundError, ValueError, OSError):
+        return False
+    pid = holder.get("pid") if isinstance(holder, dict) else None
+    return isinstance(pid, int) and _lane_child_alive(pid, _CREATE_IMPORT_CHILD_ARG, op_id)
+
+
+def _live_create_import_ops() -> list[str]:
+    """The op_ids of every create-import whose child is alive."""
+    try:
+        names = sorted(CREATE_IMPORT_LOCKS_DIR.glob("*.json"))
+    except OSError:
+        return []
+    return [p.stem for p in names if _create_import_lock_alive(p.stem)]
+
+
+def _creating_projects() -> set:
+    """The names of the projects a live create-import child is making (from
+    each live op's lock file)."""
+    out = set()
+    for op_id in _live_create_import_ops():
+        try:
+            rec = json.loads(_create_import_lock_path(op_id).read_text())
+        except (FileNotFoundError, ValueError, OSError):
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("project"), str):
+            out.add(rec["project"])
+    return out
+
+
+def _prune_dead_create_import_locks() -> None:
+    _prune_dead_op_locks(CREATE_IMPORT_LOCKS_DIR, _create_import_lock_alive)
+
+
+def _spawn_create_import_child(op_id: str, args: dict, lock_fd: int) -> int:
+    """Spawn the DETACHED create-import child (`broker __run-create-import
+    <op_id> <lock_fd>`): the args JSON on its STDIN (never argv), the
+    lifecycle flock's descriptor inherited at the same number (pass_fds), so
+    the child holds the lock the parent took. start_new_session so a daemon
+    restart does not kill an in-flight create. BrokenPipe-tolerant like the
+    dev lane's spawn."""
+    BROKER_DIR.mkdir(parents=True, exist_ok=True)
+    research_py = rscore.SCRIPT_DIR / "research.py"
+    log = open(BROKER_LOG, "a")
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, str(research_py), "broker", _CREATE_IMPORT_CHILD_ARG,
+             op_id, str(lock_fd)],
+            stdin=subprocess.PIPE, stdout=log, stderr=log, pass_fds=(lock_fd,),
+            start_new_session=True, cwd=str(rscore.SCRIPT_DIR))
+    finally:
+        log.close()                               # the child holds its own dup'd fd
+    with contextlib.suppress(BrokenPipeError, OSError):
+        proc.stdin.write(json.dumps(args).encode())
+    with contextlib.suppress(BrokenPipeError, OSError):
+        proc.stdin.close()
+    return proc.pid
+
+
+def run_create_import(op_id: str, lock_fd: int) -> None:
+    """The DETACHED create-import child (invoked by `broker
+    __run-create-import`). Owns the op log of one create: points fd 1/2 at
+    the HOST-ONLY full log, checks that `lock_fd` holds the lifecycle flock
+    (the parent's; flock on the same open file succeeds), runs rscore.create
+    DIRECTLY (never dispatch() — re-entry), and writes the terminal: done,
+    or fail with the operator text (a refusal's, die()'s, or the create's
+    end-of-operation import error, after the project was made). Release
+    order: terminal → per-op lock → flock (the descriptor closed last). An
+    unwritable op log releases both and returns before writing anything."""
+    try:
+        args = json.loads(sys.stdin.read())
+    except (ValueError, OSError):
+        args = {}
+    if not isinstance(args, dict):
+        args = {}
+    try:
+        op = make_oplog(op_id, "create", args)
+    except (ValueError, OSError):
+        _release_create_import_lock(op_id)
+        with contextlib.suppress(OSError):
+            os.close(lock_fd)
+        return
+    buf = io.StringIO()                           # die() text → the terminal reason
+    try:
+        os.dup2(op.full.fileno(), 1)
+        os.dup2(op.full.fileno(), 2)
+        sys.stdout = os.fdopen(1, "w", buffering=1, closefd=False)
+        sys.stderr = os.fdopen(2, "w", buffering=1, closefd=False)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            op.progress.fail(_BUSY_MSG)
+            return
+        with contextlib.redirect_stderr(_Tee(buf, sys.stderr)):
+            req = rscore.CreateRequest.from_kwargs(**_create_kwargs(args))
+            res = rscore.create(req, progress=op.progress)
+        if res.import_error:
+            print(f"error: {res.import_error}")   # full log
+            op.progress.fail(res.import_error)
+        else:
+            op.progress.done()
+    except rscore.ValidationError as e:
+        print(f"validation: {e}")                 # full log
+        op.progress.fail(str(e))
+    except rscore.HarnessError as e:
+        # log_msg only (the step name) — never client_detail.
+        print(e.log_msg)
+        op.progress.fail(e.log_msg)
+    except SystemExit as e:
+        op.progress.fail(_exit_reason(e, buf.getvalue()))
+    except Exception:
+        traceback.print_exc()                     # a raw exception prints nothing on its own
+        op.progress.fail("operation failed")      # coarse token; detail is in the full log
+    finally:
+        op.close()
+        _release_create_import_lock(op_id)
+        with contextlib.suppress(OSError):
+            os.close(lock_fd)                     # releases the flock
+
+
 def _err(kind: str, message: str) -> dict:
     return {"ok": False, "error": {"kind": kind, "message": message}}
 
@@ -3377,7 +3554,7 @@ def _auth_login(args: dict, tokens) -> dict:
 def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
              verbs: dict | None = None, audit=None, oplog=None,
              spawn_build=None, spawn_review=None, spawn_dev_box=None,
-             spawn_lifecycle=None) -> dict:
+             spawn_lifecycle=None, spawn_create_import=None) -> dict:
     """Resolve and run one verb, mapping every failure mode to a reply dict.
     Pure by default (no socket; no file I/O unless an `audit` or `oplog` sink is
     passed) so it is unit-testable on its own.
@@ -3399,6 +3576,10 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
     verbs, so the verb threads through to the child's argv).
     `spawn_lifecycle(op_id, verb, args) → child pid` the lifecycle lane's
     (daemon injects `_spawn_lifecycle_child`; tests pass None likewise).
+    `spawn_create_import(op_id, args, lock_fd) → child pid` the create-import
+    child's, for a create carrying `import_from` (daemon injects
+    `_spawn_create_import_child`; tests pass None likewise, and the branch
+    then gates, validates and takes and releases the flock, never spawning).
     """
     def _audited(principal, outcome, reply):
         if audit is not None:
@@ -3629,7 +3810,8 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                 return _audited(principal, "validation", _err("validation", refusal))
             # Nothing that reaches gitea may be in flight: a provision, a review
             # or a project start/stop would lose gitea under it.
-            if _live_dev_lane_ops() or _live_review_ops() or _live_lifecycle_ops():
+            if (_live_dev_lane_ops() or _live_review_ops() or _live_lifecycle_ops()
+                    or _live_create_import_ops()):
                 return _audited(principal, "busy",
                                 _err("busy", "other work that uses Gitea is "
                                              "running — try again when it finishes"))
@@ -3710,6 +3892,65 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
         return _audited(principal, "ok",
                         {"ok": True, "result": {"op_id": op_id, "started": True}})
 
+    # A create carrying an import — the create-import lane (above). Reached
+    # only for verb `create` with a non-empty `import_from`; every other
+    # create stays inline below, exactly as before.
+    if (verbs is None and verb == "create" and isinstance(args, dict)
+            and args.get("import_from")):
+        principal = tokens.principal_for(token) if tokens is not None else None
+        if principal is None:
+            return _audited(None, "unauthorized",
+                            _err("unauthorized",
+                                 "a valid session token is required; call login"))
+        if not isinstance(op_id, str) or not _OP_ID_RE.match(op_id):
+            return _audited(principal, "bad_request",
+                            _err("bad_request", "a valid op_id is required"))
+        held = _gitea_held(verb)
+        if held:
+            return _audited(principal, "busy", _err("busy", held))
+        try:
+            rscore.CreateRequest.from_kwargs(**_create_kwargs(args))
+        except rscore.ValidationError as e:
+            return _audited(principal, "validation", _err("validation", str(e)))
+        # One project action at a time, as the inline create: a lane op counts
+        # from its spawn, then the flock itself.
+        if _live_lifecycle_ops():
+            return _audited(principal, "busy", _err("busy", _BUSY_MSG))
+        try:
+            lc_lock = _try_lifecycle_flock()
+        except OSError as e:
+            return _audited(principal, "failed",
+                            _err("failed", f"cannot take the lifecycle lock: {e.strerror or 'I/O error'}"))
+        if lc_lock is None:
+            return _audited(principal, "busy", _err("busy", _BUSY_MSG))
+        # The child gets the filtered fields and the RAW `mount` (it runs the
+        # data-folder gate again itself).
+        child_args = {k: v for k, v in args.items() if k in CREATE_WEBUI_FIELDS}
+        if args.get("mount") is not None:
+            child_args["mount"] = args.get("mount")
+        # The parent's descriptor closes on every path; the flock stays held
+        # through the child's copy of it until the child ends.
+        with lc_lock:
+            if spawn_create_import is None:     # tests: gate + validate, never spawn
+                return _audited(principal, "ok",
+                                {"ok": True, "result": {"op_id": op_id, "started": True}})
+            _prune_dead_create_import_locks()
+            try:
+                pid = spawn_create_import(op_id, child_args, lc_lock.fileno())
+            except OSError as e:
+                return _audited(principal, "failed",
+                                _err("failed", f"could not start the action: {e.strerror or 'I/O error'}"))
+            try:
+                _write_create_import_lock(op_id, pid, args.get("name"))
+            except OSError as e:
+                # A child with no lock file is invisible to the browser's tail.
+                with contextlib.suppress(OSError):
+                    os.killpg(pid, signal.SIGKILL)
+                return _audited(principal, "failed",
+                                _err("failed", f"could not start the action: {e.strerror or 'I/O error'}"))
+        return _audited(principal, "ok",
+                        {"ok": True, "result": {"op_id": op_id, "started": True}})
+
     fn = table.get(verb)
     if fn is None:
         return _err("unknown_verb",
@@ -3763,6 +4004,14 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                             _err("busy", f"{args.get(project_key)} is starting, "
                                          "stopping or updating — try again when "
                                          "it finishes"))
+        # A project a detached create (one with an import) is still making:
+        # the inline create held this thread for its whole run, this one does
+        # not, so the project's own verbs (destroy included) wait for it.
+        if (project_key is not None and isinstance(args.get(project_key), str)
+                and args.get(project_key) in _creating_projects()):
+            return _audited(principal, "busy",
+                            _err("busy", f"{args.get(project_key)} is still being "
+                                         "created — try again when it finishes"))
         if verb in _INLINE_EXCLUSIVE:
             # A lane op counts from its spawn, not from the moment its child
             # reaches the flock — the gap is the child's interpreter startup.
@@ -3924,7 +4173,8 @@ class _Handler(socketserver.StreamRequestHandler):
                             spawn_build=_spawn_build_child,
                             spawn_review=_spawn_review_child,
                             spawn_dev_box=_spawn_dev_box_child,
-                            spawn_lifecycle=_spawn_lifecycle_child))
+                            spawn_lifecycle=_spawn_lifecycle_child,
+                            spawn_create_import=_spawn_create_import_child))
 
     def _send(self, reply: dict) -> None:
         # A daemon serving code older than what is on disk says so on every

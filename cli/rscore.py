@@ -1436,6 +1436,14 @@ class CreateRequest:
     # research_memory; written into the record as TRACKING_RECORD_KEY only
     # when set, and read from there by every later step.
     research_tracking: bool = False
+    # A lab project made from a stopped researcher project's research: that
+    # project's name ("" = none). The create checks and copies the source's
+    # workspace into /workspace/imported/<source>/ and leaves the import
+    # request for the tracking service (the IMPORT_* steps); no sign-in is
+    # copied. Only a workflow with `tracking` takes it (from_kwargs).
+    # Broker-openable (CREATE_WEBUI_FIELDS): a project name, nothing
+    # host-shaped; the broker runs a create carrying it in a detached child.
+    import_from: str = ""
     dev_repo: str = ""
     # The base branch the project's agent works. "" ⇒ the host resolves the
     # mirror's default at create (_resolve_dev_branch) — the resolved CONCRETE
@@ -1700,6 +1708,8 @@ class CreateRequest:
         research_subagents = manifest.get("subagents") is True
         research_companion = manifest.get("companion") is True
         research_tracking = manifest.get("tracking") is True
+        import_from = _import_from_arg(kw.get("import_from"), kw.get("name"),
+                                       tracking=research_tracking)
         dev_repo = (kw.get("dev_repo") or "").strip()
         if dev_lane:
             if (project_type is not ProjectType.SANDBOX_DIND
@@ -1925,6 +1935,7 @@ class CreateRequest:
             research_subagents=research_subagents,
             research_companion=research_companion,
             research_tracking=research_tracking,
+            import_from=import_from,
             dev_repo=dev_repo,
             dev_branch=dev_branch,
             fetch=fetch,
@@ -2751,6 +2762,11 @@ class CreateResult:
     agents: list[str] = field(default_factory=list)   # agent dists deployed into a docker box
     # The Gitea-history outcome line ("" when the project keeps none).
     history_line: str = ""
+    # A create with an import whose import failed, or whose end could not be
+    # read: the end-of-operation error, which the front ends raise after the
+    # project's details are out ("" otherwise). The create returns rather
+    # than raises so the new project's SSH password is not lost.
+    import_error: str = ""
 
 
 @dataclass
@@ -5336,6 +5352,14 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         except gitea.GiteaError as e:
             raise ValidationError(str(e))
 
+    # A lab project made from a researcher project's research: the source
+    # checked and its import dry-run before anything exists (ValidationError).
+    import_plan: "_ImportPlan | None" = None
+    if req.import_from:
+        progress.step("import-check", f"checking the research of {req.import_from}")
+        import_plan = _import_preflight(req.import_from, project, workspace_path,
+                                        substrate_image, pids_limit, cfg)
+
     print(f"=== Creating project: {project} ===")
     # Pre-flight (raises ValidationError, nothing standing yet): the port the
     # project owns until destroy, recorded in its marker below.
@@ -5506,6 +5530,14 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
             orch_files.write_text(workspace_path, "greeting", req.greeting)
     except orch_files.Unusable as e:
         die(str(e))
+
+    # 1d. The import: the source's workspace copied into the new one, then
+    #     the request the tracking service imports at its start — both before
+    #     the container exists.
+    if import_plan is not None:
+        _import_copy(import_plan, project, workspace_path, substrate_image,
+                     pids_limit, progress)
+        _import_write_request(import_plan, workspace_path)
 
     # 2. Per-project network + router wiring.
     progress.step("network", "creating project network")
@@ -6010,11 +6042,21 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # A lab project's tracking service, started by the container's entrypoint.
     # The editor's deadline fits: the service only opens one file and one
     # socket, far less than an editor's start.
+    # With an import the service imports before it serves, so its wait has no
+    # deadline (_import_wait_for_service); a create without one waits as before.
+    import_error = ""
     if req.research_tracking:
         progress.step("tracking", "waiting for the tracking service")
-        if not _wait_for_service_ready(container_name, TRACK_PORT):
+        if import_plan is not None:
+            import_error = _import_wait_for_service(import_plan, project, container_name)
+        elif not _wait_for_service_ready(container_name, TRACK_PORT):
             print(f"warning: tracking service not listening on :{TRACK_PORT} after "
                   f"{EDITOR_READY_TIMEOUT_S}s; it should come up shortly")
+    # How the import ended, read last: a failed import (or a status that
+    # cannot be read) is the create's end-of-operation error (returned, so
+    # the project's details still are).
+    if import_plan is not None and not import_error:
+        import_error = _import_status(import_plan, project, container_name, progress)
 
     # "ready" is the last milestone on both substrates: it follows every step
     # that can still fail or wait (the fetch staging, the editor/reader gates).
@@ -6041,6 +6083,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         clone_dir=clone_dir,
         agents=deployed_agents,
         history_line=history_line,
+        import_error=import_error,
     )
 
 
@@ -19489,6 +19532,580 @@ def _image_track_kit(image: str) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0 and (r.stdout or "").strip() == TRACK_KIT_VERSION
+
+# ---------------------------------------------------------------------------
+# A lab project created from a stopped researcher project's research (the
+# create's import_from). Before anything exists the create checks the source
+# and dry-runs the import; then, before the new container starts, it copies
+# the source's workspace into /workspace/imported/<source>/ and writes the
+# import request the tracking service imports at its start (with the agent
+# stage's brief and script); once the service answers, it reads how the
+# import ended. No sign-in is copied: the new project starts signed out like
+# any other. The source is only ever read, inside the throwaway containers
+# (its workspace mounted read-only).
+# ---------------------------------------------------------------------------
+
+# Where the copy lands in the new workspace: /workspace/imported/<source>/.
+IMPORT_FOLDER = "imported"
+# The tracking service program in the project image; its --import-check is
+# the dry run.
+IMPORT_CHECK_PROGRAM = f"{RS_LIB_DIR}/track/service.py"
+# The import request's folder in the new workspace, one name per level: the
+# tracking service's data folder (container/track/store.py DATA_DIR,
+# /workspace/.rs/track), then `import`. The service imports the request at
+# its start and removes it by name.
+IMPORT_REQUEST_DIR = (".rs", "track", "import")
+IMPORT_REQUEST_FILE = "request.json"
+IMPORT_BRIEF_FILE = "brief.md"
+# What the tracking service leaves in the request folder when the import's
+# deterministic stage ended badly (the status read after the wait reports
+# it). The create's wait for the service stops on it.
+IMPORT_FAILED_FILE = "failed.json"
+# How often the create looks again while the service imports: the cadence of
+# _wait_for_service_ready's probe (one `docker exec` a second). Each look is
+# one exec, so half the value doubles that load for no gain a person would
+# see; ten times it adds up to ten seconds to every import's create.
+IMPORT_WAIT_POLL_S = 1
+# One look into the new container, as the agents' user: "ready" when the
+# service listens on its port ($1), "failed" when the request folder holds
+# the failure file ($2) — every level a real folder and the file a real
+# file, none a link — else "waiting".
+IMPORT_WAIT_PROBE_SCRIPT = (
+    'if ss -ltn 2>/dev/null | grep -q ":$1"; then echo ready; exit 0; fi; '
+    'd=/workspace; for n in .rs track import; do d="$d/$n"; '
+    'if [ -L "$d" ] || [ ! -d "$d" ]; then echo waiting; exit 0; fi; done; '
+    'f="$d/$2"; if [ -f "$f" ] && [ ! -L "$f" ]; then echo failed; '
+    'else echo waiting; fi')
+# The agent stage's brief and the script that runs it (in the project's
+# terminal, after a sign-in): RS's own files, copied into the request folder.
+IMPORT_BRIEF_SRC = SCRIPT_DIR / "container" / "track-import" / "brief.md"
+IMPORT_SCRIPT_FILE = "finish-import.sh"
+IMPORT_SCRIPT_SRC = SCRIPT_DIR / "container" / "track-import" / IMPORT_SCRIPT_FILE
+# The mode of the request, brief and script files the host writes into the request
+# folder: the agents' user, in the operator's group, reads and removes them.
+IMPORT_FILE_MODE = 0o660
+# The source workspace's top-level names the copy leaves out: RS's settings
+# and records, every sign-in stash a restart can leave behind, the role
+# services', boxes' and workers' folders, the mounted folders' mount points,
+# and the old agent's instruction surfaces (its instructions must not reach
+# the lab agent). Matched at the top level only: the same names deeper down
+# are copied.
+IMPORT_LEFT_OUT = (
+    ".orchestrator", ".creds-stash", ".creds-stash-home.json", ".creds-stash-pi",
+    ".ssh-stash", ".gitconfig-stash", ".role-mcps", "boxes", "shared", "workers",
+    ".workers", "mnt", ".rs", ".claude", ".pi", "CLAUDE.md", "AGENTS.md")
+# The uid of the project image's agents' user `research` (baked at 1000 in
+# agent/Dockerfile.minimal-base). The lab container's entrypoint gives that
+# user the operator's gid (`groupmod -g $HOST_GID research`, HOST_GID being
+# os.getgid()) and the workspace (`chown research:research /workspace`), so
+# the agent's own files in the workspace are PROJECT_AGENT_UID:os.getgid() on
+# the host. The throwaway containers run as that pair: what they write is
+# owned exactly like the agent's own files.
+PROJECT_AGENT_UID = 1000
+# The copy, in the lab image (GNU tar, bash): the source's tree as a tar
+# stream into the destination, links kept as links (tar never follows one
+# unless told to), the names in "$@" (--exclude=./<name>) left out at the top
+# level. pipefail: a read failure of the first tar fails the copy.
+IMPORT_COPY_SCRIPT = (
+    'set -o pipefail; umask 002; '
+    'tar -C /src --anchored --no-wildcards "$@" -cf - . '
+    '| tar -C /dst -xf - --no-same-owner')
+# The two folder levels of the copy's destination, made in the workspace as
+# the agents' user ($1 = imported, $2 = the source). The host checked by
+# descriptor just before that neither is a link.
+IMPORT_FOLDER_SCRIPT = (
+    'umask 002; cd /w || exit 1; '
+    'if [ ! -d "$1" ]; then mkdir "$1" || exit 1; fi; mkdir "$1/$2"')
+# The request folder's levels ("$@" = IMPORT_REQUEST_DIR), made in the
+# workspace as the agents' user with umask 002 — exactly as the tracking
+# service makes them itself in a lab project without an import — each
+# missing level made, a link or a non-folder at any level refused (exit 1).
+IMPORT_REQUEST_DIR_SCRIPT = (
+    'umask 002; d=/w; for n in "$@"; do d="$d/$n"; '
+    'if [ -L "$d" ]; then exit 1; fi; '
+    'if [ -e "$d" ]; then [ -d "$d" ] || exit 1; else mkdir "$d" || exit 1; fi; done')
+
+# The texts (they reach the browser: no host path, no host command).
+IMPORT_SOURCE_RUNNING = (
+    "stop {p} first: a researcher project is imported only while it is stopped")
+IMPORT_SOURCE_ABSENT = (
+    "{p} cannot be imported: it has no container (there is no such project, or "
+    "only leftovers of it remain)")
+IMPORT_SOURCE_UNREADABLE = (
+    "{p} cannot be imported: its settings (/workspace/.orchestrator/project.json) "
+    "could not be read")
+IMPORT_SOURCE_KIND = (
+    "{p} cannot be imported: it is {what}; only a researcher project's research "
+    "can be imported")
+IMPORT_BRIEF_MISSING = (
+    "this RS installation lacks the import's brief for the agent, so nothing can "
+    "be imported")
+IMPORT_SCRIPT_MISSING = (
+    "this RS installation lacks the import's finishing script, so nothing can be "
+    "imported")
+IMPORT_CHECK_NOT_RUN = (
+    "the check of {p}'s research could not be run, so it was not imported")
+IMPORT_CHECK_REFUSED = "{p}'s research cannot be imported:"
+IMPORT_CHECK_NO_REASON = "the check named no reason"
+IMPORT_TARGET_IN_THE_WAY = (
+    "cannot create project {n!r}: an earlier project of that name left {path} in "
+    "its folder as a link or something other than a folder; destroy that project "
+    "first")
+IMPORT_TARGET_TAKEN = (
+    "cannot create project {n!r}: an earlier project of that name left "
+    "/workspace/{folder}/{p} in its folder; destroy that project first")
+IMPORT_TARGET_RECORD = (
+    "cannot create project {n!r}: an earlier project of that name left its research "
+    "record in its folder (/workspace/.rs/track), and an import starts a new one; "
+    "destroy that project first")
+IMPORT_TARGET_PENDING = (
+    "cannot create project {n!r}: an earlier project of that name left an "
+    "unfinished import in its folder (/workspace/.rs/track/import); destroy that "
+    "project first")
+IMPORT_FOLDER_FAILED = (
+    "the folder for the copy of {p} (/workspace/{folder}/{p}) could not be made "
+    "in the new project; destroy the new project, then create it again")
+IMPORT_COPY_FAILED = (
+    "the copy of {p}'s workspace failed (a file in it could not be read or "
+    "written); destroy the new project, then create it again")
+IMPORT_SOURCE_STARTED = (
+    "{p} was started while its workspace was being copied, so the copy may be "
+    "incomplete; destroy the new project, stop {p}, then create it again")
+IMPORT_REQUEST_FAILED = (
+    "the import request could not be written into the new project "
+    "(/workspace/.rs/track/import is a link or not a folder, or could not be "
+    "written); destroy the new project, then create it again")
+IMPORT_CONTAINER_STOPPED = (
+    "the new project {n} stopped while it was importing {p}'s research, so the "
+    "import did not finish")
+# How the import ended, read from `rs-track import status` after the wait.
+IMPORT_FAILED = "the import from {p} did not finish: {why}"
+IMPORT_FAILED_NO_REASON = "the research record did not say why"
+IMPORT_STATUS_UNREADABLE = (
+    "the new project {n} could not say how the import from {p} ended (its import "
+    "status could not be read)")
+IMPORT_PENDING_NOTE = (
+    "the import left {left} {entries} it could not place; the project's Research "
+    "tab says how to finish them")
+
+
+class _ImportInTheWay(Exception):
+    """A level on the way to an import path is a link or not a folder."""
+
+
+@dataclass
+class _ImportPlan:
+    """What the pre-flight established about the source, for the steps after
+    it: its name, container and workspace, and the agent stage's brief and
+    script (RS's own files, read once)."""
+    source: str
+    container: str
+    workspace: "Path"
+    brief: str
+    script: bytes
+
+
+def _import_from_arg(value: Any, name: Any, *, tracking: bool) -> str:
+    """The create's import_from, checked before any side effect: "" for none;
+    else a project name, refused on a workflow without `tracking` (only the
+    lab type imports) and when it names the project being created. The texts
+    reach the browser."""
+    if value is None or value == "":
+        return ""
+    if not valid_project_name(value):
+        raise ValidationError("the project to import from must be a project name")
+    if not tracking:
+        raise ValidationError("only a lab project can be created from a researcher "
+                              "project's research")
+    if value == name:
+        raise ValidationError("a project cannot be created from its own research")
+    return value
+
+
+def _import_plain(text: str) -> str:
+    """One line of a container's text as RS shows it: control characters
+    (C0, DEL, C1) become spaces, the ends are stripped."""
+    return "".join(" " if (ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F) else c
+                   for c in text).strip()
+
+
+def _import_dir_at(parent_fd: int, name: str) -> "int | None":
+    """The folder `name` under `parent_fd`, opened without following a link:
+    its descriptor, None when absent; _ImportInTheWay when it is a link, not
+    a folder, or cannot be opened."""
+    try:
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                       dir_fd=parent_fd)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise _ImportInTheWay(name) from None
+
+
+def _import_target_problem(project: str, workspace_path: "Path", source: str) -> str:
+    """What in the new project's workspace (a leftover an earlier project of
+    the same name left) is in the import's way, as the refusal text; "" when
+    nothing is, or when there is no workspace yet. Walked by descriptor: a
+    link or a non-folder on the way to /workspace/imported/<source> or to
+    /workspace/.rs/track/import, an existing /workspace/imported/<source>, an
+    earlier lab project's research record (anything in /workspace/.rs/track
+    but the request folder), an existing request folder (an unfinished
+    import). A workspace that cannot
+    be opened passes: create resets its mode, and the steps that write check
+    again."""
+    try:
+        ws_fd = os.open(workspace_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return ""
+    fds = [ws_fd]
+    try:
+        path = f"/workspace/{IMPORT_FOLDER}"
+        try:
+            fd = _import_dir_at(ws_fd, IMPORT_FOLDER)
+            if fd is not None:
+                fds.append(fd)
+                path = f"/workspace/{IMPORT_FOLDER}/{source}"
+                try:
+                    os.stat(source, dir_fd=fd, follow_symlinks=False)
+                    return IMPORT_TARGET_TAKEN.format(n=project, folder=IMPORT_FOLDER,
+                                                      p=source)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    raise _ImportInTheWay(source) from None
+            parent = ws_fd
+            shown = "/workspace"
+            for name in IMPORT_REQUEST_DIR[:-1]:
+                shown = f"{shown}/{name}"
+                path = shown
+                fd = _import_dir_at(parent, name)
+                if fd is None:
+                    return ""
+                fds.append(fd)
+                parent = fd
+            # The tracking service's data folder exists: anything in it but
+            # the request folder is an earlier lab project's research record,
+            # which an import must never land in.
+            try:
+                names = os.listdir(parent)
+            except OSError:
+                raise _ImportInTheWay(IMPORT_REQUEST_DIR[-2]) from None
+            if any(n != IMPORT_REQUEST_DIR[-1] for n in names):
+                return IMPORT_TARGET_RECORD.format(n=project)
+            if names:
+                return IMPORT_TARGET_PENDING.format(n=project)
+            return ""
+        except _ImportInTheWay:
+            return IMPORT_TARGET_IN_THE_WAY.format(n=project, path=path)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _import_source_kind_problem(source: str, marker: dict) -> str:
+    """"" when the source's record is a current researcher project's (the
+    researcher workflow with the memory and helpers keys, no companion key);
+    else the refusal naming what it is."""
+    wf = marker.get("workflow")
+    memory = marker.get(MEMORY_RECORD_KEY) is True
+    if marker.get(COMPANION_RECORD_KEY) is True:
+        what = "a companion project"
+    elif wf == "researcher" and memory and marker.get(SUBAGENTS_RECORD_KEY) is True:
+        return ""
+    elif wf == "researcher" and memory:
+        what = "a project of the retired plain researcher type"
+    elif isinstance(wf, str) and workflow.NAME_RE.fullmatch(wf):
+        what = f"a '{wf}' project"
+    else:
+        what = "not a researcher project"
+    return IMPORT_SOURCE_KIND.format(p=source, what=what)
+
+
+def _import_container_args(pids_limit: "int | None") -> "list[str]":
+    """The throwaway containers' common arguments: removed at exit, no
+    network, a read-only root, no capabilities, no privilege gain, the
+    agents' user and the operator's group, the projects' task cap."""
+    return ["docker", "run", "--rm", "--network", "none", "--read-only",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--user", f"{PROJECT_AGENT_UID}:{os.getgid()}",
+            *(["--pids-limit", str(pids_limit)] if pids_limit else [])]
+
+
+def _import_check_argv(source: str, source_workspace: "Path", image: str,
+                       pids_limit: "int | None") -> "list[str]":
+    """The dry run: the lab image's tracking service reads the source's
+    workspace, mounted read-only, and says whether it imports."""
+    return [*_import_container_args(pids_limit), "--tmpfs", "/tmp",
+            "--entrypoint", "python3", "-v", f"{source_workspace}:/src:ro",
+            image, IMPORT_CHECK_PROGRAM, "--import-check", "/src",
+            "--source-name", source]
+
+
+def _import_folder_argv(source: str, workspace_path: "Path", image: str,
+                        pids_limit: "int | None") -> "list[str]":
+    return [*_import_container_args(pids_limit), "-v", f"{workspace_path}:/w",
+            "--entrypoint", "sh", image, "-c", IMPORT_FOLDER_SCRIPT, "sh",
+            IMPORT_FOLDER, source]
+
+
+def _import_request_dir_argv(workspace_path: "Path", image: str,
+                             pids_limit: "int | None") -> "list[str]":
+    return [*_import_container_args(pids_limit), "-v", f"{workspace_path}:/w",
+            "--entrypoint", "sh", image, "-c", IMPORT_REQUEST_DIR_SCRIPT, "sh",
+            *IMPORT_REQUEST_DIR]
+
+
+def _import_copy_argv(source: str, source_workspace: "Path", workspace_path: "Path",
+                      image: str, pids_limit: "int | None") -> "list[str]":
+    """The copy: the source's workspace mounted read-only, and only the
+    destination folder writable."""
+    dest = workspace_path / IMPORT_FOLDER / source
+    return [*_import_container_args(pids_limit),
+            "-v", f"{source_workspace}:/src:ro", "-v", f"{dest}:/dst",
+            "--entrypoint", "bash", image, "-c", IMPORT_COPY_SCRIPT, "bash",
+            *[f"--exclude=./{n}" for n in IMPORT_LEFT_OUT]]
+
+
+def _import_check(source: str, source_workspace: "Path", image: str,
+                  pids_limit: "int | None") -> dict:
+    """Run the dry run; its JSON answer when the research imports, else a
+    ValidationError carrying the check's sentences (each on its own line)."""
+    try:
+        r = subprocess.run(_import_check_argv(source, source_workspace, image, pids_limit),
+                           capture_output=True)
+    except OSError:
+        raise ValidationError(IMPORT_CHECK_NOT_RUN.format(p=source)) from None
+    try:
+        data = json.loads(r.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        data = None
+    ok = data.get("ok") if isinstance(data, dict) else None
+    if not ((r.returncode == 0 and ok is True) or (r.returncode == 1 and ok is False)):
+        raise ValidationError(IMPORT_CHECK_NOT_RUN.format(p=source))
+    if ok:
+        return data
+    raw = data.get("errors")
+    errors = [_import_plain(e) for e in (raw if isinstance(raw, list) else [])
+              if isinstance(e, str)]
+    errors = [e for e in errors if e] or [IMPORT_CHECK_NO_REASON]
+    raise ValidationError("\n".join([IMPORT_CHECK_REFUSED.format(p=source), *errors]))
+
+
+def _import_preflight(source: str, project: str, workspace_path: "Path", image: str,
+                      pids_limit: "int | None", cfg: "Config") -> _ImportPlan:
+    """Everything about the import that can refuse before any side effect
+    (ValidationError): the source is stopped, its record a current
+    researcher project's, RS's brief and script readable, nothing in the new
+    workspace's way, and the dry run passes."""
+    container = container_name_for(source)
+    state = _track_container_state(container, None)
+    if state == "running":
+        raise ValidationError(IMPORT_SOURCE_RUNNING.format(p=source))
+    if state != "stopped":
+        raise ValidationError(IMPORT_SOURCE_ABSENT.format(p=source))
+    source_workspace = workspace_path_for(source, cfg)
+    status, marker = _read_marker_three_way(source_workspace)
+    if status != "ok":
+        raise ValidationError(IMPORT_SOURCE_UNREADABLE.format(p=source))
+    problem = _import_source_kind_problem(source, marker)
+    if problem:
+        raise ValidationError(problem)
+    try:
+        brief = IMPORT_BRIEF_SRC.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise ValidationError(IMPORT_BRIEF_MISSING) from None
+    try:
+        script = IMPORT_SCRIPT_SRC.read_bytes()
+    except OSError:
+        raise ValidationError(IMPORT_SCRIPT_MISSING) from None
+    problem = _import_target_problem(project, workspace_path, source)
+    if problem:
+        raise ValidationError(problem)
+    _import_check(source, source_workspace, image, pids_limit)
+    return _ImportPlan(source=source, container=container, workspace=source_workspace,
+                       brief=brief, script=script)
+
+
+def _import_dest_is_folder(workspace_path: "Path", source: str) -> bool:
+    """Whether /workspace/imported/<source> is a folder, walked by
+    descriptor (neither level a link)."""
+    try:
+        ws_fd = os.open(workspace_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return False
+    fds = [ws_fd]
+    try:
+        for name in (IMPORT_FOLDER, source):
+            fd = _import_dir_at(fds[-1], name)
+            if fd is None:
+                return False
+            fds.append(fd)
+        return True
+    except _ImportInTheWay:
+        return False
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _import_copy(plan: _ImportPlan, project: str, workspace_path: "Path", image: str,
+                 pids_limit: "int | None", progress) -> None:
+    """Copy the source's workspace into /workspace/imported/<source>/ of the
+    new project (die() on any failure), then check that the source is still
+    stopped (a start from the command line takes no lock). No deadline: the
+    copy takes as long as the data."""
+    progress.step("import-copy", f"copying the workspace of {plan.source}")
+    problem = _import_target_problem(project, workspace_path, plan.source)
+    if problem:
+        die(problem)
+    r = run(_import_folder_argv(plan.source, workspace_path, image, pids_limit),
+            capture_output=True)
+    if r.returncode != 0 or not _import_dest_is_folder(workspace_path, plan.source):
+        if r.stderr:
+            print(r.stderr.rstrip("\n"), file=sys.stderr)
+        die(IMPORT_FOLDER_FAILED.format(p=plan.source, folder=IMPORT_FOLDER))
+    # The request folder's levels, made like the service's own; the host
+    # writes the files into it later and makes no folder itself.
+    r = run(_import_request_dir_argv(workspace_path, image, pids_limit),
+            capture_output=True)
+    if r.returncode != 0:
+        if r.stderr:
+            print(r.stderr.rstrip("\n"), file=sys.stderr)
+        die(IMPORT_REQUEST_FAILED)
+    try:
+        r = subprocess.run(_import_copy_argv(plan.source, plan.workspace, workspace_path,
+                                             image, pids_limit), capture_output=True)
+    except OSError:
+        die(IMPORT_COPY_FAILED.format(p=plan.source))
+    if r.returncode != 0:
+        if r.stderr:
+            print(r.stderr.decode("utf-8", "replace").rstrip("\n"), file=sys.stderr)
+        die(IMPORT_COPY_FAILED.format(p=plan.source))
+    try:
+        state = _track_container_state(plan.container, None)
+    except ValidationError as e:
+        die(str(e))
+    if state != "stopped":
+        die(IMPORT_SOURCE_STARTED.format(p=plan.source))
+
+
+def _import_write_at(dir_fd: int, name: str, data: bytes) -> None:
+    """Replace `name` in the folder `dir_fd` with `data`, mode
+    IMPORT_FILE_MODE: a fresh, randomly named temp file (O_EXCL, no link
+    followed), renamed over the name; the temp file goes on any failure."""
+    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=dir_fd)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), IMPORT_FILE_MODE)
+            fh.write(data)
+        os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=dir_fd)
+        raise
+
+
+def _import_write_request(plan: _ImportPlan, workspace_path: "Path") -> None:
+    """Write the import request, the agent stage's brief and its script into
+    the new workspace's /workspace/.rs/track/import/ before its container starts,
+    walking every level by descriptor (a link, a non-folder or a missing
+    level is refused, never followed or made: _import_copy's container made
+    them as the agents' user). die() on failure."""
+    request = json.dumps({"source": plan.source,
+                          "folder": f"{IMPORT_FOLDER}/{plan.source}"}, indent=2) + "\n"
+    try:
+        ws_fd = os.open(workspace_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        die(IMPORT_REQUEST_FAILED)
+    fds = [ws_fd]
+    try:
+        for name in IMPORT_REQUEST_DIR:
+            fd = _import_dir_at(fds[-1], name)
+            if fd is None:
+                raise _ImportInTheWay(name)
+            fds.append(fd)
+        # The brief and the script first: the request is what the service
+        # acts on.
+        _import_write_at(fds[-1], IMPORT_BRIEF_FILE, plan.brief.encode("utf-8"))
+        _import_write_at(fds[-1], IMPORT_SCRIPT_FILE, plan.script)
+        _import_write_at(fds[-1], IMPORT_REQUEST_FILE, request.encode("utf-8"))
+    except (_ImportInTheWay, OSError):
+        die(IMPORT_REQUEST_FAILED)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _import_docker_bytes(argv: "list[str]") -> "subprocess.CompletedProcess | None":
+    """A docker call whose output is bytes (read as a project's text, never
+    strictly decoded); None when docker cannot be run."""
+    try:
+        return subprocess.run(argv, capture_output=True)
+    except OSError:
+        return None
+
+
+def _import_wait_for_service(plan: _ImportPlan, project: str, container: str) -> str:
+    """Wait for the new container's tracking service, which imports the
+    request before it serves, so the wait has no deadline: it ends when the
+    service listens (""), when the import ended badly and left its failure
+    file ("" — the status read after it reports it), or when the container is no
+    longer running (the end-of-operation error)."""
+    while True:
+        r = _import_docker_bytes(["docker", "exec", "-u", str(PROJECT_AGENT_UID), container,
+                                  "sh", "-c", IMPORT_WAIT_PROBE_SCRIPT, "sh",
+                                  str(TRACK_PORT), IMPORT_FAILED_FILE])
+        said = (r.stdout.decode("utf-8", "replace").strip()
+                if r is not None and r.returncode == 0 else "")
+        if said in ("ready", "failed"):
+            return ""
+        state = _import_docker_bytes(["docker", "container", "inspect", "-f",
+                                      "{{.State.Running}}", container])
+        # Gone, stopped, or not readable at all (docker not answering): the
+        # wait would otherwise never end.
+        if (state is None or state.returncode != 0
+                or state.stdout.decode("utf-8", "replace").strip() != "true"):
+            return IMPORT_CONTAINER_STOPPED.format(n=project, p=plan.source)
+        time.sleep(IMPORT_WAIT_POLL_S)
+
+
+def _import_status(plan: _ImportPlan, project: str, container: str, progress) -> str:
+    """How the import ended, read from `rs-track import status` in the new
+    container as the agents' user: the end-of-operation error when it failed
+    (with its reason, control characters removed) or when the status cannot
+    be read; "" otherwise, with one note when entries wait to be placed."""
+    r = _import_docker_bytes(["docker", "exec", "-u", str(PROJECT_AGENT_UID),
+                              "-e", f"HOME={_AGENT_HOME}", container,
+                              TRACK_TOOL, "import", "status"])
+    unreadable = IMPORT_STATUS_UNREADABLE.format(n=project, p=plan.source)
+    if r is None or r.returncode != 0:
+        return unreadable
+    try:
+        data = json.loads(r.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return unreadable
+    if not isinstance(data, dict):
+        return unreadable
+    state = data.get("state")
+    if not data:
+        return ""
+    if not isinstance(state, str):
+        return unreadable
+    if state == "failed":
+        reason = data.get("reason")
+        why = _import_plain(reason) if isinstance(reason, str) else ""
+        return IMPORT_FAILED.format(p=plan.source, why=why or IMPORT_FAILED_NO_REASON)
+    if state == "pending":
+        left = data.get("left")
+        if isinstance(left, bool) or not isinstance(left, int) or left < 0:
+            return unreadable
+        note = IMPORT_PENDING_NOTE.format(left=left,
+                                          entries="entry" if left == 1 else "entries")
+        print(f"note: {note}")
+        progress.step("note", note)
+    return ""
 
 
 def _track_kit_exec(container: str, agents: "Sequence[str]",

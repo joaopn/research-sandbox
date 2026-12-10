@@ -15331,6 +15331,65 @@ function harnessPiRows(initial) {
     };
 }
 
+// The Import box's one sentence under its list.
+const IMPORT_HINT = "The new project gets a copy of the chosen project's files and its "
+    + "research, and starts signed out like any other project; entries the import could "
+    + "not place are finished from the project's terminal after you sign in (its "
+    + "Research tab says how). The researcher project is not changed, and it must stay "
+    + "stopped while it is copied.";
+const IMPORT_RUNNING_SUFFIX = " (running — stop it to import)";
+
+// The researcher projects a lab project can import, {projects: [{name,
+// running}]} or {failed: true}: the broker's project list for the state and
+// the marker read for the type (the researchLabProjects precedent).
+async function researcherImportSources() {
+    let res = null, body = null;
+    try {
+        res = await fetch("/broker/projects");
+        try { body = await res.json(); } catch (e) { body = null; }
+    } catch (e) { return { failed: true }; }
+    if (res.status !== 200 || !body || !body.ok || !Array.isArray(body.result)) {
+        return { failed: true };
+    }
+    const rows = body.result.filter((r) => r && typeof r.project === "string"
+                                         && r.state !== "orphaned");
+    if (!rows.length) return { projects: [] };
+    let marks = null;
+    try {
+        const sres = await fetch(`/projects/status?names=${encodeURIComponent(rows.map((r) => r.project).join(","))}`);
+        if (sres.ok) marks = await sres.json();
+    } catch (e) { marks = null; }
+    if (!marks || typeof marks !== "object") return { failed: true };
+    const projects = rows
+        .filter((r) => marks[r.project] && marks[r.project].workflow === "researcher")
+        .map((r) => ({ name: r.project, running: r.state === "running" }));
+    projects.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return { projects };
+}
+
+// Fill the Import box's list after "No import": one option per researcher
+// project, a running one disabled; a list that could not be read, or an
+// empty one, says so in a disabled option.
+async function fillImportChoices(select) {
+    const got = await researcherImportSources();
+    if (got.failed) {
+        select.appendChild(el("option", { value: "", disabled: "" },
+                              ["The researcher projects could not be listed"]));
+        return;
+    }
+    if (!got.projects.length) {
+        select.appendChild(el("option", { value: "", disabled: "" },
+                              ["There is no researcher project to import"]));
+        return;
+    }
+    for (const p of got.projects) {
+        const attrs = { value: p.name };
+        if (p.running) attrs.disabled = "";
+        select.appendChild(el("option", attrs,
+                              [p.name + (p.running ? IMPORT_RUNNING_SUFFIX : "")]));
+    }
+}
+
 function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEnabled) {
     manifest = manifest || {};
     agents = Array.isArray(agents) ? agents : [];
@@ -16057,6 +16116,21 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         agentBadges,
         agentsHint,
     ]);
+    // The lab type's Import box (folded): a new lab project made from a
+    // stopped researcher project's research (CreateRequest.import_from). Its
+    // list is the researcher projects; a running one is listed and cannot be
+    // picked. A pick switches the create to the broker's detached run, which
+    // the window tails (tailMode below).
+    const importS = isLab
+        ? el("select", { "aria-label": "Researcher project to import" },
+             [el("option", { value: "" }, ["No import"])])
+        : null;
+    const importBox = isLab ? collapsibleBox("Import", [
+        el("div", { class: "field" }, [el("label", {}, ["Researcher project"]), importS]),
+        el("div", { class: "hint" }, [IMPORT_HINT]),
+    ], "create-import") : null;
+    if (importS) fillImportChoices(importS);
+    const importPicked = () => !!(importS && importS.value);
     const settingsBox = collapsibleBox("Settings", [
         egressField,
         ...(hasWorkerLayer ? [enableField] : []),
@@ -16112,8 +16186,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         cardClass: heroContent ? "create-card create-card-wide" : "create-card",
         // The dev variant runs on the broker's DETACHED dev lane: no OP_RUNS
         // entry (GET /broker/op/<id> stays "unknown" by design), so it needs
-        // the terminal-first build-log tail, not the checklist tail.
-        tailMode: () => (isDev ? "buildlog" : undefined),
+        // the terminal-first build-log tail, not the checklist tail. A create
+        // with an import runs detached too (the copy takes as long as the data).
+        tailMode: () => (isDev || importPicked() ? "buildlog" : undefined),
         // The docker substrate stages no inner images and wires no workers.
         checklist: isDocker ? "create_docker" : undefined,
         body: [
@@ -16123,6 +16198,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             agentsSection,
             extensionsBox,
             settingsBox,
+            importBox,
             el("div", { class: "hint" }, [
                 "Creating stages container images and can take 10–30s (longer cold).",
             ]),
@@ -16302,6 +16378,10 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (fetchCb.checked) payload.fetch = true;
             // Gitea history — only where the card is offered.
             if (showHistory && projHistoryCb.checked) payload.history = true;
+            // The lab type's import, only when a project is picked. Lockstep:
+            // `import_from` is in CREATE_WEBUI_FIELDS, and the web UI relays a
+            // create carrying it to the broker's detached run.
+            if (importPicked()) payload.import_from = importS.value;
             // Build ONE merged enable array so the reader tickbox and the worker
             // presets don't clobber each other (the broker drops silently, so a
             // second assignment would just lose the other's tokens). Worker presets
