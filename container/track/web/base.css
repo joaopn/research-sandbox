@@ -1,5 +1,6 @@
 /* base.css: the house style of the Research page: its colours (light and dark), its type, links, buttons and
-   code, and the fold of a long text (CONTENT.foldText); what every view shares: the marks, the filter's chips,
+   code, the fold of a long text (CONTENT.foldText) and a text's markdown (CONTENT.para: its headings, lists and code,
+   each of class md; a text with no markdown draws nothing of it); what every view shares: the marks, the filter's chips,
    facets and calendar of days, and the card of a piece (CONTENT.card). The page's layout is in shell.css; a view brings its own
    style sheet. */
 :root{
@@ -31,6 +32,16 @@ code{font:12px var(--mono);overflow-wrap:anywhere}
 .act.quiet:hover{color:var(--acc);border-color:var(--acc);text-decoration:none}
 .tfold{margin:-4px 0 8px}
 .tfold .act.quiet{margin-left:0;padding-left:0}
+/* a text's markdown: headings smaller than the titles around the text, lists indented, code on a light ground */
+h4.md,h5.md,h6.md{font-weight:650;line-height:1.35;margin:12px 0 4px}
+h4.md{font-size:1.07em}h5.md{font-size:1em}h6.md{font-size:1em;color:var(--mute)}
+ul.md,ol.md{margin:0 0 9px;padding-left:20px}
+.md li{margin:2px 0}
+.md li>ul.md,.md li>ol.md{margin:2px 0}
+.md li>p{margin:4px 0}
+code.md{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:0 3px}
+pre.md{margin:0 0 9px;padding:7px 10px;background:var(--panel);border:1px solid var(--line);border-radius:5px;font:12px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+pre.md code{font:inherit}
 /* ---------- the marks: one drawing per state, in a line of text (CONTENT.mark) ---------- */
 .m-fill{fill:currentColor;stroke:none}
 .m-ring{fill:none;stroke:currentColor;stroke-width:1.4}

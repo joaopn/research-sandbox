@@ -14,7 +14,8 @@
    a link to the main page.
 
    The special pages: the main page (the project's name and charter; its packages, or with none the project itself,
-   each with its kind and state, its charter's first paragraph, its current report's headline and a line of counts;
+   each with its kind and state, its charter's first paragraph as a plain line (WPAGES.firstPara, WPAGES.line), its
+   current report's headline and a line of counts; the project's charter whole, its markdown drawn (WPAGES.txt);
    "Needs you" with every open decision; the latest MAIN_CHANGES changes); #wiki/recent, Recent changes (every action
    of the record, newest first, under a heading per day, WPAGES.CHANGES_WIN at a time); #wiki/all, All pages (the
    categories by group, with their counts, then the tags); #wiki/category/<key>, a category (its pieces A to Z by name
@@ -105,8 +106,8 @@ var WIKI = (function () {
       esc(count(mi, 'minor finding')), esc(count(od, 'open decision'))].join(' · ');
   }
   function scopeBlock(p, noCharter) {   // a package (or the project, its charter already shown in full above)
-    var cr = PANE.currentReport(p), ch = noCharter ? '' : str(DB.data(p).charter).split(/\n\s*\n/).filter(function (x) { return x.trim(); })[0] || '';
-    return '<div class="pkg"><h3>' + link(p) + '</h3><div class="pkq">' + esc(DB.kind(p) + ' · ' + DB.state(p)) + '</div>' + (ch ? WPAGES.txt(ch) : '') +
+    var cr = PANE.currentReport(p), ch = noCharter ? '' : WPAGES.firstPara(DB.data(p).charter);   // its line: plain, as one line shows
+    return '<div class="pkg"><h3>' + link(p) + '</h3><div class="pkq">' + esc(DB.kind(p) + ' · ' + DB.state(p)) + '</div>' + (ch ? WPAGES.line(ch) : '') +
       (cr && DB.work(cr) ? '<p class="headline">' + link(cr, esc(plain(str(DB.data(cr).headline) || DB.name(cr)))) + '</p>' : lack('No report yet.')) +
       '<div class="pkc">' + countsLine(p) + '</div></div>';
   }

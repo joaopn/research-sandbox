@@ -29,6 +29,10 @@
      canShow(id)          whether the Graph can show it (GRAPH.canShow)
      wdiff(before, after) the word diff of two texts: [before, after] as HTML, the words only one side has marked
                           (del, ins); each word escaped, its handles as names, after the diff
+     txt(t)               a text of the record whole, its markdown drawn (CONTENT.para), its handles as names
+     firstPara(charter), line(t)
+                          a charter's first paragraph as a package's line (without the marks of a heading), and a
+                          line drawn plain: a one-line text shows its markdown as written
      kept(k, fn)          what fn() gives, kept while the number of events is the same (the other pages' indexes)
      more(key, words, note) a window's button (wk-more <key>) with a quiet note beside it
    win: a window's state is given by the frame, {n(key, step) -> how many items it shows; step, when given, is how many
@@ -135,12 +139,13 @@ var WPAGES = (function () {
   function who(wid) { return wid && DB.row(wid) ? C.whoHTML(wid, UI) : 'not recorded'; }
   function whoWhen(wid, at) { return who(wid) + (at ? ', ' + esc(C.when(at)) : ''); }
   function txt(t) { return '<div class="wtext">' + C.names(C.para(t), false, UI) + '</div>'; }
+  function line(t) { return '<div class="wtext">' + (str(t).trim() ? C.names('<p>' + esc(t) + '</p>', false, UI) : '') + '</div>'; }
   function lack(words) { return '<p class="lack">' + esc(words) + '</p>'; }
   function q(h) { return '<span class="q">' + h + '</span>'; }
   function str(v) { return typeof v === 'string' ? v : ''; }
   /* a charter's first paragraph, as a package's line shows it: without the marks of a markdown heading it opens with
      (the #s and the space after them), which the line would show as they are */
-  function firstPara(charter) { return (str(charter).split(/\n\s*\n/)[0] || '').replace(/^#+[ \t]+/, ''); }
+  function firstPara(charter) { return (str(charter).split(/\n\s*\n/).filter(function (x) { return x.trim(); })[0] || '').replace(/^#+[ \t]+/, ''); }
   function standing(id) { return C.standingHTML(id); }
   function item(id, extra) { return '<li>' + link(id) + ' ' + q(esc(whatIs(id))) + (extra || '') + '</li>'; }
   function only(ids) { var seen = Object.create(null); return ids.filter(function (x) { if (seen[x] || !DB.work(x)) return false; seen[x] = 1; return true; }); }
@@ -259,7 +264,7 @@ var WPAGES = (function () {
     var cr = PANE.currentReport(id), secs = [sec('Charter', d.charter ? txt(d.charter) : '')];
     secs.push(sec('Report', cr ? '<p class="headline">' + C.names(esc(str(DB.data(cr).headline) || DB.name(cr)), false, UI) + '</p>' + txt(str(DB.data(cr).context)) + '<p class="more">' + link(cr, 'Read the report') + '</p>' : lack('No report yet.')));
     secs.push(sec('Packages', ks.length ? windowed(win, 'pkgs', ks, function (k) {
-      return '<div class="inplace"><div class="iph">' + link(k) + ' ' + q(esc(DB.state(k))) + '</div>' + txt(firstPara(DB.data(k).charter)) + '</div>';
+      return '<div class="inplace"><div class="iph">' + link(k) + ' ' + q(esc(DB.state(k))) + '</div>' + line(firstPara(DB.data(k).charter)) + '</div>';
     }, '', '') : ''));
     secs.push(sec('Questions', qs.length ? windowed(win, 'qs', qs, function (x) {
       var qma = DB.findingsOf(x, 'major'), qmi = DB.findingsOf(x, 'minor');
@@ -431,6 +436,6 @@ var WPAGES = (function () {
 
   return { article: article, discussion: discussion, history: history, links: links, counts: counts, categories: categories, whatIs: whatIs,
     last: last, canShow: function (id) { return GRAPH.canShow(id); }, wdiff: wdiff, typeWords: typeWords, inScope: inScope, namedIn: namedIn,
-    kept: kept, more: more, who: who, link: link, txt: txt, lack: lack, standings: standings,
+    kept: kept, more: more, who: who, link: link, txt: txt, line: line, firstPara: firstPara, lack: lack, standings: standings,
     UI: UI, LIST_WIN: LIST_WIN, CHANGES_WIN: CHANGES_WIN, TOC_AT: TOC_AT, DIFF_MAX_CELLS: DIFF_MAX_CELLS };
 })();

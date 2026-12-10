@@ -3,8 +3,10 @@
      cut(text, n)                    text cut to n characters, the cut marked with "…"
      day(time), hm(time)             a time of the record (UTC, as the service writes it) as the day ("8 Dec") and the
                                      hour ("14:03") where the browser is
-     para(text, cls)                 text as paragraphs (a blank line parts two)
-     foldText(text, ui, key, cls)    a long text: its beginning and "Show all"; ui = {open: {key: true}} says which
+     para(text, cls)                 text as paragraphs (a blank line parts two), its markdown drawn: headings, bold,
+                                     italic, code, code blocks, lists; not links, tables, images or HTML (below, "a
+                                     text's markdown"); cls is the paragraphs' class
+     foldText(text, ui, key, cls)    a long text: its first whole blocks and "Show all"; ui = {open: {key: true}} says which
                                      folds of a place are open. The button is data-a="tog" data-x="<key>": the view's
                                      act() turns ui.open[key] on or off and draws again. With ui.whole (the Wiki) or
                                      ui.page a text is always whole, with no button.
@@ -54,24 +56,150 @@ var CONTENT = (function () {
   function day(ts) { if (!ts) return ''; var d = new Date(ts); return d.getDate() + ' ' + MON[d.getMonth()]; }
   function hm(ts) { if (!ts) return ''; var d = new Date(ts); return two(d.getHours()) + ':' + two(d.getMinutes()); }
   function isOpen(ui, k) { return !!(ui && (ui.page || (ui.open && ui.open[k]))); }
-  function para(text, cls) { return String(text || '').split(/\n{2,}/).filter(function (p) { return p.trim(); }).map(function (p) { return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(p) + '</p>'; }).join(''); }
-  /* a long text: longer than about a screen it shows its first paragraphs (a single long paragraph: up to the end of a
-     sentence) and "Show all"; the text itself is unchanged */
+  function para(text, cls) { return blocksOf(String(text || '')).map(function (b) { return drawBlock(b, cls); }).join(''); }
+  /* a long text: longer than about a screen it shows its first blocks (a single long paragraph: up to the end of a
+     sentence) and "Show all"; the text itself is unchanged. A block is cut whole: a list with its nested items and its
+     inner paragraphs, a code block, a heading, a paragraph. */
   var FOLD_AT = 1500;   // characters: about a screen of a reading column at 1366 x 768 (some 30 lines of 50 characters)
-  var KEEP = 600;       // characters shown while folded: the first paragraphs, about a third of a screen
+  var KEEP = 600;       // characters shown while folded: the first blocks, about a third of a screen
   function foldText(text, ui, key, cls) {
     text = String(text || '');
     if (text.length <= FOLD_AT || (ui && (ui.page || ui.whole))) return para(text, cls);
     var open = isOpen(ui, key), btn = '<div class="tfold"><button type="button" class="act quiet" data-a="tog" data-x="' + esc(key) + '" aria-expanded="' + open + '">' + (open ? 'Show less' : 'Show all') + '</button></div>';
     if (open) return para(text, cls) + btn;
-    var ps = text.split(/\n{2,}/).filter(function (p) { return p.trim(); }), head = [], n = 0;
-    for (var i = 0; i < ps.length && (!head.length || n + ps[i].length <= KEEP); i++) { head.push(ps[i]); n += ps[i].length; }
-    var last = head[head.length - 1], h = head.slice(0, -1).map(function (p) { return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(p) + '</p>'; }).join('');
-    if (last.length > KEEP * 2) {   // one long paragraph: up to the first end of a sentence after KEEP characters
-      var re = /[.?!;:](?=\s)/g, m; re.lastIndex = KEEP; m = re.exec(last);
-      if (m && m.index < last.length - 40) last = last.slice(0, m.index + 1) + ' …';
+    var bs = blocksOf(text), head = [], n = 0;
+    for (var i = 0; i < bs.length && (!head.length || n + bs[i].n <= KEEP); i++) { head.push(bs[i]); n += bs[i].n; }
+    var last = head[head.length - 1];
+    if (last.t === 'p' && last.text.length > KEEP * 2) {   // one long paragraph: up to the first end of a sentence after KEEP characters
+      var s = last.text, re = /[.?!;:](?=\s)/g, m; re.lastIndex = KEEP; m = re.exec(s);
+      if (m && m.index < s.length - 40) head[head.length - 1] = { t: 'p', text: s.slice(0, m.index + 1) + ' …', n: last.n };
     }
-    return h + '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(last) + '</p>' + btn;
+    return head.map(function (b) { return drawBlock(b, cls); }).join('') + btn;
+  }
+
+  /* ---------- a text's markdown ---------- */
+  /* What is drawn: headings (# to ######, as h4, h5 and h6: smaller than the titles around a text), paragraphs (a single
+     newline in one stays a line break: the paragraphs are white-space: pre-wrap where texts are shown), **bold**,
+     *italic*, `code`, fenced code blocks (``` or ~~~), bullet (- or *) and numbered (1., 0., ...) lists nested by
+     indentation, a list item holding further paragraphs, lists or code blocks indented under it. Not drawn: links,
+     tables, images, rules, quotes, raw HTML: they stay as written (HTML escaped like all text). Every character is
+     escaped; the only tags are the drawing's own, each with the class md. Markup that does not close (a lone **, a
+     lone backtick, a fence without its closing fence) stays as written; inside code nothing else is drawn. A text with
+     no block of markdown keeps its paragraphs exactly as before markdown was drawn (split at blank lines, as written). */
+  var BLANK = /^[ \t]*$/;
+  var HEAD = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
+  var FENCE = /^( {0,3})(`{3,}(?=[^`]*$)|~{3,})/;
+  var FENCE_END = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+  var ITEM = /^( *)([-*]|(\d{1,9})\.)([ \t]+)(\S.*)$/;
+  var ITEM_PAD = 4;   // CommonMark's rule: more spaces than this after a marker belong to the item's text, not to its indent
+  function headOf(l) { var m = HEAD.exec(l); return m && m[2].trim() ? m : null; }
+  /* a fenced code block starting at line i: {end, text}, or null when it is none or never closes */
+  function fenceAt(ls, i) {
+    var m = FENCE.exec(ls[i]); if (!m) return null;
+    for (var j = i + 1; j < ls.length; j++) {
+      var e = FENCE_END.exec(ls[j]);
+      if (e && e[1].charAt(0) === m[2].charAt(0) && e[1].length >= m[2].length) {
+        var pad = new RegExp('^ {0,' + m[1].length + '}');
+        return { end: j + 1, text: ls.slice(i + 1, j).map(function (l) { return l.replace(pad, ''); }).join('\n') };
+      }
+    }
+    return null;
+  }
+  /* a line that ends a paragraph without a blank line: a heading, a fence that closes, a bullet, a list numbered from 1 */
+  function interrupts(ls, i) { var m = ITEM.exec(ls[i]); return !!(headOf(ls[i]) || fenceAt(ls, i) || (m && (!m[3] || +m[3] === 1))); }
+  function span(ls, s, e) { var n = Math.max(0, e - s - 1); for (var k = s; k < e; k++) n += ls[k].length; return n; }
+  function indentOf(l) { return /^ */.exec(l)[0].length; }
+  /* the blocks of lines: {t: 'p', text} | {t: 'h', level, text} | {t: 'code', text} | {t: 'list', num, start, items:
+     [blocks]}; n, each block's length in the text (the fold counts it) */
+  function blocks(ls) {
+    var out = [], i = 0;
+    while (i < ls.length) {
+      var l = ls[i], f, h, s = i;
+      if (BLANK.test(l)) { i++; continue; }
+      if ((f = fenceAt(ls, i))) { out.push({ t: 'code', text: f.text, n: span(ls, i, f.end) }); i = f.end; continue; }
+      if ((h = headOf(l))) { out.push({ t: 'h', level: h[1].length, text: h[2], n: l.length }); i++; continue; }
+      if (ITEM.test(l)) { var r = list(ls, i); out.push(r.b); i = r.end; continue; }
+      for (i++; i < ls.length && !BLANK.test(ls[i]) && !interrupts(ls, i); i++) {}
+      out.push({ t: 'p', text: ls.slice(s, i).map(function (x) { return x.replace(/^[ \t]+/, ''); }).join('\n'), n: span(ls, s, i) });
+    }
+    return out;
+  }
+  /* a list starting at line i: its items while they have its kind of marker; an item holds the lines indented to its
+     text's column, the blank lines between them, and a line that carries on its paragraph without indent */
+  function list(ls, i) {
+    var m0 = ITEM.exec(ls[i]), num = !!m0[3], items = [], s = i;
+    while (i < ls.length) {
+      var m = ITEM.exec(ls[i]);
+      if (!m || !!m[3] !== num || (!num && m[2] !== m0[2])) break;
+      var c = m[1].length + m[2].length + (m[4].length > ITEM_PAD ? 1 : m[4].length), body = [m[5]], j = i + 1, gap = false;
+      while (j < ls.length) {
+        var l = ls[j];
+        if (BLANK.test(l)) body.push('');
+        else if (indentOf(l) >= c) body.push(l.slice(c));
+        else if (!gap && !ITEM.test(l) && !headOf(l) && !FENCE.test(l) && !FENCE.test(body[body.length - 1])) body.push(l.replace(/^ +/, ''));
+        else break;
+        gap = BLANK.test(l); j++;
+      }
+      while (body.length > 1 && body[body.length - 1] === '') body.pop();
+      items.push(blocks(body));
+      i = j;
+    }
+    return { b: { t: 'list', num: num, start: num ? +m0[3] : 1, items: items, n: span(ls, s, i) }, end: i };
+  }
+  /* a text's top blocks; with no block of markdown in it, its paragraphs split at blank lines as they are written */
+  function blocksOf(text) {
+    var bs = blocks(text.split(/\r?\n/).map(function (l) { return l.replace(/^[ \t]+/, function (w) { return w.replace(/\t/g, '    '); }); }));
+    if (bs.every(function (b) { return b.t === 'p'; })) return text.split(/\n{2,}/).filter(function (p) { return p.trim(); }).map(function (p) { return { t: 'p', text: p, n: p.length }; });
+    return bs;
+  }
+  function drawBlock(b, cls) {
+    if (b.t === 'p') return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + inline(b.text) + '</p>';
+    if (b.t === 'h') { var hl = 'h' + Math.min(6, b.level + 3); return '<' + hl + ' class="md">' + inline(b.text, true) + '</' + hl + '>'; }
+    if (b.t === 'code') return '<pre class="md"><code>' + esc(b.text) + '</code></pre>';
+    var tag = b.num ? 'ol' : 'ul';
+    return '<' + tag + ' class="md"' + (b.num && b.start !== 1 ? ' start="' + b.start + '"' : '') + '>' + b.items.map(function (bs) {
+      return '<li>' + bs.map(function (x, k) { return k === 0 && x.t === 'p' ? inline(x.text, true) : drawBlock(x, cls); }).join('') + '</li>';
+    }).join('') + '</' + tag + '>';
+  }
+  /* a line's or a paragraph's own markup: code spans first (a run of backticks closed by a run as long), then **bold**
+     and *italic* over the rest, the code spans standing in them as plain characters; br: a newline as <br> (in a list
+     item or a heading, which are not pre-wrap) */
+  var BOLD = /\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g;
+  var ITAL = /\*([^\s*\u0001](?:[^*\u0001]*[^\s*\u0001])?)\*/g;   // never across a bold's stars (\u0001 in the mask)
+  function inline(s, br) {
+    function txt(x) { x = esc(x); return br ? x.replace(/\n/g, '<br>') : x; }
+    if (!/[*`]/.test(s)) return txt(s);
+    var at = [], codes = [], mask = '', i = 0, k = 0;   // at[p]: the tags before character p
+    while (i < s.length) {
+      var t = /`+/g; t.lastIndex = i; var m = t.exec(s);
+      if (!m) break;
+      var close = new RegExp('(?<!`)' + m[0] + '(?!`)', 'g'); close.lastIndex = m.index + m[0].length; var e = close.exec(s);
+      if (!e) { i = m.index + m[0].length; continue; }   // a run never closed: as written
+      codes.push([m.index, e.index + e[0].length, s.slice(m.index + m[0].length, e.index)]);
+      i = e.index + e[0].length;
+    }
+    codes.forEach(function (c) { mask += s.slice(k, c[0]) + 'x'.repeat(c[1] - c[0]); k = c[1]; });   // a code span: plain characters to the emphasis
+    mask += s.slice(k);
+    function put(p, tag) { (at[p] = at[p] || []).push(tag); }
+    function emph(from, to, re, open, shut, inner) {
+      var part = mask.slice(from, to), m; re.lastIndex = 0;
+      while ((m = re.exec(part))) {
+        var a = from + m.index, w = m[0].length, d = (w - m[1].length) / 2;
+        put(a, open); if (inner) inner(a + d, a + w - d); put(a + w, shut);
+        mask = mask.slice(0, a) + '\u0001'.repeat(d) + mask.slice(a + d, a + w - d) + '\u0001'.repeat(d) + mask.slice(a + w);
+      }
+    }
+    emph(0, s.length, BOLD, '<strong>', '</strong>', function (a, b) { emph(a, b, ITAL, '<em>', '</em>'); });
+    emph(0, s.length, ITAL, '<em>', '</em>');
+    var out = '', run = '', ci = 0;
+    for (var p = 0; p <= s.length; p++) {
+      if (at[p]) { out += txt(run) + at[p].join(''); run = ''; }
+      if (p === s.length) break;
+      if (mask.charAt(p) === '\u0001') continue;   // a star of bold or italic
+      if (ci < codes.length && codes[ci][0] === p) { out += txt(run) + '<code class="md">' + esc(codes[ci][2]) + '</code>'; run = ''; p = codes[ci][1] - 1; ci++; continue; }
+      run += s.charAt(p);
+    }
+    return out + txt(run);
   }
 
 

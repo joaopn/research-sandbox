@@ -34,7 +34,8 @@
    the report as drawn with every fold open and no action or link of the page in it, its own small stylesheet, no
    script; each figure an image element whose address is a data address of its bytes (figs: {<hash>: {media, b64}},
    read beforehand through the figure read), a figure whose media type is not an image named in words. Every text is
-   escaped. PANE.fileName(rid) names the file. PANE.save(rid) reads the figures (not those the record says are no
+   escaped, its markdown drawn as in the pane (headings, bold, italic, code, lists; not links, tables, images or
+   HTML: CONTENT.para). PANE.fileName(rid) names the file. PANE.save(rid) reads the figures (not those the record says are no
    image), makes the page and hands it to the browser's download; a figure that cannot be read saves nothing and says
    so under the button, and so does a report that is no longer in the record.
    chainOf(id) is the path line's chain: what holds a thing, top first, and the thing.
@@ -310,7 +311,8 @@ var PANE = (function () {
   }
 
   /* ---------- the report saved as a page ---------- */
-  /* its own stylesheet: light, plain, readable printed; it loads nothing */
+  /* its own stylesheet: light, plain, readable printed; it loads nothing. A text's markdown (CONTENT.para: headings,
+     lists, code, each of class md) is drawn here as in the pane, its headings below the report's own. */
   var PAGE_CSS = 'body{margin:0;background:#fff;color:#1d1f22;font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}' +
     'main{max-width:46em;margin:0 auto;padding:28px 22px 48px}' +
     '.quiet{color:#5e6166;font-size:13px}.who{color:#5e6166;margin:2px 0 0}' +
@@ -328,6 +330,10 @@ var PANE = (function () {
     '.nofig{font-size:13px;color:#5e6166;font-style:italic}.ref{background:#f3f3f1;border:1px solid #deded9;border-radius:3px;padding:0 3px}' +
     '.tail{margin-top:22px;border-top:1px solid #deded9;padding-top:4px}.lq{font-size:13px;color:#5e6166;margin:10px 0 2px}.lf{padding:3px 0}.lfs{color:#3d4044;font-size:14px}' +
     '.ln{padding:1px 0}.upd .ut{color:#5e6166;font-size:13px}.saved{margin-top:28px;font-size:12px;color:#8a8d92}' +
+    'h4.md,h5.md,h6.md{font-weight:650;line-height:1.35;margin:14px 0 4px;text-transform:none;letter-spacing:0;color:#1d1f22}h4.md{font-size:16px}h5.md{font-size:15px}h6.md{font-size:15px;color:#5e6166}' +
+    'ul.md,ol.md{margin:0 0 10px;padding-left:22px}.md li{margin:2px 0}.md li>ul.md,.md li>ol.md{margin:2px 0}.md li>p{margin:4px 0}' +
+    'code.md{background:#f3f3f1;border:1px solid #deded9;border-radius:3px;padding:0 3px;font:13px ui-monospace,Menlo,Consolas,monospace}' +
+    'pre.md{margin:0 0 10px;padding:8px 11px;background:#f3f3f1;border:1px solid #deded9;border-radius:5px;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}pre.md code{font:inherit}' +
     '@media print{main{max-width:none;padding:0}a{color:inherit}}';
   function page(rid, figs) {
     var sid = sessionOfReport(rid);

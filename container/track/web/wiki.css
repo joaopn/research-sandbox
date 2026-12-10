@@ -195,6 +195,10 @@
 
 /* ---------- what the Wiki adds for the record's own parts ---------- */
 .wiki .wtext p { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* a text's markdown (base.css) in the Wiki's colours */
+.wiki code.md, .wiki pre.md { background: var(--wk-box); border-color: var(--wk-rule2); }
+.wiki h6.md { color: var(--wk-quiet); }
+.wiki .md li > p { margin: 4px 0; }
 .wiki .body .card { font-size: 14.5px; max-width: 46em; color: var(--ink); background: none; }
 .wiki .wrep h1 { font: 600 19px/1.35 var(--wk-sans); margin: 4px 0 10px; color: var(--wk-ink); }
 .wiki .wrep .lead { color: var(--wk-ink); }
