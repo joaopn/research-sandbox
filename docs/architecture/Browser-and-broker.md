@@ -83,11 +83,11 @@ flowchart TD
     R --> S[Summary file in the project workspace]
     S --> W[webui: login-gated read, bounded]
     W --> B[Sidebar boxes]
-    W --> P{Project armed?}
+    W --> P{Project armed, or every project?}
     P -- yes, a new hand-back --> N[Corner notice, tab-title dot, browser notification]
 ```
 
-A project armed in the ⚙ window's Alerts section shows a bell on its row. When one of its sessions hands back, the page raises one corner notice per project (its count grows in place), marks the tab title while the tab is in the background, and sends a browser notification where the browser allows it. Clicking either opens the project. Opening the page or arming a project never alerts for older hand-backs; locking the vault closes the notifications.
+A project armed in the ⚙ window's Alerts section shows a bell on its row; with Settings → General → **Alert me for every project** on, every project counts as armed, ones created later included, and each project's own choice comes back when it is turned off. When one of its sessions hands back, the page raises one corner notice per project (its count grows in place), marks the tab title while the tab is in the background, and sends a browser notification where the browser allows it. Clicking either opens the project. With **Play a sound with each alert** on, each notice also plays a short tone. Opening the page or arming a project never alerts for older hand-backs; locking the vault closes the notifications.
 
 ## Sign-in
 
@@ -190,6 +190,10 @@ The browser names these commands only where they apply: when the broker is unrea
 **Activity is counted inside each container and read, never pushed.** Each agent records its own sessions in a file in the project's workspace; the webui reads those files with the same link-refusing, size-capped reads it uses for any project-written file. No new channel from the containers to the host is opened, and one project's bad file never affects another's row. The counts go no further than the browser: no agent context, no extra tokens.
 
 **Alerts are per browser and opt-in.** Arming lives in the browser's own settings, one switch per project; only a hand-back seen after the page loaded counts. A session paused on a question still counts as working, and Esc in Claude Code reports nothing, so an interrupted session reads as working until its next turn ends.
+
+**Settings are per browser.** Everything in the Settings box (themes, terminal, sidebar entries, where projects and the page open, the alert sound, the idle lock) lives in this browser. The switch that alerts for every project and the last project open live in the browser's encrypted vault with the other per-project choices, such as each project's alert arming and tab layout. The cost: nothing follows to another browser, so each browser is set up on its own.
+
+**The vault locks itself only when asked.** The idle lock is off by default; when a time is chosen, a key, click, wheel or touch in the page counts as use, and so does an editor tab holding the keyboard, because the page cannot see the keys typed inside an editor. The cost: a browser left with the cursor in an editor never locks.
 
 **A session with subagents running has not handed back.** Claude Code and pi wake a session again when its background subagent finishes, so a turn that ends while subagents run counts as working and raises no notice; the hand-back is the end of the turn after the last one finishes. One notice per real hand-back, at the cost of a brief amber moment between a subagent's end and the re-wake.
 
