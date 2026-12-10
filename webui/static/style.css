@@ -856,7 +856,8 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     flex-shrink: 0;
 }
 /* Per-tab refresh button — sits where the old type icon did (leftmost kid);
-   an editor tab's open-in-its-own-tab button follows it in the same look.
+   an editor tab's or the Research tab's open-in-its-own-tab button follows
+   it in the same look (both hidden on a phone, below).
    Ghost-icon styling mirrors the pin button, minus its left margin (the
    .tab's flex `gap` does the spacing here). The svg inherits the tab's
    `color` via currentColor, so active/hover states recolor it for free. */
@@ -3380,6 +3381,7 @@ html.mobile .service-tabs .host-tab-divider { height: 24px; }
 html.mobile .service-tabs .projects-tab,
 html.mobile .service-tabs .tab[data-surface="visual"]:not([data-service="reader"]):not([data-service="research"]):not([data-service^="git-"]):not([data-service^="fetch-"]):not([data-service^="pass-"]):not([data-service="aldine"]),
 html.mobile .service-tabs .refresh-tab-btn,
+html.mobile .service-tabs .open-tab-btn,
 html.mobile .service-tabs .tab-group-divider { display: none; }
 
 /* The chip as a control: chevron affordance + comfortable tap height. The

@@ -9430,9 +9430,9 @@ async function aldineOpen(view, errEl) {
 // project list could not be read, the dropdown and Refresh when the shown
 // project's reader or view could not be had (only Refresh while a view is
 // still shown). This page's offer to the view carries the project list and no
-// terminal or editor (sendResearchOffer reaches only a project's own tab), so
-// the view's Terminal and Editor buttons are absent. Starting and stopping a
-// project stay the sidebar's.
+// terminal (sendResearchOffer reaches only a project's own tab), so the
+// view's Terminal button is absent. Starting and stopping a project stay the
+// sidebar's.
 let researchPicked = null;     // the name whose view is shown, or null
 // The Research page's mounted view, for onResearchMessage: {view, frame,
 // origin, list, key, latest} (`list`: the projects last sent to the frame,
@@ -9543,7 +9543,7 @@ function researchSendList(shown, projects) {
     const w = shown.frame.contentWindow;
     if (!w) return;
     const offer = {
-        rs: "webui", v: 1, terminal: null, editor: null,
+        rs: "webui", v: 1, terminal: null,
         projects: {
             list: projects.map((p) => ({ name: p.name, running: p.running })),
             picked: researchPicked,
@@ -22978,15 +22978,16 @@ const REFRESH_TAB_SVG =
     '<path d="M8 1.5A6.5 6.5 0 1 1 1.5 8h2A4.5 4.5 0 1 0 8 3.5z"/>' +
     '<path d="M8 0l4.5 2.5L8 5z"/></svg>';
 
-// The editor tab's "open in its own browser tab" glyph (a box with an arrow
-// leaving its top-right corner). Built via innerHTML for the same reason as
-// REFRESH_TAB_SVG.
+// The "open in its own browser tab" glyph of the editor tabs and the
+// Research tab (a box with an arrow leaving its top-right corner). Built via
+// innerHTML for the same reason as REFRESH_TAB_SVG.
 const OPEN_TAB_SVG =
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" ' +
     'stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">' +
     '<path d="M7 2.75H3.25a.5.5 0 0 0-.5.5v9.5a.5.5 0 0 0 .5.5h9.5a.5.5 0 0 0 .5-.5V9"/>' +
     '<path d="M9.5 2.75h3.75V6.5M13.25 2.75L7.5 8.5"/></svg>';
 const OPEN_TAB_TITLE = "Open in its own browser tab — use this for large downloads";
+const RESEARCH_OPEN_TAB_TITLE = "Open in its own browser tab";
 // The id prefix of a box's editor tab (webui/services.py BOX_EDITOR_ID_PREFIX).
 const BOX_EDITOR_ID_PREFIX = "box-editor-";
 
@@ -22996,15 +22997,17 @@ function isEditorTab(id) {
     return id === "code-server" || id.startsWith(BOX_EDITOR_ID_PREFIX);
 }
 
-// Open an editor in its own browser tab. Chromium refuses the editor's
+// Open an editor tab or the Research tab in its own browser tab. For an
+// editor this is how large downloads work: Chromium refuses the editor's
 // large-file download (it asks for a folder through a picker) inside this
-// page's cross-origin frame; a top-level tab on the editor's address lets
-// it through. The session cookie is host-keyed and port-blind, so the new
-// tab is admitted once this page holds one: an editor pane this page already
+// page's cross-origin frame, and a top-level tab on the editor's address lets
+// it through. The Research tab's view opens the same way, at the address its
+// tab loads. The session cookie is host-keyed and port-blind, so the new
+// tab is admitted once this page holds one: a pane this page already
 // loaded proves it does; otherwise the session is minted here first, as
 // openHttpService does. The new tab is opened inside the click (a popup
 // blocker eats one opened after an await) and cut off from this page.
-async function openEditorOwnTab(projectName, serviceId) {
+async function openServiceOwnTab(projectName, serviceId) {
     const t = state.terminals[tkey(projectName, serviceId)];
     if (t && t.loadedUrl) {
         window.open(t.loadedUrl, "_blank", "noopener,noreferrer");
@@ -23020,7 +23023,7 @@ async function openEditorOwnTab(projectName, serviceId) {
     const project = state.vault.projects.find((p) => p.name === projectName);
     const svc = (state.projectServices[projectName] || {})[serviceId];
     if (!project || !svc || !svc.origin_url) {
-        return fail("No address is available for this editor yet.");
+        return fail("No address is available for this tab yet.");
     }
     let resp;
     try {
@@ -23037,7 +23040,7 @@ async function openEditorOwnTab(projectName, serviceId) {
     try { body = await resp.json(); } catch (_) { body = {}; }
     if (!resp.ok) {
         if (body.type === "fingerprint_mismatch") {
-            return fail("The project's host key has changed. Open its editor tab " +
+            return fail("The project's host key has changed. Open the tab " +
                         "here first to review the new key.");
         }
         if (body.type === "auth_failed") {
@@ -23165,16 +23168,14 @@ function moveTabInLayout(layout, id, target) {
     return true;
 }
 
-// ---- the Research tab's Terminal and Editor buttons ------------------------
+// ---- the Research tab's Terminal button ------------------------------------
 
 // The Research tab (`research`, a lab project's record page) is a framed
 // page of the project's own, so it cannot draw the terminal (its socket
-// takes only this page) nor know the editor's address. This page tells it
-// what it can offer, and opens or closes a terminal of its own INSIDE the
-// Research tab's pane, to the right of the page, on the page's word. The two
-// messages:
-//   to the page:   {rs:"webui", v:1, terminal: null | {open, can, why},
-//                   editor: null | "<editor address>"}
+// takes only this page). This page tells it what it can offer, and opens or
+// closes a terminal of its own INSIDE the Research tab's pane, to the right
+// of the page, on the page's word. The two messages:
+//   to the page:   {rs:"webui", v:1, terminal: null | {open, can, why}}
 //   from the page: {rs:"research", v:1, act:"terminal"}
 // A project without a Research tab has no `research` pane: nothing is sent
 // to it and no word is accepted for it.
@@ -23189,7 +23190,6 @@ function moveTabInLayout(layout, id, target) {
 // layout only: on a phone nothing is created or opened.
 const RESEARCH_ID = "research";
 const RESEARCH_TERMINAL_ID = "supervisor";
-const RESEARCH_EDITOR_ID = "code-server";
 // The terminal pane's own id, used only in its state.terminals key and never
 // sent anywhere (its socket connects as RESEARCH_TERMINAL_ID). It must be
 // impossible as a tab id, or the pane would share a key with a tab: every tab
@@ -23355,11 +23355,9 @@ function installResearchBorderDrag(border) {
 // What the Research page of `projectName` may offer, worked out from the
 // state alone. terminal: null on a phone, when the Research tab is not a
 // visible tab, or when the project has no terminal service; else open is
-// the kept state and a press can always do something. editor: null on a
-// phone (the editor stays off the phone) or when the editor's tab is absent
-// or hidden.
+// the kept state and a press can always do something.
 function researchSurfaceOffer(projectName) {
-    if (mobileModeActive()) return { rs: "webui", v: 1, terminal: null, editor: null };
+    if (mobileModeActive()) return { rs: "webui", v: 1, terminal: null };
     const project = state.vault.projects.find((p) => p.name === projectName);
     const enabled = state.projectServices[projectName] || {};
     const ids = visibleServiceIds(projectName, enabled);
@@ -23367,9 +23365,7 @@ function researchSurfaceOffer(projectName) {
     if (project && ids.includes(RESEARCH_ID) && enabled[RESEARCH_TERMINAL_ID]) {
         terminal = { open: researchTerminalPref(project).open, can: true, why: "" };
     }
-    const editor = ids.includes(RESEARCH_EDITOR_ID)
-        ? (enabled[RESEARCH_EDITOR_ID].origin_url || null) : null;
-    return { rs: "webui", v: 1, terminal, editor };
+    return { rs: "webui", v: 1, terminal };
 }
 
 // The origin of a pane's loaded address, or null when it does not parse.
@@ -23800,12 +23796,15 @@ function makeServiceTab(id, ctx, colIdx = 0) {
     refreshBtn.innerHTML = REFRESH_TAB_SVG;
     refreshBtn.onclick = (ev) => { ev.stopPropagation(); refreshService(id); };
     const kids = [refreshBtn];
-    if (isEditorTab(id)) {
-        const openBtn = el("button", { class: "open-tab-btn", title: OPEN_TAB_TITLE });
+    if (isEditorTab(id) || id === RESEARCH_ID) {
+        const openBtn = el("button", {
+            class: "open-tab-btn",
+            title: id === RESEARCH_ID ? RESEARCH_OPEN_TAB_TITLE : OPEN_TAB_TITLE,
+        });
         openBtn.innerHTML = OPEN_TAB_SVG;
         openBtn.onclick = (ev) => {
             ev.stopPropagation();
-            openEditorOwnTab(ctx.projectName || state.activeProject, id);
+            openServiceOwnTab(ctx.projectName || state.activeProject, id);
         };
         kids.push(openBtn);
     }

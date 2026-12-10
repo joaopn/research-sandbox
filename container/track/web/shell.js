@@ -88,22 +88,20 @@
    draw that must show the pane (the doors' lists) calls SHELL.showPane().
 
    The web UI around the page. Framed in the web UI's Research tab, the page hears what the web UI offers it in a
-   message {rs: "webui", v: 1, terminal: null | {open, can, why}, editor: null | "<address>", projects: null |
-   {list: [{name, running}], picked: "<name>"}}, accepted only from its direct parent, from an https address of the
-   page's own host; anything else is ignored. A projects that is not exactly that shape (picked naming one of the
+   message {rs: "webui", v: 1, terminal: null | {open, can, why}, projects: null | {list: [{name, running}], picked:
+   "<name>"}}, accepted only from its direct parent, from an https address of the page's own host; anything else is
+   ignored. A projects that is not exactly that shape (picked naming one of the
    list) counts as none. The web UI's Research page offers only projects (its lab projects, and the one it shows);
    a project's own Research tab offers no projects. With projects, the right of the bar starts with a dropdown of
    them, each "<name> — Running" or "<name> — Stopped", the picked one chosen; choosing another posts {rs:
    "research", v: 1, act: "pick", project: "<name>"} to the parent at the address it heard from, and the web UI shows
    that project's view in place of this one. The dropdown is rewritten only when what the web UI offers changed, so
-   one the user holds open stays open while the rest of the bar is drawn again. Its offer draws two
-   buttons in the bar after it, before the doors (a button that had the focus keeps it when they are drawn again):
-   Terminal (pressed while the terminal's column is open; disabled with why as its title when it cannot open), whose
-   press posts {rs: "research", v: 1, act: "terminal"} to the parent at the address it heard from, and the page waits
-   for the web UI's next message to say whether the terminal is open; and the editor's button, whose press opens the
-   given address in a browser tab of its own, with no link back to this page. Without an accepted message there is
-   neither. After a press of Open session that the service did (below), when the web UI offers a terminal, the page
-   posts {rs: "research", v: 1, act: "terminal-open"} the same way: the web UI opens its terminal (never closes it) and
+   one the user holds open stays open while the rest of the bar is drawn again. Its offer draws the Terminal button
+   in the bar after it, before the doors (when it had the focus it keeps it when drawn again): pressed while the
+   terminal's column is open, disabled with why as its title when it cannot open, its press posts {rs: "research",
+   v: 1, act: "terminal"} to the parent at the address it heard from, and the page waits for the web UI's next
+   message to say whether the terminal is open. Without an accepted message there is none. After a press of Open
+   session that the service did (below), when the web UI offers a terminal, the page posts {rs: "research", v: 1, act: "terminal-open"} the same way: the web UI opens its terminal (never closes it) and
    puts the cursor in it. Without an offer (the page opened at its own address, a phone) nothing is posted.
 
    Open session. Every place that shows a session draws its button with SHELL.openButton(id, a, cls): a real button
@@ -400,14 +398,10 @@ var SHELL = (function () {
     if (window.parent === window || ev.source !== window.parent) return;
     if (typeof ev.origin !== 'string' || !ownHttps(ev.origin)) return;
     var d = ev.data; if (!d || typeof d !== 'object' || d.rs !== 'webui' || d.v !== 1) return;
-    OFFER = { origin: ev.origin, terminal: terminalOffer(d.terminal), editor: typeof d.editor === 'string' && ownHttps(d.editor) ? d.editor : null, projects: projectsOffer(d.projects) };
+    OFFER = { origin: ev.origin, terminal: terminalOffer(d.terminal), projects: projectsOffer(d.projects) };
     drawRight();
   }
   var TERMINAL_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M4.75 6.25l2 1.75-2 1.75M8.5 10h3"/></svg>';
-  /* the web UI's editor tabs' glyph (a box with an arrow leaving its top-right corner) */
-  var OPEN_TAB_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-    '<path d="M7 2.75H3.25a.5.5 0 0 0-.5.5v9.5a.5.5 0 0 0 .5.5h9.5a.5.5 0 0 0 .5-.5V9"/><path d="M9.5 2.75h3.75V6.5M13.25 2.75L7.5 8.5"/></svg>';
-  var EDITOR_TITLE = 'Open the editor in its own browser tab';
   var PROJECT_JOIN = ' — ';   // between an option's name and its state, as the web UI's own list wrote it
   /* the web UI's dropdown of its lab projects (the Research page's), or '' */
   function projectsHTML() {
@@ -420,7 +414,6 @@ var SHELL = (function () {
     if (!OFFER) return '';
     var t = OFFER.terminal, h = '';
     if (t) h += '<button type="button" class="btool' + (t.open ? ' on' : '') + '" id="termtool" data-sa="terminal" aria-pressed="' + t.open + '"' + (t.can ? '' : ' disabled title="' + esc(t.why) + '"') + '>' + TERMINAL_SVG + '<span>Terminal</span></button>';
-    if (OFFER.editor) h += '<button type="button" class="btool bedit" id="edittool" data-sa="editor" title="' + EDITOR_TITLE + '" aria-label="' + EDITOR_TITLE + '">' + OPEN_TAB_SVG + '</button>';
     return h;
   }
   /* ---------- whether the project runs, and the read interface's version (see the top of this file) ---------- */
@@ -435,20 +428,19 @@ var SHELL = (function () {
     return '<span class="cstate ' + st.cls + '" title="' + esc(st.title) + '">' + st.svg + esc(st.word) + '</span>';
   }
 
-  /* the bar's right group: the web UI's dropdown and buttons, then the project's state and the doors; one of them that had the focus,
+  /* the bar's right group: the web UI's dropdown and Terminal button, then the project's state and the doors; one of them that had the focus,
      drawn again, keeps it (a keyboard user pressed Terminal, and the web UI's answer redraws it). The dropdown has its own place,
      rewritten only when its HTML changed, so a redraw for the state or the doors leaves an open dropdown open */
   function drawRight() {
     var fe = typeof document !== 'undefined' ? document.activeElement : null, fid = fe && fe.id;
     set('bpick', projectsHTML());
     set('bright', toolsHTML() + stateHTML() + doorsHTML(DOOR));
-    if (fid === 'termtool' || fid === 'edittool' || fid === 'projtool') { var b = $(fid); if (b && b !== fe && b.focus) b.focus({ preventScroll: true }); }
+    if (fid === 'termtool' || fid === 'projtool') { var b = $(fid); if (b && b !== fe && b.focus) b.focus({ preventScroll: true }); }
   }
-  /* the shell's own buttons (data-sa): a border's, the Terminal, the editor's */
+  /* the shell's own buttons (data-sa): a border's, the Terminal */
   function shellAct(a, x) {
     if (a === 'hide') toggle(x);
     else if (a === 'terminal') { if (OFFER && OFFER.terminal && OFFER.terminal.can) window.parent.postMessage({ rs: 'research', v: 1, act: 'terminal' }, OFFER.origin); }
-    else if (a === 'editor') { if (OFFER && OFFER.editor) window.open(OFFER.editor, '_blank', 'noopener,noreferrer'); }
   }
   /* the dropdown's choice: another of the offered projects is asked of the web UI, which shows its view */
   function pick(name) {
