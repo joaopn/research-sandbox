@@ -19168,7 +19168,10 @@ TRACK_KIT_LABEL = "research.track-kit"
 # Version 6: the agents' hooks run the folder's wake program (rs-track-wake),
 # and the service runs a raised finding's checks with the folder's referee
 # task (referee.md).
-TRACK_KIT_VERSION = "6"
+# Version 7: the host dry-runs an import of a researcher project's research with
+# the folder's `service.py --import-check`, and starts the import's remaining
+# decisions with `rs-track import continue`.
+TRACK_KIT_VERSION = "7"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,

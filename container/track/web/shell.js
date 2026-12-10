@@ -425,7 +425,26 @@ var SHELL = (function () {
   function notice(line) { if (NOTICES.indexOf(line) >= 0) return; NOTICES.push(line); set('status', esc(statusLine())); }
   function confirm(line) { CONFIRM = String(line || ''); set('status', esc(statusLine())); }
   function unconfirm() { if (CONFIRM) confirm(''); }
-  function statusLine() { return STATUS || [CONFIRM].concat(NOTICES).filter(Boolean).join(' '); }   // a failing read first; then what a button did; what the record holds that cannot be read
+  function statusLine() { return STATUS || [CONFIRM, importLine()].concat(NOTICES).filter(Boolean).join(' '); }   // a failing read first; then what a button did, how an import stands, what the record holds that cannot be read
+
+  /* ---------- an import of a researcher project's research, while it is not finished ----------
+     The reads' meta says import ({state, reason, left, source}) only while one is not finished, from the read
+     interface's version IMPORT_SINCE_API on (service.py READ_API_VERSION); its line stands in the status line, in plain
+     words, and goes with the field. */
+  var IMPORT_SINCE_API = 2;
+  /* what finishes a pending import: the script the service puts at the workspace's top (service.py IMPORT_SCRIPT), run
+     in the project's terminal, where the agent it starts asks the user what it cannot decide */
+  var IMPORT_SCRIPT = 'bash finish-import.sh';
+  function importLine() {
+    var m = DB.meta()['import'];
+    if (apiVersion() < IMPORT_SINCE_API || !m || typeof m !== 'object') return '';
+    var from = typeof m.source === 'string' && m.source ? ' from ' + m.source : '';
+    var n = typeof m.left === 'number' && isFinite(m.left) ? m.left : 0;
+    if (m.state === 'failed') return 'Import' + from + ' stopped: ' + String(m.reason || 'it did not say why.');
+    if (m.state === 'importing') return 'Importing the research' + from + '.';
+    if (m.state === 'pending') return 'Import' + from + ': ' + n + (n === 1 ? ' decision waits' : ' decisions wait') + '; run ' + IMPORT_SCRIPT + ' in the project\u2019s terminal.';
+    return '';
+  }
 
   /* ---------- the reads ---------- */
   /* Every address is relative (api/record, not /api/record): the page is served at the root of the web UI's forward
@@ -454,6 +473,7 @@ var SHELL = (function () {
       var was = first ? '' : live() + '/' + apiVersion();   // what the buttons drawn so far follow
       var changed = first ? (DB.load(answer), null) : DB.fold(answer);
       say('');
+      set('status', esc(statusLine()));   // the import's line follows every answer's meta
       if (first || changed || live() + '/' + apiVersion() !== was) draw(changed);
       LOOKING = false; next();
     }).catch(function (e) {

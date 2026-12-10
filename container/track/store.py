@@ -30,6 +30,8 @@ PROJECT_NAME = 'the project'           # the one scope row of kind `project`, cr
 USER_NAME = 'the user'                 # the one worker of mode `researcher`, created with the database
 
 _HANDLE = re.compile(r'w([0-9]+)')
+# A time as the store writes it (`_now`): the only shape `imported_at` takes.
+_TIME = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z')
 _JSON_TYPES = {'text': str, 'integer': int, 'array': list, 'object': dict}
 
 
@@ -102,6 +104,8 @@ def now():
 class Store:
     """The tracking database in `data_dir` (created when missing), held open and locked until `close()`."""
 
+    _at = None      # the time the writes take while `imported_at` holds one; None: the time now
+
     def __init__(self, data_dir=DATA_DIR):
         self.data_dir = Path(data_dir)
         self.path = self.data_dir / DB_NAME
@@ -166,6 +170,27 @@ class Store:
                 con.execute('ROLLBACK')
             con.close()             # the lock goes with it
             raise
+
+    def _stamp(self):
+        """The time a write takes: now, or the time `imported_at` holds."""
+        return self._at or _now()
+
+    @contextmanager
+    def imported_at(self, at):
+        """The import's dated writes: every write made inside, by this thread inside its own transaction, takes the time
+        `at` (a time as the store writes it) instead of now: the piece's, the link's, the worker row's and each event's.
+        Each write still goes through the same checks of its type's fields, and the database's constraints and
+        triggers apply as to every write. Only the import of another project's research uses it, to keep each piece's
+        own dates."""
+        if self._owner != threading.get_ident():
+            raise RuntimeError('imported_at is used inside a transaction of the caller')
+        if not isinstance(at, str) or not _TIME.fullmatch(at):
+            raise Refused('%r is not a time as the record writes one (2026-01-31T12:00:00.000000Z).' % (at,))
+        before, self._at = self._at, at
+        try:
+            yield
+        finally:
+            self._at = before
 
     def close(self):
         """Close the file; the lock goes with it."""
@@ -265,7 +290,7 @@ class Store:
         # The event's session: the actor's own, or `session_id`, the session the change was done for.
         cur = self._con.execute(
             'INSERT INTO event(at, actor_id, session_id, verb, work_id, other_id, field, before, after, note) VALUES (?,?,?,?,?,?,?,?,?,?)',
-            (_now(), actor_id, self._session_of(actor_id) if session_id is None else session_id, verb, work_id,
+            (self._stamp(), actor_id, self._session_of(actor_id) if session_id is None else session_id, verb, work_id,
              other_id, field, before, after, note))
         return cur.lastrowid
 
@@ -277,7 +302,7 @@ class Store:
         wid = new_id()
         self._con.execute(
             'INSERT INTO work(id, type, kind, name, state, parent_id, scope_id, question_id, made_at, blob_hash, data) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-            (wid, type, kind, name, state, parent_id, scope_id, question_id, _now(), blob_hash, json.dumps(data)))
+            (wid, type, kind, name, state, parent_id, scope_id, question_id, self._stamp(), blob_hash, json.dumps(data)))
         n = self._event(actor_id, 'recorded', wid, note=note)
         return wid, 'w%d' % n
 
@@ -351,7 +376,7 @@ class Store:
         with self.transaction():
             lid = new_id()
             self._con.execute('INSERT INTO link(id, from_id, to_id, relation, position, note, made_at) VALUES (?,?,?,?,?,?,?)',
-                              (lid, from_id, to_id, relation, position, note, _now()))
+                              (lid, from_id, to_id, relation, position, note, self._stamp()))
             self._event(actor_id, verb, from_id, other_id=to_id, field=relation, note=note)
             return lid
 
@@ -393,7 +418,7 @@ class Store:
             self._con.execute(
                 'INSERT INTO worker(id, mode, kind, name, state, parent_id, scope_id, runtime, runtime_id, started_at, seen_event) '
                 "VALUES (?,?,?,?,'running',?,?,?,?,?,?)",
-                (wid, mode, kind, name, parent_id, scope_id, runtime, runtime_id, _now(), self.latest_event()))
+                (wid, mode, kind, name, parent_id, scope_id, runtime, runtime_id, self._stamp(), self.latest_event()))
             return self.worker(wid), True
 
     def update_worker(self, worker_id, *, state=None, last_message=None, brief=None, ended=None, kind=None, data=None):
@@ -413,7 +438,7 @@ class Store:
                     params.append(value)
             if ended is not None:
                 sets.append('ended_at = ?')
-                params.append(_now() if ended else None)
+                params.append(self._stamp() if ended else None)
             if data:
                 merged = json.loads(row[0])
                 for k, v in data.items():
@@ -486,7 +511,7 @@ class Store:
             wid = new_id()
             self._con.execute("INSERT INTO worker(id, mode, kind, name, state, parent_id, scope_id, started_at, data) "
                               "VALUES (?, 'job', ?, ?, 'running', ?, ?, ?, ?)",
-                              (wid, kind, name, parent_id, scope_id, _now(), json.dumps(dict(data, number=n))))
+                              (wid, kind, name, parent_id, scope_id, self._stamp(), json.dumps(dict(data, number=n))))
             w = self.worker(wid)
         w['data'] = json.loads(w['data'])
         return w
@@ -509,7 +534,7 @@ class Store:
             wid = new_id()
             self._con.execute("INSERT INTO worker(id, mode, kind, name, state, parent_id, scope_id, started_at, data) "
                               "VALUES (?, 'job', ?, ?, 'running', ?, ?, ?, ?)",
-                              (wid, kind, name, parent_id, scope_id, _now(), json.dumps(data)))
+                              (wid, kind, name, parent_id, scope_id, self._stamp(), json.dumps(data)))
             return wid
 
     def runs(self, kinds, state=None, check=None):
@@ -565,7 +590,7 @@ class Store:
         packing. A worker may have several; the latest is the one shown. Returns the row's id."""
         with self.transaction():
             cur = self._con.execute("INSERT INTO message(worker_id, saved_at, packing, size, bytes) VALUES (?, ?, 'zlib', ?, ?)",
-                                    (worker_id, _now(), size, packed))
+                                    (worker_id, self._stamp(), size, packed))
             return cur.lastrowid
 
     def last_saved(self, worker_id):

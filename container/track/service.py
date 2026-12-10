@@ -22,7 +22,8 @@ page's files, for every project (the shared viewer); `--reader` serves the reads
 copy RS's host streamed into it (`--reader-load`), and nothing else (`ReaderService`).
 
 Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host HOST] [--port PORT] [--record FILE]
-[--workspace DIR]`, or with `--pages`, `--reader --socket FILE`, `--reader-load --max-bytes N` or `--reader-state`.
+[--workspace DIR]`, or with `--pages`, `--reader --socket FILE`, `--reader-load --max-bytes N`, `--reader-state` or
+`--import-check ROOT [--source-name NAME]` (the dry run of an import of a researcher project's research).
 """
 import argparse
 import hashlib
@@ -41,6 +42,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import traceback
 import urllib.parse
@@ -50,9 +52,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import checks
+import importer
 import skills
 from runtimes import READERS, Incomplete, Unreadable, open_regular
-from store import DATA_DIR, ReadCopy, Refused, Store, now
+from store import DATA_DIR, DB_NAME, ReadCopy, Refused, Store, now
 
 # ------------------------------------------------------------------ exit codes (shared with the command)
 
@@ -87,7 +90,8 @@ API_PREFIX = '/api/'
 # what the service that answers it offers. It moves when the page starts relying on a new read field or a new button
 # verb, so that a newer page shown for a project that runs an older service leaves out what that service lacks (a
 # service from before it says nothing, which the page reads as 0). 1: the reads say `api` and `live`; `open` is a verb.
-READ_API_VERSION = 1
+# 2: the reads say `import` while an import of a researcher project's research is not finished (`ImportRunner.status`).
+READ_API_VERSION = 2
 # A point: the number of the latest event and the id of the latest saved session record when a read was taken,
 # as one text. The page only hands it back; `api/changes` reads what came after it.
 POINT = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
@@ -682,6 +686,8 @@ class Ctx:
         # A verb that acts outside the record (the project's terminal) does it once the transaction is kept, so that
         # no other call waits on the record's lock meanwhile: a function whose sentence is the answer (it may refuse).
         self.outside = None
+        # What the call does once it has ended, its transaction kept or not (a lock the verb took is given back).
+        self.release = []
         self.me = worker['id']
         self.role = ROLE_OF_MODE[worker['mode']]
         if worker['mode'] == 'subagent':
@@ -1911,6 +1917,19 @@ def v_open(ctx, a):
     return '', None
 
 
+# ------------------------------------------------------------------ the import of a researcher project's research
+#
+# The verbs; the import itself and its files: `ImportRunner` and the writing functions below the checks.
+
+def v_import_status(ctx, a):
+    ctx.quiet = True
+    return json.dumps(ctx.service.importer.status() or {}, sort_keys=True), None
+
+
+def v_import_resolve(ctx, a):
+    return ctx.service.importer.resolve(ctx, a), None
+
+
 NAME = Arg('name', OPTION, 'the short name shown for it (default: the first line of the text)', meta='text')
 REASON = Arg('reason', OPTION, 'why', required=True, meta='text')
 HANDLE = Arg('handle', WORD, 'the handle of the piece (w12)', required=True)
@@ -2069,6 +2088,15 @@ VERBS = [
     Verb('skill sync', [], ANYONE, v_skill_sync, "Copy the active skills into the agents' skill folders.", holds=False),
     Verb('skill list', [], ANYONE, v_skill_list, 'List the earned skills with their uses.', holds=False,
          reads=True),
+    Verb('import status', [], ANYONE, v_import_status,
+         "Print, as JSON, how the import of a researcher project's research stands ({} when there is none).",
+         holds=False, reads=True),
+    Verb('import resolve', [
+        Arg('flag', WORD, 'the flag, as the import\'s flags file names it (f3)', required=True),
+        Arg('question', OPTION, 'an entry with no question: the question it answers', meta='handle'),
+        Arg('new-question', OPTION, 'an entry with no question: a new open question, in its package', meta='text'),
+        Arg('note', OPTION, 'an evidence file found nowhere: what the finding\'s hedge says of it', meta='text'),
+    ], (SESSION, USER), v_import_resolve, "Record the decision of one of the import's flags.", holds=False),
     Verb('open', [Arg('session', WORD, "the session, as its runtime names it (the id claude --resume or pi --session "
                               'takes)', required=True)],
          (USER,), v_open, "Show a session in the project's terminal: a running one brought to the front, an ended one "
@@ -2771,6 +2799,679 @@ class Checker:
         self._thread.join()
 
 
+# ------------------------------------------------------------------ the import of a researcher project's research
+#
+# A new lab project can start from a stopped researcher project's research. RS's host copies that project's workspace
+# into this one (`imported/<project>/`) and writes the import's request, the agent's brief and the script that finishes
+# the import into the data folder's import folder; at its start, before it serves, the service reads the copy
+# (importer.py) and records everything it can place in one transaction, each piece with its own dates, by one hidden
+# worker row (mode job, kind importer). What it cannot place by itself (a finding with no question, an evidence file
+# found nowhere) is flagged and held. While flags wait, the script sits at the workspace's top (`finish-import.sh`):
+# the user runs it in the project's terminal, once signed in, and it starts the project's agent with the brief, which
+# decides each flag with `rs-track import resolve` (a session's or the user's verb); the held entry is written once its
+# flags are decided. When none waits, every file of the import folder is removed by name, the folder with it, and the
+# script at the workspace's top when it is still the one the import put there.
+
+IMPORT_DIR = 'import'                   # under the data folder; there only while an import is not finished
+IMPORT_REQUEST = 'request.json'         # RS's host: {"source": <project>, "folder": <the copy, under the workspace>}
+IMPORT_BRIEF = 'brief.md'               # RS's host: the agent's instructions (never in the image)
+IMPORT_SCRIPT = 'finish-import.sh'      # RS's host: the script, put at the workspace's top while flags wait
+IMPORT_FLAGS = 'flags.json'             # what waits for a decision: {"source", "folder", "flags": [...]}
+IMPORT_HELD = 'held.json'               # the held entries, the links that wait for them, the ids they need
+IMPORT_FAILED = 'failed.json'           # {"reason": <a sentence>}: the import failed, or its script was not put
+IMPORT_FILES = (IMPORT_REQUEST, IMPORT_BRIEF, IMPORT_SCRIPT, IMPORT_FLAGS, IMPORT_HELD, IMPORT_FAILED)
+SCRIPT_MODE = 0o755                     # the script is run by the user in the project's terminal
+IMPORTER_KIND = 'importer'
+IMPORTER_WORDS = "the import of a researcher project's research"
+EVIDENCE_KIND, EVIDENCE_WORDS = 'evidence', 'a file a finding rests on, kept by its path'
+IMPORT_DECIDED = 'import decided'       # the event of a decision on a held entry, by the session or the user
+AMENDED_THERE = "amended in the researcher's memory"
+ACCEPTED_THERE = "accepted in the researcher's memory"
+# The import's states, as the reads' meta.import says them:
+IMPORTING = 'importing'     # the request is there and was not imported yet
+PENDING = 'pending'         # entries wait for decisions (`left`): the script at the workspace's top finishes them
+FAILED = 'failed'           # the import failed, or its script could not be put in place: `reason` says why
+
+
+class ImportTrouble(Exception):
+    """A file of the import folder that is not as the import writes it: `sentence` says which and why."""
+
+    def __init__(self, sentence):
+        super().__init__(sentence)
+        self.sentence = sentence
+
+
+def read_nofollow(path):
+    """The bytes of a regular file, opened without following a link and without waiting (a FIFO)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('it is not a regular file')
+        with open(fd, 'rb', closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
+class _Made:
+    """The files and folders a step of the import made, to be removed again, each by its name, when the step fails
+    (and a log appended to, cut back to its size)."""
+
+    def __init__(self):
+        self.files, self.dirs, self.appended = [], [], []
+
+    def mkdir(self, path):
+        try:
+            os.mkdir(path)
+        except FileExistsError:
+            if not stat.S_ISDIR(os.lstat(path).st_mode):
+                raise
+            return
+        self.dirs.append(path)
+
+    def new(self, path, content):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        self.files.append(path)
+        with open(fd, 'wb') as f:
+            f.write(content)
+
+    def append(self, path, content):
+        try:
+            size = os.lstat(path).st_size
+        except FileNotFoundError:
+            size = None
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        if size is None:
+            self.files.append(path)
+        else:
+            self.appended.append((path, size))
+        with open(fd, 'wb') as f:
+            f.write(content)
+
+    def undo(self):
+        for path in reversed(self.files):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        for path, size in self.appended:
+            try:
+                os.truncate(path, size)
+            except OSError:
+                pass
+        for path in reversed(self.dirs):
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+
+
+CHECK_ENTRY = {'referee': checks.BY_KIND['referee reading'], 'rerun': checks.BY_KIND['re-run']}
+
+
+def provenance(source, where):
+    """The note of an imported piece's `recorded` event: where it came from."""
+    return 'imported from %s: %s' % (source, where)
+
+
+def write_plan(store, writer, plan, ids, source, question_id=None):
+    """Record one plan of the import's bundle (importer.py) and its dated changes, by the import's worker row `writer`,
+    each with its own time, inside the caller's transaction; `ids` maps the bundle's keys to the record's ids and gets
+    this plan's. A refusal names the file the plan comes from."""
+    s, t = store, plan['type']
+    project = s.project()
+    scope_id = project if not plan['scope'] else ids['pkg:' + plan['scope']]
+    if question_id is None and plan['question']:
+        question_id = ids[plan['question']]
+    try:
+        with s.imported_at(plan['at']):
+            if t == 'note':
+                s.define_kind(plan['kind'], 'note')
+            wid, _ = s.record(writer, t, plan['kind'], plan['name'], state=plan['state'], data=plan['data'],
+                              scope_id=project if t == 'scope' else scope_id, question_id=question_id,
+                              note=provenance(source, plan['where']))
+        ids[plan['key']] = wid
+        name, runs = plan['name'], {}
+        for op in plan['ops']:
+            with s.imported_at(op['at']):
+                name = _write_op(s, writer, wid, scope_id, name, op, runs)
+    except Refused as e:
+        raise Refused('%s: the lab record refused it: %s' % (plan['where'], e.sentence)) from None
+    return wid
+
+
+def _write_op(s, writer, wid, scope_id, name, op, runs):
+    """One dated change of a plan; returns the piece's name after it."""
+    kind = op['op']
+    if kind == 'amend':
+        s.edit(writer, wid, op['field'], op['value'], verb=RERUN_GIVEN if op['field'] == 'rerun' else AMENDED,
+               note=AMENDED_THERE)
+        return op['value'] if op['field'] == 'name' else name
+    if kind == 'tag':
+        s.tag(writer, wid, op['tag'])
+    elif kind == 'major':
+        s.edit(writer, wid, 'level', MAJOR, verb=RAISED, note=ACCEPTED_THERE)
+    elif kind == 'withdraw':
+        s.edit(writer, wid, 'state', FINDING_WITHDRAWN, verb=WITHDRAWN, note=op['reason'])
+    elif kind in ('close', 'drop'):
+        s.edit(writer, wid, 'state', QUESTION_CLOSED if kind == 'close' else QUESTION_DROPPED, verb=CLOSED,
+               note=op['reason'])
+    elif kind == 'package-state':
+        done = op['state'] == PACKAGE_DONE
+        s.edit(writer, wid, 'state', PACKAGE_DONE if done else PACKAGE_CLOSED, verb=MARKED_DONE if done else CLOSED)
+    elif kind == 'file':
+        data = {'path': op['path']}
+        if op['media_type']:
+            data['media_type'] = op['media_type']
+        try:
+            content = read_nofollow(op['path']) if op['image'] else None
+            size = os.lstat(op['path']).st_size
+        except (OSError, ValueError) as e:
+            raise Refused('its evidence %s cannot be read (%s).' % (op['path'], e.strerror if isinstance(e, OSError)
+                                                                   else e)) from None
+        if op['image']:
+            fid, _ = s.add_figure(writer, content, name=op['name'], state=KEPT, scope_id=scope_id, data=data)
+        else:
+            s.define_kind(EVIDENCE_KIND, 'file', EVIDENCE_WORDS)
+            data['size'] = size
+            fid, _ = s.record(writer, 'file', EVIDENCE_KIND, op['name'], state=KEPT, scope_id=scope_id, data=data)
+        s.link(writer, wid, 'shows', fid)
+    elif kind == 'note':
+        s.define_kind(op['kind'], 'note')
+        nid, _ = s.record(writer, 'note', op['kind'], op['name'], state=KEPT, scope_id=scope_id,
+                          data={'body': op['body']})
+        s.link(writer, nid, 'led to', wid)
+    elif kind == 'check':
+        entry = CHECK_ENTRY[op['kind']]
+        s.define_kind(entry.runner, 'worker', entry.runner_words)
+        cid, _ = s.record(writer, 'check', entry.kind, '%s of "%s"' % (entry.kind, name), state=checks.RUNNING,
+                          scope_id=scope_id)
+        s.link(writer, cid, 'checks', wid)
+        runs[op['ck']] = (cid, s.add_run(writer, scope_id, entry.runner, entry.runner_name,
+                                         {'check': cid, 'finding': wid, 'kind': entry.kind}))
+    elif kind == 'checked':
+        cid, rid = runs[op['ck']]
+        if op['outcome'] is None:
+            s.edit(writer, cid, 'body', op['body'], verb=CHECKED)
+            s.edit(writer, cid, 'state', checks.NO_RESULT, verb=CHECKED)
+        else:
+            s.edit(writer, cid, 'outcome', op['outcome'], verb=CHECKED)
+            s.edit(writer, cid, 'body', op['body'], verb=CHECKED)
+            s.edit(writer, cid, 'state', checks.DONE, verb=CHECKED)
+        s.update_worker(rid, state=DONE, ended=True, data={'status': op['status']} if op['status'] is not None else None)
+        update_mark(s, writer, wid, report=False)
+    elif kind == 'reported':
+        s.add_event(writer, REPORTED, wid)
+    else:
+        raise ValueError('an import change of kind %r' % kind)
+    return name
+
+
+def write_link(store, writer, link, ids):
+    with store.imported_at(link['at']):
+        store.link(writer, ids[link['from']], link['relation'], ids[link['to']], position=link['position'])
+
+
+def import_bundle(store, b):
+    """Record everything of a bundle that is not held, inside the caller's transaction: the import's worker row (done
+    once it is written), each plan, each link whose two ends are recorded. Returns (the worker's id, the ids by key,
+    the held plans by key, the links that wait)."""
+    s = store
+    have = {p['name'] for p in s.scopes(PACKAGE_KIND)}
+    for p in b.plans:
+        if p['type'] == 'scope' and p['name'] in have:
+            raise Refused('This project has a package %s already, so the package of that name was not imported.'
+                          % p['name'])
+    s.define_kind(IMPORTER_KIND, 'worker', IMPORTER_WORDS)
+    writer = s.add_run(s.user()['id'], s.project(), IMPORTER_KIND, 'import from %s' % b.source,
+                       {'source': b.source, 'folder': b.folder})
+    ids, held, pending = {}, {}, []
+    for p in b.plans:
+        if p['flags']:
+            held[p['key']] = p
+            continue
+        write_plan(s, writer, p, ids, b.source)
+    for link in b.links:
+        if link['from'] in ids and link['to'] in ids:
+            write_link(s, writer, link, ids)
+        else:
+            pending.append(link)
+    s.update_worker(writer, state=DONE, ended=True)
+    return writer, ids, held, pending
+
+
+def import_check(root, source):
+    """`--import-check`: read and map a researcher workspace, then prove the record takes the result by importing it,
+    held entries included (each under a stand-in question), into a throwaway record in a fresh temporary folder, whose
+    files are then removed by name. Nothing else is written, nothing is served, nothing is reached on the network.
+    Returns {"ok", "errors", "flags", "counts"}."""
+    out = {'ok': False, 'errors': [], 'flags': 0, 'counts': {}}
+    try:
+        b = importer.read_bundle(root, source, 'imported/%s' % source)
+    except importer.Unimportable as e:
+        out['errors'] = e.errors
+        return out
+    out['flags'], out['counts'] = len(b.flags), b.counts
+    tmp = tempfile.mkdtemp(prefix='rs-track-import-check-')
+    try:
+        store = Store(tmp)
+        try:
+            with store.transaction():
+                writer, ids, held, pending = import_bundle(store, b)
+                for plan in held.values():
+                    q = None
+                    if not plan['question']:
+                        scope_id = store.project() if not plan['scope'] else ids['pkg:' + plan['scope']]
+                        q, _ = store.record(writer, 'question', 'question', 'a stand-in question of the dry run',
+                                            state=QUESTION_OPEN, scope_id=scope_id, data={'text': 'a stand-in'})
+                    write_plan(store, writer, plan, ids, b.source, question_id=q)
+                for link in pending:
+                    write_link(store, writer, link, ids)
+        except Refused as e:
+            out['errors'] = [e.sentence]
+        finally:
+            store.close()
+    finally:
+        for name in (DB_NAME, DB_NAME + '-wal', DB_NAME + '-shm', DB_NAME + '-journal'):
+            try:
+                os.unlink(os.path.join(tmp, name))
+            except FileNotFoundError:
+                pass
+        try:
+            os.rmdir(tmp)
+        except OSError as e:
+            print('The dry run\'s temporary folder %s was not removed (%s).' % (tmp, e.strerror), file=sys.stderr)
+    out['ok'] = not out['errors']
+    return out
+
+
+class ImportRunner:
+    """The import's files: the import at the service's start (`import_request`), the script while decisions wait and
+    the removal of the files once none does (`settle`), the import's state for the reads (`status`) and the decisions
+    (`resolve`)."""
+
+    def __init__(self, service):
+        self.service, self.store = service, service.store
+        self.folder = Path(self.store.data_dir) / IMPORT_DIR
+        self.script = Path(service.workspace) / IMPORT_SCRIPT
+        self._deciding = threading.Lock()   # one decision at a time, from the read of the files to their rewrite
+
+    def path(self, name):
+        return self.folder / name
+
+    # ---------------------------------------------------------- its files
+
+    def _json(self, name):
+        """The JSON object of one of the import's files, or None when it is not there."""
+        try:
+            data = json.loads(read_nofollow(self.path(name)))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError) as e:
+            raise ImportTrouble('The import\'s file %s cannot be read (%s).'
+                                % (self.path(name), e.strerror if isinstance(e, OSError) else e)) from None
+        if not isinstance(data, dict):
+            raise ImportTrouble('The import\'s file %s is not one the import writes.' % self.path(name))
+        return data
+
+    def _write(self, name, data):
+        """One of the import's files, written whole: a new name, then a rename over the old one."""
+        part = self.path('.%s.part' % name)
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+        with open(fd, 'w') as f:
+            f.write(json.dumps(data, indent=1, sort_keys=True))
+        os.replace(part, self.path(name))
+
+    def _remove(self, name):
+        try:
+            os.unlink(self.path(name))
+        except FileNotFoundError:
+            pass
+
+    def _fail(self, reason):
+        self._write(IMPORT_FAILED, {'reason': reason})
+        return reason
+
+    def _flags(self):
+        doc = self._json(IMPORT_FLAGS)
+        if doc is not None and not isinstance(doc.get('flags'), list):
+            raise ImportTrouble('The import\'s file %s is not one the import writes.' % self.path(IMPORT_FLAGS))
+        return doc
+
+    def _waiting(self):
+        """How many decisions wait. A flags or held file that cannot be read is never taken for an empty one, and held
+        entries that no decision waits for are an error (ImportTrouble), never removed."""
+        flags, held = self._flags(), self._json(IMPORT_HELD)
+        left = len(flags['flags']) if flags else 0
+        if not left and held and held.get('plans'):
+            raise ImportTrouble('The import\'s file %s holds entries that no decision waits for, so the import\'s '
+                                'folder was left in place.' % self.path(IMPORT_HELD))
+        return left
+
+    # ---------------------------------------------------------- the import at the service's start
+
+    def _request(self):
+        req = self._json(IMPORT_REQUEST)
+        folder = req.get('folder') if isinstance(req, dict) else None
+        parts = folder.split('/') if isinstance(folder, str) else []
+        if (sorted(req) != ['folder', 'source'] or not isinstance(req['source'], str) or not req['source'].strip()
+                or not parts or folder.startswith('/') or any(p in ('', '.', '..') for p in parts)):
+            raise ImportTrouble('The import\'s request %s is not one RS writes (the project\'s name, and its copy\'s '
+                                'folder under the workspace).' % self.path(IMPORT_REQUEST))
+        return req
+
+    def import_request(self):
+        """At the service's start, before it serves: the request, when there is one, imported in one transaction (all
+        of it or nothing), its flags and held entries written (new files, removed by name again when the transaction is
+        not kept), the request removed once it is. A failure keeps the request and writes the sentence why
+        (`failed.json`); the next start tries again. Returns that sentence, or None. `settle` follows it."""
+        if not os.path.lexists(self.path(IMPORT_REQUEST)):
+            return None
+        source = None
+        try:
+            req = self._request()
+            source = req['source']
+            root = Path(self.service.workspace) / req['folder']
+            bundle = importer.read_bundle(root, source, req['folder'])
+            made = _Made()
+            try:
+                with self.store.transaction():
+                    _writer, ids, held, pending = import_bundle(self.store, bundle)
+                    # The user's "what others changed" starts after the import: it is the project's starting record,
+                    # not news, and the user's first call would otherwise list every piece of it.
+                    self.store.set_seen(self.store.user()['id'], self.store.latest_event())
+                    self._copy_skills(bundle, made)
+                    if bundle.flags:
+                        needed = {k for p in held.values() for k in (p['question'], 'pkg:' + p['scope'] if p['scope']
+                                                                      else None) if k}
+                        needed |= {link[end] for link in pending for end in ('from', 'to')}
+                        made.new(self.path(IMPORT_FLAGS), json.dumps(
+                            {'source': source, 'folder': req['folder'], 'flags': bundle.flags},
+                            indent=1, sort_keys=True).encode())
+                        made.new(self.path(IMPORT_HELD), json.dumps(
+                            {'source': source, 'writer': _writer, 'plans': held, 'links': pending, 'decisions': {},
+                             'ids': {k: v for k, v in ids.items() if k in needed}}, indent=1, sort_keys=True).encode())
+            except BaseException:
+                made.undo()
+                raise
+        except importer.Unimportable as e:
+            reason = 'The research of %s could not be imported: %s' % (source, ' '.join(e.errors))
+        except (Refused, ImportTrouble) as e:
+            reason = 'The research of %s could not be imported: %s' % (source or 'the researcher project', e.sentence)
+        except Exception as e:
+            traceback.print_exc()
+            reason = ('The import of the research of %s hit an error of its own (%s), and nothing of it was recorded.'
+                      % (source or 'the researcher project', failure_words(e)))
+        else:
+            self._remove(IMPORT_FAILED)
+            self._remove(IMPORT_REQUEST)
+            return None
+        print(reason, file=sys.stderr, flush=True)
+        try:
+            self._fail(reason)
+        except OSError as e:
+            print('The import\'s failure was not written (%s).' % e.strerror, file=sys.stderr, flush=True)
+        return reason
+
+    def _copy_skills(self, bundle, made):
+        """The researcher's earned skills into this project's (skills.py's layout, the same files), and its log's lines
+        appended to this project's log, as the lab writes them."""
+        if not bundle.skills:
+            return
+        data = self.store.data_dir
+        root = skills.skills_root(data)
+        made.mkdir(root)
+        for sk in bundle.skills:
+            if skills.state_of(data, sk['name']) or os.path.lexists(skills.skill_dir(data, sk['state'], sk['name'])):
+                raise Refused('This project has an earned skill %s already, so the researcher\'s skill of that name was '
+                              'not imported.' % sk['name'])
+            made.mkdir(root / sk['state'])
+            target = skills.skill_dir(data, sk['state'], sk['name'])
+            made.mkdir(target)
+            for name, src in sk['files']:
+                try:
+                    content = read_nofollow(src)
+                except (OSError, ValueError) as e:
+                    raise Refused('The skill file %s cannot be read (%s).' % (src, e.strerror if isinstance(e, OSError)
+                                                                             else e)) from None
+                made.new(target / name, content)
+        if bundle.skill_log:
+            made.append(root / skills.LOG_NAME, ''.join(importer.skill_log_line(*l) for l in bundle.skill_log).encode())
+
+    # ---------------------------------------------------------- the script, and the end
+
+    def settle(self):
+        """At the service's start (after `import_request`) and after each decision: while decisions wait, the script is
+        at the workspace's top; once none waits, the import's files are removed (`cleanup`). Returns the sentence why
+        it could not do so, or None. Nothing is done while the request is there (the import did not run yet)."""
+        if not os.path.lexists(self.folder) or os.path.lexists(self.path(IMPORT_REQUEST)):
+            return None
+        try:
+            left = self._waiting()
+        except ImportTrouble as e:
+            return e.sentence
+        return self._install(left) if left else self.cleanup()
+
+    def _install(self, left):
+        """Put the import folder's script at the workspace's top: written whole under a fresh name, then linked to its
+        own name, which fails rather than replaces anything there. Something already there that is not the same bytes
+        is never replaced: the sentence why goes into `failed.json`, and the flags wait."""
+        try:
+            content = read_nofollow(self.path(IMPORT_SCRIPT))
+        except (OSError, ValueError) as e:
+            return self._fail('The import\'s script %s cannot be read (%s), so it was not put at %s; %d decision%s '
+                              'wait.' % (self.path(IMPORT_SCRIPT), e.strerror if isinstance(e, OSError) else e,
+                                         self.script, left, '' if left == 1 else 's'))
+        if self._ours(content) is None:
+            fd, tmp = tempfile.mkstemp(prefix='.%s.' % IMPORT_SCRIPT, dir=str(self.script.parent))
+            try:
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(content)
+                    os.fchmod(f.fileno(), SCRIPT_MODE)
+                os.link(tmp, self.script)
+            except FileExistsError:
+                pass            # something arrived there meanwhile: judged below, never replaced
+            finally:
+                os.unlink(tmp)
+        if self._ours(content):
+            self._remove(IMPORT_FAILED)
+            return None
+        return self._fail('%s is there already and is not the import\'s script, so it was not replaced: once it is moved '
+                          'away, the project\'s next start puts the script there. %d decision%s of the import wait.'
+                          % (self.script, left, '' if left == 1 else 's'))
+
+    def _ours(self, content):
+        """Whether the workspace's script is the import's (a regular file with these bytes): None when nothing is
+        there, False when something else is."""
+        try:
+            return read_nofollow(self.script) == content
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            return False        # a link, a folder, a file that cannot be read: not the import's
+
+    def _leftovers(self, names):
+        """The names in the import folder the import never writes."""
+        return sorted(n for n in names if n not in IMPORT_FILES)
+
+    def _left_behind(self, names):
+        left = self._leftovers(names)
+        if left:
+            return ('The import\'s folder %s holds %s, which the import did not write, so it was left in place: once it '
+                    'is moved out of that folder, the project\'s next start removes the import\'s folder.'
+                    % (self.folder, ', '.join(left)))
+        return 'The import\'s own files in %s could not be removed (%s).' % (self.folder, ', '.join(sorted(names)))
+
+    def cleanup(self):
+        """Once nothing waits: the import's files removed, each by its name, then its folder; then the script at the
+        workspace's top, only when it is still the import's own (the same bytes as the import folder's copy, compared
+        before that copy goes). Returns None when the folder is gone, else the sentence why it stays."""
+        try:
+            names = set(os.listdir(self.folder))
+        except FileNotFoundError:
+            return None
+        try:
+            if self._waiting():
+                return None
+        except ImportTrouble as e:
+            return e.sentence
+        if self._leftovers(names):
+            return self._left_behind(names)
+        try:
+            ours = self._ours(read_nofollow(self.path(IMPORT_SCRIPT)))
+        except (OSError, ValueError):
+            ours = False
+        for n in IMPORT_FILES:
+            self._remove(n)
+        try:
+            os.rmdir(self.folder)
+        except OSError:
+            return self._left_behind(set(os.listdir(self.folder)))
+        if ours:
+            try:
+                os.unlink(self.script)
+            except FileNotFoundError:
+                pass
+        return None
+
+    # ---------------------------------------------------------- its state
+
+    def status(self):
+        """The import's state for the reads (meta.import) and `rs-track import status`: None when there is no import
+        folder; else {"state": importing | pending | failed, "reason": a sentence (failed) or None, "left": the
+        decisions that wait, "source": the researcher project's name}."""
+        try:
+            st = os.lstat(self.folder)
+        except FileNotFoundError:
+            return None
+        out = {'state': FAILED, 'reason': None, 'left': 0, 'source': None}
+        try:
+            if not stat.S_ISDIR(st.st_mode):
+                raise ImportTrouble('%s is not a folder, so the import cannot use it.' % self.folder)
+            names = set(os.listdir(self.folder))
+            req = self._json(IMPORT_REQUEST) if IMPORT_REQUEST in names else None
+            flags = self._flags()
+            out['source'] = (req or flags or {}).get('source')
+            out['left'] = self._waiting()
+            failed = self._json(IMPORT_FAILED)
+            if failed is not None:
+                out['reason'] = str(failed.get('reason') or 'The import failed and did not say why.')
+            elif req is not None:
+                out['state'] = IMPORTING
+            elif out['left']:
+                out['state'] = PENDING
+            else:
+                out['reason'] = self._left_behind(names)
+        except ImportTrouble as e:
+            out['reason'] = e.sentence
+        except OSError as e:
+            out['reason'] = 'The import\'s folder %s cannot be read (%s).' % (self.folder, e.strerror)
+        return out
+
+    # ---------------------------------------------------------- a decision
+
+    def resolve(self, ctx, a):
+        """`rs-track import resolve`: one flag's decision, by a session or the user. What it records (the held entry,
+        once its last flag is decided, with its own dates, by the import's worker row; the decision itself, an event by
+        the caller, now) is
+        written in the call's transaction; the flags and held files are rewritten only once that transaction is kept,
+        so a decision whose record fails stays on the list. Decisions are made one at a time, from the read of the files
+        to their rewrite, so that none reads them before the one before it rewrote them. A file that could not be
+        rewritten after the record was kept leaves the flag on the list: deciding it again finds its entry recorded.
+        Once the files are rewritten, `settle` removes the import's files when nothing waits any more."""
+        self._deciding.acquire()
+        ctx.release.append(self._deciding.release)
+        s = ctx.store
+        doc, held = self._flags(), self._json(IMPORT_HELD)
+        if doc is None or held is None:
+            raise Refused('No import decision is waiting in this project.')
+        flag = next((f for f in doc['flags'] if f.get('flag') == a['flag']), None)
+        if flag is None:
+            raise Refused('There is no flag %s waiting: the import\'s flags file %s lists those that wait.'
+                          % (a['flag'], self.path(IMPORT_FLAGS)))
+        given = [o for o in ('question', 'new-question', 'note') if o in a]
+        if flag['kind'] == importer.FLAG_NO_QUESTION and (len(given) != 1 or given[0] == 'note'):
+            raise Refused('Flag %s is an entry with no question: decide it with --question <the handle of a question> '
+                          'or --new-question <its text>, one of the two.' % a['flag'])
+        if flag['kind'] == importer.FLAG_MISSING_EVIDENCE and given != ['note']:
+            raise Refused('Flag %s is an evidence file found nowhere: decide it with --note <what the finding\'s hedge '
+                          'is to say of it>.' % a['flag'])
+        key = flag['key']
+        if key not in held['plans']:
+            # The entry was recorded and the held file rewritten, and the flags file was not: only the flag is left.
+            doc['flags'] = [f for f in doc['flags'] if f is not flag]
+            ctx.after.append(lambda: self._save(held, doc) and self.settle())
+            return 'Flag %s: its entry was recorded already.' % a['flag']
+        d = held['decisions'].setdefault(key, {})
+        if 'question' in a:
+            q = s.piece(s.resolve(a['question']))
+            if q['type'] != 'question':
+                raise Refused('%s is a %s, not a question: --question takes the handle of a question (rs-track search '
+                              '--type question lists them).' % (a['question'], q['type']))
+            d['question'] = q['id']
+            words = 'its question is "%s"' % q['name']
+        elif 'new-question' in a:
+            if not a['new-question'].strip():
+                raise Refused('--new-question takes the text of the question.')
+            d['new_question'] = a['new-question']
+            words = 'its question is a new one'
+        else:
+            if not a['note'].strip():
+                raise Refused('--note takes what the finding\'s hedge is to say of the missing evidence.')
+            d.setdefault('notes', []).append({'evidence': flag['evidence'], 'note': checks.single_line(a['note'])})
+            words = 'its hedge says what became of the evidence'
+        doc['flags'] = [f for f in doc['flags'] if f is not flag]
+        line = 'Flag %s decided: %s.' % (a['flag'], words)
+        if not any(f['key'] == key for f in doc['flags']):
+            line += ' ' + self._place(ctx, held, key)
+        held['decisions'] = {k: v for k, v in held['decisions'].items() if k in held['plans']}
+        ctx.after.append(lambda: self._save(held, doc) and self.settle())     # once the record is kept
+        left = len(doc['flags'])
+        return line + ' %d decision%s still to make.' % (left, '' if left == 1 else 's')
+
+    def _save(self, held, doc):
+        """The held file, then the flags file, after a decision's record was kept. A failure is told in the log: the
+        flag stays on the list, and deciding it again finds its entry recorded."""
+        try:
+            self._write(IMPORT_HELD, held)
+            self._write(IMPORT_FLAGS, doc)
+            return True
+        except OSError as e:
+            print('The import\'s files were not rewritten after a decision (%s): its flag stays on the list.'
+                  % e.strerror, file=sys.stderr, flush=True)
+            return False
+
+    def _place(self, ctx, held, key):
+        """Record a held entry whose flags are all decided, then the links that waited for it."""
+        s, plan, d = ctx.store, held['plans'].pop(key), held['decisions'].pop(key, {})
+        writer, ids, source = held['writer'], held['ids'], held['source']
+        note = provenance(source, plan['where'])
+        if any(e['note'] == note and e['actor_id'] == writer for e in s.events('recorded', type=plan['type'])):
+            return 'It was recorded already.'
+        scope_id = s.project() if not plan['scope'] else ids['pkg:' + plan['scope']]
+        qid = d.get('question')
+        if 'new_question' in d:
+            text = d['new_question']
+            qid, _ = s.record(ctx.me, 'question', 'question', text.split('\n')[0], state=QUESTION_OPEN,
+                              scope_id=scope_id, data={'text': text})
+        wid = write_plan(s, writer, plan, ids, source, question_id=qid)
+        if qid is not None:
+            s.add_event(ctx.me, IMPORT_DECIDED, wid, note='its question was decided at the import: "%s"'
+                        % s.piece(qid)['name'])
+        for n in d.get('notes', []):
+            hedge = s.piece(wid)['data'].get('hedge')
+            s.edit(ctx.me, wid, 'hedge', '%s %s' % (hedge, n['note']) if hedge else n['note'], verb=AMENDED,
+                   note='decided at the import: its evidence %s was found nowhere' % n['evidence'])
+        waiting = []
+        for link in held['links']:
+            if link['from'] in ids and link['to'] in ids:
+                write_link(s, writer, link, ids)
+            else:
+                waiting.append(link)
+        held['links'] = waiting
+        return 'It is recorded now as %s.' % s.handle(wid)
+
+
 # ------------------------------------------------------------------ a browser's request
 
 # Whose request is whose, and what a browser may send: `Service.post`. The headers it reads and its refusals:
@@ -2877,6 +3578,7 @@ class Service:
         self.saver = Saver(store)
         self.wakes = Wakes(store.data_dir)
         self.checker = Checker(self)
+        self.importer = ImportRunner(self)
 
     def check_ended(self, raiser, event_number):
         """A check of a finding ended and its outcome is recorded, up to event `event_number`. The session that raised
@@ -3088,6 +3790,7 @@ class Service:
         """One call: returns the answer as a dict (exit, text, handle, changes). `pid` is the command's process.
         `browser`: the call is a button's in the Research tab: the user's, served only for a button's verb in its
         button's form, and quiet (see `post`)."""
+        ctx = None
         try:
             # A call from a check is the user's, and reads only: whatever session variables it carries (a re-run that
             # starts an agent), it is told before any row is looked up or added.
@@ -3160,6 +3863,9 @@ class Service:
         except Exception:
             traceback.print_exc()
             return _answer(EXIT_FAILED, FAILED_TEXT)
+        finally:
+            for then in ctx.release if ctx is not None else ():
+                then()
 
     def call_body(self, body):
         """One request body of `POST /call`, as bytes: the answer as a dict."""
@@ -3549,8 +4255,15 @@ class Service:
         interface's version (`api`) and whether the project runs (`live`)."""
         # live: always true here, since this service runs only while its project does; only the read-only reader that
         # answers for a stopped project says false (the page then hides every button that would change the record).
-        return {'researcher_id': self.store.user()['id'], 'project_id': self.store.project(), 'now': now(), 'point': point,
-                'api': READ_API_VERSION, 'live': True}
+        meta = {'researcher_id': self.store.user()['id'], 'project_id': self.store.project(), 'now': now(),
+                'point': point, 'api': READ_API_VERSION, 'live': True}
+        state = self._import_state()
+        if state is not None:
+            meta['import'] = state      # only while an import is not finished
+        return meta
+
+    def _import_state(self):
+        return self.importer.status()
 
     def read_figure(self, digest):
         """`api/figure/<hash>`: (media type, the figure's bytes)."""
@@ -3700,6 +4413,9 @@ class ReaderService(Service):
 
     def _meta(self, point):
         return dict(super()._meta(point), live=False)
+
+    def _import_state(self):
+        return None         # a stopped project's copy holds no import folder
 
 
 def _write_new(path, text):
@@ -4004,6 +4720,10 @@ def main(argv=None):
                                                                  'input, into a reader\'s --data-dir (at most '
                                                                  '--max-bytes), and check it')
     mode.add_argument('--reader-state', action='store_true', help="print what a reader's copy in --data-dir is")
+    mode.add_argument('--import-check', metavar='ROOT', help="read a researcher project's workspace at ROOT as the import "
+                                                             'reads it, and import it into a throwaway record, as a '
+                                                             'dry run: one JSON line says whether it can be imported')
+    p.add_argument('--source-name', help="the researcher project's name, for --import-check (default: ROOT's name)")
     p.add_argument('--socket', help='the socket file a reader listens on')
     p.add_argument('--max-bytes', type=int, help="the most bytes a reader's copy may hold, its two files together")
     a = p.parse_args(argv)
@@ -4016,6 +4736,11 @@ def main(argv=None):
     if a.reader_state:
         print(json.dumps(reader_state(a.data_dir)))
         return EXIT_DONE
+    if a.import_check:
+        root = os.path.abspath(a.import_check)
+        out = import_check(root, a.source_name or os.path.basename(root))
+        print(json.dumps(out, sort_keys=True))
+        return EXIT_DONE if out['ok'] else EXIT_REFUSED
     if a.pages:
         _serve(_Server((a.host, a.port), _Handler, mode=PAGES), threading.Event())
         return EXIT_DONE
@@ -4038,6 +4763,8 @@ def main(argv=None):
         server = _Server((a.host, a.port), _Handler)
         stop = threading.Event()
         server.service = Service(store, restart=stop.set, record=a.record, workspace=a.workspace)
+        server.service.importer.import_request()    # before the first call: an import RS's host asked for,
+        server.service.importer.settle()            # then its script while decisions wait, or its files removed
         server.service.look()       # before the first call: what ended while the service was not running
         _serve(server, stop)
         server.service.saver.stop()     # finishes the save in progress; the look saves the others at the next start

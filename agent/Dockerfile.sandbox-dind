@@ -88,7 +88,7 @@ RUN find /usr/local/lib/rs/track -type f -name '*.pyc' -delete \
     && find /usr/local/lib/rs/track -type d -exec chmod 755 {} + \
     && find /usr/local/lib/rs/track -type f -exec chmod 644 {} + \
     && chmod 755 /usr/local/lib/rs/track/rs-track /usr/local/lib/rs/track/rs-track-loop /usr/local/lib/rs/track/rs-track-hook /usr/local/lib/rs/track/rs-track-wake
-LABEL research.track-kit=6
+LABEL research.track-kit=7
 
 COPY agent/entrypoint.sandbox-dind.sh /entrypoint.sh
 # This image's boot writes nothing into /workspace/.claude/ or /workspace/.pi/
