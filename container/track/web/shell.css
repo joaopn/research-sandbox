@@ -1,5 +1,5 @@
 /* shell.css: the page's layout. The top bar holds the logo and the tabs (the largest text in it, the current one
-   marked by a bar under it), and at its right the web UI's buttons (Terminal, the editor) when it offers them, the project's state ("Running", "Stopped") and the two doors ("Needs you", "Waiting"); the path is on a thin line of its own directly under them, its first word under the
+   marked by a bar under it), and at its right the web UI's dropdown of its lab projects and its buttons (Terminal, the editor) when it offers them, the project's state ("Running", "Stopped") and the two doors ("Needs you", "Waiting"); the path is on a thin line of its own directly under them, its first word under the
    first tab's word; the status line under the bar shows only when there is something to say; under it the left
    column and the area where a view draws, which scrolls on its own, and the pane at the right while a view gives
    one; over the page, the box a view gives, on a dimmed page. */
@@ -35,6 +35,15 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-colum
 .btool:hover,.btool:focus-visible,.btool.on{border-color:var(--acc);background:var(--accbg)}
 .btool.on{color:var(--acc)}
 .btool:disabled{opacity:.5;cursor:default;border-color:var(--line2);background:var(--card)}
+/* the right group's two places (shell.js: the dropdown's, rewritten only when it changed, and the rest's) lay their
+   contents out as the group's own items */
+.bsub{display:contents}
+/* first in the right group, the web UI's dropdown of its lab projects (its Research page offers it): drawn as the
+   doors are, as tall as they are (the body's line, 1.45, and 1px of padding and of border above and below); a long
+   name is cut short inside it, so the doors stay in the bar: at most 260 px (a name of about 25 characters with its
+   state, as wide as the two doors together) and 40 % of the page (the rest keeps the state and the doors beside it) */
+.bproj{box-sizing:border-box;height:calc(1.45em + 4px);min-width:0;max-width:min(260px,40vw);padding:0 8px;border:1px solid var(--line2);border-radius:12px;color:var(--ink);background:var(--card);font:inherit;text-overflow:ellipsis;cursor:pointer}
+.bproj:hover,.bproj:focus-visible{border-color:var(--acc)}
 /* 59 px: the logo (36), its margin (12) and the tab's own padding (11), so the path's first word sits under the
    first tab's word */
 .path{flex:0 0 100%;min-width:0;display:flex;align-items:center;gap:7px;padding:3px 0 4px 59px;border-top:1px solid var(--line);white-space:nowrap;overflow:hidden;font-size:12.5px;line-height:17px;color:var(--mute)}
@@ -131,6 +140,8 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-colum
   .path{padding-left:4px}
   .status{padding-left:12px}
   .bar .tabs .tab{padding:3px 7px 0;font-size:15px}   /* five tabs in one row at 390 px */
+  .bar .bdoors{flex:0 1 auto;min-width:0}   /* the right group fits the bar: the dropdown gives way, the doors keep their size */
+  .bproj{flex:0 1 auto;font-size:16px}   /* a smaller text makes a phone zoom the page when the dropdown opens */
   .cols.haspane .mid,.cols.haspane .pane{flex:none}
   .ovl>*{width:100vw;height:100vh;max-height:none;border-radius:0}   /* the box fills the screen (its × stays in it) */
 }

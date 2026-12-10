@@ -88,9 +88,16 @@
    draw that must show the pane (the doors' lists) calls SHELL.showPane().
 
    The web UI around the page. Framed in the web UI's Research tab, the page hears what the web UI offers it in a
-   message {rs: "webui", v: 1, terminal: null | {open, can, why}, editor: null | "<address>"}, accepted only from its
-   direct parent, from an https address of the page's own host; anything else is ignored. Its offer draws two
-   buttons in the bar, before the doors (a button that had the focus keeps it when they are drawn again):
+   message {rs: "webui", v: 1, terminal: null | {open, can, why}, editor: null | "<address>", projects: null |
+   {list: [{name, running}], picked: "<name>"}}, accepted only from its direct parent, from an https address of the
+   page's own host; anything else is ignored. A projects that is not exactly that shape (picked naming one of the
+   list) counts as none. The web UI's Research page offers only projects (its lab projects, and the one it shows);
+   a project's own Research tab offers no projects. With projects, the right of the bar starts with a dropdown of
+   them, each "<name> — Running" or "<name> — Stopped", the picked one chosen; choosing another posts {rs:
+   "research", v: 1, act: "pick", project: "<name>"} to the parent at the address it heard from, and the web UI shows
+   that project's view in place of this one. The dropdown is rewritten only when what the web UI offers changed, so
+   one the user holds open stays open while the rest of the bar is drawn again. Its offer draws two
+   buttons in the bar after it, before the doors (a button that had the focus keeps it when they are drawn again):
    Terminal (pressed while the terminal's column is open; disabled with why as its title when it cannot open), whose
    press posts {rs: "research", v: 1, act: "terminal"} to the parent at the address it heard from, and the page waits
    for the web UI's next message to say whether the terminal is open; and the editor's button, whose press opens the
@@ -195,7 +202,7 @@ var SHELL = (function () {
   function set(id, h) { var e = $(id); if (e && SHOWN[id] !== h) { e.innerHTML = h; SHOWN[id] = h; } return e; }
   function skeleton() {
     return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="logo.svg" alt="" width="36" height="36"></a>' +
-      '<nav class="tabs" id="tabs" aria-label="Views"></nav><div class="bdoors" id="doors"></div><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
+      '<nav class="tabs" id="tabs" aria-label="Views"></nav><div class="bdoors" id="doors"><span class="bsub" id="bpick"></span><span class="bsub" id="bright"></span></div><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
       '<div class="status" id="status" role="status"></div>' +
       '<div class="cols" id="cols"><nav class="left" id="side" aria-label="' + SIDE_LABEL + '"></nav><div class="cbord cb-l" id="lbord" data-border="left"></div>' +
       '<main class="mid"><div class="tabview" id="view"></div></main><div class="cbord cb-p" id="pbord" data-border="pane"></div>' +
@@ -377,11 +384,23 @@ var SHELL = (function () {
     return u.protocol === 'https:' && u.hostname === location.hostname ? u : null;
   }
   function terminalOffer(t) { return t && typeof t === 'object' && typeof t.open === 'boolean' && typeof t.can === 'boolean' && typeof t.why === 'string' ? { open: t.open, can: t.can, why: t.why } : null; }
+  /* the web UI's lab projects, {list: [{name, running}], picked}, or null when the offer is not exactly that */
+  function projectsOffer(p) {
+    if (!p || typeof p !== 'object' || !Array.isArray(p.list) || typeof p.picked !== 'string') return null;
+    var list = [], found = false;
+    for (var i = 0; i < p.list.length; i++) {
+      var e = p.list[i];
+      if (!e || typeof e !== 'object' || typeof e.name !== 'string' || typeof e.running !== 'boolean') return null;
+      list.push({ name: e.name, running: e.running });
+      if (e.name === p.picked) found = true;
+    }
+    return found ? { list: list, picked: p.picked } : null;
+  }
   function heard(ev) {
     if (window.parent === window || ev.source !== window.parent) return;
     if (typeof ev.origin !== 'string' || !ownHttps(ev.origin)) return;
     var d = ev.data; if (!d || typeof d !== 'object' || d.rs !== 'webui' || d.v !== 1) return;
-    OFFER = { origin: ev.origin, terminal: terminalOffer(d.terminal), editor: typeof d.editor === 'string' && ownHttps(d.editor) ? d.editor : null };
+    OFFER = { origin: ev.origin, terminal: terminalOffer(d.terminal), editor: typeof d.editor === 'string' && ownHttps(d.editor) ? d.editor : null, projects: projectsOffer(d.projects) };
     drawRight();
   }
   var TERMINAL_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M4.75 6.25l2 1.75-2 1.75M8.5 10h3"/></svg>';
@@ -389,6 +408,14 @@ var SHELL = (function () {
   var OPEN_TAB_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
     '<path d="M7 2.75H3.25a.5.5 0 0 0-.5.5v9.5a.5.5 0 0 0 .5.5h9.5a.5.5 0 0 0 .5-.5V9"/><path d="M9.5 2.75h3.75V6.5M13.25 2.75L7.5 8.5"/></svg>';
   var EDITOR_TITLE = 'Open the editor in its own browser tab';
+  var PROJECT_JOIN = ' — ';   // between an option's name and its state, as the web UI's own list wrote it
+  /* the web UI's dropdown of its lab projects (the Research page's), or '' */
+  function projectsHTML() {
+    var p = OFFER && OFFER.projects; if (!p) return '';
+    return '<select class="bproj" id="projtool" aria-label="Lab project">' + p.list.map(function (e) {
+      return '<option value="' + esc(e.name) + '"' + (e.name === p.picked ? ' selected' : '') + '>' + esc(e.name + PROJECT_JOIN + (e.running ? STATE_RUNNING.word : STATE_STOPPED.word)) + '</option>';
+    }).join('') + '</select>';
+  }
   function toolsHTML() {
     if (!OFFER) return '';
     var t = OFFER.terminal, h = '';
@@ -408,18 +435,26 @@ var SHELL = (function () {
     return '<span class="cstate ' + st.cls + '" title="' + esc(st.title) + '">' + st.svg + esc(st.word) + '</span>';
   }
 
-  /* the bar's right group: the web UI's buttons, then the project's state and the doors; one of the two buttons that had the focus, drawn
-     again, keeps it (a keyboard user pressed Terminal, and the web UI's answer redraws it) */
+  /* the bar's right group: the web UI's dropdown and buttons, then the project's state and the doors; one of them that had the focus,
+     drawn again, keeps it (a keyboard user pressed Terminal, and the web UI's answer redraws it). The dropdown has its own place,
+     rewritten only when its HTML changed, so a redraw for the state or the doors leaves an open dropdown open */
   function drawRight() {
     var fe = typeof document !== 'undefined' ? document.activeElement : null, fid = fe && fe.id;
-    set('doors', toolsHTML() + stateHTML() + doorsHTML(DOOR));
-    if (fid === 'termtool' || fid === 'edittool') { var b = $(fid); if (b && b !== fe && b.focus) b.focus({ preventScroll: true }); }
+    set('bpick', projectsHTML());
+    set('bright', toolsHTML() + stateHTML() + doorsHTML(DOOR));
+    if (fid === 'termtool' || fid === 'edittool' || fid === 'projtool') { var b = $(fid); if (b && b !== fe && b.focus) b.focus({ preventScroll: true }); }
   }
   /* the shell's own buttons (data-sa): a border's, the Terminal, the editor's */
   function shellAct(a, x) {
     if (a === 'hide') toggle(x);
     else if (a === 'terminal') { if (OFFER && OFFER.terminal && OFFER.terminal.can) window.parent.postMessage({ rs: 'research', v: 1, act: 'terminal' }, OFFER.origin); }
     else if (a === 'editor') { if (OFFER && OFFER.editor) window.open(OFFER.editor, '_blank', 'noopener,noreferrer'); }
+  }
+  /* the dropdown's choice: another of the offered projects is asked of the web UI, which shows its view */
+  function pick(name) {
+    var p = OFFER && OFFER.projects;
+    if (!p || name === p.picked || !p.list.some(function (e) { return e.name === name; })) return;
+    window.parent.postMessage({ rs: 'research', v: 1, act: 'pick', project: name }, OFFER.origin);
   }
   function say(line) { if (line === STATUS) return; STATUS = line; set('status', esc(statusLine())); }
   function notice(line) { if (NOTICES.indexOf(line) >= 0) return; NOTICES.push(line); set('status', esc(statusLine())); }
@@ -598,6 +633,7 @@ var SHELL = (function () {
       if (v && v.after && DB.loaded() && viewSize() !== SIZE) draw(null);
     });
     window.addEventListener('message', heard);   // the web UI's offer
+    document.addEventListener('change', function (ev) { var t = ev.target; if (t && t.id === 'projtool') pick(t.value); });   // the web UI's dropdown
     document.addEventListener('visibilitychange', shown);
     var PRESSED = null, RELEASED = null;   // where the latest press started and ended: the dimmed page closes the box only when it was pressed and released itself
     document.addEventListener('pointerdown', function (ev) { PRESSED = ev.target; RELEASED = null; press(ev); }, true);   // a press on a border may start its drag
