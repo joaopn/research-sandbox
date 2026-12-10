@@ -59,6 +59,53 @@ const CONFIG_PANEL_HEIGHT_KEY = "rs-webui-config-panel-height";
 // shows them (the default).
 const SIDEBAR_SERVICES_KEY = "rs-webui-sidebar-services";
 const HOST_STATS_SHOWN_KEY = "rs-webui-host-stats-shown";
+// Settings → Terminal's font, cursor, scrollback and copy-on-select, kept in
+// this browser. Absent or unreadable = the default, which is what every
+// terminal did before these settings existed.
+// TERM_FONT_FAMILY_KEY: one of TERM_FONTS; absent = the system stack alone.
+// A named font goes in FRONT of TERM_FONT_STACK, so a computer without it
+// falls back to the stack (the browser's own per-glyph font fallback).
+const TERM_FONT_FAMILY_KEY = "rs-webui-term-font-family";
+const TERM_FONT_STACK = "ui-monospace, Menlo, Consolas, monospace";
+const TERM_FONTS = ["Menlo", "Consolas", "DejaVu Sans Mono", "Fira Code", "JetBrains Mono"];
+// TERM_CURSOR_STYLE_KEY: "bar" or "underline"; absent = "block", xterm's own
+// default and what terminals drew before. TERM_CURSOR_BLINK_KEY: "off" stops
+// the blink; absent or "on" blinks (the constructor's old cursorBlink: true).
+const TERM_CURSOR_STYLE_KEY = "rs-webui-term-cursor-style";
+const TERM_CURSOR_STYLES = [["block", "Block"], ["bar", "Bar"], ["underline", "Underline"]];
+const TERM_CURSOR_STYLE_DEFAULT = "block";
+const TERM_CURSOR_BLINK_KEY = "rs-webui-term-cursor-blink";
+// TERM_SCROLLBACK_KEY: one of TERM_SCROLLBACKS as a decimal string; absent =
+// 5000, the constructor's old value. The steps run from a fifth to ten times
+// that; xterm holds every scrollback line in memory per open terminal (about
+// 12 bytes a cell, so 50000 lines of 200 columns is ~120 MB), which is why
+// the top step stops there.
+const TERM_SCROLLBACK_KEY = "rs-webui-term-scrollback";
+const TERM_SCROLLBACKS = [1000, 5000, 10000, 50000];
+const TERM_SCROLLBACK_DEFAULT = 5000;
+// TERM_COPY_ON_SELECT_KEY: "on" or "off"; absent = TERM_COPY_ON_SELECT_DEFAULT.
+// The default is ON because every terminal has copied its selection to the
+// clipboard since the first build (the onSelectionChange handler in
+// openSshTerminal); off leaves Ctrl+C / the browser's own copy.
+const TERM_COPY_ON_SELECT_KEY = "rs-webui-term-copy-on-select";
+const TERM_COPY_ON_SELECT_DEFAULT = true;
+// Settings → General → Projects, kept in this browser.
+// PROJECT_LANDING_KEY: "editor" lands a project with no remembered tab on its
+// editor (desktop only); absent = its terminal (desktopLandingService's order).
+// UNLOCK_LANDING_KEY: one of UNLOCK_LANDINGS' keys other than ""; absent = the
+// welcome page. "last-project" reads the vault's settings.last_project.
+const PROJECT_LANDING_KEY = "rs-webui-project-landing";
+const UNLOCK_LANDING_KEY = "rs-webui-unlock-landing";
+const UNLOCK_LANDINGS = [
+    ["", "The welcome page (default)"],
+    ["last-project", "The last project open"],
+    ["services", "Services"],
+    ["host", "Host"],
+    ["gitea", "Gitea"],
+    ["aldine", "Aldine"],
+    ["search", "Search"],
+    ["research", "Research"],
+];
 const PBKDF2_ITERATIONS = 600000;
 // Unified login, split derivations: the ONE master password yields (a) the
 // vault key (PBKDF2 over the random per-vault salt above — never transmitted)
@@ -479,6 +526,11 @@ const state = {
     iframeZoom: IFRAME_ZOOM_DEFAULT,  // CSS transform scale applied to http-kind iframes
     cliMaxWidth: 0,          // px cap on ssh terminal panes (0 = off / full width)
     termFontSize: TERM_FONT_SIZE_DEFAULT,  // xterm font size for ssh panes (live-applied)
+    termFontFamily: "",      // a TERM_FONTS name, or "" = the system stack (deferred like the size)
+    termCursorStyle: TERM_CURSOR_STYLE_DEFAULT,
+    termCursorBlink: true,
+    termScrollback: TERM_SCROLLBACK_DEFAULT,
+    termCopyOnSelect: TERM_COPY_ON_SELECT_DEFAULT,
 };
 
 // ---- utilities -------------------------------------------------------------
@@ -835,6 +887,30 @@ function pruneProjectOrder(name) {
     s.project_order = s.project_order.filter((n) => n !== name);
 }
 
+// ---- the last project open (vault settings.last_project) --------------------
+// The name of the project most recently activated, for Settings → General →
+// "After unlocking, show: The last project open". The set-level shape: the
+// read is a tolerant NON-creating probe, one function writes it (only when
+// it changes, from activateProject), and both deliberate forgets (destroy,
+// Remove from sidebar) prune it beside the project_ui prune, so a reused name
+// is never opened on its predecessor's account.
+function readLastProject() {
+    const s = state.vault && state.vault.settings;
+    const v = s && s.last_project;
+    return typeof v === "string" && v ? v : null;
+}
+
+async function noteLastProject(name) {
+    if (!state.vault || readLastProject() === name) return;
+    vaultSettings().last_project = name;
+    try { await persistVault(); } catch (_) { /* kept in memory; the next save writes it */ }
+}
+
+function pruneLastProject(name) {
+    const s = state.vault && state.vault.settings;
+    if (s && s.last_project === name) delete s.last_project;
+}
+
 // ---- Armed projects (#560): alert on a hand-back ------------------------------
 // The projects whose hand-backs raise an alert, kept as a plain list of NAMES in
 // the vault settings beside project_order (per browser, encrypted) — the set-level
@@ -901,7 +977,7 @@ function renderSetup() {
             state.loginProof = await deriveLoginProof(pw1.value);
             state.vault = { version: 1, projects: [], settings: {} };
             await persistVault();
-            await renderDashboard();
+            await renderDashboard({ unlock: true });
         } catch (e) {
             errEl.textContent = "Setup failed: " + e.message;
         }
@@ -947,7 +1023,7 @@ function renderUnlock() {
             state.derivedKey = key;
             state.salt = salt;
             state.vault = vault;
-            await renderDashboard();
+            await renderDashboard({ unlock: true });
         } catch (e) {
             errEl.textContent = "Wrong password.";
         }
@@ -1093,13 +1169,20 @@ async function renderDashboard(opts = {}) {
     // vault↔broker password mismatch, burn the global login limiter on
     // every resize across the breakpoint. syncSidebarFromBroker is
     // 401-silent, so a dead session just skips the sync.
+    // opts.unlock (the two unlock paths only): arm the after-unlock landing
+    // here, after this render's own activation, so only what the operator
+    // opens from now on makes it give way.
+    const landing = opts.unlock ? { vault: state.vault, seq: navOpenSeq } : null;
     if (opts.skipBrokerLogin) {
         syncSidebarFromBroker();
         seedLifecycleFromBroker();
         seedSoftwareFromBroker();
     } else {
         tryBrokerLogin().then(() => {
-            syncSidebarFromBroker();
+            const synced = syncSidebarFromBroker();
+            if (landing) {
+                synced.catch(() => {}).then(() => landAfterUnlock(landing.vault, landing.seq));
+            }
             // The timer's first sample ran before the session existed (401);
             // sample again now (restarting the tick, so the next sample is a
             // full interval later) so the bars appear without waiting — but
@@ -1112,6 +1195,39 @@ async function renderDashboard(opts = {}) {
             seedLifecycleFromBroker();
             seedSoftwareFromBroker();
         });
+    }
+}
+
+// ---- what the page shows after an unlock (Settings → General) ---------------
+// Every project or page opened bumps this counter (activateProject,
+// openHostPage); the after-unlock landing gives way when it moved after the
+// landing was armed — the operator opened something meanwhile.
+let navOpenSeq = 0;
+
+// Once per unlock (renderSetup's and renderUnlock's renderDashboard, never a
+// re-render), after the unlock's first sidebar sync from the broker — it mints
+// the running projects' rows — open what Settings → General → "After
+// unlocking, show" names, unless the operator opened a project or a page
+// meanwhile or the vault was locked again. A project opens only when its row
+// exists and it is not in the Stopped fold; otherwise the welcome page stays.
+// Pages go through their normal open functions, which handle their own
+// sign-in.
+function landAfterUnlock(vault, armedSeq) {
+    if (!state.vault || state.vault !== vault || navOpenSeq !== armedSeq || state.hostPage) return;
+    const choice = unlockLanding();
+    if (choice === "last-project") {
+        const name = readLastProject();
+        if (!name || (state.stoppedProjects || []).includes(name)) return;
+        if (!state.vault.projects.some((p) => p.name === name)) return;
+        activateProject(name);
+    } else if (choice === "services") {
+        openServices();
+    } else if (choice === "host") {
+        openHost();
+    } else if (choice === "search") {
+        openSearchPage();
+    } else if (choice === "gitea" || choice === "aldine" || choice === "research") {
+        openHostPage(choice);
     }
 }
 
@@ -2318,7 +2434,13 @@ function updateMobileKeybar() {
 // (the strip order is unchanged; only where the page lands moves off the
 // editor). Never null when `visible` is non-empty. The three auto-activation
 // sites use it on desktop and mobileLandingService on mobile.
+// Settings → General → "Open a project on: Its editor" puts the project's
+// editor (the code-server tab) first when it is a visible tab.
 function desktopLandingService(visible, enabled) {
+    if (projectLanding() === "editor" && visible.includes("code-server")
+            && enabled["code-server"]) {
+        return "code-server";
+    }
     const isCli = (id) => !!enabled[id] && surfaceOf(id, enabled[id]) === "cli";
     if (visible.includes("supervisor") && isCli("supervisor")) return "supervisor";
     return visible.find(isCli) || visible[0];
@@ -2702,6 +2824,7 @@ function rerenderView(view) {
 // The page opens on the tab it was left on in this browser (hostTabRemembered),
 // or on `tab` when a link elsewhere names one.
 function openHostPage(page, tab) {
+    navOpenSeq += 1;     // the after-unlock landing gives way (landAfterUnlock)
     if (state.hostPage === page) return leaveHostView();
     const cfg = HOST_PAGES[page];
     if (cfg) cfg.set(tab && hostTabKeys(page).includes(tab) ? tab : hostTabRemembered(page));
@@ -2847,11 +2970,12 @@ function renderHostInto(view) {
 // Settings (a floating box): the local UI settings, all kept in this browser,
 // in sections down the left (one shown at a time; a row along the top on a
 // phone), the ⚙ window's layout: Appearance (interface + terminal theme,
-// layout, editor zoom), Terminal (CLI width + font size) and Sidebar (the
-// service entries and the CPU/RAM bars). They apply at once against the page
-// behind the box; the font size goes through the deferred syncTermFontSize
-// like every other site. The box opens on Appearance; which section was
-// picked is not remembered.
+// layout, editor zoom), Terminal (CLI width + font size, font, cursor,
+// scrollback, copy-on-select), Sidebar (the service entries and the CPU/RAM
+// bars) and General (groups under headings: Projects). They apply at once
+// against the page behind the box; the font size and family go through the
+// deferred syncTermFontSize like every other site. The box opens on
+// Appearance; which section was picked is not remembered.
 function renderSettingsInto(view) {
     view.innerHTML = "";
     const tabs = el("div", { class: "config-tabs", role: "tablist" });
@@ -2885,7 +3009,9 @@ function renderSettingsInto(view) {
     const terminal = pane("Terminal", "terminal");
     terminal.appendChild(field("CLI width", makeCliWidthSelector()));
     terminal.appendChild(field("CLI font size", makeTermFontSizeSelector()));
+    appendTerminalSettings(terminal);
     appendSidebarSettings(pane("Sidebar", "sidebar"));
+    appendGeneralSettings(pane("General", "general"));
     select("appearance");
     view.appendChild(el("div", { class: "config-layout" }, [tabs, panes]));
 }
@@ -2920,6 +3046,54 @@ function appendSidebarSettings(pane) {
             stats, el("span", {}, ["Show the CPU and memory bars"])]),
         el("div", { class: "config-hint" }, [HOST_STATS_HINT]),
     ]));
+}
+
+// ---- Settings → General -------------------------------------------------------
+// Groups under a heading each (.config-group-h; the first has no rule above
+// it). Projects: where a project lands, and what the page shows after an
+// unlock. A later group appends its own heading and sections after these.
+
+const PROJECT_LANDING_HINT =
+    "Where a project opens the first time you open it after loading the page. Later, "
+    + "until the page is reloaded, it returns to the tab you left it on, as today.";
+const UNLOCK_LANDING_HINT =
+    "What the page opens on when you unlock it. A page whose entry is not in the sidebar "
+    + "can still be chosen; a project that is gone or stopped falls back to the welcome page.";
+
+// "editor" or "" (the terminal, the default).
+function projectLanding() {
+    return readLocal(PROJECT_LANDING_KEY) === "editor" ? "editor" : "";
+}
+
+function setProjectLanding(v) {
+    writeLocal(PROJECT_LANDING_KEY, v === "editor" ? "editor" : null);
+}
+
+// One of UNLOCK_LANDINGS' keys; "" (the welcome page) for anything else.
+function unlockLanding() {
+    const v = readLocal(UNLOCK_LANDING_KEY);
+    return v && UNLOCK_LANDINGS.some(([k]) => k === v) ? v : "";
+}
+
+function setUnlockLanding(v) {
+    writeLocal(UNLOCK_LANDING_KEY, v && UNLOCK_LANDINGS.some(([k]) => k === v) ? v : null);
+}
+
+function appendGeneralSettings(pane) {
+    const section = (children) => pane.appendChild(el("div", { class: "config-section" }, children));
+    const label = (text) => el("div", { class: "config-section-label" }, [text]);
+
+    pane.appendChild(el("div", { class: "config-group-h" }, ["Projects"]));
+    const landing = makeChoiceSelect(
+        [["", "Its terminal (default)"], ["editor", "Its editor"]],
+        projectLanding(), (v) => setProjectLanding(v));
+    landing.className = "config-project-landing";
+    section([label("Open a project on"), landing,
+             el("div", { class: "config-hint" }, [PROJECT_LANDING_HINT])]);
+    const unlock = makeChoiceSelect(UNLOCK_LANDINGS, unlockLanding(), (v) => setUnlockLanding(v));
+    unlock.className = "config-unlock-landing";
+    section([label("After unlocking, show"), unlock,
+             el("div", { class: "config-hint" }, [UNLOCK_LANDING_HINT])]);
 }
 
 // One row of the service entries: handle, tick, icon, name; dimmed when off.
@@ -16332,6 +16506,7 @@ function mgmtDestroyDialog(view, name, fromGear) {
             delete projectUiMap()[name];
             pruneProjectOrder(name);
             pruneArmedProject(name);
+            pruneLastProject(name);
             // A destroyed stopped project leaves the rail's fold at once.
             state.stoppedProjects = (state.stoppedProjects || []).filter((n) => n !== name);
             // and its badge label, so a reused name never shows the old workflow
@@ -18331,6 +18506,9 @@ function setTermFontSize(v) {
 // scheduleColumnRefit loop, the activateService fast path, and the mobile
 // drawer-close refit (the one leave-Settings route that bypasses the other
 // two).
+// The font family (Settings → Terminal → Font) changes cell metrics exactly
+// like the size, so it rides the same guard: this is also the sole live
+// writer of options.fontFamily.
 function syncTermFontSize(t) {
     if (!t || !t.term || !t.container) return;
     if (t.container.classList.contains("hidden")) return;
@@ -18338,6 +18516,165 @@ function syncTermFontSize(t) {
     if (t.term.options.fontSize !== state.termFontSize) {
         t.term.options.fontSize = state.termFontSize;
     }
+    const family = termFontStack(state.termFontFamily);
+    if (t.term.options.fontFamily !== family) {
+        t.term.options.fontFamily = family;
+    }
+}
+
+// ---- Settings → Terminal: font, cursor, scrollback, copy-on-select ----------
+// Every read and write of the stored value is in try/catch (a browser that
+// refuses storage keeps the choice for this page only), and a stored value
+// that is not one of the choices reads as the default.
+
+function readLocal(key) {
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+
+// null removes the key (the setting is back at its default).
+function writeLocal(key, value) {
+    try {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+    } catch (e) { /* not kept past a reload */ }
+}
+
+// The CSS font-family for a TERM_FONTS name ("" = the system stack alone).
+function termFontStack(name) {
+    return TERM_FONTS.includes(name) ? `"${name}", ${TERM_FONT_STACK}` : TERM_FONT_STACK;
+}
+
+function loadTermFontFamily() {
+    const v = readLocal(TERM_FONT_FAMILY_KEY);
+    return TERM_FONTS.includes(v) ? v : "";
+}
+
+function loadTermCursorStyle() {
+    const v = readLocal(TERM_CURSOR_STYLE_KEY);
+    return TERM_CURSOR_STYLES.some(([k]) => k === v) ? v : TERM_CURSOR_STYLE_DEFAULT;
+}
+
+function loadTermCursorBlink() {
+    return readLocal(TERM_CURSOR_BLINK_KEY) !== "off";
+}
+
+function loadTermScrollback() {
+    const raw = readLocal(TERM_SCROLLBACK_KEY);
+    const v = /^[0-9]+$/.test(raw || "") ? parseInt(raw, 10) : NaN;
+    return TERM_SCROLLBACKS.includes(v) ? v : TERM_SCROLLBACK_DEFAULT;
+}
+
+function loadTermCopyOnSelect() {
+    const v = readLocal(TERM_COPY_ON_SELECT_KEY);
+    if (v === "on") return true;
+    if (v === "off") return false;
+    return TERM_COPY_ON_SELECT_DEFAULT;
+}
+
+// DEFER-APPLY, as setTermFontSize: store + persist + refit only; the family
+// reaches each open terminal through syncTermFontSize when its pane shows.
+function setTermFontFamily(name) {
+    state.termFontFamily = TERM_FONTS.includes(name) ? name : "";
+    writeLocal(TERM_FONT_FAMILY_KEY, state.termFontFamily || null);
+    scheduleColumnRefit();
+}
+
+// Cursor style, blink and scrollback leave the cell metrics alone, so they go
+// to every open terminal at once, hidden or not.
+function applyTermLiveOptions() {
+    for (const t of Object.values(state.terminals)) {
+        if (!t || !t.term) continue;
+        try {
+            t.term.options.cursorStyle = state.termCursorStyle;
+            t.term.options.cursorBlink = state.termCursorBlink;
+            t.term.options.scrollback = state.termScrollback;
+        } catch (_) { /* a disposed terminal */ }
+    }
+}
+
+function setTermCursorStyle(v) {
+    state.termCursorStyle = TERM_CURSOR_STYLES.some(([k]) => k === v) ? v : TERM_CURSOR_STYLE_DEFAULT;
+    writeLocal(TERM_CURSOR_STYLE_KEY,
+               state.termCursorStyle === TERM_CURSOR_STYLE_DEFAULT ? null : state.termCursorStyle);
+    applyTermLiveOptions();
+}
+
+function setTermCursorBlink(on) {
+    state.termCursorBlink = !!on;
+    writeLocal(TERM_CURSOR_BLINK_KEY, on ? null : "off");
+    applyTermLiveOptions();
+}
+
+function setTermScrollback(v) {
+    state.termScrollback = TERM_SCROLLBACKS.includes(v) ? v : TERM_SCROLLBACK_DEFAULT;
+    writeLocal(TERM_SCROLLBACK_KEY,
+               state.termScrollback === TERM_SCROLLBACK_DEFAULT ? null : String(state.termScrollback));
+    applyTermLiveOptions();
+}
+
+// Read by every terminal's selection handler at the moment of the selection,
+// so a change reaches open terminals with nothing to re-wire.
+function setTermCopyOnSelect(on) {
+    state.termCopyOnSelect = !!on;
+    writeLocal(TERM_COPY_ON_SELECT_KEY, on ? "on" : "off");
+}
+
+const TERM_FONT_HINT = "A font this computer does not have falls back to the system monospace.";
+const TERM_SCROLLBACK_HINT =
+    "How far back a terminal tab can scroll. More lines use more of this browser's "
+    + "memory per open terminal.";
+const TERM_COPY_ON_SELECT_HINT =
+    "Selecting text in a terminal copies it to the clipboard, without Ctrl+C.";
+
+// A <select> over [value, label] pairs with `current` selected.
+function makeChoiceSelect(choices, current, onPick) {
+    const sel = document.createElement("select");
+    for (const [value, label] of choices) {
+        const opt = document.createElement("option");
+        opt.value = value;
+        opt.textContent = label;
+        if (value === current) opt.selected = true;
+        sel.appendChild(opt);
+    }
+    sel.onchange = () => onPick(sel.value);
+    return sel;
+}
+
+// Settings → Terminal's four additions, below the CLI width and font size.
+// No .field around them: its label and input rules would bend the ticks.
+function appendTerminalSettings(pane) {
+    const section = (children) => pane.appendChild(el("div", { class: "config-section" }, children));
+    const label = (text) => el("div", { class: "config-section-label" }, [text]);
+
+    const font = makeChoiceSelect(
+        [["", "System monospace (default)"], ...TERM_FONTS.map((n) => [n, n])],
+        state.termFontFamily, (v) => setTermFontFamily(v));
+    font.className = "config-term-font";
+    section([label("Font"), font, el("div", { class: "config-hint" }, [TERM_FONT_HINT])]);
+
+    const cursor = makeChoiceSelect(
+        TERM_CURSOR_STYLES.map(([k, l]) => [k, k === TERM_CURSOR_STYLE_DEFAULT ? `${l} (default)` : l]),
+        state.termCursorStyle, (v) => setTermCursorStyle(v));
+    cursor.className = "config-term-cursor";
+    const blink = el("input", { type: "checkbox", class: "config-term-blink" });
+    blink.checked = state.termCursorBlink;
+    blink.onchange = () => setTermCursorBlink(blink.checked);
+    section([label("Cursor"), el("div", { class: "config-inline" }, [
+        cursor, el("label", { class: "config-check" }, [blink, el("span", {}, ["Blink"])]),
+    ])]);
+
+    const scroll = makeChoiceSelect(
+        TERM_SCROLLBACKS.map((n) => [String(n), `${n.toLocaleString("en-US")} lines`
+                                                 + (n === TERM_SCROLLBACK_DEFAULT ? " (default)" : "")]),
+        String(state.termScrollback), (v) => setTermScrollback(parseInt(v, 10)));
+    scroll.className = "config-term-scrollback";
+    section([label("Scrollback"), scroll, el("div", { class: "config-hint" }, [TERM_SCROLLBACK_HINT])]);
+
+    const copy = el("input", { type: "checkbox", class: "config-term-copy" });
+    copy.checked = state.termCopyOnSelect;
+    copy.onchange = () => setTermCopyOnSelect(copy.checked);
+    section([el("label", { class: "config-check" }, [copy, el("span", {}, ["Copy selected text"])]),
+             el("div", { class: "config-hint" }, [TERM_COPY_ON_SELECT_HINT])]);
 }
 
 function makeTermFontSizeSelector() {
@@ -18823,6 +19160,7 @@ function installColumnSplitterDrag(splitter, boundary) {
 // ---- project / service activation ------------------------------------------
 
 async function activateProject(name, opts) {
+    navOpenSeq += 1;     // the after-unlock landing gives way (landAfterUnlock)
     closeManagement();   // leaving the management view for a project tab
     document.querySelectorAll(".project-rail .project").forEach((r) => r.classList.remove("active"));
     const row = document.querySelector(`.project[data-name="${CSS.escape(name)}"]`);
@@ -18840,6 +19178,7 @@ async function activateProject(name, opts) {
     if (mobileModeActive()) setMobileProjectsView(false);
 
     state.activeProject = name;
+    noteLastProject(name);   // Settings → General → "The last project open"
     // What is on screen for THIS project before the reset below: a box change
     // re-activates the open project, whose columns must keep their detected
     // apps; a switch from another project has nothing of this one on screen.
@@ -20907,6 +21246,7 @@ function removeProjectFromSidebar(project) {
         delete projectUiMap()[name];
         pruneProjectOrder(name);
         pruneArmedProject(name);
+        pruneLastProject(name);
         try { await persistVault(); } catch (e) { /* best-effort, as destroy */ }
         refreshProjectRail();
         // Unconditional, and NOT gated on a host page being open: closeManagement
@@ -23337,12 +23677,15 @@ function openSshTerminal(project, serviceId, svc, paneId) {
     container.appendChild(pad);
     document.getElementById("terminal-area").appendChild(container);
 
+    // Every option from Settings → Terminal (the defaults are the values this
+    // constructor used to hard-code).
     const term = new Terminal({
-        cursorBlink: true,
-        fontFamily: "ui-monospace, Menlo, Consolas, monospace",
+        cursorBlink: state.termCursorBlink,
+        cursorStyle: state.termCursorStyle,
+        fontFamily: termFontStack(state.termFontFamily),
         fontSize: state.termFontSize,
         theme: currentXtermTheme(),
-        scrollback: 5000,
+        scrollback: state.termScrollback,
     });
     const fitAddon = new FitAddon.FitAddon();
     term.loadAddon(fitAddon);
@@ -23371,7 +23714,10 @@ function openSshTerminal(project, serviceId, svc, paneId) {
         }
         return true;
     });
+    // Settings → Terminal → Copy selected text, read at each selection; a
+    // clipboard refusal is ignored.
     term.onSelectionChange(() => {
+        if (!state.termCopyOnSelect) return;
         const sel = term.getSelection();
         if (sel) navigator.clipboard.writeText(sel).catch(() => {});
     });
@@ -23896,6 +24242,11 @@ window.addEventListener("DOMContentLoaded", () => {
     state.cliMaxWidth = loadCliMaxWidth();
     applyCliMaxWidthVar(state.cliMaxWidth);
     state.termFontSize = loadTermFontSize();
+    state.termFontFamily = loadTermFontFamily();
+    state.termCursorStyle = loadTermCursorStyle();
+    state.termCursorBlink = loadTermCursorBlink();
+    state.termScrollback = loadTermScrollback();
+    state.termCopyOnSelect = loadTermCopyOnSelect();
     // Mobile class before the first render — the unlock/setup cards are
     // already styled by the html.mobile scope.
     applyMobileClass();

@@ -1270,6 +1270,28 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     flex-direction: column;
     overflow: hidden;
 }
+/* Settings → General's group headings (the mock's sizes): a bold title, and
+   from the second group on a rule above it. */
+.float-settings .config-group-h {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg-base);
+    margin: 22px 0 10px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+}
+.float-settings .config-group-h:first-child {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+}
+/* Settings → Terminal's Cursor: the select with its Blink tick beside it. */
+.float-settings .config-inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
 /* Settings → Sidebar's service entries: one row per service (drag handle,
    tick, icon, name), dimmed while unticked. The list is the drop caret's
    positioning box. Its width (360px, the mock's) keeps a row's tick close
