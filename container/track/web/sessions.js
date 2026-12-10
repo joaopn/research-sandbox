@@ -1,6 +1,8 @@
-/* sessions.js: the Sessions tab of the Research page. A list of every session, newest first; a click opens a
-   session's whole record, as the tracking service reads it from the runtime's own file or from the record it saved
-   (api/session/<id>); a helper the session started opens its own record the same way.
+/* sessions.js: the Sessions tab of the Research page. A list of every session, newest first, but the empty ones
+   (DB.empty: a session that ended with nothing said, asked or recorded, as a sign-in leaves; its address shows no
+   record either); a click opens a session's whole record, as the tracking service reads it from the runtime's own
+   file or from the record it saved (api/session/<id>); a helper the session started opens its own record the same
+   way.
 
    The list: one line per session: what it was asked (the first line of its brief; a session that was asked nothing
    yet is named by its runtime and when it started), its runtime, when it ran, its state, its last message (two
@@ -44,7 +46,7 @@
 
   /* ---------- the facts of a worker (RECORD's) ---------- */
   var label = RECORD.label, ran = RECORD.ran, stateHTML = RECORD.stateHTML, oneLine = RECORD.oneLine;
-  function isSession(id) { var w = DB.worker(id); return !!w && w.mode === 'session'; }
+  function isSession(id) { var w = DB.worker(id); return !!w && w.mode === 'session' && !DB.empty(id); }
   function isHelperOf(h, s) { var w = DB.worker(h); return !!w && w.mode === 'subagent' && w.parent_id === s; }
 
   /* ---------- the left column: the filter by state ---------- */

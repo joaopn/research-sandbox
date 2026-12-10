@@ -9,7 +9,12 @@
    row whose key is held already replaces it, a new one is added; it returns {<table>: [keys of the rows added or
    changed]}, or null when nothing changed. Nothing here writes to the service.
    Lookups, for the views:
-     sessions()          the sessions' ids, newest first
+     sessions()          the sessions' ids, newest first, but the empty ones
+     empty(id)           whether a session is one in which nothing happened (Claude Code started only to sign in, then
+                         quit): it has ended, has no last message and an empty brief, and no event names it, as its
+                         actor or as its session, but a take (its start takes the project or a package by itself). The
+                         page leaves it out wherever it lists sessions: sessions(), workersIn(), the Agents level,
+                         universe()
      helpers(id)         the ids of the helpers a session started, in the order they started
      worker(id)          a worker's row, or null; work(id) a piece of work's row, or null
      name(id)            what the page calls a worker: what it was asked (its brief's first line); "You" for the user
@@ -39,7 +44,7 @@
      questions()         the questions' ids, oldest first; findingsOf(q, level) a question's findings (of a level)
      standing(id)        a finding's standing: withdrawn, not raised, checked, objected, being checked, not checked
      universe()          what the views list: every piece but the project, its packages and the tags, and every
-                         worker but the user
+                         worker but the user and the empty sessions
    The trees of the Graph (each read below is general; the trees are made of them):
      levels()            [[key, word]] of the three levels: agents, ontology, workflow
      treeFor(level)      the level's root node; a node is {key, ref, nk, level, kids(), label, n, xref, cont} (below)
@@ -118,9 +123,22 @@ var DB = (function () {
   function meta() { return D ? D.meta : {}; }
 
   /* ---------- workers ---------- */
+  var TOOK = 'took';   // the verb of a take (the service's TOOK): a session's start writes one by itself
+  /* the workers an event other than a take names, as its actor or as its session (a helper's records name its session) */
+  function acted() {
+    return ememo('acted', function () {
+      var o = Object.create(null);
+      D.event.forEach(function (e) { if (e.verb === TOOK) return; o[e.actor_id] = 1; if (e.session_id) o[e.session_id] = 1; });
+      return o;
+    });
+  }
+  function empty(id) {
+    var w = worker(id);
+    return !!w && w.mode === 'session' && !!w.ended_at && !w.last_message && !String(w.brief || '').trim() && !acted()[id];
+  }
   function sessions() {
     return memo('sessions', function () {
-      return D.worker.filter(function (w) { return w.mode === 'session'; })
+      return D.worker.filter(function (w) { return w.mode === 'session' && !empty(w.id); })
         .sort(function (a, b) { return cmp(b.started_at, a.started_at) || cmp(b.id, a.id); })
         .map(function (w) { return w.id; });
     });
@@ -273,16 +291,17 @@ var DB = (function () {
     return memo('universe', function () {
       var me = meta().researcher_id;
       return D.work.filter(function (p) { return p.type !== 'scope' && p.type !== 'tag'; }).map(function (p) { return p.id; })
-        .concat(D.worker.filter(function (w) { return w.id !== me && w.mode !== 'researcher'; }).map(function (w) { return w.id; }));
+        .concat(D.worker.filter(function (w) { return w.id !== me && w.mode !== 'researcher' && !empty(w.id); }).map(function (w) { return w.id; }));
     });
   }
 
   /* ---------- the three trees of the Graph ----------
      The project is the scope row meta names; a package is a scope of kind "package" whose own package column names
      the scope it belongs to (the project): packages have no parent column. A session is in every package it took
-     (its `took` events); a helper, a check's run and a registered job are in the package their row names. A planning
-     session is a session that recorded packages; a session hangs under the planning session that recorded a package
-     it took, and otherwise under the worker its row names as its parent (the user). */
+     (its `took` events), an empty one (empty) in none and nowhere in the Agents level; a helper, a check's run and a
+     registered job are in the package their row names. A planning session is a session that recorded packages; a
+     session hangs under the planning session that recorded a package it took, and otherwise under the worker its row
+     names as its parent (the user). */
   var PACKAGE = 'package';
   function treeIndex() {   // what depends on the rows: worked out once per version of the record
     return memo('tree', function () {
@@ -321,11 +340,11 @@ var DB = (function () {
   function findingsUnder(q, lvl) { return (treeIndex().fs[q] || []).filter(function (f) { return (lvl === 'major') === (level(f) === 'major'); }); }
   function madeBy(wid, type) { return (eventTrees().made[wid] || []).filter(function (id) { var p = work(id); return p && (!type || p.type === type); }); }
   function took(sid) { return eventTrees().took[sid] || []; }   // the packages (or the project) a session took, in the order it first took each
-  /* the workers of a package, in the order they started: the sessions that took it, and the helpers, runs and jobs
-     whose row names it */
+  /* the workers of a package, in the order they started: the sessions that took it (but the empty ones), and the
+     helpers, runs and jobs whose row names it */
   function workersIn(scope) {
     return memo('wi|' + scope, function () {
-      var ss = (eventTrees().takers[scope] || []).filter(function (s) { return worker(s) && worker(s).mode === 'session'; });
+      var ss = (eventTrees().takers[scope] || []).filter(function (s) { return worker(s) && worker(s).mode === 'session' && !empty(s); });
       return byTime(ss.concat(treeIndex().inPkg[scope] || []));
     });
   }
@@ -455,7 +474,7 @@ var DB = (function () {
 
   return { TABLES: TABLES, load: load, fold: fold, loaded: function () { return !!D; }, version: function () { return VER; },
     rows: rows, worker: worker, work: work, meta: meta, point: function () { return meta().point; }, now: function () { return meta().now; },
-    researcher: function () { return meta().researcher_id; }, sessions: sessions, helpers: helpers, name: name, kind: kind, runtimeName: runtimeName, byHandle: byHandle,
+    researcher: function () { return meta().researcher_id; }, sessions: sessions, empty: empty, helpers: helpers, name: name, kind: kind, runtimeName: runtimeName, byHandle: byHandle,
     row: row, type: type, state: state, data: data, level: level, when: when, scopeOf: scopeOf, questionOf: questionOf, sessionOf: sessionOf,
     events: events, eventsOf: eventsOf, rec: rec, actor: actor, links: links, linksTo: linksTo, targets: targets, sources: sources, tags: tags,
     figure: figure, checks: checks, typeInfo: typeInfo, readsBack: readsBack, root: root, packages: packages, questions: questions,

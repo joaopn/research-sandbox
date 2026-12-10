@@ -117,10 +117,11 @@ var GRAPH = (function () {
     return EV;
   }
   /* the columns of the workers the trees and the boxes read; not seen_event (a session's mark of what it has seen moves
-     at each of its calls), nor its last message, its end or its data */
+     at each of its calls), nor its last message, its end or its data: of those, only whether a session is empty
+     (DB.empty), which leaves it out of the trees */
   var WCOLS = ['id', 'mode', 'state', 'parent_id', 'scope_id', 'holds_id', 'continues_id', 'kind', 'brief', 'name'];
   function workersSig() {
-    if (WS.ver !== DB.version()) WS = { ver: DB.version(), sig: DB.rows('worker').map(function (w) { return WCOLS.map(function (c) { return w[c] === null || w[c] === undefined ? '' : String(w[c]); }).join('\u0001'); }).join('\u0002') };
+    if (WS.ver !== DB.version()) WS = { ver: DB.version(), sig: DB.rows('worker').map(function (w) { return WCOLS.map(function (c) { return w[c] === null || w[c] === undefined ? '' : String(w[c]); }).join('\u0001') + (DB.empty(w.id) ? '\u0001empty' : ''); }).join('\u0002') };
     return WS.sig;
   }
   /* with a filter set, the newest event of all: a tag or a note can change what matches, and the dimming is kept on the

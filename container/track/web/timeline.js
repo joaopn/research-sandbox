@@ -1,5 +1,6 @@
 /* timeline.js: the Timeline tab of the Research page. Everything the record holds, newest first, under a header per
-   day: one line per action (lines(), below), saying who did what to which piece, in words (CONTENT.actionHTML); a line
+   day, but what an empty session did (DB.empty: a sign-in, whose start took the project or a package by itself, is
+   shown nowhere on the page, its take here neither): one line per action (lines(), below), saying who did what to which piece, in words (CONTENT.actionHTML); a line
    opens in place to its piece's card (CONTENT.card). Above the lines a chart of how much happened on each day (from
    the first event's day to the record's now) and in each hour of the focus day, stacked by group, with its legend; a
    day's bar makes it the focus and picks it in the filter's dates (the range grows to it, or is dropped when it
@@ -53,12 +54,37 @@
 
   var UI = { focus: '', open: {}, folds: {}, win: WIN, stamp: -1 };
 
-  /* ---------- what depends on the events alone: kept while they are the same ---------- */
+  /* ---------- the events of the empty sessions, left out ----------
+     Which sessions are empty can change with a worker's row alone (a last message kept after its end, a session
+     started again), so it is worked out again whenever the record's version moves; `sig` names them, and every key
+     below that depends on the events holds it. */
+  var HID = { ver: -1, sig: '', set: null };
+  function hidden() {
+    if (HID.ver !== DB.version()) {
+      var ids = DB.rows('worker').filter(function (w) { return DB.empty(w.id); }).map(function (w) { return w.id; }), set = Object.create(null);
+      ids.forEach(function (id) { set[id] = 1; });
+      HID = { ver: DB.version(), sig: ids.join('\u0001'), set: set };
+    }
+    return HID;
+  }
+  function shown(e) { return !hidden().set[e.actor_id]; }
+  /* FILTER.events(skip) without the empty sessions' events, kept while those and the hidden sessions are the same */
+  var KE = {};
+  function kept(skip) {
+    var src = FILTER.events(skip), sig = hidden().sig, k = KE[skip || ''];
+    if (!sig) return src;
+    if (k && k.src === src && k.sig === sig) return k.v;
+    KE[skip || ''] = k = { src: src, sig: sig, v: src.filter(shown) };
+    return k.v;
+  }
+
+  /* ---------- what depends on the events alone: kept while they and the hidden sessions are the same ---------- */
   var E = null;
   function base() {
-    var evs = DB.events();
-    if (E && E.evs === evs) return E;
-    E = { evs: evs, days: [], at: {}, group: {} };
+    var all = DB.events(), sig = hidden().sig;
+    if (E && E.all === all && E.sig === sig) return E;
+    var evs = sig ? all.filter(shown) : all;
+    E = { all: all, sig: sig, evs: evs, days: [], at: {}, group: {} };
     if (!evs.length) return E;
     evs.forEach(function (e) { E.group[e.id] = grp(e); });
     return E;
@@ -80,12 +106,12 @@
   var CC = { key: '', v: null };
   function counts() {   // per day and per hour of the focus day, by group: the filter's events without its dates
     // with a filter set, which events pass can change with a worker's row alone (its kind, for "Who"): the record's version is in the key then
-    var fk = focus(), k = FILTER.stamp() + '|' + fk + '|' + base().evs.length + '|' + days().length + '|' + (FILTER.isEmpty() ? '' : DB.version());
+    var fk = focus(), k = FILTER.stamp() + '|' + fk + '|' + base().evs.length + '|' + base().sig + '|' + days().length + '|' + (FILTER.isEmpty() ? '' : DB.version());
     if (CC.key === k) return CC.v;
     var ds = days(), b = base(), dc = [], hc = [], i;
     for (i = 0; i < ds.length; i++) dc.push({});
     for (i = 0; i < HOURS; i++) hc.push({});
-    FILTER.events('date').forEach(function (e) {
+    kept('date').forEach(function (e) {
       var d = FILTER.dayOf(e), di = b.at[d], g = b.group[e.id];
       if (di !== undefined) dc[di][g] = (dc[di][g] || 0) + 1;
       if (d === fk) { var hh = new Date(e.at).getHours(); hc[hh][g] = (hc[hh][g] || 0) + 1; }
@@ -136,11 +162,11 @@
   /* ---------- the lines ---------- */
   var LC = { key: '', v: null };
   function shownLines() {   // the lines with the events the filter keeps, newest first; a line with none of them is not shown
-    var b = base(), k = b.evs.length + '|' + FILTER.stamp() + '|' + (FILTER.isEmpty() ? '' : DB.version());   // as for the chart's counts
+    var b = base(), k = b.evs.length + '|' + b.sig + '|' + FILTER.stamp() + '|' + (FILTER.isEmpty() ? '' : DB.version());   // as for the chart's counts
     if (LC.key === k) return LC.v;
     if (!b.lines) b.lines = lines(b.evs);
     var out = [], keep = null, i;
-    if (!FILTER.isEmpty()) { keep = Object.create(null); FILTER.events().forEach(function (e) { keep[e.id] = 1; }); }
+    if (!FILTER.isEmpty()) { keep = Object.create(null); kept().forEach(function (e) { keep[e.id] = 1; }); }
     for (i = b.lines.length - 1; i >= 0; i--) {
       var l = keep ? b.lines[i].filter(function (e) { return keep[e.id]; }) : b.lines[i];
       if (l.length) out.push(l);
@@ -156,7 +182,7 @@
     return h + '</div>';
   }
   function streamHTML() {
-    var ls = shownLines(), n = FILTER.events().length, win = UI.win;
+    var ls = shownLines(), n = kept().length, win = UI.win;
     var h = '<div class="tl-count">' + n + (n === 1 ? ' event' : ' events') + (ls.length !== n ? ' in ' + ls.length + (ls.length === 1 ? ' line' : ' lines') : '') + ', newest first</div><div class="tl-stream" data-count="' + ls.length + '">';
     if (!ls.length) return h + '<div class="empty">Nothing in this range matches the filter.</div></div>';
     var lastDay = '';

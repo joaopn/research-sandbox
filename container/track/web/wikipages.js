@@ -138,6 +138,9 @@ var WPAGES = (function () {
   function lack(words) { return '<p class="lack">' + esc(words) + '</p>'; }
   function q(h) { return '<span class="q">' + h + '</span>'; }
   function str(v) { return typeof v === 'string' ? v : ''; }
+  /* a charter's first paragraph, as a package's line shows it: without the marks of a markdown heading it opens with
+     (the #s and the space after them), which the line would show as they are */
+  function firstPara(charter) { return (str(charter).split(/\n\s*\n/)[0] || '').replace(/^#+[ \t]+/, ''); }
   function standing(id) { return C.standingHTML(id); }
   function item(id, extra) { return '<li>' + link(id) + ' ' + q(esc(whatIs(id))) + (extra || '') + '</li>'; }
   function only(ids) { var seen = Object.create(null); return ids.filter(function (x) { if (seen[x] || !DB.work(x)) return false; seen[x] = 1; return true; }); }
@@ -256,7 +259,7 @@ var WPAGES = (function () {
     var cr = PANE.currentReport(id), secs = [sec('Charter', d.charter ? txt(d.charter) : '')];
     secs.push(sec('Report', cr ? '<p class="headline">' + C.names(esc(str(DB.data(cr).headline) || DB.name(cr)), false, UI) + '</p>' + txt(str(DB.data(cr).context)) + '<p class="more">' + link(cr, 'Read the report') + '</p>' : lack('No report yet.')));
     secs.push(sec('Packages', ks.length ? windowed(win, 'pkgs', ks, function (k) {
-      return '<div class="inplace"><div class="iph">' + link(k) + ' ' + q(esc(DB.state(k))) + '</div>' + txt(str(DB.data(k).charter).split(/\n\s*\n/)[0] || '') + '</div>';
+      return '<div class="inplace"><div class="iph">' + link(k) + ' ' + q(esc(DB.state(k))) + '</div>' + txt(firstPara(DB.data(k).charter)) + '</div>';
     }, '', '') : ''));
     secs.push(sec('Questions', qs.length ? windowed(win, 'qs', qs, function (x) {
       var qma = DB.findingsOf(x, 'major'), qmi = DB.findingsOf(x, 'minor');
