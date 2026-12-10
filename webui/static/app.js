@@ -9407,27 +9407,39 @@ async function aldineOpen(view, errEl) {
 }
 
 // ---- the Research page (Services → Research) --------------------------------
-// Every lab project's Research view, whether the project runs or not. A bar
-// holds a dropdown of the lab projects (the broker's project list, kept to
-// those whose record says `tracking: true`), each with Running or Stopped,
-// and the picked project's badge; the picked project's view sits in a frame
-// under it. The view is the project's own Research tab
-// address (its session minted here from the Management session), so it and
-// the project's tab share the page's state. A stopped project's record is
+// Every lab project's Research view, whether the project runs or not. The page
+// opens on a project: the one picked before while it is still listed, else the
+// first running lab project by name, else the first by name. Its view fills
+// the page, and the view itself draws the dropdown of the lab projects (the
+// broker's project list, kept to those whose record says `tracking: true`),
+// each with Running or Stopped, first at the right of its own bar: this page
+// sends it the list (researchSendList) and shows the project it picks
+// (onResearchMessage, the word "pick"). The view is the project's own Research
+// tab address (its session minted here from the Management session), so it
+// and the project's tab share the page's state. A stopped project's record is
 // read by a reader the broker starts on this page's ask: when the project is
-// picked, and at each look at the list that finds it stopped. The list is
+// shown, and at each look at the list that finds it stopped. The list is
 // looked at on open, on Refresh, and every SEARCH_LIST_POLL_MS while it is
 // shown, so a project stopped while its view is open gets its reader and the
 // view's next look shows Stopped. A reader the broker could not start is not
 // asked for again by the looks (the broker answers one call at a time, and a
-// failing start holds it for every page): the line under the bar says so,
-// and Refresh, a pick or a change of the project's state asks again. The
-// view gets no offer from this page
-// (sendResearchOffer reaches only a project's own tab, and
-// onResearchMessage ignores every word while a host page is open), so its
-// Terminal and Editor buttons are absent. Starting and stopping a project
-// stay the sidebar's.
+// failing start holds it for every page): the page's line says so, and
+// Refresh, a pick or a change of the project's state asks again. When no view
+// can be shown the page says why in a line; it draws its own small bar above
+// that line only when the user can do something there: Refresh when the
+// project list could not be read, the dropdown and Refresh when the shown
+// project's reader or view could not be had (only Refresh while a view is
+// still shown). This page's offer to the view carries the project list and no
+// terminal or editor (sendResearchOffer reaches only a project's own tab), so
+// the view's Terminal and Editor buttons are absent. Starting and stopping a
+// project stay the sidebar's.
 let researchPicked = null;     // the name whose view is shown, or null
+// The Research page's mounted view, for onResearchMessage: {view, frame,
+// origin, list, key, latest} (`list`: the projects last sent to the frame,
+// `key` their names and states, `latest` the projects the last read found,
+// sent at the frame's next load), or null; set when the frame mounts,
+// cleared when the page is rendered again or its looks stop.
+let researchShown = null;
 const RESEARCH_HINT =
     "A lab project keeps a research record: its questions, findings, sessions " +
     "and checks. Its Research view shows it here while the project runs and " +
@@ -9435,41 +9447,44 @@ const RESEARCH_HINT =
     "saved at the stop, and offers nothing that acts on it: start the project " +
     "from the sidebar for that.";
 const RESEARCH_EMPTY_TEXT = "There is no lab project yet. New Project makes one.";
-const RESEARCH_PICK_TEXT = "Pick a project in the dropdown above to show its Research view.";
 const RESEARCH_RUNNING_TEXT = "Running";
 const RESEARCH_STOPPED_TEXT = "Stopped";
-// The dropdown's first option while no project is picked, and what joins an
-// option's name to its state ("lab-pi — Running").
-const RESEARCH_PICK_OPTION = "Pick a project…";
+// What joins an option's name to its state ("lab-pi — Running") in the
+// page's own dropdown; the view writes its options the same way.
 const RESEARCH_OPTION_JOIN = " — ";
 const RESEARCH_RETRY_TEXT = "Press Refresh to try again.";
 const RESEARCH_READER_ODD_TEXT = "The broker's answer about this project's record was not one the page knows.";
 
+// Services → Research, or the sidebar's Research page, is on screen.
+function researchPageShown() {
+    return state.hostPage === "research"
+        || (state.hostPage === "services" && servicesActiveTab === "research");
+}
+
 function renderResearchInto(view) {
     view.innerHTML = "";
-    const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
-    refresh.onclick = () => rerenderView(view);
-    const list = el("div", { class: "research-list" }, [
-        el("span", { class: "mgmt-loading" }, ["…"]),
-    ]);
-    const bar = el("div", { class: "mgmt-row mgmt-infra-row research-bar" }, [list, refresh]);
+    researchShown = null;
     const note = el("div", { class: "mgmt-empty research-note" });
     note.hidden = true;
     const below = el("div", { class: "mgmt-loading" }, ["Reading the lab projects…"]);
-    const body = el("div", { class: "research-body" }, [bar, note, below]);
+    const body = el("div", { class: "research-body" }, [note, below]);
     view.appendChild(body);
-    // What a render and its looks share. `listState`: what the list showed
-    // ("failed", "empty" or "some"; a look that reads otherwise re-renders).
-    // `noReader`: the mount stopped because the picked project's reader could
-    // not be had (a look that finds the project running mounts it; the looks
-    // do not ask again until Refresh, a pick or a change of state). `readerFailed`: the last ask for the picked project's reader
-    // failed, so the looks do not ask again. `lastRunning`: the picked
-    // project's state at the last look (a change asks again). `asking`: a
-    // reader ask is under way. `readerNote`: the line under the bar is a
+    // What a render and its looks share. `bar`/`list`: the page's own bar and
+    // its left part, once drawn (researchBar). `shown`: the mounted view
+    // (researchShown's value), once the frame is mounted. `listState`: what
+    // the list showed ("failed", "empty" or "some"; a look that reads
+    // otherwise re-renders). `noReader`: the mount stopped because the picked
+    // project's reader could not be had (a look that finds the project
+    // running mounts it; the looks do not ask again until Refresh, a pick or
+    // a change of state). `readerFailed`: the last ask for the picked
+    // project's reader failed, so the looks do not ask again. `lastRunning`:
+    // the picked project's state at the last look (a change asks again).
+    // `asking`: a reader ask is under way. `readerNote`: the page's line is a
     // reader ask's.
     mountResearchView(view, {
-        body, list, note, below, listState: null, noReader: false,
-        readerFailed: false, lastRunning: null, asking: false, readerNote: false,
+        body, bar: null, list: null, shown: null, note, below, listState: null,
+        noReader: false, readerFailed: false, lastRunning: null, asking: false,
+        readerNote: false,
     });   // async, own fetch path
 }
 
@@ -9501,21 +9516,58 @@ async function researchLabProjects() {
     return { projects };
 }
 
-// The bar's dropdown of the lab projects, each option "<name> — <state>",
-// with "Pick a project…" first while none is picked, and beside it the picked
-// project's Running or Stopped badge. Choosing a project re-renders the page
-// on it. A look repaints it without disturbing a dropdown the user has open
-// or just changed: nothing is touched when the names and states are the same,
-// a change of state only relabels the options, and only a change of names
+// The page's own small bar, above its line: drawn only when no view can be
+// shown or a reader ask failed (see the top of this section), never twice.
+// Its left part takes what paintResearchList or the mount puts there; Refresh
+// renders the page again.
+function researchBar(view, parts) {
+    if (parts.bar) return;
+    const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
+    refresh.onclick = () => rerenderView(view);
+    parts.list = el("div", { class: "research-list" });
+    parts.bar = el("div", { class: "mgmt-row mgmt-infra-row research-bar" }, [parts.list, refresh]);
+    parts.body.prepend(parts.bar);
+}
+
+// The names and states of `projects`, to tell a changed list from the same.
+function researchListKey(projects) {
+    return JSON.stringify(projects.map((p) => [p.name, p.running]));
+}
+
+// Send the view the lab projects and the one it shows, at the frame's own
+// address only (never throws). What was sent is what a "pick" is checked
+// against.
+function researchSendList(shown, projects) {
+    shown.list = projects;
+    shown.key = researchListKey(projects);
+    const w = shown.frame.contentWindow;
+    if (!w) return;
+    const offer = {
+        rs: "webui", v: 1, terminal: null, editor: null,
+        projects: {
+            list: projects.map((p) => ({ name: p.name, running: p.running })),
+            picked: researchPicked,
+        },
+    };
+    try { w.postMessage(offer, shown.origin); } catch (_) {}
+}
+
+// Show the lab projects where the page shows them now. While a view is shown:
+// sent to it, only when a name or a state changed since the last offer. Else,
+// in the page's bar while it is drawn: a dropdown, each option "<name> —
+// <state>", the shown project chosen; choosing another renders the page on it.
+// A look repaints the dropdown without disturbing one the user has open or
+// just changed: nothing is touched when the names and states are the same, a
+// change of state only relabels the options, and only a change of names
 // builds them again; the selection is kept and the focus never moved.
 function paintResearchList(view, parts, projects) {
-    if (!projects.length) {
-        parts.list.replaceChildren();
-        parts.select = null;
-        parts.listKey = null;
+    if (parts.shown) {
+        parts.shown.latest = projects;
+        if (researchListKey(projects) !== parts.shown.key) researchSendList(parts.shown, projects);
         return;
     }
-    const key = JSON.stringify(projects.map((p) => [p.name, p.running]));
+    if (!parts.list) return;
+    const key = researchListKey(projects);
     const names = JSON.stringify(projects.map((p) => p.name));
     const label = (p) => p.name + RESEARCH_OPTION_JOIN
         + (p.running ? RESEARCH_RUNNING_TEXT : RESEARCH_STOPPED_TEXT);
@@ -9531,40 +9583,40 @@ function paintResearchList(view, parts, projects) {
         parts.select = select;
         parts.listKey = null;
         parts.listNames = null;
-        parts.badge = el("span", { class: "type-badge research-state" });
-        parts.list.replaceChildren(select, parts.badge);
+        parts.list.replaceChildren(select);
     }
     if (parts.listKey === key) return;
     if (parts.listNames === names) {
-        const options = Array.from(select.options).filter((o) => o.value);
+        const options = Array.from(select.options);
         projects.forEach((p, i) => { options[i].textContent = label(p); });
     } else {
-        const options = projects.map((p) => el("option", { value: p.name }, [label(p)]));
-        if (!researchPicked) options.unshift(el("option", { value: "" }, [RESEARCH_PICK_OPTION]));
-        select.replaceChildren(...options);
+        select.replaceChildren(...projects.map((p) => el("option", { value: p.name }, [label(p)])));
         select.value = researchPicked || "";
     }
     parts.listKey = key;
     parts.listNames = names;
-    const picked = projects.find((p) => p.name === researchPicked);
-    parts.badge.className = "type-badge research-state"
-        + (picked ? (picked.running ? " research-running" : " research-stopped") : "");
-    parts.badge.textContent = picked
-        ? (picked.running ? RESEARCH_RUNNING_TEXT : RESEARCH_STOPPED_TEXT) : "";
 }
 
-// The line under the bar: `text`, or hidden when empty. `fromReader`: the
-// line is a reader ask's (a look that finds the project running clears it).
+// The page's line: `text`, or hidden when empty. `fromReader`: the line is a
+// reader ask's (a look that finds the project running clears it). Cleared
+// while a view is shown, the bar a reader ask's failure drew goes with it.
 function researchNote(parts, text, fromReader) {
     parts.note.textContent = text || "";
     parts.note.hidden = !text;
     parts.readerNote = !!(text && fromReader);
+    if (!text && parts.shown && parts.bar) {
+        parts.bar.remove();
+        parts.bar = null;
+        parts.list = null;
+        parts.select = null;
+    }
 }
 
 // Ask the broker for the reader of `name`'s stopped record. True: it runs
 // (its copy loaded, or refused with a sentence the view itself shows);
-// false: it could not be had, the line under the bar says why and that
-// Refresh tries again, and the looks stop asking (`readerFailed`); null: the
+// false: it could not be had, the page's line says why and that Refresh
+// (its bar, drawn here) tries again, and the looks stop asking
+// (`readerFailed`); null: the
 // page went to the sign-in (a 401) or, outside a look of the poll (`quiet`
 // false), to the relay's outage card.
 async function researchAskReader(view, parts, name, quiet) {
@@ -9590,6 +9642,7 @@ async function researchAskReader(view, parts, name, quiet) {
     }
     if (why) {
         parts.readerFailed = true;
+        researchBar(view, parts);
         researchNote(parts, why + " " + RESEARCH_RETRY_TEXT, true);
         return false;
     }
@@ -9611,16 +9664,26 @@ async function mountResearchView(view, parts) {
     researchWatch(view, parts);
     if (got.failed || got.refused !== undefined) {
         parts.listState = "failed";
+        researchBar(view, parts);
         parts.list.replaceChildren(el("span", { class: "mcp-test mcp-test-bad" }, [
             got.failed ? "The project list could not be read." : got.refused]));
         return parts.below.replaceWith(hint());
     }
     const projects = got.projects;
     parts.listState = projects.length ? "some" : "empty";
-    if (researchPicked && !projects.some((p) => p.name === researchPicked)) researchPicked = null;
-    paintResearchList(view, parts, projects);
     if (!projects.length) return say(RESEARCH_EMPTY_TEXT);
-    if (!researchPicked) return say(RESEARCH_PICK_TEXT);
+    // The page always opens on a project: the one picked while it is listed,
+    // else the first running one by name, else the first by name (the list
+    // is sorted by name).
+    if (!projects.some((p) => p.name === researchPicked)) {
+        researchPicked = (projects.find((p) => p.running) || projects[0]).name;
+    }
+    // No view: the bar with the dropdown and Refresh, to retry or pick another.
+    const noView = () => {
+        researchBar(view, parts);
+        paintResearchList(view, parts, projects);
+        return parts.below.replaceWith(hint());
+    };
     const picked = projects.find((p) => p.name === researchPicked);
     parts.lastRunning = picked.running;
     if (!picked.running) {
@@ -9628,7 +9691,7 @@ async function mountResearchView(view, parts) {
         if (ok === null || !parts.below.isConnected) return;
         if (!ok) {
             parts.noReader = true;
-            return parts.below.replaceWith(hint());
+            return noView();
         }
     }
     // Held through the sign-in too: a look in between must not ask for the
@@ -9646,7 +9709,7 @@ async function mountResearchView(view, parts) {
     if (status !== 200 || !body.ok || !body.url) {
         researchNote(parts, status === 200 || status === 400 ? mgmtErrText(body)
             : "The view could not be opened: the connection failed.");
-        return parts.below.replaceWith(hint());
+        return noView();
     }
     // The project's Research tab's frame: the same sandbox and delegations.
     const frame = el("iframe", {
@@ -9656,28 +9719,37 @@ async function mountResearchView(view, parts) {
         allow: "fullscreen; clipboard-read; clipboard-write",
         allowfullscreen: "",
     });
+    // The view hears the list at each load of the frame, at the frame's own
+    // address; an address that does not parse gets no list (and no pick).
+    let origin = null;
+    try { origin = new URL(body.url).origin; } catch (_) { origin = null; }
+    if (origin) {
+        parts.shown = { view, frame, origin, list: [], key: null, latest: projects };
+        researchShown = parts.shown;
+        frame.addEventListener("load", () => researchSendList(parts.shown, parts.shown.latest));
+    }
     parts.below.replaceWith(frame);
 }
 
 // While the list is shown (this page, this tab, these nodes on screen): look
-// at the list every SEARCH_LIST_POLL_MS, repaint the bar, and ask for the
-// picked project's reader whenever it is found stopped — unless the last ask
-// failed and the project's state has not changed since (Refresh or a pick
-// asks again). A list read after one that failed, a list that went from
-// empty to not or back, and a picked project that is gone re-render the
-// page; so does a view whose mount stopped because its reader could not be
-// had, once the project runs. A look that finds the
-// picked project running clears a reader ask's line. One look at a time; a
-// sign-in that ended lands on the sign-in, every other failed read keeps what
-// is shown until the next look.
+// at the list every SEARCH_LIST_POLL_MS, show it again (paintResearchList: to
+// the view, or in the page's bar), and ask for the picked project's reader
+// whenever it is found stopped — unless the last ask failed and the project's
+// state has not changed since (Refresh or a pick asks again). A list read
+// after one that failed, a list that went from empty to not or back, and a
+// picked project that is gone re-render the page (which opens on another
+// project); so does a view whose mount stopped because its reader could not
+// be had, once the project runs. A look that finds the picked project running
+// clears a reader ask's line. One look at a time; a sign-in that ended lands
+// on the sign-in, every other failed read keeps what is shown until the next
+// look. When the looks stop, the page's view is forgotten for
+// onResearchMessage.
 function researchWatch(view, parts) {
     let busy = false;
     const timer = setInterval(async () => {
-        // Services → Research or the sidebar's Research page.
-        const shown = state.hostPage === "research"
-            || (state.hostPage === "services" && servicesActiveTab === "research");
-        if (!parts.body.isConnected || !shown) {
+        if (!parts.body.isConnected || !researchPageShown()) {
             clearInterval(timer);
+            if (researchShown && researchShown === parts.shown) researchShown = null;
             return;
         }
         if (busy) return;
@@ -23327,11 +23399,14 @@ function sendResearchOffer(projectName) {
 // elsewhere. Anything else is ignored, silently. Two words: "terminal" (the
 // page's Terminal button: open or close) and "terminal-open" (after the
 // page's Open session showed a session in the project's terminal: open it,
-// never close it), under the same checks.
+// never close it), under the same checks. A third, "pick", comes from the
+// Research page's view (its dropdown) and has its own checks
+// (onResearchPick).
 function onResearchMessage(ev) {
     const d = ev.data;
-    if (!d || typeof d !== "object" || d.rs !== "research" || d.v !== 1
-        || (d.act !== "terminal" && d.act !== "terminal-open")) return;
+    if (!d || typeof d !== "object" || d.rs !== "research" || d.v !== 1) return;
+    if (d.act === "pick") return onResearchPick(ev, d);
+    if (d.act !== "terminal" && d.act !== "terminal-open") return;
     if (state.hostPage || mobileModeActive()) return;
     const name = state.activeProject;
     if (!name) return;
@@ -23342,6 +23417,25 @@ function onResearchMessage(ev) {
     if (document.activeElement !== t.iframe) return;
     if (d.act === "terminal-open") openResearchTerminal();
     else toggleResearchTerminal();
+}
+
+// The Research page's view picked another project in its dropdown: show that
+// project's view. Trusted only this far: the Research page is shown, the
+// message comes from its mounted frame at that frame's address, the user's
+// focus is in that frame (a real choice in the dropdown puts it there), and
+// the project is one of the list last sent to it and not the one shown. On a
+// phone too (the page's dropdown is the view's there as well). Anything else
+// is ignored, silently.
+function onResearchPick(ev, d) {
+    const shown = researchShown;
+    if (!researchPageShown() || !shown || !shown.frame.isConnected) return;
+    if (!ev.source || ev.source !== shown.frame.contentWindow) return;
+    if (ev.origin !== shown.origin) return;
+    if (document.activeElement !== shown.frame) return;
+    if (typeof d.project !== "string" || !shown.list.some((p) => p.name === d.project)) return;
+    if (d.project === researchPicked) return;
+    researchPicked = d.project;
+    rerenderView(shown.view);
 }
 
 // The page's "terminal-open": the shown project's Research terminal opened

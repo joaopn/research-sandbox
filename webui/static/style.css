@@ -2449,10 +2449,11 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
     border-radius: 6px;
     background: var(--bg-card);
 }
-/* Services → Research: the bar's dropdown of the lab projects with the
-   picked one's Running or Stopped badge beside it (the dropdown shrinks to
-   the bar on a narrow screen, a long name cut short inside it); the line
-   under the bar when a view could not be opened. */
+/* Services → Research: the page's own bar, drawn only when no view can be
+   shown (the view draws its dropdown itself): the dropdown of the lab
+   projects or why the list could not be read, and Refresh (the dropdown
+   shrinks to the bar on a narrow screen, a long name cut short inside it);
+   the line under the bar when a view could not be opened. */
 .research-list { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
 .research-select {
     flex: 0 1 auto;
@@ -2467,8 +2468,6 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
     text-overflow: ellipsis;
 }
 .research-note { flex-shrink: 0; }
-.research-state.research-running { border-color: var(--status-up); color: var(--status-up); }
-.research-state.research-stopped { border-color: var(--border-strong); color: var(--fg-muted); }
 .dev-repo-card {
     padding: 10px 12px;
     display: flex;
