@@ -47,7 +47,7 @@ A box type is a preset: base or browser image, whether an agent is on by default
 | websearcher | browser | on | Web research with Playwright and headless Chromium |
 | data-wrangler | base | on | Schemas, queries and extracts through the project's database MCPs |
 
-The zotero type asks for a Zotero API key and library ID and installs its MCP server at boot. Its agent has the [paper check](Aldine.md#checking-a-papers-citations) and uses the library's full text of each source for it. The open-knowledge type copies the project's node into the box and starts OpenKnowledge itself. It has Share files on by default, can keep its notes' history on Gitea, and gives every other sharing agent in the project an `/ok` command that writes notes into its mailbox.
+The zotero type asks for a Zotero API key and library ID and installs its MCP server at boot. Its agent has the [paper check](Aldine.md#checking-a-papers-citations) and uses the library's full text of each source for it. The open-knowledge type copies the project's node and OpenKnowledge's download into the box and starts OpenKnowledge itself. It has Share files on by default, can keep its notes' history on Gitea, and gives every other sharing agent in the project an `/ok` command that writes notes into its mailbox.
 
 The operator can register more types in `~/.research-sandbox/box-registry.json` on the host, with their instructions inline. A registered type uses the base or browser image, cannot reuse a built-in name, and cannot use Gitea history, a web app or skills for other agents. Its MCP servers' environment values may hold only plain text and the type's own fields, because Claude and pi read other forms differently. The catalog is re-read at every box add, so a new type works on existing projects; a registry that cannot be read, or a type that breaks a rule, stops the box add with an error.
 
@@ -110,7 +110,7 @@ Each box adds a terminal tab (`<box> (CLI)`). It can also add an editor tab, a `
 | Remove | Asks for the master password; deletes the container and the box's folder unless "preserve artifacts" is ticked; files RS cannot delete (such as ones made as root inside the box) stay behind, and the remove warns where they are |
 | Project destroy | All boxes go; dev forks and history repos are archived |
 
-A fresh restart keeps the box's `/workspace`, its mailbox, its saved settings and its field values. It loses the box's home: the agent's login, anything installed outside `/workspace`, and a model chosen in the session but not saved. The type's setup runs again; OpenKnowledge, for example, takes about a minute to reinstall, at the version set under Host → Software.
+A fresh restart keeps the box's `/workspace`, its mailbox, its saved settings and its field values. It loses the box's home: the agent's login, anything installed outside `/workspace`, and a model chosen in the session but not saved. The type's setup runs again; OpenKnowledge, for example, is copied into the home again from the download under Host → Software that the project received at its last start.
 
 Removing a box keeps its mailbox, so a sharing box added later under the same name writes into it again. A dev box's fork is archived; a history box's notes repo is archived and its Gitea account deleted. The box's stored field values and its exported port tabs are deleted.
 

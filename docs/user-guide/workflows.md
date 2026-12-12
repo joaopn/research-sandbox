@@ -24,14 +24,14 @@ A `researcher` or `lab` project's helpers (its analysts, and its surveyor under 
 
 The New Project window groups the cards as **Research** (researcher, companion, [lab](lab.md), research (legacy)), **Base** (sandbox-dind, sandbox, dev) and **Store** (the rest). The researcher, companion and lab cards show a one-line tagline, and each card's **Details** button opens the full description, or the workflow's explainer where it has one.
 
-A store workflow clones a public GitHub repository at a fixed branch into the workspace and runs its setup once, at create; `open-knowledge` clones nothing and installs an app instead. The shipped store workflows (`research workflow list`):
+A store workflow clones a public GitHub repository at a fixed branch into the workspace and runs its setup once, at create; `open-knowledge` clones nothing and copies in an app downloaded under Host → Software instead. The shipped store workflows (`research workflow list`):
 
 | Card | What it sets up | Container |
 |---|---|---|
 | `social-data-pipeline` | clones joaopn/social-data-pipeline | inner Docker |
 | `academic-research-skills` | clones Imbad0202/academic-research-skills | single |
 | `scientific-agent-skills` | clones k-dense-ai/scientific-agent-skills | single |
-| `open-knowledge` | installs OpenKnowledge, a markdown knowledge base kept in `notes/` and edited in its own tab; its notes' history can be kept on Gitea | single |
+| `open-knowledge` | copies in OpenKnowledge, a markdown knowledge base kept in `notes/` and edited in its own tab; its notes' history can be kept on Gitea | single |
 
 ```bash
 python research.py project create pilot --workflow research --mount ~/data

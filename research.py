@@ -771,7 +771,7 @@ def _app_pin_key(name: str) -> str:
 
 
 def cmd_app_check(args: argparse.Namespace) -> None:
-    # Host → Software's Apps card, Check: npm's latest beside the version in
+    # Host → Software's OpenKnowledge row, the Refresh preview: npm's latest beside the version in
     # effect; changes nothing.
     key = _app_pin_key(args.app)
     try:
@@ -784,7 +784,7 @@ def cmd_app_check(args: argparse.Namespace) -> None:
 
 
 def cmd_app_pull(args: argparse.Namespace) -> None:
-    # The Apps card's Download: build the app's host download at the version
+    # The row's Pull: build the app's host download at the version
     # in effect (~/.research-sandbox/<name>-dist).
     key = _app_pin_key(args.app)
     try:
@@ -795,7 +795,7 @@ def cmd_app_pull(args: argparse.Namespace) -> None:
 
 
 def cmd_app_refresh(args: argparse.Namespace) -> None:
-    # The Apps card's "Use <latest>": move the app pin to npm's latest in the
+    # The row's Refresh: move the app pin to npm's latest in the
     # untracked versions.local.env (never down) and rebuild the host download
     # at it. Projects and boxes using it move at their next start (an
     # OpenKnowledge project rebuilds once).

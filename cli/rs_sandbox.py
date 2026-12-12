@@ -636,18 +636,55 @@ def load_box_catalog() -> dict[str, dict]:
 # ---------------------------------------------------------------------------
 # App versions a built-in box type's setup names ({{KEY}})
 # ---------------------------------------------------------------------------
-# The host stages the app-pin values (OpenKnowledge's version) into the
-# project's settings folder at create, every start and a first box add; a box
+# The host stages the app-pin values (the version of OpenKnowledge's host
+# download) into the project's settings folder at create and every start, and
+# streams that download into the project at app_dist_mount (at every start
+# when a box names it, and at a box add when the project has none). A box
 # whose record carries `pinned_setup: true` has its setup filled from that
-# file at every run, so it installs the version in effect at the project's
-# last start. Never fetched, never guessed: a missing, unreadable or
-# malformed value refuses the run with a structured reply the host turns
-# into fixed text. MIRRORS of rscore (pinned equal): the two patterns, the
-# size cap and the refusal shape.
+# file at every run and gets the staged download mounted read-only, which its
+# setup checks and copies: it runs the version staged at the project's last
+# start. Never fetched, never guessed: a download that is not staged, or a
+# missing, unreadable or malformed value, refuses the run with a structured
+# reply the host turns into fixed text. MIRRORS of rscore (pinned equal): the
+# two patterns, the size cap, the refusal shape and the download mount path.
 APP_PIN_PLACEHOLDER_RE = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
 APP_PIN_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?")
 APP_PINS_MAX_BYTES = 4096
 BOX_APP_PINS_EXIT = 3
+
+
+# The apps whose download a setup may name, by setting name: the `name` of
+# rscore.APP_PINS (MIRROR — this tool cannot import rscore; a new app joins
+# both).
+APP_DIST_NAMES = {"OPEN_KNOWLEDGE_VERSION": "open-knowledge"}
+
+
+def app_dist_mount(key: str) -> str:
+    """Where app `key`'s download is staged in the project and mounted into a
+    box. MIRROR of rscore.app_dist_mount (this tool cannot import rscore):
+    keep the two alike."""
+    return f"/opt/{APP_DIST_NAMES[key]}-dist"
+
+
+def _app_dist_populated(key: str) -> bool:
+    """True iff app `key`'s staged download is populated: its VERSION (the
+    host writes it last, and the stream carries it last) is a regular file.
+    A bare -v on a missing source would make the inner dockerd create an
+    empty root-owned folder, so a box mounts only a populated download."""
+    try:
+        return stat.S_ISREG(os.lstat(os.path.join(app_dist_mount(key),
+                                                  "VERSION")).st_mode)
+    except OSError:
+        return False
+
+
+def _app_dists_named(setup: str) -> list[str]:
+    """The apps with a download that `setup` names ({{KEY}}), in order."""
+    out: list[str] = []
+    for m in APP_PIN_PLACEHOLDER_RE.finditer(setup or ""):
+        if m.group(1) in APP_DIST_NAMES and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
 
 
 def app_pins_json() -> Path:
@@ -657,8 +694,9 @@ def app_pins_json() -> Path:
 
 def _refuse_app_pins(name: str, reason: str) -> NoReturn:
     """Stop this run with the structured app-pin refusal (stdout JSON, exit
-    BOX_APP_PINS_EXIT): `reason` is missing | unreadable | shape |
-    unknown-name. Nothing about the box has changed yet when this is called."""
+    BOX_APP_PINS_EXIT): `reason` is not-downloaded | missing | unreadable |
+    shape | unknown-name. Nothing about the box has changed yet when this is
+    called."""
     print(json.dumps({"refused": "app-pins", "name": name, "reason": reason}))
     sys.stdout.flush()
     raise SystemExit(BOX_APP_PINS_EXIT)
@@ -693,11 +731,16 @@ def _load_app_pins(name: str) -> dict[str, str]:
 
 
 def _fill_pinned_setup(name: str, setup: str) -> str:
-    """`setup` with every {{KEY}} filled from the staged app pins; refuses on
-    a name the file lacks (unknown-name) or a value that is not a version
-    number (shape). A setup naming none is returned as it is, unread."""
+    """`setup` with every {{KEY}} filled from the staged app pins; refuses
+    first on an app whose staged download is not populated (not-downloaded),
+    then on a name the file lacks (unknown-name) or a value that is not a
+    version number (shape). A setup naming none is returned as it is,
+    unread."""
     if not APP_PIN_PLACEHOLDER_RE.search(setup or ""):
         return setup
+    for key in _app_dists_named(setup):
+        if not _app_dist_populated(key):
+            _refuse_app_pins(name, "not-downloaded")
     pins = _load_app_pins(name)
 
     def sub(m: "re.Match[str]") -> str:
@@ -3179,8 +3222,14 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
                               "--mount", f"type=bind,source={policy},"
                                          f"target={MANAGED_SETTINGS_IN_BOX},readonly"]
     # A built-in type's setup that names app versions is filled from the
-    # staged pins first: a refusal here leaves the running box as it is.
+    # staged pins first: a refusal here leaves the running box as it is. The
+    # apps' staged downloads it copies are mounted read-only (populated, or
+    # the fill refused), in the node mount's shape.
+    app_mounts: list[str] = []
     if pinned_setup:
+        for key in _app_dists_named(preset_setup):
+            mount = app_dist_mount(key)
+            app_mounts += ["-v", f"{mount}:{mount}:ro"]
         preset_setup = _fill_pinned_setup(name, preset_setup)
     # The box image must already be in the project: RS brings it in (a box add,
     # a project start) and removes it when a start could not bring it up to
@@ -3358,6 +3407,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
         *agent_mount,
         *editor_mount,
         *node_mount,
+        *app_mounts,
         *folder_mounts,
         *mailbox_mounts,
         *skills_mount,
@@ -3540,14 +3590,19 @@ def _rerun_box(name: str, entry: dict) -> list[dict]:
     if preset is not None:
         _write_mcp_preset(ws, preset)
         _write_greeting(ws, preset)
-    # A box of a built-in type whose setup now names an app version, created
-    # before RS kept that version up to date: its record's setup carries the
-    # literal version it was made with. Once, its setup (only its setup — the
-    # rest of the record stays as created) becomes the built-in type's current
-    # one and the record is marked, so every run from now on installs the
-    # version in effect. Literal `is True`: the record is project-writable.
-    if entry.get("pinned_setup") is not True and _preset_names_app_pins(preset):
-        healed = (preset.get("setup") or "").strip()
+    # A box of a built-in type whose setup names an app version: whenever its
+    # record's setup differs from the type's current one (a box created before
+    # RS kept that version up to date carries the literal version it was made
+    # with; one created before RS copied the app's download carries the npm
+    # install), its setup (only its setup — the rest of the record stays as
+    # created) becomes the built-in type's current one and the record is
+    # marked, so every run from now on runs the current setup at the version
+    # staged. Literal `is True`: the record is project-writable. Custom types
+    # are never touched (_preset_names_app_pins is built-in only).
+    healed = (preset.get("setup") or "").strip() if preset is not None else ""
+    if _preset_names_app_pins(preset) and (
+            entry.get("pinned_setup") is not True
+            or entry.get("preset_setup") != healed):
         entries = load()
         if isinstance(entries.get(name), dict):
             entries[name]["preset_setup"] = healed
@@ -4935,12 +4990,13 @@ def cmd_list(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="rs-sandbox",
-        # "app_pins": this tool fills a built-in type's app versions from the
-        # staged app-pins file — the token rscore's box-add gate looks for
-        # (BOX_APP_PINS_HELP_TOKEN). Keep it in this text, hyphen-free: help
-        # wrapping may break a line at a hyphen and split the token.
+        # "app_dists": this tool fills a built-in type's app versions from the
+        # staged app-pins file and mounts the staged app downloads — the token
+        # rscore's box-add gate looks for (BOX_APP_PINS_HELP_TOKEN). Keep it in
+        # this text, hyphen-free: help wrapping may break a line at a hyphen
+        # and split the token.
         description="Sandbox-project box lifecycle (runs inside the supervisor); "
-                    "fills app versions (app_pins).")
+                    "fills app versions and mounts app downloads (app_dists).")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("create", help="spin an isolated box")

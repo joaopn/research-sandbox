@@ -18,8 +18,8 @@ Adding the box gives the project an **OpenKnowledge** tab. Open it: the box
 starts OpenKnowledge at the address the tab is opened at, which takes about a
 second (OpenKnowledge accepts only that exact address, so opening the tab under
 another host name moves it there, and an editor still open under the old name
-stops saving). After a fresh restart of the box the tab waits about a minute
-while the box reinstalls OpenKnowledge.
+stops saving). After a fresh restart of the box the tab waits while the box
+copies OpenKnowledge into its home again.
 
 To work with the agent, open the box's terminal tab, start a second window and
 run `cd /workspace/notes && claude`, then log in. Starting the agent in `notes/`
@@ -61,8 +61,8 @@ without it. The repo opens in the box's `<box> (GIT)` tab.
 ## Notes
 
 - **A fresh restart** (restarting the project, changing the box's folders)
-  logs the agent out and reinstalls OpenKnowledge, which then starts again by
-  itself. The notes in `notes/` are untouched.
+  logs the agent out and copies OpenKnowledge into the box's home again, which
+  then starts again by itself. The notes in `notes/` are untouched.
 - **Source material:** give the box project folders under **Read-only folders**
   (tick **Add folders** in the box window, or later in ⚙ → Box folders); they
   appear in the box under `/mnt/<path>`, read-only, beside the knowledge base.

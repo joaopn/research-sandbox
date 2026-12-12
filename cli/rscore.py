@@ -5275,11 +5275,13 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # image; refuse before anything exists (and before any Gitea resume).
     if is_docker and req.web:
         _gate_project_web_image()
-    # The app versions a built-in setup names ({{KEY}}), read and checked once,
-    # before anything exists: a broken pin refuses the create here. A web-app
-    # project's setup is filled with them where it runs, and its container
-    # records them (APP_PINS_LABEL); a Docker-in-Docker project hands them to
-    # its box tool. `web_pins` is the label value ("" when none is named).
+    # The app versions a built-in setup names ({{KEY}}): the versions of the
+    # host's downloads, read once. A web-app setup naming an app this host has
+    # not downloaded refuses the create here, before anything exists (the
+    # not-downloaded text). A web-app project's setup is filled with them where
+    # it runs, and its container records them (APP_PINS_LABEL); a
+    # Docker-in-Docker project hands them to its box tool. `web_pins` is the
+    # label value ("" when none is named).
     app_pins = read_app_pins()
     web_pins = (app_pins_label_value(req.setup, app_pins)
                 if is_docker and req.web else "")
@@ -5654,6 +5656,17 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         docker_args = (docker_args[:-1]
                        + ["-v", f"{NODE_DIST_DIR}:{NODE_DIST_MOUNT}:ro"]
                        + [docker_args[-1]])
+    # App downloads for a web-app project whose setup names them: the host
+    # download RO-mounted at app_dist_mount, the copy-source of the setup (it
+    # checks the VERSION, then copies `.local` into the home). The label value
+    # above already refused an app with no download. The host folder is
+    # refilled in place, so the mount stays live across a Pull or Refresh; a
+    # re-creation drops it and re-derives it from the setup the new container
+    # runs (_recreate_docker_substrate).
+    if is_docker and req.web:
+        docker_args = (docker_args[:-1]
+                       + _app_dist_mount_args(req.setup, app_pins)
+                       + [docker_args[-1]])
 
     # 4. Create container.
     progress.step("create-container", "creating project container")
@@ -5677,7 +5690,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # SYNCHRONOUSLY, BEFORE the light-path setup runs. `docker run` returns while
         # the entrypoint is still working (agent-dist cp, the slow editor deploy), so
         # a node deploy left to the entrypoint could lose the race to a `setup` that
-        # needs npm (open-knowledge's `npm install -g` is the first such setup). This
+        # needs node (open-knowledge's app runs on it). This
         # exec guarantees node is present first. NOTE: this runs concurrently with the
         # entrypoint's OTHER ~/.local cp's (agent/editor) — safe, they write disjoint
         # files, and _deploy_node is no-clobber — it is NOT the sole ~/.local writer
@@ -6384,9 +6397,10 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     # Every start (re)applies the host task cap; a damaged settings file
     # refuses here, before the port-list sweep below touches anything.
     project_pids_limit()
-    # The app versions (APP_PINS), read and checked once for the whole start,
-    # before anything is touched: a broken pin (only a hand-edited
-    # versions.local.env makes one) refuses the start, as the task cap does.
+    # The app versions (APP_PINS): the host downloads' versions, read once for
+    # the whole start. Never a refusal: a project whose app has no download
+    # starts as it is and the start ends with the not-downloaded error
+    # (_app_pins_rebuild_owed; a box's refusal at the relaunch).
     app_pins = read_app_pins()
     if req.all:
         containers = get_supervisor_containers()
@@ -6699,8 +6713,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # A running project's update may recreate it with the host task cap: a
     # damaged settings file refuses here, before the marker writes below.
     project_pids_limit()
-    # The same for the app versions its boxes are re-run with (the docker
-    # editor switch reads them in its own refusal block).
+    # The app versions its boxes are re-run with: the host downloads'
+    # versions (never a refusal; the docker editor switch reads them in its
+    # own refusal block).
     app_pins = read_app_pins()
     # Images not rebuilt since RS moved its helpers (or labels that cannot be
     # read): every update path may run a helper, and a file-only update copies
@@ -9145,10 +9160,14 @@ def load_versions() -> dict[str, str]:
 
 
 # --- App pins: versions a built-in setup text names as {{KEY}} ---------------
-# An app a built-in workflow or box type installs with npm (OpenKnowledge) is
-# pinned in versions.env like any other pin, but nothing builds it on the
-# host: the setup text names the pin and RS fills the effective value in at
-# every install. The table is the ONLY list of pins a setup may name, and only
+# An app a built-in workflow or box type runs (OpenKnowledge) is pinned in
+# versions.env like any other pin, and downloaded ONCE on the host at that pin
+# (app_pull / app_refresh, Host → Software). Projects and boxes never run npm
+# for it: they mount or receive the download at /opt/<name>-dist
+# (app_dist_mount) and their setup copies it into the home, after checking
+# that its VERSION is the version the setup names as {{KEY}} — which RS fills
+# with the DOWNLOADED version (read_app_pins) wherever the setup runs. The
+# table is the ONLY list of pins a setup may name, and only
 # the `setup` of a BUILT-IN box type or store workflow is ever filled (custom
 # types and typed setups are the operator's shell text, run exactly as
 # written). `label` is the Software card's name, `pkg` the npm package its
@@ -9163,8 +9182,8 @@ APP_PINS: dict[str, dict[str, str]] = {
 # A pin-shaped placeholder: {{ + an upper-case pin name + }}. Anything else
 # with braces (a docker --format '{{.Names}}', a template) is ordinary text.
 APP_PIN_PLACEHOLDER_RE = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
-# The value goes into a shell command (npm install -g <pkg>@<value>), and a
-# Refresh takes it from npm's `latest` tag, which is upstream data — so it is
+# The value goes into a shell command (the setup's version check, the
+# download's npm install), and a Refresh takes it from npm's `latest` tag, which is upstream data — so it is
 # exactly a version number: X.Y.Z with an optional -prerelease of the same
 # safe characters. Never a dist-tag (`latest` would install unpinned), never
 # a range. MIRROR of rs_sandbox.APP_PIN_VERSION_RE (pinned equal).
@@ -9213,32 +9232,39 @@ def named_app_pins(text: str) -> list[str]:
 
 
 def read_app_pins() -> dict[str, str]:
-    """Every app pin's effective value, each checked to be a version number.
-    ValidationError (browser-reachable, before any side effect) on a pin that
-    is missing or not a version — the caller refuses its whole operation."""
-    pins = _load_versions_or_refuse()
+    """The version each app's host download holds (app_dist_version, a
+    version number), keyed by its setting name; an app with no download on
+    this host is left out. Never raises: an operation that does not use an
+    app is never refused for it, and one whose setup names an app that is
+    left out refuses where it fills the setup (fill_app_pins /
+    app_pins_label_value, the not-downloaded text)."""
     out: dict[str, str] = {}
-    for key, spec in APP_PINS.items():
-        value = pins.get(key, "")
-        if not value:
-            raise ValidationError(_APP_PIN_BAD_MSG.format(
-                label=spec["label"], key=key, what="missing"))
-        if not APP_PIN_VERSION_RE.fullmatch(value):
-            raise ValidationError(_APP_PIN_BAD_MSG.format(
-                label=spec["label"], key=key, what="not a version number"))
-        out[key] = value
+    for key in APP_PINS:
+        value = app_dist_version(key)
+        if value is not None:
+            out[key] = value
     return out
+
+
+def _app_not_downloaded_msg(key: str) -> str:
+    """The fixed, browser-reachable refusal of a setup naming app `key` while
+    the host has no download of it."""
+    return (f"{APP_PINS[key]['label']} is not downloaded on this host yet; "
+            "Pull on its row under Host → Software downloads it")
 
 
 def fill_app_pins(text: str, pins: dict[str, str]) -> str:
     """`text` with every {{KEY}} replaced by its value from `pins`. A name not
     in `pins`, or a value that is not a version number, refuses
-    (ValidationError naming it) — an unfilled or unchecked placeholder never
-    reaches a shell."""
+    (ValidationError naming it: an app of APP_PINS with the not-downloaded
+    text, any other name as unknown) — an unfilled or unchecked placeholder
+    never reaches a shell."""
     def sub(m: "re.Match[str]") -> str:
         key = m.group(1)
         value = pins.get(key)
         if value is None:
+            if key in APP_PINS:         # an app this host has no download of
+                raise ValidationError(_app_not_downloaded_msg(key))
             raise ValidationError(f"the setup names an unknown version setting ({key})")
         if not APP_PIN_VERSION_RE.fullmatch(value):
             raise ValidationError(_APP_PIN_BAD_MSG.format(
@@ -9250,8 +9276,9 @@ def fill_app_pins(text: str, pins: dict[str, str]) -> str:
 
 def app_pins_label_value(setup: str, pins: dict[str, str]) -> str:
     """The APP_PINS_LABEL value for a setup filled from `pins`: its named pins
-    as sorted `KEY=value`, comma-joined; "" when it names none. Unknown names
-    refuse like fill_app_pins."""
+    as sorted `KEY=value`, comma-joined; "" when it names none. A name not in
+    `pins` (an app with no download, an unknown name) refuses like
+    fill_app_pins."""
     fill_app_pins(setup, pins)          # the same refusals, before any label
     return ",".join(f"{k}={pins[k]}" for k in sorted(named_app_pins(setup)))
 
@@ -9287,6 +9314,13 @@ _APP_PINS_NOT_STAGED = (
     "again")
 
 
+# Fixed text for a host download that could not be streamed into a
+# Docker-in-Docker project at its start (its boxes that copy it then refuse).
+_APP_DIST_NOT_STAGED = (
+    "the {label} download could not be copied into the project, so its boxes "
+    "that use {label} were stopped; start the project again")
+
+
 def _stage_app_pins_warn(workspace_path: "Path", pins: dict[str, str]) -> bool:
     """stage_app_pins, warning instead of raising (create and the start's
     relaunch path, mid-operation). False when the file was not written."""
@@ -9315,6 +9349,11 @@ _BOX_APP_PINS_REASONS = {
     "unknown-name": ("its setup names a version setting this RS does not know",
                      "start the project again, and if this repeats, remove the "
                      "box and add it again"),
+    "not-downloaded": ("the OpenKnowledge download its setup copies is not in "
+                       "the project, because OpenKnowledge is not downloaded on "
+                       "this host yet",
+                       "Pull on its row under Host → Software, then start the "
+                       "project again"),
 }
 # At box add there is no box yet: the remedy ends in adding it.
 _BOX_APP_PINS_ADD_REMEDY = {
@@ -9323,6 +9362,7 @@ _BOX_APP_PINS_ADD_REMEDY = {
     "shape": ("under Host → Software, Use repo version on its row puts the "
               "shipped version back; then add the box"),
     "unknown-name": "start the project again, then add the box",
+    "not-downloaded": "Pull on its row under Host → Software, then add the box",
 }
 BOX_APP_PINS_EXIT = 3
 
@@ -11987,6 +12027,16 @@ def app_dist_dir(key: str) -> Path:
     return Path.home() / ".research-sandbox" / f"{APP_PINS[key]['name']}-dist"
 
 
+def app_dist_mount(key: str) -> str:
+    """Where a container sees app `key`'s download: a plain-Docker project
+    mounts the host folder there read-only, a Docker-in-Docker project gets
+    it streamed there (_stage_dist_tree) and its boxes mount that read-only.
+    The built-in setups copy `<mount>/.local/.` into the home. MIRROR of
+    rs_sandbox.app_dist_mount (that tool cannot import rscore): keep the two
+    alike."""
+    return f"/opt/{APP_PINS[key]['name']}-dist"
+
+
 def _app_sidecar(key: str) -> Path:
     d = app_dist_dir(key)
     return d.parent / f"{d.name}.json"
@@ -12488,6 +12538,8 @@ _DIST_TREE_EMPTY = {
     EDITOR_DIST_MOUNT: "find /opt/editor-dist -mindepth 1 -delete",
     READER_DIST_MOUNT: "find /opt/reader-dist -mindepth 1 -delete",
     NODE_DIST_MOUNT: "find /opt/node-dist -mindepth 1 -delete",
+    app_dist_mount("OPEN_KNOWLEDGE_VERSION"):
+        "find /opt/open-knowledge-dist -mindepth 1 -delete",
 }
 
 
@@ -12933,6 +12985,49 @@ def _node_dist_staged_in(container: str) -> bool:
     return run(["docker", "exec", container, "test", "-e",
                 f"{NODE_DIST_MOUNT}/.local/bin/{_NODE_BIN}"],
                capture_output=True).returncode == 0
+
+
+def _app_dist_mount_args(setup: str, app_pins: "dict[str, str]") -> list[str]:
+    """The read-only `-v <host download>:<app_dist_mount>:ro` pairs a
+    plain-Docker web-app container gets for the apps its setup names and this
+    host has downloaded (in `app_pins`)."""
+    out: list[str] = []
+    for k in named_app_pins(setup):
+        if k in APP_PINS and k in app_pins:
+            out += ["-v", f"{app_dist_dir(k)}:{app_dist_mount(k)}:ro"]
+    return out
+
+
+def _app_dist_staged_in(container: str, key: str) -> bool:
+    """True iff app `key`'s download is staged in the Docker-in-Docker project
+    container (its VERSION, written last by the host build and streamed last
+    by the tar, is a file there)."""
+    return run(["docker", "exec", container, "test", "-f",
+                f"{app_dist_mount(key)}/VERSION"],
+               capture_output=True).returncode == 0
+
+
+def _stage_app_dist(container: str, key: str) -> None:
+    """Stream app `key`'s host download into a RUNNING Docker-in-Docker
+    project at app_dist_mount(key) (refilled in place; the boxes of the
+    project mount it read-only). The caller checked the host has it; a failed
+    stream die()s like the node seed's."""
+    _stage_dist_tree(container, app_dist_dir(key), app_dist_mount(key),
+                     APP_PINS[key]["name"])
+
+
+def _box_app_dist_keys(boxes: dict, app_pins: "dict[str, str]") -> list[str]:
+    """The apps whose download a Docker-in-Docker project's boxes copy: named
+    in a box record's recorded setup (`preset_setup`) and downloaded on this
+    host (in `app_pins`). The records are project-writable: a planted name can
+    only make the host stream a download it has into that project."""
+    out: list[str] = []
+    for e in boxes.values():
+        setup = e.get("preset_setup") if isinstance(e, dict) else None
+        for k in named_app_pins(setup if isinstance(setup, str) else ""):
+            if k in APP_PINS and k in app_pins and k not in out:
+                out.append(k)
+    return out
 
 
 def _stage_node_dist(supervisor: str, *, deploy_local: bool = False) -> None:
@@ -13704,9 +13799,9 @@ def _recreate_supervisor(
     # Every start and update of a dind project recreates through here, which
     # is how an existing project picks up a changed setting.
     pids_limit = project_pids_limit()
-    # The app versions the boxes install (staged for the box tool before the
-    # relaunch below), read and checked before anything is touched; a start
-    # passes the ones it read once for every project.
+    # The app versions the boxes install (the host downloads', staged for the
+    # box tool with the downloads before the relaunch below; never a refusal);
+    # a start passes the ones it read once for every project.
     if app_pins is None:
         app_pins = read_app_pins()
     # The project's folders, decided BEFORE anything is touched: a saved ⚙
@@ -14007,6 +14102,18 @@ def _recreate_supervisor(
     # which skips its write on a broken registry): every box re-run below
     # fills its setup from this file. A failed write fails the operation at
     # its end when the project has boxes; their runs refuse meanwhile.
+    # With it, the downloads those setups copy (the re-created container has
+    # none): only an app a box record names and this host has downloaded, so
+    # the file and the staged download hold the same version. A box whose
+    # app is not staged refuses its run (not-downloaded) and is stopped below.
+    for key in _box_app_dist_keys(boxes, app_pins):
+        print(f"copying the {APP_PINS[key]['label']} download into the project...")
+        try:
+            _stage_app_dist(container, key)
+        except SystemExit:
+            found.append(OldInstructions("app-pins", project,
+                                         reason=_APP_DIST_NOT_STAGED.format(
+                                             label=APP_PINS[key]["label"])))
     if not _stage_app_pins_warn(workspace_path, app_pins) and boxes:
         found.append(OldInstructions("app-pins", project, reason=_APP_PINS_NOT_STAGED))
     # Boxes are a first-class standing dind utility (STAGE_DIND_UNIFY): research
@@ -14333,19 +14440,23 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
         # The same for an image that cannot carry the agents' state across
         # the re-creation.
         _require_home_restore_image()
-        # The rebuild fills the app's setup with the app versions (read and
-        # checked here), and brings a project from before managed app versions
-        # onto its built-in workflow's app; one whose record names none is
-        # refused here (a rebuild could only keep its old setup unlabelled).
+        # The rebuild fills the app's setup with the app versions (the host
+        # downloads'), and brings a project whose record names a built-in web
+        # workflow onto that workflow's current app; a label-less one whose
+        # record names none is refused here (a rebuild could only keep its old
+        # setup unlabelled). A setup naming an app this host has not
+        # downloaded is refused here too, before anything is touched.
         app_pins = read_app_pins()
         web_override = None
         own_web = _project_web(container)
-        if own_web and APP_PINS_LABEL not in (_container_labels(container) or {}):
+        if own_web:
             builtin = _builtin_project_web(project, cfg)
-            if builtin is None:
+            if builtin is not None:
+                web_override = {"start": builtin["start"], "port": own_web["port"],
+                                "setup": builtin["setup"]}
+            elif APP_PINS_LABEL not in (_container_labels(container) or {}):
                 raise ValidationError(_APP_PINS_NO_WORKFLOW_SWITCH)
-            web_override = {"start": builtin["start"], "port": own_web["port"],
-                            "setup": builtin["setup"]}
+            app_pins_label_value((web_override or own_web)["setup"], app_pins)
     if plan.any():
         # The agents' models: recorded, then written into the agents' own files
         # (a stopped project gets them at its next start). Applied before an
@@ -14404,30 +14515,33 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # anything is touched (its stash would be made and never put back).
     _require_home_restore_image()
     # The web app the new container runs, decided before anything is touched.
-    # `web_override` is the caller's (a start bringing an older container onto
-    # its built-in workflow's app). Otherwise the container's own — except a
-    # container from before managed app versions (no APP_PINS_LABEL), which
-    # takes its built-in workflow's current app here too, so whichever
-    # re-creation comes first (a start, an editor switch, saved folders) brings
-    # it up to date. When the record names no such workflow it keeps its own
-    # app and gets NO label (stamping one would claim pins its literal setup
-    # never had); the start reports it, an editor switch refused it already.
-    # The pins are read once (the caller's, else here, before any side effect).
+    # `web_override` is the caller's (a start bringing a container onto its
+    # built-in workflow's app). Otherwise: a project whose record names a
+    # built-in web workflow takes that workflow's CURRENT app (start script and
+    # setup, its own port kept), labelled or not, so whichever re-creation
+    # comes first (a start, an editor switch, saved folders) brings a setup or
+    # start script that differs from it up to date. A record naming none keeps
+    # the container's own app: labelled, with the pins it names; label-less
+    # (from before managed app versions) with NO label (stamping one would
+    # claim pins its literal setup never had); the start reports it, an editor
+    # switch refused it already. The pins are the host downloads' versions,
+    # read once (the caller's, else here); a setup naming an app with no
+    # download refuses here, before any side effect.
     if app_pins is None:
         app_pins = read_app_pins()
     web = md.get("web")
     if web:
+        builtin = (_builtin_project_web(project, cfg)
+                   if web_override is None else None)
         if web_override is not None:
             web = dict(web_override)
             web["pins"] = app_pins_label_value(web["setup"], app_pins)
+        elif builtin is not None:
+            web = {"start": builtin["start"], "port": web["port"],
+                   "setup": builtin["setup"]}
+            web["pins"] = app_pins_label_value(web["setup"], app_pins)
         elif APP_PINS_LABEL in (_container_labels(container) or {}):
             web = dict(web, pins=app_pins_label_value(web["setup"], app_pins))
-        else:
-            builtin = _builtin_project_web(project, cfg)
-            if builtin is not None:
-                web = {"start": builtin["start"], "port": web["port"],
-                       "setup": builtin["setup"]}
-                web["pins"] = app_pins_label_value(web["setup"], app_pins)
     # The project's folders, decided before anything is touched (the same rule
     # as _recreate_supervisor): a saved ⚙ change that cannot apply leaves the
     # old binds and says so.
@@ -14498,6 +14612,13 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     extra = _without_mount(folder_mounts, EDITOR_DIST_MOUNT)
     if service_flags.get("code-server") and editor_dist_present():
         extra += ["-v", f"{EDITOR_DIST_DIR}:{EDITOR_DIST_MOUNT}:ro"]
+    # The app downloads the same way: any recovered one is dropped and the
+    # mounts are re-derived from the setup the NEW container runs (a labelled
+    # app only: its pins were checked above; mirrors create).
+    for k in APP_PINS:
+        extra = _without_mount(extra, app_dist_mount(k))
+    if web and "pins" in web:
+        extra += _app_dist_mount_args(web["setup"], app_pins)
     if extra:
         docker_args = docker_args[:-1] + extra + [docker_args[-1]]
 
@@ -29259,13 +29380,16 @@ def _app_pins_rebuild_owed(project: str, cfg: "Config", container: str,  # type:
                            ) -> "tuple[bool, dict | None, OldInstructions | None]":
     """Whether a docker web-app project's start owes a rebuild for its app
     versions: (owed, the web app the rebuild uses — None for the container's
-    own, an error item when it is owed but cannot be done). A container with
-    no APP_PINS_LABEL is from before managed app versions: it rebuilds onto
-    its built-in workflow's current app (keeping its port). Otherwise it is
-    owed exactly when the pins its setup names differ from the label.
-    `owed` is None when NO rebuild may run at all (a labelled setup naming a
-    pin this RS does not know: a rebuild would refuse mid-start), so the
-    start stays plain even with folders pending, and reports the item."""
+    own, an error item when it is owed but cannot be done). A project whose
+    record names a built-in web workflow takes that workflow's CURRENT app
+    (start script and setup, its own port kept) whenever the container's own
+    differs from it, labelled or not, and a container with no APP_PINS_LABEL
+    (from before managed app versions) takes it too. Otherwise it is owed
+    exactly when the pins its setup names differ from the label. `owed` is
+    None when NO rebuild may run at all (the setup the rebuild would run names
+    an app this host has not downloaded, or a pin this RS does not know: a
+    rebuild would refuse mid-start), so the start stays plain even with
+    folders pending, and reports the item."""
     web = _project_web(container)
     if not web:
         return False, None, None
@@ -29273,13 +29397,18 @@ def _app_pins_rebuild_owed(project: str, cfg: "Config", container: str,  # type:
     if labels is None:
         return False, None, None        # unreadable: the start itself will say
     label = labels.get(APP_PINS_LABEL)
-    if label is None:
-        builtin = _builtin_project_web(project, cfg)
-        if builtin is None:
-            return False, None, OldInstructions("app-pins", project,
-                                                reason=_APP_PINS_NO_WORKFLOW)
+    builtin = _builtin_project_web(project, cfg)
+    if builtin is not None and (label is None or builtin["setup"] != web["setup"]
+                                or builtin["start"] != web["start"]):
+        try:
+            app_pins_label_value(builtin["setup"], app_pins)
+        except ValidationError as e:
+            return None, None, OldInstructions("app-pins", project, reason=str(e))
         return True, {"start": builtin["start"], "port": web["port"],
                       "setup": builtin["setup"]}, None
+    if label is None:
+        return False, None, OldInstructions("app-pins", project,
+                                            reason=_APP_PINS_NO_WORKFLOW)
     try:
         want = app_pins_label_value(web["setup"], app_pins)
     except ValidationError as e:
@@ -29356,41 +29485,28 @@ def _rerun_project_setup(container: str, web: dict, progress,
         progress.step("warning", _WEB_SETUP_FAILED_LINE)
 
 
-# The token a box tool that fills app versions names in `rs-sandbox --help`
-# (its description; hyphen-free so help wrapping cannot split it). LOCKSTEP
-# with rs_sandbox.build_parser.
-BOX_APP_PINS_HELP_TOKEN = "app_pins"
+# The token a box tool that fills app versions and mounts the app downloads
+# names in `rs-sandbox --help` (its description; hyphen-free so help wrapping
+# cannot split it). LOCKSTEP with rs_sandbox.build_parser. Moved from
+# "app_pins" when boxes began copying the downloads, so a project still
+# running the older tool refuses here instead of adding a box whose setup
+# cannot finish.
+BOX_APP_PINS_HELP_TOKEN = "app_dists"
 _BOX_TOOL_NO_APP_PINS_MSG = (
-    "this project's box tool predates managed app versions, so it cannot "
-    "install this box type; stop the project and start it again, then add the box")
+    "this project's box tool predates RS copying app downloads into boxes, so "
+    "it cannot install this box type; stop the project and start it again, "
+    "then add the box")
 
 
 def _gate_box_app_pins(container: str) -> None:
     """Refuse adding a box whose setup names an app version when the
-    project's box tool cannot fill it in (a project left running across the
-    RS upgrade). A missing tool passes: box add stages the current one."""
+    project's box tool cannot fill it in and mount the app's download (a
+    project left running across the RS upgrade). A missing tool passes: box
+    add stages the current one."""
     r = run(["docker", "exec", container, "rs-sandbox", "--help"],
             capture_output=True)
     if r.returncode == 0 and BOX_APP_PINS_HELP_TOKEN not in (r.stdout or ""):
         raise ValidationError(_BOX_TOOL_NO_APP_PINS_MSG)
-
-
-def _stage_app_pins_if_absent(workspace_path: "Path", pins: dict[str, str]) -> None:
-    """Write the app-pin file for the box tool when the project has none. A
-    failure refuses the add (its caller adds a box that needs it); a file
-    already there, readable or not, is left for the next start to rewrite."""
-    try:
-        orch_files.read_bytes(workspace_path, APP_PINS_FILE,
-                              max_bytes=APP_PINS_MAX_BYTES)
-        return
-    except FileNotFoundError:
-        pass
-    except (orch_files.Unusable, OSError):
-        return
-    try:
-        stage_app_pins(workspace_path, pins)
-    except (orch_files.Unusable, OSError):
-        raise ValidationError(_APP_PINS_NOT_STAGED) from None
 
 
 def _gate_box_web(container: str, want_browser: bool) -> None:
@@ -30293,6 +30409,21 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         raise ValidationError(
             "this box type needs node, but node is not installed on this host "
             "yet — pull node under Host → Software, then retry")
+    # App gate, the node gate's twin: a built-in box type whose setup names an
+    # app ({{KEY}}) copies that app's download, staged in the project. Refuse
+    # when neither the project nor the host has it; the host-has-it case is
+    # staged after the harness step below. Probes run only for such a type.
+    preset_entry = catalog.get(req.preset, {})
+    pinned_preset = (preset_entry.get("source") == "builtin"
+                     and bool(named_app_pins(preset_entry.get("setup") or "")))
+    app_pins = read_app_pins() if pinned_preset else {}
+    app_dists = ([k for k in named_app_pins(preset_entry.get("setup") or "")
+                  if k in APP_PINS] if pinned_preset else [])
+    app_dists_missing = [k for k in app_dists
+                         if not _app_dist_staged_in(container, k)]
+    for k in app_dists_missing:
+        if k not in app_pins:
+            raise ValidationError(_app_not_downloaded_msg(k))
     # Fields gate (after the dev gate, so dev+fields gets the dev refusal):
     # provided names must EQUAL the preset's declared set — every declared
     # field is required, undeclared ones refused. Messages name KEYS only;
@@ -30324,13 +30455,10 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     if web_spec:
         _gate_box_web(container, want_browser)
     # A box type whose setup names an app version ({{KEY}}, built-in types
-    # only): the pins are read and checked here, and the in-project box tool
-    # must fill them in — an older one (a project running since before managed
-    # app versions) would pass the placeholder to npm unfilled.
-    preset_entry = catalog.get(req.preset, {})
-    pinned_preset = (preset_entry.get("source") == "builtin"
-                     and bool(named_app_pins(preset_entry.get("setup") or "")))
-    app_pins = read_app_pins() if pinned_preset else {}
+    # only; read and gated with node above): the in-project box tool must fill
+    # them in and mount the staged download — an older one (a project running
+    # since before RS copied app downloads) would run a setup that cannot
+    # finish.
     if pinned_preset:
         _gate_box_app_pins(container)
     # A trusted browser needs a box tool and a browser image that know trusted
@@ -30348,12 +30476,20 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     # was resolved in the gate block above, so the image the box will run IS the
     # one delivered (a research project's lazy delivery keys on this).
     progress.step("harness", "ensuring the box harness")
-    # The app versions for the box tool, written only when the project has
-    # none yet (a research project's first box: its create stages no box
-    # files); otherwise the file staged at the last start stays, so a box
-    # moves to a new version at the project's next start, never at an add.
-    if pinned_preset:
-        _stage_app_pins_if_absent(workspace_path, app_pins)
+    # The app's download and the app versions for the box tool, staged
+    # together when the project has no download of the app yet (a project
+    # created or last started before the host had it, a research project's
+    # first box), so the two agree; a project that has it keeps both as its
+    # last start staged them, so a box moves to a new version at the project's
+    # next start, never at an add.
+    if app_dists_missing:
+        progress.step("app", "copying the app download into the project")
+        for k in app_dists_missing:
+            _stage_app_dist(container, k)
+        try:
+            stage_app_pins(workspace_path, app_pins)
+        except (orch_files.Unusable, OSError):
+            raise ValidationError(_APP_PINS_NOT_STAGED) from None
     _ensure_box_harness(container, project_network_for(req.project),
                         workspace_path, want_browser)
     # A box tool from before RS kept its files in the agents' homes would write
