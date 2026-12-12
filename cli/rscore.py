@@ -19945,6 +19945,47 @@ IMPORT_REQUEST_DIR_SCRIPT = (
     'umask 002; d=/w; for n in "$@"; do d="$d/$n"; '
     'if [ -L "$d" ]; then exit 1; fi; '
     'if [ -e "$d" ]; then [ -d "$d" ] || exit 1; else mkdir "$d" || exit 1; fi; done')
+# The old sessions' chats: the one folder of each runtime's agent home that
+# holds them, read out of the stopped source container (`docker cp
+# <container>:<folder> -`, streamed container to container, never onto the
+# host's disk), and the archive each becomes in the request folder. Only these
+# two folders are ever read out of the source: never ~/.claude whole, never a
+# sign-in file. LOCKSTEP with container/track/chats.py (ARCHIVES for the
+# names, TOPS and HOMES for the folders), which rscore cannot import.
+IMPORT_CHAT_FOLDERS = {
+    "claude": f"{_AGENT_HOME}/.claude/projects",
+    "pi": f"{_AGENT_HOME}/.local/share/pi-agent/agent/sessions"}
+IMPORT_CHAT_ARCHIVES = {"claude": "chats-claude.tar", "pi": "chats-pi.tar"}
+# Each folder as the sentences name it (the researcher project's agent home).
+IMPORT_CHAT_SHOWN = {"claude": "~/.claude/projects",
+                     "pi": "~/.local/share/pi-agent/agent/sessions"}
+# What `docker cp <container>:<folder> -` writes on standard error, whole, when
+# the folder (or a folder above it) is not in the stopped container: no chats
+# of that runtime. Measured on Docker Engine 29.5.3 (client and daemon) on the
+# RS dev box, 2026-12-12, for a missing folder and for a missing parent alike;
+# any other text is a failed copy.
+IMPORT_CHATS_ABSENT_DOCKER = (
+    "Error response from daemon: Could not find the file {path} in container "
+    "{container}")
+# The archive's writer, in the lab image as the agents' user (python3 -I):
+# the stream on standard input into a NEW file (O_EXCL: fails rather than
+# replaces; O_NOFOLLOW: never through a link) of mode argv[1] (umask 002, like
+# the request folder), in the request folder walked level by level without
+# following a link (argv[2:-1] = IMPORT_REQUEST_DIR), named argv[-1]. Any
+# failure raises: exit 1.
+IMPORT_CHATS_WRITE_SCRIPT = (
+    "import os, shutil, sys\n"
+    "os.umask(0o002)\n"
+    "mode, levels, name = int(sys.argv[1]), sys.argv[2:-1], sys.argv[-1]\n"
+    "fd = os.open('/w', os.O_RDONLY | os.O_DIRECTORY)\n"
+    "for n in levels:\n"
+    "    nfd = os.open(n, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)\n"
+    "    os.close(fd)\n"
+    "    fd = nfd\n"
+    "out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode,"
+    " dir_fd=fd)\n"
+    "with os.fdopen(out, 'wb') as f:\n"
+    "    shutil.copyfileobj(sys.stdin.buffer, f)\n")
 
 # The texts (they reach the browser: no host path, no host command).
 IMPORT_SOURCE_RUNNING = (
@@ -19968,6 +20009,14 @@ IMPORT_CHECK_NOT_RUN = (
     "the check of {p}'s research could not be run, so it was not imported")
 IMPORT_CHECK_REFUSED = "{p}'s research cannot be imported:"
 IMPORT_CHECK_NO_REASON = "the check named no reason"
+IMPORT_CHATS_NOT_READ = (
+    "the old sessions' chats of {p} could not be read out of its stopped "
+    "container, so it was not imported")
+IMPORT_CHATS_REFUSED = "{p}'s old sessions' chats cannot be imported:"
+IMPORT_CHATS_REMEDY = (
+    "to import {p} without that chat: start {p}, move the named file out of "
+    "{folder} in its terminal, stop {p} again and create this project again; "
+    "the session it held is then rebuilt from the journal alone")
 IMPORT_TARGET_IN_THE_WAY = (
     "cannot create project {n!r}: an earlier project of that name left {path} in "
     "its folder as a link or something other than a folder; destroy that project "
@@ -19987,6 +20036,9 @@ IMPORT_TARGET_PENDING = (
 IMPORT_COPY_FAILED = (
     "the copy of {p}'s workspace failed (a file in it could not be read or "
     "written); destroy the new project, then create it again")
+IMPORT_CHATS_COPY_FAILED = (
+    "the copy of the old sessions' chats of {p} failed; destroy the new "
+    "project, then create it again")
 IMPORT_SOURCE_STARTED = (
     "{p} was started while its workspace was being copied, so the copy may be "
     "incomplete; destroy the new project, stop {p}, then create it again")
@@ -20015,13 +20067,15 @@ class _ImportInTheWay(Exception):
 @dataclass
 class _ImportPlan:
     """What the pre-flight established about the source, for the steps after
-    it: its name, container and workspace, and the agent stage's brief and
-    script (RS's own files, read once)."""
+    it: its name, container and workspace, the agent stage's brief and
+    script (RS's own files, read once), and the runtimes whose old sessions'
+    chats come along (IMPORT_CHAT_FOLDERS' keys)."""
     source: str
     container: str
     workspace: "Path"
     brief: str
     script: bytes
+    chats: "tuple[str, ...]" = ()
 
 
 def _import_from_arg(value: Any, name: Any, *, tracking: bool) -> str:
@@ -20186,6 +20240,108 @@ def _import_copy_argv(source_workspace: "Path", workspace_path: "Path",
             *[f"--exclude=./{n}" for n in IMPORT_LEFT_OUT]]
 
 
+def _import_chats_check_argv(runtime: str, image: str,
+                             pids_limit: "int | None") -> "list[str]":
+    """The chats' dry run: the lab image's tracking service reads one
+    runtime's archive on its standard input and says whether it imports."""
+    return [*_import_container_args(pids_limit), "-i", "--tmpfs", "/tmp",
+            "--entrypoint", "python3", image, IMPORT_CHECK_PROGRAM,
+            "--chats-check", runtime]
+
+
+def _import_chats_write_argv(runtime: str, workspace_path: "Path", image: str,
+                             pids_limit: "int | None") -> "list[str]":
+    """The chats' copy: the archive on standard input written as a new file
+    into the new workspace's request folder."""
+    return [*_import_container_args(pids_limit), "-i", "-v", f"{workspace_path}:/w",
+            "--entrypoint", "python3", image, "-I", "-c", IMPORT_CHATS_WRITE_SCRIPT,
+            str(IMPORT_FILE_MODE), *IMPORT_REQUEST_DIR, IMPORT_CHAT_ARCHIVES[runtime]]
+
+
+def _import_chats_pipe(container: str, runtime: str,
+                       argv: "list[str]") -> "tuple[int, str, int, bytes]":
+    """Stream one runtime's chat folder out of the stopped `container`
+    (`docker cp <container>:<folder> -`) into the throwaway container `argv`
+    on its standard input: the host only joins the two (the stream never
+    passes through this process nor touches the host's disk). Returns the
+    copy's exit status and standard error, the container's exit status and
+    standard output; OSError when either cannot be run. No deadline: the copy
+    takes as long as the data."""
+    cp = subprocess.Popen(["docker", "cp", f"{container}:{IMPORT_CHAT_FOLDERS[runtime]}",
+                           "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        try:
+            reader = subprocess.Popen(argv, stdin=cp.stdout, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE)
+        finally:
+            # Only the reader holds the stream now: when it stops reading, the
+            # copy ends on a broken pipe instead of waiting forever.
+            cp.stdout.close()
+        out, err = reader.communicate()
+    finally:
+        cp_err = cp.stderr.read()
+        cp.stderr.close()
+        cp_rc = cp.wait()
+    if err and reader.returncode != 0:
+        print(err.decode("utf-8", "replace").rstrip("\n"), file=sys.stderr)
+    return cp_rc, cp_err.decode("utf-8", "replace"), reader.returncode, out
+
+
+def _import_chats_check(source: str, container: str, image: str,
+                        pids_limit: "int | None") -> "tuple[str, ...]":
+    """The chats' part of the pre-flight: for each runtime, its folder read
+    out of the source's stopped container into the chats' dry run. A folder
+    not in the container is no chats of that runtime; an archive the check
+    refuses refuses the create with the check's sentences and what the user
+    can do; any other failure refuses it too (ValidationError, nothing made).
+    Returns the runtimes whose chats come along."""
+    found = []
+    for runtime in IMPORT_CHAT_FOLDERS:
+        not_read = ValidationError(IMPORT_CHATS_NOT_READ.format(p=source))
+        try:
+            cp_rc, cp_err, rc, out = _import_chats_pipe(
+                container, runtime, _import_chats_check_argv(runtime, image, pids_limit))
+        except OSError:
+            raise not_read from None
+        absent = IMPORT_CHATS_ABSENT_DOCKER.format(path=IMPORT_CHAT_FOLDERS[runtime],
+                                                   container=container)
+        if cp_rc != 0 and cp_err.strip() == absent:
+            continue
+        try:
+            data = json.loads(out.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            data = None
+        ok = data.get("ok") if isinstance(data, dict) else None
+        if not ((rc == 0 and ok is True) or (rc == 1 and ok is False)):
+            if cp_rc != 0 and cp_err:
+                print(cp_err.rstrip("\n"), file=sys.stderr)
+            raise not_read
+        if ok:
+            count = data.get("chats")
+            if cp_rc != 0 or isinstance(count, bool) or not isinstance(count, int):
+                if cp_err:
+                    print(cp_err.rstrip("\n"), file=sys.stderr)
+                raise not_read
+            if count > 0:
+                found.append(runtime)
+            continue
+        # Refused. The copy may have ended on a broken pipe when the check
+        # stopped reading (an archive that is not one); any other failure of
+        # the copy makes the check's verdict about a cut stream.
+        if cp_rc not in (0, -signal.SIGPIPE):
+            if cp_err:
+                print(cp_err.rstrip("\n"), file=sys.stderr)
+            raise not_read
+        raw = data.get("errors")
+        errors = [_import_plain(e) for e in (raw if isinstance(raw, list) else [])
+                  if isinstance(e, str)]
+        errors = [e for e in errors if e] or [IMPORT_CHECK_NO_REASON]
+        raise ValidationError("\n".join([
+            IMPORT_CHATS_REFUSED.format(p=source), *errors,
+            IMPORT_CHATS_REMEDY.format(p=source, folder=IMPORT_CHAT_SHOWN[runtime])]))
+    return tuple(found)
+
+
 def _import_check(source: str, source_workspace: "Path", image: str,
                   pids_limit: "int | None") -> dict:
     """Run the dry run; its JSON answer when the research imports, else a
@@ -20216,7 +20372,7 @@ def _import_preflight(source: str, project: str, workspace_path: "Path", image: 
     """Everything about the import that can refuse before any side effect
     (ValidationError): the source is stopped, its record a current
     researcher project's, RS's brief and script readable, nothing in the new
-    workspace's way, and the dry run passes."""
+    workspace's way, the dry run passes, and the old sessions' chats read."""
     container = container_name_for(source)
     state = _track_container_state(container, None)
     if state == "running":
@@ -20242,17 +20398,18 @@ def _import_preflight(source: str, project: str, workspace_path: "Path", image: 
     if problem:
         raise ValidationError(problem)
     _import_check(source, source_workspace, image, pids_limit)
+    chats = _import_chats_check(source, container, image, pids_limit)
     return _ImportPlan(source=source, container=container, workspace=source_workspace,
-                       brief=brief, script=script)
+                       brief=brief, script=script, chats=chats)
 
 
 def _import_copy(plan: _ImportPlan, project: str, workspace_path: "Path", image: str,
                  pids_limit: "int | None", progress) -> None:
     """Copy the source's workspace into the new project's, each file at the
-    place it had there and none already there replaced (die() on any
-    failure), then check that the source is still stopped (a start from the
-    command line takes no lock). No deadline: the copy takes as long as the
-    data."""
+    place it had there and none already there replaced, and the old sessions'
+    chats into the request folder (die() on any failure), then check that the
+    source is still stopped (a start from the command line takes no lock). No
+    deadline: the copy takes as long as the data."""
     progress.step("import-copy", f"copying the workspace of {plan.source}")
     problem = _import_target_problem(project, workspace_path, plan.workspace, plan.source)
     if problem:
@@ -20274,6 +20431,22 @@ def _import_copy(plan: _ImportPlan, project: str, workspace_path: "Path", image:
         if r.stderr:
             print(r.stderr.decode("utf-8", "replace").rstrip("\n"), file=sys.stderr)
         die(IMPORT_COPY_FAILED.format(p=plan.source))
+    # The old sessions' chats the pre-flight read, each runtime's folder
+    # streamed again out of the stopped source into its archive in the
+    # request folder, which the tracking service reads at its start.
+    if plan.chats:
+        progress.step("import-chats", f"copying the old sessions' chats of {plan.source}")
+    for runtime in plan.chats:
+        try:
+            cp_rc, cp_err, rc, _out = _import_chats_pipe(
+                plan.container, runtime,
+                _import_chats_write_argv(runtime, workspace_path, image, pids_limit))
+        except OSError:
+            die(IMPORT_CHATS_COPY_FAILED.format(p=plan.source))
+        if cp_rc != 0 or rc != 0:
+            if cp_err:
+                print(cp_err.rstrip("\n"), file=sys.stderr)
+            die(IMPORT_CHATS_COPY_FAILED.format(p=plan.source))
     try:
         state = _track_container_state(plan.container, None)
     except ValidationError as e:
