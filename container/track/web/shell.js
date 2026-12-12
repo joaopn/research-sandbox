@@ -659,9 +659,10 @@ var SHELL = (function () {
 
   /* ---------- an import of a researcher project's research, while it is not finished ----------
      The reads' meta says import ({state, reason, left, source}) only while one is not finished, from the read
-     interface's version IMPORT_SINCE_API on (service.py READ_API_VERSION); its line stands in the status line, in plain
-     words, and goes with the field. */
-  var IMPORT_SINCE_API = 2;
+     interface's version IMPORT_SINCE_API on (service.py READ_API_VERSION), and also reports (the past sessions that wait
+     for their report) from REPORTS_SINCE_API on; its line stands in the status line, in plain words, and goes with the
+     field. */
+  var IMPORT_SINCE_API = 2, REPORTS_SINCE_API = 3;
   /* what finishes a pending import: the script the service puts at the workspace's top (service.py IMPORT_SCRIPT), run
      in the project's terminal, where the agent it starts asks the user what it cannot decide */
   var IMPORT_SCRIPT = 'bash finish-import.sh';
@@ -669,12 +670,16 @@ var SHELL = (function () {
     var m = DB.meta()['import'];
     if (apiVersion() < IMPORT_SINCE_API || !m || typeof m !== 'object') return '';
     var from = typeof m.source === 'string' && m.source ? ' from ' + m.source : '';
-    var n = typeof m.left === 'number' && isFinite(m.left) ? m.left : 0;
+    var n = importCount(m.left), r = apiVersion() < REPORTS_SINCE_API ? 0 : importCount(m.reports);
     if (m.state === 'failed') return 'Import' + from + ' stopped: ' + String(m.reason || 'it did not say why.');
     if (m.state === 'importing') return 'Importing the research' + from + '.';
-    if (m.state === 'pending') return 'Import' + from + ': ' + n + (n === 1 ? ' decision waits' : ' decisions wait') + '; run ' + IMPORT_SCRIPT + ' in the project\u2019s terminal.';
-    return '';
+    if (m.state !== 'pending') return '';
+    var parts = [];   // only what waits; an older service says decisions alone, as before
+    if (n || !r) parts.push(n + (n === 1 ? ' decision' : ' decisions'));
+    if (r) parts.push(r + (r === 1 ? ' report' : ' reports'));
+    return 'Import' + from + ': ' + parts.join(' and ') + (n + r === 1 ? ' waits' : ' wait') + '; run ' + IMPORT_SCRIPT + ' in the project\u2019s terminal.';
   }
+  function importCount(v) { return typeof v === 'number' && isFinite(v) && v > 0 ? Math.floor(v) : 0; }
 
   /* ---------- the reads ---------- */
   /* Every address is relative (api/record, not /api/record): the page is served at the root of the web UI's forward

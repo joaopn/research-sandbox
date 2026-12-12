@@ -123,6 +123,7 @@ LINKED_ENTRY = re.compile(r'(?:\A|/)(?:results/([FD]-[1-9][0-9]*)/|staging/([FD]
 FACT_TAG = 'fact about the data'
 NOTE_BELIEF, NOTE_IN_FLIGHT, NOTE_NO_RERUN, NOTE_RETRACTION = 'belief', 'in flight', 'no re-run', 'retraction'
 NOTE_LINE_OF_INQUIRY, NOTE_OPEN_THREAD = 'line of inquiry', 'open thread'
+NOTE_LOGBOOK_ENTRY = 'logbook entry'      # a logbook entry: a write-up of one question, several written at a close
 # The kind of note each part of the front page becomes, by its items' letter (FRONT_PARTS).
 FRONT_NOTE_KINDS = {'L': NOTE_LINE_OF_INQUIRY, 'B': NOTE_BELIEF, 'I': NOTE_IN_FLIGHT, 'T': NOTE_OPEN_THREAD}
 FLAG_NO_QUESTION, FLAG_MISSING_EVIDENCE = 'no-question', 'missing-evidence'
@@ -861,7 +862,7 @@ def standing(rec):
 
 class Bundle:
     """What the import records: `sessions` (the researcher's sessions as its memories show them), `plans` in the order
-    they are written (packages, questions, findings, notes, reports), `links` (written once both ends are), `flags`,
+    they are written (packages, questions, findings, notes), `links` (written once both ends are), `flags`,
     `skills` and `skill_log` (the files to copy and the log's lines), `counts`. A plan: {key, scope (the package's
     name, '' for the project), type, kind, name, state, data, at, question (a plan's key or None), where (the file,
     for the record's history), ops (dated, oldest first), flags (ids)}; a plan whose record, or a check op whose start,
@@ -912,15 +913,15 @@ class Mapper:
         self.errors.append('%s: %s' % (self.r.rel(path), what))
 
     def run(self):
-        scopes, questions, findings, notes, reports = [], [], [], [], []
+        scopes, questions, findings, notes = [], [], [], []
         for mem in self.memories:
             if mem.package is not None:
                 scopes.append(self.package(mem))
-            self.memory(mem, questions, findings, notes, reports)
+            self.memory(mem, questions, findings, notes)
         if self.errors:
             raise Unimportable(self.errors)
         bykey = {}
-        for group in (scopes, questions, findings, notes, reports):
+        for group in (scopes, questions, findings, notes):
             group.sort(key=lambda p: p['at'])
             for p in group:
                 bykey[p['key']] = p
@@ -1131,7 +1132,7 @@ class Mapper:
 
     # -------------------------------------------------------------- one memory
 
-    def memory(self, mem, questions, findings, notes, reports):
+    def memory(self, mem, questions, findings, notes):
         journal = [mem.journal[n] for n in sorted(mem.journal)]
         strikes = {}
         for e, path in journal:
@@ -1170,7 +1171,12 @@ class Mapper:
                                        or e.one('kind'), 'kept', data, lab_time(e.one('time')), self.where(path)))
                 self.b.count('notes')
         for path, title, date, sections, linked in mem.logbook:
-            reports.append(self.report(mem, path, title, date, sections, linked, journal))
+            rel = path.relative_to(mem.folder).as_posix()
+            at = None
+            for e, _p in journal:
+                if e.one('kind') == LOGBOOK_KIND and e.one('entry') == rel:
+                    at = lab_time(e.one('time'))
+            notes.append(self.logbook_note(mem, path, title, sections, linked, at or lab_time(date + 'T00:00:00Z')))
 
     # -------------------------------------------------------------- the versions of a claim
 
@@ -1438,29 +1444,19 @@ class Mapper:
 
     # -------------------------------------------------------------- the logbook
 
-    def report(self, mem, path, title, date, sections, linked, journal):
-        at = None
-        rel = path.relative_to(mem.folder).as_posix()
-        for e, _p in journal:
-            if e.one('kind') == 'logbook' and e.one('entry') == rel:
-                at = lab_time(e.one('time'))
-        at = at or lab_time(date + 'T00:00:00Z')
-        s = sections
-        # Each part under its section's name, as a paragraph of its own (the page shows a report's text as plain text).
-        data = {'headline': title,
-                'context': 'The question:\n\n%s\n\nResults:\n\n%s' % (s['The question'], s['Results']),
-                'unsure': 'Open threads:\n\n%s\n\nWhere to pick up:\n\n%s' % (s['Open threads'],
-                                                                                s['Where to pick up'])}
+    def logbook_note(self, mem, path, title, sections, linked, at):
+        """A logbook entry: a note of kind `logbook entry`, named by its title, its text the four sections each under
+        its heading (markdown, as the page draws it), dated at its logbook journal entry; every finding or fact it
+        cites (accepted or staged) led to it."""
+        body = '\n\n'.join('## %s\n\n%s' % (h, sections[h]) for h in LOGBOOK_SECTIONS)
         key = self.key(mem, 'logbook/' + path.name)
-        position = 0
         for ident in linked:
             c = mem.claims.get(ident)
-            if c is not None and c.status == 'record':     # an accepted finding or fact: a major one
-                position += 1
-                self.link(key, 'includes', self.key(mem, ident), at, '', position)
-        self.b.count('reports')
-        return self.plan(mem, key, 'report', 'report', title, 'kept', data, at, self.where(path),
-                         [{'op': 'reported', 'at': at}])
+            if c is not None and c.prefix in 'FD':
+                self.link(self.key(mem, ident), 'led to', key, max(at, self.versions(c)[0][0]),
+                          '%s: it cites %s, which is not recorded.' % (self.r.rel(path), ident))
+        self.b.count('notes')
+        return self.plan(mem, key, 'note', NOTE_LOGBOOK_ENTRY, title, 'kept', {'body': body}, at, self.where(path))
 
     # -------------------------------------------------------------- earned skills
 

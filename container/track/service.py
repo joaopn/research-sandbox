@@ -93,7 +93,8 @@ API_PREFIX = '/api/'
 # verb, so that a newer page shown for a project that runs an older service leaves out what that service lacks (a
 # service from before it says nothing, which the page reads as 0). 1: the reads say `api` and `live`; `open` is a verb.
 # 2: the reads say `import` while an import of a researcher project's research is not finished (`ImportRunner.status`).
-READ_API_VERSION = 2
+# 3: that `import` also says `reports`, how many past sessions still wait for their report.
+READ_API_VERSION = 3
 # A point: the number of the latest event and the id of the latest saved session record when a read was taken,
 # as one text. The page only hands it back; `api/changes` reads what came after it.
 POINT = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
@@ -1966,6 +1967,16 @@ def v_import_brief(ctx, a):
     return ctx.service.importer.brief(), None
 
 
+def v_import_sessions(ctx, a):
+    ctx.quiet = True
+    return json.dumps(ctx.service.importer.sessions(), indent=1, sort_keys=True, ensure_ascii=False), None
+
+
+def v_import_report(ctx, a):
+    ctx.writes_are_own = True       # what the call records is written by the past sessions' rows, for its caller
+    return ctx.service.importer.report(ctx, a['file']), None
+
+
 def v_import_resolve(ctx, a):
     ctx.writes_are_own = True       # what the decision places is not news to the one who made it
     return ctx.service.importer.resolve(ctx, a), None
@@ -2148,6 +2159,15 @@ VERBS = [
     ], (SESSION, USER), v_import_resolve,
          "Record the decision of one of the import's flags, or a whole mapping of entries onto new questions.",
          holds=False),
+    Verb('import sessions', [], (SESSION, USER), v_import_sessions,
+         "Print, as JSON, the past sessions the import brought, each with what it did and whether it needs a report.",
+         holds=False, reads=True),
+    Verb('import report', [
+        Arg('file', OPTION, 'a JSON file with the report of every past session that needs one (a relative path is read '
+                            'from your folder)', required=True, meta='file'),
+    ], (SESSION, USER), v_import_report,
+         "Record the reports of the past sessions that need one, all of them from one file, each dated at its "
+         "session's end.", holds=False),
     Verb('open', [Arg('session', WORD, "the session, as its runtime names it (the id claude --resume or pi --session "
                               'takes)', required=True)],
          (USER,), v_open, "Show a session in the project's terminal: a running one brought to the front, an ended one "
@@ -2857,11 +2877,14 @@ class Checker:
 # script that finishes the import into the data folder's import folder; at its start, before it serves, the service
 # reads the copy (importer.py) and records everything it can place in one transaction, each piece with its own dates,
 # by one hidden worker row (mode job, kind importer). What it cannot place by itself (a finding with no question, an
-# evidence file found nowhere) is flagged and held. While flags wait, the script sits at the workspace's top
-# (`finish-import.sh`): the user runs it in the project's terminal, once signed in, and it starts the project's agent
-# with the brief, which decides each flag with `rs-track import resolve` (a session's or the user's verb); the held
-# entry is written once its flags are decided. When none waits, every file of the import folder is removed by name,
-# the folder with it, and the script at the workspace's top when it is still the one the import put there.
+# evidence file found nowhere) is flagged and held. The past sessions that recorded something have no report of their
+# own: each needs one, drafted from its own material and recorded at the import by `rs-track import report`, all of
+# them in one call, in the order the sessions ended, so that the newest session's report is the current one of its
+# project or package. While flags or reports wait, the script sits at the workspace's top (`finish-import.sh`): the
+# user runs it in the project's terminal, once signed in, and it starts the project's agent with the brief, which
+# decides each flag with `rs-track import resolve` and then writes the reports (a session's or the user's verbs); the
+# held entry is written once its flags are decided. When nothing waits, every file of the import folder is removed by
+# name, the folder with it, and the script at the workspace's top when it is still the one the import put there.
 
 IMPORT_DIR = 'import'                   # under the data folder; there only while an import is not finished
 IMPORT_REQUEST = 'request.json'         # RS's host: {"source": <project>, "folder": "." (the copy: the workspace)}
@@ -2881,10 +2904,12 @@ IMPORTER_WORDS = "the import of a researcher project's research"
 EVIDENCE_KIND, EVIDENCE_WORDS = 'evidence', 'a file a finding rests on, kept by its path'
 IMPORT_DECIDED = 'import decided'       # the event of a decision on a held entry, by the session or the user
 AMENDED_THERE = "amended in the researcher's memory"
+SESSION_NUMBER = 's%d'                  # an imported session as `rs-track import sessions` numbers it (s3)
 ACCEPTED_THERE = "accepted in the researcher's memory"
 # The import's states, as the reads' meta.import says them:
 IMPORTING = 'importing'     # the request is there and was not imported yet
-PENDING = 'pending'         # entries wait for decisions (`left`): the script at the workspace's top finishes them
+PENDING = 'pending'         # entries wait for decisions (`left`), or past sessions for their reports (`reports`): the
+                            # script at the workspace's top finishes them
 FAILED = 'failed'           # the import failed, or its script could not be put in place: `reason` says why
 
 
@@ -3076,8 +3101,6 @@ def _write_op(s, writer, wid, scope_id, name, op, runs):
             s.edit(rid, cid, 'state', checks.DONE, verb=CHECKED)
         s.update_worker(rid, state=DONE, ended=True, data={'status': op['status']} if op['status'] is not None else None)
         update_mark(s, rid, wid, report=False)
-    elif kind == 'reported':
-        s.add_event(writer, REPORTED, wid)
     else:
         raise ValueError('an import change of kind %r' % kind)
     return name
@@ -3339,16 +3362,17 @@ class ImportRunner:
                     # not news, and the user's first call would otherwise list every piece of it.
                     self.store.set_seen(self.store.user()['id'], self.store.latest_event())
                     self._copy_skills(bundle, made)
-                    if bundle.flags:
-                        needed = {k for p in held.values() for k in (p['question'], 'pkg:' + p['scope'] if p['scope']
-                                                                      else None) if k}
-                        needed |= {link[end] for link in pending for end in ('from', 'to')}
-                        made.new(self.path(IMPORT_FLAGS), json.dumps(
-                            {'source': source, 'folder': req['folder'], 'flags': bundle.flags},
-                            indent=1, sort_keys=True).encode())
-                        made.new(self.path(IMPORT_HELD), json.dumps(
-                            {'source': source, 'writer': _writer, 'plans': held, 'links': pending, 'decisions': {},
-                             'ids': {k: v for k, v in ids.items() if k in needed}}, indent=1, sort_keys=True).encode())
+                    # Written with no flag too: the past sessions' reports may wait, and the import's source and
+                    # folder are read from here until it is finished.
+                    needed = {k for p in held.values() for k in (p['question'], 'pkg:' + p['scope'] if p['scope']
+                                                                  else None) if k}
+                    needed |= {link[end] for link in pending for end in ('from', 'to')}
+                    made.new(self.path(IMPORT_FLAGS), json.dumps(
+                        {'source': source, 'folder': req['folder'], 'flags': bundle.flags},
+                        indent=1, sort_keys=True).encode())
+                    made.new(self.path(IMPORT_HELD), json.dumps(
+                        {'source': source, 'writer': _writer, 'plans': held, 'links': pending, 'decisions': {},
+                         'ids': {k: v for k, v in ids.items() if k in needed}}, indent=1, sort_keys=True).encode())
             except BaseException:
                 made.undo()
                 raise
@@ -3404,27 +3428,36 @@ class ImportRunner:
     # ---------------------------------------------------------- the script, and the end
 
     def settle(self):
-        """At the service's start (after `import_request`) and after each decision: while decisions wait, the script is
-        at the workspace's top; once none waits, the import's files are removed (`cleanup`). Returns the sentence why
-        it could not do so, or None. Nothing is done while the request is there (the import did not run yet)."""
+        """At the service's start (after `import_request`), after each decision and after the reports: while decisions
+        or reports wait, the script is at the workspace's top; once neither does, the import's files are removed
+        (`cleanup`). Returns the sentence why it could not do so, or None. Nothing is done while the request is there
+        (the import did not run yet)."""
         if not os.path.lexists(self.folder) or os.path.lexists(self.path(IMPORT_REQUEST)):
             return None
         try:
             left = self._waiting()
         except ImportTrouble as e:
             return e.sentence
-        return self._install(left) if left else self.cleanup()
+        reports = self._reports_left()
+        return self._install(left, reports) if left or reports else self.cleanup()
 
-    def _install(self, left):
+    @staticmethod
+    def _waits_words(left, reports):
+        """What of the import waits, in words: "1 decision and 9 reports wait" (only the part that waits)."""
+        parts = ['%d decision%s' % (left, '' if left == 1 else 's')] if left else []
+        parts += ['%d report%s' % (reports, '' if reports == 1 else 's')] if reports else []
+        return '%s %s' % (' and '.join(parts), 'waits' if left + reports == 1 else 'wait')
+
+    def _install(self, left, reports):
         """Put the import folder's script at the workspace's top: written whole under a fresh name, then linked to its
         own name, which fails rather than replaces anything there. Something already there that is not the same bytes
         is never replaced: the sentence why goes into `failed.json`, and the flags wait."""
         try:
             content = read_nofollow(self.path(IMPORT_SCRIPT))
         except (OSError, ValueError) as e:
-            return self._fail('The import\'s script %s cannot be read (%s), so it was not put at %s; %d decision%s '
-                              'wait.' % (self.path(IMPORT_SCRIPT), e.strerror if isinstance(e, OSError) else e,
-                                         self.script, left, '' if left == 1 else 's'))
+            return self._fail('The import\'s script %s cannot be read (%s), so it was not put at %s; %s.'
+                              % (self.path(IMPORT_SCRIPT), e.strerror if isinstance(e, OSError) else e, self.script,
+                                 self._waits_words(left, reports)))
         if self._ours(content) is None:
             fd, tmp = tempfile.mkstemp(prefix='.%s.' % IMPORT_SCRIPT, dir=str(self.script.parent))
             try:
@@ -3440,8 +3473,8 @@ class ImportRunner:
             self._remove(IMPORT_FAILED)
             return None
         return self._fail('%s is there already and is not the import\'s script, so it was not replaced: once it is moved '
-                          'away, the project\'s next start puts the script there. %d decision%s of the import wait.'
-                          % (self.script, left, '' if left == 1 else 's'))
+                          'away, the project\'s next start puts the script there. Of the import, %s.'
+                          % (self.script, self._waits_words(left, reports)))
 
     def _ours(self, content):
         """Whether the workspace's script is the import's (a regular file with these bytes): None when nothing is
@@ -3474,7 +3507,7 @@ class ImportRunner:
         except FileNotFoundError:
             return None
         try:
-            if self._waiting():
+            if self._waiting() or self._reports_left():
                 return None
         except ImportTrouble as e:
             return e.sentence
@@ -3502,12 +3535,13 @@ class ImportRunner:
     def status(self):
         """The import's state for the reads (meta.import) and `rs-track import status`: None when there is no import
         folder; else {"state": importing | pending | failed, "reason": a sentence (failed) or None, "left": the
-        decisions that wait, "source": the researcher project's name}."""
+        decisions that wait, "reports": the past sessions that wait for their report (`_reports_left`), "source": the
+        researcher project's name}."""
         try:
             st = os.lstat(self.folder)
         except FileNotFoundError:
             return None
-        out = {'state': FAILED, 'reason': None, 'left': 0, 'source': None}
+        out = {'state': FAILED, 'reason': None, 'left': 0, 'reports': 0, 'source': None}
         try:
             if not stat.S_ISDIR(st.st_mode):
                 raise ImportTrouble('%s is not a folder, so the import cannot use it.' % self.folder)
@@ -3516,12 +3550,13 @@ class ImportRunner:
             flags = self._flags()
             out['source'] = (req or flags or {}).get('source')
             out['left'] = self._waiting()
+            out['reports'] = self._reports_left()
             failed = self._json(IMPORT_FAILED)
             if failed is not None:
                 out['reason'] = str(failed.get('reason') or 'The import failed and did not say why.')
             elif req is not None:
                 out['state'] = IMPORTING
-            elif out['left']:
+            elif out['left'] or out['reports']:
                 out['state'] = PENDING
             else:
                 out['reason'] = self._left_behind(names)
@@ -3533,22 +3568,202 @@ class ImportRunner:
 
     # ---------------------------------------------------------- what waits, for the finishing session
 
+    def _unfinished(self):
+        """The flags file and how many reports wait, while the import is not finished (a flag or a report waits);
+        refused when no import waits."""
+        doc = self._flags()
+        if not doc:
+            raise Refused(NO_IMPORT_WAITING)
+        reports = self._reports_left()
+        if not doc['flags'] and not reports:
+            raise Refused(NO_IMPORT_WAITING)
+        return doc, reports
+
     def waiting_flags(self):
         """`rs-track import flags`: the flags that wait, as the flags file lists them (each with its entry's topics and
-        its file under the workspace). Refused when no import waits."""
-        doc = self._flags()
-        if not doc or not doc['flags']:
-            raise Refused(NO_IMPORT_WAITING)
-        return doc['flags']
+        its file under the workspace); none while only reports wait. Refused when no import waits."""
+        return self._unfinished()[0]['flags']
 
     def brief(self):
         """`rs-track import brief`: the text of the import's brief. Refused when no import waits."""
-        self.waiting_flags()
+        self._unfinished()
         try:
             return read_nofollow(self.path(IMPORT_BRIEF)).decode('utf-8')
         except (OSError, ValueError) as e:
             raise Refused('The import\'s brief %s cannot be read (%s).'
                           % (self.path(IMPORT_BRIEF), e.strerror if isinstance(e, OSError) else e)) from None
+
+    # ---------------------------------------------------------- the past sessions and their reports
+
+    def _imported(self):
+        """Every imported session (mode session, `data.imported`), numbered s1, s2, ... in the order they started (ties
+        by id): [(its number, its row)]."""
+        rows = [w for w in self.store.tracked_workers()
+                if w['mode'] == 'session' and w['data'].get('imported') is not None]
+        rows.sort(key=lambda w: (w['started_at'], w['id']))
+        return [(SESSION_NUMBER % n, w) for n, w in enumerate(rows, 1)]
+
+    def _needs_report(self, row):
+        """(whether an imported session needs a report, its own report or None): it needs one when it recorded at least
+        one piece (the actor of a `recorded` event) and has no report of its own in its row's scope."""
+        mine = _own_report(self.store, row['id'], row['scope_id'])
+        recorded = any(e['actor_id'] == row['id'] for e in self.store.events('recorded', session_id=row['id']))
+        return recorded and mine is None, mine
+
+    def _reports_left(self):
+        """How many imported sessions still need a report."""
+        return sum(1 for _n, w in self._imported() if self._needs_report(w)[0])
+
+    def sessions(self):
+        """`rs-track import sessions`: every imported session, as the agent that drafts the reports reads it: its
+        number, kind, package, dates, runtime, chat, whether it was rebuilt from the journal, what it was first asked
+        and last answered, its helpers, the memories it wrote in (each with its journal's folder and the first and last
+        date of what it wrote there), what it recorded, whether it needs a report and its report. Refused when no
+        import waits."""
+        doc, _reports = self._unfinished()
+        s, project = self.store, self.store.project()
+        root = os.path.normpath(os.path.join(self.service.workspace, doc.get('folder') or '.'))
+        scopes, out = {}, []
+
+        def scope_of(work_id):
+            """The memory a piece is in: its scope (a package's own piece is the project's); None for a piece of no
+            scope (a tag)."""
+            if work_id not in scopes:
+                scopes[work_id] = s.piece(work_id)['scope_id']
+            return scopes[work_id]
+        for number, w in self._imported():
+            package = None if w['scope_id'] == project else s.piece(w['scope_id'])['name']
+            wrote = {}
+            for e in s.acts(w['id']):
+                if e['verb'] in (TOOK, REPORTED) or e['type'] == 'report' or e['work_id'] is None:
+                    continue
+                where = scope_of(e['work_id'])
+                if where is None:
+                    continue
+                first, last = wrote.get(where, (e['at'], e['at']))
+                wrote[where] = (min(first, e['at']), max(last, e['at']))
+            memories = []
+            for where, (first, last) in sorted(wrote.items(), key=lambda x: x[1]):
+                name = None if where == project else s.piece(where)['name']
+                folder = os.path.join(root, *((importer.PACKAGES, name) if name else ()), importer.MEMORY,
+                                      importer.JOURNAL)
+                memories.append({'package': name, 'journal': folder, 'first': first, 'last': last})
+            pieces, findings = {}, []
+            for e in s.events('recorded', session_id=w['id']):
+                if e['actor_id'] == w['id']:
+                    pieces[e['type']] = pieces.get(e['type'], 0) + 1
+                    if e['type'] == 'finding':
+                        findings.append(e['handle'])
+            needs, mine = self._needs_report(w)
+            out.append({
+                'session': number, 'kind': w['kind'], 'package': package, 'start': w['started_at'],
+                'end': w['ended_at'], 'runtime': w['runtime'], 'chat': w['data'].get('source_id'),
+                'rebuilt': w['data'].get('source_id') is None, 'asked': w['brief'] or None,
+                'answered': w['last_message'] or None,
+                'helpers': [{'type': h['kind'], 'task': h['brief'] or None, 'answer': h['last_message'] or None}
+                            for h in s.helpers_of(w['id'])],
+                'wrote': memories, 'recorded': {'pieces': pieces, 'findings': findings},
+                'needs_report': needs, 'report': mine['handle'] if mine else None})
+        return out
+
+    def report(self, ctx, given):
+        """`rs-track import report --file <file>`: the reports of every past session that needs one, from one file,
+        all of it checked before anything is recorded (any problem refuses the whole call with a sentence per problem),
+        refused while a flag waits (a report's bullets are the findings of its session, and held ones are not placed
+        yet). Then, in the call's one transaction and in the order the sessions ended (ties: start, then id), so that
+        the newest session's report is the current one of its scope, each session's report is recorded by its row and
+        dated at its end, in its row's scope: the piece, its bullets (the findings there that were major and not
+        withdrawn at its end, by the dates of their events, ordered as `v_report` orders them), its `reported` event;
+        then an `import decided` event on it by the caller, now. Once the record is kept, `settle` removes the import's
+        files when nothing waits any more."""
+        s = ctx.store
+        doc, _held = self._deciding_files(ctx)
+        sessions = self._imported()
+        needing = {n: w for n, w in sessions if self._needs_report(w)[0]}
+        if not needing and not doc['flags']:
+            raise Refused(NO_IMPORT_WAITING)
+        if doc['flags']:
+            n = len(doc['flags'])
+            raise Refused('%d decision%s of the import still wait%s, so no report was recorded: a past session\'s '
+                          'report has its findings as its bullets, and the held ones are not placed yet. Decide those '
+                          'first (rs-track import flags lists them), then run rs-track import report again.'
+                          % (n, '' if n == 1 else 's', 's' if n == 1 else ''))
+        path, m = self._caller_json(ctx, given, 'The reports file', '--file <file>')
+        if not isinstance(m, dict) or sorted(m) != ['reports', 'source'] or not isinstance(m['reports'], list):
+            raise Refused('The reports file %s is not one --file takes: a JSON object with "source" and "reports", each '
+                          'report an object with "session", "headline", "context" and "unsure".' % path)
+        known = dict(sessions)
+        problems, seen, reports = [], {}, {}
+        if m['source'] != doc['source']:
+            problems.append('Its source is %s, and the import that waits is of %s.'
+                            % (json.dumps(m['source']), doc['source']))
+        for n, r in enumerate(m['reports'], 1):
+            if (not isinstance(r, dict) or not {'session', 'headline', 'context'} <= set(r)
+                    or not set(r) <= {'session', 'headline', 'context', 'unsure'}):
+                problems.append('Its report %d is not an object with "session", "headline", "context" and "unsure" '
+                                '(which may be empty).' % n)
+                continue
+            sid = r['session']
+            if not isinstance(sid, str) or sid not in known:
+                problems.append('Its report %d names the session %s, which is no past session of the import: rs-track '
+                                'import sessions lists them.' % (n, json.dumps(sid)))
+            elif sid not in needing:
+                problems.append('Its report %d is of %s, which needs no report: %s.'
+                                % (n, sid, 'it has its report already' if self._needs_report(known[sid])[1]
+                                   else 'it recorded nothing'))
+            elif sid in seen:
+                problems.append('The session %s is in it twice (reports %d and %d).' % (sid, seen[sid], n))
+            else:
+                seen[sid] = n
+                reports[sid] = r
+            for field in ('headline', 'context'):
+                if not isinstance(r[field], str) or not r[field].strip():
+                    problems.append('Its report %d has no %s.' % (n, field))
+            if not isinstance(r.get('unsure', ''), str):
+                problems.append('Its report %d has an "unsure" that is not text.' % n)
+        missing = [sid for sid in needing if sid not in seen]
+        if missing:
+            problems.append('It has no report of %s, which need%s one: every past session that needs a report is in '
+                            'the file, since they are recorded together.'
+                            % (', '.join(missing), 's' if len(missing) == 1 else ''))
+        if problems:
+            raise Refused('The reports file %s was not applied, and nothing was recorded: %s' % (path, ' '.join(problems)))
+        order = sorted(needing.items(), key=lambda x: (x[1]['ended_at'], x[1]['started_at'], x[1]['id']))
+        source = doc['source']
+        for sid, w in order:
+            r = reports[sid]
+            data = {'headline': r['headline'], 'context': r['context']}
+            if r.get('unsure', '').strip():
+                data['unsure'] = r['unsure']
+            scope, end = w['scope_id'], w['ended_at']
+            note = 'written at the import of %s from the session\'s %s' % (
+                source, 'journal, entries and chat' if w['data'].get('source_id') else 'journal and entries')
+            with s.imported_at(end):
+                rid, _handle = s.record(w['id'], 'report', 'report', data['headline'].strip().split('\n')[0], state=KEPT,
+                                        scope_id=scope, data=data, note=note)
+                position = 0
+                for f in s.search(type='finding', scope=scope):
+                    if self._major_at(f['id'], end):
+                        position += 1
+                        s.link(w['id'], rid, 'includes', f['id'], position=position)
+                s.add_event(w['id'], REPORTED, rid)
+            s.add_event(ctx.me, IMPORT_DECIDED, rid, note='the report of a past session, written at the import')
+        ctx.after.append(self.settle)        # once the record is kept
+        return ('The reports of %d past session%s are recorded, each dated at its session\'s end.'
+                % (len(order), '' if len(order) == 1 else 's'))
+
+    def _major_at(self, finding_id, at):
+        """Whether a finding was major and not withdrawn at the time `at`, by the dates of the events that changed its
+        level and its state."""
+        level, state = None, None
+        for e in self.store.history(finding_id):
+            if e['at'] > at:
+                continue
+            if e['field'] == 'level':
+                level = e['after']
+            elif e['field'] == 'state':
+                state = e['after']
+        return level == MAJOR and state != FINDING_WITHDRAWN
 
     # ---------------------------------------------------------- a decision
 
@@ -3623,24 +3838,29 @@ class ImportRunner:
         left = len(doc['flags'])
         return line + ' %d decision%s still to make.' % (left, '' if left == 1 else 's')
 
-    def _mapping(self, ctx, given):
-        """The mapping file `--map` names, as JSON: read without following a link, a regular file; a relative path is
-        read from the caller's folder."""
+    @staticmethod
+    def _caller_json(ctx, given, what, option):
+        """The JSON of a file a caller names (`what`, given with `option`): read without following a link, a regular
+        file; a relative path is read from the caller's folder. Returns (its path, its JSON)."""
         p = Path(given)
         if not p.is_absolute():
             if not ctx.cwd:
-                raise Refused('The mapping file %s is a relative path and this call names no folder to read it from: '
-                              'give its full path, as --map <file>.' % p)
+                raise Refused('%s %s is a relative path and this call names no folder to read it from: give its full '
+                              'path, as %s.' % (what, p, option))
             p = Path(ctx.cwd) / p
         try:
             raw = read_nofollow(p)
         except (OSError, ValueError) as e:
-            raise Refused('The mapping file %s could not be read (%s): give the path of a regular file, as --map <file>.'
-                          % (p, e.strerror if isinstance(e, OSError) else e)) from None
+            raise Refused('%s %s could not be read (%s): give the path of a regular file, as %s.'
+                          % (what, p, e.strerror if isinstance(e, OSError) else e, option)) from None
         try:
-            m = json.loads(raw.decode('utf-8'))
+            return p, json.loads(raw.decode('utf-8'))
         except (UnicodeDecodeError, ValueError, RecursionError) as e:
-            raise Refused('The mapping file %s is not JSON text (%s).' % (p, e)) from None
+            raise Refused('%s %s is not JSON text (%s).' % (what, p, e)) from None
+
+    def _mapping(self, ctx, given):
+        """The mapping file `--map` names, as JSON (`_caller_json`)."""
+        p, m = self._caller_json(ctx, given, 'The mapping file', '--map <file>')
         if not isinstance(m, dict) or sorted(m) != ['questions', 'source'] or not isinstance(m['questions'], list):
             raise Refused('The mapping file %s is not a mapping as --map takes one: a JSON object with "source" and '
                           '"questions", each question an object with "package", "question", "entries" and "files".' % p)

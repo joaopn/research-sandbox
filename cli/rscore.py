@@ -20056,8 +20056,10 @@ IMPORT_STATUS_UNREADABLE = (
     "the new project {n} could not say how the import from {p} ended (its import "
     "status could not be read)")
 IMPORT_PENDING_NOTE = (
-    "the import left {left} {entries} it could not place; the project's Research "
-    "tab says how to finish them")
+    "the import waits for {what}; run bash finish-import.sh in the project's "
+    "terminal once signed in, as its Research tab says")
+IMPORT_PENDING_DECISIONS = "{n} decision{s} on entries it could not place"
+IMPORT_PENDING_REPORTS = "{n} report{s} of past sessions"
 
 
 class _ImportInTheWay(Exception):
@@ -20541,7 +20543,7 @@ def _import_status(plan: _ImportPlan, project: str, container: str, progress) ->
     """How the import ended, read from `rs-track import status` in the new
     container as the agents' user: the end-of-operation error when it failed
     (with its reason, control characters removed) or when the status cannot
-    be read; "" otherwise, with one note when entries wait to be placed."""
+    be read; "" otherwise, with one note when decisions or reports wait."""
     r = _import_docker_bytes(["docker", "exec", "-u", str(PROJECT_AGENT_UID),
                               "-e", f"HOME={_AGENT_HOME}", container,
                               TRACK_TOOL, "import", "status"])
@@ -20564,13 +20566,15 @@ def _import_status(plan: _ImportPlan, project: str, container: str, progress) ->
         why = _import_plain(reason) if isinstance(reason, str) else ""
         return IMPORT_FAILED.format(p=plan.source, why=why or IMPORT_FAILED_NO_REASON)
     if state == "pending":
-        left = data.get("left")
-        if isinstance(left, bool) or not isinstance(left, int) or left < 0:
+        left, reports = data.get("left"), data.get("reports")
+        if any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in (left, reports)):
             return unreadable
-        note = IMPORT_PENDING_NOTE.format(left=left,
-                                          entries="entry" if left == 1 else "entries")
-        print(f"note: {note}")
-        progress.step("note", note)
+        what = [IMPORT_PENDING_DECISIONS.format(n=left, s="" if left == 1 else "s")] if left else []
+        what += [IMPORT_PENDING_REPORTS.format(n=reports, s="" if reports == 1 else "s")] if reports else []
+        if what:
+            note = IMPORT_PENDING_NOTE.format(what=" and ".join(what))
+            print(f"note: {note}")
+            progress.step("note", note)
     return ""
 
 

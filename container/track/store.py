@@ -762,6 +762,10 @@ class Store:
                 params.append(value)
         return self._events(where, params)
 
+    def acts(self, worker_id):
+        """Every event this worker is the actor of, in order, as `history` gives them."""
+        return self._events('WHERE e.actor_id = ?', (worker_id,))
+
     def search(self, words=(), *, type=None, kind=None, state=None, level=None, tag=None, question=None, scope=None):
         """Pieces whose name or text, or the note of their `recorded` event (where an imported piece came from),
         holds every one of `words` (case-insensitive), narrowed by the filters given.
