@@ -110,16 +110,17 @@ A step-up verb carries a fresh login proof derived from the password typed again
 
 ## Long operations
 
-The broker handles one request at a time. Reads, create and destroy run inside that loop. Work that takes minutes runs in a separate background process, a **lane**, so the broker keeps answering.
+The broker handles one request at a time, and reads run inside that loop. Work that can take more than a moment runs in a separate background process, a **lane**, so the broker keeps answering.
 
 | Lane | Runs | Concurrency |
 |---|---|---|
-| Lifecycle | Project start, stop, update | One at a time; create and destroy refused meanwhile |
+| Lifecycle | Project start, stop, update | One at a time; others queue; refused for a project being created or destroyed |
+| Create | Project create and destroy | One at a time, shared with the lifecycle lane; refused, not queued, while another project action runs |
 | Build | Agent, editor, reader and node pulls; Rebuild all; starting the MCP gateway; turning Aldine on | One at a time; others queue |
 | Review | Review of a pull request or commit | Parallel |
 | Dev | Dev box and dev project setup; Gitea upgrade and rollback | Parallel; Gitea actions refused during an upgrade |
 
-Every write operation produces two logs. The **view log** holds milestones and is what the browser shows, as a checklist of the verb's stages; the **full log** holds raw output and stays on the host, because it contains host paths. A build's full output can be read through an authenticated verb. A long operation (a build, a project start, stop or update, a review) can be sent to the background; when it ends, a corner notice says so, or for a review or a successful sidebar action, the cell or row itself updates. While it runs, its row, its "reviewing…" cell or the project's spinning power button opens the progress box again, from the start of the log. After a page reload the browser asks the broker which operations are still running, and those can be opened the same way (reviews excepted: the page does not remember them across a reload).
+Every write operation produces two logs. The **view log** holds milestones and is what the browser shows, as a checklist of the verb's stages; the **full log** holds raw output and stays on the host, because it contains host paths. A build's full output can be read through an authenticated verb. A long operation (a build, a project create, start, stop, update or destroy, a review) can be sent to the background; when it ends, a corner notice says so, or for a review or a successful sidebar action, the cell or row itself updates. While it runs, its row, its "reviewing…" cell or the project's spinning power button opens the progress box again, from the start of the log. After a page reload the browser asks the broker which operations are still running, and those can be opened the same way (reviews excepted: the page does not remember them across a reload).
 
 ```mermaid
 sequenceDiagram
@@ -128,13 +129,13 @@ sequenceDiagram
   participant K as Broker
   participant D as Docker (host)
   B->>W: Create (form fields)
-  W-->>B: operation id
   W->>K: create (session token, fields)
   K->>K: check token, keep allowed fields
+  K-->>W: started (in a background process)
+  W-->>B: operation id
   K->>D: network, container, images
   K-->>W: milestones in the view log
-  W-->>B: checklist ticks
-  K-->>W: result
+  W-->>B: checklist ticks, then done
   B->>W: attach
   W-->>B: project row and tabs
 ```
@@ -185,7 +186,7 @@ The browser names these commands only where they apply: when the broker is unrea
 
 **One password, never sent.** The vault key and the login proof are derived separately, so the webui and the broker can verify a sign-in but cannot decrypt the vault. There is no recovery: a forgotten password means re-adding saved projects and setting the broker password again on the host.
 
-**Slow work runs in background lanes.** Handling one request at a time keeps the broker simple and its output capture free of races, but minutes of work inside that loop would freeze every page. Create and destroy still run inside it.
+**Slow work runs in background lanes.** Handling one request at a time keeps the broker simple and its output capture free of races, but minutes of work inside that loop would freeze every page. Create and destroy run in a lane too. They are refused rather than queued while another project action runs, and a destroy's password is checked before its process starts. The cost is that a create started while another project is starting must be retried.
 
 **Activity is counted inside each container and read, never pushed.** Each agent records its own sessions in a file in the project's workspace; the webui reads those files with the same link-refusing, size-capped reads it uses for any project-written file. No new channel from the containers to the host is opened, and one project's bad file never affects another's row. The counts go no further than the browser: no agent context, no extra tokens.
 
