@@ -5,7 +5,8 @@
    way.
 
    The list: one line per session: what it was asked (the first line of its brief; a session that was asked nothing
-   yet is named by its runtime and when it started), its runtime, when it ran, its state, its last message (two
+   yet is named by its runtime and when it started, one the import rebuilt from a journal by its kind and its dates,
+   saying so: RECORD.label), its runtime, when it ran, its state, its last message (two
    lines at most; a longer one unfolds in place) and its Open session button (SHELL.openButton, its press
    SHELL.openSession: the session shown in the project's terminal). The left column filters it by state; none ticked is
    all.

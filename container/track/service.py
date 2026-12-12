@@ -22,8 +22,9 @@ page's files, for every project (the shared viewer); `--reader` serves the reads
 copy RS's host streamed into it (`--reader-load`), and nothing else (`ReaderService`).
 
 Python standard library only. Run: `python3 service.py [--data-dir DIR] [--host HOST] [--port PORT] [--record FILE]
-[--workspace DIR]`, or with `--pages`, `--reader --socket FILE`, `--reader-load --max-bytes N`, `--reader-state` or
-`--import-check ROOT [--source-name NAME]` (the dry run of an import of a researcher project's research).
+[--workspace DIR]`, or with `--pages`, `--reader --socket FILE`, `--reader-load --max-bytes N`, `--reader-state`,
+`--import-check ROOT [--source-name NAME]` (the dry run of an import of a researcher project's research) or
+`--chats-check claude|pi` (whether an archive of a researcher project's chats, on standard input, can be read).
 """
 import argparse
 import hashlib
@@ -51,6 +52,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import chats
 import checks
 import importer
 import skills
@@ -107,8 +109,10 @@ RESUME = {'claude': 'cd %s && claude --resume %s', 'pi': 'cd %s && pi --session 
 NO_RESUME_FILE = ('The runtime no longer has this session\'s own file, so it cannot resume it. '
                   'Its record saved here stays readable.')
 NO_RESUME_FOLDER = 'The folder this session ran in is not known, so no command can resume it.'
-# What opening or reading a session the import recorded says instead: its project's name fills the place.
+# What opening or reading a session the import recorded says instead: its project's name fills the place. A session
+# the import made from its chat (`data.source_id`) has its chat kept in the record, and only cannot be resumed.
 IMPORTED_SESSION = 'This session was imported from %s, and its chat was not copied.'
+IMPORTED_CHAT = 'This session was imported from %s: its chat can be read here, and it cannot be resumed.'
 
 
 def web_files(folder=WEB_DIR):
@@ -1276,11 +1280,14 @@ def _minute(stamp):
 
 
 def _runtime_words(row):
-    """A session by its runtime and the id its runtime gave it: 'claude session <id>'; a session the import recorded,
-    which no id names, by its kind, its dates and the project it was imported from ('work session of 2026-01-31 12:00
-    to 2026-01-31 15:30 UTC, imported from <project>'); a row no runtime runs by who it is: the user, the import's own
-    row as 'the import from <project>', a check's run by its name."""
+    """A session by its runtime and the id its runtime gave it: 'claude session <id>'; a session the import made from
+    its chat by its runtime and that chat's id ('claude session <id>, imported from <project>'); another session the
+    import recorded, which no id names, by its kind, its dates and the project it was imported from ('work session of
+    2026-01-31 12:00 to 2026-01-31 15:30 UTC, imported from <project>'); a row no runtime runs by who it is: the user,
+    the import's own row as 'the import from <project>', a check's run by its name."""
     d = row['data'] if isinstance(row['data'], dict) else json.loads(row['data'])
+    if d.get('imported') is not None and d.get('source_id') is not None and row['runtime']:
+        return '%s session %s, imported from %s' % (row['runtime'], d['source_id'], d['imported'])
     if d.get('imported') is not None:
         span = _minute(row['started_at']) + (' to %s' % _minute(row['ended_at']) if row['ended_at'] else '')
         return '%s of %s UTC, imported from %s' % (row['kind'], span, d['imported'])
@@ -2864,7 +2871,10 @@ IMPORT_FLAGS = 'flags.json'             # what waits for a decision: {"source", 
 IMPORT_HELD = 'held.json'               # the held entries, the links that wait for them, the ids they need
 IMPORT_FAILED = 'failed.json'           # {"reason": <a sentence>}: the import failed, or its script was not put
 NO_IMPORT_WAITING = 'No import decision is waiting in this project.'
-IMPORT_FILES = (IMPORT_REQUEST, IMPORT_BRIEF, IMPORT_SCRIPT, IMPORT_FLAGS, IMPORT_HELD, IMPORT_FAILED)
+# RS's host: the chats of the researcher project's old sessions, one tar archive per runtime (chats.py), when it had
+# any; removed once the import's transaction is kept, since the record keeps each chat.
+IMPORT_CHATS = tuple(chats.ARCHIVES.values())
+IMPORT_FILES = (IMPORT_REQUEST, IMPORT_BRIEF, IMPORT_SCRIPT, IMPORT_FLAGS, IMPORT_HELD, IMPORT_FAILED) + IMPORT_CHATS
 SCRIPT_MODE = 0o755                     # the script is run by the user in the project's terminal
 IMPORTER_KIND = 'importer'
 IMPORTER_WORDS = "the import of a researcher project's research"
@@ -3080,10 +3090,40 @@ def write_link(store, writer, link, ids):
 
 def _imported_session(store, session, kind, scope_id, source):
     """The row of one of the bundle's sessions, dated at its start: no runtime id, launched by the user, in `scope_id`,
-    named as a session is once it takes that (`take`), `data.imported` the project it comes from."""
+    named as a session is once it takes that (`take`), `data.imported` the project it comes from. A session of a chat
+    also has `data.source_id`, the chat's id, and what the chat first asked and last answered."""
+    chat, data = session['chat'], {'imported': source}
+    if chat is not None:
+        data['source_id'] = chat.id
     with store.imported_at(session['start']):
-        return store.add_session(store.user()['id'], scope_id, kind, store.piece(scope_id)['name'],
-                                 session['runtime'], {'imported': source})
+        sid = store.add_session(store.user()['id'], scope_id, kind, store.piece(scope_id)['name'], session['runtime'],
+                                data)
+        if chat is not None:
+            store.update_worker(sid, brief=chat.brief, last_message=chat.last)
+    return sid
+
+
+def _imported_chats(store, sid, session, scope_id, source):
+    """A chat's session ended, with its chat kept in the record (`save_message`, as the lab keeps a live one) and
+    its helpers under it, inside the caller's transaction: each helper a row of mode `subagent` (its type as its kind,
+    defined as the live flow defines it; its brief, its last message, `data.imported`, `data.tool_call`), started and
+    ended at its chat's first and last entry, its chat kept at its end. The session's chat is kept at its end."""
+    chat = session['chat']
+    for h in chat.helpers:
+        if h.type:
+            store.define_kind(h.type, 'worker', HELPER_TYPE_WORDS)
+        data = {'imported': source}
+        if h.tool_call is not None:
+            data['tool_call'] = h.tool_call
+        with store.imported_at(h.start):
+            hid = store.add_session(sid, scope_id, h.type or HELPER_KIND, '%s helper %s' % (h.runtime, h.id),
+                                    h.runtime, data, mode='subagent')
+            store.update_worker(hid, brief=h.brief, last_message=h.last)
+        with store.imported_at(h.end):
+            store.update_worker(hid, state=DONE, ended=True)
+            store.save_message(hid, *h.pack())
+    with store.imported_at(session['end']):
+        store.save_message(sid, *chat.pack())
 
 
 def import_bundle(store, b, project_kind):
@@ -3091,9 +3131,11 @@ def import_bundle(store, b, project_kind):
     once it is written); the researcher's sessions, the project's memory's of `project_kind` (a planning session with
     the lab project's planner on, a work session with it off, as `plan` and `take` make them) and a package's as work
     sessions; each plan, each write by the row `plan_writers` names; each link whose two ends are recorded, by the
-    import's row. Each session then gets its `took` event on the project or its package, dated at its start, and ends
-    done at its end, holding nothing. A held plan is kept with the rows that are to write it (`by`), worked out once
-    every session's row exists. Returns (the import's worker id, the ids by key, the held plans by key, the links
+    import's row. Each session then gets its `took` event on the project or its package, dated at its start (a chat's
+    session: one on each memory it worked in, dated at its first anchor there, else one on the project at its start),
+    and ends done at its end, holding nothing; a chat's session keeps its chat and gets its helpers
+    (`_imported_chats`). A held plan is kept with the rows that are to write it (`by`), worked out once every
+    session's row exists. Returns (the import's worker id, the ids by key, the held plans by key, the links
     that wait)."""
     s = store
     have = {p['name'] for p in s.scopes(PACKAGE_KIND)}
@@ -3124,10 +3166,14 @@ def import_bundle(store, b, project_kind):
             pending.append(link)
     for x in b.sessions:
         sid = sessions[x['key']]
-        with s.imported_at(x['start']):
-            s.add_event(sid, TOOK, s.project() if not x['scope'] else ids['pkg:' + x['scope']])
+        took = sorted((at, scope) for scope, at in x['firsts'].items()) or [(x['start'], x['scope'])]
+        for at, scope in took:
+            with s.imported_at(at):
+                s.add_event(sid, TOOK, s.project() if not scope else ids['pkg:' + scope])
         with s.imported_at(x['end']):
             s.update_worker(sid, state=DONE, ended=True)
+        if x['chat'] is not None:
+            _imported_chats(s, sid, x, s.project() if not x['scope'] else ids['pkg:' + x['scope']], b.source)
     s.update_worker(writer, state=DONE, ended=True)
     return writer, ids, held, pending
 
@@ -3177,6 +3223,17 @@ def import_check(root, source):
             print('The dry run\'s temporary folder %s was not removed (%s).' % (tmp, e.strerror), file=sys.stderr)
     out['ok'] = not out['errors']
     return out
+
+
+def chats_check(runtime, stream):
+    """`--chats-check <runtime>`: read one archive of a researcher project's chats from `stream` (chats.py), as the
+    import would, and say whether it can be read: {"ok", "errors", "chats": how many sessions' chats it holds}.
+    Nothing is written and nothing is kept."""
+    try:
+        archive = chats.Archive(stream, runtime, stream=True)
+    except chats.ChatsUnreadable as e:
+        return {'ok': False, 'errors': e.errors, 'chats': 0}
+    return {'ok': True, 'errors': [], 'chats': len(archive.chats)}
 
 
 class ImportRunner:
@@ -3262,12 +3319,17 @@ class ImportRunner:
         (`failed.json`); the next start tries again. Returns that sentence, or None. `settle` follows it."""
         if not os.path.lexists(self.path(IMPORT_REQUEST)):
             return None
-        source = None
+        source, archives = None, []
         try:
             req = self._request()
             source = req['source']
             root = Path(self.service.workspace) / req['folder']
-            bundle = importer.read_bundle(root, source, req['folder'])
+            # The chats of the old sessions, when RS's host copied them: read here, kept in the record by the import.
+            for runtime, name in chats.ARCHIVES.items():
+                archive = chats.open_archive(self.path(name), runtime)
+                if archive is not None:
+                    archives.append(archive)
+            bundle = importer.read_bundle(root, source, req['folder'], chats=[c for a in archives for c in a.chats])
             project_kind = PLANNING_KIND if planner_on(self.service.record) else SESSION_KIND
             made = _Made()
             try:
@@ -3290,7 +3352,7 @@ class ImportRunner:
             except BaseException:
                 made.undo()
                 raise
-        except importer.Unimportable as e:
+        except (importer.Unimportable, chats.ChatsUnreadable) as e:
             reason = 'The research of %s could not be imported: %s' % (source, ' '.join(e.errors))
         except (Refused, ImportTrouble) as e:
             reason = 'The research of %s could not be imported: %s' % (source or 'the researcher project', e.sentence)
@@ -3301,7 +3363,12 @@ class ImportRunner:
         else:
             self._remove(IMPORT_FAILED)
             self._remove(IMPORT_REQUEST)
+            for name in IMPORT_CHATS:
+                self._remove(name)          # every chat is in the record now
             return None
+        finally:
+            for archive in archives:
+                archive.close()
         print(reason, file=sys.stderr, flush=True)
         try:
             self._fail(reason)
@@ -4524,7 +4591,8 @@ class Service:
         resumed, the sentence why (`no_resume`; a helper has neither); a session's row marked by `_openable`; the
         entries in order; and, when the record cannot be read, the sentence why (`unread`). It is read from the
         runtime's own file while the worker is not `done` or its latest record was not saved after its end, from that
-        saved record otherwise; a session the import recorded has no record, and `unread` says it was imported. The
+        saved record otherwise; a session the import recorded from a chat, and its helpers, are read from the chat the
+        import kept; any other session the import recorded has no record, and `unread` says it was imported. The
         row, its helpers and the saved record's bytes are read in one transaction; unpacking and parsing come after it.
         """
         s = self.store
@@ -4538,7 +4606,7 @@ class Service:
             from_file = w['state'] != DONE or saved is None or saved < (w['ended_at'] or '')
             record = None if from_file else s.latest_record(worker_id)
         w = for_page([w])[0]
-        if w['data'].get('imported') is not None:
+        if w['data'].get('imported') is not None and record is None:
             resume, no_resume = self._resume(w)
             self._openable(for_page(sessions) + [w])
             return {'worker': w, 'resume': resume, 'no_resume': no_resume, 'entries': [],
@@ -4577,7 +4645,8 @@ class Service:
     def _resume(self, w):
         """(the command that resumes a session, None) or (None, the sentence why there is none)."""
         if w['data'].get('imported') is not None:
-            return None, IMPORTED_SESSION % w['data']['imported']
+            return None, (IMPORTED_CHAT if w['data'].get('source_id') is not None else IMPORTED_SESSION) \
+                % w['data']['imported']
         path, folder = w['data'].get('file'), w['data'].get('cwd')
         if not path or not os.path.lexists(path):
             return None, NO_RESUME_FILE
@@ -4970,6 +5039,11 @@ def main(argv=None):
     mode.add_argument('--import-check', metavar='ROOT', help="read a researcher project's workspace at ROOT as the import "
                                                              'reads it, and import it into a throwaway record, as a '
                                                              'dry run: one JSON line says whether it can be imported')
+    mode.add_argument('--chats-check', choices=tuple(chats.ARCHIVES), help="read an archive of a researcher project's "
+                                                                          'chats of this runtime on standard input, as '
+                                                                          'the import reads it: one JSON line says '
+                                                                          'whether it can be read and how many chats '
+                                                                          'it holds')
     p.add_argument('--source-name', help="the researcher project's name, for --import-check (default: ROOT's name)")
     p.add_argument('--socket', help='the socket file a reader listens on')
     p.add_argument('--max-bytes', type=int, help="the most bytes a reader's copy may hold, its two files together")
@@ -4986,6 +5060,10 @@ def main(argv=None):
     if a.import_check:
         root = os.path.abspath(a.import_check)
         out = import_check(root, a.source_name or os.path.basename(root))
+        print(json.dumps(out, sort_keys=True))
+        return EXIT_DONE if out['ok'] else EXIT_REFUSED
+    if a.chats_check:
+        out = chats_check(a.chats_check, sys.stdin.buffer)
         print(json.dumps(out, sort_keys=True))
         return EXIT_DONE if out['ok'] else EXIT_REFUSED
     if a.pages:

@@ -11,8 +11,10 @@ generated pages) are not read.
 
 What it reads is mapped onto the lab record's own types as a bundle of plans (`Bundle`): one plan per piece to record
 (its type, kind, name, data, date and the dated changes that follow, oldest first), the links between pieces, the
-flags, the earned skills to copy and what each kind counts, and the researcher's sessions as each memory's dated
-entries show them, with the session each dated write is credited to (`Bundle.session_of`). Nothing here touches the
+flags, the earned skills to copy and what each kind counts, and the researcher's sessions, with the session each dated
+write is credited to (`Bundle.session_of`). The sessions come from the chats of the old sessions when the import has
+them (chats.py: an entry is the chat's whose command wrote it), and from each memory's dated entries for what no chat
+holds (`Mapper.sessions`). Nothing here touches the
 record: the service writes the plans (service.py, `write_plan`), each change with the date the researcher's files
 give it. An entry the mapping cannot place by itself is flagged and held: a finding or a fact with no question (the
 lab's every finding answers one), an evidence file found nowhere. Every sentence here names a file by its path under
@@ -29,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 import checks
+from chats import whole_seconds
 
 # ------------------------------------------------------------------ the researcher's files (rs-memory's names)
 
@@ -73,6 +76,12 @@ JOURNAL_KINDS = NOTE_KINDS + ('checkpoint', 'accept', 'strike', 'logbook', 'skil
                               'charter', 'package')
 JOURNAL_FIELDS = ('kind', 'session', 'time')
 SESSION_END = 'session-end'         # the journal entry rs-memory writes at a session's end when the memory changed
+# The ids rs-memory prints when it writes (a note: "J-31 journalled (did).", a claim: "F-1 staged. ...", an accept:
+# "Accepted into the record: F-1 D-2 (J-40)."): an id as a whole word of a call's output.
+WRITTEN_ID = r'(?<![A-Za-z0-9-])%s(?![0-9])'
+# The memory tool's commands that start a check of a claim, and wait until it ends: `rs-memory rerun <id>`,
+# `rs-memory referee <id>`, `rs-memory check <id> ...`.
+CHECK_COMMAND = re.compile(r'(?<![\w./-])rs-memory\s+(?:rerun|referee|check)(?![\w-])')
 # The runtimes a session's label names: rs-memory's label is "<agent> <pi's session id>", the id empty for Claude Code,
 # the agent "unknown" when it could not tell.
 RUNTIMES = ('claude', 'pi')
@@ -855,8 +864,11 @@ class Bundle:
     they are written (packages, questions, findings, notes, reports), `links` (written once both ends are), `flags`,
     `skills` and `skill_log` (the files to copy and the log's lines), `counts`. A plan: {key, scope (the package's
     name, '' for the project), type, kind, name, state, data, at, question (a plan's key or None), where (the file,
-    for the record's history), ops (dated, oldest first), flags (ids)}. A session: {key, scope (the memory's: the
-    package's name, '' for the project's), runtime ('claude', 'pi' or None), start, end}."""
+    for the record's history), ops (dated, oldest first), flags (ids)}; a plan whose record, or a check op whose start,
+    a chat's command wrote carries that chat's session as `anchor`. A session: {key, scope (where it worked: the
+    package's name, '' for the project's), runtime ('claude', 'pi' or None), start, end, spans ({memory's scope:
+    (start, end)}: where its writes lie in each memory it wrote in), chat (the chats.Chat it comes from, or None),
+    firsts ({memory's scope: its first anchor there}, a chat's), rebuilt (True: cut from a memory's journal)}."""
 
     def __init__(self, source, folder):
         self.source, self.folder = source, folder
@@ -868,28 +880,32 @@ class Bundle:
         self.counts[what] = self.counts.get(what, 0) + n
 
     def session_of(self, plan, op=None):
-        """The key of the session that made a plan's record (`op` None) or one of its dated changes: the session of the
-        plan's memory whose span (its start to its end, both included) holds the write's date; when none does, the
-        latest session of that memory that ended before it; None when there is none (the import's own row writes it).
-        A package's scope is the project's memory's (its plan's scope is ''), so the planning session that holds its
-        creation records it."""
-        at = (op or plan)['at']
-        mine = [s for s in self.sessions if s['scope'] == plan['scope']]
-        held = next((s['key'] for s in mine if s['start'] <= at <= s['end']), None)
+        """The key of the session that made a plan's record (`op` None) or one of its dated changes: the chat's session
+        when a chat's command wrote it (its `anchor`); else the session whose span in the plan's memory (its start to
+        its end, both included) holds the write's date; when none does, the session whose span in that memory ended
+        latest before it; None when there is none (the import's own row writes it). A package's scope is the project's
+        memory's (its plan's scope is ''), so the planning session that holds its creation records it."""
+        w = op or plan
+        if w.get('anchor'):
+            return w['anchor']
+        at = w['at']
+        mine = [(s['key'],) + s['spans'][plan['scope']] for s in self.sessions if plan['scope'] in s['spans']]
+        held = next((k for k, start, end in mine if start <= at <= end), None)
         if held is not None:
             return held
-        before = [s for s in mine if s['end'] < at]
-        return max(before, key=lambda s: s['end'])['key'] if before else None
+        before = [(end, k) for k, _start, end in mine if end < at]
+        return max(before, key=lambda x: x[0])[1] if before else None
 
 
 class Mapper:
     """Maps the memories read onto the lab record's types (the table of the import's design)."""
 
-    def __init__(self, reader, top, packages, source, folder, source_workspace=SOURCE_WORKSPACE):
+    def __init__(self, reader, top, packages, source, folder, source_workspace=SOURCE_WORKSPACE, chats=()):
         self.r, self.root = reader, reader.root
         self.memories = [top] + packages
         self.b = Bundle(source, folder)
         self.source_workspace = os.path.normpath(source_workspace)
+        self.chats = list(chats)
         self.errors = []
 
     def err(self, path, what):
@@ -924,8 +940,9 @@ class Mapper:
                 links.append({x: link[x] for x in ('from', 'relation', 'to', 'at', 'position')})
         self.b.links = links
         self.b.count('links', len(links))
+        spans = self.chat_sessions()
         for mem in self.memories:
-            self.sessions(mem)
+            self.sessions(mem, spans.get(mem.package or '', []))
         self.skills()
         return self.b
 
@@ -950,20 +967,23 @@ class Mapper:
 
     # -------------------------------------------------------------- the sessions
 
-    def sessions(self, mem):
-        """The sessions a memory shows, as stretches of the entries its own session wrote (OWN_KINDS, and its claims
-        as they were staged), each carrying the session label rs-memory wrote on it. In time order (the times are to
-        the second: within one, the claims first, then the journal's entries in the order the journal numbers them), a
-        stretch opens at an own entry, ends at a session-end entry, or before an own entry whose label is not the
-        stretch's (another pi session id, another agent); the last one ends at its last own entry. A logbook entry
-        after a stretch's end mark and before the next own entry moves that stretch's end to its time. Consolidation,
-        charter and package entries are left out. A stretch is a session from its first entry's date to its end's, of
-        the runtime its label names; a memory with no own entry has none."""
+    def sessions(self, mem, chat_spans=()):
+        """The sessions a memory's journal shows, as stretches of the entries its own session wrote (OWN_KINDS, and its
+        claims as they were staged), each carrying the session label rs-memory wrote on it; the entries that lie in a
+        chat's span in this memory (`chat_spans`: (start, end) each, `chat_sessions`) are that chat's, and left out. In
+        time order (the times are to the second: within one, the claims first, then the journal's entries in the order
+        the journal numbers them), a stretch opens at an own entry, ends at a session-end entry, or before an own entry
+        whose label is not the stretch's (another pi session id, another agent); the last one ends at its last own
+        entry. A logbook entry after a stretch's end mark and before the next own entry moves that stretch's end to its
+        time. Consolidation, charter and package entries are left out. A stretch is a session from its first entry's
+        date to its end's, of the runtime its label names, marked as rebuilt from the journal; a memory with no own
+        entry has none."""
         entries = [(lab_time(e.one('time')), 1, n, e.one('kind'), e.one('session', ''))
                    for n, (e, _path) in sorted(mem.journal.items())]
         for c in mem.claims.values():
             at, first = self.versions(c)[0]
             entries.append((at, 0, 0, None, first.one('session', '')))
+        entries = [x for x in entries if not any(start <= x[0] <= end for start, end in chat_spans)]
         entries.sort(key=lambda x: x[:3])
         stretches, cur, marked = [], None, None
         for at, _order, _n, kind, label in entries:
@@ -990,7 +1010,111 @@ class Mapper:
             agent = st['label'].split(' ', 1)[0]
             self.b.sessions.append({'key': 'session:%d' % (len(self.b.sessions) + 1), 'scope': scope,
                                     'runtime': agent if agent in RUNTIMES else None, 'start': st['start'],
-                                    'end': st['end']})
+                                    'end': st['end'], 'spans': {scope: (st['start'], st['end'])}, 'chat': None,
+                                    'firsts': {}, 'rebuilt': True})
+
+    # -------------------------------------------------------------- the sessions the chats show
+
+    def chat_sessions(self):
+        """The sessions of the chats (chats.Chat, read from the archives), each first in the bundle's sessions, and
+        the anchors of the entries and checks their commands wrote. An entry is anchored to the chat whose command
+        wrote it:
+
+        - Claude Code: a journal entry or a staged claim of a memory, of id X and written at time T, is the chat's
+          whose memory tool call's window (from the call to its result, widened to whole seconds) holds T and whose
+          result names X as a whole word, when exactly one chat has such a call (a call of one of its helpers is the
+          chat's); a check, the chat's whose call that starts a check (`CHECK_COMMAND`) names its claim's id and holds
+          the check's start in its window.
+        - pi: an entry whose session label carries a session id is the chat's of that id (a helper's id: its
+          session's chat).
+
+        In each memory, a chat's span runs from its first anchor there to its last. A chat that has an anchor or a
+        first request is a session: from its first entry to its last, of its chat's runtime. Where it worked is told by
+        the anchors of what a session writes itself (OWN_KINDS, its claims and its checks; a charter or package entry
+        is the planning session's, written in a package's journal): it took each memory it has such anchors in at its
+        first one there (`firsts`). It worked in the project when it has any anchor in the project's memory (with
+        packages, only a session that took the project writes there), else in the memory of its earliest own anchor
+        (with none, the project). A package's session is made only once its package's piece is written, and every
+        package piece and its dated changes belong to the project's memory: a session with an anchor there may be
+        credited with them, and is a project session, whose row is made before any plan is written; a package's
+        session has no span in the project's memory, so it is credited only with what its packages' memories hold,
+        written after every package piece. A chat with neither an anchor nor a first request is no session (a
+        sign-in).
+        Each anchored plan, and each anchored check op, gets its chat's session as `anchor`. Returns {memory's scope:
+        [the chats' spans there]}, for the journal's own sessions (`sessions`)."""
+        if not self.chats:
+            return {}
+        pi_ids = {}
+        for i, chat in enumerate(self.chats):
+            if chat.runtime == 'pi':
+                for c in [chat] + chat.helpers:
+                    pi_ids[c.id] = i
+        calls = []          # (window start, window end, chat index, call), every call with a result
+        for i, chat in enumerate(self.chats):
+            for c in [chat] + chat.helpers:
+                for call in c.calls:
+                    if call.result_at is not None:
+                        lo, hi = whole_seconds(call.at, call.result_at)
+                        calls.append((lo, hi, i, call))
+
+        def by_label(label):
+            agent, _sep, sid = label.partition(' ')
+            return pi_ids.get(sid.strip()) if agent == 'pi' and sid.strip() else None
+
+        def by_call(ident, at, check=False):
+            word = re.compile(WRITTEN_ID % re.escape(ident))
+            found = {i for lo, hi, i, call in calls if lo <= at <= hi and (
+                CHECK_COMMAND.search(call.command) and word.search(call.command) if check
+                else word.search(call.result or ''))}
+            return found.pop() if len(found) == 1 else None
+
+        anchors, marks, worked = {}, {}, {}     # (scope, ident[, n]) -> chat index; chat index -> {scope: [times]}
+        for mem in self.memories:
+            scope = mem.package or ''
+            written = [('J-%d' % n, lab_time(e.one('time')), e.one('session', ''), e.one('kind') in OWN_KINDS)
+                       for n, (e, _p) in mem.journal.items()]
+            for c in mem.claims.values():
+                at, first = self.versions(c)[0]
+                written.append((c.id, at, first.one('session', ''), True))
+            for ident, at, label, own in written:
+                i = by_label(label) if label.startswith('pi ') else by_call(ident, at)
+                if i is not None:
+                    anchors[(scope, ident)] = i
+                    marks.setdefault(i, {}).setdefault(scope, []).append(at)
+                    if own:
+                        worked.setdefault(i, {}).setdefault(scope, []).append(at)
+            for ident, cks in mem.checks.items():
+                for n, ck in enumerate(cks):
+                    i = by_call(ident, ck['started'], check=True)
+                    if i is not None:
+                        anchors[(scope, ident, n)] = i
+                        marks.setdefault(i, {}).setdefault(scope, []).append(ck['started'])
+                        worked.setdefault(i, {}).setdefault(scope, []).append(ck['started'])
+        keys, spans = {}, {}
+        for i, chat in enumerate(self.chats):
+            mine = marks.get(i, {})
+            if not mine and not chat.brief:
+                continue
+            firsts = {scope: min(ts) for scope, ts in worked.get(i, {}).items()}
+            own = {scope: (min(ts), max(ts)) for scope, ts in mine.items()}
+            home = '' if '' in mine else min(((at, scope) for scope, at in firsts.items()), default=(None, ''))[1]
+            keys[i] = 'session:%d' % (len(self.b.sessions) + 1)
+            self.b.sessions.append({'key': keys[i], 'scope': home, 'runtime': chat.runtime,
+                                    'start': chat.start, 'end': chat.end, 'spans': own, 'chat': chat,
+                                    'firsts': firsts, 'rebuilt': False})
+            for scope, span in own.items():
+                spans.setdefault(scope, []).append(span)
+        for p in self.b.plans:
+            ident = p['key'].split('/', 1)[1] if '/' in p['key'] else None
+            i = anchors.get((p['scope'], ident))
+            if i is not None:
+                p['anchor'] = keys[i]
+            for op in p['ops']:
+                if op['op'] == 'check':
+                    i = anchors.get((p['scope'], ident, op['ck']))
+                    if i is not None:
+                        op['anchor'] = keys[i]
+        return spans
 
     # -------------------------------------------------------------- a package
 
@@ -1357,10 +1481,11 @@ class Mapper:
         self.b.skill_log.sort(key=lambda l: l[0])
 
 
-def read_bundle(root, source, folder, source_workspace=SOURCE_WORKSPACE):
-    """The import's bundle of a researcher workspace at `root`, or Unimportable with every error found."""
+def read_bundle(root, source, folder, source_workspace=SOURCE_WORKSPACE, chats=()):
+    """The import's bundle of a researcher workspace at `root`, or Unimportable with every error found. `chats`: the
+    chats of the old sessions (chats.Chat each), when the import has them."""
     r, top, packages = read_workspace(root)
-    return Mapper(r, top, packages, source, folder, source_workspace).run()
+    return Mapper(r, top, packages, source, folder, source_workspace, chats).run()
 
 
 def skill_log_line(t, event, name, detail):

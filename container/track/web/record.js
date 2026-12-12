@@ -33,7 +33,8 @@
      RECORD.act(place, a, x)          a fold, a checkbox or "Read it again" of that place; true when it changed something
      RECORD.answer(id)                the answer read for a worker, or null
      RECORD.state(place)              the place's state ({copied, uncopied}: the tab's copy button says so)
-     RECORD.label(id), ran(w), stateHTML(w), oneLine(t)   what the page calls a worker, when it ran, its state, a text
+     RECORD.label(id), ran(w), stateHTML(w), oneLine(t)   what the page calls a worker (a session rebuilt from a
+                                                          journal: DB.name), when it ran, its state, a text
                                                           on one line */
 var RECORD = (function () {
   'use strict';
@@ -49,9 +50,9 @@ var RECORD = (function () {
   var PLACES = { sessions: place('', true, 'view'), box: place('box|', false, 'box') };
 
   /* ---------- the facts of a worker ---------- */
-  function label(id) {   // what the page calls a session or a helper: what it was asked, else its runtime and start
+  function label(id) {   // what the page calls a session or a helper: what it was asked (or, rebuilt from a journal, DB.name's kind and dates), else its runtime and start
     var w = DB.worker(id); if (!w) return '';
-    if (String(w.brief || '').trim()) return DB.name(id);
+    if (String(w.brief || '').trim() || DB.rebuilt(id)) return DB.name(id);
     return (DB.runtimeName(id) || 'A') + ' ' + (w.mode === 'session' ? 'session' : 'helper') + ', started ' + day(w.started_at) + ' ' + hm(w.started_at);
   }
   function ran(w) {   // when it ran: its start, and its end when it has one, in the browser's time

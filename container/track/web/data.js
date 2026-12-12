@@ -17,7 +17,11 @@
                          universe()
      helpers(id)         the ids of the helpers a session started, in the order they started
      worker(id)          a worker's row, or null; work(id) a piece of work's row, or null
-     name(id)            what the page calls a worker: what it was asked (its brief's first line); "You" for the user
+     name(id)            what the page calls a worker: what it was asked (its brief's first line); "You" for the user;
+                         a session the import rebuilt from a memory's journal (rebuilt), its kind and its dates
+     rebuilt(id)         whether a session is one the import of a researcher project rebuilt from a memory's journal:
+                         imported (data.imported) with no chat (no data.source_id, which a session imported from its
+                         chat has), so nothing says what it was asked
      kind(id)            its kind ("work session", or a helper's type), as the record words it
      runtimeName(id)     the runtime that ran it, as people name it ("Claude Code", "pi")
      byHandle(handle)    the row of the piece of work a handle names (w12: the piece whose `recorded` event is number
@@ -151,11 +155,23 @@ var DB = (function () {
     });
   }
   function runtimeName(id) { var w = worker(id); return w && w.runtime ? RUNTIMES[w.runtime] || w.runtime : ''; }
+  function rebuilt(id) {
+    var w = worker(id), d = (w && w.data) || {};
+    return !!w && w.mode === 'session' && d.imported !== undefined && d.imported !== null && (d.source_id === undefined || d.source_id === null);
+  }
+  function spanWords(w) {   // when a worker ran, in the browser's time: "23 Nov 15:07 – 23:56", another day's end with its day
+    var a = w.started_at, b = w.ended_at, out = CONTENT.day(a) + ' ' + CONTENT.hm(a);
+    return b ? out + ' – ' + (CONTENT.day(b) === CONTENT.day(a) ? '' : CONTENT.day(b) + ' ') + CONTENT.hm(b) : out;
+  }
   function name(id) {
     var w = worker(id);
     if (!w) { var p = work(id); return p ? p.name : ''; }
     if (w.mode === 'researcher') return 'You';
     if (w.mode === 'job') return w.name;   // a check's run ("the referee", "the re-run") or a registered job: its row's name
+    if (rebuilt(id) && !String(w.brief || '').trim()) {   // nothing was asked of it: its kind and its dates say which it is
+      var k = String(w.kind || 'session');
+      return k.charAt(0).toUpperCase() + k.slice(1) + ' of ' + spanWords(w) + ', rebuilt from the journal';
+    }
     var first = String(w.brief || '').split('\n').map(function (l) { return l.trim(); }).filter(Boolean)[0];
     if (first) return first;
     // nothing was asked yet (a session whose first turn has not ended): its runtime and what it is
@@ -474,7 +490,7 @@ var DB = (function () {
 
   return { TABLES: TABLES, load: load, fold: fold, loaded: function () { return !!D; }, version: function () { return VER; },
     rows: rows, worker: worker, work: work, meta: meta, point: function () { return meta().point; }, now: function () { return meta().now; },
-    researcher: function () { return meta().researcher_id; }, sessions: sessions, empty: empty, helpers: helpers, name: name, kind: kind, runtimeName: runtimeName, byHandle: byHandle,
+    researcher: function () { return meta().researcher_id; }, sessions: sessions, empty: empty, helpers: helpers, name: name, rebuilt: rebuilt, kind: kind, runtimeName: runtimeName, byHandle: byHandle,
     row: row, type: type, state: state, data: data, level: level, when: when, scopeOf: scopeOf, questionOf: questionOf, sessionOf: sessionOf,
     events: events, eventsOf: eventsOf, rec: rec, actor: actor, links: links, linksTo: linksTo, targets: targets, sources: sources, tags: tags,
     figure: figure, checks: checks, typeInfo: typeInfo, readsBack: readsBack, root: root, packages: packages, questions: questions,

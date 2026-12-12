@@ -12,6 +12,11 @@ entry kind of a runtime appears anywhere else. Every reader answers the same que
 - `save(path)`: the file as it is kept in the record, with what the runtime's rule leaves out left out, packed
   with zlib: (packed bytes, size before packing).
 
+Each of these reads its file through rules that take an open file or one entry, so that bytes that do not come from a
+path (a chat read out of an archive, `chats.py`) are read by the same rules: `said(entry)` and `asked(entry)` (what an
+entry said as the agent, what it asked as the user, the rules of `last_message` and `brief`), `meta_of(raw, where)`
+(the rule of `helper_meta`) and `pack(f)` (the rule of `save`).
+
 Two more questions come from pi, whose helpers tell the service nothing themselves (its readers' answers for Claude
 Code are empty, since Claude Code's hooks name every helper):
 
@@ -289,30 +294,51 @@ class ClaudeReader(Reader):
                     and isinstance(b.get('text'), str)]
         return []
 
+    def said(self, d):
+        """What an entry (a JSON object, or None) said as the agent: the text of an `assistant` entry that says
+        something, else None."""
+        if d is None or d.get('type') != self.ASSISTANT or not isinstance(d.get('message'), dict):
+            return None
+        texts = self._texts(d['message'].get('content'))
+        return '\n'.join(texts) if texts else None
+
+    def asked(self, d):
+        """What an entry asked as the user: the text of a `user` entry that says something (not a tool's result, not a
+        meta entry, not a slash command's own text), else None."""
+        if d is None or d.get('type') != self.USER or d.get('isMeta') or not isinstance(d.get('message'), dict):
+            return None
+        texts = self._texts(d['message'].get('content'))
+        if texts and not '\n'.join(texts).lstrip().startswith(self.SLASH_COMMAND):
+            return '\n'.join(texts)
+        return None
+
     def last_message(self, path):
         """The text of the last `assistant` entry that says something, or None when the file holds none."""
         with open_regular(path) as f:
             for line in lines_from_end(f):
-                d = _entry(line)
-                if d is None or d.get('type') != self.ASSISTANT or not isinstance(d.get('message'), dict):
-                    continue
-                texts = self._texts(d['message'].get('content'))
-                if texts:
-                    return '\n'.join(texts)
+                said = self.said(_entry(line))
+                if said is not None:
+                    return said
         return None
 
     def brief(self, path):
-        """The text of the first `user` entry that says something (not a tool's result, not a meta entry, not a slash
-        command's own text)."""
+        """The text of the first `user` entry that says something (`asked`)."""
         with open_regular(path) as f:
             for line in f:
-                d = _entry(line)
-                if d is None or d.get('type') != self.USER or d.get('isMeta') or not isinstance(d.get('message'), dict):
-                    continue
-                texts = self._texts(d['message'].get('content'))
-                if texts and not '\n'.join(texts).lstrip().startswith(self.SLASH_COMMAND):
-                    return '\n'.join(texts)
+                asked = self.asked(_entry(line))
+                if asked is not None:
+                    return asked
         return None
+
+    def meta_of(self, raw, where):
+        """{'type': ..., 'tool_call': ...} from the bytes of a helper's .meta.json; `where` names the file in a refusal."""
+        try:
+            meta = json.loads(raw)
+        except ValueError:
+            raise Incomplete('%s is not JSON.' % where) from None
+        if not isinstance(meta, dict):
+            raise Unreadable('%s does not hold a JSON object.' % where)
+        return {'type': meta.get(self.META_TYPE), 'tool_call': meta.get(self.META_TOOL_CALL)}
 
     def helper_meta(self, helper_file):
         """{'type': ..., 'tool_call': ...} from the .meta.json beside the helper's file; None while it is not there."""
@@ -323,13 +349,8 @@ class ClaudeReader(Reader):
         except FileNotFoundError:
             return None
         with f:
-            try:
-                meta = json.loads(f.read())
-            except ValueError:
-                raise Incomplete('%s is not JSON.' % path) from None
-        if not isinstance(meta, dict):
-            raise Unreadable('%s does not hold a JSON object.' % path)
-        return {'type': meta.get(self.META_TYPE), 'tool_call': meta.get(self.META_TOOL_CALL)}
+            raw = f.read()
+        return self.meta_of(raw, path)
 
     def _drop_images(self, x):
         """Replace the data of every image block inside `x` by its length; True when something was replaced."""
@@ -372,19 +393,24 @@ class ClaudeReader(Reader):
         changed = self._drop_images(d) or changed
         return compact(d) if changed else line
 
-    def save(self, path):
+    def pack(self, f):
+        """An open binary file as it is kept in the record (`kept`, line by line), packed: (packed bytes, size before
+        packing)."""
         packer, size, out = zlib.compressobj(), 0, []
-        with open_regular(path) as f:
-            for raw in f:
-                line = raw[:-1] if raw.endswith(b'\n') else raw
-                kept = self.kept(line)
-                if kept is None:
-                    continue
-                kept += b'\n'
-                size += len(kept)
-                out.append(packer.compress(kept))
+        for raw in f:
+            line = raw[:-1] if raw.endswith(b'\n') else raw
+            kept = self.kept(line)
+            if kept is None:
+                continue
+            kept += b'\n'
+            size += len(kept)
+            out.append(packer.compress(kept))
         out.append(packer.flush())
         return b''.join(out), size
+
+    def save(self, path):
+        with open_regular(path) as f:
+            return self.pack(f)
 
     # What the runtime writes in the user's name that the user did not type, known by the tag its text starts
     # with: a slash command's name and output, the caveat before it, a background task's end, a reminder, a shell
@@ -512,11 +538,19 @@ class PiReader(Reader):
         texts = self._texts(d['message'].get('content'))
         return '\n'.join(texts) if texts else None
 
+    def said(self, d):
+        """What an entry said as the agent: the text of an assistant message that says something, else None."""
+        return self._said(d, self.ASSISTANT)
+
+    def asked(self, d):
+        """What an entry asked as the user: the text of a user message, else None."""
+        return self._said(d, self.USER)
+
     def last_message(self, path):
         """The text of the last assistant message that says something, or None when the file holds none."""
         with open_regular(path) as f:
             for line in lines_from_end(f):
-                said = self._said(_entry(line), self.ASSISTANT)
+                said = self.said(_entry(line))
                 if said is not None:
                     return said
         return None
@@ -525,21 +559,26 @@ class PiReader(Reader):
         """The text of the first user message (for a helper, the task it was given)."""
         with open_regular(path) as f:
             for line in f:
-                said = self._said(_entry(line), self.USER)
-                if said is not None:
-                    return said
+                asked = self.asked(_entry(line))
+                if asked is not None:
+                    return asked
         return None
+
+    def header_of(self, line, where):
+        """The header a file's first line (bytes, with its line end) holds, or None while it is not written whole yet;
+        `where` names the file in a refusal."""
+        if not line.endswith(b'\n'):
+            return None
+        d = _entry(line)
+        if d is None or d.get('type') != self.HEADER or not isinstance(d.get(self.HEADER_ID), str):
+            raise Unreadable('%s does not start with a pi session header.' % where)
+        return d
 
     def _header(self, path):
         """A file's header, or None while its first line is not written whole yet."""
         with open_regular(path) as f:
             line = f.readline()
-        if not line.endswith(b'\n'):
-            return None
-        d = _entry(line)
-        if d is None or d.get('type') != self.HEADER or not isinstance(d.get(self.HEADER_ID), str):
-            raise Unreadable('%s does not start with a pi session header.' % path)
-        return d
+        return self.header_of(line, path)
 
     def session_id(self, path):
         header = self._header(path)
@@ -556,41 +595,52 @@ class PiReader(Reader):
         """The run a child's file belongs to: the folder above its `run-<n>`."""
         return os.path.basename(os.path.dirname(os.path.dirname(child_file)))
 
-    def _launches(self, session_file):
-        """What a session's file says about the children it started, in one pass over the file.
+    def started_by(self, launches, run_id):
+        """(the id of the tool call that started a run, the type it names) from `launches`."""
+        call, _ = self._started_by(launches, run_id)
+        return call, launches[0].get(call)
+
+    def launch_line(self, line):
+        """Whether a line can say something about a child (`launches` reads no other line)."""
+        return self.SUBAGENT_TOOL.encode() in line
+
+    def launches(self, lines):
+        """What a session's lines (an open file, or some of its lines) say about the children it started, in one pass.
 
         (calls, results, notified): the `subagent` tool calls by id with the agent each names; each `subagent`
         tool result in order as (call id, it launched a background child, its line); the run ids that
         `subagent-notify` entries name.
         """
         calls, results, notified = {}, [], set()
-        name = self.SUBAGENT_TOOL.encode()
-        with open_regular(session_file) as f:
-            for line in f:
-                if name not in line:
-                    continue            # every entry read below names the tool; the rest is never parsed
-                d = _entry(line)
-                if d is None:
-                    continue
-                if d.get('type') == self.CUSTOM_MESSAGE and d.get('customType') == self.NOTIFY:
-                    runs = (d.get('details') or {}).get('runs') if isinstance(d.get('details'), dict) else None
-                    for r in runs if isinstance(runs, list) else ():
-                        if isinstance(r, dict) and isinstance(r.get('runId'), str):
-                            notified.add(r['runId'])
-                    continue
-                m = d.get('message') if d.get('type') == self.MESSAGE else None
-                if not isinstance(m, dict):
-                    continue
-                if m.get('role') == self.ASSISTANT and isinstance(m.get('content'), list):
-                    for b in m['content']:
-                        if isinstance(b, dict) and b.get('type') == self.TOOL_CALL and b.get('name') == self.SUBAGENT_TOOL \
-                                and isinstance(b.get('id'), str):
-                            args = b.get('arguments') if isinstance(b.get('arguments'), dict) else {}
-                            calls[b['id']] = args.get('agent') if isinstance(args.get('agent'), str) else None
-                elif m.get('role') == self.TOOL_RESULT and m.get('toolName') == self.SUBAGENT_TOOL:
-                    details = m.get('details') if isinstance(m.get('details'), dict) else {}
-                    results.append((m.get('toolCallId'), self.LAUNCH in details, line))
+        for line in lines:
+            if not self.launch_line(line):
+                continue            # every entry read below names the tool; the rest is never parsed
+            d = _entry(line)
+            if d is None:
+                continue
+            if d.get('type') == self.CUSTOM_MESSAGE and d.get('customType') == self.NOTIFY:
+                runs = (d.get('details') or {}).get('runs') if isinstance(d.get('details'), dict) else None
+                for r in runs if isinstance(runs, list) else ():
+                    if isinstance(r, dict) and isinstance(r.get('runId'), str):
+                        notified.add(r['runId'])
+                continue
+            m = d.get('message') if d.get('type') == self.MESSAGE else None
+            if not isinstance(m, dict):
+                continue
+            if m.get('role') == self.ASSISTANT and isinstance(m.get('content'), list):
+                for b in m['content']:
+                    if isinstance(b, dict) and b.get('type') == self.TOOL_CALL and b.get('name') == self.SUBAGENT_TOOL \
+                            and isinstance(b.get('id'), str):
+                        args = b.get('arguments') if isinstance(b.get('arguments'), dict) else {}
+                        calls[b['id']] = args.get('agent') if isinstance(args.get('agent'), str) else None
+            elif m.get('role') == self.TOOL_RESULT and m.get('toolName') == self.SUBAGENT_TOOL:
+                details = m.get('details') if isinstance(m.get('details'), dict) else {}
+                results.append((m.get('toolCallId'), self.LAUNCH in details, line))
         return calls, results, notified
+
+    def _launches(self, session_file):
+        with open_regular(session_file) as f:
+            return self.launches(f)
 
     def _started_by(self, launches, run_id):
         """(the id of the tool call that started the run, the run has ended) from `_launches`.
@@ -734,18 +784,22 @@ class PiReader(Reader):
                 out.extend(self._shown(d))
         return place_helpers(out, helpers)
 
-    def save(self, path):
-        """pi leaves nothing out: the file as it is, byte for byte."""
+    def pack(self, f):
+        """pi leaves nothing out: an open binary file as it is, byte for byte, packed: (packed bytes, size before
+        packing)."""
         packer, size, out = zlib.compressobj(), 0, []
-        with open_regular(path) as f:
-            while True:
-                chunk = f.read(READ_CHUNK)
-                if not chunk:
-                    break
-                size += len(chunk)
-                out.append(packer.compress(chunk))
+        while True:
+            chunk = f.read(READ_CHUNK)
+            if not chunk:
+                break
+            size += len(chunk)
+            out.append(packer.compress(chunk))
         out.append(packer.flush())
         return b''.join(out), size
+
+    def save(self, path):
+        with open_regular(path) as f:
+            return self.pack(f)
 
 
 READERS = {r.name: r for r in (ClaudeReader(), PiReader())}
