@@ -14,12 +14,14 @@
 
    A record: a head that stays in view while the record scrolls (what it was asked; for a helper, the session that
    started it; the runtime; when it ran; its state; for a session the button that copies the command resuming it in
-   the project's terminal, or the sentence why there is none, and its Open session button; the three checkboxes), then
+   the project's terminal, or the sentence why there is none, and its Open session button; the four checkboxes), then
    the entries in order:
    what the user (for a helper: its session) said, what the agent said, each tool call on one line that opens to its
    input, and a helper where the session started it, which leads to the helper's own record. The checkboxes "Tool
    output", "Thinking" and "Runtime entries", all off at first, show those entries too, in a quieter style, each with
-   how many it would show; turning one on or off keeps the entry being read where it was on the screen.
+   how many it would show; the fourth, "Bash commands", off at first and counting the shell calls, shows each shell
+   call on its own line: while it is off, each run of shell calls (with their outputs) is one quiet "bash (n)" line.
+   Turning one on or off keeps the entry being read where it was on the screen.
 
    Addresses: #sessions (the list), #sessions/<session> (its record), #sessions/<session>/<helper> (a helper's).
    A record is read and drawn by RECORD (record.js), in this tab's place ('sessions'): its checkboxes and folds are

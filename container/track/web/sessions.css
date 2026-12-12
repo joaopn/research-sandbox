@@ -2,8 +2,9 @@
    lines at most), the left column's filter by state, a session's or a helper's record: a head that stays in view
    (what it was asked, its facts, the resume command, the row of checkboxes), then the entries: what the user said on
    a tinted ground, what the agent said as plain text, a tool call as one line that opens to its input, and, when
-   their checkbox is on, what a tool returned, the thinking and the runtime's entries in a smaller, quieter style; a
-   helper as a framed line that opens its record. Light and dark come from base.css's custom properties. */
+   their checkbox is on, what a tool returned, the thinking and the runtime's entries in a smaller, quieter style; while
+   "Bash commands" is off, a run of shell calls as one quiet "bash (n)" line; a helper as a framed line that opens its
+   record. Light and dark come from base.css's custom properties. */
 .ses{padding:0 20px 48px}
 .ses .none{color:var(--faint);font-style:italic}
 .ses .st{white-space:nowrap}
@@ -74,6 +75,9 @@
 .sre .e-think .eb p{font-style:italic;color:var(--mute);font-size:12.5px}
 .sre .e-run .rw{color:var(--faint);font-size:11.5px}
 .sre .rout{color:var(--faint);max-height:8em}
+/* a run of shell calls while "Bash commands" is off: one quiet line, "bash (n)", in the call lines' font; not a button */
+.sre .e-bash{padding:2px 0 4px;cursor:default}
+.sre .e-bash code{font:12px/1.5 var(--mono);color:var(--faint)}
 /* a piece of work an entry names by its handle: its name in a quiet chip (not a link); where the handle stays as
    written (a call's input, the runtime's entries), the name follows it, fainter, and is left out of a copy */
 .sre .ref,.sl .ref{color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:0 3px;-webkit-box-decoration-break:clone;box-decoration-break:clone;cursor:default}

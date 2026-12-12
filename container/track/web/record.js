@@ -10,18 +10,28 @@
    Drawing: a head (in the tab: what it was asked; for a helper, the session that started it; the runtime; when it ran;
    its state; for a session its Open session button (SHELL.openButton, the action s-open, which the Sessions tab's act
    hands to SHELL.openSession) and the button that copies the command resuming it, or the sentence why there is none;
-   in the box, whose own header names the helper: the runtime, when it ran and its state), the three checkboxes "Tool output",
-   "Thinking" and "Runtime entries", all off at first, each with how many entries it would show; then the entries in
-   order: what the user (for a helper: its session) said, what the agent said (a long text folded), each tool call on one
-   line that opens to its input, a helper where the session started it (a link to its record in the Sessions tab), and,
-   when their checkbox is on, what a tool returned, the thinking and the runtime's entries, in a quieter style.
+   in the box, whose own header names the helper: the runtime, when it ran and its state), the four checkboxes "Tool output",
+   "Thinking", "Runtime entries" and "Bash commands", all off at first, each with how many entries it would show (for
+   "Bash commands", the shell calls); then the entries in order: what the user (for a helper: its session) said, what the
+   agent said (a long text folded), each tool call on one line that opens to its input, a helper where the session
+   started it (a link to its record in the Sessions tab), and, when their checkbox is on, what a tool returned, the
+   thinking and the runtime's entries, in a quieter style.
+
+   While "Bash commands" is off, each run of shell calls (a call whose tool is bash, as pi names it, or Bash, as Claude
+   Code does) is one quiet line "bash (n)", n the shell calls in it. A run starts at a shell call and goes on over every
+   following shell call, tool output, and entry its own checkbox hides at the moment; it ends before the first other
+   entry that is shown (what was said, another tool's call, a helper, a thinking or runtime entry whose checkbox is
+   on). The outputs in a run stay folded into its line even with "Tool output" on: no output shows without its command.
+   The line carries the run's first and last entry (data-i, data-last). While "Bash commands" is on, every entry is
+   drawn as above.
 
    A place is the tab ('sessions') or the box ('box'). Each place has its own checkboxes, its own open folds and its own
    entry kept in place: the same record open in the tab and in the box share none of them. A place's fold keys and the
    values of its actions start with its key ('' for the tab, 'box|' for the box), so that a view tells its actions apart:
-   'tog' <key> (a fold), 's-show' <key>out|think|run (a checkbox), 's-retry' <key><id> (read it again). When a checkbox
-   changes, the first always-shown entry under the head stays where it was on the screen (the tab's view area scrolls;
-   in the box, its own scroller).
+   'tog' <key> (a fold), 's-show' <key>out|think|run|bash (a checkbox), 's-retry' <key><id> (read it again). When a checkbox
+   changes, the first always-shown entry under the head (a "bash (n)" line among them) stays where it was on the screen
+   (the tab's view area scrolls; in the box, its own scroller); a shell call now folded into a run is kept in place by
+   its run's line.
 
    Every text that comes from a record (what was said, a tool's input and output, the runtime's entries) is put in the
    page through CONTENT.esc, as text: a link in it is not made a link, markup in it is not markup. A handle in an entry
@@ -39,14 +49,15 @@
 var RECORD = (function () {
   'use strict';
   var esc = CONTENT.esc, cut = CONTENT.cut, day = CONTENT.day, hm = CONTENT.hm, names = CONTENT.names, plain = CONTENT.plain;
-  var BOXES = [['out', 'Tool output'], ['think', 'Thinking'], ['run', 'Runtime entries']];
+  var BOXES = [['out', 'Tool output'], ['think', 'Thinking'], ['run', 'Runtime entries'], ['bash', 'Bash commands']];
   var QUIET = { result: 'out', think: 'think', runtime: 'run' };   // the entry kinds a checkbox shows, and its key
+  function isShell(e) { return e.kind === 'call' && String(e.tool || '').toLowerCase() === 'bash'; }   // pi's bash, Claude Code's Bash
 
   var REC = {};   // id: {answer, asking, again, failed, facts, done}: one per worker, for every place
   /* the places: key (what their fold keys and action values start with), page (the tab's head, which stays in view and
      scrolls with the view area) or not (the box: the entries in a scroller of their own), region (the shell's element
      the place is drawn in); each with its state */
-  function place(key, page, region) { return { key: key, page: page, region: region, ui: { open: {} }, show: { out: false, think: false, run: false }, pending: null, copied: '', uncopied: '' }; }
+  function place(key, page, region) { return { key: key, page: page, region: region, ui: { open: {} }, show: { out: false, think: false, run: false, bash: false }, pending: null, copied: '', uncopied: '' }; }
   var PLACES = { sessions: place('', true, 'view'), box: place('box|', false, 'box') };
 
   /* ---------- the facts of a worker ---------- */
@@ -120,8 +131,8 @@ var RECORD = (function () {
     return '';
   }
   function boxesHTML(P, a) {   // the checkboxes, each with how many entries it would show
-    var n = { out: 0, think: 0, run: 0 };
-    a.entries.forEach(function (e) { var q = QUIET[e.kind]; if (q) n[q]++; });
+    var n = { out: 0, think: 0, run: 0, bash: 0 };
+    a.entries.forEach(function (e) { var q = QUIET[e.kind]; if (q) n[q]++; if (isShell(e)) n.bash++; });
     return '<div class="sbox" role="group" aria-label="Show also">' + BOXES.map(function (b) {
       return '<label class="ck"><input type="checkbox" data-a="s-show" data-x="' + esc(P.key + b[0]) + '"' + (P.show[b[0]] ? ' checked' : '') + '><span class="cl">' + esc(b[1]) + '</span><span class="n">' + n[b[0]] + '</span></label>';
     }).join('') + '</div>';
@@ -149,6 +160,19 @@ var RECORD = (function () {
     if (a && a.entries.length) h += boxesHTML(P, a);
     return h + '</div>';
   }
+  /* the entries as the place's checkboxes show them: each shown entry, and, while "Bash commands" is off, each run of
+     shell calls as one "bash (n)" line holding its first and last entry */
+  function entriesHTML(P, id, sid, es) {
+    var shown = function (e) { var q = QUIET[e.kind]; return !q || P.show[q]; }, h = '', i = 0;
+    while (i < es.length) {
+      if (P.show.bash || !isShell(es[i])) { if (shown(es[i])) h += entryHTML(P, id, sid, es[i], i); i++; continue; }
+      var j = i, n = 0;
+      for (; j < es.length; j++) { var e = es[j]; if (isShell(e)) n++; else if (e.kind !== 'result' && shown(e)) break; }
+      h += '<li class="e e-bash" data-i="' + i + '" data-last="' + (j - 1) + '"><div class="who"></div><div class="eb"><code>bash (' + n + ')</code></div></li>';
+      i = j;
+    }
+    return h;
+  }
   function html(place, id, sid) {
     var P = PLACES[place], r = REC[id];
     var h = (P.page ? '<div class="ses srec">' : '<div class="srec rbox">') + headHTML(P, id, sid, r) + (P.page ? '' : '<div class="cbb" tabindex="-1">'), end = P.page ? '</div>' : '</div></div>';
@@ -159,7 +183,7 @@ var RECORD = (function () {
     var a = r.answer;
     if (a.unread) h += '<p class="empty">' + esc(a.unread) + '</p>';
     else if (!a.entries.length) h += '<p class="empty">The record holds nothing yet.</p>';
-    h += '<ol class="sre">' + a.entries.map(function (e, i) { var q = QUIET[e.kind]; return !q || P.show[q] ? entryHTML(P, id, sid, e, i) : ''; }).join('') + '</ol>';
+    h += '<ol class="sre">' + entriesHTML(P, id, sid, a.entries) + '</ol>';
     return h + end;
   }
 
@@ -167,13 +191,18 @@ var RECORD = (function () {
   function scroller(P, root) { return P.page ? root : root.querySelector('.srec .cbb'); }
   function anchor(P) {   // the first always-shown entry below the head (the box: the top of its scroller), and where it is on the screen
     var root = document.getElementById(P.region), line = root && (P.page ? root.querySelector('.srec .srh') : scroller(P, root)); if (!line) return null;
-    var b0 = line.getBoundingClientRect(), top = P.page ? b0.bottom : b0.top, es = root.querySelectorAll('.srec .sre > li.e-user, .srec .sre > li.e-agent, .srec .sre > li.e-call, .srec .sre > li.e-help');
+    var b0 = line.getBoundingClientRect(), top = P.page ? b0.bottom : b0.top, es = root.querySelectorAll('.srec .sre > li.e-user, .srec .sre > li.e-agent, .srec .sre > li.e-call, .srec .sre > li.e-help, .srec .sre > li.e-bash');
     for (var i = 0; i < es.length; i++) { var b = es[i].getBoundingClientRect(); if (b.bottom > top + 4) return { i: es[i].getAttribute('data-i'), y: b.top }; }
     return null;
   }
-  function settle(P) {
+  function settle(P) {   // onto the anchor's entry, or the "bash (n)" line whose run now holds it
     var p = P.pending; P.pending = null; if (!p) return;
-    var root = document.getElementById(P.region), v = root && scroller(P, root), el = root && root.querySelector('.srec .sre > li[data-i="' + p.i + '"]'); if (!v || !el) return;
+    var root = document.getElementById(P.region), v = root && scroller(P, root), el = root && root.querySelector('.srec .sre > li[data-i="' + p.i + '"]'); if (!v) return;
+    if (!el) {
+      var k = +p.i, runs = root.querySelectorAll('.srec .sre > li.e-bash');
+      for (var i = 0; i < runs.length && !el; i++) if (+runs[i].getAttribute('data-i') <= k && k <= +runs[i].getAttribute('data-last')) el = runs[i];
+      if (!el) return;
+    }
     v.scrollTop += el.getBoundingClientRect().top - p.y;
   }
 
