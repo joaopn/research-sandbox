@@ -329,11 +329,11 @@ def cmd_broker_run_dev_box(args: argparse.Namespace) -> None:
 
 
 def cmd_broker_run_create_import(args: argparse.Namespace) -> None:
-    """Hidden: the detached child of a create that imports a researcher
-    project. Spawned by the daemon via _spawn_create_import_child, holding the
+    """Hidden: the detached child of a browser-relayed create or destroy.
+    Spawned by the daemon via _spawn_create_import_child, holding the
     lifecycle flock through the inherited `lock_fd`; never an operator
     command. The args JSON arrives on STDIN (a create can carry secrets)."""
-    broker.run_create_import(args.op_id, args.lock_fd)
+    broker.run_create_import(args.op_id, args.lock_fd, args.verb)
 
 
 def cmd_broker_run_lifecycle(args: argparse.Namespace) -> None:
@@ -3240,9 +3240,10 @@ def build_parser() -> argparse.ArgumentParser:
     rlc.add_argument("verb")                      # start | stop | update | agents_update
     rlc.add_argument("args_json")
     rlc.set_defaults(func=cmd_broker_run_lifecycle)
-    rci = brk_sub.add_parser("__run-create-import", help=argparse.SUPPRESS)  # detached create child
+    rci = brk_sub.add_parser("__run-create-import", help=argparse.SUPPRESS)  # detached create/destroy child
     rci.add_argument("op_id")                     # args JSON rides stdin (secrets)
     rci.add_argument("lock_fd", type=int)         # the lifecycle flock, inherited
+    rci.add_argument("verb")                      # create | destroy
     rci.set_defaults(func=cmd_broker_run_create_import)
 
     img = sub.add_parser("images", help="image version pins (manifest + freshness)")

@@ -488,10 +488,10 @@ ALDINE_TAB_RECORD_MAX_BYTES = 1024 * 1024
 
 _BROKER_LEN = struct.Struct(">I")
 # A read verb is instant, and every slow verb (builds, reviews, dev provisions,
-# project start/stop/update) answers at once because the broker runs it in a
-# detached child. 30s covers the slowest verb the webui still relays inline
-# (create/destroy run as background ops on BROKER_OP_TIMEOUT_S, below) while
-# still failing fast on a hung daemon.
+# project start/stop/update, create/destroy) answers at once because the broker
+# runs it in a detached child. 30s covers the slowest verb the webui still
+# relays inline (box add/remove and the dev ops run as background ops on
+# BROKER_OP_TIMEOUT_S, below) while still failing fast on a hung daemon.
 BROKER_CALL_TIMEOUT_S = 30
 
 # `create` is the slow outlier: workspace + per-project network + sysbox
@@ -506,8 +506,9 @@ BROKER_CALL_TIMEOUT_S = 30
 # exceed this bound.
 BROKER_CREATE_TIMEOUT_S = 120
 
-# Read-timeout for a webui-fired BACKGROUND op (create/destroy/box add+remove and
-# the dev ops — start/stop/update moved to the broker's lifecycle lane).
+# Read-timeout for a webui-fired BACKGROUND op (box add+remove and the dev ops —
+# start/stop/update moved to the broker's lifecycle lane, create/destroy to its
+# create lane; the destroy follow below still borrows this bound).
 # Unlike the synchronous relays, the HTTP response already returned the op_id, so
 # this timeout no longer bounds a request — its ONLY job is to terminalize an op
 # whose daemon accepted the connection but never replied (a wedged daemon). A
@@ -542,6 +543,24 @@ _BROKER_CODE = {"stale": False}
 # webui reads the view file directly — out-of-band from the one-shot socket, so
 # it can poll while the op is still in flight.
 RS_BROKER_OPLOG_DIR = str(Path(RS_BROKER_SOCKET).parent / "oplogs")
+
+# A destroy runs in the broker's detached child, so this webui learns it
+# finished only from the op's view log: a background task follows that log to
+# its terminal and, on done, forgets what the webui holds for the project (its
+# origin ports, SSH sign-in, detection state). It polls at the browser's own
+# op-log tail cadence (app.js OP_POLL_INTERVAL_MS, 600 ms), so the cleanup lands
+# about when the page sees the destroy finish. Half of it only doubles reads of
+# a small local file; ten times it would leave a re-created same-name project
+# seconds in which it inherits the old one's addresses.
+DESTROY_FOLLOW_POLL_S = 0.6
+# The follow gives up after the longest a create/destroy op may legitimately run
+# (BROKER_OP_TIMEOUT_S, reasoned below) — a child killed before its terminal
+# never writes one. The startup sweep stays the backstop for what this misses.
+DESTROY_FOLLOW_LIMIT_S = BROKER_OP_TIMEOUT_S
+# One poll reads at most this much of the view log; the byte cursor advances, so
+# a larger log is read over more polls, never lost. Mirrors the broker's own
+# OP_TAIL_MAX_BYTES (64 KiB, one reply frame), far past a destroy's milestones.
+DESTROY_FOLLOW_READ_MAX_BYTES = 64 * 1024
 
 
 # In-process op handles: op_id → {"state","result","task","broker_token"}.
@@ -1639,19 +1658,82 @@ async def _run_op(op_id: str, verb: str, args: dict,
             if sess.get("broker_token") == broker_token:
                 BROKER_SESSIONS.pop(cookie, None)
     if verb == "destroy" and reply.get("ok"):
-        # Release the project's per-editor origin ports (the startup sweep
-        # backstops CLI-side destroys that happen while the webui is down).
-        _origin_ports_free(str(args.get("name", "")))
-        # Its stored SSH sign-in goes with it.
-        PROJECT_SSH.pop(str(args.get("name", "")), None)
-        # A recreated same-name project starts with detection on and nothing
-        # remembered (STAGE_AUTO_PORTS).
-        _detection_forget(str(args.get("name", "")), release=False)
-        if str(args.get("name", "")) in DETECTION_OFF:
-            DETECTION_OFF.discard(str(args.get("name", "")))
-            _detection_off_save()
+        _project_destroyed_cleanup(str(args.get("name", "")))
     entry["result"] = reply
     entry["state"] = "ok" if reply.get("ok") else "failed"
+
+
+def _project_destroyed_cleanup(name: str) -> None:
+    """Forget what this webui holds for a project the broker destroyed."""
+    # Release the project's per-editor origin ports (the startup sweep
+    # backstops CLI-side destroys that happen while the webui is down).
+    _origin_ports_free(name)
+    # Its stored SSH sign-in goes with it.
+    PROJECT_SSH.pop(name, None)
+    # A recreated same-name project starts with detection on and nothing
+    # remembered (STAGE_AUTO_PORTS).
+    _detection_forget(name, release=False)
+    if name in DETECTION_OFF:
+        DETECTION_OFF.discard(name)
+        _detection_off_save()
+
+
+def _view_log_terminal(path: Path, frm: int) -> tuple[str | None, int]:
+    """Read an op's view log from byte `frm`, at most
+    DESTROY_FOLLOW_READ_MAX_BYTES and whole lines only (a partial last line is
+    read again at the next poll): (the terminal status "done"/"failed" or None,
+    the next cursor). A file not there yet is (None, frm); any other OSError
+    propagates."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(frm)
+            chunk = f.read(DESTROY_FOLLOW_READ_MAX_BYTES)
+    except FileNotFoundError:
+        return None, frm
+    end = chunk.rfind(b"\n") + 1
+    for line in chunk[:end].splitlines():
+        try:
+            rec = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(rec, dict) and rec.get("status") in ("done", "failed"):
+            return rec["status"], frm + end
+    return None, frm + end
+
+
+# The running follows, kept referenced so a task is not collected mid-follow.
+_DESTROY_FOLLOWS: set = set()
+
+
+async def _follow_destroy(op_id: str, name: str) -> None:
+    """Background task: follow a lane destroy's view log to its terminal and,
+    on done, run the destroy cleanup (a failed destroy leaves the project, so
+    nothing is forgotten). Gives up quietly, with a log line, when the log
+    cannot be read or no terminal comes within DESTROY_FOLLOW_LIMIT_S."""
+    path = Path(RS_BROKER_OPLOG_DIR) / f"{op_id}.view.log"
+    frm = 0
+    deadline = time.monotonic() + DESTROY_FOLLOW_LIMIT_S
+    while time.monotonic() < deadline:
+        try:
+            status, frm = _view_log_terminal(path, frm)
+        except OSError as e:
+            log.warning(f"destroy {op_id}: cannot read its op log "
+                        f"({e.strerror or 'I/O error'}); not following it")
+            return
+        if status == "done":
+            _project_destroyed_cleanup(name)
+            return
+        if status == "failed":
+            return
+        await asyncio.sleep(DESTROY_FOLLOW_POLL_S)
+    log.warning(f"destroy {op_id}: no end in its op log after "
+                f"{DESTROY_FOLLOW_LIMIT_S}s; not following it")
+
+
+def _start_destroy_follow(op_id: str, name: str) -> None:
+    task = asyncio.create_task(_follow_destroy(op_id, name))
+    _DESTROY_FOLLOWS.add(task)
+    task.add_done_callback(_DESTROY_FOLLOWS.discard)
 
 
 async def _start_op(request: web.Request, verb: str, args: dict,
@@ -1688,13 +1770,13 @@ async def _start_op(request: web.Request, verb: str, args: dict,
 
 async def broker_create_handler(request: web.Request) -> web.Response:
     """POST /broker/project {name,type,egress,enable[],disable[],memory,cpus} —
-    create a project (gated, origin-checked). Returns {op_id} immediately and
-    runs the broker `create` as a background task; the browser tails the op log.
-    The broker's CREATE_WEBUI_FIELDS allow-list is the real input boundary (it
-    drops `ssh_port`/any other path-shaped field; `mount` is honoured only
-    through the broker's host-declared root gate), so the body is forwarded
-    as-is. The longer create timeout bounds the background broker call (cold
-    create stages inner images synchronously)."""
+    create a project (gated, origin-checked). The broker runs every create in
+    its detached child: one synchronous relay that answers at once with the
+    op_id or the refusal, then the browser tails the op's logs terminal-first
+    (no OP_RUNS entry). The broker's CREATE_WEBUI_FIELDS allow-list is the
+    real input boundary (it drops `ssh_port`/any other path-shaped field;
+    `mount` is honoured only through the broker's host-declared root gate),
+    so the body is forwarded as-is."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")
     try:
@@ -1705,15 +1787,9 @@ async def broker_create_handler(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         return web.json_response(
             {"ok": False, "error": {"kind": "bad_request"}}, status=400)
-    # A create that imports a researcher project runs in the broker's
-    # detached child (the copy takes as long as the data): one synchronous
-    # relay that answers at once with the op_id or the refusal, then the
-    # browser tails the op's logs terminal-first (no OP_RUNS entry).
-    if body.get("import_from"):
-        name = body.get("name")
-        return await _lane_relay(request, "create", body,
-                                 name if isinstance(name, str) and name else "op")
-    return await _start_op(request, "create", body, BROKER_OP_TIMEOUT_S)
+    name = body.get("name")
+    return await _lane_relay(request, "create", body,
+                             name if isinstance(name, str) and name else "op")
 
 
 async def broker_attach_handler(request: web.Request) -> web.Response:
@@ -1736,9 +1812,11 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
     relay-with-op_id (the broker_build_handler shape) — a background _start_op
     would mark the op finished the moment the spawn returned. A refusal (busy,
     validation) comes back in this response, before any op exists. `destroy`
-    still runs inline at the broker, as a background _start_op; it carries a
-    step-up `proof` (the client-side login derivation of the re-typed password)
-    in the body that rides the background request and the broker re-verifies."""
+    takes the broker's create lane the same way; it carries a step-up `proof`
+    (the client-side login derivation of the re-typed password) in the body
+    that the broker verifies before it spawns anything. Once a destroy is
+    accepted, a background follow of its op log runs the webui's own cleanup
+    when it ends done."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")
     name = request.match_info.get("name", "")
@@ -1802,17 +1880,19 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                 if req_body.get(k) is not None:
                     args[k] = req_body[k]
     if action == "destroy":
-        return await _start_op(request, action, args, BROKER_OP_TIMEOUT_S)
+        return await _lane_relay(request, action, args, name,
+                                 on_started=lambda op_id: _start_destroy_follow(op_id, name))
     return await _lane_relay(request, action, args, name)
 
 
 async def _lane_relay(request: web.Request, verb: str, args: dict,
-                      seed: str) -> web.Response:
+                      seed: str, *, on_started=None) -> web.Response:
     """Kick a broker lane verb that spawns a detached child and answers at once:
     mint an op_id, one synchronous broker call carrying it, return {ok, op_id}
     or the broker's refusal. The op then lives only in the broker's view log —
     no OP_RUNS entry, so GET /broker/op/<id> reads "unknown" by design and the
-    browser tails terminal-first (the view log + /alive)."""
+    browser tails terminal-first (the view log + /alive). `on_started(op_id)`,
+    if given, runs once the broker accepted the op."""
     s = _broker_session(request)
     if s is None:
         return web.json_response(
@@ -1826,8 +1906,8 @@ async def _lane_relay(request: web.Request, verb: str, args: dict,
              "message": "project name has characters not allowed in a project name"}},
             status=200)
     # The broker answers a lane verb at once — unless it is still busy with a
-    # slow INLINE verb from another tab (a create or destroy, a box add/remove,
-    # the dev-lane writes). The short bound is deliberate: a longer one would
+    # slow INLINE verb from another tab (a box add/remove, the dev-lane
+    # writes). The short bound is deliberate: a longer one would
     # hold the browser's confirm dialog for that verb's whole run. Known
     # residual until those join a lane: past the bound this answers 503 — the
     # Management dialog shows the broker as unreachable, a config-box dialog
@@ -1849,12 +1929,15 @@ async def _lane_relay(request: web.Request, verb: str, args: dict,
             {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
     if not reply.get("ok"):
         return web.json_response(reply, status=200)   # busy / validation → app error
+    if on_started is not None:
+        on_started(op_id)
     return web.json_response({"ok": True, "op_id": op_id})
 
 
 async def broker_lifecycle_handler(request: web.Request) -> web.Response:
     """GET /broker/lifecycle — every project start/stop/update in flight on the
-    broker's lifecycle lane, {ops:[{op_id, project, verb, state}]} (gated).
+    broker's lifecycle lane, and every create/destroy on its create lane,
+    {ops:[{op_id, project, verb, state}]} (gated).
     The browser seeds its "starting…" labels and background watchers from this
     after a reload, so the in-flight view does not depend on a page's memory.
     SameSite=Strict cookie is the CSRF defense for this read."""

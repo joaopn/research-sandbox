@@ -106,9 +106,10 @@ BROKER_FULLLOG_DIR = BROKER_DIR / "oplogs-full"     # .full.log — host-only
 
 # Verbs that get a per-op progress log: the long-running lifecycle writes. Reads
 # (OPEN_VERBS) and auth verbs never produce one. op_id-driven from the webui.
-# (start/stop/update now run on the lifecycle lane, whose child owns its op-log
-# directly; they stay listed for history. agents_update was born lane-only and is
-# not listed: this set gates only the inline path, which it never takes.)
+# (start/stop/update now run on the lifecycle lane and create/destroy on the
+# create lane, whose children own their op-logs directly; they stay listed for
+# history. agents_update was born lane-only and is not listed: this set gates
+# only the inline path, which it never takes.)
 PROGRESS_VERBS = frozenset({"create", "update", "destroy", "start", "stop",
                             "box_add", "box_remove", "dev_gitea_start",
                             "dev_passwd", "dev_repo_remove",
@@ -181,8 +182,8 @@ DEV_BOX_LOCKS_DIR = BROKER_DIR / "dev-box-locks"
 #     what makes an op "in flight" (queued or running) for the same-project
 #     refusals, lifecycle_active and build_alive.
 #   * LIFECYCLE_LOCK — the host-wide flock that makes project lifecycle actions
-#     run one at a time: a lane child BLOCKS on it (that wait is the queue), the
-#     inline create/destroy take it non-blocking and refuse when it is held. The
+#     run one at a time: a lane child BLOCKS on it (that wait is the queue), a
+#     create/destroy takes it non-blocking and refuses when it is held. The
 #     kernel drops an flock when its holder dies, so a hard-killed child can
 #     never wedge the queue.
 #   * LIFECYCLE_HOLDER — {op_id} of the lane op currently holding the flock, so a
@@ -191,14 +192,16 @@ LIFECYCLE_LOCKS_DIR = BROKER_DIR / "lifecycle-locks"
 LIFECYCLE_LOCK = rscore.LIFECYCLE_LOCK_PATH      # one path for the lane and the host verbs
 LIFECYCLE_HOLDER = BROKER_DIR / "lifecycle.holder"
 
-# A create that imports a researcher project (`import_from`) copies that
-# project's workspace, which takes as long as its data, so it runs in a
-# detached child the browser tails, never on the accept thread. Like the
-# inline create it holds LIFECYCLE_LOCK for its whole run: the parent takes
-# the flock non-blocking (refusing busy exactly as the inline create does) and
-# hands its descriptor to the child, which keeps it until it ends. One
-# {pid, project} file per op, written by the PARENT after a successful spawn
-# and unlinked by the child's finally; build_alive covers these ops.
+# Every create and every destroy relayed by the browser runs in a detached
+# child the browser tails, never on the accept thread (a create takes tens of
+# seconds, one that imports a researcher project as long as its data; inline,
+# either froze every other click for that long). The child holds
+# LIFECYCLE_LOCK for its whole run: the parent takes the flock non-blocking
+# (refusing busy when another project action holds it) and hands its
+# descriptor to the child, which keeps it until it ends. One
+# {pid, project, verb} file per op, written by the PARENT after a successful
+# spawn and unlinked by the child's finally; build_alive and lifecycle_active
+# cover these ops. (The folder and marker keep their create-import names.)
 CREATE_IMPORT_LOCKS_DIR = BROKER_DIR / "create-import-locks"
 _CREATE_IMPORT_CHILD_ARG = "__run-create-import"
 
@@ -1074,9 +1077,9 @@ def _verb_build_alive(args: dict, _progress=None) -> dict:
     # A build op is alive while its child lives, waiting or running — a
     # waiting build's tail must never read "interrupted".
     alive = _build_op(op_id) is not None
-    # Review + dev-box ops: the parallel lanes have no global lock — liveness
-    # comes from the per-op lock files (same terminal-first property: the
-    # children write done/fail before their finally unlinks the lock).
+    # Review, dev-box, lifecycle and create-lane (create/destroy) ops:
+    # liveness comes from the per-op lock files (same terminal-first property:
+    # the children write done/fail before their finally unlinks the lock).
     if not alive:
         alive = (_review_lock_alive(op_id) or _dev_box_lock_alive(op_id)
                  or _lifecycle_op(op_id) is not None
@@ -1086,11 +1089,15 @@ def _verb_build_alive(args: dict, _progress=None) -> dict:
 
 def _verb_lifecycle_active(_args: dict, _progress=None) -> dict:
     """Token-gated read: every project start/stop/update in flight on the
-    lifecycle lane, {op_id, project, verb, state: running|queued}. The browser
-    seeds its "starting…" labels from this after a reload, so the in-flight view
-    comes from the broker and not from a page's memory. A safe read (in VERBS,
-    runs inline): tolerant of vanished/garbled lock files, never creates one."""
-    return {"ops": _live_lifecycle_ops()}
+    lifecycle lane, {op_id, project, verb, state: running|queued}, then every
+    create/destroy in flight on the create lane, {op_id, project, verb:
+    create|destroy, state: running} (it holds the flock from its spawn). The
+    browser seeds its "starting…" labels from this after a reload, so the
+    in-flight view comes from the broker and not from a page's memory. A safe
+    read (in VERBS, runs inline): tolerant of vanished/garbled lock files,
+    never creates one."""
+    return {"ops": _live_lifecycle_ops()
+            + [{**rec, "state": "running"} for rec in _live_create_import_records()]}
 
 
 def _verb_build_active(_args: dict, _progress=None) -> dict:
@@ -1147,7 +1154,7 @@ def _verb_start(args: dict, progress=None) -> list[dict]:
 # `workflow` is the user-facing selector (substrate + flavor are derived from its
 # manifest, never relayed); the old `type` flag is gone (WORKFLOW_TAXONOMY_S3).
 # ONE gated exception lives OUTSIDE this set: `mount` (a bind-mount SOURCE) is
-# honoured by _verb_create only through rscore's data-folder gate — every
+# honoured by _create_kwargs only through rscore's data-folder gate — every
 # relayed path is RELATIVE to RS's data folder, which the backend appends — and
 # is never forwarded raw. It stays absent here on purpose: this set's contract ("never a
 # path/host-shaped field") is byte-for-byte unchanged, and the gate is the one
@@ -1241,8 +1248,8 @@ CREATE_WEBUI_FIELDS = frozenset({
     # The researcher project a lab project is made from: a project NAME
     # (from_kwargs holds it to the name grammar and refuses it on any other
     # workflow), nothing host-shaped. Its source is only read, inside
-    # throwaway containers (no sign-in is copied). A create carrying it runs
-    # in the detached create-import child (dispatch).
+    # throwaway containers (no sign-in is copied). Like every relayed create,
+    # it runs in the detached create-lane child (dispatch).
     "import_from",
 })
 
@@ -1328,11 +1335,6 @@ def _create_kwargs(args: dict) -> dict:
     return safe
 
 
-def _verb_create(args: dict, progress=None) -> dict:
-    req = rscore.CreateRequest.from_kwargs(**_create_kwargs(args))  # may raise ValidationError
-    return dataclasses.asdict(rscore.create(req, progress=progress))
-
-
 def _verb_attach(args: dict, _progress=None) -> dict:
     """JIT keyring: return a running project's SSH coordinates (incl. password,
     in-memory). Token-gated like a write precisely because it returns the
@@ -1345,15 +1347,6 @@ def _verb_update(args: dict, progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in UPDATE_WEBUI_FIELDS}
     req = rscore.UpdateRequest.from_kwargs(**safe)   # may raise ValidationError
     return dataclasses.asdict(rscore.update(req, progress=progress))
-
-
-def _verb_destroy(args: dict, progress=None) -> dict:
-    """Tear a project down. Step-up re-auth (see STEP_UP_VERBS) is enforced in
-    dispatch BEFORE this runs; the request's `proof` is consumed there and
-    never reaches rscore (DestroyRequest reads only `name`)."""
-    req = rscore.DestroyRequest.from_kwargs(**args)  # may raise ValidationError
-    rscore.destroy(req, progress=progress)           # may die() → SystemExit
-    return {"destroyed": req.name}
 
 
 # The webui-settable subset of the box verbs' inputs — the input boundary for
@@ -2135,10 +2128,9 @@ VERBS = {
     "build_active": _verb_build_active,
     # start / stop / update are NOT here: they run on the lifecycle lane
     # (LIFECYCLE_DISPATCH), so the inline path cannot hold the accept thread
-    # for a supervisor recreate.
-    "create": _verb_create,
+    # for a supervisor recreate. create / destroy are NOT here either: they run
+    # on the create lane (dispatch's create/destroy branch, run_create_import).
     "attach": _verb_attach,
-    "destroy": _verb_destroy,
     "box_add": _verb_box_add,
     "box_remove": _verb_box_remove,
     "box_list": _verb_box_list,
@@ -3156,12 +3148,10 @@ _BUSY_MSG = "another project action is running — try again when it finishes"
 # a missing /proc/<pid> would read every lane child as dead.
 _PROC_READABLE = Path("/proc/self/cmdline").exists()
 
-# Inline verbs refused while their project has a lane op in flight → the arg
-# naming the project. destroy is here too (it also takes the flock, but a start
-# just spawned may not have reached the flock yet — the per-op lock already
-# exists, so this closes that window).
+# Inline verbs refused while their project has a lane op in flight (a
+# start/stop/update, or a create/destroy on the create lane) → the arg naming
+# the project.
 _INLINE_PROJECT_KEY = {
-    "destroy": "name",
     "box_add": "project", "box_remove": "project", "box_folders": "project",
     "box_settings": "project",
     "project_folders_set": "project",
@@ -3170,8 +3160,10 @@ _INLINE_PROJECT_KEY = {
     "mcp_wire": "project",
     "track_reader": "project",
 }
-# Inline verbs that take the host-wide lifecycle flock (non-blocking).
-_INLINE_EXCLUSIVE = frozenset({"create", "destroy"})
+# Inline verbs that take the host-wide lifecycle flock (non-blocking). Empty
+# since create and destroy moved to the create lane, which takes the flock in
+# its own dispatch branch; kept for a future host-exclusive inline verb.
+_INLINE_EXCLUSIVE = frozenset()
 
 
 def _lifecycle_lock_path(op_id: str) -> Path:
@@ -3279,8 +3271,9 @@ def _prune_dead_lifecycle_locks() -> None:
 
 
 def _try_lifecycle_flock():
-    """Take the host-wide lifecycle flock WITHOUT waiting (the inline create /
-    destroy path, which must never block the accept thread). Returns the open
+    """Take the host-wide lifecycle flock WITHOUT waiting (the create lane's
+    parent and any _INLINE_EXCLUSIVE verb, which must never block the accept
+    thread). Returns the open
     file holding the lock, or None when another action holds it. OSError
     propagates to the caller, which maps it to an error envelope."""
     BROKER_DIR.mkdir(parents=True, exist_ok=True)
@@ -3398,27 +3391,34 @@ def run_lifecycle(op_id: str, verb: str, args_json: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Create-import lane (a create carrying `import_from`)
+# Create lane (every relayed create and destroy; named create-import after the
+# create that first used it)
 #
-# token → op_id → gitea gate → pre-spawn validation (from_kwargs over the
-# filtered fields; no docker) → busy refusal (a lifecycle op in flight, or the
-# flock held) → the flock taken → spawn a DETACHED child holding the flock's
-# descriptor → the parent writes the per-op lock → reply started:true. The
-# child owns the op log and runs the create; everything docker-shaped (the
-# source checks, the dry run, the copy) is child-side, so its refusals end the
-# op with their text. The args ride the child's STDIN: a create's fields can
-# carry a GitHub PAT or SSH key.
+# token → (destroy: step-up proof) → op_id → gitea gate → pre-spawn validation
+# (from_kwargs over the filtered fields; no docker) → (destroy: refused while
+# its project has a start/stop/update in flight) → busy refusal (a lifecycle
+# op in flight, or the flock held) → the flock taken → spawn a DETACHED child
+# holding the flock's descriptor → the parent writes the per-op lock → reply
+# started:true. The child owns the op log and runs the create or destroy;
+# everything docker-shaped (for a create with an import: the source checks,
+# the dry run, the copy) is child-side, so its refusals end the op with their
+# text. The args ride the child's STDIN: a create's fields can carry a GitHub
+# PAT or SSH key. A destroy's child gets the project name only, never the
+# step-up proof.
 # ---------------------------------------------------------------------------
+
+# The verbs this lane runs (the child's argv carries one of them).
+_CREATE_LANE_VERBS = frozenset({"create", "destroy"})
 
 
 def _create_import_lock_path(op_id: str) -> Path:
     return CREATE_IMPORT_LOCKS_DIR / f"{op_id}.json"
 
 
-def _write_create_import_lock(op_id: str, pid: int, project) -> None:
+def _write_create_import_lock(op_id: str, pid: int, project, verb: str) -> None:
     CREATE_IMPORT_LOCKS_DIR.mkdir(parents=True, exist_ok=True)
     _create_import_lock_path(op_id).write_text(
-        json.dumps({"pid": pid, "project": project}))
+        json.dumps({"pid": pid, "project": project, "verb": verb}))
 
 
 def _release_create_import_lock(op_id: str) -> None:
@@ -3427,7 +3427,7 @@ def _release_create_import_lock(op_id: str) -> None:
 
 
 def _create_import_lock_alive(op_id: str) -> bool:
-    """True iff this op's lock names a RUNNING create-import child for it."""
+    """True iff this op's lock names a RUNNING create-lane child for it."""
     try:
         holder = json.loads(_create_import_lock_path(op_id).read_text())
     except (FileNotFoundError, ValueError, OSError):
@@ -3437,7 +3437,7 @@ def _create_import_lock_alive(op_id: str) -> bool:
 
 
 def _live_create_import_ops() -> list[str]:
-    """The op_ids of every create-import whose child is alive."""
+    """The op_ids of every create or destroy whose child is alive."""
     try:
         names = sorted(CREATE_IMPORT_LOCKS_DIR.glob("*.json"))
     except OSError:
@@ -3445,27 +3445,45 @@ def _live_create_import_ops() -> list[str]:
     return [p.stem for p in names if _create_import_lock_alive(p.stem)]
 
 
-def _creating_projects() -> set:
-    """The names of the projects a live create-import child is making (from
-    each live op's lock file)."""
-    out = set()
+def _live_create_import_records() -> list[dict]:
+    """Every live create or destroy, {op_id, project, verb}, from each live
+    op's lock file. A record without a verb (written before destroys joined
+    the lane) is a create. A read: tolerant of vanished or garbled files."""
+    out = []
     for op_id in _live_create_import_ops():
         try:
             rec = json.loads(_create_import_lock_path(op_id).read_text())
         except (FileNotFoundError, ValueError, OSError):
             continue
-        if isinstance(rec, dict) and isinstance(rec.get("project"), str):
-            out.add(rec["project"])
+        if not isinstance(rec, dict) or not isinstance(rec.get("project"), str):
+            continue
+        verb = rec.get("verb", "create")
+        if verb not in _CREATE_LANE_VERBS:
+            continue
+        out.append({"op_id": op_id, "project": rec["project"], "verb": verb})
     return out
+
+
+def _creating_projects() -> dict:
+    """project name → "create" | "destroy" for every project a live
+    create-lane child is making or destroying."""
+    return {rec["project"]: rec["verb"] for rec in _live_create_import_records()}
+
+
+def _create_lane_busy_msg(project: str, verb: str) -> str:
+    """The refusal for an action on a project the create lane holds."""
+    if verb == "destroy":
+        return f"{project} is being destroyed — try again when it finishes"
+    return f"{project} is still being created — try again when it finishes"
 
 
 def _prune_dead_create_import_locks() -> None:
     _prune_dead_op_locks(CREATE_IMPORT_LOCKS_DIR, _create_import_lock_alive)
 
 
-def _spawn_create_import_child(op_id: str, args: dict, lock_fd: int) -> int:
-    """Spawn the DETACHED create-import child (`broker __run-create-import
-    <op_id> <lock_fd>`): the args JSON on its STDIN (never argv), the
+def _spawn_create_import_child(op_id: str, verb: str, args: dict, lock_fd: int) -> int:
+    """Spawn the DETACHED create-lane child (`broker __run-create-import
+    <op_id> <lock_fd> <verb>`): the args JSON on its STDIN (never argv), the
     lifecycle flock's descriptor inherited at the same number (pass_fds), so
     the child holds the lock the parent took. start_new_session so a daemon
     restart does not kill an in-flight create. BrokenPipe-tolerant like the
@@ -3476,7 +3494,7 @@ def _spawn_create_import_child(op_id: str, args: dict, lock_fd: int) -> int:
     try:
         proc = subprocess.Popen(
             [sys.executable, str(research_py), "broker", _CREATE_IMPORT_CHILD_ARG,
-             op_id, str(lock_fd)],
+             op_id, str(lock_fd), verb],
             stdin=subprocess.PIPE, stdout=log, stderr=log, pass_fds=(lock_fd,),
             start_new_session=True, cwd=str(rscore.SCRIPT_DIR))
     finally:
@@ -3488,16 +3506,22 @@ def _spawn_create_import_child(op_id: str, args: dict, lock_fd: int) -> int:
     return proc.pid
 
 
-def run_create_import(op_id: str, lock_fd: int) -> None:
-    """The DETACHED create-import child (invoked by `broker
-    __run-create-import`). Owns the op log of one create: points fd 1/2 at
-    the HOST-ONLY full log, checks that `lock_fd` holds the lifecycle flock
-    (the parent's; flock on the same open file succeeds), runs rscore.create
-    DIRECTLY (never dispatch() — re-entry), and writes the terminal: done,
-    or fail with the operator text (a refusal's, die()'s, or the create's
-    end-of-operation import error, after the project was made). Release
-    order: terminal → per-op lock → flock (the descriptor closed last). An
-    unwritable op log releases both and returns before writing anything."""
+def run_create_import(op_id: str, lock_fd: int, verb: str) -> None:
+    """The DETACHED create-lane child (invoked by `broker
+    __run-create-import`). Owns the op log of one create or destroy: points
+    fd 1/2 at the HOST-ONLY full log, checks that `lock_fd` holds the
+    lifecycle flock (the parent's; flock on the same open file succeeds),
+    runs rscore.create / rscore.destroy DIRECTLY (never dispatch() —
+    re-entry), and writes the terminal: done, or fail with the operator text
+    (a refusal's, die()'s, or a create's end-of-operation import error, after
+    the project was made). Release order: terminal → per-op lock → flock (the
+    descriptor closed last). An unknown verb or an unwritable op log releases
+    both and returns before writing anything."""
+    if verb not in _CREATE_LANE_VERBS:
+        _release_create_import_lock(op_id)
+        with contextlib.suppress(OSError):
+            os.close(lock_fd)
+        return
     try:
         args = json.loads(sys.stdin.read())
     except (ValueError, OSError):
@@ -3505,7 +3529,7 @@ def run_create_import(op_id: str, lock_fd: int) -> None:
     if not isinstance(args, dict):
         args = {}
     try:
-        op = make_oplog(op_id, "create", args)
+        op = make_oplog(op_id, verb, args)
     except (ValueError, OSError):
         _release_create_import_lock(op_id)
         with contextlib.suppress(OSError):
@@ -3522,10 +3546,15 @@ def run_create_import(op_id: str, lock_fd: int) -> None:
         except OSError:
             op.progress.fail(_BUSY_MSG)
             return
+        res = None
         with contextlib.redirect_stderr(_Tee(buf, sys.stderr)):
-            req = rscore.CreateRequest.from_kwargs(**_create_kwargs(args))
-            res = rscore.create(req, progress=op.progress)
-        if res.import_error:
+            if verb == "destroy":
+                rscore.destroy(rscore.DestroyRequest.from_kwargs(name=args.get("name")),
+                               progress=op.progress)
+            else:
+                req = rscore.CreateRequest.from_kwargs(**_create_kwargs(args))
+                res = rscore.create(req, progress=op.progress)
+        if res is not None and res.import_error:
             print(f"error: {res.import_error}")   # full log
             op.progress.fail(res.import_error)
         else:
@@ -3609,8 +3638,8 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
     verbs, so the verb threads through to the child's argv).
     `spawn_lifecycle(op_id, verb, args) → child pid` the lifecycle lane's
     (daemon injects `_spawn_lifecycle_child`; tests pass None likewise).
-    `spawn_create_import(op_id, args, lock_fd) → child pid` the create-import
-    child's, for a create carrying `import_from` (daemon injects
+    `spawn_create_import(op_id, verb, args, lock_fd) → child pid` the create
+    lane's, for every create and destroy (daemon injects
     `_spawn_create_import_child`; tests pass None likewise, and the branch
     then gates, validates and takes and releases the flock, never spawning).
     """
@@ -3907,6 +3936,12 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
             return _audited(principal, "busy",
                             _err("busy", f"{project} already has an action in "
                                          "progress — wait for it to finish"))
+        # A project the create lane is making or destroying: an action queued
+        # behind it on the flock would run on a half-made or vanished project.
+        lane_verb = _creating_projects().get(project)
+        if lane_verb is not None:
+            return _audited(principal, "busy",
+                            _err("busy", _create_lane_busy_msg(project, lane_verb)))
         if spawn_lifecycle is None:         # tests: gate + validate, never spawn
             return _audited(principal, "ok",
                             {"ok": True, "result": {"op_id": op_id, "started": True}})
@@ -3932,16 +3967,26 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
         return _audited(principal, "ok",
                         {"ok": True, "result": {"op_id": op_id, "started": True}})
 
-    # A create carrying an import — the create-import lane (above). Reached
-    # only for verb `create` with a non-empty `import_from`; every other
-    # create stays inline below, exactly as before.
-    if (verbs is None and verb == "create" and isinstance(args, dict)
-            and args.get("import_from")):
+    # Every create and every destroy — the create lane (above). create and
+    # destroy are absent from VERBS, so the inline path below cannot run one.
+    if verbs is None and verb in _CREATE_LANE_VERBS:
+        if not isinstance(args, dict):
+            return _err("bad_request", "args must be a JSON object")
         principal = tokens.principal_for(token) if tokens is not None else None
         if principal is None:
             return _audited(None, "unauthorized",
                             _err("unauthorized",
                                  "a valid session token is required; call login"))
+        # Step-up re-auth for destroy, AFTER the token gate (an unauthenticated
+        # caller gets a plain 'unauthorized' and never learns the step-up
+        # exists). The proof is read from the RAW args and never reaches the
+        # child: a destroy's child gets the name only.
+        if verb in STEP_UP_VERBS:
+            step_proof = args.get("proof")
+            if not isinstance(step_proof, str) or not broker_auth.verify_password(step_proof):
+                return _audited(principal, "step_up_fail",
+                                _err("step_up_required",
+                                     "this action requires re-entering your password"))
         if not isinstance(op_id, str) or not _OP_ID_RE.match(op_id):
             return _audited(principal, "bad_request",
                             _err("bad_request", "a valid op_id is required"))
@@ -3949,11 +3994,19 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
         if held:
             return _audited(principal, "busy", _err("busy", held))
         try:
-            rscore.CreateRequest.from_kwargs(**_create_kwargs(args))
+            if verb == "destroy":
+                rscore.DestroyRequest.from_kwargs(name=args.get("name"))
+            else:
+                rscore.CreateRequest.from_kwargs(**_create_kwargs(args))
         except rscore.ValidationError as e:
             return _audited(principal, "validation", _err("validation", str(e)))
-        # One project action at a time, as the inline create: a lane op counts
-        # from its spawn, then the flock itself.
+        if verb == "destroy" and _project_in_flight(args.get("name")):
+            return _audited(principal, "busy",
+                            _err("busy", f"{args.get('name')} is starting, "
+                                         "stopping or updating — try again when "
+                                         "it finishes"))
+        # One project action at a time: a lane op counts from its spawn, then
+        # the flock itself.
         if _live_lifecycle_ops():
             return _audited(principal, "busy", _err("busy", _BUSY_MSG))
         try:
@@ -3963,11 +4016,14 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                             _err("failed", f"cannot take the lifecycle lock: {e.strerror or 'I/O error'}"))
         if lc_lock is None:
             return _audited(principal, "busy", _err("busy", _BUSY_MSG))
-        # The child gets the filtered fields and the RAW `mount` (it runs the
-        # data-folder gate again itself).
-        child_args = {k: v for k, v in args.items() if k in CREATE_WEBUI_FIELDS}
-        if args.get("mount") is not None:
-            child_args["mount"] = args.get("mount")
+        # A create's child gets the filtered fields and the RAW `mount` (it
+        # runs the data-folder gate again itself); a destroy's the name only.
+        if verb == "destroy":
+            child_args = {"name": args.get("name")}
+        else:
+            child_args = {k: v for k, v in args.items() if k in CREATE_WEBUI_FIELDS}
+            if args.get("mount") is not None:
+                child_args["mount"] = args.get("mount")
         # The parent's descriptor closes on every path; the flock stays held
         # through the child's copy of it until the child ends.
         with lc_lock:
@@ -3976,12 +4032,12 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                                 {"ok": True, "result": {"op_id": op_id, "started": True}})
             _prune_dead_create_import_locks()
             try:
-                pid = spawn_create_import(op_id, child_args, lc_lock.fileno())
+                pid = spawn_create_import(op_id, verb, child_args, lc_lock.fileno())
             except OSError as e:
                 return _audited(principal, "failed",
                                 _err("failed", f"could not start the action: {e.strerror or 'I/O error'}"))
             try:
-                _write_create_import_lock(op_id, pid, args.get("name"))
+                _write_create_import_lock(op_id, pid, args.get("name"), verb)
             except OSError as e:
                 # A child with no lock file is invisible to the browser's tail.
                 with contextlib.suppress(OSError):
@@ -4020,11 +4076,11 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                                  "this action requires re-entering your password"))
 
     # One project action at a time (the lifecycle lane's contract), without
-    # ever blocking this thread: create/destroy take the host-wide flock
-    # NON-blocking for their whole run and refuse when a lane start/stop/update
-    # holds it or waits for it; verbs that act inside ONE project's container
-    # refuse while that project has a lane op in flight (it is being replaced
-    # under them). Decided here — after the token + step-up gates, BEFORE the
+    # ever blocking this thread: an _INLINE_EXCLUSIVE verb takes the host-wide
+    # flock NON-blocking for its whole run and refuses when a lane op holds it
+    # or waits for it; verbs that act inside ONE project's container refuse
+    # while that project has a lane op in flight (a start/stop/update replacing
+    # it, or a create/destroy making or removing it). Decided here — after the token + step-up gates, BEFORE the
     # op-log exists — so a refused caller writes no file (gate-before-sink).
     # `verbs is None` only: a test's stub table never touches the real lock.
     lc_lock = None
@@ -4044,14 +4100,15 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                             _err("busy", f"{args.get(project_key)} is starting, "
                                          "stopping or updating — try again when "
                                          "it finishes"))
-        # A project a detached create (one with an import) is still making:
-        # the inline create held this thread for its whole run, this one does
-        # not, so the project's own verbs (destroy included) wait for it.
-        if (project_key is not None and isinstance(args.get(project_key), str)
-                and args.get(project_key) in _creating_projects()):
-            return _audited(principal, "busy",
-                            _err("busy", f"{args.get(project_key)} is still being "
-                                         "created — try again when it finishes"))
+        # A project the create lane is making or destroying: the inline
+        # create/destroy held this thread for its whole run, the lane does not,
+        # so the project's own verbs wait for it.
+        if project_key is not None and isinstance(args.get(project_key), str):
+            lane_verb = _creating_projects().get(args.get(project_key))
+            if lane_verb is not None:
+                return _audited(principal, "busy",
+                                _err("busy", _create_lane_busy_msg(
+                                    args.get(project_key), lane_verb)))
         if verb in _INLINE_EXCLUSIVE:
             # A lane op counts from its spawn, not from the moment its child
             # reaches the flock — the gap is the child's interpreter startup.

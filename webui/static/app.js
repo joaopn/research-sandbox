@@ -1675,8 +1675,9 @@ function nextSidebarSyncSeq() {
 
 // The fold for one broker list: every `exited` project with no sidebar row and
 // no action in flight, plus every name ALREADY in the fold that is being
-// started — taken from the fold, not the list, because mid-recreate the list
-// reports it `orphaned` or omits it, and its row must keep its spinner.
+// started or destroyed — taken from the fold, not the list, because
+// mid-recreate the list reports it `orphaned` or omits it (mid-destroy, omits
+// it), and its row must keep its spinner.
 function computeStoppedProjects(list) {
     const rows = new Set(state.vault.projects.map((p) => p.name));
     const busy = (n) => lifecycleInFlight.has(n) || railPending.has(n);
@@ -1689,7 +1690,8 @@ function computeStoppedProjects(list) {
     for (const n of state.stoppedProjects || []) {
         if (out.includes(n) || rows.has(n)) continue;
         const entry = lifecycleInFlight.get(n);
-        if ((entry && entry.verb === "start") || railPending.get(n) === "start") out.push(n);
+        if ((entry && (entry.verb === "start" || entry.verb === "destroy"))
+                || railPending.get(n) === "start") out.push(n);
     }
     return out;
 }
@@ -12901,9 +12903,8 @@ function mgmtErrText(body) {
 // password). Phase 2 fires the op, gets an op_id, and tails the broker's view
 // log live to a terminal milestone, then shows the result + a Close button.
 // Input validation surfaces in phase 1 (client checks + the broker's synchronous
-// op_id/field validation at the POST); the verb's own execution outcome — incl.
-// destroy's step-up password re-verification, which the broker runs async —
-// surfaces in phase 2.
+// op_id/field validation at the POST, destroy's step-up password check
+// included); the verb's own execution outcome surfaces in phase 2.
 
 // Poll cadence for the op view-log tail. Milestones are coarse (≈5–8 per op over
 // a 10–30s lifecycle), so sub-second polling is plenty live without hammering
@@ -13441,28 +13442,36 @@ async function mgmtTailOp(view, backdrop, card, opId, title, verb, onDone, onClo
     if (onDone) { try { await onDone(ok, result); } catch (e) { /* best-effort */ } }
 }
 
-// ---- lifecycle lane: start / stop / update in the background ----------------
+// ---- lifecycle lane: start / stop / update / create / destroy in the background
 // The broker runs a project start/stop/update in a detached child and answers at
 // once, one action at a time host-wide (a later one waits its turn — the child
-// writes a `queue` milestone while it waits). The op lives only in the broker's
-// view log: completion is TERMINAL-FIRST from that log, with /alive as the
-// escape for a child killed before it wrote one (the mgmtTailBuildLog
-// contract). The op box can be sent to the background; a watcher then carries
-// the op to its end, and a corner notice reports the outcome.
-const LIFECYCLE_LANE_VERBS = new Set(["start", "stop", "update", "agents_update"]);
+// writes a `queue` milestone while it waits); a create or destroy runs in a
+// detached child of its own the same way (refused busy rather than queued).
+// The op lives only in the broker's view log: completion is TERMINAL-FIRST
+// from that log, with /alive as the escape for a child killed before it wrote
+// one (the mgmtTailBuildLog contract). The op box can be sent to the
+// background; a watcher then carries the op to its end, and a corner notice
+// reports the outcome. A create is keyed by the name it was asked for: the
+// project has no sidebar row yet.
+const LIFECYCLE_LANE_VERBS = new Set(["start", "stop", "update", "agents_update",
+                                      "create", "destroy"]);
 const LIFECYCLE_LABELS = { start: "starting…", stop: "stopping…", update: "updating…",
-                           agents_update: "updating agents…" };
+                           agents_update: "updating agents…",
+                           create: "creating…", destroy: "destroying…" };
 const LIFECYCLE_TITLES = { start: "Starting", stop: "Stopping", update: "Updating",
-                           agents_update: "Updating agents" };
+                           agents_update: "Updating agents",
+                           create: "Creating", destroy: "Destroying" };
 
 // In-flight registry, keyed by project (the broker refuses a second action on a
 // project that already has one, so one entry per project is exact). Value:
-// {opId, verb, queued, modal, watching, stalled, onDone}. `modal` = an open op
-// box is tailing it; `watching` = a background watcher is. A 401/403 stalls the
-// watcher (entry kept, `stalled`), and the next seed restarts it. While a
-// project has an entry, its rail spinner and its Host → Projects row open the
-// box again (lifecycleReopen); the watcher stands down while a box is open, so
-// the box alone sees the end and no notice is posted for it.
+// {opId, verb, queued, modal, watching, stalled, onDone, checklist}
+// (`checklist`: the OP_CHECKLISTS key when it is not the verb's, a docker
+// create's `create_docker`). `modal` = an open op box is tailing it;
+// `watching` = a background watcher is. A 401/403 stalls the watcher (entry
+// kept, `stalled`), and the next seed restarts it. While a project has an
+// entry, its rail spinner and its Host → Projects row open the box again
+// (lifecycleReopen); the watcher stands down while a box is open, so the box
+// alone sees the end and no notice is posted for it.
 const lifecycleInFlight = new Map();
 // Op ids this page saw finish (the softwareFinished twin): the lane lists an
 // op until its child exits, so a seed racing a finishing child must not revive
@@ -13473,9 +13482,9 @@ function lifecycleLabel(entry) {
     return entry.queued ? "queued…" : (LIFECYCLE_LABELS[entry.verb] || "working…");
 }
 
-function lifecycleRegister(project, opId, verb, onDone) {
+function lifecycleRegister(project, opId, verb, onDone, checklist) {
     const entry = { opId, verb, queued: false, modal: false, watching: false,
-                    stalled: false, onDone: onDone || null };
+                    stalled: false, onDone: onDone || null, checklist: checklist || null };
     lifecycleInFlight.set(project, entry);
     paintLifecycleLabels();
     return entry;
@@ -13625,7 +13634,10 @@ function lifecycleFailText(outcome) {
 }
 
 // The one completion path (op box or watcher): drop the entry, repaint, run the
-// caller's hook, re-sync the sidebar (a started project joins it). A watcher's
+// caller's hook (told whether the ending was in the background), re-sync the
+// sidebar (a started project joins it). A created project joins the sidebar
+// (projectCreatedJoin) and a destroyed one leaves it (projectDestroyedCleanup)
+// here, so a background or reload-seeded ending does it too. A watcher's
 // completion also posts the corner notice and refreshes Management when it is
 // the open page — but never under an open dialog, and never while the page
 // holds the operator's own work (focus or typed text in one of its fields, e.g.
@@ -13640,7 +13652,7 @@ function lifecycleFinish(project, opId, outcome, background) {
     // A sidebar action that succeeded is told by its row moving; every other
     // background outcome keeps its notice.
     if (background && !(entry.fromRail && outcome.ok)) {
-        showLifecycleNotice(project, entry.verb, opId, outcome);
+        showLifecycleNotice(project, entry.verb, opId, outcome, entry.checklist);
     }
     // The rail follows the outcome: a seen stop moves the project to the fold;
     // a seen start takes it off (the sync below brings its row back). A failed
@@ -13652,19 +13664,68 @@ function lifecycleFinish(project, opId, outcome, background) {
         state.stoppedProjects = (state.stoppedProjects || []).filter((n) => n !== project);
     }
     if (entry.onDone) {
-        try { Promise.resolve(entry.onDone(outcome.ok)).catch(() => {}); }
+        try { Promise.resolve(entry.onDone(outcome.ok, !!background)).catch(() => {}); }
         catch (e) { /* the caller's hook is best-effort */ }
     }
+    // After the hook, as the destroy dialog always did it (its ⚙ window
+    // closes first).
+    if (outcome.ok && entry.verb === "destroy") projectDestroyedCleanup(project);
+    // A created project joins the sidebar first (its own attach), so the sync
+    // below finds its row and does not attach it a second time; the join
+    // re-renders Host → Projects itself, after the attach.
+    const created = outcome.ok && entry.verb === "create";
+    const joined = created ? projectCreatedJoin(project, background) : Promise.resolve();
     // A failed sync (no session, broker away) never rebuilds: a start seen
     // above must still leave the fold, so rebuild when the drawn fold is stale.
-    syncSidebarFromBroker().then(() => {
+    joined.then(() => syncSidebarFromBroker()).then(() => {
         if (state.vault && stoppedFoldChanged()) refreshProjectRail();
     });
-    if (background && state.hostPage === "host" && hostActiveTab === "projects"
+    if (background && !created && state.hostPage === "host" && hostActiveTab === "projects"
             && !document.querySelector(".modal-backdrop")) {
         const view = hostBody();
         if (view && !mgmtViewHoldsInput(view)) renderManagementInto(view);
     }
+}
+
+// A create that succeeded: the new (running) project joins the sidebar — its
+// SSH coordinates fetched the way Attach does, then the rail refreshed — and
+// Host → Projects is re-rendered when it is the open page. An ending seen in
+// the op box re-renders under that box (the box is the create's own); a
+// background one waits for no open dialog, like every background ending.
+// Never rejects.
+async function projectCreatedJoin(name, background) {
+    try {
+        if (!state.vault) return;                // locked meanwhile
+        if (await attachIntoVault(name)) refreshProjectRail();
+    } catch (e) { return; }                      // locked during the attach
+    const view = hostBody();
+    if (view && state.hostPage === "host" && hostActiveTab === "projects"
+            && (!background || !document.querySelector(".modal-backdrop"))
+            && !mgmtViewHoldsInput(view)) {
+        renderManagementInto(view);
+    }
+}
+
+// A destroy that succeeded: tear down the gone project's open terminals and
+// websockets (no dead reconnect spam), drop it from the sidebar and the
+// persisted vault — including its saved tab arrangement, its place in the
+// order, its alert setting and the last-project memory, so a reused name
+// starts fresh — take it out of the fold and forget its badge label, then
+// refresh the rail so the row disappears.
+async function projectDestroyedCleanup(name) {
+    if (!state.vault) return;                    // locked meanwhile
+    teardownProjectState(name);
+    state.vault.projects = state.vault.projects.filter((p) => p.name !== name);
+    delete projectUiMap()[name];
+    pruneProjectOrder(name);
+    pruneArmedProject(name);
+    pruneLastProject(name);
+    // A destroyed stopped project leaves the rail's fold at once.
+    state.stoppedProjects = (state.stoppedProjects || []).filter((n) => n !== name);
+    // and its badge label, so a reused name never shows the old workflow
+    railWorkflowLabels.delete(name);
+    try { await persistVault(); } catch (e) { /* best-effort */ }
+    refreshProjectRail();
 }
 
 function mgmtViewHoldsInput(view) {
@@ -13769,9 +13830,10 @@ function showOpNotice(text, ok, onOpen) {
     host.appendChild(notice);
 }
 
-function showLifecycleNotice(project, verb, opId, outcome) {
+function showLifecycleNotice(project, verb, opId, outcome, checklist) {
     const past = { start: "started", stop: "stopped", update: "updated",
-                   agents_update: "agents updated" }[verb] || "finished";
+                   agents_update: "agents updated", create: "created",
+                   destroy: "destroyed" }[verb] || "finished";
     const noun = { agents_update: "agent update" }[verb] || verb;
     const failed = verb === "agents_update" ? `${project}: the agent update failed`
                                              : `${project} failed to ${verb}`;
@@ -13785,7 +13847,7 @@ function showLifecycleNotice(project, verb, opId, outcome) {
         document.body.appendChild(backdrop);
         lifecycleTail(null, backdrop, card, opId,
                       `${LIFECYCLE_TITLES[verb] || "Working on"} ${project}`,
-                      verb, project, null, { replay: true });
+                      verb, project, null, { replay: true, checklist });
     });
 }
 
@@ -13904,11 +13966,14 @@ function folderChoicesLine(choices, error) {
 // op from its log (the notice's click): no registry, no hooks, just the record.
 // `opts.onClose` (optional) is what Done leads to instead of re-rendering
 // `view` (the mgmtTailOp twin): a dialog opened from the ⚙ window passes it.
+// `opts.checklist` (optional): the OP_CHECKLISTS key when it is not the verb's
+// (a docker create's), kept on the entry for every box opened again.
 // Registers the op, then tails it in the box (lifecycleTailBox).
 async function lifecycleTail(view, backdrop, card, opId, title, verb, project,
                              onDone, opts) {
     const replay = !!(opts && opts.replay);
-    const entry = (!replay && project) ? lifecycleRegister(project, opId, verb, onDone) : null;
+    const entry = (!replay && project)
+        ? lifecycleRegister(project, opId, verb, onDone, opts && opts.checklist) : null;
     await lifecycleTailBox(view, backdrop, card, entry, opId, title, verb, project, opts);
 }
 
@@ -13919,7 +13984,8 @@ async function lifecycleTail(view, backdrop, card, opId, title, verb, project,
 // still returning, and that return must not clear the new box's claim.
 async function lifecycleTailBox(view, backdrop, card, entry, opId, title, verb, project, opts) {
     const replay = !!(opts && opts.replay);
-    const { listEl, markDone, markMsg, markWarn, dropPending } = opChecklist(verb);
+    const { listEl, markDone, markMsg, markWarn, markNote, dropPending } = opChecklist(
+        (opts && opts.checklist) || (entry && entry.checklist) || verb);
     const waitEl = el("div", { class: "op-waiting" });
     const failEl = el("div", { class: "op-fail" });
     const bgBtn = el("button", { class: "btn btn-secondary" }, ["Continue in background"]);
@@ -13958,6 +14024,8 @@ async function lifecycleTailBox(view, backdrop, card, entry, opId, title, verb, 
         waitEl.textContent = "";
         if (entry) lifecycleSetQueued(project, opId, false);
         if (rec.step === "warning" && rec.msg) { markWarn(rec.msg); return; }
+        // A create's "History: on …" line, as the checklist tail shows it.
+        if (rec.step === "note" && rec.msg) { markNote(rec.msg); return; }
         if (verb === "agents_update" && rec.msg) markMsg(rec.msg);
         else markDone(rec.step, rec.msg);
     }, () => dismissed);
@@ -14069,14 +14137,23 @@ function mgmtConfirmThenTail(view, cfg) {
         // tail. The buildlog onDone fires on the Done click (the S4 review-
         // dialog semantics), so the ok flag is not meaningful there.
         const tailMode = typeof cfg.tailMode === "function" ? cfg.tailMode() : cfg.tailMode;
-        if (LIFECYCLE_LANE_VERBS.has(cfg.verb)) {
-            // start/stop/update run on the broker's lifecycle lane: no OP_RUNS
-            // entry, terminal-first tail, and the box can be sent to the
-            // background while the action carries on.
+        // cfg.lane (optional, value or function) overrides the verb's lane: a
+        // dev create is a create that takes the dev lane's build-log tail.
+        const lane = cfg.lane === undefined ? LIFECYCLE_LANE_VERBS.has(cfg.verb)
+            : !!(typeof cfg.lane === "function" ? cfg.lane() : cfg.lane);
+        if (lane) {
+            // start/stop/update/create/destroy run on the broker's lanes: no
+            // OP_RUNS entry, terminal-first tail, and the box can be sent to
+            // the background while the action carries on. cfg.project (value
+            // or function, read now) keys the op; cfg.checklist picks the
+            // checklist when it is not the verb's.
+            const project = typeof cfg.project === "function" ? cfg.project() : cfg.project;
+            const opts = {};
+            if (cfg.onClose) opts.onClose = cfg.onClose;
+            if (cfg.checklist) opts.checklist = cfg.checklist;
             await lifecycleTail(view, backdrop, card, body.op_id,
                                 cfg.tailTitle || cfg.title, cfg.verb,
-                                cfg.project || null, cfg.onDone,
-                                cfg.onClose ? { onClose: cfg.onClose } : undefined);
+                                project || null, cfg.onDone, opts);
         } else if (tailMode === "buildlog") {
             await mgmtTailBuildLog(view, backdrop, card, body.op_id,
                                    cfg.tailTitle || cfg.title,
@@ -16256,8 +16333,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // The lab type's Import box (folded): a new lab project made from a
     // stopped researcher project's research (CreateRequest.import_from). Its
     // list is the researcher projects; a running one is listed and cannot be
-    // picked. A pick switches the create to the broker's detached run, which
-    // the window tails (tailMode below).
+    // picked. Like every create, it runs in the broker's detached child, which
+    // the window tails (lane below).
     const importS = isLab
         ? el("select", { "aria-label": "Researcher project to import" },
              [el("option", { value: "" }, ["No import"])])
@@ -16314,6 +16391,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         ]);
     }
 
+    // The name the create was asked for (read at the request): it keys the op.
+    let requestedName = "";
     mgmtConfirmThenTail(view, {
         title: "New project",
         tailTitle: "Creating project",
@@ -16321,11 +16400,15 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         confirmLabel: "Create",
         // Every window takes the create card; one with a hero is wider.
         cardClass: heroContent ? "create-card create-card-wide" : "create-card",
-        // The dev variant runs on the broker's DETACHED dev lane: no OP_RUNS
-        // entry (GET /broker/op/<id> stays "unknown" by design), so it needs
-        // the terminal-first build-log tail, not the checklist tail. A create
-        // with an import runs detached too (the copy takes as long as the data).
-        tailMode: () => (isDev || importPicked() ? "buildlog" : undefined),
+        // Every other create (an import too) runs in the broker's detached
+        // child and is followed by the lifecycle box: its checklist, keyed by
+        // the name asked for, and "Continue in background". The dev variant
+        // runs on the broker's DETACHED dev lane instead: no OP_RUNS entry
+        // (GET /broker/op/<id> stays "unknown" by design), followed by the
+        // terminal-first build-log tail.
+        lane: () => !isDev,
+        project: () => requestedName,
+        tailMode: () => (isDev ? "buildlog" : undefined),
         // The docker substrate stages no inner images and wires no workers.
         checklist: isDocker ? "create_docker" : undefined,
         body: [
@@ -16426,6 +16509,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             return null;
         },
         request: () => {
+            requestedName = nameI.value.trim();
             if (isDev) {
                 // URL-driven dev-project provision (mirror + create as one
                 // detached op) — a different route from /broker/project.
@@ -16535,7 +16619,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (enableTokens.length) payload.enable = enableTokens;
             // Folders ride as a LIST only when ticked and non-empty.
             // Lockstep: `mount` is deliberately NOT in CREATE_WEBUI_FIELDS — the
-            // broker honours it through its data-folder gate (_verb_create) and
+            // broker honours it through its data-folder gate (_create_kwargs) and
             // refuses anything outside RS's data folder before creating anything.
             if (mountCb.checked) {
                 const paths = mountPaths();
@@ -16583,20 +16667,16 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 body: JSON.stringify(payload),
             });
         },
-        // The New Project box under this dialog has done its job either way:
-        // the dialog has shown the outcome, and a dev create's tail cannot tell
-        // success from failure here. On success, surface the new (running)
-        // project in the sidebar — JIT-fetch its creds the same way Attach does,
-        // then refresh the rail — and the Host → Projects table when it is on screen.
-        onDone: async (ok) => {
-            if (floatBox && floatBox.backdrop.contains(view)) closeFloatBox();
-            if (!ok) return;
-            if (await attachIntoVault(nameI.value.trim())) refreshProjectRail();
-            const table = hostBody();
-            if (table && state.hostPage === "host" && hostActiveTab === "projects"
-                    && !mgmtViewHoldsInput(table)) {
-                renderManagementInto(table);
-            }
+        // The New Project box under this dialog has done its job either way
+        // when the window saw the end: the dialog has shown the outcome, and a
+        // dev create's tail cannot tell success from failure here. An ending
+        // seen in the background leaves the box as the operator left it. A
+        // lane create's success (the new project joining the sidebar, Host →
+        // Projects re-rendered) runs where every ending reaches it
+        // (lifecycleFinish); a dev create's runs here, on its Done.
+        onDone: async (ok, background) => {
+            if (!background && floatBox && floatBox.backdrop.contains(view)) closeFloatBox();
+            if (isDev && ok) await projectCreatedJoin(nameI.value.trim(), false);
         },
         focus: () => nameI.focus(),
     });
@@ -16910,9 +16990,13 @@ function mgmtUpdate(name) {
 // ---- destroy (type-name confirm + step-up re-auth) -------------------------
 
 // Opened from a project's ⚙ → Project (`fromGear`, with boxOpView() as the
-// view) or from an orphaned Host → Projects row (the table's view). From the
-// ⚙, success closes THAT project's window and Done re-renders Host → Projects
-// only when it is the open page; from the table, Done re-renders the table.
+// view) or from an orphaned Host → Projects row (the table's view). It runs in
+// the broker's detached child and is followed by the lifecycle box, so it can
+// be sent to the background (the rail row reads "destroying…"); the sidebar
+// cleanup runs wherever it ends (lifecycleFinish → projectDestroyedCleanup).
+// From the ⚙, success closes THAT project's window and Done re-renders Host →
+// Projects only when it is the open page; from the table, Done re-renders the
+// table.
 function mgmtDestroyDialog(view, name, fromGear) {
     const nameI = el("input", { type: "text", placeholder: name, autocomplete: "off" });
     const pwI = el("input", { type: "password", autocomplete: "current-password" });
@@ -16920,6 +17004,7 @@ function mgmtDestroyDialog(view, name, fromGear) {
         title: "Destroy project",
         tailTitle: `Destroying ${name}`,
         verb: "destroy",
+        project: name,
         confirmLabel: "Destroy",
         danger: true,
         body: [
@@ -16941,35 +17026,17 @@ function mgmtDestroyDialog(view, name, fromGear) {
         },
         // Step-up: the retyped password is derived CLIENT-SIDE (unified login —
         // the raw password never transits) and the proof rides the request; the
-        // broker re-verifies it async, so a wrong password surfaces as a FAILED
-        // op in phase 2 ("Failed — Wrong password."), not an inline phase-1
-        // error. Retype (vs reusing state.loginProof) is deliberate: it keeps
-        // step-up meaningful against a stolen webui session cookie.
+        // broker verifies it before anything starts, so a wrong password is a
+        // refusal in this window ("Failed: …", the button enabled again) and
+        // no op runs. Retype (vs reusing state.loginProof) is deliberate: it
+        // keeps step-up meaningful against a stolen webui session cookie.
         request: async () => fetch(`/broker/project/${encodeURIComponent(name)}/destroy`, {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ proof: await deriveLoginProof(pwI.value) }),
         }),
-        onDone: async (ok) => {
-            if (!ok) return;
-            if (fromGear) closeProjectConfigBox(name);
-            // Tear down the gone project's open terminals/websockets (no dead
-            // reconnect spam), drop it from the sidebar + persisted vault —
-            // including its saved tab arrangement, so a reused name starts
-            // with the default layout — then refresh the rail behind the box
-            // so the row disappears.
-            teardownProjectState(name);
-            state.vault.projects = state.vault.projects.filter((p) => p.name !== name);
-            delete projectUiMap()[name];
-            pruneProjectOrder(name);
-            pruneArmedProject(name);
-            pruneLastProject(name);
-            // A destroyed stopped project leaves the rail's fold at once.
-            state.stoppedProjects = (state.stoppedProjects || []).filter((n) => n !== name);
-            // and its badge label, so a reused name never shows the old workflow
-            railWorkflowLabels.delete(name);
-            try { await persistVault(); } catch (e) { /* best-effort */ }
-            refreshProjectRail();
-        },
+        // The sidebar cleanup is not here: it runs wherever the destroy ends
+        // (lifecycleFinish → projectDestroyedCleanup), after this hook.
+        onDone: (ok) => { if (ok && fromGear) closeProjectConfigBox(name); },
         onClose: fromGear ? rerenderProjectsTabIfOpen : undefined,
         focus: () => nameI.focus(),
     });
