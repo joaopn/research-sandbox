@@ -1754,6 +1754,13 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     font-size: 12px; font-weight: 600; text-transform: uppercase;
     letter-spacing: 0.04em; color: var(--fg-faint); margin: 0 0 8px;
 }
+/* A section heading with its button beside it (Dists + Refresh all, Image
+   fleet + Rebuild all): the row takes the heading's bottom margin. */
+.sw-section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; margin: 0 0 8px;
+}
+.sw-section .sw-section-head h3 { margin: 0; }
 .sw-banner {
     padding: 8px 12px; border-radius: 4px; font-size: 13px;
     background: var(--bg-input); border: 1px solid var(--border); color: var(--fg-muted);
@@ -1779,18 +1786,18 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .sw-pins-hint { margin: 8px 0 0; font-size: 12px; color: var(--fg-faint); }
 .sw-act { justify-self: end; display: flex; gap: 6px; }
 /* A build in flight (or one that finished while the page could not redraw):
-   the row's Status cell and the fleet line under the header, painted from the
-   page's in-flight registry. */
+   the row's Status cell and the fleet line under the Image fleet heading,
+   painted from the page's in-flight registry. */
 .sw-row[data-inflight] .sw-status { color: var(--fg-accent); font-style: italic; }
 .sw-fleet-line { font-size: 13px; color: var(--fg-accent); font-style: italic; }
-.sw-fleet-line .sw-status { display: block; margin: -6px 0 14px; }
+.sw-fleet-line .sw-status { display: block; margin: 0 0 8px; }
 .sw-fleet-line .sw-status:empty { display: none; }
 /* "Show progress" (opens a build's box again while it is in flight): on a dist
    row its own line under the cells, under the action buttons (the actions track
    is sized for Pull and Refresh); on the fleet line beside the status text. */
 .sw-dists .sw-progress-btn { grid-column: 1 / -1; justify-self: end; }
 .sw-fleet-line:has(> .sw-progress-btn) {
-    display: flex; align-items: center; gap: 10px; margin: -6px 0 14px;
+    display: flex; align-items: center; gap: 10px; margin: 0 0 8px;
 }
 .sw-fleet-line:has(> .sw-progress-btn) .sw-status { margin: 0; }
 /* Build-lane dialog: a scrolling raw build-log tail (the authenticated stream of

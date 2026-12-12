@@ -4776,8 +4776,6 @@ function renderSoftwareScreen(view, result) {
     const pins = Array.isArray(result.pins) ? result.pins : [];
     const dockerOk = !!result.docker_ok;
 
-    const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
-    refresh.onclick = () => renderSoftwareInto(view);
     const rebuildBtn = el("button", { class: "btn-small sw-fleet-btn" }, ["Rebuild all"]);
     rebuildBtn.onclick = () => softwareInFlight.has("fleet") ? null : mgmtBuildDialog(view, {
         title: "Rebuild the image fleet",
@@ -4786,14 +4784,9 @@ function renderSoftwareScreen(view, result) {
         payload: { verb: "rebuild" },
         body: [el("p", {}, ["Rebuild every image at the current effective pins — a long operation (often 10–15 min), one image at a time on the host. You can send it to the background and keep working; a notice reports when it ends."])],
     });
-    // The tab's name (Host → Software) is the strip; only the toolbar here.
-    view.appendChild(el("div", { class: "mgmt-header" }, [
-        el("div", { class: "mgmt-toolbar" }, [refresh, rebuildBtn]),
-    ]));
-    // The fleet rebuild has no row of its own: its in-flight line sits here.
-    view.appendChild(el("div", { class: "sw-fleet-line", "data-swtarget": "fleet" }, [
-        el("span", { class: "sw-status" }, []),
-    ]));
+    // Every refreshable dist's refresh build, in row order, for Refresh all
+    // (node is a seed, never refreshed). Filled while the dist rows are built.
+    const refreshTargets = [];
 
     const cell = (v, cls) =>
         el("span", cls ? { class: cls } : {}, [v == null || v === "" ? "—" : String(v)]);
@@ -4833,6 +4826,7 @@ function renderSoftwareScreen(view, result) {
         el("span", {}, ["Status"]), el("span", {}, [""]),
     ])];
     for (const a of agents) {
+        refreshTargets.push({ name: "agent: " + a.agent, payload: { verb: "agent_refresh", agent: a.agent } });
         distRows.push(el("div", { class: "sw-row", "data-swtarget": swTarget("agent_pull", a.agent) }, [
             el("span", { class: "sw-name" }, ["agent: " + a.agent]),
             cell(a.present ? "yes" : "no"),
@@ -4881,6 +4875,7 @@ function renderSoftwareScreen(view, result) {
         }
     }
     const nExt = Object.keys(editor.extensions || {}).length;
+    refreshTargets.push({ name: "editor: code-server", payload: { verb: "editor_refresh" } });
     distRows.push(el("div", { class: "sw-row", "data-swtarget": "editor" }, [
         el("span", { class: "sw-name" }, ["editor: code-server" + (nExt ? ` (+${nExt} ext)` : "")]),
         cell(editor.present ? "yes" : "no"),
@@ -4899,6 +4894,7 @@ function renderSoftwareScreen(view, result) {
     ]));
     // Reader dist (STAGE_READER): nbconvert is the primary/refreshable pin;
     // markdown rides bundled. The cell shows the nbconvert version.
+    refreshTargets.push({ name: "reader: nbconvert", payload: { verb: "reader_refresh" } });
     distRows.push(el("div", { class: "sw-row", "data-swtarget": "reader" }, [
         el("span", { class: "sw-name" }, ["reader: nbconvert"
             + (reader.markdown_version ? ` (+md ${reader.markdown_version})` : "")]),
@@ -4938,6 +4934,7 @@ function renderSoftwareScreen(view, result) {
     const apps = Array.isArray(result.apps) ? result.apps : [];
     for (const a of apps) {
         swAppLabels.set(a.key, a.label);
+        refreshTargets.push({ name: a.label, payload: { verb: "app_refresh", key: a.key } });
         distRows.push(el("div", { class: "sw-row", "data-swtarget": swTarget("app_pull", a.key) }, [
             el("span", { class: "sw-name" }, [a.label]),
             cell(a.present ? "yes" : "no"),
@@ -4966,14 +4963,23 @@ function renderSoftwareScreen(view, result) {
             "Every OpenKnowledge project and box copies the downloaded OpenKnowledge at its next start (or Update). An OpenKnowledge project is rebuilt once for it (about a minute): its notes and its agents' sign-ins stay, anything installed outside /workspace in it is gone, as with the editor switch.",
         ]));
     }
+    const refreshAllBtn = el("button", { class: "btn-small" }, ["Refresh all"]);
+    refreshAllBtn.onclick = () => swRefreshAllDialog(view, refreshTargets);
     view.appendChild(el("div", { class: "sw-section" }, [
-        el("h3", {}, ["Dists"]),
+        el("div", { class: "sw-section-head" }, [el("h3", {}, ["Dists"]), refreshAllBtn]),
         el("div", { class: "sw-table sw-dists" }, distRows),
         ...distHints,
     ]));
 
     // --- Image fleet ---
-    const imgChildren = [el("h3", {}, ["Image fleet"])];
+    // The fleet rebuild has no row of its own: its in-flight line sits under
+    // the heading that holds Rebuild all, whether or not Docker answers.
+    const imgChildren = [
+        el("div", { class: "sw-section-head" }, [el("h3", {}, ["Image fleet"]), rebuildBtn]),
+        el("div", { class: "sw-fleet-line", "data-swtarget": "fleet" }, [
+            el("span", { class: "sw-status" }, []),
+        ]),
+    ];
     if (!dockerOk) {
         imgChildren.push(el("div", { class: "sw-banner" },
             ["Docker unreachable — image presence can't be read on this host."]));
@@ -14099,7 +14105,8 @@ function swSetQueued(target, opId, queued) {
 
 // Repaint every Software surface stamped with a target: a dist row (its Status
 // cell + its Pull/Refresh, off while that target is in flight — the broker
-// would refuse them) and the fleet line under the header (+ Rebuild all). A
+// would refuse them) and the fleet line under the Image fleet heading (+ its
+// Rebuild all). A
 // row whose build ended while the page could not re-render says so and keeps
 // its buttons off: its render-time status describes the dist BEFORE the build.
 // An in-flight row also gets one "Show progress" button (never disabled: it
@@ -14138,13 +14145,13 @@ function paintSoftwareLabels() {
             row.setAttribute("data-inflight", "1");
             row.removeAttribute("data-swfinished");
         } else if (row.getAttribute("data-inflight")) {
-            // Not "Refresh" alone: each row has a Refresh button of its own,
-            // which starts a version check — the page's is the one meant here.
+            // The page has no reload button (each row's Refresh starts a version
+            // check, Refresh all starts builds): opening the tab again redraws it.
             if (stateEl && target === "fleet") {
-                stateEl.textContent = "The image fleet rebuild finished — press Refresh at the top of the page to see it.";
+                stateEl.textContent = "The image fleet rebuild finished — open Host → Software again to see it.";
             } else if (stateEl) {
                 stateEl.textContent = "finished";
-                stateEl.title = "Press Refresh at the top of the page to see the new version";
+                stateEl.title = "Open Host → Software again to see the new version";
             }
             row.removeAttribute("data-inflight");
             row.setAttribute("data-swfinished", "1");
@@ -14635,6 +14642,72 @@ function mgmtBuildDialog(view, cfg) {
         }
         await softwareTail(view, backdrop, card, body.op_id, cfg.tailTitle || cfg.title,
                            swPayloadTarget(cfg.payload), cfg.payload);
+    };
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    return backdrop;
+}
+
+// Refresh all (beside the Dists heading): confirm, then start each dist's
+// refresh build in order. Each build re-checks upstream itself and rebuilds
+// only when upstream is newer; the builds queue on the host build lane, and
+// each one is registered and watched like a build learned from the broker, so
+// its watcher posts the notice when it ends. A target already in flight is
+// skipped; a broker refusal is shown per dist. targets = [{name, payload}].
+function swRefreshAllDialog(view, targets) {
+    if (document.querySelector(".modal-backdrop")) return null;
+    const backdrop = el("div", { class: "modal-backdrop" });
+    const cancel = el("button", { class: "btn btn-secondary" }, ["Cancel"]);
+    cancel.onclick = () => backdrop.remove();
+    const go = el("button", { class: "btn" }, ["Refresh all"]);
+    const bodyEl = el("div", {}, [
+        el("p", {}, ["Each dist is checked against upstream: it is rebuilt only when upstream has a newer version, and left as it is when it is already at the latest. The refreshes run one at a time in the background; a notice reports when each one ends."]),
+        el("ul", {}, targets.map((t) => el("li", {}, [t.name]))),
+        el("div", { class: "btn-row" }, [cancel, go]),
+    ]);
+    const card = el("div", { class: "card sw-build-card" }, [
+        el("h2", {}, ["Refresh all dists"]),
+        bodyEl,
+    ]);
+    go.onclick = async () => {
+        go.disabled = true; cancel.disabled = true; go.textContent = "…";
+        const started = [], running = [], refused = [];
+        for (const t of targets) {
+            const target = swPayloadTarget(t.payload);
+            if (softwareInFlight.has(target)) { running.push(t.name); continue; }
+            let res;
+            try {
+                res = await fetch("/broker/software/build", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(t.payload),
+                });
+            } catch (e) {
+                refused.push(t.name + " — Broker unreachable."); continue;
+            }
+            const redirect = mgmtStatusRedirect(view, res.status, renderSoftwareInto);
+            if (redirect) { backdrop.remove(); return redirect(); }
+            let body; try { body = await res.json(); } catch (e) { body = {}; }
+            if (!body.ok || !body.op_id) {
+                refused.push(t.name + " — " + mgmtErrText(body)); continue;
+            }
+            swRegister(target, body.op_id, t.payload.verb, t.payload.agent);
+            softwareWatch(target);
+            started.push(t.name);
+        }
+        const close = el("button", { class: "btn btn-secondary" }, ["Close"]);
+        close.onclick = () => backdrop.remove();
+        const group = (title, items, cls) => items.length
+            ? [el("p", cls ? { class: cls } : {}, [title]),
+               el("ul", {}, items.map((s) => el("li", {}, [s])))]
+            : [];
+        bodyEl.innerHTML = "";
+        for (const node of [
+            ...group("Started — they run one at a time in the background, and a notice reports when each one ends:", started),
+            ...group("Already running, left as they are:", running),
+            ...group("Not started:", refused, "error"),
+            el("div", { class: "btn-row" }, [close]),
+        ]) bodyEl.appendChild(node);
     };
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);
