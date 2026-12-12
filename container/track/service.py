@@ -1815,6 +1815,11 @@ TERMINAL_TARGET = '=' + TERMINAL_SESSION
 # container's first start could be cut short while it would have worked. No lock of the record is held meanwhile
 # (`Ctx.outside`).
 TERMINAL_TIMEOUT = 5
+# Characters at most in the name of the window a resumed session opens in. A session's name is its whole first
+# request, and the window's name shows in byobu's bottom bar beside the other windows and the clock: whole, one name
+# filled the bar. 24 characters keep the session recognisable while leaving room for about three such windows on a
+# laptop-width bar; a longer name is cut to its first 23 characters and "…".
+RESUME_WINDOW_NAME_WIDTH = 24
 OPEN_NOT_SESSION = ('%s is %s, not a session: `rs-track open` takes a session, as its runtime names it (the id that '
                     'claude --resume or pi --session takes).')
 OPEN_NOT_IN_TERMINAL = ("This session runs, but not in the project's terminal (it was started in the editor's "
@@ -1898,15 +1903,19 @@ def show_session(pid, later):
 
 
 def resume_session(folder, name, command):
-    """Open a new window of the project's terminal in `folder`, named `name`, type `command` into it and bring it to
-    the front; the terminal's session is started first when it is not there."""
+    """Open a new window of the project's terminal in `folder`, named after `name` (cut to
+    RESUME_WINDOW_NAME_WIDTH characters), type `command` into it and bring it to the front; the terminal's session is
+    started first when it is not there."""
     if terminal('has-session', '-t', TERMINAL_TARGET)[0] != 0:
         _run_tmux(TERMINAL_START)        # a start that fails (another press started it meanwhile) is judged below
         if terminal('has-session', '-t', TERMINAL_TARGET)[0] != 0:
             raise Refused("The project's terminal (byobu session %s) is not running and could not be started, so the "
                           "session was not resumed." % TERMINAL_SESSION)
+    if len(name) > RESUME_WINDOW_NAME_WIDTH:
+        name = name[:RESUME_WINDOW_NAME_WIDTH - 1] + '…'
     # tmux expands formats in a window's name and its folder, `#(...)` running a command: every `#` of the two is
-    # doubled (`##` is a literal `#`), so the record's texts are taken as they are.
+    # doubled (`##` is a literal `#`), so the record's texts are taken as they are. The name is cut before, so a cut
+    # never splits a `##` pair.
     pane = _terminal_ok('new-window', '-P', '-F', '#{pane_id}', '-t', TERMINAL_TARGET + ':', '-n',
                         name.replace('#', '##'), '-c', folder.replace('#', '##')).strip()
     _terminal_ok('send-keys', '-t', pane, '-l', command)
