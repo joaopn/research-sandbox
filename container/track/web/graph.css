@@ -26,7 +26,7 @@
 .gkey{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 14px;font-size:12px;color:var(--ink)}
 .gkey .gk{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .gkey svg{flex:none}
-@media (max-width:640px){ .gkey{grid-template-columns:minmax(0,1fr)} }   /* a phone: one column, each line whole */
+@container page (max-width:640px){ .gkey{grid-template-columns:minmax(0,1fr)} }   /* a phone: one column, each line whole */
 .gcut{margin:0 0 5px;font-size:12.5px;color:var(--need)}
 /* the badges: one per kind, its swatch, its name and its count; off: dashed and faint */
 .gkinds{display:flex;flex-wrap:wrap;gap:4px;flex:none;margin:0 0 6px}
@@ -106,4 +106,4 @@
 /* the pane's reading column (the mock's padding; wider type from 1700 px, where the pane is 620 px) */
 .pane .read{padding:16px 22px 60px}
 .pane a.rn{display:block}
-@media (min-width:1700px){ .pane .read{padding:22px 34px 60px} .pane .card{font-size:15px} }
+@container page (min-width:1700px){ .pane .read{padding:22px 34px 60px} .pane .card{font-size:15px} }

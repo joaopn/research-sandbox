@@ -478,6 +478,7 @@ function applyTheme(id) {
     state.theme = valid;
     localStorage.setItem(THEME_KEY, valid);
     repaintTerminals();
+    sendTerminalSettings();
 }
 
 function applyTermTheme(id) {
@@ -485,6 +486,7 @@ function applyTermTheme(id) {
     if (state.termTheme) localStorage.setItem(TERM_THEME_KEY, state.termTheme);
     else localStorage.removeItem(TERM_THEME_KEY);
     repaintTerminals();
+    sendTerminalSettings();
 }
 
 function currentXtermTheme() {
@@ -673,10 +675,7 @@ async function persistVault() {
 // harmless and self-consistent: row and map stay in step, and the row wins
 // for bookmarks since Import never rehydrates. Not duplication to "fix" in
 // either direction.
-// research_terminal: the Research tab's own terminal, {open, ratio} (see
-// researchTerminalPref).
-const PROJECT_UI_FIELDS = ["hidden_services", "tab_columns", "column_ratios",
-                           "research_terminal"];
+const PROJECT_UI_FIELDS = ["hidden_services", "tab_columns", "column_ratios"];
 
 function vaultSettings() {
     if (!state.vault.settings || typeof state.vault.settings !== "object") {
@@ -9433,10 +9432,10 @@ async function aldineOpen(view, errEl) {
 // that line only when the user can do something there: Refresh when the
 // project list could not be read, the dropdown and Refresh when the shown
 // project's reader or view could not be had (only Refresh while a view is
-// still shown). This page's offer to the view carries the project list and no
-// terminal (sendResearchOffer reaches only a project's own tab), so the
-// view's Terminal button is absent. Starting and stopping a project stay the
-// sidebar's.
+// still shown). This page's offer to the view carries the project list and
+// the terminal settings, as a project's own tab's does (researchSurfaceOffer),
+// so the view can offer the project's terminal too. Starting and stopping a
+// project stay the sidebar's.
 let researchPicked = null;     // the name whose view is shown, or null
 // The Research page's mounted view, for onResearchMessage: {view, frame,
 // origin, list, key, latest} (`list`: the projects last sent to the frame,
@@ -9538,16 +9537,16 @@ function researchListKey(projects) {
     return JSON.stringify(projects.map((p) => [p.name, p.running]));
 }
 
-// Send the view the lab projects and the one it shows, at the frame's own
-// address only (never throws). What was sent is what a "pick" is checked
-// against.
+// Send the view the lab projects and the one it shows, with the terminal
+// settings (researchSurfaceOffer's field), at the frame's own address only
+// (never throws). What was sent is what a "pick" is checked against.
 function researchSendList(shown, projects) {
     shown.list = projects;
     shown.key = researchListKey(projects);
     const w = shown.frame.contentWindow;
     if (!w) return;
     const offer = {
-        rs: "webui", v: 1, terminal: null,
+        rs: "webui", v: 1, terminalSettings: researchTerminalSettings(),
         projects: {
             list: projects.map((p) => ({ name: p.name, running: p.running })),
             picked: researchPicked,
@@ -18812,66 +18811,17 @@ function lockVault() {
 
 // ---- search bar ------------------------------------------------------------
 
-let searchBarEl = null;
-let searchInputEl = null;
+// The terminal search bar (Ctrl+F; built by terminal.js, shared with the
+// Research tab's terminal page): it floats in the terminal area and searches
+// the active terminal.
+const terminalSearchBar = RSTerminal.searchBar({
+    parent: () => document.getElementById("terminal-area"),
+    current: () => activeTerminal(),
+});
 
-function ensureSearchBar() {
-    if (searchBarEl) return searchBarEl;
-    const input = el("input", { type: "text", placeholder: "Search…", spellcheck: "false" });
-    const prev = el("button", { class: "search-btn", title: "Previous (Shift+Enter)" }, ["↑"]);
-    const next = el("button", { class: "search-btn", title: "Next (Enter)" }, ["↓"]);
-    const close = el("button", { class: "search-btn", title: "Close (Esc)" }, ["×"]);
-
-    const bar = el("div", { class: "search-bar hidden" }, [input, prev, next, close]);
-
-    const find = (forward) => {
-        const t = activeTerminal();
-        if (!t || !t.searchAddon || !input.value) return;
-        const opts = { regex: false, wholeWord: false, caseSensitive: false };
-        if (forward) t.searchAddon.findNext(input.value, opts);
-        else t.searchAddon.findPrevious(input.value, opts);
-    };
-    input.oninput = () => find(true);
-    input.onkeydown = (e) => {
-        if (e.key === "Enter") { find(!e.shiftKey); e.preventDefault(); }
-        else if (e.key === "Escape") { closeSearchBar(); e.preventDefault(); }
-    };
-    next.onclick = () => find(true);
-    prev.onclick = () => find(false);
-    close.onclick = closeSearchBar;
-
-    searchBarEl = bar;
-    searchInputEl = input;
-    return bar;
-}
-
-// The Research tab's own terminal, while it is shown beside the Research
-// frame, is the active terminal of that tab: the search bar opened from it
-// (Ctrl+F) searches it, and the active-terminal refits reach it.
 function activeTerminal() {
     if (!state.activeProject || !state.activeService) return null;
-    if (state.activeService === RESEARCH_ID) {
-        const pane = state.terminals[researchPaneKey(state.activeProject)];
-        if (pane && pane.container && !pane.container.classList.contains("hidden")) {
-            return pane;
-        }
-    }
     return state.terminals[tkey(state.activeProject, state.activeService)];
-}
-
-function openSearchBar() {
-    const bar = ensureSearchBar();
-    const termArea = document.getElementById("terminal-area");
-    if (termArea && bar.parentElement !== termArea) termArea.appendChild(bar);
-    bar.classList.remove("hidden");
-    searchInputEl.focus();
-    searchInputEl.select();
-}
-
-function closeSearchBar() {
-    if (searchBarEl) searchBarEl.classList.add("hidden");
-    const t = activeTerminal();
-    if (t && t.term) t.term.focus();
 }
 
 // ---- iframe zoom (rail footer dropdown) ------------------------------------
@@ -18914,7 +18864,7 @@ function loadCliMaxWidth() {
     return CLI_MAX_WIDTHS.includes(v) ? v : 0;
 }
 
-// The cap rides a root CSS var consumed by .terminal-pad (style.css) — the
+// The cap rides a root CSS var consumed by .terminal-pad (terminal.css) — the
 // engine-invisible inset wrapper xterm-addon-fit measures — so a change
 // reflows terminal cols with zero xterm configuration. Off removes the
 // property; the CSS falls back to max-width: none (byte-inert rule).
@@ -18975,12 +18925,13 @@ function loadTermFontSize() {
 // option write here leaves stale metrics that every later fit() consumes,
 // desyncing the pty grid from the render (missing byobu/claude bottom bars,
 // freeze-until-typing). New terminals pick the value up at the constructor
-// (fontSize: state.termFontSize).
+// (terminalSettings' fontSize: state.termFontSize).
 function setTermFontSize(v) {
     state.termFontSize = v;
     if (v !== TERM_FONT_SIZE_DEFAULT) localStorage.setItem(TERM_FONT_SIZE_KEY, String(v));
     else localStorage.removeItem(TERM_FONT_SIZE_KEY);
     scheduleColumnRefit();
+    sendTerminalSettings();
 }
 
 // Apply the stored font size to one terminal iff its pane is actually VISIBLE
@@ -19068,6 +19019,7 @@ function setTermFontFamily(name) {
     state.termFontFamily = TERM_FONTS.includes(name) ? name : "";
     writeLocal(TERM_FONT_FAMILY_KEY, state.termFontFamily || null);
     scheduleColumnRefit();
+    sendTerminalSettings();
 }
 
 // Cursor style, blink and scrollback leave the cell metrics alone, so they go
@@ -19088,12 +19040,14 @@ function setTermCursorStyle(v) {
     writeLocal(TERM_CURSOR_STYLE_KEY,
                state.termCursorStyle === TERM_CURSOR_STYLE_DEFAULT ? null : state.termCursorStyle);
     applyTermLiveOptions();
+    sendTerminalSettings();
 }
 
 function setTermCursorBlink(on) {
     state.termCursorBlink = !!on;
     writeLocal(TERM_CURSOR_BLINK_KEY, on ? null : "off");
     applyTermLiveOptions();
+    sendTerminalSettings();
 }
 
 function setTermScrollback(v) {
@@ -19101,6 +19055,7 @@ function setTermScrollback(v) {
     writeLocal(TERM_SCROLLBACK_KEY,
                state.termScrollback === TERM_SCROLLBACK_DEFAULT ? null : String(state.termScrollback));
     applyTermLiveOptions();
+    sendTerminalSettings();
 }
 
 // Read by every terminal's selection handler at the moment of the selection,
@@ -19108,6 +19063,7 @@ function setTermScrollback(v) {
 function setTermCopyOnSelect(on) {
     state.termCopyOnSelect = !!on;
     writeLocal(TERM_COPY_ON_SELECT_KEY, on ? "on" : "off");
+    sendTerminalSettings();
 }
 
 const TERM_FONT_HINT = "A font this computer does not have falls back to the system monospace.";
@@ -19382,7 +19338,7 @@ function reconcileColumnRatios(project, nColumns) {
 // absolute child of the area and must survive — the selector names only
 // engine-owned classes.
 function sweepColumnChrome(area) {
-    area.querySelectorAll(".column-splitter, .column-drop-overlay, .research-split-border")
+    area.querySelectorAll(".column-splitter, .column-drop-overlay")
         .forEach((n) => n.remove());
 }
 
@@ -19434,9 +19390,6 @@ function positionColumnChrome(columns, ratios) {
         t.container.style.left = pctOf(lefts[col]);
         t.container.style.width = pctOf(ratios[col]);
     }
-    // The Research tab's terminal (in no column) and its frame share the
-    // Research column's rectangle while the split is on.
-    positionResearchSplit(columns, ratios);
 }
 
 // Geometry for the strip's column tab groups (desktop multi-column): group 0
@@ -19526,20 +19479,11 @@ function applyColumnLayout() {
     }
 
     sweepColumnChrome(area);
-    // The Research tab's own terminal is in no column: the loops below would
-    // hide it, so both arms show it exactly while the split is on (the kept
-    // state is open and the Research tab is its column's shown tab), and the
-    // border between it and the Research frame is engine chrome.
-    const split = researchSplitOn(columns);
-    const paneKey = researchPaneKey(state.activeProject);
-    if (split) addResearchSplitBorder(area);
     if (columns.length === 1) {
         // Single column: today's exact shape — no engine chrome; containers
         // fall back to the base inset:0 (stale rects from a fold MUST be
         // cleared or they survive over the base rule); visibility = the one
-        // active tab. The one exception is the Research split: the frame and
-        // its terminal get left/width inside the area, and lose them again
-        // (the clear below) as soon as the split is off.
+        // active tab.
         const activeKey = tkey(state.activeProject, state.columnActive[0]);
         for (const [k, t] of Object.entries(state.terminals)) {
             if (!t.container) continue;
@@ -19553,10 +19497,8 @@ function applyColumnLayout() {
                 continue;
             }
             clearContainerGeometry(t);
-            t.container.classList.toggle("hidden",
-                k === paneKey ? !split : k !== activeKey);
+            t.container.classList.toggle("hidden", k !== activeKey);
         }
-        if (split) positionResearchSplit(columns, ratios);
         scheduleColumnRefit();
         sendResearchOffer(state.activeProject);
         return;
@@ -19580,8 +19522,7 @@ function applyColumnLayout() {
         }
         const svcId = serviceOfKey(k);
         const col = columns.findIndex((c) => c.includes(svcId));
-        const show = k === paneKey ? !!split
-            : col !== -1 && svcId === state.columnActive[col];
+        const show = col !== -1 && svcId === state.columnActive[col];
         t.container.classList.toggle("hidden", !show);
     }
     positionColumnChrome(columns, ratios);
@@ -23172,204 +23113,49 @@ function moveTabInLayout(layout, id, target) {
     return true;
 }
 
-// ---- the Research tab's Terminal button ------------------------------------
+// ---- the Research tab's messages ---------------------------------------------
 
 // The Research tab (`research`, a lab project's record page) is a framed
-// page of the project's own, so it cannot draw the terminal (its socket
-// takes only this page). This page tells it what it can offer, and opens or
-// closes a terminal of its own INSIDE the Research tab's pane, to the right
-// of the page, on the page's word. The two messages:
-//   to the page:   {rs:"webui", v:1, terminal: null | {open, can, why}}
-//   from the page: {rs:"research", v:1, act:"terminal"}
-// A project without a Research tab has no `research` pane: nothing is sent
-// to it and no word is accepted for it.
-//
-// The terminal connects exactly as the project's terminal tab does (the same
-// socket route and server command, so it attaches the same byobu session, or
-// creates it), but it is a pane of its own: it belongs to the Research TAB,
-// not to a column, so the engine shows it only while the Research tab is its
-// column's shown tab, splitting that tab's rectangle between the page (left)
-// and the terminal (right). Whether it is open and where the border sits are
-// kept per project (research_terminal, a PROJECT_UI_FIELDS entry). Desktop
-// layout only: on a phone nothing is created or opened.
+// page of the project's own. It draws its own terminal: a page this web UI
+// serves on the tab's own address (rs-terminal/), which is the project's
+// terminal tab again — the same session, the same terminal code
+// (terminal.js), the same settings. This page hands it those settings, at
+// the frame's own address only:
+//   to the page:   {rs:"webui", v:1, terminalSettings: null | {...}}
+// sent at the end of every branch of applyColumnLayout, on the frame's load,
+// and again whenever a terminal setting changes (sendTerminalSettings).
+// terminalSettings is terminalSettings()'s object, or null on a phone (no
+// Research terminal there). Services → Research's view gets the same field
+// beside its project list (researchSendList). From the page, one word:
+// {rs:"research", v:1, act:"pick", project}, from Services → Research's view
+// (onResearchPick). A project without a Research tab has no `research` pane:
+// nothing is sent to it.
 const RESEARCH_ID = "research";
-const RESEARCH_TERMINAL_ID = "supervisor";
-// The terminal pane's own id, used only in its state.terminals key and never
-// sent anywhere (its socket connects as RESEARCH_TERMINAL_ID). It must be
-// impossible as a tab id, or the pane would share a key with a tab: every tab
-// id is a static service name or a family built from [A-Za-z0-9._-] plus `:`
-// (box-term-, box-editor-, port-, pass-, git-<consumer>:<repo>, fetch-), so a
-// `#` can never appear in one.
-const RESEARCH_PANE_ID = "#research-terminal";
-// The page's share of the Research tab's pane before the border is first
-// dragged: half and half, neither side favoured.
-const RESEARCH_SPLIT_DEFAULT = 0.5;
 
-function researchPaneKey(projectName) {
-    return tkey(projectName, RESEARCH_PANE_ID);
-}
-
-// The kept state, decoded tolerantly: anything that is not the saved shape
-// reads as closed; the ratio (the page's share of the pane) falls back to
-// half and half and is clamped so each side keeps COLUMN_MIN_FRAC of it.
-function researchTerminalPref(project) {
-    const raw = project && project.research_terminal;
-    const ok = raw && typeof raw === "object";
-    const r = ok && typeof raw.ratio === "number" && Number.isFinite(raw.ratio)
-        ? raw.ratio : RESEARCH_SPLIT_DEFAULT;
+// The resolved Settings → Terminal values a terminal is built from
+// (RSTerminal.create's settings): every terminal tab of this page is built
+// from them, and the Research page's own terminal is handed them.
+function terminalSettings() {
     return {
-        open: !!(ok && raw.open === true),
-        ratio: Math.max(COLUMN_MIN_FRAC, Math.min(1 - COLUMN_MIN_FRAC, r)),
+        cursorBlink: state.termCursorBlink,
+        cursorStyle: state.termCursorStyle,
+        fontFamily: termFontStack(state.termFontFamily),
+        fontSize: state.termFontSize,
+        theme: currentXtermTheme(),
+        scrollback: state.termScrollback,
+        copyOnSelect: state.termCopyOnSelect,
     };
 }
 
-// Written only on a press and on the border's release — the persistTabLayout
-// save path (row, then the project_ui map, then the vault).
-async function saveResearchTerminalPref(project, pref) {
-    project.research_terminal = { open: !!pref.open, ratio: pref.ratio };
-    syncProjectUiState(project);
-    await persistVault();
+// What a Research page's own terminal is handed: the settings, or null on a
+// phone (no Research terminal there).
+function researchTerminalSettings() {
+    return mobileModeActive() ? null : terminalSettings();
 }
 
-// The split of the shown project's Research tab, or null when it is off:
-// desktop, the kept state is open, the Research tab is its column's shown
-// tab, and the terminal pane exists. {project, rcol, ratio, pane}.
-function researchSplitOn(columns) {
-    const name = state.activeProject;
-    const cols = columns || (state.tabLayout && state.tabLayout.columns);
-    if (!name || !cols || mobileModeActive()) return null;
-    const project = state.vault?.projects.find((p) => p.name === name);
-    if (!project) return null;
-    const pref = researchTerminalPref(project);
-    if (!pref.open) return null;
-    const rcol = cols.findIndex((c) => c.includes(RESEARCH_ID));
-    if (rcol === -1 || state.columnActive[rcol] !== RESEARCH_ID) return null;
-    const pane = state.terminals[researchPaneKey(name)];
-    if (!pane || !pane.container) return null;
-    return { project, rcol, ratio: pref.ratio, pane };
-}
-
-// Make sure `project`'s Research terminal exists and is connected: create it
-// when absent; when its connection ended (a project stop/start), tear it
-// down and create it again. Nothing on a phone, nor without the project's
-// terminal service.
-function ensureResearchTerminal(project) {
-    if (mobileModeActive() || !project) return;
-    const svc = (state.projectServices[project.name] || {})[RESEARCH_TERMINAL_ID];
-    if (!svc) return;
-    const t = state.terminals[researchPaneKey(project.name)];
-    if (t && !t.disconnected) return;
-    if (t) closeResearchTerminal(project.name);
-    openSshTerminal(project, RESEARCH_TERMINAL_ID, svc, RESEARCH_PANE_ID);
-}
-
-// Close it: this view's connection ends, never the session. onclose is
-// nulled BEFORE the close (refreshService's idiom), or the late close event
-// would mark a terminal reopened under the same key disconnected.
-function closeResearchTerminal(projectName) {
-    const key = researchPaneKey(projectName);
-    const t = state.terminals[key];
-    if (!t) return;
-    try { if (t.ws) { t.ws.onclose = null; t.ws.close(); } } catch (_) {}
-    try { if (t.term) t.term.dispose(); } catch (_) {}
-    try { if (t.container) t.container.remove(); } catch (_) {}
-    delete state.terminals[key];
-}
-
-// Position-only: while the split is on, the Research frame takes the left
-// part of the Research column and the terminal the rest, the border between
-// them. `frac` overrides the kept ratio (the border drag's working value).
-function positionResearchSplit(columns, ratios, frac) {
-    const area = document.getElementById("terminal-area");
-    const split = researchSplitOn(columns);
-    if (!area || !split) return;
-    const r = frac === undefined ? split.ratio : frac;
-    let left = 0;
-    for (let i = 0; i < split.rcol; i++) left += ratios[i];
-    const width = ratios[split.rcol];
-    const frame = state.terminals[tkey(state.activeProject, RESEARCH_ID)];
-    if (frame && frame.container) {
-        frame.container.style.left = pctOf(left);
-        frame.container.style.width = pctOf(width * r);
-    }
-    split.pane.container.style.left = pctOf(left + width * r);
-    split.pane.container.style.width = pctOf(width * (1 - r));
-    const border = area.querySelector(".research-split-border");
-    if (border) border.style.left = `calc(${pctOf(left + width * r)} - 3px)`;
-}
-
-// Engine chrome: the border between the Research frame and its terminal,
-// added by applyColumnLayout while the split is on (sweepColumnChrome
-// removes it with the splitters).
-function addResearchSplitBorder(area) {
-    const border = el("div", { class: "research-split-border" });
-    installResearchBorderDrag(border);
-    area.appendChild(border);
-}
-
-// The border's drag — installColumnSplitterDrag's shape: pointer capture,
-// position-only per frame, refit + save on release; lostpointercapture is a
-// cancel path listened on the border AND the document (filtered by this
-// press's pointerId), both removed FIRST in the shared release handler,
-// before releasePointerCapture.
-function installResearchBorderDrag(border) {
-    border.onpointerdown = (ev) => {
-        const layout = state.tabLayout;
-        const area = document.getElementById("terminal-area");
-        const split = researchSplitOn();
-        if (!layout || !area || !split) return;
-        ev.preventDefault();
-        const project = split.project;
-        let left = 0;
-        for (let i = 0; i < split.rcol; i++) left += layout.ratios[i];
-        const width = layout.ratios[split.rcol];
-        let frac = split.ratio;
-        const onMove = (mv) => {
-            const rect = area.getBoundingClientRect();
-            if (rect.width <= 0 || width <= 0) return;
-            const f = ((mv.clientX - rect.left) / rect.width - left) / width;
-            frac = Math.max(COLUMN_MIN_FRAC, Math.min(1 - COLUMN_MIN_FRAC, f));
-            positionResearchSplit(layout.columns, layout.ratios, frac);
-        };
-        const onUp = async () => {
-            border.removeEventListener("lostpointercapture", onUp);
-            document.removeEventListener("lostpointercapture", onDocLost);
-            border.removeEventListener("pointermove", onMove);
-            border.removeEventListener("pointerup", onUp);
-            border.removeEventListener("pointercancel", onUp);
-            try { border.releasePointerCapture(ev.pointerId); } catch (_) {}
-            border.classList.remove("dragging");
-            document.body.style.userSelect = "";
-            scheduleColumnRefit();
-            const pref = researchTerminalPref(project);
-            await saveResearchTerminalPref(project, { open: pref.open, ratio: frac });
-        };
-        const onDocLost = (lv) => { if (lv.pointerId === ev.pointerId) onUp(); };
-        border.classList.add("dragging");
-        document.body.style.userSelect = "none";
-        try { border.setPointerCapture(ev.pointerId); } catch (_) {}
-        border.addEventListener("pointermove", onMove);
-        border.addEventListener("pointerup", onUp);
-        border.addEventListener("pointercancel", onUp);
-        border.addEventListener("lostpointercapture", onUp);
-        document.addEventListener("lostpointercapture", onDocLost);
-    };
-}
-
-// What the Research page of `projectName` may offer, worked out from the
-// state alone. terminal: null on a phone, when the Research tab is not a
-// visible tab, or when the project has no terminal service; else open is
-// the kept state and a press can always do something.
-function researchSurfaceOffer(projectName) {
-    if (mobileModeActive()) return { rs: "webui", v: 1, terminal: null };
-    const project = state.vault.projects.find((p) => p.name === projectName);
-    const enabled = state.projectServices[projectName] || {};
-    const ids = visibleServiceIds(projectName, enabled);
-    let terminal = null;
-    if (project && ids.includes(RESEARCH_ID) && enabled[RESEARCH_TERMINAL_ID]) {
-        terminal = { open: researchTerminalPref(project).open, can: true, why: "" };
-    }
-    return { rs: "webui", v: 1, terminal };
+// The message to a project's Research tab.
+function researchSurfaceOffer() {
+    return { rs: "webui", v: 1, terminalSettings: researchTerminalSettings() };
 }
 
 // The origin of a pane's loaded address, or null when it does not parse.
@@ -23388,35 +23174,27 @@ function sendResearchOffer(projectName) {
     if (!origin) return;
     const w = t.iframe.contentWindow;
     if (!w) return;
-    try { w.postMessage(researchSurfaceOffer(projectName), origin); } catch (_) {}
+    try { w.postMessage(researchSurfaceOffer(), origin); } catch (_) {}
 }
 
-// The page's word. The page is the project's own, so it is trusted only
-// this far: the message comes from the shown project's Research frame, at
-// that frame's address, no host page is open, not on a phone, and the
-// user's focus is in that frame (a real press puts it there) — so a page
-// cannot move the keyboard into its terminal while the user types
-// elsewhere. Anything else is ignored, silently. Two words: "terminal" (the
-// page's Terminal button: open or close) and "terminal-open" (after the
-// page's Open session showed a session in the project's terminal: open it,
-// never close it), under the same checks. A third, "pick", comes from the
-// Research page's view (its dropdown) and has its own checks
-// (onResearchPick).
+// A terminal setting changed: hand the shown Research pages the new values —
+// the active project's Research frame, and Services → Research's view while
+// it is shown. Never throws (sendResearchOffer and researchSendList don't).
+function sendTerminalSettings() {
+    sendResearchOffer(state.activeProject);
+    const shown = researchShown;
+    if (shown && researchPageShown() && shown.frame.isConnected) {
+        researchSendList(shown, shown.latest);
+    }
+}
+
+// The page's word: only "pick", from Services → Research's view (its
+// dropdown), with its own checks (onResearchPick). Anything else is ignored,
+// silently.
 function onResearchMessage(ev) {
     const d = ev.data;
     if (!d || typeof d !== "object" || d.rs !== "research" || d.v !== 1) return;
-    if (d.act === "pick") return onResearchPick(ev, d);
-    if (d.act !== "terminal" && d.act !== "terminal-open") return;
-    if (state.hostPage || mobileModeActive()) return;
-    const name = state.activeProject;
-    if (!name) return;
-    const t = state.terminals[tkey(name, RESEARCH_ID)];
-    const origin = researchPaneOrigin(t);
-    if (!origin || !ev.source || ev.source !== t.iframe.contentWindow) return;
-    if (ev.origin !== origin) return;
-    if (document.activeElement !== t.iframe) return;
-    if (d.act === "terminal-open") openResearchTerminal();
-    else toggleResearchTerminal();
+    if (d.act === "pick") onResearchPick(ev, d);
 }
 
 // The Research page's view picked another project in its dropdown: show that
@@ -23436,72 +23214,6 @@ function onResearchPick(ev, d) {
     if (d.project === researchPicked) return;
     researchPicked = d.project;
     rerenderView(shown.view);
-}
-
-// The page's "terminal-open": the shown project's Research terminal opened
-// when its kept state is closed (the press's own path, its one-at-a-time
-// guard included), never closed. Already open: connected again if its
-// connection ended, then the cursor put in it. While a toggle is under way
-// the word is dropped, as a press's is (that toggle decides).
-async function openResearchTerminal() {
-    if (researchToggling) return;
-    const name = state.activeProject;
-    if (!name || mobileModeActive()) return;
-    const project = state.vault.projects.find((p) => p.name === name);
-    if (!project) return;
-    if (!researchTerminalPref(project).open) {
-        await toggleResearchTerminal();
-        return;
-    }
-    const t = state.terminals[researchPaneKey(name)];
-    if (!t || t.disconnected) {
-        ensureResearchTerminal(project);
-        applyColumnLayout();
-    }
-    const pane = state.terminals[researchPaneKey(name)];
-    if (pane && pane.term) pane.term.focus();
-}
-
-// Open or close the shown project's Research terminal: flip the kept state,
-// save it, open or close the pane, lay out (applyColumnLayout sends the next
-// offer), then put the cursor in the terminal on open, or give the focus
-// back to the Research frame on close. One toggle at a time: a word that
-// arrives while one is under way (from its start until its layout is
-// applied; a double click sends two) is dropped, not queued.
-let researchToggling = false;
-async function toggleResearchTerminal() {
-    if (researchToggling) return;
-    researchToggling = true;
-    try {
-        await toggleResearchTerminalNow();
-    } finally {
-        researchToggling = false;
-    }
-}
-async function toggleResearchTerminalNow() {
-    const name = state.activeProject;
-    if (!name || mobileModeActive()) return;
-    const offer = researchSurfaceOffer(name);
-    if (!offer.terminal || !offer.terminal.can) return;
-    const project = state.vault.projects.find((p) => p.name === name);
-    if (!project) return;
-    const pref = researchTerminalPref(project);
-    const open = !pref.open;
-    await saveResearchTerminalPref(project, { open, ratio: pref.ratio });
-    // A close always ends the view (a hidden one left behind would keep its
-    // connection); an open waits for the project to be shown again when the
-    // user switched away during the save — its Research tab opens it then.
-    if (!open) closeResearchTerminal(name);
-    if (state.activeProject !== name) return;
-    if (open) ensureResearchTerminal(project);
-    applyColumnLayout();
-    if (open) {
-        const pane = state.terminals[researchPaneKey(name)];
-        if (pane && pane.term) pane.term.focus();
-        return;
-    }
-    const t = state.terminals[tkey(name, RESEARCH_ID)];
-    if (t && t.iframe) t.iframe.focus();
 }
 
 // ---- tab drag-to-reorder (desktop only) ------------------------------------
@@ -23931,14 +23643,6 @@ function activateService(serviceId, opts) {
     // returns early — or a reader→CLI re-activation would skip it.
     updateMobileKeybar();
 
-    // The Research tab brings its own terminal when the project keeps it
-    // open (created, or created again when its connection ended), before the
-    // engine below lays the two out. Desktop only.
-    if (serviceId === RESEARCH_ID && !mobileModeActive()
-            && researchTerminalPref(project).open) {
-        ensureResearchTerminal(project);
-    }
-
     if (mobileModeActive()) {
         // Mobile keeps the flat model: hide everything except the active.
         const activeKey = state.activeService ? tkey(state.activeProject, state.activeService) : null;
@@ -24076,11 +23780,6 @@ function installGlobalTermRefit() {
             for (const cid of state.columnActive) {
                 if (cid) keys.add(tkey(state.activeProject, cid));
             }
-            // The Research tab's own terminal, when shown (it is in no column).
-            const rpane = state.terminals[researchPaneKey(state.activeProject)];
-            if (rpane && rpane.container && !rpane.container.classList.contains("hidden")) {
-                keys.add(researchPaneKey(state.activeProject));
-            }
             for (const k of keys) {
                 const t = state.terminals[k];
                 if (t && t.fitAddon) { try { t.fitAddon.fit(); } catch (_) {} }
@@ -24094,168 +23793,24 @@ function installGlobalTermRefit() {
     }
 }
 
-// Touch scrolling for the CLI tab. xterm has no touch path a finger can use
-// inside a full-screen app: 6.0 has no touch scrolling at all, and 5.x's only
-// moved xterm's own scrollback viewport (dead in the alternate buffer, where
-// byobu/tmux always keep us) and bailed outright while the app had mouse
-// tracking on. Everything a desktop wheel does lives in xterm's `wheel`
-// listener on term.element — the mouse report when tracking is on, the
-// wheel→arrow-key conversion when the buffer has no scrollback — so a
-// vertical finger drag is re-expressed as wheel events there: one LINE-mode
-// event per row of travel (both arms emit exactly one sequence per event, so
-// N rows = N arrows = N reports; pixel deltas would fight xterm's own
-// per-version accumulator), carrying the touch point so the report arm's
-// coordinate lookup lands inside the screen. In a plain shell (normal buffer,
-// no wheel-requesting tracking) the history is scrolled through the public scrollLines
-// instead — the 6.0 scrollable element ignores synthetic wheels. Capture
-// phase + stopPropagation keep xterm's own bubble-phase touch listeners (5.x)
-// and the document-level gesture recogniser (6.0) from acting on the same
-// drag; style.css's `touch-action: pinch-zoom` on the pad keeps the browser
-// from claiming the gesture as a native pan first. A sub-row jitter stays
-// uncancelled so a shaky tap keeps its click/focus. Touch-only by
-// construction (a touchscreen laptop gets it too) — deliberately NOT behind
-// mobileModeActive(); the mouse/wheel path stays byte-identical.
-function installTouchScroll(term) {
-    const el = term.element;
-    let lastY = null;
-    let carry = 0;
-    let consumed = false;   // this drag has scrolled: cancel + stop from here on
-    const seed = (touch) => { lastY = touch.clientY; carry = 0; consumed = false; };
-    const reset = () => { lastY = null; carry = 0; consumed = false; };
-    el.addEventListener("touchstart", (ev) => {
-        if (ev.touches.length !== 1) { reset(); return; }   // pinch etc. stay native
-        seed(ev.touches[0]);
-    }, { capture: true, passive: true });
-    el.addEventListener("touchmove", (ev) => {
-        if (lastY === null || ev.touches.length !== 1) return;
-        // xterm sizes .xterm-screen to exactly rows × cellHeight (both the DOM
-        // and the WebGL renderer), so this is the live row height with no
-        // private API. A hidden pane (0) cannot be touched — no fallback.
-        const screen = el.querySelector(".xterm-screen");
-        const rowPx = screen && term.rows ? screen.clientHeight / term.rows : 0;
-        if (!(rowPx > 0)) return;
-        const t = ev.touches[0];
-        carry += lastY - t.clientY;          // finger up ⇒ positive ⇒ toward newer lines
-        lastY = t.clientY;
-        const rows = Math.trunc(carry / rowPx);
-        carry -= rows * rowPx;
-        // A sub-row jitter is not a scroll: leave it uncancelled so a slightly
-        // shaky tap keeps its click/focus (cancelling the first touchmove drops
-        // the gesture's compat mouse events).
-        if (rows === 0 && !consumed) return;
-        consumed = true;
-        if (rows !== 0) {
-            // x10 tracking reports button presses only — no wheel — so it
-            // takes the scrollLines arm outside the alternate buffer; the
-            // three wheel-requesting modes are the ones xterm detaches its
-            // own viewport scrolling for.
-            const mode = term.modes.mouseTrackingMode;
-            if (term.buffer.active.type === "alternate"
-                || mode === "vt200" || mode === "drag" || mode === "any") {
-                // A finger that wanders into the fit addon's scrollbar gutter
-                // would make xterm drop the report (no cell under it): clamp
-                // the point to the screen so no row of travel is lost.
-                const r = screen.getBoundingClientRect();
-                const cx = Math.min(Math.max(t.clientX, r.left), r.right - 1);
-                const cy = Math.min(Math.max(t.clientY, r.top), r.bottom - 1);
-                const sign = rows > 0 ? 1 : -1;
-                for (let i = 0; i < Math.abs(rows); i++) {
-                    el.dispatchEvent(new WheelEvent("wheel", {
-                        deltaY: sign, deltaMode: WheelEvent.DOM_DELTA_LINE,
-                        clientX: cx, clientY: cy,
-                        bubbles: true, cancelable: true,
-                    }));
-                }
-            } else {
-                term.scrollLines(rows);
-            }
-        }
-        ev.stopPropagation();
-        // Once the browser has let an uncancelled sub-row move through, the
-        // rest of that gesture arrives non-cancelable (a Chrome intervention);
-        // the pad's touch-action already forbids the pan, so only cancel what
-        // can be cancelled rather than log a warning per move.
-        if (ev.cancelable) ev.preventDefault();
-    }, { capture: true, passive: false });
-    // A pinch that ends with one finger still down re-seeds from that finger
-    // so the drag can continue; the last finger lifting resets.
-    const endOrCancel = (ev) => {
-        if (ev.touches.length === 1) seed(ev.touches[0]); else reset();
-    };
-    el.addEventListener("touchend", endOrCancel, { capture: true });
-    el.addEventListener("touchcancel", endOrCancel, { capture: true });
-}
-
-// `paneId` is the pane's own id in state.terminals, when it is not the tab
-// it connects as (the Research tab's terminal connects as `supervisor` under
-// RESEARCH_PANE_ID); the socket always connects as `serviceId`.
-function openSshTerminal(project, serviceId, svc, paneId) {
+// The terminal itself is built by terminal.js (RSTerminal.create, shared
+// with the Research tab's terminal page) from terminalSettings(); this pane
+// adds the web UI's own parts: its container in the flat host, the socket,
+// the mobile key bar's Ctrl latch and the host-key bookkeeping.
+function openSshTerminal(project, serviceId, svc) {
     const container = el("div", { class: "terminal-instance ssh-instance" });
     // Inset wrapper: gives the visual breathing room WITHOUT putting
-    // padding on the element xterm-fit measures. See style.css comment
+    // padding on the element xterm-fit measures. See terminal.css comment
     // on .terminal-pad for the fit-addon quirk this works around.
     const pad = el("div", { class: "terminal-pad" });
     container.appendChild(pad);
     document.getElementById("terminal-area").appendChild(container);
 
-    // Every option from Settings → Terminal (the defaults are the values this
-    // constructor used to hard-code).
-    const term = new Terminal({
-        cursorBlink: state.termCursorBlink,
-        cursorStyle: state.termCursorStyle,
-        fontFamily: termFontStack(state.termFontFamily),
-        fontSize: state.termFontSize,
-        theme: currentXtermTheme(),
-        scrollback: state.termScrollback,
-    });
-    const fitAddon = new FitAddon.FitAddon();
-    term.loadAddon(fitAddon);
-    term.loadAddon(new WebLinksAddon.WebLinksAddon(
-        (event, uri) => window.open(uri, "_blank", "noopener,noreferrer"),
-    ));
-    const searchAddon = new SearchAddon.SearchAddon();
-    term.loadAddon(searchAddon);
-    term.open(pad);
-    installTouchScroll(term);
-    try {
-        const webgl = new WebglAddon.WebglAddon();
-        webgl.onContextLoss(() => webgl.dispose());
-        term.loadAddon(webgl);
-    } catch (_) {
-        // WebGL unavailable; xterm falls back to canvas/DOM renderer.
-    }
-    fitAddon.fit();
-    term.focus();
-    term.attachCustomKeyEventHandler((ev) => {
-        if (ev.type === "keydown" && ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey
-            && (ev.key === "f" || ev.key === "F")) {
-            ev.preventDefault();
-            openSearchBar();
-            return false;
-        }
-        return true;
-    });
-    // Settings → Terminal → Copy selected text, read at each selection; a
-    // clipboard refusal is ignored.
-    term.onSelectionChange(() => {
-        if (!state.termCopyOnSelect) return;
-        const sel = term.getSelection();
-        if (sel) navigator.clipboard.writeText(sel).catch(() => {});
-    });
-    // OSC 52 — tmux/byobu (with set-clipboard on) emits this after every copy,
-    // which lets users copy from inside mouse mode without bypassing it.
-    term.parser.registerOscHandler(52, (data) => {
-        const semi = data.indexOf(";");
-        if (semi < 0) return false;
-        const payload = data.slice(semi + 1);
-        if (payload === "?") return true; // query — silently ignored for security
-        try {
-            const text = atob(payload);
-            if (text) navigator.clipboard.writeText(text).catch(() => {});
-            return true;
-        } catch (_) {
-            return false;
-        }
+    // Every option from Settings → Terminal; copy on select is read at each
+    // selection (setTermCopyOnSelect reaches open terminals that way).
+    const { term, fitAddon, searchAddon } = RSTerminal.create(pad, terminalSettings(), {
+        openSearch: terminalSearchBar.open,
+        copyOnSelect: () => state.termCopyOnSelect,
     });
 
     const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -24263,7 +23818,7 @@ function openSshTerminal(project, serviceId, svc, paneId) {
     const ws = new WebSocket(wsUrl);
     ws.binaryType = "arraybuffer";
 
-    const key = tkey(project.name, paneId || serviceId);
+    const key = tkey(project.name, serviceId);
     state.terminals[key] = {
         term, fitAddon, searchAddon, ws, container, project, service: serviceId,
     };
@@ -24292,12 +23847,8 @@ function openSshTerminal(project, serviceId, svc, paneId) {
     };
 
     ws.onclose = () => {
-        const remedy = paneId === RESEARCH_PANE_ID
-            ? "close and open the terminal, or click the Research tab, to reconnect"
-            : "click the tab again to reconnect";
-        term.writeln(`\r\n\x1b[90m[disconnected — ${remedy}]\x1b[0m`);
-        // Mark for teardown on the next activateService(serviceId) (or, for
-        // the Research tab's terminal, the next ensureResearchTerminal) — the
+        term.writeln("\r\n\x1b[90m[disconnected — click the tab again to reconnect]\x1b[0m");
+        // Mark for teardown on the next activateService(serviceId) — the
         // fast-path early-return would otherwise just re-show the stale,
         // disconnected terminal without reopening the WS.
         if (state.terminals[key]) state.terminals[key].disconnected = true;
@@ -24710,8 +24261,7 @@ async function waitForWebApp({ post, sleep, isCurrent, attempts, pollMs }) {
     return { state: "timeout" };
 }
 
-// `key` is the pane's state.terminals key (not always the tab it connects
-// as — see openSshTerminal's paneId).
+// `key` is the pane's state.terminals key.
 async function handleControl(project, key, term, ws, ctrl) {
     if (ctrl.type === "connected") {
         if (!project.host_key_fingerprint) {

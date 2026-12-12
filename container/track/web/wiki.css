@@ -188,7 +188,7 @@
 :where(.cols.slim) .wiki .content { padding: 14px 16px 22px; }
 :where(.cols.slim) .wiki .mp-cols { display: block; }
 :where(.cols.slim) .wiki table.infobox { width: 250px; margin-left: 14px; }
-@media (max-width: 640px) {
+@container page (max-width:640px) {
   .wiki table.infobox { float: none; width: 100%; margin: 0 0 14px; }
   .wiki .diff { grid-template-columns: 1fr; }
 }
@@ -233,7 +233,7 @@
 .opage a { color: var(--mute); text-decoration: underline; text-decoration-color: var(--line2); }
 .opage a:hover { color: var(--acc); }
 /* a phone: the Wiki's left column goes above the page (shell.css); its lists run on as lines, and the page tabs wrap */
-@media (max-width: 640px) {
+@container page (max-width:640px) {
   .wside { padding: 0 2px; }
   .wside .portal { margin: 0 0 6px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
   .wside .portal h3 { border: 0; margin: 0; padding: 0; }

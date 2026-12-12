@@ -87,22 +87,38 @@
    uses); before the record is read the defaults apply. On a phone (everything stacked) there is no border and nothing kept applies. A view's
    draw that must show the pane (the doors' lists) calls SHELL.showPane().
 
-   The web UI around the page. Framed in the web UI's Research tab, the page hears what the web UI offers it in a
-   message {rs: "webui", v: 1, terminal: null | {open, can, why}, projects: null | {list: [{name, running}], picked:
-   "<name>"}}, accepted only from its direct parent, from an https address of the page's own host; anything else is
-   ignored. A projects that is not exactly that shape (picked naming one of the
-   list) counts as none. The web UI's Research page offers only projects (its lab projects, and the one it shows);
-   a project's own Research tab offers no projects. With projects, the right of the bar starts with a dropdown of
-   them, each "<name> — Running" or "<name> — Stopped", the picked one chosen; choosing another posts {rs:
+   The web UI around the page. Framed in the web UI, the page hears what the web UI tells it in a message {rs: "webui",
+   v: 1, terminalSettings: null | {cursorBlink, cursorStyle, fontFamily, fontSize, theme, scrollback, copyOnSelect},
+   projects: null | {list: [{name, running}], picked: "<name>"}}, accepted only from its direct parent, from an https
+   address of the page's own host; anything else is ignored. A projects that is not exactly that shape (picked naming
+   one of the list) counts as none. The web UI's Research page offers projects (its lab projects, and the one it
+   shows); a project's own Research tab offers no projects. With projects, the right of the bar starts with a dropdown
+   of them, each "<name> — Running" or "<name> — Stopped", the picked one chosen; choosing another posts {rs:
    "research", v: 1, act: "pick", project: "<name>"} to the parent at the address it heard from, and the web UI shows
    that project's view in place of this one. The dropdown is rewritten only when what the web UI offers changed, so
-   one the user holds open stays open while the rest of the bar is drawn again. Its offer draws the Terminal button
-   in the bar after it, before the doors (when it had the focus it keeps it when drawn again): pressed while the
-   terminal's column is open, disabled with why as its title when it cannot open, its press posts {rs: "research",
-   v: 1, act: "terminal"} to the parent at the address it heard from, and the page waits for the web UI's next
-   message to say whether the terminal is open. Without an accepted message there is none. After a press of Open
-   session that the service did (below), when the web UI offers a terminal, the page posts {rs: "research", v: 1, act: "terminal-open"} the same way: the web UI opens its terminal (never closes it) and
-   puts the cursor in it. Without an offer (the page opened at its own address, a phone) nothing is posted.
+   one the user holds open stays open while the rest of the bar is drawn again. terminalSettings is how the user set
+   the web UI's terminals up (Settings → Terminal), sent again whenever they change: a value of exactly that shape
+   (booleans, strings and finite numbers where they belong, theme a plain object of strings; anything else is not
+   used) is written whole into this browser's storage under TERM_SETTINGS_KEY, only when it differs from what is
+   there, and the terminal below reads it from there (at its start and at each change). It is the web UI's look, the
+   same for every record, so that key is the address's, not the record's. null says the web UI is on a phone: then
+   the page offers no terminal.
+
+   The project's terminal. The page shows the project's terminal itself, at the right of everything it draws (the bar
+   included), the whole height of the window, with a border between the two that a drag moves; the page goes on in
+   the narrower area, laid out for the width it has there (pageWidth, below). The terminal is the web UI's own
+   terminal page, served by the web UI on the page's own address (TERM_ADDR), joined to the project's terminal session.
+   It is offered when that address answers (asked once, at the start: a page loaded straight from the project's
+   service has none), the window is wider than a phone's (PHONE_PAGE) and the web UI did not say it is on a phone.
+   Then the bar's right group draws the Terminal button after the web UI's dropdown, before the project's state and
+   the doors, once the record is read (when it had the focus it keeps it when drawn again): pressed while the
+   terminal is open, and disabled, with TERM_STOPPED as its title, while the project is stopped. A press opens the
+   terminal (the cursor goes into it) or closes it. The terminal's frame is made when it opens and removed when it
+   closes, which ends this page's connection and never the session; while the project is stopped, or the terminal is
+   not offered, the terminal is closed, and what the browser keeps of it is left as it was, so it comes back when it
+   can. Whether it is open and its share of the window's width are kept in this browser's storage per record
+   (TERM_KEY). After a press of Open session that the service did (below), the page opens the terminal if it is
+   closed (never closes it) and puts the cursor in it.
 
    Open session. Every place that shows a session draws its button with SHELL.openButton(id, a, cls): a real button
    carrying the place's own action (data-a a, data-x the session's id), disabled while any Open session press runs, and
@@ -155,7 +171,8 @@ var SHELL = (function () {
      The defaults, as shell.css sets them (--left, --pane on .cols): 208 and 460 px (the mock's), 250 and 620 px on a
      page at least 1700 px wide. They apply while the user has set nothing; a width set wins over both. */
   var LEFT_DEFAULT = 208, PANE_DEFAULT = 460, WIDE_PAGE = 1700, LEFT_WIDE = 250, PANE_WIDE = 620;
-  /* shell.css's phone rule: at most this wide, everything is stacked; there are no borders, and nothing kept applies */
+  /* shell.css's phone rule: a page area at most this wide has everything stacked; there are no borders, and nothing kept
+     applies. A window at most this wide offers no terminal. */
   var PHONE_PAGE = 640;
   /* The least width the view area is given beside the pane: a row of three top-down boxes of the Graph (3 x 116 and two
      gaps of 8), with the trunk of wrapped rows (14) and the drawing's margins. The pane goes under the view area when
@@ -180,6 +197,25 @@ var SHELL = (function () {
   /* Where this browser keeps the columns' widths and what is hidden ({left, pane: px or null, hideLeft, hidePane}),
      per record: the key ends with the project scope's id (DB.root()), as the "new" mark's does. */
   var COLS_KEY = 'research-columns';
+
+  /* ---------- the project's terminal (see the top of this file) ---------- */
+  /* the web UI's terminal page on the page's own address: relative, as every address of the page */
+  var TERM_ADDR = 'rs-terminal/';
+  /* where the web UI's terminal settings are written for the terminal page to read (it reads this very key) */
+  var TERM_SETTINGS_KEY = 'rs-terminal-settings';
+  /* Where this browser keeps the terminal's state ({open, share}: open or closed, and its share of the window's width),
+     per record: the key ends with the project scope's id (DB.root()), as the columns' does. */
+  var TERM_KEY = 'research-terminal';
+  /* The terminal's share of the window's width until its border is dragged: half and half, neither side favoured, as
+     the web UI's split of the Research tab was. */
+  var TERM_SHARE = 0.5;
+  /* The terminal's least width: 40 columns (half of the classic 80: a prompt and a line of output still read) at the
+     web UI's default font of 13 px, a column about 7.8 px wide (312 px), with the 4 px the terminal page's pad keeps
+     around it and the 14 px the terminal keeps for its scroll bar. When the window cannot give both this and the
+     page's least width (pageLeast), the terminal keeps this and the page lays itself out in what is left. */
+  var TERM_MIN = 330;
+  /* the title of the Terminal button while the project is stopped */
+  var TERM_STOPPED = 'The project is stopped: its terminal opens when it runs.';
 
   /* ---------- the views ---------- */
   function view(spec) {
@@ -250,6 +286,7 @@ var SHELL = (function () {
     else if (!v) out = { main: '<p class="empty">There is nothing at this address. <a href="#' + esc(home()) + '">Home</a></p>', side: '', steps: [] };
     else { LASTADDR[r.view] = r.address; out = v.draw(r, changed || null); }
     set('tabs', tabsHTML(r));
+    termSync();   // the terminal opened or closed with what this draw follows (the record read, the project stopped): before the layout, which measures the page area
     DOOR = out.door || ''; drawRight();
     set('status', esc(statusLine()));
     var hadPane = !!SHOWN.pane;
@@ -289,7 +326,11 @@ var SHELL = (function () {
   }
   function keep() { if (PREFS_FOR) store(PREFS_FOR, JSON.stringify(PREFS)); }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-  function pageWidth() { return typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 0; }   // 0: not known
+  /* The width of the window, and of the page area (#page, which holds #app: the window less the terminal while it is
+     open). The page's own layout reads the page area, as shell.css's @container page rules do; before the page area is
+     laid out, the window's. 0: not known. */
+  function windowWidth() { return typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 0; }
+  function pageWidth() { var e = $('page'); return e && e.clientWidth > 0 ? e.clientWidth : windowWidth(); }
   function isPhone() { var w = pageWidth(); return w > 0 && w <= PHONE_PAGE; }
   /* the two widths that apply now: the ones set, clamped again; else the defaults for this page's width */
   function widths() {
@@ -374,14 +415,160 @@ var SHELL = (function () {
     prefs()[d.which] = d.w; keep(); layout(); draw(null);
   }
 
-  /* ---------- the web UI around the page: its offer, and the two buttons it draws ---------- */
+  /* ---------- the project's terminal: its pane, its border, whether it is offered (see the top of this file) ---------- */
+  /* TERM_FOUND: whether the terminal's address answered (null until it did, or failed); TERM_PHONE: the latest message of
+     the web UI said it is on a phone; FRAME: the terminal's frame while it is open, FRAME_READY once it loaded,
+     FRAME_FOCUS: the cursor goes into it once it loaded; TERM_W: the width the pane was given; TDRAG: a drag of its
+     border under way */
+  var TERM_FOUND = null, TERM_PHONE = false, FRAME = null, FRAME_READY = false, FRAME_FOCUS = false, TERM_W = 0, TDRAG = null;
+  var TPREFS = null, TPREFS_FOR = null;
+  /* whether the terminal's address is there: asked once, at the start; any failure counts as not there */
+  function probeTerminal() {
+    if (typeof fetch === 'undefined') { TERM_FOUND = false; return; }
+    fetch(TERM_ADDR, { cache: 'no-store', credentials: 'same-origin' }).then(function (r) { TERM_FOUND = r.status === 200; termChanged(); },
+      function () { TERM_FOUND = false; termChanged(); });
+  }
+  /* what this browser keeps of the terminal for this record; before the record is read, closed (kept in memory only) */
+  function termPrefs() {
+    var on = DB.loaded() ? TERM_KEY + ':' + DB.root() : '';
+    if (TPREFS && TPREFS_FOR === on) return TPREFS;
+    var p = null;
+    if (on) { try { p = JSON.parse(stored(on) || 'null'); } catch (e) { p = null; } }
+    if (!p || typeof p !== 'object') p = {};
+    var s = p.share;
+    TPREFS = { open: p.open === true, share: typeof s === 'number' && isFinite(s) && s > 0 && s < 1 ? s : TERM_SHARE }; TPREFS_FOR = on;
+    return TPREFS;
+  }
+  function termKeep() { if (TPREFS_FOR) store(TPREFS_FOR, JSON.stringify(TPREFS)); }
+  /* the terminal is offered: its address answered, the window is wider than a phone's, the web UI did not say phone */
+  function termOffered() { return TERM_FOUND === true && !TERM_PHONE && windowWidth() > PHONE_PAGE; }
+  /* the terminal is open now: offered, the record read, the project running, and kept open */
+  function termOpen() { return termOffered() && DB.loaded() && live() && termPrefs().open; }
+  /* The page area's least width beside the terminal: more than a phone's (the terminal is never offered on a phone, so
+     the page beside it never becomes one) and more than VIEW_MIN beside the left column (VIEW_MIN itself is narrow, as
+     a drag of a column's border leaves it). Outside a drag the left column is taken as set, else its default: a page
+     this narrow is far under WIDE_PAGE, where the wider default starts. withPane (a drag of the terminal's border, as
+     things stand at its press): the columns as they are, and the pane too while it sits beside the view area, so a drag
+     never brings the narrow layout on; a narrower window, or the terminal opening, may, as a narrower page does. */
+  function pageLeast(withPane) {
+    var p = prefs(), left, pane = 0;
+    if (withPane) {
+      var c = columns(); left = c.hl ? 0 : c.w.left;
+      if (HASPANE && !c.hp && !c.narrow) pane = c.w.pane;
+    } else left = p.hideLeft ? 0 : p.left !== null ? clamp(p.left, LEFT_MIN, LEFT_MAX) : LEFT_DEFAULT;
+    return Math.max(PHONE_PAGE + 1, left + pane + VIEW_MIN + 1);
+  }
+  /* the terminal's width now: its share of the window, leaving the page its least width, never under TERM_MIN */
+  function termWidth() { var W = windowWidth(); return Math.round(Math.max(TERM_MIN, Math.min(termPrefs().share * W, W - pageLeast(false)))); }
+  /* The terminal's pane as it should be now: its frame made or removed, its width set; true when the pane opened,
+     closed or changed width (the page area changed: the caller lays the page out again, unless it is draw itself, which
+     lays it out after this). */
+  function termSync() {
+    var pane = $('term'), bord = $('tbord'); if (!pane || !bord) return false;
+    var on = termOpen(), changed = false;
+    if (on && !FRAME) {
+      var f = document.createElement('iframe');
+      f.src = TERM_ADDR; f.title = 'Terminal';
+      f.addEventListener('load', function () { if (FRAME !== f) return; FRAME_READY = true; if (FRAME_FOCUS) { FRAME_FOCUS = false; f.focus(); } });
+      FRAME = f; FRAME_READY = false; FRAME_FOCUS = false;
+      pane.appendChild(f); pane.hidden = false; bord.hidden = false; changed = true;
+    } else if (!on && FRAME) {
+      if (TDRAG) termDragEnd(null);
+      pane.removeChild(FRAME); FRAME = null; FRAME_READY = false; FRAME_FOCUS = false;
+      pane.hidden = true; bord.hidden = true; pane.style.removeProperty('width'); TERM_W = 0; changed = true;
+    }
+    if (on && !TDRAG) { var w = termWidth(); if (w !== TERM_W) { TERM_W = w; pane.style.setProperty('width', w + 'px'); changed = true; } }
+    return changed;
+  }
+  /* the page laid out again for its area as it is now (a window resize, the terminal opened, closed or its border
+     released): the columns, the path, and a view whose drawing depends on its area drawn again */
+  function relaid() {
+    layout(); fitPath();
+    var v = VIEWS[route().view];
+    if (v && v.after && DB.loaded() && viewSize() !== SIZE) draw(null);
+  }
+  /* what decides the terminal changed (its address answered, the web UI's message, a press): the pane, the button */
+  function termChanged() { var moved = termSync(); drawRight(); if (moved) relaid(); }
+  /* the cursor into the terminal: at once once its frame loaded, else when it has */
+  function termFocus() { if (!FRAME) return; if (FRAME_READY) FRAME.focus(); else FRAME_FOCUS = true; }
+  /* the Terminal button's press: the terminal opens (and takes the cursor) or closes */
+  function termToggle() {
+    if (!termOffered() || !DB.loaded() || !live()) return;
+    var p = termPrefs(); p.open = !p.open; termKeep(); termChanged();
+    if (p.open) termFocus();
+  }
+  /* after Open session: the terminal opens if it is closed, never closes, and takes the cursor */
+  function termShow() {
+    if (!termOffered() || !DB.loaded() || !live()) return;
+    var p = termPrefs(); if (!p.open) { p.open = true; termKeep(); termChanged(); }
+    termFocus();
+  }
+  /* A drag of the terminal's border (pointer capture): it moves only the pane's width, between TERM_MIN and the width
+     that leaves the page area its least (pageLeast, with the pane as things stand at the press), never less than where
+     the drag starts; the frame takes no pointer meanwhile (the class dragging). On release the share is kept and the
+     page laid out again; a lost capture or a cancel ends it the same way. */
+  function termPress(ev) {
+    var bord = $('tbord');
+    if (ev.button !== 0 || TDRAG || !FRAME || !bord) return;
+    var W = windowWidth(), from = TERM_W;
+    TDRAG = { id: ev.pointerId, x: ev.clientX, from: from, w: from, W: W, hi: Math.max(W - pageLeast(true), from), el: bord };
+    if (ev.preventDefault) ev.preventDefault();   // no text selection starts from the border
+    var split = $('split'); if (split) split.classList.add('dragging');
+    bord.addEventListener('pointermove', termMove);
+    bord.addEventListener('pointerup', termDragEnd);
+    bord.addEventListener('pointercancel', termDragEnd);
+    bord.addEventListener('lostpointercapture', termDragEnd);
+    document.addEventListener('lostpointercapture', termDocLost);
+    try { bord.setPointerCapture(ev.pointerId); } catch (e) { /* the drag goes on without capture */ }
+  }
+  function termMove(ev) {
+    if (!TDRAG || ev.pointerId !== TDRAG.id) return;
+    TDRAG.w = Math.round(clamp(TDRAG.from - (ev.clientX - TDRAG.x), TERM_MIN, TDRAG.hi));
+    var pane = $('term'); if (pane) pane.style.setProperty('width', TDRAG.w + 'px');
+  }
+  function termDocLost(ev) { if (TDRAG && ev.pointerId === TDRAG.id) termDragEnd(ev); }
+  /* the drag ends (ev null: the terminal closed under it); every listener removed first, then the capture released */
+  function termDragEnd(ev) {
+    if (!TDRAG || (ev && ev.pointerId !== TDRAG.id)) return;
+    var d = TDRAG, bord = d.el;
+    bord.removeEventListener('lostpointercapture', termDragEnd);
+    document.removeEventListener('lostpointercapture', termDocLost);
+    bord.removeEventListener('pointermove', termMove);
+    bord.removeEventListener('pointerup', termDragEnd);
+    bord.removeEventListener('pointercancel', termDragEnd);
+    TDRAG = null;
+    try { bord.releasePointerCapture(d.id); } catch (e) { /* not captured */ }
+    var split = $('split'); if (split) split.classList.remove('dragging');
+    if (!ev || d.w === d.from || !(d.W > 0)) return;
+    var p = termPrefs(); p.share = d.w / d.W; termKeep();
+    termSync(); relaid();
+  }
+
+  /* ---------- the web UI around the page: its message, and the dropdown it offers ---------- */
   var OFFER = null, DOOR = '';
   /* an address of the page's own host over https, or null */
   function ownHttps(s) {
     var u; try { u = new URL(s); } catch (e) { return null; }
     return u.protocol === 'https:' && u.hostname === location.hostname ? u : null;
   }
-  function terminalOffer(t) { return t && typeof t === 'object' && typeof t.open === 'boolean' && typeof t.can === 'boolean' && typeof t.why === 'string' ? { open: t.open, can: t.can, why: t.why } : null; }
+  /* the web UI's terminal settings when they are exactly their shape (a copy holding those fields alone), or null */
+  function isNumber(v) { return typeof v === 'number' && isFinite(v); }
+  function termSettings(t) {
+    if (!t || typeof t !== 'object' || Array.isArray(t)) return null;
+    if (typeof t.cursorBlink !== 'boolean' || typeof t.cursorStyle !== 'string' || typeof t.fontFamily !== 'string' || !isNumber(t.fontSize) ||
+        !isNumber(t.scrollback) || typeof t.copyOnSelect !== 'boolean') return null;
+    var th = t.theme, theme = {};
+    if (!th || Object.prototype.toString.call(th) !== '[object Object]') return null;
+    for (var k in th) {
+      if (!Object.prototype.hasOwnProperty.call(th, k)) continue;
+      if (typeof th[k] !== 'string') return null;
+      theme[k] = th[k];
+    }
+    return { cursorBlink: t.cursorBlink, cursorStyle: t.cursorStyle, fontFamily: t.fontFamily, fontSize: t.fontSize, theme: theme,
+      scrollback: t.scrollback, copyOnSelect: t.copyOnSelect };
+  }
+  /* written whole, and only when it differs from what is kept: every write reaches the terminal as a change */
+  function keepTermSettings(t) { var s = JSON.stringify(t); if (stored(TERM_SETTINGS_KEY) !== s) store(TERM_SETTINGS_KEY, s); }
   /* the web UI's lab projects, {list: [{name, running}], picked}, or null when the offer is not exactly that */
   function projectsOffer(p) {
     if (!p || typeof p !== 'object' || !Array.isArray(p.list) || typeof p.picked !== 'string') return null;
@@ -398,8 +585,10 @@ var SHELL = (function () {
     if (window.parent === window || ev.source !== window.parent) return;
     if (typeof ev.origin !== 'string' || !ownHttps(ev.origin)) return;
     var d = ev.data; if (!d || typeof d !== 'object' || d.rs !== 'webui' || d.v !== 1) return;
-    OFFER = { origin: ev.origin, terminal: terminalOffer(d.terminal), projects: projectsOffer(d.projects) };
-    drawRight();
+    OFFER = { origin: ev.origin, projects: projectsOffer(d.projects) };
+    var t = termSettings(d.terminalSettings); if (t) keepTermSettings(t);
+    TERM_PHONE = d.terminalSettings === null;
+    termChanged();   // the button and the dropdown drawn again; the terminal closed when the web UI says phone
   }
   var TERMINAL_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M4.75 6.25l2 1.75-2 1.75M8.5 10h3"/></svg>';
   var PROJECT_JOIN = ' — ';   // between an option's name and its state, as the web UI's own list wrote it
@@ -410,11 +599,11 @@ var SHELL = (function () {
       return '<option value="' + esc(e.name) + '"' + (e.name === p.picked ? ' selected' : '') + '>' + esc(e.name + PROJECT_JOIN + (e.running ? STATE_RUNNING.word : STATE_STOPPED.word)) + '</option>';
     }).join('') + '</select>';
   }
-  function toolsHTML() {
-    if (!OFFER) return '';
-    var t = OFFER.terminal, h = '';
-    if (t) h += '<button type="button" class="btool' + (t.open ? ' on' : '') + '" id="termtool" data-sa="terminal" aria-pressed="' + t.open + '"' + (t.can ? '' : ' disabled title="' + esc(t.why) + '"') + '>' + TERMINAL_SVG + '<span>Terminal</span></button>';
-    return h;
+  /* the Terminal button, while the terminal is offered and the record is read; '' otherwise */
+  function terminalHTML() {
+    if (!termOffered() || !DB.loaded()) return '';
+    var open = !!FRAME, run = live();
+    return '<button type="button" class="btool' + (open ? ' on' : '') + '" id="termtool" data-sa="terminal" aria-pressed="' + open + '"' + (run ? '' : ' disabled title="' + esc(TERM_STOPPED) + '"') + '>' + TERMINAL_SVG + '<span>Terminal</span></button>';
   }
   /* ---------- whether the project runs, and the read interface's version (see the top of this file) ---------- */
   /* false only when the latest read said so; before any read, and for a read that says nothing, the project runs */
@@ -428,19 +617,19 @@ var SHELL = (function () {
     return '<span class="cstate ' + st.cls + '" title="' + esc(st.title) + '">' + st.svg + esc(st.word) + '</span>';
   }
 
-  /* the bar's right group: the web UI's dropdown and Terminal button, then the project's state and the doors; one of them that had the focus,
-     drawn again, keeps it (a keyboard user pressed Terminal, and the web UI's answer redraws it). The dropdown has its own place,
+  /* the bar's right group: the web UI's dropdown, the Terminal button, then the project's state and the doors; one of them that had the focus,
+     drawn again, keeps it (a keyboard user pressed Terminal to close it, and the press redraws it). The dropdown has its own place,
      rewritten only when its HTML changed, so a redraw for the state or the doors leaves an open dropdown open */
   function drawRight() {
     var fe = typeof document !== 'undefined' ? document.activeElement : null, fid = fe && fe.id;
     set('bpick', projectsHTML());
-    set('bright', toolsHTML() + stateHTML() + doorsHTML(DOOR));
+    set('bright', terminalHTML() + stateHTML() + doorsHTML(DOOR));
     if (fid === 'termtool' || fid === 'projtool') { var b = $(fid); if (b && b !== fe && b.focus) b.focus({ preventScroll: true }); }
   }
   /* the shell's own buttons (data-sa): a border's, the Terminal */
   function shellAct(a, x) {
     if (a === 'hide') toggle(x);
-    else if (a === 'terminal') { if (OFFER && OFFER.terminal && OFFER.terminal.can) window.parent.postMessage({ rs: 'research', v: 1, act: 'terminal' }, OFFER.origin); }
+    else if (a === 'terminal') termToggle();
   }
   /* the dropdown's choice: another of the offered projects is asked of the web UI, which shows its view */
   function pick(name) {
@@ -575,7 +764,7 @@ var SHELL = (function () {
     OPENING = id;
     SHELL.send(['open', sent]).then(function (a) {
       end(line(a.text));
-      if (a.exit === EXIT_DONE && OFFER && OFFER.terminal) window.parent.postMessage({ rs: 'research', v: 1, act: 'terminal-open' }, OFFER.origin);
+      if (a.exit === EXIT_DONE) termShow();
     }, function (e) { end(line(e && e.line ? e.line : String(e))); });
     return true;
   }
@@ -619,12 +808,11 @@ var SHELL = (function () {
     $('app').innerHTML = skeleton();
     if (!address() && home()) location.replace('#' + home());   // the page opens on the first tab; the replaced address leaves no history entry
     window.addEventListener('hashchange', function () { CONFIRM = ''; draw(null); });
-    window.addEventListener('resize', function () {   // the columns laid out for the page's new width; a view whose drawing depends on its area is drawn again for the area it has now
-      layout(); fitPath();
-      var v = VIEWS[route().view];
-      if (v && v.after && DB.loaded() && viewSize() !== SIZE) draw(null);
+    window.addEventListener('resize', function () {   // the terminal sized for the window's new width (or closed under a phone's), then the page laid out for the area it has now
+      termSync(); drawRight(); relaid();
     });
-    window.addEventListener('message', heard);   // the web UI's offer
+    var tb = $('tbord'); if (tb) tb.addEventListener('pointerdown', termPress);   // the terminal's border: its drag
+    window.addEventListener('message', heard);   // the web UI's message
     document.addEventListener('change', function (ev) { var t = ev.target; if (t && t.id === 'projtool') pick(t.value); });   // the web UI's dropdown
     document.addEventListener('visibilitychange', shown);
     var PRESSED = null, RELEASED = null;   // where the latest press started and ended: the dimmed page closes the box only when it was pressed and released itself
@@ -646,6 +834,7 @@ var SHELL = (function () {
     document.addEventListener('keydown', keyed);
     draw(null);
     look();
+    probeTerminal();
   }
   document.addEventListener('DOMContentLoaded', boot);
 

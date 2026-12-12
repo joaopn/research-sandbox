@@ -1,0 +1,152 @@
+/* A terminal's look, the same on the two pages that draw one: the web UI's
+   terminal tabs (index.html loads this right after style.css) and the
+   terminal page a Research tab frames on its own address (terminal.html).
+   The rules up to the page's own section are the web UI's, moved here
+   unchanged; nothing in style.css competes with them. */
+
+/* Visual padding around xterm. Two interlocking concerns:
+   1. Padding on .terminal-instance breaks xterm-addon-fit, which measures
+      `parentElement.height` (border-box, includes padding) but subtracts
+      only the xterm element's own padding — so xterm over-estimates rows
+      and draws its last row outside the visible area, eating byobu.
+   2. xterm sizes its element to exactly rows × cellHeight, always ≤
+      available height; the row-rounding remainder would otherwise leave
+      empty frame below byobu, "comically hanging in mid air."
+   Solution: this inset wrapper has no padding (xterm-fit sees a clean
+   rectangle), uses flex column with justify-content: flex-end so the
+   row-rounding remainder is absorbed at the top, and uses a small bottom
+   inset so byobu sits a few px above the container's bottom edge. */
+.terminal-pad {
+    position: absolute;
+    inset: 2px 2px 4px;
+    /* Optional CLI width cap (Settings → CLI width): the cap lives HERE, not
+       on .terminal-instance — the column engine owns container geometry
+       (inline left/width percent rects), while this pad is engine-invisible
+       and is exactly what xterm-addon-fit measures, so a narrower pad reflows
+       terminal cols with no xterm configuration. Only ssh panes have a pad
+       (http panes are .http-instance with an iframe), so the cap is
+       CLI-scoped by construction. With left+right insets both set, max-width
+       over-constrains the box and the auto side margins split the remainder
+       equally — centered. Var unset ⇒ max-width: none ⇒ auto margins resolve
+       to 0: the off state leaves this rule byte-inert. */
+    max-width: var(--cli-max-width, none);
+    margin-left: auto;
+    margin-right: auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    /* xterm.element has an explicit pixel width = cols × cellWidth (always
+       ≤ pad width — the cellWidth remainder is up to ~one char wide). The
+       flex default `align-items: stretch` doesn't stretch an item with a
+       definite cross-size, so the item would otherwise pin to cross-start
+       (left) and dump the entire remainder on the right. Centering splits
+       it evenly so left/right padding reads as symmetric. */
+    align-items: center;
+    /* Touch: the pad's own finger scrolling (terminal.js installTouchScroll) must
+       be the ONLY vertical pan here. Without this the browser claims a slow
+       drag as a native page pan on its first sub-row move, after which every
+       later touchmove of that gesture is uncancelable — arrows still flow,
+       but Android Chrome pulls-to-refresh on a downward drag and shows/hides
+       the URL bar on an upward one. Pinch stays native (the handler resets on
+       a second finger), so zooming small text keeps working. */
+    touch-action: pinch-zoom;
+}
+
+/* xterm's viewport ships with `overflow-y: scroll` (always-visible track),
+   not `auto`. Hide it — mouse wheel + tmux/byobu's own scrollback keys
+   (Shift+PgUp etc.) still work without a visible track. xterm 6 keeps that
+   viewport element AND paints its own fading overlay scrollbar inside the
+   scrollable element; the second rule hides that one for the same reason
+   (touch scrolling of a plain shell's history goes through scrollLines, no
+   track needed). Neither rule changes the column count: the fit addon
+   reserves its scrollbar gutter either way. */
+.terminal-pad .xterm-viewport {
+    scrollbar-width: none;        /* Firefox */
+}
+.terminal-pad .xterm-viewport::-webkit-scrollbar {
+    display: none;                /* Chromium, Safari */
+}
+.terminal-pad .xterm-scrollable-element > .scrollbar {
+    display: none;                /* xterm 6 overlay scrollbar */
+}
+
+/* Search bar overlay */
+.search-bar {
+    position: absolute;
+    top: 8px;
+    right: 16px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+    z-index: 10;
+}
+.search-bar.hidden { display: none; }
+.search-bar input {
+    background: var(--bg-input);
+    color: var(--fg-base);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 4px 8px;
+    font-size: 13px;
+    font-family: inherit;
+    width: 220px;
+}
+.search-bar input:focus {
+    outline: none;
+    border-color: var(--bg-input-focus-border);
+}
+.search-bar .search-btn {
+    background: transparent;
+    color: var(--fg-muted);
+    border: none;
+    padding: 2px 6px;
+    cursor: pointer;
+    font-size: 14px;
+    border-radius: 3px;
+    line-height: 1;
+}
+.search-bar .search-btn:hover {
+    background: var(--border);
+    color: var(--fg-base);
+}
+
+/* ---- the terminal page (terminal.html, html[data-rs-terminal-page]) ----
+   One terminal filling the window. Everything below is scoped to that page,
+   so none of it reaches the web UI's page. */
+
+/* The web UI's page sets these on its root from the interface theme; this
+   page has no interface theme, so it takes the web UI stylesheet's own
+   built-in values (style.css :root) for the search bar, and xterm's own
+   default background until the settings bring the terminal palette's
+   (terminal.js writes --xterm-bg from the theme). */
+html[data-rs-terminal-page] {
+    --bg-card: #2a2a2a;
+    --bg-input: #1a1a1a;
+    --bg-input-focus-border: #6c9;
+    --fg-base: #e0e0e0;
+    --fg-muted: #aaa;
+    --border: #444;
+    --xterm-bg: #000;
+}
+/* The web UI's reset (style.css `*`), at the same zero specificity so the
+   xterm stylesheet's own rules keep winning as they do there. */
+:where(html[data-rs-terminal-page]) * { box-sizing: border-box; margin: 0; padding: 0; }
+html[data-rs-terminal-page],
+html[data-rs-terminal-page] body {
+    height: 100%;
+    overflow: hidden;
+}
+/* The body is the pad's positioned box (the pad is absolute, inset from it)
+   and paints the terminal palette's background around the pad, as the web
+   UI's ssh pane frame does (style.css .ssh-instance). */
+html[data-rs-terminal-page] body {
+    position: relative;
+    background: var(--xterm-bg);
+    color: var(--fg-base);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}

@@ -36,7 +36,7 @@ svg.tl-chart .tl-selbg{fill:var(--accbg)}
 .tl .tl-more{display:block;margin:10px auto}
 .tl>.empty{padding:14px 4px}
 /* a phone: the two drawings one above the other, each scaled to the width; a line takes two rows (its time and swatch, then its words, wrapped); the card under it uses the width */
-@media (max-width:640px){
+@container page (max-width:640px){
   .tview{padding:6px 8px 30px}
   .tl-charts{flex-direction:column;align-items:stretch;gap:8px}
   .tl-cw{flex:none}

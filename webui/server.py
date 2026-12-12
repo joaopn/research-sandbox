@@ -76,6 +76,15 @@ SESSION_TTL_SECONDS = 8 * 60 * 60
 # enumeration. 3s is the number /probe shipped with in W1; kept consistent.
 TCP_PROBE_TIMEOUT_SECONDS = 3.0
 
+# A terminal websocket (/ws and a Research tab's rs-terminal/socket): how long
+# the server waits for the browser's first `connect` message, and the
+# websocket heartbeat. Both are the values /ws has always used: the browser
+# sends `connect` as soon as the socket opens, so 10 s only ever runs out for
+# a client that will never send one; the 30 s ping keeps an idle terminal's
+# socket alive through proxies and notices a vanished browser.
+TERMINAL_CONNECT_WAIT_SECONDS = 10
+TERMINAL_WS_HEARTBEAT_SECONDS = 30
+
 # The web check of a detected app (STAGE_AUTO_PORTS) waits this long for the
 # first reply bytes after sending `HEAD /` (the connect itself keeps the probe
 # timeout above). Measured dev servers answer in milliseconds (busybox httpd and
@@ -135,6 +144,16 @@ RESPONSE_DROP_HEADERS = HOP_BY_HOP_HEADERS | frozenset({"x-frame-options"})
 # Single-process webui; no cross-process sharing needed. Stale entries get
 # garbage-collected lazily on lookup.
 SESSIONS: dict[str, dict] = {}
+
+# In-memory SSH sign-in per project: project → {"host", "port", "username",
+# "password", "fingerprint"}. Set where a project's tab session is minted with
+# a working sign-in (/session/<project> after its SSH check; the Research
+# page's /broker/research/session from the broker's `attach` answer, with no
+# fingerprint), dropped when the project is destroyed. It is what the terminal
+# on a Research tab's own address (rs-terminal/socket) signs in with, since the
+# browser holds no credentials on that address. Memory only: never written to
+# disk, never logged; a webui restart empties it together with SESSIONS.
+PROJECT_SSH: dict[str, dict] = {}
 
 # ---- per-editor browser-origin ports (origin isolation) -----------------
 #
@@ -226,6 +245,32 @@ TRACK_READER_SOCKET_NAME = "track.sock"
 # neither reads them, and the session cookies of every project on this host
 # would otherwise reach them.
 RESEARCH_DROP_HEADERS = HOP_BY_HOP_HEADERS | frozenset({"cookie"})
+
+# The terminal on a Research tab's own address: everything under this one
+# path prefix is answered by the webui itself, never by the viewer (whose
+# page files have nothing under it). The page and its scripts come from the
+# webui's own static folder through a FIXED table (a request path is never
+# joined to a folder); `socket` is the terminal's websocket.
+RS_TERMINAL_PREFIX = "rs-terminal"
+RS_TERMINAL_SOCKET = "socket"
+RS_TERMINAL_FILES = {
+    "": ("terminal.html", "text/html; charset=utf-8"),
+    "terminal.js": ("terminal.js", "application/javascript; charset=utf-8"),
+    "terminal.css": ("terminal.css", "text/css; charset=utf-8"),
+    "vendor/xterm.js": ("vendor/xterm.js", "application/javascript; charset=utf-8"),
+    "vendor/xterm.css": ("vendor/xterm.css", "text/css; charset=utf-8"),
+    "vendor/addon-fit.js": ("vendor/addon-fit.js", "application/javascript; charset=utf-8"),
+    "vendor/addon-web-links.js": ("vendor/addon-web-links.js",
+                                  "application/javascript; charset=utf-8"),
+    "vendor/addon-webgl.js": ("vendor/addon-webgl.js", "application/javascript; charset=utf-8"),
+    "vendor/addon-search.js": ("vendor/addon-search.js", "application/javascript; charset=utf-8"),
+}
+# What the Research tab's terminal says when the webui holds no sign-in for
+# the project (none minted since the webui started, or the project was
+# stopped when the Research page opened it). Reaches the browser verbatim.
+RS_TERMINAL_NO_SIGN_IN = (
+    "This terminal has no sign-in for the project yet. If the project is "
+    "stopped, start it; then open its Research tab again from the web UI.")
 
 # In-memory mirror of ORIGIN_PORTS_FILE: port(int) → {"project", "service"}.
 # Loaded once at startup; every mutation persists synchronously. The table
@@ -1070,6 +1115,22 @@ async def broker_research_session_handler(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": {"kind": "exhausted",
              "message": POOL_FULL_TEXT}}, status=200)
+    # The Research tab's terminal needs the project's SSH sign-in, which this
+    # mint has no browser credentials for: ask the broker's keyring (`attach`,
+    # what the sidebar's attach asks). A refusal (a stopped project, any
+    # failure) leaves the stored sign-in as it is, and the mint goes on as
+    # before. No fingerprint: the terminal's first sign-in pins the key.
+    status, reply = await _relay(request, "attach", {"name": project})
+    info = reply.get("result") if status == 200 and reply.get("ok") else None
+    if (isinstance(info, dict) and isinstance(info.get("host"), str)
+            and isinstance(info.get("port"), int)
+            and isinstance(info.get("username"), str)
+            and isinstance(info.get("password"), str) and info["password"]):
+        PROJECT_SSH[project] = {
+            "host": info["host"], "port": info["port"],
+            "username": info["username"], "password": info["password"],
+            "fingerprint": None,
+        }
     token = secrets.token_urlsafe(32)
     SESSIONS[token] = {
         "project": project,
@@ -1600,6 +1661,8 @@ async def _run_op(op_id: str, verb: str, args: dict,
         # Release the project's per-editor origin ports (the startup sweep
         # backstops CLI-side destroys that happen while the webui is down).
         _origin_ports_free(str(args.get("name", "")))
+        # Its stored SSH sign-in goes with it.
+        PROJECT_SSH.pop(str(args.get("name", "")), None)
         # A recreated same-name project starts with detection on and nothing
         # remembered (STAGE_AUTO_PORTS).
         _detection_forget(str(args.get("name", "")), release=False)
@@ -3170,11 +3233,12 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     if svc is None or svc.get("kind") != "ssh":
         return web.Response(status=404, text=f"unknown ssh service {service_id!r}")
 
-    ws = web.WebSocketResponse(heartbeat=30)
+    ws = web.WebSocketResponse(heartbeat=TERMINAL_WS_HEARTBEAT_SECONDS)
     await ws.prepare(request)
 
     try:
-        first = await asyncio.wait_for(ws.receive(), timeout=10)
+        first = await asyncio.wait_for(ws.receive(),
+                                       timeout=TERMINAL_CONNECT_WAIT_SECONDS)
     except asyncio.TimeoutError:
         await ws.close()
         return ws
@@ -3209,7 +3273,28 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
         await ws.close()
         return ws
 
-    validator = HostKeyValidator(expected_fp)
+    await _ssh_bridge(ws, host=host, port=port, username=username,
+                      password=password, fingerprint=expected_fp,
+                      command=svc["command"], rows=rows, cols=cols)
+    return ws
+
+
+async def _ssh_bridge(ws: web.WebSocketResponse, *, host: str, port: int,
+                      username: str, password: str, fingerprint: str | None,
+                      command: str, rows: int, cols: int,
+                      on_connected=None) -> None:
+    """Run one terminal over an already-open browser websocket: SSH to
+    host:port with the password, checking the host key against `fingerprint`
+    (None = accept the key the server shows), then run `command` in a pty of
+    rows x cols and pump bytes both ways until either side ends. The browser
+    is told the outcome first, as one JSON message: `connected` (with the
+    key's fingerprint), `fingerprint_mismatch` (with the key it got),
+    `auth_failed`, or `error` (with `msg`). After `connected`, binary frames
+    carry the terminal both ways and a text `{"type":"resize",rows,cols}`
+    from the browser resizes it. `on_connected(fingerprint)`, when given, is
+    called once the sign-in succeeded, before any byte is pumped. The socket
+    is closed on return."""
+    validator = HostKeyValidator(fingerprint)
 
     try:
         conn = await asyncssh.connect(
@@ -3224,25 +3309,27 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
         await ws.send_json({"type": "fingerprint_mismatch",
                             "actual": validator.actual_fp})
         await ws.close()
-        return ws
+        return
     except asyncssh.PermissionDenied:
         await ws.send_json({"type": "auth_failed"})
         await ws.close()
-        return ws
+        return
     except Exception as e:
         log.warning(f"SSH connect to {host}:{port} failed: {e}")
         await ws.send_json({"type": "error", "msg": f"connect failed: {e}"})
         await ws.close()
-        return ws
+        return
 
     await ws.send_json({"type": "connected", "fingerprint": validator.actual_fp})
+    if on_connected is not None:
+        on_connected(validator.actual_fp)
 
     try:
         async with conn:
             proc = await conn.create_process(
                 term_type="xterm-256color",
                 term_size=(cols, rows),
-                command=svc["command"],
+                command=command,
                 encoding=None,
             )
 
@@ -3284,8 +3371,6 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     finally:
         if not ws.closed:
             await ws.close()
-
-    return ws
 
 
 async def tcp_probe(host: str, port: int,
@@ -4511,6 +4596,12 @@ async def session_handler(request: web.Request) -> web.Response:
         log.warning(f"/session/{project}: SSH connect failed: {e}")
         return web.json_response({"type": "error", "msg": str(e)}, status=502)
 
+    # The sign-in that just worked is what this project's Research tab
+    # terminal uses (rs-terminal/socket), pinned to the key it showed.
+    PROJECT_SSH[project] = {
+        "host": host, "port": port, "username": username,
+        "password": password, "fingerprint": validator.actual_fp,
+    }
     token = secrets.token_urlsafe(32)
     SESSIONS[token] = {
         "project": project,
@@ -4979,6 +5070,116 @@ async def passthrough_conn_handler(reader: asyncio.StreamReader,
                          _pt_pump(up_reader, writer))
 
 
+async def _research_terminal(request: web.Request, project: str,
+                             tail: str) -> web.StreamResponse:
+    """`rs-terminal…` on a Research tab's address (the cookie gate already
+    ran): the terminal page and its files from the webui's static folder,
+    looked up in the fixed RS_TERMINAL_FILES table, or the terminal's
+    websocket at `rs-terminal/socket`. Anything else under the prefix is a
+    404; it never reaches the viewer."""
+    if tail == RS_TERMINAL_PREFIX:
+        return web.Response(status=302,
+                            headers={"Location": f"/{RS_TERMINAL_PREFIX}/"})
+    rest = tail[len(RS_TERMINAL_PREFIX) + 1:]
+    if rest == RS_TERMINAL_SOCKET:
+        if request.headers.get("Upgrade", "").lower() != "websocket":
+            return web.Response(status=400, text="websocket required")
+        return await _research_terminal_socket(request, project)
+    entry = RS_TERMINAL_FILES.get(rest)
+    if entry is None:
+        return web.Response(status=404, text="not found")
+    if request.method != "GET":
+        return web.Response(status=405, text="method not allowed",
+                            headers={"Allow": "GET"})
+    name, content_type = entry
+    path = STATIC_DIR / name
+    # FileResponse 500s on a missing file (aiohttp 3.9.5 lets the stat error
+    # out of prepare), so look first: a file not in this image is a 404.
+    try:
+        st = path.stat()
+    except OSError:
+        return web.Response(status=404, text="not found")
+    if not stat.S_ISREG(st.st_mode):
+        return web.Response(status=404, text="not found")
+    return web.FileResponse(path, headers={"Content-Type": content_type,
+                                           "Cache-Control": "no-cache"})
+
+
+async def _research_terminal_socket(request: web.Request,
+                                    project: str) -> web.StreamResponse:
+    """The Research tab's terminal: the Terminal tab's own session (the
+    supervisor's command, which joins the project's byobu session) over the
+    SSH sign-in the webui stored for the project (PROJECT_SSH); the browser
+    on this address sends no credentials.
+
+    Admitted only from a page on this very address (Origin is exactly
+    https://<the Host header>): the session cookie is host-keyed and
+    port-blind, so a page on any other port of this host would send it too,
+    and a websocket has no CORS to stop it.
+
+    Protocol: the browser's first message is `{"type":"connect","rows":N,
+    "cols":N}`. With no stored sign-in the answer is `{"type":"error","msg":
+    RS_TERMINAL_NO_SIGN_IN}` and the socket closes; otherwise the rest is
+    /ws's (_ssh_bridge). A sign-in stored without a fingerprint pins the key
+    the first successful connect shows."""
+    if request.headers.get("Origin", "") != "https://" + request.host:
+        return web.Response(status=403, text="Origin rejected")
+
+    ws = web.WebSocketResponse(heartbeat=TERMINAL_WS_HEARTBEAT_SECONDS)
+    await ws.prepare(request)
+
+    try:
+        first = await asyncio.wait_for(ws.receive(),
+                                       timeout=TERMINAL_CONNECT_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        await ws.close()
+        return ws
+
+    if first.type != WSMsgType.TEXT:
+        await ws.send_json({"type": "error", "msg": "expected JSON connect message"})
+        await ws.close()
+        return ws
+
+    try:
+        connect = json.loads(first.data)
+    except json.JSONDecodeError:
+        await ws.send_json({"type": "error", "msg": "invalid JSON"})
+        await ws.close()
+        return ws
+
+    if not isinstance(connect, dict) or connect.get("type") != "connect":
+        await ws.send_json({"type": "error", "msg": "first message must be type=connect"})
+        await ws.close()
+        return ws
+
+    try:
+        rows = int(connect.get("rows", 24))
+        cols = int(connect.get("cols", 80))
+    except (TypeError, ValueError):
+        await ws.send_json({"type": "error", "msg": "rows and cols must be numbers"})
+        await ws.close()
+        return ws
+
+    creds = PROJECT_SSH.get(project)
+    if creds is None:
+        await ws.send_json({"type": "error", "msg": RS_TERMINAL_NO_SIGN_IN})
+        await ws.close()
+        return ws
+
+    def pin(actual_fp: str | None) -> None:
+        # Only the entry this connect used, and only while it has no key yet:
+        # a newer sign-in stored meanwhile keeps its own.
+        if PROJECT_SSH.get(project) is creds and creds.get("fingerprint") is None:
+            creds["fingerprint"] = actual_fp
+
+    await _ssh_bridge(ws, host=creds["host"], port=creds["port"],
+                      username=creds["username"], password=creds["password"],
+                      fingerprint=creds["fingerprint"],
+                      command=services.SERVICES["supervisor"]["command"],
+                      rows=rows, cols=cols, on_connected=pin)
+    return ws
+
+
 async def origin_proxy_handler(request: web.Request) -> web.StreamResponse:
     """Catch-all for the per-editor origin ports (ORIGIN_PORT_LO..HI): resolve
     WHICH container this port serves from the allocation table, gate on the
@@ -5018,8 +5219,12 @@ async def origin_proxy_handler(request: web.Request) -> web.StreamResponse:
     elif service_id == RESEARCH_SERVICE_ID:
         # A project's Research tab: its page's files from the shared viewer,
         # its reads and calls from the project, or from its stopped record's
-        # reader (_proxy_research). Nothing here asks the broker.
-        return await _proxy_research(request, project, request.match_info.get("tail", ""))
+        # reader (_proxy_research). Nothing here asks the broker. The one
+        # path prefix the webui answers itself is the tab's own terminal.
+        tail = request.match_info.get("tail", "")
+        if tail == RS_TERMINAL_PREFIX or tail.startswith(RS_TERMINAL_PREFIX + "/"):
+            return await _research_terminal(request, project, tail)
+        return await _proxy_research(request, project, tail)
     else:
         upstream_port = _resolve_origin_upstream_port(project, service_id)
         if upstream_port is None:

@@ -33,6 +33,10 @@ COPY server.py services.py ./
 COPY static/index.html static/
 COPY static/app.js static/
 COPY static/style.css static/
+# The terminal page a Research tab frames on its own address (rs-terminal/).
+COPY static/terminal.html static/
+COPY static/terminal.js static/
+COPY static/terminal.css static/
 
 # Per-workflow Explain docs (STAGE_WORKFLOW_EXPLAIN): render webui/explain/*.md
 # (+ inline interactive SVG) into static HTML at build. Pure-Python (Python-

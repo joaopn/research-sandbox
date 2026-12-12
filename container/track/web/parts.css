@@ -25,7 +25,7 @@
 /* the dot of what needs the user (the mock's), before a name */
 .tree .nd{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--need);margin-right:5px;vertical-align:1px}
 /* a phone (the page's breakpoint, shell.css): the tree is folded behind its button, as the filters are behind theirs */
-@media (max-width:640px){
+@container page (max-width:640px){
   .pbtn{display:block}
   .ptree:not(.shown) .tree{display:none}
 }
