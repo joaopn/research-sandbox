@@ -5715,8 +5715,12 @@ async function mgmtMeasureSizes(fill, btn, onData) {
 // label by workflow, not the derived flavour, so a docker `sandbox` box reads
 // "sandbox" instead of mislabelling as "research" (substrate stays hidden, Q7).
 // Legacy markers without a workflow fall back to the flavour string server-side.
+// The research colour goes to every workflow of the New Project window's Research
+// section (the manifests' `group: "research"`); the rail reads only the project
+// record, which names the workflow but not its group, so the set is named here.
+const RESEARCH_WORKFLOWS = new Set(["research", "lab", "researcher", "companion"]);
 function setTypeBadge(elm, label) {
-    const cls = label === "research" ? " type-research"
+    const cls = RESEARCH_WORKFLOWS.has(label) ? " type-research"
         : (label === "sandbox-dind" || label === "sandbox") ? " type-sandbox"
         : label ? " type-box" : "";
     elm.className = "type-badge" + cls;
