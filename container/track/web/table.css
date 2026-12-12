@@ -23,7 +23,7 @@ table.tb-items td{padding:3px 6px;border-bottom:1px solid var(--line);white-spac
 table.tb-items tr.tb-optr>td{white-space:normal;overflow:visible;padding:0 6px;background:var(--bg);color:var(--ink);font-size:13px}
 .rw-op{margin:2px 0 8px 18px;padding:10px 14px;border-left:2px solid var(--acc);background:var(--card);border-radius:0 6px 6px 0;max-width:760px}
 .tb .tb-more{display:block;margin:10px auto}
-/* a narrow page area: the table keeps the name, the state or standing and the day; the rest is in the opened card */
+/* a narrow area for the page's columns (shell.css): the table keeps the name, the state or standing and the day; the rest is in the opened card */
 @container page (max-width:900px){
   .tb-c-pkg,.tb-c-q,.tb-c-by,.tb-c-parent,.tb-c-asked,.tb-c-session,.tb-c-on,.tb-c-kind,.tb-c-level,.tb-c-size,.tb-c-n{display:none}
   /* with columns left out, the fixed layout would still keep their room: the name takes what the others leave */

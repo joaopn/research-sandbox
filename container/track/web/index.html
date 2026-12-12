@@ -12,10 +12,8 @@
 <link rel="stylesheet" href="needs.css">
 </head>
 <body>
-<!-- the page and, at its right, the project's terminal (shell.js): the page area holds everything the page draws; the
-     border and the terminal's pane show only while the terminal is open, and the terminal's frame is made in the pane
-     when it opens and removed when it closes. No draw of the page rewrites any of these four. -->
-<div class="split" id="split"><div class="page" id="page"><div id="app"></div></div><div class="tbord" id="tbord" hidden></div><div class="term" id="term" hidden></div></div>
+<!-- the page: the size container its bar's width rules ask (shell.css); shell.js writes its frame into #app -->
+<div class="page" id="page"><div id="app"></div></div>
 <script src="content.js"></script>
 <script src="data.js"></script>
 <script src="shell.js"></script>

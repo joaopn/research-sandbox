@@ -1,29 +1,32 @@
 /* shell.css: the page's layout. The top bar holds the logo and the tabs (the largest text in it, the current one
    marked by a bar under it), and at its right the web UI's dropdown of its lab projects when it offers it, the Terminal button when the terminal is offered, the project's state ("Running", "Stopped") and the two doors ("Needs you", "Waiting"); the path is on a thin line of its own directly under them, its first word under the
-   first tab's word; the status line under the bar shows only when there is something to say; under it the left
-   column and the area where a view draws, which scrolls on its own, and the pane at the right while a view gives
-   one; over the page, the box a view gives, on a dimmed page. At the right of all of it, the whole height of the
-   window, the project's terminal while it is open, with its border. */
+   first tab's word; the status line under the bar shows only when there is something to say; under it the row of
+   the columns: the left column and the area where a view draws, which scrolls on its own, the pane at the right while
+   a view gives one, and at the far right of the row, its whole height, the project's terminal while it is open, with
+   its border; over the page, the box a view gives, on a dimmed page. */
 html,body{height:100%}
 body{height:100vh;overflow:hidden}
-/* The page area and the terminal side by side (index.html). The page area is the container every width rule of the
-   page asks (@container page, here and in each view's sheet; shell.js's pageWidth reads the same width), so the page
-   lays itself out for the width it has, the terminal open or not; with the terminal closed it is the window's width
-   and every rule reads as it did on the window. It is also what the box over the page dims and centres in (layout
-   containment makes it the box's frame), so the terminal stays usable while a box is open. */
-.split{display:flex;height:100%}
-.page{flex:1 1 0;min-width:0;display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-columns:minmax(0,1fr);container:page/inline-size;contain:layout}
+/* The page (index.html): the bar, the status line and the row of the columns, one above the other. It is a size
+   container named page: the bar's, the status line's and the box's width rules ask it (@container page); it is the
+   window's width, the terminal open or not, so they read as they did on the window. */
+.page{height:100%;display:grid;grid-template-rows:auto auto minmax(0,1fr);grid-template-columns:minmax(0,1fr);container:page/inline-size}
 #app{display:contents}
+/* The row under the status line (shell.js's skeleton): the columns' area, then the terminal's border and pane at its
+   far right. The columns' area is a size container named page too, the nearer one for everything inside the columns:
+   their width rules (here and in each view's sheet) ask the width the columns have, the terminal left out
+   (shell.js's pageWidth reads the same width); with the terminal closed it is the page's width. */
+.crow{display:flex;min-width:0;min-height:0}
+.carea{flex:1 1 0;min-width:0;display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr);container:page/inline-size}
 /* The terminal's pane (its width set by shell.js) and its border: dragged sideways it sets the terminal's width (6 px
-   to grab, wholly at the right of the line, over the terminal's own inset: the page's scroll bars at the left of the
+   to grab, wholly at the right of the line, over the terminal's own inset: the columns' scroll bars at the left of the
    line stay free to grab). While it is dragged the terminal's frame takes no pointer. */
 .term{flex:none;box-sizing:border-box;min-width:0;border-left:1px solid var(--line2);background:var(--card)}
 .term iframe{display:block;width:100%;height:100%;border:0}
 .tbord{flex:none;width:0;position:relative;z-index:7}
 .tbord::before{content:"";position:absolute;top:0;bottom:0;left:0;width:6px;cursor:col-resize;touch-action:none}
-.tbord:hover::before,.split.dragging .tbord::before{background:linear-gradient(to right,var(--acc) 2px,transparent 2px);opacity:.5}
-.split.dragging{cursor:col-resize;user-select:none;-webkit-user-select:none}
-.split.dragging .term iframe{pointer-events:none}
+.tbord:hover::before,.crow.dragging .tbord::before{background:linear-gradient(to right,var(--acc) 2px,transparent 2px);opacity:.5}
+.crow.dragging{cursor:col-resize;user-select:none;-webkit-user-select:none}
+.crow.dragging .term iframe{pointer-events:none}
 .bar{display:flex;flex-wrap:wrap;align-items:stretch;padding:0 12px 0 8px;border-bottom:1px solid var(--line2);background:var(--card);min-width:0}
 .bar .logo{display:flex;align-items:center;flex:none;height:46px;margin-right:12px;border-radius:8px}
 .bar .logo img{display:block;width:36px;height:36px}
@@ -58,7 +61,7 @@ body{height:100vh;overflow:hidden}
 /* first in the right group, the web UI's dropdown of its lab projects (its Research page offers it): drawn as the
    doors are, as tall as they are (the body's line, 1.45, and 1px of padding and of border above and below); a long
    name is cut short inside it, so the doors stay in the bar: at most 260 px (a name of about 25 characters with its
-   state, as wide as the two doors together) and 40 % of the page area (the rest keeps the state and the doors beside it) */
+   state, as wide as the two doors together) and 40 % of the page (the rest keeps the state and the doors beside it) */
 .bproj{box-sizing:border-box;height:calc(1.45em + 4px);min-width:0;max-width:min(260px,40cqw);padding:0 8px;border:1px solid var(--line2);border-radius:12px;color:var(--ink);background:var(--card);font:inherit;text-overflow:ellipsis;cursor:pointer}
 .bproj:hover,.bproj:focus-visible{border-color:var(--acc)}
 /* 59 px: the logo (36), its margin (12) and the tab's own padding (11), so the path's first word sits under the
@@ -128,10 +131,11 @@ body{height:100vh;overflow:hidden}
 .cols.haspane.narrow.hidepane .cb-p .chide{left:50%;top:-8px}   /* wholly above the foot of the view area */
 .cols.haspane.narrow .cb-l .chide{top:35vh}   /* the left border's button at the middle of the view area, not of the page under it */
 .cols.haspane.narrow.hidepane .cb-l .chide{top:50%}
-/* The box over the page: the dimmed page around it closes it (a click on the page itself, not inside the box). */
+/* The box over the page: the dimmed page around it closes it (a click on the page itself, not inside the box). It
+   covers the whole window, the terminal included, as the rest of the page. */
 .ovl{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(24,26,30,.2);z-index:50;display:flex;align-items:center;justify-content:center}
 @media (prefers-color-scheme:dark){ .ovl{background:rgba(0,0,0,.45)} }
-/* The box itself (the mock's sizes): 860 px wide, at most 92 % of a narrower page area, at most 86 % of the window's height;
+/* The box itself (the mock's sizes): 860 px wide, at most 92 % of a narrower page, at most 86 % of the window's height;
    a header with its × at the top right (the × stays in place over the header's 44 px of right padding), the content
    under it in a scroller of its own (.cbb). A full chat (.cb-chat) takes those 86 % whether or not its record fills
    them, so that its frame does not move when the record is read again or grows (the mock's box took only what its
@@ -147,7 +151,9 @@ body{height:100vh;overflow:hidden}
 .fx{position:absolute;right:6px;top:6px;border:0;font-size:18px;line-height:1;color:var(--mute);padding:2px 7px;z-index:2}
 .fx:hover{color:var(--acc)}
 /* A phone: beside the 208 px column the view would keep under 432 px, too little for a line of a list. The column
-   goes above the view, and away while it is empty; the path starts at the bar's edge. */
+   goes above the view, and away while it is empty; the path starts at the bar's edge. Each rule asks its nearest
+   container named page: what is inside the columns asks the columns' area (stacked when the columns are this narrow,
+   the terminal beside them or not), the bar, the status line and the box ask the page. */
 @container page (max-width:640px){
   .cols{display:flex;flex-direction:column}
   .cb-l,.cols.haspane .cb-p{display:none}   /* no border on a phone, nor the pane's bar: everything is stacked and nothing hides */

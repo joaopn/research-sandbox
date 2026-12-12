@@ -104,9 +104,11 @@
    same for every record, so that key is the address's, not the record's. null says the web UI is on a phone: then
    the page offers no terminal.
 
-   The project's terminal. The page shows the project's terminal itself, at the right of everything it draws (the bar
-   included), the whole height of the window, with a border between the two that a drag moves; the page goes on in
-   the narrower area, laid out for the width it has there (pageWidth, below). The terminal is the web UI's own
+   The project's terminal. The page shows the project's terminal itself, inside its own frame: under the bar and the
+   status line (which keep the page's whole width), in the row of the columns, at its far right after the pane (or
+   where the pane would be: hidden, absent, or under the view area), the whole height of that row, with a border
+   between the columns and the terminal that a drag moves. The columns go on in the narrower area, laid out for the
+   width they have there (pageWidth, below); the bar is laid out for the page's width. The terminal is the web UI's own
    terminal page, served by the web UI on the page's own address (TERM_ADDR), joined to the project's terminal session.
    It is offered when that address answers (asked once, at the start: a page loaded straight from the project's
    service has none), the window is wider than a phone's (PHONE_PAGE) and the web UI did not say it is on a phone.
@@ -116,7 +118,7 @@
    terminal (the cursor goes into it) or closes it. The terminal's frame is made when it opens and removed when it
    closes, which ends this page's connection and never the session; while the project is stopped, or the terminal is
    not offered, the terminal is closed, and what the browser keeps of it is left as it was, so it comes back when it
-   can. Whether it is open and its share of the window's width are kept in this browser's storage per record
+   can. Whether it is open and its share of the row's width are kept in this browser's storage per record
    (TERM_KEY). After a press of Open session that the service did (below), the page opens the terminal if it is
    closed (never closes it) and puts the cursor in it.
 
@@ -171,8 +173,9 @@ var SHELL = (function () {
      The defaults, as shell.css sets them (--left, --pane on .cols): 208 and 460 px (the mock's), 250 and 620 px on a
      page at least 1700 px wide. They apply while the user has set nothing; a width set wins over both. */
   var LEFT_DEFAULT = 208, PANE_DEFAULT = 460, WIDE_PAGE = 1700, LEFT_WIDE = 250, PANE_WIDE = 620;
-  /* shell.css's phone rule: a page area at most this wide has everything stacked; there are no borders, and nothing kept
-     applies. A window at most this wide offers no terminal. */
+  /* shell.css's phone rule: a columns' area at most this wide has everything stacked; there are no borders, and nothing
+     kept applies (the bar takes its phone look from the page's own width). A window at most this wide offers no
+     terminal. */
   var PHONE_PAGE = 640;
   /* The least width the view area is given beside the pane: a row of three top-down boxes of the Graph (3 x 116 and two
      gaps of 8), with the trunk of wrapped rows (14) and the drawing's margins. The pane goes under the view area when
@@ -203,16 +206,17 @@ var SHELL = (function () {
   var TERM_ADDR = 'rs-terminal/';
   /* where the web UI's terminal settings are written for the terminal page to read (it reads this very key) */
   var TERM_SETTINGS_KEY = 'rs-terminal-settings';
-  /* Where this browser keeps the terminal's state ({open, share}: open or closed, and its share of the window's width),
-     per record: the key ends with the project scope's id (DB.root()), as the columns' does. */
+  /* Where this browser keeps the terminal's state ({open, share}: open or closed, and its share of the row's width: the
+     row under the bar that holds the columns and the terminal), per record: the key ends with the project scope's id
+     (DB.root()), as the columns' does. */
   var TERM_KEY = 'research-terminal';
-  /* The terminal's share of the window's width until its border is dragged: half and half, neither side favoured, as
+  /* The terminal's share of the row's width until its border is dragged: half and half, neither side favoured, as
      the web UI's split of the Research tab was. */
   var TERM_SHARE = 0.5;
   /* The terminal's least width: 40 columns (half of the classic 80: a prompt and a line of output still read) at the
      web UI's default font of 13 px, a column about 7.8 px wide (312 px), with the 4 px the terminal page's pad keeps
-     around it and the 14 px the terminal keeps for its scroll bar. When the window cannot give both this and the
-     page's least width (pageLeast), the terminal keeps this and the page lays itself out in what is left. */
+     around it and the 14 px the terminal keeps for its scroll bar. When the row cannot give both this and the
+     columns' least width (pageLeast), the terminal keeps this and the columns lay themselves out in what is left. */
   var TERM_MIN = 330;
   /* the title of the Terminal button while the project is stopped */
   var TERM_STOPPED = 'The project is stopped: its terminal opens when it runs.';
@@ -234,13 +238,20 @@ var SHELL = (function () {
   /* ---------- drawing: a region is rewritten only when its HTML changed, so what is being read keeps its scroll ---------- */
   function $(id) { return document.getElementById(id); }
   function set(id, h) { var e = $(id); if (e && SHOWN[id] !== h) { e.innerHTML = h; SHOWN[id] = h; } return e; }
+  /* The page's frame, written once at the start: the bar, the status line, then the row of the columns (crow): the
+     columns' area (carea, the width the columns and every view's width rule ask, the terminal left out) holding the
+     columns, then the terminal's border and pane, at the row's far right (shown while the terminal is open; its frame
+     is made in the pane when it opens), then the box's place. A draw replaces only the insides of the regions, so the
+     terminal's frame is never moved (a moved frame loads again). */
   function skeleton() {
     return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="logo.svg" alt="" width="36" height="36"></a>' +
       '<nav class="tabs" id="tabs" aria-label="Views"></nav><div class="bdoors" id="doors"><span class="bsub" id="bpick"></span><span class="bsub" id="bright"></span></div><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
       '<div class="status" id="status" role="status"></div>' +
+      '<div class="crow" id="crow"><div class="carea" id="carea">' +
       '<div class="cols" id="cols"><nav class="left" id="side" aria-label="' + SIDE_LABEL + '"></nav><div class="cbord cb-l" id="lbord" data-border="left"></div>' +
       '<main class="mid"><div class="tabview" id="view"></div></main><div class="cbord cb-p" id="pbord" data-border="pane"></div>' +
-      '<aside class="pane" id="pane" aria-label="What is selected"></aside></div><div id="box"></div>';
+      '<aside class="pane" id="pane" aria-label="What is selected"></aside></div></div>' +
+      '<div class="tbord" id="tbord" hidden></div><div class="term" id="term" hidden></div></div><div id="box"></div>';
   }
   /* the size of the view area, as 'width x height' ('' before it is laid out): a view with an after hook is drawn
      again when it changes */
@@ -286,7 +297,7 @@ var SHELL = (function () {
     else if (!v) out = { main: '<p class="empty">There is nothing at this address. <a href="#' + esc(home()) + '">Home</a></p>', side: '', steps: [] };
     else { LASTADDR[r.view] = r.address; out = v.draw(r, changed || null); }
     set('tabs', tabsHTML(r));
-    termSync();   // the terminal opened or closed with what this draw follows (the record read, the project stopped): before the layout, which measures the page area
+    termSync();   // the terminal opened or closed with what this draw follows (the record read, the project stopped): before the layout, which measures the columns' area
     DOOR = out.door || ''; drawRight();
     set('status', esc(statusLine()));
     var hadPane = !!SHOWN.pane;
@@ -326,11 +337,13 @@ var SHELL = (function () {
   }
   function keep() { if (PREFS_FOR) store(PREFS_FOR, JSON.stringify(PREFS)); }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-  /* The width of the window, and of the page area (#page, which holds #app: the window less the terminal while it is
-     open). The page's own layout reads the page area, as shell.css's @container page rules do; before the page area is
-     laid out, the window's. 0: not known. */
+  /* The width of the window; of the row under the bar that holds the columns and the terminal (#crow: the page's
+     width); and of the columns' area (#carea: the row less the terminal while it is open). The columns' layout reads
+     the columns' area, as the @container page rules inside it do (shell.css); before it is laid out, the window's.
+     0: not known. */
   function windowWidth() { return typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 0; }
-  function pageWidth() { var e = $('page'); return e && e.clientWidth > 0 ? e.clientWidth : windowWidth(); }
+  function rowWidth() { var e = $('crow'); return e && e.clientWidth > 0 ? e.clientWidth : windowWidth(); }
+  function pageWidth() { var e = $('carea'); return e && e.clientWidth > 0 ? e.clientWidth : windowWidth(); }
   function isPhone() { var w = pageWidth(); return w > 0 && w <= PHONE_PAGE; }
   /* the two widths that apply now: the ones set, clamped again; else the defaults for this page's width */
   function widths() {
@@ -444,12 +457,13 @@ var SHELL = (function () {
   function termOffered() { return TERM_FOUND === true && !TERM_PHONE && windowWidth() > PHONE_PAGE; }
   /* the terminal is open now: offered, the record read, the project running, and kept open */
   function termOpen() { return termOffered() && DB.loaded() && live() && termPrefs().open; }
-  /* The page area's least width beside the terminal: more than a phone's (the terminal is never offered on a phone, so
-     the page beside it never becomes one) and more than VIEW_MIN beside the left column (VIEW_MIN itself is narrow, as
-     a drag of a column's border leaves it). Outside a drag the left column is taken as set, else its default: a page
-     this narrow is far under WIDE_PAGE, where the wider default starts. withPane (a drag of the terminal's border, as
-     things stand at its press): the columns as they are, and the pane too while it sits beside the view area, so a drag
-     never brings the narrow layout on; a narrower window, or the terminal opening, may, as a narrower page does. */
+  /* The columns' least width beside the terminal: more than a phone's (the terminal is never offered on a phone, so
+     the columns beside it never stack as on one) and more than VIEW_MIN beside the left column (VIEW_MIN itself is
+     narrow, as a drag of a column's border leaves it). Outside a drag the left column is taken as set, else its
+     default: columns this narrow are far under WIDE_PAGE, where the wider default starts. withPane (a drag of the
+     terminal's border, as things stand at its press): the columns as they are, and the pane too while it sits beside
+     the view area, so a drag never brings the narrow layout on; a narrower window, or the terminal opening, may, as a
+     narrower page does. */
   function pageLeast(withPane) {
     var p = prefs(), left, pane = 0;
     if (withPane) {
@@ -458,11 +472,11 @@ var SHELL = (function () {
     } else left = p.hideLeft ? 0 : p.left !== null ? clamp(p.left, LEFT_MIN, LEFT_MAX) : LEFT_DEFAULT;
     return Math.max(PHONE_PAGE + 1, left + pane + VIEW_MIN + 1);
   }
-  /* the terminal's width now: its share of the window, leaving the page its least width, never under TERM_MIN */
-  function termWidth() { var W = windowWidth(); return Math.round(Math.max(TERM_MIN, Math.min(termPrefs().share * W, W - pageLeast(false)))); }
+  /* the terminal's width now: its share of the row, leaving the columns their least width, never under TERM_MIN */
+  function termWidth() { var W = rowWidth(); return Math.round(Math.max(TERM_MIN, Math.min(termPrefs().share * W, W - pageLeast(false)))); }
   /* The terminal's pane as it should be now: its frame made or removed, its width set; true when the pane opened,
-     closed or changed width (the page area changed: the caller lays the page out again, unless it is draw itself, which
-     lays it out after this). */
+     closed or changed width (the columns' area changed: the caller lays the columns out again, unless it is draw
+     itself, which lays them out after this). */
   function termSync() {
     var pane = $('term'), bord = $('tbord'); if (!pane || !bord) return false;
     var on = termOpen(), changed = false;
@@ -480,7 +494,7 @@ var SHELL = (function () {
     if (on && !TDRAG) { var w = termWidth(); if (w !== TERM_W) { TERM_W = w; pane.style.setProperty('width', w + 'px'); changed = true; } }
     return changed;
   }
-  /* the page laid out again for its area as it is now (a window resize, the terminal opened, closed or its border
+  /* the page laid out again for the areas it has now (a window resize, the terminal opened, closed or its border
      released): the columns, the path, and a view whose drawing depends on its area drawn again */
   function relaid() {
     layout(); fitPath();
@@ -504,16 +518,16 @@ var SHELL = (function () {
     termFocus();
   }
   /* A drag of the terminal's border (pointer capture): it moves only the pane's width, between TERM_MIN and the width
-     that leaves the page area its least (pageLeast, with the pane as things stand at the press), never less than where
-     the drag starts; the frame takes no pointer meanwhile (the class dragging). On release the share is kept and the
-     page laid out again; a lost capture or a cancel ends it the same way. */
+     that leaves the columns their least (pageLeast, with the pane as things stand at the press), never less than where
+     the drag starts; the frame takes no pointer meanwhile (the class dragging on the row). On release the share of
+     the row is kept and the columns laid out again; a lost capture or a cancel ends it the same way. */
   function termPress(ev) {
     var bord = $('tbord');
     if (ev.button !== 0 || TDRAG || !FRAME || !bord) return;
-    var W = windowWidth(), from = TERM_W;
+    var W = rowWidth(), from = TERM_W;
     TDRAG = { id: ev.pointerId, x: ev.clientX, from: from, w: from, W: W, hi: Math.max(W - pageLeast(true), from), el: bord };
     if (ev.preventDefault) ev.preventDefault();   // no text selection starts from the border
-    var split = $('split'); if (split) split.classList.add('dragging');
+    var row = $('crow'); if (row) row.classList.add('dragging');
     bord.addEventListener('pointermove', termMove);
     bord.addEventListener('pointerup', termDragEnd);
     bord.addEventListener('pointercancel', termDragEnd);
@@ -538,7 +552,7 @@ var SHELL = (function () {
     bord.removeEventListener('pointercancel', termDragEnd);
     TDRAG = null;
     try { bord.releasePointerCapture(d.id); } catch (e) { /* not captured */ }
-    var split = $('split'); if (split) split.classList.remove('dragging');
+    var row = $('crow'); if (row) row.classList.remove('dragging');
     if (!ev || d.w === d.from || !(d.W > 0)) return;
     var p = termPrefs(); p.share = d.w / d.W; termKeep();
     termSync(); relaid();
@@ -808,7 +822,7 @@ var SHELL = (function () {
     $('app').innerHTML = skeleton();
     if (!address() && home()) location.replace('#' + home());   // the page opens on the first tab; the replaced address leaves no history entry
     window.addEventListener('hashchange', function () { CONFIRM = ''; draw(null); });
-    window.addEventListener('resize', function () {   // the terminal sized for the window's new width (or closed under a phone's), then the page laid out for the area it has now
+    window.addEventListener('resize', function () {   // the terminal sized for the row's new width (or closed under a phone's window), then the page laid out for the areas it has now
       termSync(); drawRight(); relaid();
     });
     var tb = $('tbord'); if (tb) tb.addEventListener('pointerdown', termPress);   // the terminal's border: its drag
