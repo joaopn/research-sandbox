@@ -1269,10 +1269,17 @@ def _require_planning(ctx, what):
 
 def _runtime_words(row):
     """A session by its runtime and the id its runtime gave it: 'claude session <id>'; a session the import recorded,
-    which no id names, by the project it was imported from."""
+    which no id names, by the project it was imported from; a row no runtime runs by who it is: the user, the import's
+    own row as 'the import from <project>', a check's run by its name."""
     d = row['data'] if isinstance(row['data'], dict) else json.loads(row['data'])
     if d.get('imported') is not None:
         return '%s session imported from %s' % (row['runtime'] or 'a', d['imported'])
+    if row['runtime'] is None:
+        if row['mode'] == 'researcher':
+            return 'the user'
+        if row['kind'] == IMPORTER_KIND:
+            return 'the import from %s' % d['source']
+        return row['name']
     return '%s session %s' % (row['runtime'], row['runtime_id'])
 
 
@@ -2019,7 +2026,8 @@ VERBS = [
         Arg('tag', OPTION, 'only pieces with this tag', meta='tag'),
         Arg('question', OPTION, 'only pieces made for this question', meta='handle'),
         Arg('all', SWITCH, 'every type (without filters: major findings, reports and questions)'),
-        Arg('words', WORDS, 'words the name or the text holds', meta='word'),
+        Arg('words', WORDS, 'words the name or the text holds, or, for an imported piece, where it came from',
+            meta='word'),
     ], ANYONE, v_search, 'Find pieces by words and filters.', holds=False, reads=True),
     Verb('show', [HANDLE], ANYONE, v_show, 'Show a piece with its package, question, relations and history.', holds=False,
          reads=True),
@@ -2808,18 +2816,18 @@ class Checker:
 # ------------------------------------------------------------------ the import of a researcher project's research
 #
 # A new lab project can start from a stopped researcher project's research. RS's host copies that project's workspace
-# into this one (`imported/<project>/`) and writes the import's request, the agent's brief and the script that finishes
-# the import into the data folder's import folder; at its start, before it serves, the service reads the copy
-# (importer.py) and records everything it can place in one transaction, each piece with its own dates, by one hidden
-# worker row (mode job, kind importer). What it cannot place by itself (a finding with no question, an evidence file
-# found nowhere) is flagged and held. While flags wait, the script sits at the workspace's top (`finish-import.sh`):
-# the user runs it in the project's terminal, once signed in, and it starts the project's agent with the brief, which
-# decides each flag with `rs-track import resolve` (a session's or the user's verb); the held entry is written once its
-# flags are decided. When none waits, every file of the import folder is removed by name, the folder with it, and the
-# script at the workspace's top when it is still the one the import put there.
+# into this one, each file at the same place it had there, and writes the import's request, the agent's brief and the
+# script that finishes the import into the data folder's import folder; at its start, before it serves, the service
+# reads the copy (importer.py) and records everything it can place in one transaction, each piece with its own dates,
+# by one hidden worker row (mode job, kind importer). What it cannot place by itself (a finding with no question, an
+# evidence file found nowhere) is flagged and held. While flags wait, the script sits at the workspace's top
+# (`finish-import.sh`): the user runs it in the project's terminal, once signed in, and it starts the project's agent
+# with the brief, which decides each flag with `rs-track import resolve` (a session's or the user's verb); the held
+# entry is written once its flags are decided. When none waits, every file of the import folder is removed by name,
+# the folder with it, and the script at the workspace's top when it is still the one the import put there.
 
 IMPORT_DIR = 'import'                   # under the data folder; there only while an import is not finished
-IMPORT_REQUEST = 'request.json'         # RS's host: {"source": <project>, "folder": <the copy, under the workspace>}
+IMPORT_REQUEST = 'request.json'         # RS's host: {"source": <project>, "folder": "." (the copy: the workspace)}
 IMPORT_BRIEF = 'brief.md'               # RS's host: the agent's instructions (never in the image)
 IMPORT_SCRIPT = 'finish-import.sh'      # RS's host: the script, put at the workspace's top while flags wait
 IMPORT_FLAGS = 'flags.json'             # what waits for a decision: {"source", "folder", "flags": [...]}
@@ -3083,7 +3091,7 @@ def import_check(root, source):
     Returns {"ok", "errors", "flags", "counts"}."""
     out = {'ok': False, 'errors': [], 'flags': 0, 'counts': {}}
     try:
-        b = importer.read_bundle(root, source, 'imported/%s' % source)
+        b = importer.read_bundle(root, source, '.')
     except importer.Unimportable as e:
         out['errors'] = e.errors
         return out
@@ -3193,7 +3201,8 @@ class ImportRunner:
         folder = req.get('folder') if isinstance(req, dict) else None
         parts = folder.split('/') if isinstance(folder, str) else []
         if (sorted(req) != ['folder', 'source'] or not isinstance(req['source'], str) or not req['source'].strip()
-                or not parts or folder.startswith('/') or any(p in ('', '.', '..') for p in parts)):
+                or not parts or folder.startswith('/')
+                or folder != '.' and any(p in ('', '.', '..') for p in parts)):
             raise ImportTrouble('The import\'s request %s is not one RS writes (the project\'s name, and its copy\'s '
                                 'folder under the workspace).' % self.path(IMPORT_REQUEST))
         return req

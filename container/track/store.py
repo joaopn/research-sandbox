@@ -763,7 +763,8 @@ class Store:
         return self._events(where, params)
 
     def search(self, words=(), *, type=None, kind=None, state=None, level=None, tag=None, question=None, scope=None):
-        """Pieces whose name or text holds every one of `words` (case-insensitive), narrowed by the filters given.
+        """Pieces whose name or text, or the note of their `recorded` event (where an imported piece came from),
+        holds every one of `words` (case-insensitive), narrowed by the filters given.
 
         `tag` is a tag's name; `question` and `scope` are work ids. Each result is a summary with its package and
         question; in the order they were recorded.
@@ -772,8 +773,9 @@ class Store:
         for word in words:
             pattern = '%' + word.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
             where.append("(w.name LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_tree(w.data) j "
-                         "WHERE j.type = 'text' AND j.value LIKE ? ESCAPE '\\'))")
-            params += [pattern, pattern]
+                         "WHERE j.type = 'text' AND j.value LIKE ? ESCAPE '\\') OR EXISTS (SELECT 1 FROM event e "
+                         "WHERE e.work_id = w.id AND e.verb = 'recorded' AND e.note LIKE ? ESCAPE '\\'))")
+            params += [pattern, pattern, pattern]
         for column, value in (('w.type', type), ('w.kind', kind), ('w.state', state), ("json_extract(w.data, '$.level')", level),
                               ('w.question_id', question), ('w.scope_id', scope)):
             if value is not None:

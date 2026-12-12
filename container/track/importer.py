@@ -38,7 +38,7 @@ CLAIM_DIRS = ('staged', 'record', 'struck')
 CHARTER_FILE, PACKAGE_STATUS = 'charter.md', 'package.json'
 SKILL_STATES, SKILL_MD = ('candidates', 'active'), 'SKILL.md'
 # The workspace a researcher project's memory tool ran in: an evidence path it recorded under it is found at the same
-# place under the copied folder.
+# place under the folder read (the lab project's workspace, where the import put the researcher project's files).
 SOURCE_WORKSPACE = '/workspace'
 
 CLAIM_FILE = re.compile(r'([FQRD]-[1-9][0-9]*)\.md\Z')
@@ -113,6 +113,9 @@ LINKED_ENTRY = re.compile(r'(?:\A|/)(?:results/([FD]-[1-9][0-9]*)/|staging/([FD]
 
 FACT_TAG = 'fact about the data'
 NOTE_BELIEF, NOTE_IN_FLIGHT, NOTE_NO_RERUN, NOTE_RETRACTION = 'belief', 'in flight', 'no re-run', 'retraction'
+NOTE_LINE_OF_INQUIRY, NOTE_OPEN_THREAD = 'line of inquiry', 'open thread'
+# The kind of note each part of the front page becomes, by its items' letter (FRONT_PARTS).
+FRONT_NOTE_KINDS = {'L': NOTE_LINE_OF_INQUIRY, 'B': NOTE_BELIEF, 'I': NOTE_IN_FLIGHT, 'T': NOTE_OPEN_THREAD}
 FLAG_NO_QUESTION, FLAG_MISSING_EVIDENCE = 'no-question', 'missing-evidence'
 IMPORT_ROW_OPS = ('check', 'checked')       # a check's run and its outcome: the import's own, never a session's
 
@@ -1010,7 +1013,7 @@ class Mapper:
                 notes.append(self.retraction(mem, c, strikes))
             self.relations(mem, c)
         if mem.front is not None:
-            self.front(mem, journal, questions, notes)
+            self.front(mem, journal, notes)
         for e, path in journal:
             if e.one('kind') in NOTE_KINDS:
                 data = {'body': e.body} if e.body else {}
@@ -1133,8 +1136,8 @@ class Mapper:
         return [(p, d, '%d-%s' % (i, b) if clash else b) for i, ((p, d), b) in enumerate(zip(ev, bases), 1)]
 
     def find_evidence(self, mem, c, path, name):
-        """Where an evidence file is found: its frozen copy in the copied folder, else its own path moved into the
-        copied folder, else its own path as it is. A Path; False when it is nowhere; None after an error (a link)."""
+        """Where an evidence file is found: its frozen copy beside its result page, else its own path moved under the
+        folder read, else its own path as it is. A Path; False when it is nowhere; None after an error (a link)."""
         candidates = [mem.folder / RESULTS / c.id / EVIDENCE / name]
         norm = os.path.normpath(path)
         if norm.startswith(self.source_workspace + '/'):
@@ -1262,7 +1265,9 @@ class Mapper:
 
     # -------------------------------------------------------------- the front page
 
-    def front(self, mem, journal, questions, notes):
+    def front(self, mem, journal, notes):
+        """The front page's items, each a note of its part's kind (FRONT_NOTE_KINDS), dated at the consolidation that
+        wrote this page, else at the journal's latest entry."""
         f = mem.front
         if not f['items']:
             return
@@ -1278,14 +1283,9 @@ class Mapper:
             return
         for ident, text in f['items']:
             key, where = self.key(mem, ident), self.where(f['path'], ident)
-            letter = ident[0]
-            if letter in 'LT':
-                questions.append(self.plan(mem, key, 'question', 'question', text, 'open', {'text': text}, at, where))
-                self.b.count('questions')
-            else:
-                kind = NOTE_BELIEF if letter == 'B' else NOTE_IN_FLIGHT
-                notes.append(self.plan(mem, key, 'note', kind, text, 'kept', {'body': text}, at, where))
-                self.b.count('notes')
+            notes.append(self.plan(mem, key, 'note', FRONT_NOTE_KINDS[ident[0]], text, 'kept', {'body': text}, at,
+                                   where))
+            self.b.count('notes')
 
     # -------------------------------------------------------------- the logbook
 
