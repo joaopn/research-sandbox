@@ -1438,9 +1438,9 @@ class CreateRequest:
     research_tracking: bool = False
     # A lab project made from a stopped researcher project's research: that
     # project's name ("" = none). The create checks and copies the source's
-    # workspace into /workspace/imported/<source>/ and leaves the import
-    # request for the tracking service (the IMPORT_* steps); no sign-in is
-    # copied. Only a workflow with `tracking` takes it (from_kwargs).
+    # workspace into the new one (each file at the place it had there) and
+    # leaves the import request for the tracking service (the IMPORT_* steps);
+    # no sign-in is copied. Only a workflow with `tracking` takes it (from_kwargs).
     # Broker-openable (CREATE_WEBUI_FIELDS): a project name, nothing
     # host-shaped; the broker runs a create carrying it in a detached child.
     import_from: str = ""
@@ -19537,16 +19537,16 @@ def _image_track_kit(image: str) -> bool:
 # A lab project created from a stopped researcher project's research (the
 # create's import_from). Before anything exists the create checks the source
 # and dry-runs the import; then, before the new container starts, it copies
-# the source's workspace into /workspace/imported/<source>/ and writes the
-# import request the tracking service imports at its start (with the agent
-# stage's brief and script); once the service answers, it reads how the
-# import ended. No sign-in is copied: the new project starts signed out like
-# any other. The source is only ever read, inside the throwaway containers
-# (its workspace mounted read-only).
+# the source's workspace into the new one, each file at the place it had
+# there (everything in a researcher project names its files by their full
+# place under /workspace: re-run commands, charters, Python environments, the
+# user's scripts), and writes the import request the tracking service
+# imports at its start (with the agent stage's brief and script); once the
+# service answers, it reads how the import ended. No sign-in is copied: the
+# new project starts signed out like any other. The source is only ever read,
+# inside the throwaway containers (its workspace mounted read-only).
 # ---------------------------------------------------------------------------
 
-# Where the copy lands in the new workspace: /workspace/imported/<source>/.
-IMPORT_FOLDER = "imported"
 # The tracking service program in the project image; its --import-check is
 # the dry run.
 IMPORT_CHECK_PROGRAM = f"{RS_LIB_DIR}/track/service.py"
@@ -19584,16 +19584,24 @@ IMPORT_SCRIPT_SRC = SCRIPT_DIR / "container" / "track-import" / IMPORT_SCRIPT_FI
 # The mode of the request, brief and script files the host writes into the request
 # folder: the agents' user, in the operator's group, reads and removes them.
 IMPORT_FILE_MODE = 0o660
-# The source workspace's top-level names the copy leaves out: RS's settings
-# and records, every sign-in stash a restart can leave behind, the role
-# services', boxes' and workers' folders, the mounted folders' mount points,
-# and the old agent's instruction surfaces (its instructions must not reach
-# the lab agent). Matched at the top level only: the same names deeper down
-# are copied.
+# The source workspace's top-level names the copy leaves out: everything RS
+# itself writes into a project's workspace, so that what the new project has
+# of RS is its own: RS's settings and records, every sign-in stash a restart
+# can leave behind, the role services', boxes' and workers' folders, the
+# mounted folders' mount points, and the editor's own folder (`.local`, where
+# the editor's start puts RS's settings and extensions, keeping any it finds:
+# container/supervisor/code-server-deploy.sh). Every name create puts into
+# the new workspace before the copy is one of them, so the copy never meets
+# RS's own files there. The user's own instruction files (CLAUDE.md, AGENTS.md,
+# .claude/, .pi/ at the top) are copied: RS keeps its instructions, skills,
+# hooks and helper agents in the agents' home folders and writes nothing
+# there (RS_INSTRUCTIONS_REL), and the new record's old_instructions_cleared
+# and old_files_cleared, set before the copy, make them the user's. Matched at
+# the top level only: the same names deeper down are copied.
 IMPORT_LEFT_OUT = (
     ".orchestrator", ".creds-stash", ".creds-stash-home.json", ".creds-stash-pi",
     ".ssh-stash", ".gitconfig-stash", ".role-mcps", "boxes", "shared", "workers",
-    ".workers", "mnt", ".rs", ".claude", ".pi", "CLAUDE.md", "AGENTS.md")
+    ".workers", "mnt", ".rs", ".local")
 # The uid of the project image's agents' user `research` (baked at 1000 in
 # agent/Dockerfile.minimal-base). The lab container's entrypoint gives that
 # user the operator's gid (`groupmod -g $HOST_GID research`, HOST_GID being
@@ -19602,20 +19610,20 @@ IMPORT_LEFT_OUT = (
 # the host. The throwaway containers run as that pair: what they write is
 # owned exactly like the agent's own files.
 PROJECT_AGENT_UID = 1000
-# The copy, in the lab image (GNU tar, bash): the source's tree as a tar
-# stream into the destination, links kept as links (tar never follows one
-# unless told to), the names in "$@" (--exclude=./<name>) left out at the top
-# level. pipefail: a read failure of the first tar fails the copy.
+# The copy, in the lab image (GNU tar 1.35, bash): the source's tree as a tar
+# stream into the new workspace's top, links kept as links (tar never follows
+# one unless told to), the names in "$@" (--exclude=./<name>) left out at the
+# top level. --keep-old-files: a file already in the new workspace is never
+# replaced (tar says "Cannot open: File exists" and exits 2, so the copy
+# fails), and a folder on both sides merges, keeping the new side's owner and
+# mode, the workspace's own top folder included (measured: tar sets neither
+# them nor their times; without the option it gives the top folder the
+# source's mode and times). GNU tar refuses --no-overwrite-dir beside it.
+# pipefail: a read failure of the first tar fails the copy.
 IMPORT_COPY_SCRIPT = (
     'set -o pipefail; umask 002; '
     'tar -C /src --anchored --no-wildcards "$@" -cf - . '
-    '| tar -C /dst -xf - --no-same-owner')
-# The two folder levels of the copy's destination, made in the workspace as
-# the agents' user ($1 = imported, $2 = the source). The host checked by
-# descriptor just before that neither is a link.
-IMPORT_FOLDER_SCRIPT = (
-    'umask 002; cd /w || exit 1; '
-    'if [ ! -d "$1" ]; then mkdir "$1" || exit 1; fi; mkdir "$1/$2"')
+    '| tar -C /dst -xf - --no-same-owner --keep-old-files')
 # The request folder's levels ("$@" = IMPORT_REQUEST_DIR), made in the
 # workspace as the agents' user with umask 002 — exactly as the tracking
 # service makes them itself in a lab project without an import — each
@@ -19651,9 +19659,10 @@ IMPORT_TARGET_IN_THE_WAY = (
     "cannot create project {n!r}: an earlier project of that name left {path} in "
     "its folder as a link or something other than a folder; destroy that project "
     "first")
-IMPORT_TARGET_TAKEN = (
+IMPORT_TARGET_LEFTOVER = (
     "cannot create project {n!r}: an earlier project of that name left "
-    "/workspace/{folder}/{p} in its folder; destroy that project first")
+    "/workspace/{name} in its folder, where the import would copy {p}'s "
+    "/workspace/{name}; destroy that project first")
 IMPORT_TARGET_RECORD = (
     "cannot create project {n!r}: an earlier project of that name left its research "
     "record in its folder (/workspace/.rs/track), and an import starts a new one; "
@@ -19662,9 +19671,6 @@ IMPORT_TARGET_PENDING = (
     "cannot create project {n!r}: an earlier project of that name left an "
     "unfinished import in its folder (/workspace/.rs/track/import); destroy that "
     "project first")
-IMPORT_FOLDER_FAILED = (
-    "the folder for the copy of {p} (/workspace/{folder}/{p}) could not be made "
-    "in the new project; destroy the new project, then create it again")
 IMPORT_COPY_FAILED = (
     "the copy of {p}'s workspace failed (a file in it could not be read or "
     "written); destroy the new project, then create it again")
@@ -19742,37 +19748,46 @@ def _import_dir_at(parent_fd: int, name: str) -> "int | None":
         raise _ImportInTheWay(name) from None
 
 
-def _import_target_problem(project: str, workspace_path: "Path", source: str) -> str:
+def _import_target_problem(project: str, workspace_path: "Path",
+                           source_workspace: "Path", source: str) -> str:
     """What in the new project's workspace (a leftover an earlier project of
     the same name left) is in the import's way, as the refusal text; "" when
     nothing is, or when there is no workspace yet. Walked by descriptor: a
-    link or a non-folder on the way to /workspace/imported/<source> or to
-    /workspace/.rs/track/import, an existing /workspace/imported/<source>, an
-    earlier lab project's research record (anything in /workspace/.rs/track
-    but the request folder), an existing request folder (an unfinished
-    import). A workspace that cannot
-    be opened passes: create resets its mode, and the steps that write check
-    again."""
+    name at the workspace's top that the copy would write into (one the
+    source's workspace also has at its top, outside IMPORT_LEFT_OUT, which
+    holds every name RS itself puts there), a link or a non-folder on the way
+    to /workspace/.rs/track/import, an earlier lab project's research record
+    (anything in /workspace/.rs/track but the request folder), an existing
+    request folder (an unfinished import). A workspace that cannot be opened
+    passes: create resets its mode, and the steps that write check again; so
+    does a source that cannot be opened (the copy itself never replaces a
+    file)."""
     try:
         ws_fd = os.open(workspace_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError:
         return ""
     fds = [ws_fd]
     try:
-        path = f"/workspace/{IMPORT_FOLDER}"
+        path = "/workspace"
         try:
-            fd = _import_dir_at(ws_fd, IMPORT_FOLDER)
-            if fd is not None:
-                fds.append(fd)
-                path = f"/workspace/{IMPORT_FOLDER}/{source}"
-                try:
-                    os.stat(source, dir_fd=fd, follow_symlinks=False)
-                    return IMPORT_TARGET_TAKEN.format(n=project, folder=IMPORT_FOLDER,
-                                                      p=source)
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    raise _ImportInTheWay(source) from None
+            try:
+                names = os.listdir(ws_fd)
+            except OSError:
+                names = []
+            try:
+                src_fd = os.open(source_workspace,
+                                 os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            except OSError:
+                src_fd = None
+            if src_fd is not None:
+                fds.append(src_fd)
+                for name in sorted(n for n in names if n not in IMPORT_LEFT_OUT):
+                    try:
+                        os.stat(name, dir_fd=src_fd, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    return IMPORT_TARGET_LEFTOVER.format(n=project, p=source,
+                                                         name=_import_plain(name))
             parent = ws_fd
             shown = "/workspace"
             for name in IMPORT_REQUEST_DIR[:-1]:
@@ -19841,13 +19856,6 @@ def _import_check_argv(source: str, source_workspace: "Path", image: str,
             "--source-name", source]
 
 
-def _import_folder_argv(source: str, workspace_path: "Path", image: str,
-                        pids_limit: "int | None") -> "list[str]":
-    return [*_import_container_args(pids_limit), "-v", f"{workspace_path}:/w",
-            "--entrypoint", "sh", image, "-c", IMPORT_FOLDER_SCRIPT, "sh",
-            IMPORT_FOLDER, source]
-
-
 def _import_request_dir_argv(workspace_path: "Path", image: str,
                              pids_limit: "int | None") -> "list[str]":
     return [*_import_container_args(pids_limit), "-v", f"{workspace_path}:/w",
@@ -19855,13 +19863,12 @@ def _import_request_dir_argv(workspace_path: "Path", image: str,
             *IMPORT_REQUEST_DIR]
 
 
-def _import_copy_argv(source: str, source_workspace: "Path", workspace_path: "Path",
+def _import_copy_argv(source_workspace: "Path", workspace_path: "Path",
                       image: str, pids_limit: "int | None") -> "list[str]":
-    """The copy: the source's workspace mounted read-only, and only the
-    destination folder writable."""
-    dest = workspace_path / IMPORT_FOLDER / source
+    """The copy: the source's workspace mounted read-only, the new workspace
+    writable."""
     return [*_import_container_args(pids_limit),
-            "-v", f"{source_workspace}:/src:ro", "-v", f"{dest}:/dst",
+            "-v", f"{source_workspace}:/src:ro", "-v", f"{workspace_path}:/dst",
             "--entrypoint", "bash", image, "-c", IMPORT_COPY_SCRIPT, "bash",
             *[f"--exclude=./{n}" for n in IMPORT_LEFT_OUT]]
 
@@ -19918,7 +19925,7 @@ def _import_preflight(source: str, project: str, workspace_path: "Path", image: 
         script = IMPORT_SCRIPT_SRC.read_bytes()
     except OSError:
         raise ValidationError(IMPORT_SCRIPT_MISSING) from None
-    problem = _import_target_problem(project, workspace_path, source)
+    problem = _import_target_problem(project, workspace_path, source_workspace, source)
     if problem:
         raise ValidationError(problem)
     _import_check(source, source_workspace, image, pids_limit)
@@ -19926,44 +19933,17 @@ def _import_preflight(source: str, project: str, workspace_path: "Path", image: 
                        brief=brief, script=script)
 
 
-def _import_dest_is_folder(workspace_path: "Path", source: str) -> bool:
-    """Whether /workspace/imported/<source> is a folder, walked by
-    descriptor (neither level a link)."""
-    try:
-        ws_fd = os.open(workspace_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    except OSError:
-        return False
-    fds = [ws_fd]
-    try:
-        for name in (IMPORT_FOLDER, source):
-            fd = _import_dir_at(fds[-1], name)
-            if fd is None:
-                return False
-            fds.append(fd)
-        return True
-    except _ImportInTheWay:
-        return False
-    finally:
-        for fd in fds:
-            os.close(fd)
-
-
 def _import_copy(plan: _ImportPlan, project: str, workspace_path: "Path", image: str,
                  pids_limit: "int | None", progress) -> None:
-    """Copy the source's workspace into /workspace/imported/<source>/ of the
-    new project (die() on any failure), then check that the source is still
-    stopped (a start from the command line takes no lock). No deadline: the
-    copy takes as long as the data."""
+    """Copy the source's workspace into the new project's, each file at the
+    place it had there and none already there replaced (die() on any
+    failure), then check that the source is still stopped (a start from the
+    command line takes no lock). No deadline: the copy takes as long as the
+    data."""
     progress.step("import-copy", f"copying the workspace of {plan.source}")
-    problem = _import_target_problem(project, workspace_path, plan.source)
+    problem = _import_target_problem(project, workspace_path, plan.workspace, plan.source)
     if problem:
         die(problem)
-    r = run(_import_folder_argv(plan.source, workspace_path, image, pids_limit),
-            capture_output=True)
-    if r.returncode != 0 or not _import_dest_is_folder(workspace_path, plan.source):
-        if r.stderr:
-            print(r.stderr.rstrip("\n"), file=sys.stderr)
-        die(IMPORT_FOLDER_FAILED.format(p=plan.source, folder=IMPORT_FOLDER))
     # The request folder's levels, made like the service's own; the host
     # writes the files into it later and makes no folder itself.
     r = run(_import_request_dir_argv(workspace_path, image, pids_limit),
@@ -19973,8 +19953,8 @@ def _import_copy(plan: _ImportPlan, project: str, workspace_path: "Path", image:
             print(r.stderr.rstrip("\n"), file=sys.stderr)
         die(IMPORT_REQUEST_FAILED)
     try:
-        r = subprocess.run(_import_copy_argv(plan.source, plan.workspace, workspace_path,
-                                             image, pids_limit), capture_output=True)
+        r = subprocess.run(_import_copy_argv(plan.workspace, workspace_path, image,
+                                             pids_limit), capture_output=True)
     except OSError:
         die(IMPORT_COPY_FAILED.format(p=plan.source))
     if r.returncode != 0:
@@ -20013,8 +19993,8 @@ def _import_write_request(plan: _ImportPlan, workspace_path: "Path") -> None:
     walking every level by descriptor (a link, a non-folder or a missing
     level is refused, never followed or made: _import_copy's container made
     them as the agents' user). die() on failure."""
-    request = json.dumps({"source": plan.source,
-                          "folder": f"{IMPORT_FOLDER}/{plan.source}"}, indent=2) + "\n"
+    # The copy is the workspace itself: "folder" is ".".
+    request = json.dumps({"source": plan.source, "folder": "."}, indent=2) + "\n"
     try:
         ws_fd = os.open(workspace_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError:

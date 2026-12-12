@@ -3478,8 +3478,9 @@ def build_parser() -> argparse.ArgumentParser:
                    default="",
                    help="(lab workflow) start the new project from a stopped "
                         "researcher project's research: its workspace is copied "
-                        "into /workspace/imported/PROJECT/ and its research is "
-                        "imported into the new project's record. The new project "
+                        "into the new one, every file at the place it had there, "
+                        "and its research is imported into the new project's "
+                        "record. The new project "
                         "starts signed out like any other; entries the import "
                         "could not place are finished from the project's "
                         "terminal after signing in (its Research tab says how). "
