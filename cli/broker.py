@@ -1012,14 +1012,15 @@ def _verb_reader_refresh_check(_args: dict, _progress=None) -> dict:
             "downgrade": rscore.refresh_target(current, latest) != latest}
 
 
-# An app pin (rscore.APP_PINS — OpenKnowledge): nothing to build, so the
-# check and the write are both inline. The check is a host-side npm GET
-# of npm's small `latest` manifest under one total deadline
-# (rscore._npm_latest_bounded, inside the webui's relay window);
-# the write re-resolves upstream itself and applies refresh_target — no
-# version ever crosses from the browser, only the key (APP_REFRESH_WEBUI_FIELDS).
-# The write is a _PIN_WRITE_VERBS member: refused while a pin-writing build
-# is in flight. Every failure is a pathless ValidationError in rscore.
+# An app pin (rscore.APP_PINS — OpenKnowledge): the check is inline, a
+# read with nothing to build — a host-side npm GET of npm's small `latest`
+# manifest under one total deadline (rscore._npm_latest_bounded, inside the
+# webui's relay window). The write (`app_refresh`) moves the pin AND builds
+# the host download, so it is a build-lane verb (BUILD_DISPATCH, beside
+# `app_pull`, a _PIN_WRITING_BUILD_VERBS member); it re-resolves upstream
+# itself and applies refresh_target — no version ever crosses from the
+# browser, only the key (APP_REFRESH_WEBUI_FIELDS). Every check failure is a
+# pathless ValidationError in rscore.
 def _verb_app_refresh_check(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in APP_REFRESH_WEBUI_FIELDS}
     key = safe.get("key")
@@ -1027,11 +1028,6 @@ def _verb_app_refresh_check(args: dict, _progress=None) -> dict:
     return {"key": key, "label": rscore.APP_PINS[key]["label"],
             "current": current, "latest": latest,
             "downgrade": rscore.refresh_target(current, latest) != latest}
-
-
-def _verb_app_refresh(args: dict, _progress=None) -> dict:
-    safe = {k: v for k, v in args.items() if k in APP_REFRESH_WEBUI_FIELDS}
-    return rscore.app_refresh(safe.get("key"))
 
 
 def _verb_op_full_tail(args: dict, _progress=None) -> dict:
@@ -1832,9 +1828,9 @@ APP_REFRESH_WEBUI_FIELDS = frozenset({"key"})
 # the bump, so dispatch refuses a reset while any of these is running or queued.
 # Pulls and the fleet rebuild only READ pins, so they do not block a reset.
 _PIN_WRITING_BUILD_VERBS = frozenset({"agent_refresh", "editor_refresh",
-                                      "reader_refresh"})
+                                      "reader_refresh", "app_refresh"})
 # Inline verbs that write versions.local.env and so wait for the verbs above.
-_PIN_WRITE_VERBS = frozenset({"pin_reset", "app_refresh"})
+_PIN_WRITE_VERBS = frozenset({"pin_reset"})
 
 
 def _verb_dev_repo_remove(args: dict, progress=None) -> dict:
@@ -2131,7 +2127,6 @@ VERBS = {
     "software_status": _verb_software_status,
     "agent_refresh_check": _verb_agent_refresh_check,
     "app_refresh_check": _verb_app_refresh_check,
-    "app_refresh": _verb_app_refresh,
     "editor_refresh_check": _verb_editor_refresh_check,
     "reader_refresh_check": _verb_reader_refresh_check,
     "op_full_tail": _verb_op_full_tail,
@@ -2276,6 +2271,34 @@ def _verb_node_pull(_args: dict, progress=None) -> dict:
     return rscore.node_pull(progress=progress)
 
 
+def _app_build_key(args: dict) -> str:
+    """The app pin key of an app_pull / app_refresh build child: the key alone
+    (APP_REFRESH_WEBUI_FIELDS), checked again here (defense-in-depth — the
+    dispatch checked it before spawning)."""
+    key = {k: v for k, v in args.items() if k in APP_REFRESH_WEBUI_FIELDS}.get("key")
+    if not (isinstance(key, str) and key in rscore.APP_PINS):
+        raise rscore.ValidationError("unknown app version setting")
+    return key
+
+
+def _verb_app_pull(args: dict, progress=None) -> dict:
+    key = _app_build_key(args)
+    # A refusal in the build child is a die(): the lane prints nothing for a
+    # ValidationError, so its text would never reach the page's log tail.
+    try:
+        return rscore.app_pull(key, progress=progress)
+    except rscore.ValidationError as e:
+        rscore.die(str(e))
+
+
+def _verb_app_refresh(args: dict, progress=None) -> dict:
+    key = _app_build_key(args)
+    try:
+        return rscore.app_refresh(key, progress=progress)
+    except rscore.ValidationError as e:
+        rscore.die(str(e))
+
+
 def _verb_rebuild(_args: dict, progress=None) -> dict:
     rscore.rebuild(progress=progress)
     return {"rebuilt": True}
@@ -2290,6 +2313,8 @@ BUILD_DISPATCH = {
     "agent_refresh": _verb_agent_refresh,
     "editor_refresh": _verb_editor_refresh,
     "reader_refresh": _verb_reader_refresh,
+    "app_pull": _verb_app_pull,
+    "app_refresh": _verb_app_refresh,
     "rebuild": _verb_rebuild,
     "mcp_gateway_start": _verb_mcp_gateway_start,
     "aldine_on": _verb_aldine_on,
@@ -2364,6 +2389,7 @@ _BUILD_TARGETS = {
     "editor_pull": "editor", "editor_refresh": "editor",
     "reader_pull": "reader", "reader_refresh": "reader",
     "node_pull": "node",
+    "app_pull": "app", "app_refresh": "app",
     "rebuild": "fleet",
     "mcp_gateway_start": "mcp-gateway",
     "aldine_on": "aldine",
@@ -2383,6 +2409,10 @@ def _build_target(verb: str, args: dict) -> str:
         # The same default the verb applies, so {} and {"agent": "claude"}
         # are one target.
         return f"agent:{args.get('agent', rscore.DEFAULT_AGENT)}"
+    if base == "app":
+        # One app at a time; a Pull and a Refresh of it are the same work (the
+        # key was checked before this is reached).
+        return f"app:{args.get('key')}"
     if base == _MCP_RUN_TARGET:
         # One server at a time; different servers queue (the name was checked
         # before this is reached).
@@ -2393,6 +2423,9 @@ def _build_target(verb: str, args: dict) -> str:
 def _build_target_name(target: str) -> str:
     if target.startswith("agent:"):
         return f"the {target[len('agent:'):]} agent download"
+    if target.startswith("app:"):
+        spec = rscore.APP_PINS.get(target[len("app:"):])
+        return f"the {spec['label']} download" if spec else "the app download"
     if target.startswith(_MCP_RUN_TARGET + ":"):
         return f"the MCP server {target[len(_MCP_RUN_TARGET) + 1:]}"
     return _BUILD_TARGET_NAMES.get(target, target)
@@ -3639,6 +3672,13 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                                 _err("validation",
                                      f"unknown agent {agent!r} (known: "
                                      f"{', '.join(rscore.KNOWN_AGENTS)})"))
+        # The app verbs take the key alone; an unknown key never spawns a child.
+        if verb in ("app_pull", "app_refresh"):
+            args = {k: v for k, v in args.items() if k in APP_REFRESH_WEBUI_FIELDS}
+            key = args.get("key")
+            if not (isinstance(key, str) and key in rscore.APP_PINS):
+                return _audited(principal, "validation",
+                                _err("validation", "unknown app version setting"))
         if verb in _MCP_RUN_BUILD_REQUESTS:
             fields, request_cls = _MCP_RUN_BUILD_REQUESTS[verb]
             args = {k: v for k, v in args.items() if k in fields}

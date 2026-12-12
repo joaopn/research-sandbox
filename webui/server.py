@@ -897,36 +897,6 @@ async def broker_pin_reset_handler(request: web.Request) -> web.Response:
     return web.json_response(reply, status=status)
 
 
-async def _app_refresh_relay(request: web.Request, verb: str) -> web.Response:
-    """Host → Software's OpenKnowledge card (an app pin): `verb` is
-    app_refresh_check (npm's latest, a read) or app_refresh (move the pin to
-    it, never down). Origin-checked because they POST (the second writes host
-    state). Args are HAND-PICKED: only `key` crosses — the broker re-resolves
-    the version itself and refuses an unknown key (APP_REFRESH_WEBUI_FIELDS)."""
-    if not origin_ok(request):
-        return web.Response(status=403, text="origin rejected")
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    if not isinstance(body, dict):
-        body = {}
-    status, reply = await _relay(request, verb, {"key": body.get("key")})
-    return web.json_response(reply, status=status)
-
-
-async def broker_app_refresh_check_handler(request: web.Request) -> web.Response:
-    """POST /broker/software/app-refresh-check {key} — npm's latest release
-    of an app RS's built-in setups install, beside the version in effect."""
-    return await _app_refresh_relay(request, "app_refresh_check")
-
-
-async def broker_app_refresh_handler(request: web.Request) -> web.Response:
-    """POST /broker/software/app-refresh {key} — move an app pin to npm's
-    latest (the local override; projects and boxes follow at their next start)."""
-    return await _app_refresh_relay(request, "app_refresh")
-
-
 async def broker_software_handler(request: web.Request) -> web.Response:
     """GET /broker/software — read-only status of the host's agent/editor/reader
     dists, the built image fleet, and the effective version pins (gated). Mirrors
@@ -1523,11 +1493,13 @@ def _mcp_run_action_handler(action: str):
 
 # The fixed set of build verbs the browser may request (the input boundary — the
 # broker re-validates the agent enum pre-spawn). editor_*/rebuild take no args;
-# agent_pull/agent_refresh carry the agent enum. agent_refresh/editor_refresh
-# bump the untracked override pin + rebuild (they re-resolve the upstream version
-# child-side — no client-supplied version crosses).
+# agent_pull/agent_refresh carry the agent enum; app_pull/app_refresh carry the
+# app pin's key (the broker refuses an unknown one). agent_refresh/editor_refresh
+# /app_refresh bump the untracked override pin + rebuild (they re-resolve the
+# upstream version child-side — no client-supplied version crosses).
 _BUILD_VERBS = frozenset({"agent_pull", "editor_pull", "reader_pull", "node_pull",
                           "agent_refresh", "editor_refresh", "reader_refresh",
+                          "app_pull", "app_refresh",
                           "rebuild", "mcp_gateway_start", "aldine_on",
                           "search_on"})
 
@@ -1540,7 +1512,8 @@ async def broker_build_handler(request: web.Request) -> web.Response:
     OP_RUNS would flip 'done' the moment the spawn returns). The browser then
     streams the raw build log from /broker/op/<id>/fulllog (authenticated) and the
     coarse phases + terminal from /broker/op/<id>/log. Only `verb` (a fixed
-    allowlist) and `agent` (for agent_pull) cross from the browser."""
+    allowlist), `agent` (for the agent verbs) and `key` (for the app verbs)
+    cross from the browser."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")
     s = _broker_session(request)
@@ -1558,8 +1531,12 @@ async def broker_build_handler(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": {"kind": "validation",
              "message": "unknown build verb"}}, status=200)
-    args = ({"agent": body.get("agent", "claude")}
-            if verb in ("agent_pull", "agent_refresh") else {})
+    if verb in ("agent_pull", "agent_refresh"):
+        args = {"agent": body.get("agent", "claude")}
+    elif verb in ("app_pull", "app_refresh"):
+        args = {"key": body.get("key")}
+    else:
+        args = {}
     op_id = _mint_op_id("software", verb)
     try:
         reply = await broker_call(verb, args, token=s["broker_token"],
@@ -1584,7 +1561,7 @@ async def broker_build_handler(request: web.Request) -> web.Response:
 # resolve a dist's upstream `latest`; the APPLY (bump+rebuild) is a _BUILD_VERBS
 # op which re-resolves child-side, so this preview value never feeds the apply.
 _REFRESH_CHECK_VERBS = frozenset({"agent_refresh_check", "editor_refresh_check",
-                                  "reader_refresh_check"})
+                                  "reader_refresh_check", "app_refresh_check"})
 
 
 async def broker_refresh_check_handler(request: web.Request) -> web.Response:
@@ -1593,8 +1570,8 @@ async def broker_refresh_check_handler(request: web.Request) -> web.Response:
     operator confirms a bump+rebuild. A gated read, origin-checked because it POSTs
     and triggers an in-container resolve (bounded broker-side by
     _UPSTREAM_RESOLVE_MAX_TIME_S). Returns the broker verb's {current, latest} or
-    its error envelope. Only `verb` (a fixed allowlist) and `agent` (for the agent
-    variant) cross from the browser."""
+    its error envelope. Only `verb` (a fixed allowlist), `agent` (for the agent
+    variant) and `key` (for the app variant) cross from the browser."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")
     try:
@@ -1608,8 +1585,12 @@ async def broker_refresh_check_handler(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": {"kind": "validation",
              "message": "unknown refresh-check verb"}}, status=200)
-    args = ({"agent": body.get("agent", "claude")}
-            if verb == "agent_refresh_check" else {})
+    if verb == "agent_refresh_check":
+        args = {"agent": body.get("agent", "claude")}
+    elif verb == "app_refresh_check":
+        args = {"key": body.get("key")}
+    else:
+        args = {}
     status, reply = await _relay(request, verb, args)
     return web.json_response(reply, status=status)
 
@@ -5511,8 +5492,6 @@ def main() -> None:
     app.router.add_post("/broker/software/build", broker_build_handler)
     app.router.add_post("/broker/software/refresh-check", broker_refresh_check_handler)
     app.router.add_post("/broker/software/pin-reset", broker_pin_reset_handler)
-    app.router.add_post("/broker/software/app-refresh-check", broker_app_refresh_check_handler)
-    app.router.add_post("/broker/software/app-refresh", broker_app_refresh_handler)
     app.router.add_post("/broker/project", broker_create_handler)
     # attach is a fixed segment registered before the {action} variable so it
     # routes to the keyring handler, not the start|stop|update|destroy dispatcher

@@ -783,10 +783,22 @@ def cmd_app_check(args: argparse.Namespace) -> None:
              else " (older than the version in effect: nothing to do)"))
 
 
+def cmd_app_pull(args: argparse.Namespace) -> None:
+    # The Apps card's Download: build the app's host download at the version
+    # in effect (~/.research-sandbox/<name>-dist).
+    key = _app_pin_key(args.app)
+    try:
+        r = rscore.app_pull(key)
+    except rscore.ValidationError as e:
+        die(str(e))
+    print(f"{args.app}: downloaded {r['version']} → {r['path']}")
+
+
 def cmd_app_refresh(args: argparse.Namespace) -> None:
     # The Apps card's "Use <latest>": move the app pin to npm's latest in the
-    # untracked versions.local.env (never down). Projects and boxes using it
-    # move at their next start (an OpenKnowledge project rebuilds once).
+    # untracked versions.local.env (never down) and rebuild the host download
+    # at it. Projects and boxes using it move at their next start (an
+    # OpenKnowledge project rebuilds once).
     key = _app_pin_key(args.app)
     try:
         r = rscore.app_refresh(key)
@@ -795,6 +807,7 @@ def cmd_app_refresh(args: argparse.Namespace) -> None:
     if r["changed"]:
         print(f"{args.app}: {r['previous'] or '(unset)'} -> {r['version']} "
               "(versions.local.env); projects and boxes using it move at their next start")
+        print(f"{args.app}: downloaded {r['version']} → {rscore.app_dist_dir(key)}")
     elif r["downgrade"]:
         print(f"{args.app}: npm's latest {r['latest']} is older than the version in "
               f"effect {r['version']}; nothing to do")
@@ -4367,6 +4380,11 @@ def build_parser() -> argparse.ArgumentParser:
     apc = ap_sub.add_parser("check", help="npm's latest release beside the version in effect")
     apc.add_argument("app", choices=app_names)
     apc.set_defaults(func=cmd_app_check)
+    app_ = ap_sub.add_parser("pull",
+                             help="download the app at the version in effect into "
+                                  "~/.research-sandbox/<app>-dist")
+    app_.add_argument("app", choices=app_names)
+    app_.set_defaults(func=cmd_app_pull)
     apr = ap_sub.add_parser("refresh",
                             help="move the app's version to npm's latest (never down), "
                                  "in versions.local.env")

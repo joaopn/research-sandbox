@@ -9152,10 +9152,13 @@ def load_versions() -> dict[str, str]:
 # the `setup` of a BUILT-IN box type or store workflow is ever filled (custom
 # types and typed setups are the operator's shell text, run exactly as
 # written). `label` is the Software card's name, `pkg` the npm package its
-# Refresh checks, `name` the CLI's (`research app refresh <name>`).
+# Refresh checks, `name` the CLI's (`research app refresh <name>`) and the
+# host download's folder (`~/.research-sandbox/<name>-dist`, app_dist_dir),
+# `bin` the command the download's build checks (a relative link that prints
+# the version).
 APP_PINS: dict[str, dict[str, str]] = {
     "OPEN_KNOWLEDGE_VERSION": {"label": "OpenKnowledge", "name": "open-knowledge",
-                               "pkg": "@inkeep/open-knowledge"},
+                               "pkg": "@inkeep/open-knowledge", "bin": "ok"},
 }
 # A pin-shaped placeholder: {{ + an upper-case pin name + }}. Anything else
 # with braces (a docker --format '{{.Names}}', a template) is ordinary text.
@@ -11894,17 +11897,24 @@ def _npm_latest_bounded(pkg: str) -> str:
     return version
 
 
+def _app_pin_spec(key) -> dict[str, str]:
+    """The APP_PINS entry for `key`; ValidationError (browser-safe) for any
+    other value."""
+    spec = APP_PINS.get(key) if isinstance(key, str) else None
+    if spec is None:
+        raise ValidationError(f"unknown app version setting {key!r}"
+                              if isinstance(key, str) and len(key) <= 64
+                              else "unknown app version setting")
+    return spec
+
+
 def app_refresh_check(key: str) -> tuple[str, str]:
     """(effective pin, npm's latest) for an app pin (APP_PINS). Side-effect
     free. A host-side GET of npm's small `latest` manifest under one total
     deadline (_npm_latest_bounded). Every failure is a browser-safe ValidationError;
     npm's answer must be a version number (it is upstream data and the value
     goes into a shell command once written)."""
-    spec = APP_PINS.get(key) if isinstance(key, str) else None
-    if spec is None:
-        raise ValidationError(f"unknown app version setting {key!r}"
-                              if isinstance(key, str) and len(key) <= 64
-                              else "unknown app version setting")
+    spec = _app_pin_spec(key)
     current = _load_versions_or_refuse().get(key, "")
     try:
         latest = _npm_latest_bounded(spec["pkg"])
@@ -11917,16 +11927,26 @@ def app_refresh_check(key: str) -> tuple[str, str]:
     return current, latest
 
 
-def app_refresh(key: str) -> dict:
+def app_refresh(key: str, progress=None) -> dict:
     """Move an app pin to npm's latest, never down (refresh_target), in the
     untracked override; written only when the effective value changes (a
-    redundant override would detach the pin from versions.env). Re-resolves
-    upstream itself — no version ever comes from the caller. OSError on the
-    write maps to a pathless ValidationError."""
+    redundant override would detach the pin from versions.env), and then the
+    host download is rebuilt at the new value (_app_build_dist — the
+    editor_apply_refresh order: set the pin, then build). Re-resolves upstream
+    itself — no version ever comes from the caller. OSError on the write maps
+    to a pathless ValidationError; a failed build die()s with the pin already
+    moved (the download then reads as not matching it). Nothing changed →
+    nothing is built. `progress` gets coarse milestones (resolve, then bump or
+    uptodate); the raw build streams to the host-only full log."""
+    progress = progress or _NULL_PROGRESS
+    label = _app_pin_spec(key)["label"]
+    progress.step("resolve", f"checking npm for the latest {label} release")
     current, latest = app_refresh_check(key)
     target = refresh_target(current, latest)
     changed = target != current
     if changed:
+        progress.step("bump", f"moving the {label} version setting to {target} "
+                              "and building its download")
         try:
             _set_version_pin(key, target)
         except OSError as e:
@@ -11934,9 +11954,165 @@ def app_refresh(key: str) -> dict:
                                   f"({e.strerror or 'write failed'})") from None
         except ValueError:          # a versions.local.env that is not UTF-8
             raise ValidationError(_VERSIONS_NOT_TEXT) from None
-    return {"key": key, "label": APP_PINS[key]["label"], "previous": current,
+        _app_build_dist(key, target)
+    else:
+        progress.step("uptodate", _refresh_older_note(f"{label}: ", current, latest)
+                      if latest != current else
+                      f"the {label} version setting is already at npm's latest "
+                      f"{latest} — use Pull to (re)build the download")
+    return {"key": key, "label": label, "previous": current,
             "version": target, "latest": latest, "changed": changed,
             "downgrade": target != latest}
+
+
+# ---- app downloads -----------------------------------------------------------
+# An app pin's package, installed ONCE on the host at the pin into
+# ~/.research-sandbox/<name>-dist/ (`name` from APP_PINS) with the sidecar
+# <name>-dist.json beside it. Fixed tree: .local/bin/ (the package's command
+# links), .local/lib/node_modules/… (the installed package) and VERSION (the
+# version + "\n", written LAST, so a build that stopped part-way reads as no
+# download). Built in a throwaway rs-minimal-base container with the node seed
+# mounted read-only; the folder is refilled IN PLACE (a directory bind pins the
+# inode: containers that mount it must keep seeing it), emptied by the
+# container's own literal `find /out -mindepth 1 -delete` only after the new
+# install passed its checks — nothing is ever deleted host-side.
+
+# The npm --prefix inside the build container: a fresh folder of the throwaway
+# container, never /out (the download is copied out only after its checks).
+_APP_DIST_BUILD_PREFIX = "/tmp/rs-app-dist"
+
+
+def app_dist_dir(key: str) -> Path:
+    """The host download folder of app pin `key` (KeyError for an unknown key)."""
+    return Path.home() / ".research-sandbox" / f"{APP_PINS[key]['name']}-dist"
+
+
+def _app_sidecar(key: str) -> Path:
+    d = app_dist_dir(key)
+    return d.parent / f"{d.name}.json"
+
+
+def app_dist_version(key) -> str | None:
+    """THE reader of an app's downloaded version: `<dist>/VERSION` stripped,
+    only when it is a version number (APP_PIN_VERSION_RE); None when absent,
+    unreadable, not text, not a version, or `key` is not an app pin. Never
+    raises. "The download is present" means this returns a version."""
+    try:
+        if not (isinstance(key, str) and key in APP_PINS):
+            return None
+        value = (app_dist_dir(key) / "VERSION").read_text(encoding="utf-8").strip()
+    except Exception:
+        return None
+    return value if APP_PIN_VERSION_RE.fullmatch(value) else None
+
+
+def _app_build_dist(key: str, version: str) -> None:
+    """Build app pin `key`'s host download at `version` (the _node_build_dist
+    model, filled in place instead of swapped — see the section comment). One
+    throwaway container per attempt: as `research`, with the mounted node on
+    PATH, `npm install -g --prefix <container folder>`; the command must be a
+    RELATIVE link (the tree is copied to other homes) and its `--version` must
+    print `version` first. Only then, as root: empty /out, copy bin/ + lib/ into
+    /out/.local/, chown to the operator, write VERSION last. Retries like the
+    other dists; the host then confirms the download reads `version` and writes
+    the sidecar."""
+    spec = APP_PINS[key]
+    label = spec["label"]
+    if not APP_PIN_VERSION_RE.fullmatch(version or ""):
+        die(f"the {label} download was not built: the version asked for is not "
+            "a version number")
+    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
+        die(f"the {label} download is built in RS's base image, which is not built "
+            "yet: under Host → Software, Rebuild all builds it, then try again")
+    if not node_dist_present():
+        die(f"the {label} download is built with the node runtime, which is not "
+            "downloaded yet: under Host → Software, Pull on the node row downloads "
+            "it, then try again")
+    dist = app_dist_dir(key)
+    # Made as the operator BEFORE the mount, so Docker never creates it root-owned.
+    try:
+        dist.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        die(f"the {label} download folder could not be made "
+            f"({e.strerror or 'error'})")
+    prefix = _APP_DIST_BUILD_PREFIX
+    b = spec["bin"]
+    cmd = f"{prefix}/bin/{b}"
+    inner = (
+        "set -e; "
+        f"export PATH={NODE_DIST_MOUNT}/.local/bin:$PATH; "
+        f"npm install -g --prefix {prefix} {shlex.quote(spec['pkg'] + '@' + version)}; "
+        f"test -L {cmd} || {{ echo 'build check failed: bin/{b} is not a link' >&2; exit 1; }}; "
+        f'case "$(readlink {cmd})" in '
+        f"/*) echo 'build check failed: bin/{b} is an absolute link' >&2; exit 1;; esac; "
+        f"{cmd} --version > /tmp/rs-app-version "
+        f"|| {{ echo 'build check failed: {b} --version did not run' >&2; exit 1; }}; "
+        'v="$(head -n 1 /tmp/rs-app-version)"; '
+        f'[ "$v" = {version} ] || '
+        f'{{ echo "build check failed: {b} --version printed $v, not {version}" >&2; exit 1; }}')
+    uid, gid = os.getuid(), os.getgid()
+    script = (
+        "set -e; "
+        f"su - research -c {shlex.quote(inner)}; "
+        "find /out -mindepth 1 -delete; "
+        "mkdir /out/.local; "
+        f"cp -a {prefix}/bin {prefix}/lib /out/.local/; "
+        f"chown -R {uid}:{gid} /out; "
+        f"printf '%s\\n' {version} > /out/VERSION; "
+        f"chown {uid}:{gid} /out/VERSION")
+    built, last_err = False, ""
+    for _ in range(_AGENT_BUILD_ATTEMPTS):
+        r = run(["docker", "run", "--rm",
+                 "-v", f"{NODE_DIST_DIR}:{NODE_DIST_MOUNT}:ro",
+                 "-v", f"{dist}:/out",
+                 MINIMAL_BASE_IMAGE, "sh", "-lc", script], capture_output=True)
+        if r.returncode == 0:
+            built = True
+            break
+        last_err = ((r.stderr or "") + (r.stdout or "")).strip()
+    if not built:
+        die(f"the {label} download build failed after {_AGENT_BUILD_ATTEMPTS} "
+            f"attempts:\n{last_err[-_AGENT_ERR_TAIL:] or 'no output'}")
+    got = app_dist_version(key)
+    if got != version:
+        die(f"the {label} download was built but reads {got or 'no version'}, "
+            f"not {version}")
+    _app_sidecar(key).write_text(json.dumps(
+        {"version": version, "node_version": node_show().get("node_version"),
+         "pulled_at": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+        indent=2) + "\n")
+
+
+def app_pull(key: str, progress=None) -> dict:
+    """Build app pin `key`'s host download at the EFFECTIVE pin. Refuses an
+    unknown key, and a missing or non-version pin (_APP_PIN_BAD_MSG), before
+    any side effect. `progress` gets one coarse milestone; the raw build streams
+    to the host-only full log."""
+    progress = progress or _NULL_PROGRESS
+    spec = _app_pin_spec(key)
+    version = _load_versions_or_refuse().get(key, "")
+    if not version:
+        raise ValidationError(_APP_PIN_BAD_MSG.format(
+            label=spec["label"], key=key, what="missing"))
+    if not APP_PIN_VERSION_RE.fullmatch(version):
+        raise ValidationError(_APP_PIN_BAD_MSG.format(
+            label=spec["label"], key=key, what="not a version number"))
+    progress.step("build-dist", f"building the {spec['label']} {version} download")
+    _app_build_dist(key, version)
+    return {"key": key, "label": spec["label"], "version": version,
+            "path": str(app_dist_dir(key))}
+
+
+def app_show(key) -> dict:
+    """The app download's sidecar, or {} when there is no download (the
+    node_show model). Never raises."""
+    if app_dist_version(key) is None:
+        return {}
+    try:
+        data = json.loads(_app_sidecar(key).read_text())
+    except Exception:
+        return {"version": "?"}
+    return data if isinstance(data, dict) else {"version": "?"}
 
 
 def agent_apply_refresh(agent: str, version: str, ext_version: str = "") -> None:
@@ -13029,13 +13205,23 @@ def software_status() -> dict:
              "resettable": k in override and _pin_resettable(k, base)}
             for k in effective]
 
-    # App pins (APP_PINS): versions RS's built-in setups install from npm —
-    # nothing on the host to pull; Host → Software's card checks npm and
-    # moves the pin (the app_refresh verbs), projects follow at their next start.
-    apps = [{"key": k, "label": spec["label"], "pkg": spec["pkg"],
-             "value": effective.get(k), "override": k in override,
-             "base": base.get(k)}
-            for k, spec in APP_PINS.items()]
+    # App pins (APP_PINS): versions RS's built-in setups install from npm.
+    # Host → Software's card checks npm and moves the pin (the app_refresh
+    # verbs, which rebuild the host download), projects follow at their next
+    # start. The download's version comes from its ONE reader
+    # (app_dist_version) and the sidecar read (app_show); both never raise.
+    apps = []
+    for k, spec in APP_PINS.items():
+        app_ver = app_dist_version(k)
+        app_pin = effective.get(k)
+        apps.append({"key": k, "label": spec["label"], "pkg": spec["pkg"],
+                     "value": app_pin, "override": k in override,
+                     "base": base.get(k),
+                     "present": app_ver is not None,
+                     "cached_version": app_ver,
+                     "pulled_at": app_show(k).get("pulled_at"),
+                     "matches_pin": (app_ver is not None and app_pin is not None
+                                     and app_ver == app_pin)})
 
     return {
         "docker_ok": docker_ok,
