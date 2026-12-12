@@ -19525,7 +19525,9 @@ TRACK_KIT_LABEL = "research.track-kit"
 # Version 7: the host dry-runs an import of a researcher project's research with
 # the folder's `service.py --import-check`, and starts the import's remaining
 # decisions with `rs-track import continue`.
-TRACK_KIT_VERSION = "7"
+# Version 8: the import's brief relies on `rs-track import flags`, `rs-track
+# import brief` and `rs-track import resolve --map`.
+TRACK_KIT_VERSION = "8"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,

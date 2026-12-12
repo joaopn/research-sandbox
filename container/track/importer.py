@@ -12,7 +12,7 @@ generated pages) are not read.
 What it reads is mapped onto the lab record's own types as a bundle of plans (`Bundle`): one plan per piece to record
 (its type, kind, name, data, date and the dated changes that follow, oldest first), the links between pieces, the
 flags, the earned skills to copy and what each kind counts, and the researcher's sessions as each memory's dated
-entries show them, with the session each dated write falls in (`Bundle.session_of`). Nothing here touches the
+entries show them, with the session each dated write is credited to (`Bundle.session_of`). Nothing here touches the
 record: the service writes the plans (service.py, `write_plan`), each change with the date the researcher's files
 give it. An entry the mapping cannot place by itself is flagged and held: a finding or a fact with no question (the
 lab's every finding answers one), an evidence file found nowhere. Every sentence here names a file by its path under
@@ -117,7 +117,16 @@ NOTE_LINE_OF_INQUIRY, NOTE_OPEN_THREAD = 'line of inquiry', 'open thread'
 # The kind of note each part of the front page becomes, by its items' letter (FRONT_PARTS).
 FRONT_NOTE_KINDS = {'L': NOTE_LINE_OF_INQUIRY, 'B': NOTE_BELIEF, 'I': NOTE_IN_FLIGHT, 'T': NOTE_OPEN_THREAD}
 FLAG_NO_QUESTION, FLAG_MISSING_EVIDENCE = 'no-question', 'missing-evidence'
-IMPORT_ROW_OPS = ('check', 'checked')       # a check's run and its outcome: the import's own, never a session's
+# The journal entries the session that works a memory writes itself: these alone (with its claims as they were staged)
+# open and extend a session's stretch. The others are housekeeping: a consolidation (a run in the background), a
+# charter or package entry (the planning session's, in a package's journal) and a logbook entry (written by the
+# session, often after its end mark) never open one.
+OWN_KINDS = NOTE_KINDS + ('checkpoint', 'accept', 'strike', 'skill')
+LOGBOOK_KIND = 'logbook'
+# The changes that were the user's acts: an accept raises a finding, a strike (or an accepted retraction, or an
+# accepted entry that supersedes it) withdraws one, and the same accepts and strikes close or drop a question. The
+# researcher's agent runs accept and strike only on the user's word.
+USER_OPS = ('major', 'withdraw', 'close', 'drop')
 
 
 class Unimportable(Exception):
@@ -859,15 +868,18 @@ class Bundle:
         self.counts[what] = self.counts.get(what, 0) + n
 
     def session_of(self, plan, op=None):
-        """The key of the session that made a plan's record (`op` None) or one of its dated changes: the first session
-        of the plan's memory whose span (its start to its end, both included) holds the write's date; None when none
-        does, and for a check's run and its outcome, which stay the import's own. A package's scope is the project's
-        memory's (its plan's scope is ''), so the planning session that holds its creation records it."""
-        if op is not None and op['op'] in IMPORT_ROW_OPS:
-            return None
+        """The key of the session that made a plan's record (`op` None) or one of its dated changes: the session of the
+        plan's memory whose span (its start to its end, both included) holds the write's date; when none does, the
+        latest session of that memory that ended before it; None when there is none (the import's own row writes it).
+        A package's scope is the project's memory's (its plan's scope is ''), so the planning session that holds its
+        creation records it."""
         at = (op or plan)['at']
-        return next((s['key'] for s in self.sessions if s['scope'] == plan['scope'] and s['start'] <= at <= s['end']),
-                    None)
+        mine = [s for s in self.sessions if s['scope'] == plan['scope']]
+        held = next((s['key'] for s in mine if s['start'] <= at <= s['end']), None)
+        if held is not None:
+            return held
+        before = [s for s in mine if s['end'] < at]
+        return max(before, key=lambda s: s['end'])['key'] if before else None
 
 
 class Mapper:
@@ -924,6 +936,10 @@ class Mapper:
     def where(self, path, item=None):
         return self.r.rel(path) + (' %s' % item if item else '')
 
+    def workspace_path(self, path):
+        """A file of the folder read as a path under the lab project's workspace (the import's folder is under it)."""
+        return os.path.normpath(os.path.join(self.b.folder, self.r.rel(path)))
+
     def plan(self, mem, key, type, kind, name, state, data, at, where, ops=(), question=None):
         return {'key': key, 'scope': mem.package or '', 'type': type, 'kind': kind, 'name': single_line(name) or name,
                 'state': state, 'data': data, 'at': at, 'question': question, 'where': where, 'ops': list(ops),
@@ -935,29 +951,38 @@ class Mapper:
     # -------------------------------------------------------------- the sessions
 
     def sessions(self, mem):
-        """The sessions a memory shows, as stretches of its dated entries (its journal entries, and its claims as they
-        were staged), each carrying the session label rs-memory wrote on it. In time order (the times are to the
-        second: within one, the claims first, then the journal's entries in the order the journal numbers them), a
-        stretch ends at a session-end entry, or before an entry whose label is not the stretch's (another pi session
-        id, another agent); the last one ends at its last entry. A stretch is a session from its first entry's date to
-        its end's, of the runtime its label names."""
-        entries = [(lab_time(e.one('time')), 1, n, e.one('kind') == SESSION_END, e.one('session', ''))
+        """The sessions a memory shows, as stretches of the entries its own session wrote (OWN_KINDS, and its claims
+        as they were staged), each carrying the session label rs-memory wrote on it. In time order (the times are to
+        the second: within one, the claims first, then the journal's entries in the order the journal numbers them), a
+        stretch opens at an own entry, ends at a session-end entry, or before an own entry whose label is not the
+        stretch's (another pi session id, another agent); the last one ends at its last own entry. A logbook entry
+        after a stretch's end mark and before the next own entry moves that stretch's end to its time. Consolidation,
+        charter and package entries are left out. A stretch is a session from its first entry's date to its end's, of
+        the runtime its label names; a memory with no own entry has none."""
+        entries = [(lab_time(e.one('time')), 1, n, e.one('kind'), e.one('session', ''))
                    for n, (e, _path) in sorted(mem.journal.items())]
         for c in mem.claims.values():
             at, first = self.versions(c)[0]
-            entries.append((at, 0, 0, False, first.one('session', '')))
+            entries.append((at, 0, 0, None, first.one('session', '')))
         entries.sort(key=lambda x: x[:3])
-        stretches, cur = [], None
-        for at, _order, _n, mark, label in entries:
-            if cur is not None and label != cur['label']:
-                stretches.append(cur)
-                cur = None
-            if cur is None:
-                cur = {'label': label, 'start': at}
-            cur['end'] = at
-            if mark:
-                stretches.append(cur)
-                cur = None
+        stretches, cur, marked = [], None, None
+        for at, _order, _n, kind, label in entries:
+            if kind is None or kind in OWN_KINDS:
+                marked = None
+                if cur is not None and label != cur['label']:
+                    stretches.append(cur)
+                    cur = None
+                if cur is None:
+                    cur = {'label': label, 'start': at}
+                cur['end'] = at
+            elif kind == SESSION_END:
+                marked = cur
+                if cur is not None:
+                    cur['end'] = at
+                    stretches.append(cur)
+                    cur = None
+            elif kind == LOGBOOK_KIND and marked is not None:
+                marked['end'] = at
         if cur is not None:
             stretches.append(cur)
         scope = mem.package or ''
@@ -1118,10 +1143,10 @@ class Mapper:
         p = self.plan(mem, self.key(mem, c.id), 'finding', 'finding', first.one('title') or first.headline, 'kept',
                       data, first_at, self.where(c.path), ops, question)
         for f in flags:
-            f.update(key=p['key'], entry=c.id, package=mem.package, file=str(c.path), name=single_line(c.entry.one('title') or
-                                                                                         c.entry.headline),
-                     statement=c.entry.headline, scope=c.entry.one('scope', ''),
-                     hedge=self.finding_data(c.entry).get('hedge', ''))
+            f.update(key=p['key'], entry=c.id, package=mem.package, file=self.workspace_path(c.path),
+                     name=single_line(c.entry.one('title') or c.entry.headline), statement=c.entry.headline,
+                     scope=c.entry.one('scope', ''), hedge=self.finding_data(c.entry).get('hedge', ''),
+                     topics=[single_line(t) for t in c.relations('topic') if single_line(t)])
             f['flag'] = 'f%d' % (len(self.b.flags) + 1)
             self.b.flags.append(f)
             p['flags'].append(f['flag'])

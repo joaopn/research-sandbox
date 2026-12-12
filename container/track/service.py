@@ -684,6 +684,9 @@ class Ctx:
         self.store, self.worker, self.cwd, self.restart = store, worker, cwd, restart
         self.service, self.agent, self.no_agent, self.env = service, agent, no_agent, env or {}
         self.quiet = False      # set by a verb whose answer is for a program (JSON): no "what others changed" tail
+        # Set by a verb whose writes are not news to its caller although other rows make them (an import decision
+        # writes by the imported sessions', the user's and the import's rows): the tail leaves out all the call wrote.
+        self.writes_are_own = False
         self.after = []         # what the call does once its transaction is kept (start a raise's checks)
         # A verb that acts outside the record (the project's terminal) does it once the transaction is kept, so that
         # no other call waits on the record's lock meanwhile: a function whose sentence is the answer (it may refuse).
@@ -1267,13 +1270,20 @@ def _require_planning(ctx, what):
                       'the project with rs-track plan.' % (what, 'holds %s' % now_ if now_ else 'holds nothing'))
 
 
+def _minute(stamp):
+    """A time of the record as a person reads it, to the minute (UTC): 2026-01-31 12:00."""
+    return stamp[:16].replace('T', ' ')
+
+
 def _runtime_words(row):
     """A session by its runtime and the id its runtime gave it: 'claude session <id>'; a session the import recorded,
-    which no id names, by the project it was imported from; a row no runtime runs by who it is: the user, the import's
-    own row as 'the import from <project>', a check's run by its name."""
+    which no id names, by its kind, its dates and the project it was imported from ('work session of 2026-01-31 12:00
+    to 2026-01-31 15:30 UTC, imported from <project>'); a row no runtime runs by who it is: the user, the import's own
+    row as 'the import from <project>', a check's run by its name."""
     d = row['data'] if isinstance(row['data'], dict) else json.loads(row['data'])
     if d.get('imported') is not None:
-        return '%s session imported from %s' % (row['runtime'] or 'a', d['imported'])
+        span = _minute(row['started_at']) + (' to %s' % _minute(row['ended_at']) if row['ended_at'] else '')
+        return '%s of %s UTC, imported from %s' % (row['kind'], span, d['imported'])
     if row['runtime'] is None:
         if row['mode'] == 'researcher':
             return 'the user'
@@ -1939,7 +1949,18 @@ def v_import_status(ctx, a):
     return json.dumps(ctx.service.importer.status() or {}, sort_keys=True), None
 
 
+def v_import_flags(ctx, a):
+    ctx.quiet = True
+    return json.dumps(ctx.service.importer.waiting_flags(), indent=1, sort_keys=True, ensure_ascii=False), None
+
+
+def v_import_brief(ctx, a):
+    ctx.quiet = True
+    return ctx.service.importer.brief(), None
+
+
 def v_import_resolve(ctx, a):
+    ctx.writes_are_own = True       # what the decision places is not news to the one who made it
     return ctx.service.importer.resolve(ctx, a), None
 
 
@@ -2105,12 +2126,21 @@ VERBS = [
     Verb('import status', [], ANYONE, v_import_status,
          "Print, as JSON, how the import of a researcher project's research stands ({} when there is none).",
          holds=False, reads=True),
+    Verb('import flags', [], (SESSION, USER), v_import_flags,
+         "Print, as JSON, the import's flags that wait for a decision, each with its entry's file and topics.",
+         holds=False, reads=True),
+    Verb('import brief', [], (SESSION, USER), v_import_brief,
+         'Print the brief of the session that finishes the import.', holds=False, reads=True),
     Verb('import resolve', [
-        Arg('flag', WORD, 'the flag, as the import\'s flags file names it (f3)', required=True),
+        Arg('flag', WORD, 'the flag, as rs-track import flags names it (f3)'),
         Arg('question', OPTION, 'an entry with no question: the question it answers', meta='handle'),
         Arg('new-question', OPTION, 'an entry with no question: a new open question, in its package', meta='text'),
         Arg('note', OPTION, 'an evidence file found nowhere: what the finding\'s hedge says of it', meta='text'),
-    ], (SESSION, USER), v_import_resolve, "Record the decision of one of the import's flags.", holds=False),
+        Arg('map', OPTION, 'a JSON file mapping entries with no question onto new questions, applied whole (a '
+                           'relative path is read from your folder); given alone', meta='file'),
+    ], (SESSION, USER), v_import_resolve,
+         "Record the decision of one of the import's flags, or a whole mapping of entries onto new questions.",
+         holds=False),
     Verb('open', [Arg('session', WORD, "the session, as its runtime names it (the id claude --resume or pi --session "
                               'takes)', required=True)],
          (USER,), v_open, "Show a session in the project's terminal: a running one brought to the front, an ended one "
@@ -2833,6 +2863,7 @@ IMPORT_SCRIPT = 'finish-import.sh'      # RS's host: the script, put at the work
 IMPORT_FLAGS = 'flags.json'             # what waits for a decision: {"source", "folder", "flags": [...]}
 IMPORT_HELD = 'held.json'               # the held entries, the links that wait for them, the ids they need
 IMPORT_FAILED = 'failed.json'           # {"reason": <a sentence>}: the import failed, or its script was not put
+NO_IMPORT_WAITING = 'No import decision is waiting in this project.'
 IMPORT_FILES = (IMPORT_REQUEST, IMPORT_BRIEF, IMPORT_SCRIPT, IMPORT_FLAGS, IMPORT_HELD, IMPORT_FAILED)
 SCRIPT_MODE = 0o755                     # the script is run by the user in the project's terminal
 IMPORTER_KIND = 'importer'
@@ -2928,33 +2959,47 @@ def provenance(source, where):
     return 'imported from %s: %s' % (source, where)
 
 
-def write_plan(store, writer, plan, ids, source, question_id=None, bundle=None, sessions=None):
+def plan_writers(store, writer, plan, bundle, sessions):
+    """The worker row that writes each of a plan's writes, as a list: its record's first, then each dated change's in
+    order. The user's acts (`importer.USER_OPS`: an accept's raise, a withdrawal, a question closed or dropped) are
+    the user's row; a check's result (`checked`) is None, as its run's own row writes it; every other write is the
+    imported session the bundle credits it to (`bundle.session_of`, `sessions` mapping a session's key to its row's
+    id), else the import's worker row `writer`."""
+    user = store.user()['id']
+
+    def row(op=None):
+        if op is not None and op['op'] in importer.USER_OPS:
+            return user
+        if op is not None and op['op'] == 'checked':
+            return None
+        key = bundle.session_of(plan, op)
+        return writer if key is None else sessions[key]
+    return [row()] + [row(op) for op in plan['ops']]
+
+
+def write_plan(store, writer, plan, ids, source, question_id=None, by=None):
     """Record one plan of the import's bundle (importer.py) and its dated changes, each with its own time, inside the
-    caller's transaction: each write by the imported session that made it (`bundle.session_of`, `sessions` mapping a
-    session's key to its row's id), else by the import's worker row `writer`; with no `bundle`, every write by
-    `writer`. `ids` maps the bundle's keys to the record's ids and gets this plan's. A refusal names the file the plan
-    comes from."""
+    caller's transaction: each write by the row `by` names for it (`plan_writers`: the record's first, then each
+    change's); with no `by`, every write by the import's worker row `writer`. `ids` maps the bundle's keys to the
+    record's ids and gets this plan's. A refusal names the file the plan comes from."""
     s, t = store, plan['type']
     project = s.project()
     scope_id = project if not plan['scope'] else ids['pkg:' + plan['scope']]
     if question_id is None and plan['question']:
         question_id = ids[plan['question']]
-
-    def by(op=None):
-        key = bundle.session_of(plan, op) if bundle is not None else None
-        return writer if key is None else sessions[key]
+    by = by or [writer] * (len(plan['ops']) + 1)
     try:
         with s.imported_at(plan['at']):
             if t == 'note':
                 s.define_kind(plan['kind'], 'note')
-            wid, _ = s.record(by(), t, plan['kind'], plan['name'], state=plan['state'], data=plan['data'],
+            wid, _ = s.record(by[0], t, plan['kind'], plan['name'], state=plan['state'], data=plan['data'],
                               scope_id=project if t == 'scope' else scope_id, question_id=question_id,
                               note=provenance(source, plan['where']))
         ids[plan['key']] = wid
         name, runs = plan['name'], {}
-        for op in plan['ops']:
+        for op, who in zip(plan['ops'], by[1:]):
             with s.imported_at(op['at']):
-                name = _write_op(s, by(op), wid, scope_id, name, op, runs)
+                name = _write_op(s, who, wid, scope_id, name, op, runs)
     except Refused as e:
         raise Refused('%s: the lab record refused it: %s' % (plan['where'], e.sentence)) from None
     return wid
@@ -3010,16 +3055,17 @@ def _write_op(s, writer, wid, scope_id, name, op, runs):
         runs[op['ck']] = (cid, s.add_run(writer, scope_id, entry.runner, entry.runner_name,
                                          {'check': cid, 'finding': wid, 'kind': entry.kind}))
     elif kind == 'checked':
+        # As the lab's own checks write a result (`Checks._record`): by the run's own row, which ends.
         cid, rid = runs[op['ck']]
         if op['outcome'] is None:
-            s.edit(writer, cid, 'body', op['body'], verb=CHECKED)
-            s.edit(writer, cid, 'state', checks.NO_RESULT, verb=CHECKED)
+            s.edit(rid, cid, 'body', op['body'], verb=CHECKED)
+            s.edit(rid, cid, 'state', checks.NO_RESULT, verb=CHECKED)
         else:
-            s.edit(writer, cid, 'outcome', op['outcome'], verb=CHECKED)
-            s.edit(writer, cid, 'body', op['body'], verb=CHECKED)
-            s.edit(writer, cid, 'state', checks.DONE, verb=CHECKED)
+            s.edit(rid, cid, 'outcome', op['outcome'], verb=CHECKED)
+            s.edit(rid, cid, 'body', op['body'], verb=CHECKED)
+            s.edit(rid, cid, 'state', checks.DONE, verb=CHECKED)
         s.update_worker(rid, state=DONE, ended=True, data={'status': op['status']} if op['status'] is not None else None)
-        update_mark(s, writer, wid, report=False)
+        update_mark(s, rid, wid, report=False)
     elif kind == 'reported':
         s.add_event(writer, REPORTED, wid)
     else:
@@ -3044,10 +3090,11 @@ def import_bundle(store, b, project_kind):
     """Record everything of a bundle that is not held, inside the caller's transaction: the import's worker row (done
     once it is written); the researcher's sessions, the project's memory's of `project_kind` (a planning session with
     the lab project's planner on, a work session with it off, as `plan` and `take` make them) and a package's as work
-    sessions; each plan, by the session that made each of its writes or by the import's row; each link whose two
-    ends are recorded, by the import's row. Each session then gets its `took` event on the project or its package,
-    dated at its start, and ends done at its end, holding nothing. Returns (the import's worker id, the ids by key,
-    the held plans by key, the links that wait)."""
+    sessions; each plan, each write by the row `plan_writers` names; each link whose two ends are recorded, by the
+    import's row. Each session then gets its `took` event on the project or its package, dated at its start, and ends
+    done at its end, holding nothing. A held plan is kept with the rows that are to write it (`by`), worked out once
+    every session's row exists. Returns (the import's worker id, the ids by key, the held plans by key, the links
+    that wait)."""
     s = store
     have = {p['name'] for p in s.scopes(PACKAGE_KIND)}
     for p in b.plans:
@@ -3064,11 +3111,12 @@ def import_bundle(store, b, project_kind):
         if p['flags']:
             held[p['key']] = p
             continue
-        write_plan(s, writer, p, ids, b.source, bundle=b, sessions=sessions)
+        write_plan(s, writer, p, ids, b.source, by=plan_writers(s, writer, p, b, sessions))
         if p['type'] == 'scope':
             # A package's work sessions, once the package is recorded.
             sessions.update((x['key'], _imported_session(s, x, SESSION_KIND, ids[p['key']], b.source))
                             for x in b.sessions if x['scope'] and 'pkg:' + x['scope'] == p['key'])
+    held = {k: dict(p, by=plan_writers(s, writer, p, b, sessions)) for k, p in held.items()}
     for link in b.links:
         if link['from'] in ids and link['to'] in ids:
             write_link(s, writer, link, ids)
@@ -3110,7 +3158,7 @@ def import_check(root, source):
                         scope_id = store.project() if not plan['scope'] else ids['pkg:' + plan['scope']]
                         q, _ = store.record(writer, 'question', 'question', 'a stand-in question of the dry run',
                                             state=QUESTION_OPEN, scope_id=scope_id, data={'text': 'a stand-in'})
-                    write_plan(store, writer, plan, ids, b.source, question_id=q)
+                    write_plan(store, writer, plan, ids, b.source, question_id=q, by=plan['by'])
                 for link in pending:
                     write_link(store, writer, link, ids)
         except Refused as e:
@@ -3416,28 +3464,59 @@ class ImportRunner:
             out['reason'] = 'The import\'s folder %s cannot be read (%s).' % (self.folder, e.strerror)
         return out
 
+    # ---------------------------------------------------------- what waits, for the finishing session
+
+    def waiting_flags(self):
+        """`rs-track import flags`: the flags that wait, as the flags file lists them (each with its entry's topics and
+        its file under the workspace). Refused when no import waits."""
+        doc = self._flags()
+        if not doc or not doc['flags']:
+            raise Refused(NO_IMPORT_WAITING)
+        return doc['flags']
+
+    def brief(self):
+        """`rs-track import brief`: the text of the import's brief. Refused when no import waits."""
+        self.waiting_flags()
+        try:
+            return read_nofollow(self.path(IMPORT_BRIEF)).decode('utf-8')
+        except (OSError, ValueError) as e:
+            raise Refused('The import\'s brief %s cannot be read (%s).'
+                          % (self.path(IMPORT_BRIEF), e.strerror if isinstance(e, OSError) else e)) from None
+
     # ---------------------------------------------------------- a decision
 
-    def resolve(self, ctx, a):
-        """`rs-track import resolve`: one flag's decision, by a session or the user. What it records (the held entry,
-        once its last flag is decided, with its own dates, by the import's worker row; the decision itself, an event by
-        the caller, now) is
-        written in the call's transaction; the flags and held files are rewritten only once that transaction is kept,
-        so a decision whose record fails stays on the list. Decisions are made one at a time, from the read of the files
-        to their rewrite, so that none reads them before the one before it rewrote them. A file that could not be
-        rewritten after the record was kept leaves the flag on the list: deciding it again finds its entry recorded.
-        Once the files are rewritten, `settle` removes the import's files when nothing waits any more."""
+    def _deciding_files(self, ctx):
+        """Take the decisions' lock until the call ends, then read the flags and held files."""
         self._deciding.acquire()
         ctx.release.append(self._deciding.release)
-        s = ctx.store
         doc, held = self._flags(), self._json(IMPORT_HELD)
         if doc is None or held is None:
-            raise Refused('No import decision is waiting in this project.')
+            raise Refused(NO_IMPORT_WAITING)
+        return doc, held
+
+    def resolve(self, ctx, a):
+        """`rs-track import resolve`: one flag's decision, or a whole mapping (`--map`, `resolve_map`), by a session or
+        the user. What it records (the held entry, once its last flag is decided, with its own dates, each write by the
+        row the import saved with it; the decision itself, an event by the caller, now) is written in the call's
+        transaction; the flags and held files are rewritten only once that transaction is kept, so a decision whose
+        record fails stays on the list. Decisions are made one at a time, from the read of the files to their rewrite,
+        so that none reads them before the one before it rewrote them. A file that could not be rewritten after the
+        record was kept leaves the flag on the list: deciding it again finds its entry recorded. Once the files are
+        rewritten, `settle` removes the import's files when nothing waits any more."""
+        given = [o for o in ('question', 'new-question', 'note') if o in a]
+        if 'map' in a:
+            if 'flag' in a or given:
+                raise Refused('--map takes the whole mapping by itself: give it without a flag and without --question, '
+                              '--new-question or --note.')
+            return self.resolve_map(ctx, a['map'])
+        if 'flag' not in a:
+            raise Refused('rs-track import resolve takes a flag (f3) with its decision, or --map <file> with a whole '
+                          'mapping.')
+        s = ctx.store
+        doc, held = self._deciding_files(ctx)
         flag = next((f for f in doc['flags'] if f.get('flag') == a['flag']), None)
         if flag is None:
-            raise Refused('There is no flag %s waiting: the import\'s flags file %s lists those that wait.'
-                          % (a['flag'], self.path(IMPORT_FLAGS)))
-        given = [o for o in ('question', 'new-question', 'note') if o in a]
+            raise Refused('There is no flag %s waiting: rs-track import flags lists those that wait.' % a['flag'])
         if flag['kind'] == importer.FLAG_NO_QUESTION and (len(given) != 1 or given[0] == 'note'):
             raise Refused('Flag %s is an entry with no question: decide it with --question <the handle of a question> '
                           'or --new-question <its text>, one of the two.' % a['flag'])
@@ -3471,11 +3550,104 @@ class ImportRunner:
         doc['flags'] = [f for f in doc['flags'] if f is not flag]
         line = 'Flag %s decided: %s.' % (a['flag'], words)
         if not any(f['key'] == key for f in doc['flags']):
-            line += ' ' + self._place(ctx, held, key)
+            line += ' ' + self._place(ctx, held, key)[1]
         held['decisions'] = {k: v for k, v in held['decisions'].items() if k in held['plans']}
         ctx.after.append(lambda: self._save(held, doc) and self.settle())     # once the record is kept
         left = len(doc['flags'])
         return line + ' %d decision%s still to make.' % (left, '' if left == 1 else 's')
+
+    def _mapping(self, ctx, given):
+        """The mapping file `--map` names, as JSON: read without following a link, a regular file; a relative path is
+        read from the caller's folder."""
+        p = Path(given)
+        if not p.is_absolute():
+            if not ctx.cwd:
+                raise Refused('The mapping file %s is a relative path and this call names no folder to read it from: '
+                              'give its full path, as --map <file>.' % p)
+            p = Path(ctx.cwd) / p
+        try:
+            raw = read_nofollow(p)
+        except (OSError, ValueError) as e:
+            raise Refused('The mapping file %s could not be read (%s): give the path of a regular file, as --map <file>.'
+                          % (p, e.strerror if isinstance(e, OSError) else e)) from None
+        try:
+            m = json.loads(raw.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError, RecursionError) as e:
+            raise Refused('The mapping file %s is not JSON text (%s).' % (p, e)) from None
+        if not isinstance(m, dict) or sorted(m) != ['questions', 'source'] or not isinstance(m['questions'], list):
+            raise Refused('The mapping file %s is not a mapping as --map takes one: a JSON object with "source" and '
+                          '"questions", each question an object with "package", "question", "entries" and "files".' % p)
+        return p, m
+
+    def resolve_map(self, ctx, given):
+        """`rs-track import resolve --map <file>`: a whole mapping of entries with no question onto questions made for
+        them, all of it checked before anything is recorded, then applied in the call's one transaction. Each question
+        is made dated (`_new_question`), then each of its entries is decided as --question decides one: placed when
+        that was its last flag, else waiting for its other flag. Any problem refuses the whole call with a sentence
+        per problem."""
+        path, m = self._mapping(ctx, given)
+        s = ctx.store
+        doc, held = self._deciding_files(ctx)
+        waiting = {f['file']: f for f in doc['flags'] if f['kind'] == importer.FLAG_NO_QUESTION}
+        packages = {p['name'] for p in s.scopes(PACKAGE_KIND)}
+        problems, seen = [], {}
+        if m['source'] != doc['source']:
+            problems.append('Its source is %s, and the import that waits is of %s.'
+                            % (json.dumps(m['source']), doc['source']))
+        for n, q in enumerate(m['questions'], 1):
+            if (not isinstance(q, dict) or sorted(q) != ['entries', 'files', 'package', 'question']
+                    or not isinstance(q['entries'], list) or not isinstance(q['files'], list)
+                    or not all(isinstance(f, str) for f in q['files'])):
+                problems.append('Its question %d is not an object with "package", "question", "entries" and "files" '
+                                '(a list of file paths).' % n)
+                continue
+            pkg = q['package']
+            if not isinstance(q['question'], str) or not q['question'].strip():
+                problems.append('Its question %d has no text.' % n)
+            if pkg is not None and (not isinstance(pkg, str) or pkg not in packages):
+                problems.append('Its question %d is in the package %s, which this record does not have.'
+                                % (n, json.dumps(pkg)))
+            if len(q['entries']) != len(q['files']):
+                problems.append('Its question %d lists %d entries and %d files: each entry has its file.'
+                                % (n, len(q['entries']), len(q['files'])))
+            if not q['files']:
+                problems.append('Its question %d has no entry.' % n)
+            for f in q['files']:
+                if f in seen:
+                    problems.append('The file %s is in it twice (questions %d and %d).' % (f, seen[f], n))
+                    continue
+                seen[f] = n
+                flag = waiting.get(f)
+                if flag is None:
+                    problems.append('The file %s is not the file of an entry that waits for its question: rs-track '
+                                    'import flags lists those that wait.' % f)
+                elif flag['package'] != pkg:
+                    problems.append('The entry of %s is %s, and its question %d is %s.'
+                                    % (f, 'in package %s' % flag['package'] if flag['package'] else "the project's", n,
+                                       'in package %s' % pkg if pkg else "the project's"))
+        if problems:
+            raise Refused('The mapping %s was not applied, and nothing was recorded: %s' % (path, ' '.join(problems)))
+        made = placed = 0
+        for q in m['questions']:
+            flags = [waiting[f] for f in q['files']]
+            plans = [held['plans'][f['key']] for f in flags if f['key'] in held['plans']]
+            if not plans:
+                continue        # every entry of it was recorded already: only its flags are left
+            qid = self._new_question(s, held, q['question'], q['package'] or '', plans)
+            made += 1
+            for flag in flags:
+                key = flag['key']
+                doc['flags'] = [f for f in doc['flags'] if f is not flag]
+                if key not in held['plans']:
+                    continue
+                held['decisions'].setdefault(key, {})['question'] = qid
+                if not any(f['key'] == key for f in doc['flags']):
+                    placed += self._place(ctx, held, key)[0]
+        held['decisions'] = {k: v for k, v in held['decisions'].items() if k in held['plans']}
+        ctx.after.append(lambda: self._save(held, doc) and self.settle())     # once the record is kept
+        left = len(doc['flags'])
+        return ('The mapping is applied: %d question%s made, %d entr%s placed; %d decision%s still to make.'
+                % (made, '' if made == 1 else 's', placed, 'y' if placed == 1 else 'ies', left, '' if left == 1 else 's'))
 
     def _save(self, held, doc):
         """The held file, then the flags file, after a decision's record was kept. A failure is told in the log: the
@@ -3489,20 +3661,36 @@ class ImportRunner:
                   % e.strerror, file=sys.stderr, flush=True)
             return False
 
+    @staticmethod
+    def _new_question(s, held, text, scope, plans):
+        """A question made at the finish, recorded with a date of the research, not now: in a package, at the date of
+        that package's piece and by the row that recorded it; in the project, at the earliest first date of `plans`
+        (the held entries put under it) and by the row that writes that entry's record. Returns its id."""
+        if scope:
+            scope_id = held['ids']['pkg:' + scope]
+            pkg = s.piece(scope_id)
+            at, actor = pkg['made_at'], pkg['made_by']
+        else:
+            scope_id = s.project()
+            first = min(plans, key=lambda p: p['at'])
+            at, actor = first['at'], first['by'][0]
+        with s.imported_at(at):
+            qid, _ = s.record(actor, 'question', 'question', text.split('\n')[0], state=QUESTION_OPEN,
+                              scope_id=scope_id, data={'text': text})
+        return qid
+
     def _place(self, ctx, held, key):
-        """Record a held entry whose flags are all decided, then the links that waited for it."""
+        """Record a held entry whose flags are all decided, each write by the row the import saved with it, then the
+        links that waited for it. Returns (whether it was recorded now, the sentence that says so)."""
         s, plan, d = ctx.store, held['plans'].pop(key), held['decisions'].pop(key, {})
         writer, ids, source = held['writer'], held['ids'], held['source']
         note = provenance(source, plan['where'])
-        if any(e['note'] == note and e['actor_id'] == writer for e in s.events('recorded', type=plan['type'])):
-            return 'It was recorded already.'
-        scope_id = s.project() if not plan['scope'] else ids['pkg:' + plan['scope']]
+        if any(e['note'] == note and e['actor_id'] == plan['by'][0] for e in s.events('recorded', type=plan['type'])):
+            return False, 'It was recorded already.'
         qid = d.get('question')
         if 'new_question' in d:
-            text = d['new_question']
-            qid, _ = s.record(ctx.me, 'question', 'question', text.split('\n')[0], state=QUESTION_OPEN,
-                              scope_id=scope_id, data={'text': text})
-        wid = write_plan(s, writer, plan, ids, source, question_id=qid)
+            qid = self._new_question(s, held, d['new_question'], plan['scope'], [plan])
+        wid = write_plan(s, writer, plan, ids, source, question_id=qid, by=plan['by'])
         if qid is not None:
             s.add_event(ctx.me, IMPORT_DECIDED, wid, note='its question was decided at the import: "%s"'
                         % s.piece(qid)['name'])
@@ -3517,7 +3705,7 @@ class ImportRunner:
             else:
                 waiting.append(link)
         held['links'] = waiting
-        return 'It is recorded now as %s.' % s.handle(wid)
+        return True, 'It is recorded now as %s.' % s.handle(wid)
 
 
 # ------------------------------------------------------------------ a browser's request
@@ -3875,11 +4063,15 @@ class Service:
                 # terminal calls share stays where it was and the answer has no tail.
                 ctx.quiet = marked or browser
                 seen = self.store.worker(ctx.me)['seen_event']
+                before = self.store.latest_event()
                 text, handle = verb.fn(ctx, args)
                 # A session also sees what was done for it wherever it is (a check of a finding it raised in a
                 # package it has given back since: the check's run is a child of the session).
                 changes = [] if ctx.quiet else self.store.changes_since(
                     seen, not_by=ctx.me, scope=self._tail_scope(ctx), session=ctx.me if role == SESSION else None)
+                if ctx.writes_are_own:
+                    # Nobody else writes while the call holds the record, so every event after `before` is the call's.
+                    changes = [e for e in changes if e['number'] <= before]
                 shown = self.store.latest_event()
                 if not ctx.quiet:
                     self.store.set_seen(ctx.me, shown)

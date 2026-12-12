@@ -3,8 +3,11 @@
 #
 # The import placed everything it could; a few entries wait for a decision (a finding that names no question, an
 # evidence file found nowhere). This script starts the project's agent in this terminal, interactively, with one first
-# message: read the import's brief and follow it. The agent decides each waiting entry with `rs-track import resolve`
-# and asks you when one is unclear. When the agent ends, the script says whether anything still waits.
+# message: run `rs-track import brief` and follow what it prints. The agent lists what waits with `rs-track import
+# flags`, drafts one mapping of the entries with no question onto questions, shows it to you as one table, and applies
+# it on your OK with `rs-track import resolve --map <file>` (or a mapping file you prepared beforehand, when you name
+# it); it decides the other flags with `rs-track import resolve` and asks you when one is unclear. When the agent ends,
+# the script says whether anything still waits.
 #
 # Run it in the project's terminal, once the project's agent is signed in:
 #   bash finish-import.sh          Claude Code when it is installed here, else pi
@@ -17,7 +20,7 @@ set -u
 WORKSPACE="$(cd -- "$(dirname -- "$0")" && pwd -P)"     # the script sits at the workspace's top
 SELF="$WORKSPACE/finish-import.sh"
 BRIEF="$WORKSPACE/.rs/track/import/brief.md"
-FIRST="Read the file $BRIEF and follow it: it tells you what to do in this session."
+FIRST="Run the command rs-track import brief and follow what it prints: it tells you what to do in this session."
 
 # How the import stands: "complete", "<n>" (decisions wait), or "stopped"; nothing when the service did not answer.
 waiting() {
