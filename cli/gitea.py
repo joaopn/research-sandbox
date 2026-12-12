@@ -1646,6 +1646,35 @@ class GiteaClient:
                 out.append(name)
         return sorted(out)
 
+    def commits_between(self, repo: str, head: str, base: str) -> "int | None":
+        """How many commits the mirror has on `head` that are not in `base`
+        (both commit ids), read from Gitea's own count of the list rather than
+        by paging through it. None when the mirror does not hold one of the two
+        commits: Gitea answers 404 for an unknown `head` and 500 for an unknown
+        `base` (measured on Gitea 28.2.0). Anything else that is not an answer
+        raises."""
+        headers: dict = {}
+        try:
+            self._api("GET", f"/repos/{ADMIN_USER}/{repo}/commits?sha={head}"
+                             f"&not={base}&limit=1&stat=false&verification=false"
+                             f"&files=false", headers_out=headers)
+        except GiteaError as e:
+            if e.status in (404, 500):
+                return None
+            raise
+        n = _total_count(headers)
+        if n is None:
+            raise GiteaError(f"gitea GET commits of {ADMIN_USER}/{repo} -> no count")
+        return n
+
+    def newest_tag(self, repo: str) -> str:
+        """The name of the mirror's first listed tag (Gitea lists the tag on
+        the newest commit first), or "" when it has none."""
+        data = self._api("GET", f"/repos/{ADMIN_USER}/{repo}/tags?limit=1")
+        row = data[0] if isinstance(data, list) and data else None
+        name = row.get("name") if isinstance(row, dict) else None
+        return name if isinstance(name, str) else ""
+
     def open_archive(self, repo: str, sha: str):
         """An open response streaming the mirror's tree at `sha` as a gzipped
         tar. The caller reads and closes it. No bound on the body: its length

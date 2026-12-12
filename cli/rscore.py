@@ -4830,8 +4830,12 @@ class DevImageShowResult:
     commit: str = ""
     git_tags: list[str] = field(default_factory=list)
     source: str = ""
+    ref: str = ""                   # refs/heads/<branch> or refs/tags/<tag>; "" = not recorded
     created: str = ""
     size: int = 0
+    # What GitHub has now for the image's branch: {branch, commit, up_to_date,
+    # newer, latest_tag}, or {error}; {} when there is no image.
+    github: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -33126,8 +33130,12 @@ def _dev_image_build(req, progress, signals: "_BuildSignals") -> DevImageBuildRe
         if not _valid_dockerfile_path(dockerfile):      # a hand-edited record
             _build_die(f"the Dockerfile path remembered for {req.repo!r} is not a path "
                 f"inside the repository; build again naming the path")
+        # Which ref was built, decided as _check_against_source does: a branch
+        # wins over a tag of the same name.
+        kind = "heads" if _source_commit(source, "heads", ref) else "tags"
         labels = {image_registry.LABEL_COMMIT: sha,
-                  image_registry.LABEL_GIT_TAGS: json.dumps(tags)}
+                  image_registry.LABEL_GIT_TAGS: json.dumps(tags),
+                  image_registry.LABEL_GIT_REF: f"refs/{kind}/{ref}"}
         if info["source"]:
             labels[image_registry.LABEL_SOURCE] = "https://github.com/" + info["source"]
 
@@ -33264,22 +33272,90 @@ def _clear_built_images(host_port: str) -> int:
     return client.delete_image_versions()
 
 
+# A version-like git tag name: an optional leading "v", dot-separated
+# non-negative integers, and an optional "-<suffix>" (7.0.0, v1.4.2, v2.0-rc1).
+_VERSION_TAG_RE = re.compile(r"v?([0-9]+(?:\.[0-9]+)*)(?:-(.+))?", re.ASCII)
+
+
+def _highest_version_tag(names) -> str:
+    """The highest version-like name among `names`, or "" when none is one.
+    Compared by the integers (v1.10 is above v1.9); a name with a suffix is
+    below the same integers without one (v2.0-rc1 is below v2.0)."""
+    best, best_key = "", None
+    for name in names:
+        m = _VERSION_TAG_RE.fullmatch(name)
+        if m is None:
+            continue
+        key = (tuple(int(p) for p in m.group(1).split(".")), m.group(2) is None, name)
+        if best_key is None or key > best_key:
+            best, best_key = name, key
+    return best
+
+
+def _image_github(host_port: str, repo: str, ref: str, commit: str) -> dict:
+    """What GitHub has now for the branch an image was built from (`ref`, its
+    recorded refs/heads/<branch>; for a tag build or an image that recorded
+    none, the mirror's default branch): {branch, commit, up_to_date, newer,
+    latest_tag}, or {error} with one plain sentence for the browser when
+    GitHub or Gitea cannot be asked. GitHub is asked directly (as the build
+    does), bounded like every inline upstream read; the gap is counted on the
+    mirror, so `newer` is None while the mirror does not hold GitHub's commit
+    yet. A READ: it never starts Gitea, never refreshes the mirror and
+    creates nothing."""
+    try:
+        source = gitea.source_refs(repo, _UPSTREAM_RESOLVE_MAX_TIME_S)
+    except gitea.GiteaError as e:
+        return {"error": str(e)}            # safe texts, never git's output
+    heads = "refs/heads/"
+    try:
+        client = gitea.GiteaClient(gitea.api_base(host_port),
+                                   gitea.read_admin_token())
+        branch = (ref[len(heads):] if ref.startswith(heads)
+                  else client.default_branch(gitea.ADMIN_USER, repo))
+        if not branch:
+            return {"error": "Gitea does not know the repository's default branch"}
+        there = _source_commit(source, "heads", branch)
+        if there is None:
+            return {"error": f"GitHub has no branch named {branch!r}"}
+        up_to_date = there == commit
+        if up_to_date:
+            newer = 0
+        elif gitea.valid_sha(commit):
+            newer = client.commits_between(repo, there, commit)
+        else:
+            newer = None
+        prefix = "refs/tags/"
+        latest = _highest_version_tag(
+            n[len(prefix):] for n in source
+            if n.startswith(prefix) and not n.endswith("^{}"))
+        if not latest:
+            latest = client.newest_tag(repo)
+    except gitea.GiteaError:
+        return {"error": "Gitea could not be read to compare the image with GitHub"}
+    return {"branch": branch, "commit": there, "up_to_date": up_to_date,
+            "newer": newer, "latest_tag": latest}
+
+
 def dev_image_show(req: "DevImageRequest", _progress=None) -> DevImageShowResult:  # type: ignore[name-defined]
-    """The repo's built image, if it has one. A READ: it never starts Gitea
-    (the dev_status posture) and creates nothing."""
+    """The repo's built image, if it has one, and what GitHub has now for the
+    branch it was built from. A READ: it never starts Gitea (the dev_status
+    posture), never refreshes the mirror and creates nothing."""
     name = _image_name_for(req.repo)
     if not container_running(gitea.GITEA_CONTAINER):
         return DevImageShowResult(repo=req.repo, running=False)
+    host_port = _gitea_host_port()
     try:
         client = image_registry.RegistryClient(
-            gitea.registry_base(_gitea_host_port()), gitea.ADMIN_USER,
+            gitea.registry_base(host_port), gitea.ADMIN_USER,
             gitea.read_admin_token())
         info = image_registry.image_info(client, f"{gitea.IMAGES_ORG}/{name}")
     except (gitea.GiteaError, image_registry.RegistryError) as e:
         raise ValidationError(f"could not read {req.repo!r}'s built image ({e})")
     if info is None:
         return DevImageShowResult(repo=req.repo, running=True)
-    return DevImageShowResult(repo=req.repo, running=True, present=True, **info)
+    github = _image_github(host_port, req.repo, info["ref"], info["commit"])
+    return DevImageShowResult(repo=req.repo, running=True, present=True,
+                              github=github, **info)
 
 
 def dev_image_discard(req: "DevImageRequest", progress=None) -> DevImageDiscardResult:  # type: ignore[name-defined]

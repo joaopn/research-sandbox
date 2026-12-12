@@ -66,6 +66,9 @@ LABEL_COMMIT = "org.opencontainers.image.revision"
 LABEL_SOURCE = "org.opencontainers.image.source"
 # The git tags that pointed at the built commit, as a JSON list of strings.
 LABEL_GIT_TAGS = "io.research-sandbox.git-tags"
+# The branch or tag that was built, as a full ref name (refs/heads/<branch>
+# or refs/tags/<tag>). Absent on images built before it was recorded.
+LABEL_GIT_REF = "io.research-sandbox.git-ref"
 
 
 class RegistryError(Exception):
@@ -449,7 +452,7 @@ def layout_labels(source: LayoutSource) -> dict:
 def image_info(client: RegistryClient, name: str,
                tag: str = SHELF_TAG) -> "dict | None":
     """What is known about `name:tag`: digest, commit, git tags, source,
-    created and size (config plus layers of the image for the first real
+    ref, created and size (config plus layers of the image for the first real
     platform). None when there is no such image."""
     got = client.get_manifest(name, tag)
     if got is None:
@@ -495,4 +498,5 @@ def image_info(client: RegistryClient, name: str,
     text = lambda v: v if isinstance(v, str) else ""        # noqa: E731
     return {"digest": digest, "commit": text(labels.get(LABEL_COMMIT)),
             "git_tags": tags, "source": text(labels.get(LABEL_SOURCE)),
+            "ref": text(labels.get(LABEL_GIT_REF)),
             "created": text(cfg.get("created")), "size": size}
