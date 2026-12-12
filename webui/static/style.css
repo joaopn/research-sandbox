@@ -2552,12 +2552,14 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
    them, which is exactly the case this rule exists for. */
 html.mobile .dev-repos-table .dev-repos-opt { display: none; }
 
-/* The Repos table's Image column: the built image's status line, its second
-   line, and its buttons under it. The buttons wrap rather than sit in one
+/* The Repos table's Image column: the built image's status line, its facts
+   line, what GitHub has now, and its buttons under it. The buttons wrap rather than sit in one
    unbreakable row, so the column is never wider than its widest button needs
    and the switch beside it keeps its place on a phone (the column is not a
    .dev-repos-opt one: it carries the only build controls there are). */
 .dev-repos-table .dev-image-sub { color: var(--fg-faint); font-size: 12px; margin-top: 2px; }
+/* The third line's "commits newer" part: GitHub has moved past the image. */
+.dev-repos-table .dev-image-behind { color: var(--warn-fg); }
 .dev-repos-table .dev-image-actions {
     display: flex;
     flex-wrap: wrap;

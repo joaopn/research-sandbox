@@ -7831,6 +7831,8 @@ async function devImageFill(view, body, repo, info, acts) {
     const size = devImageBytes(im.size);
     if (size) facts.push(size);
     info.appendChild(el("div", { class: "dev-image-sub", title: commit }, [facts.join(" · ")]));
+    const gh = devImageGithubLine(im.github);
+    if (gh) info.appendChild(gh);
     // The publish command needs no quoting: an image exists only for a repo
     // whose lower-cased name passed the image-name rule (letters, digits,
     // ".", "_", "-", never led by "-"), so the name is shell-plain.
@@ -7839,6 +7841,34 @@ async function devImageFill(view, body, repo, info, acts) {
     discard.onclick = () => devImageDiscardDialog(view, body, repo);
     acts.appendChild(discard);
     return true;
+}
+
+// The Image cell's third line: what GitHub has now for the branch the image
+// was built from. null when the broker sent nothing for it (an older broker).
+function devImageGithubLine(g) {
+    if (!g || typeof g !== "object") return null;
+    if (typeof g.error === "string") {
+        return el("div", { class: "dev-image-sub" }, ["GitHub not checked: " + g.error]);
+    }
+    const branch = typeof g.branch === "string" ? g.branch : "";
+    const commit = typeof g.commit === "string" ? g.commit : "";
+    let part;
+    if (g.up_to_date) {
+        part = "up to date";
+    } else if (typeof g.newer === "number") {
+        part = el("span", { class: "dev-image-behind" }, [
+            g.newer + (g.newer === 1 ? " commit newer" : " commits newer"),
+        ]);
+    } else {
+        part = el("span", { class: "dev-image-behind" }, [
+            "newer commits on GitHub (count after the next refresh)",
+        ]);
+    }
+    const kids = ["GitHub now: " + branch + " at " + commit.slice(0, 12) + " · ", part];
+    if (typeof g.latest_tag === "string" && g.latest_tag) {
+        kids.push(" · latest tag " + g.latest_tag);
+    }
+    return el("div", { class: "dev-image-sub", title: commit }, kids);
 }
 
 // POST helper for the two small writes. Returns "" on success, else the
@@ -8183,6 +8213,9 @@ function renderDevReposScreen(view, body, result, imagesErr) {
         + "first. Each repo keeps one built image; a new build replaces it. The "
         + "image records the git tags on its commit. Built images are not part "
         + "of the Gitea backup. "
+        + "The Image column's third line compares the image with what GitHub "
+        + "has now for the branch it was built from (the default branch for an "
+        + "image built from a tag), and names the highest version tag. "
         + "📋 rs-publish copies the command that publishes a built image: paste "
         + "it in a fetch-enabled project or box terminal; it shows what it "
         + "would upload, and uploads nothing until run again with --apply.",
