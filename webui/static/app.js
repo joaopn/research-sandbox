@@ -12032,7 +12032,8 @@ function searchAskPane(view, settings, flash, vpn) {
 // what happened). A row opens the site's floating box (openFloatBox), where its
 // rules are edited or removed and its starts forgotten. Every value is shown as
 // text (text nodes only); web and network addresses in it are marked, never
-// links. Every write re-reads the page behind, and the box re-reads itself.
+// links. Every write re-reads only the Agent KB and redraws it in place (the
+// page stays where it is), and a site's box re-reads itself too.
 
 // Rows of the sites table per page: the maintainer's "a max size of 10 items".
 const SEARCH_KB_PAGE_ROWS = 10;
@@ -12093,9 +12094,9 @@ const SEARCH_KB_ADDR_RE = new RegExp([
 ].join("|"), "gi");
 // The punctuation a sentence puts after an address, left out of its mark.
 const SEARCH_KB_ADDR_TAIL_RE = /[.,;:!?)\]}'"]+$/;
-// The sites table's view, kept across the page's re-renders (every write
-// re-reads the page): the sorted column and its direction (1 = ascending), the
-// page on screen (0 = the first) and the filter as typed.
+// The sites table's view, kept across the Agent KB's re-reads (every write
+// redraws it) and the page's re-renders: the sorted column and its direction
+// (1 = ascending), the page on screen (0 = the first) and the filter as typed.
 const SEARCH_KB_SORT_DEFAULT = { key: "site", dir: 1 };
 let searchKbSort = { ...SEARCH_KB_SORT_DEFAULT };
 let searchKbPage = 0;
@@ -12221,7 +12222,8 @@ function searchKbForm(fields) {
 // situation, what to do, note and the search it came from; Approve, Edit (the
 // card becomes a form whose Save and approve sends the edited text) and
 // Reject, which deletes it at once like a conversation's delete on Quick
-// Search. Each write re-reads the page; a refusal stays on the card.
+// Search. Each write re-reads the Agent KB it sits in (searchKbReload), which
+// redraws it in place; a refusal stays on the card.
 function searchKbCard(view, sg, siteRules) {
     const landing = view.__rsRender || renderSearchInto;
     const card = el("div", { class: "searchsvc-kb-card" }, []);
@@ -12242,7 +12244,7 @@ function searchKbCard(view, sg, siteRules) {
             errEl.textContent = r.err;
             return undefined;
         }
-        return rerenderView(view);
+        return searchKbReload(card.closest(".searchsvc-kb") || view.querySelector(".searchsvc-kb"));
     };
     const btn = (label, extra) => el("button", { class: "btn-small" + (extra || "") }, [label]);
     const show = () => {
@@ -12426,13 +12428,20 @@ function searchKbSitesSection(view, sites, providers) {
 // works then (it asks first, like Quick Search's Clear conversations, and the
 // tab re-reads after it). A failed read is a line; a session that ended lands
 // on the sign-in. Returns {wrap, start}: start runs after wrap is on the page.
+// The same read runs again as wrap.__rsKbReload (searchKbReload), after every
+// write: it keeps what is shown until its answer comes, then redraws the
+// wrap in place; when two overlap, only the latest one paints.
 function searchKbPane(view, providers) {
     const landing = view.__rsRender || renderSearchInto;
     const wrap = el("div", { class: "searchsvc-kb" }, [
         el("div", { class: "searchsvc-flash" }, ["Reading the Agent KB…"])]);
     const bad = (text) => el("div", { class: "searchsvc-flash mcp-test-bad" }, [text]);
+    let reads = 0;
     const start = async () => {
+        reads += 1;
+        const mine = reads;
         const { status, body } = await searchGet("/broker/search/kb");
+        if (mine !== reads) return undefined;
         if (!view.isConnected || !wrap.isConnected) return undefined;
         if (status === 401) return renderMgmtLogin(view, landing);
         if (status !== 200) {
@@ -12465,14 +12474,37 @@ function searchKbPane(view, providers) {
             searchKbInboxSection(view, inbox, siteRules),
             searchKbSitesSection(view, sites, providers),
         ].filter(Boolean));
+        searchKbNoteInbox(view, inbox.length);
         return undefined;
     };
+    wrap.__rsKbReload = start;
     return { wrap, start };
 }
 
-// The page behind a site's box, to re-read after a write: the body the box
-// was opened from while it is on the page, else the page's current body when
-// that is still Search's Agent KB tab (an earlier write re-rendered it).
+// Re-read an Agent KB pane in place (searchKbPane's wrap); nothing when the
+// page moved on and there is no pane.
+function searchKbReload(pane) {
+    return pane && pane.__rsKbReload ? pane.__rsKbReload() : undefined;
+}
+
+// After a read of the Agent KB: the tab label's count follows the inbox it
+// showed, redrawn where the label is (the Search page's main strip, or the
+// sub-strip at the top of Services → Search).
+function searchKbNoteInbox(view, n) {
+    if (searchKbInbox === n) return;
+    searchKbInbox = n;
+    if (state.hostPage === "search") {
+        mountHostStrip();
+        return;
+    }
+    const sub = view.querySelector(".searchsvc-subtabs");
+    if (sub) sub.replaceWith(searchSubStrip());
+}
+
+// The page behind a site's box, whose Agent KB to re-read after a write: the
+// body the box was opened from while it is on the page, else the page's
+// current body when that is still Search's Agent KB tab (the page was
+// re-rendered meanwhile, by its Refresh or a tab switch).
 function searchKbBehind(view) {
     if (view.isConnected) return view;
     const onKb = searchActiveTab === "kb"
@@ -12484,8 +12516,9 @@ function searchKbBehind(view) {
 // A site's floating box (like a project's ⚙ window: Esc, ✕ or a press outside
 // closes it): its approved rules with Edit and Remove, how many of its
 // suggestions wait in the inbox, and its two starts with Forget. Each write
-// re-reads the box and the page behind; a refusal is the box's error line; a
-// session that ended closes the box and lands the page on the sign-in.
+// re-reads the box and the Agent KB behind it, both redrawn in place; a
+// refusal is the box's error line; a session that ended closes the box and
+// lands the page on the sign-in.
 function searchKbSiteBox(view, site) {
     return openFloatBox("search-kb", site, (box) => searchKbSiteInto(box, view, site));
 }
@@ -12536,7 +12569,7 @@ async function searchKbSiteInto(box, view, site) {
             return undefined;
         }
         const behind = searchKbBehind(view);
-        if (behind) rerenderView(behind);
+        if (behind) searchKbReload(behind.querySelector(".searchsvc-kb"));
         return rerenderView(box);
     };
     const rules = (Array.isArray(r.rules) ? r.rules : []).filter((x) => x && typeof x === "object");
