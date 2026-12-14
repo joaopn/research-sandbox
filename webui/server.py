@@ -6160,6 +6160,52 @@ async def index_handler(request: web.Request) -> web.Response:
     )
 
 
+# --- the installable app and its offline library -----------------------------
+# Static product files served at the root, not under /static: the manifest
+# (the browser fetches it without cookies), the service worker (its address
+# sets its scope, so /sw.js covers the whole site), and the offline library's
+# page with its script and style (an installed app opens on it with no
+# network). None is session-gated: they hold no state, only the product's own
+# files. index_handler's `default-src 'self'` already admits the manifest and
+# the worker (manifest-src and worker-src fall back to it).
+# Path → (file under STATIC_DIR, Content-Type).
+APP_FILES = {
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+    "/offline.html": ("offline.html", "text/html; charset=utf-8"),
+    "/offline.js": ("offline.js", "text/javascript; charset=utf-8"),
+    "/offline.css": ("offline.css", "text/css; charset=utf-8"),
+}
+# The app's icons (STATIC_DIR/icons), by name; no other name is served.
+APP_ICONS = frozenset({"rs-192.png", "rs-512.png"})
+# The library page loads only its own files and talks only to this web UI.
+OFFLINE_LIBRARY_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; "
+                       "img-src 'self'; connect-src 'self'; object-src 'none'; "
+                       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+async def app_file_handler(request: web.Request) -> web.Response:
+    """GET one of APP_FILES, by the request's path. The worker is always
+    revalidated (`no-cache`), so a new RS's worker replaces the old one; the
+    library page carries its own policy."""
+    name, ctype = APP_FILES[request.path]
+    headers = {"Content-Type": ctype, "X-Content-Type-Options": "nosniff"}
+    if name == "sw.js":
+        headers["Cache-Control"] = "no-cache"
+    if name == "offline.html":
+        headers["Content-Security-Policy"] = OFFLINE_LIBRARY_CSP
+    return web.Response(body=(STATIC_DIR / name).read_bytes(), headers=headers)
+
+
+async def app_icon_handler(request: web.Request) -> web.Response:
+    """GET /icons/{name} — one of APP_ICONS, else 404."""
+    name = request.match_info.get("name", "")
+    if name not in APP_ICONS:
+        raise web.HTTPNotFound()
+    return web.Response(body=(STATIC_DIR / "icons" / name).read_bytes(), headers={
+        "Content-Type": "image/png", "X-Content-Type-Options": "nosniff"})
+
+
 def cert_covers_bind(cert_path: Path, bind: str) -> bool:
     """Check whether the existing cert's SAN already includes `bind`."""
     if not cert_path.exists():
@@ -6304,6 +6350,9 @@ def main() -> None:
     # (code-server, future jupyter) impose their own bounds.
     app = web.Application(client_max_size=0)
     app.router.add_get("/", index_handler)
+    for path in APP_FILES:
+        app.router.add_get(path, app_file_handler)
+    app.router.add_get("/icons/{name}", app_icon_handler)
     app.router.add_get("/probe", probe_handler)
     app.router.add_get("/services", services_handler)
     app.router.add_get("/services/{project}", project_services_handler)

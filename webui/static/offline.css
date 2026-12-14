@@ -1,0 +1,41 @@
+/* The offline library page (offline.html): RS's dark look, big touch targets.
+   Its own file, kept in the app shell cache with the page, so it draws with
+   no network. */
+:root {
+    --bg: #1e1e1e;
+    --card: #2a2a2a;
+    --fg: #e0e0e0;
+    --muted: #aaa;
+    --accent: #6c9;
+    --border: #444;
+    --btn: #444;
+    --btn-hover: #555;
+    --danger: #7c3a3a;
+    --error: #e88;
+    --tile: #1f2a3a;
+    --touch: 44px;   /* the smallest comfortable touch target */
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.bar { display: flex; align-items: center; gap: 12px; padding: 12px 16px;
+    background: var(--tile); border-bottom: 1px solid var(--border); }
+.bar .logo { width: 32px; height: 32px; }
+.bar h1 { flex: 1; margin: 0; font-size: 1.2rem; }
+.back { color: var(--accent); min-height: var(--touch); display: inline-flex;
+    align-items: center; padding: 0 8px; text-decoration: none; }
+.state { margin: 12px 16px; color: var(--muted); }
+main { padding: 8px 16px 24px; max-width: 760px; margin: 0 auto; }
+.empty { color: var(--muted); }
+.entry { background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px; margin: 12px 0; }
+.entry .name { font-weight: 600; font-size: 1.1rem; overflow-wrap: anywhere; }
+.entry .meta { color: var(--muted); font-size: 0.9rem; margin-top: 2px; }
+.entry .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.entry button { min-height: var(--touch); min-width: 88px; padding: 0 16px; font: inherit;
+    color: var(--fg); background: var(--btn); border: 1px solid var(--border); border-radius: 6px; }
+.entry button:hover:not(:disabled) { background: var(--btn-hover); }
+.entry button:disabled { opacity: 0.5; }
+.entry button.danger { background: var(--danger); }
+.entry .said { margin-top: 8px; font-size: 0.9rem; color: var(--muted); }
+.entry .said.error { color: var(--error); }

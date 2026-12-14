@@ -37,6 +37,15 @@ COPY static/style.css static/
 COPY static/terminal.html static/
 COPY static/terminal.js static/
 COPY static/terminal.css static/
+# The installable app (served at the root by app_file_handler/app_icon_handler):
+# its manifest and icons, the service worker, the offline library's page.
+COPY static/manifest.webmanifest static/
+COPY static/sw.js static/
+COPY static/offline.html static/
+COPY static/offline.js static/
+COPY static/offline.css static/
+COPY static/icons/rs-192.png static/icons/
+COPY static/icons/rs-512.png static/icons/
 
 # Per-workflow Explain docs (STAGE_WORKFLOW_EXPLAIN): render webui/explain/*.md
 # (+ inline interactive SVG) into static HTML at build. Pure-Python (Python-

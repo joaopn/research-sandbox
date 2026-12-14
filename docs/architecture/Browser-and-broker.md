@@ -34,6 +34,23 @@ The webui also publishes two port ranges on the same address. The **origin range
 
 A change to the address, the port or either range in `.env` takes effect at the next `research webui start`, which re-creates a running webui.
 
+## The installable app and the offline library
+
+RS can be installed as an app (Chrome on Android: **Install app**), because the page links a web app manifest and registers a service worker. Both are static product files served at the root without a sign-in, as the browser fetches the manifest without cookies and an installed app must start with no network:
+
+| Address | What it is |
+|---|---|
+| `/manifest.webmanifest` | Name "Research Sandbox", short name "RS", start and scope `/`, standalone display, the logo's dark tile as theme and background colour, two icons |
+| `/icons/rs-192.png`, `/icons/rs-512.png` | The RS logo as PNG icons; no other name is served |
+| `/sw.js` | The service worker, served from the root so that its scope is the whole site, always revalidated (`Cache-Control: no-cache`) so a new RS replaces it |
+| `/offline.html`, `/offline.js`, `/offline.css` | The offline library's page, with a policy that lets it load only its own files and talk only to the web interface |
+
+The page registers the worker when it starts; a browser that refuses it (RS's self-signed certificate, for instance) goes on without, silently. The worker answers only same-origin GET requests of three kinds: the library page's files, the manifest and the icons, from the network first and from its shell cache when the network fails; a library entry (`/offline-library/<project>`), from the library cache only; and a navigation to `/` that fails on the network, which gets the library page, so an installed app started with no network opens there. It never answers anything else: not the web interface's page or its `/static/` files, not `/broker/`, `/ws/`, `/session/`, `/projects/` or `/services/`, no other method and no other origin. Those requests go to the network exactly as with no worker, so nothing live is cached or served stale. Its two caches: a shell cache whose name carries the worker's version (an activating worker deletes the older shell caches) and the library, `rs-offline-library`, which the worker never deletes.
+
+The library holds one entry per project, keyed `/offline-library/<project>`. When the worker controls the page, ⚙ → Project → Save for offline puts the copy it downloads there as well; the library page's Refresh asks for a new copy the same way (for a lab project, the reader first, `POST /broker/research/reader`, whose refusal for a running project means the record is read live and the copy is asked for next) and replaces the entry. The project's name, the time of the save, the copy's kind (`lab` or `pages`) and its size ride on the cached answer as headers. The first copy kept asks the browser to keep the site's storage (`navigator.storage.persist()`, best effort).
+
+The worker serves a library entry with `Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'` and `X-Content-Type-Options: nosniff`. Without `allow-same-origin`, the copy runs in an opaque origin: its scripts (a lab copy is the Research page and runs scripts) and the text an agent wrote cannot read the web interface's cookies or storage, and cannot send it a signed-in request. The Research page already falls back when its storage throws, so a lab copy draws there as in the downloaded file and only forgets its view settings.
+
 ## Pages
 
 The left rail lists the projects, with four entries at its bottom.
@@ -193,6 +210,10 @@ The browser names these commands only where they apply: when the broker is unrea
 **Alerts are per browser and opt-in.** Arming lives in the browser's own settings, one switch per project; only a hand-back seen after the page loaded counts. A session paused on a question still counts as working, and Esc in Claude Code reports nothing, so an interrupted session reads as working until its next turn ends.
 
 **Settings are per browser.** Everything in the Settings box (themes, terminal, sidebar entries, where projects and the page open, the alert sound, the idle lock) lives in this browser. The switch that alerts for every project and the last project open live in the browser's encrypted vault with the other per-project choices, such as each project's alert arming and tab layout. The cost: nothing follows to another browser, so each browser is set up on its own.
+
+**The installable app's worker touches only what works offline.** RS's pages and every request behind the sign-in are live; a worker that cached them would show stale state or keep signed-in answers on the device. So the worker answers only the library, the library page's own files and a start with no network, and everything else goes to the network as if it were not there. The cost is that the app does nothing but read the library while RS is out of reach.
+
+**A library copy opens in a sandbox.** A copy holds text a project's agent wrote, and a lab copy runs scripts; served from RS's own origin, a script in it would run with the Management sign-in and could drive the broker. The worker therefore serves each copy with a `sandbox` policy that gives it an opaque origin. The cost is that a copy keeps no settings between openings.
 
 **The vault locks itself only when asked.** The idle lock is off by default; when a time is chosen, a key, click, wheel or touch in the page counts as use, and so does an editor tab holding the keyboard, because the page cannot see the keys typed inside an editor. The cost: a browser left with the cursor in an editor never locks.
 

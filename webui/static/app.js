@@ -3070,6 +3070,7 @@ function renderSettingsInto(view) {
     appendTerminalSettings(terminal);
     appendSidebarSettings(pane("Sidebar", "sidebar"));
     appendGeneralSettings(pane("General", "general"));
+    if ("serviceWorker" in navigator) appendOfflineLibrarySettings(pane("Offline library", "offline"));
     select("appearance");
     const layout = el("div", { class: "config-layout" }, [tabs, panes]);
     // Reset layout… under the section list; on a phone, where the list is a
@@ -3079,6 +3080,22 @@ function renderSettingsInto(view) {
     else tabs.appendChild(reset.btn);
     layout.appendChild(reset.pop);
     view.appendChild(layout);
+}
+
+const OFFLINE_LIBRARY_HINT =
+    "Keeps, in this browser, the copies you save with a project's ⚙ → Project → Save for "
+    + "offline, readable with no network. Installed as an app, RS opens on it when there is no network.";
+
+// Settings → Offline library: one line and the button to the library page
+// (it leaves this page; the library links back).
+function appendOfflineLibrarySettings(pane) {
+    const open = el("button", { type: "button", class: "btn-small" }, ["Open the offline library"]);
+    open.onclick = () => { window.location.assign("/offline.html"); };
+    pane.appendChild(el("div", { class: "config-section" }, [
+        el("div", { class: "config-section-label" }, ["Offline library"]),
+        el("div", { class: "config-hint" }, [OFFLINE_LIBRARY_HINT]),
+        open,
+    ]));
 }
 
 const SIDEBAR_SERVICES_HINT =
@@ -21761,7 +21778,7 @@ function appendProjectSection(box, project, stopped, agentsRead) {
                   + "Anyone holding the file can read it."]);
             const said = el("div", { class: "config-action-text", hidden: true });
             // Only a stopped lab project's record needs its reader first.
-            save.onclick = () => saveProjectOffline(name, stopped && lab, save, said);
+            save.onclick = () => saveProjectOffline(name, stopped && lab, save, said, lab ? "lab" : "pages");
             slot.className = "config-action";
             slot.replaceChildren(save, line, said);
         });
@@ -21794,12 +21811,15 @@ function appendProjectSection(box, project, stopped, agentsRead) {
 // caller passes `needsReader`; a researcher's or a companion's copy is read
 // from the project's folder and needs none. `said` is the line under the
 // button: the busy state while the copy is built, then what happened. The
-// button stays disabled while it runs.
+// button stays disabled while it runs. While RS's service worker controls the
+// page (the installed app, or any browser that registered it), the copy is
+// also kept in the offline library (offlineLibraryPut, under its `kind`:
+// "lab" for a Research page, "pages" for a researcher's or a companion's).
 // The workflows whose pages are saved (the server's OFFLINE_PAGE_WORKFLOWS).
 const OFFLINE_PAGE_WORKFLOWS = new Set(["researcher", "companion"]);
 const OFFLINE_SIGNED_OUT = "Not saved: your Management sign-in has ended — sign in again under Host, then press again.";
 const OFFLINE_UNREACHABLE = "Not saved: the web UI could not be reached. Try again in a moment.";
-async function saveProjectOffline(name, needsReader, btn, said) {
+async function saveProjectOffline(name, needsReader, btn, said, kind) {
     const say = (text) => { said.textContent = text; said.hidden = !text; };
     btn.disabled = true;
     say("Building the copy…");
@@ -21831,7 +21851,15 @@ async function saveProjectOffline(name, needsReader, btn, said) {
             a.click();
             a.remove();
             setTimeout(() => URL.revokeObjectURL(url), 0);
-            return say(`Saved as ${file}.`);
+            if (!(navigator.serviceWorker && navigator.serviceWorker.controller && window.caches)) {
+                return say(`Saved as ${file}.`);
+            }
+            try {
+                await offlineLibraryPut(name, kind, blob);
+            } catch (e) {
+                return say(`Saved as ${file}; it could not be kept in the offline library (${String((e && e.name) || e)}).`);
+            }
+            return say(`Saved as ${file}; also kept in the offline library.`);
         }
         let body = null;
         try { body = await res.json(); } catch (e) { body = null; }
@@ -21841,6 +21869,31 @@ async function saveProjectOffline(name, needsReader, btn, said) {
         say(OFFLINE_UNREACHABLE);
     } finally {
         btn.disabled = false;
+    }
+}
+
+// The offline library (offline.html, kept by sw.js): one cached copy per
+// project. LOCKSTEP with sw.js LIBRARY_CACHE / LIBRARY_PATH and offline.js.
+const OFFLINE_LIBRARY_CACHE = "rs-offline-library";
+const OFFLINE_LIBRARY_PATH = "/offline-library/";
+// offline.js's offlineLibraryPut, duplicated on purpose (the two pages share no
+// script): the copy replaces the project's entry, its metadata rides on the
+// cached answer as headers, and the first copy kept asks the browser to keep
+// the library (best effort).
+async function offlineLibraryPut(project, kind, blob) {
+    const cache = await caches.open(OFFLINE_LIBRARY_CACHE);
+    const first = (await cache.keys()).length === 0;
+    await cache.put(OFFLINE_LIBRARY_PATH + encodeURIComponent(project), new Response(blob, {
+        headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "X-RS-Project": encodeURIComponent(project),
+            "X-RS-Saved": new Date().toISOString(),
+            "X-RS-Kind": kind,
+            "X-RS-Size": String(blob.size),
+        },
+    }));
+    if (first && navigator.storage && navigator.storage.persist) {
+        navigator.storage.persist().catch(() => {});
     }
 }
 
@@ -24544,6 +24597,10 @@ window.addEventListener("DOMContentLoaded", () => {
     installMobileProjectsOutsideClose();
     installRailOutsideClickHandlers();
     installHostStatsResume();
+    // The installable app's worker (sw.js): it keeps the offline library and
+    // the library page for use with no network. A browser that refuses it (an
+    // address whose certificate it does not trust) just goes without.
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
     // The Research page's word (one listener for the page's whole life).
     window.addEventListener("message", onResearchMessage);
     if (loadStored()) renderUnlock();

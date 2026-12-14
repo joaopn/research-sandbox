@@ -7,6 +7,10 @@
          iOS ignores it; the --vvh visualViewport fallback in app.js covers it. -->
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
     <title>Research Sandbox</title>
+    <!-- Installable as an app (manifest + the worker app.js registers). -->
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#1f2a3a">
+    <link rel="icon" href="/icons/rs-192.png">
     <!-- CSP is a computed response header now (index_handler): frame-src must
          name the request's own host for the per-editor origin ports, which a
          static meta can't express — and header+meta would intersect. -->
