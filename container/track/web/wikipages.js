@@ -310,7 +310,7 @@ var WPAGES = (function () {
       str(d.path) ? ['Path', '<code class="path">' + esc(plain(d.path)) + '</code>'] : null, ['Recorded by', who(DB.actor(id))], tagsRow(id)]);
     var img = '';
     if (p.blob_hash) img = mt && !IMAGE.test(mt) ? lack('A file of type ' + mt + ', not an image: it is not shown here.') :
-      '<figure class="fig"><img src="api/figure/' + encodeURIComponent(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
+      '<figure class="fig"><img src="' + SHELL.figureSrc(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
     var sh = only(DB.sources(id, 'shows'));
     return assemble(id, opening(d.caption) + img, box, [sec(cap(DB.readsBack('shows')), sh.length ? list(win, 'shows', byTime(sh), function (x) { return ' · ' + standing(x); }) : '')]);
   }

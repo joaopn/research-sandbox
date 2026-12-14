@@ -5,7 +5,8 @@
    done, and its row is as it was when the record was read, the answer read before is shown again), and again while it
    is open, whenever its worker's row changed in its state, last message, end or file and the worker is not done or was
    not when the record was asked for. The answers are kept here, one per worker, for both places: a record read for one
-   is not read again for the other. A read that fails says why, with "Read it again".
+   is not read again for the other. A read that fails says why, with "Read it again". An offline copy of the page
+   (SHELL.offline(), see shell.js) holds no record of a chat: nothing is asked, and the place says so in one line.
 
    Drawing: a head (in the tab: what it was asked; for a helper, the session that started it; the runtime; when it ran;
    its state; for a session its Open session button (SHELL.openButton, the action s-open, which the Sessions tab's act
@@ -53,6 +54,9 @@ var RECORD = (function () {
   var QUIET = { result: 'out', think: 'think', runtime: 'run' };   // the entry kinds a checkbox shows, and its key
   function isShell(e) { return e.kind === 'call' && String(e.tool || '').toLowerCase() === 'bash'; }   // pi's bash, Claude Code's Bash
 
+  /* what a record says in an offline copy of the page, where it would be read: the copy holds the record of the
+     research, not the sessions' chats */
+  var OFFLINE_CHAT = 'The chat is not in this offline copy: it holds the research record and its reports, not the chats.';
   var REC = {};   // id: {answer, asking, again, failed, facts, done}: one per worker, for every place
   /* the places: key (what their fold keys and action values start with), page (the tab's head, which stays in view and
      scrolls with the view area) or not (the box: the entries in a scroller of their own), region (the shell's element
@@ -81,6 +85,7 @@ var RECORD = (function () {
      changed, which moves at each of its rs-track calls) */
   function facts(w) { return w ? JSON.stringify([w.state, w.last_message, w.ended_at, w.data && w.data.file]) : ''; }
   function ask(id) {
+    if (SHELL.offline()) return;   // an offline copy holds no chat: html says so
     var r = REC[id] || (REC[id] = {});
     if (r.asking) { r.again = true; return; }   // a change seen while an answer is on its way: ask once more after it
     r.asking = true; r.again = false; r.facts = facts(DB.worker(id)); r.done = DB.worker(id).state === 'done';   // the row as it was asked for
@@ -176,6 +181,7 @@ var RECORD = (function () {
   function html(place, id, sid) {
     var P = PLACES[place], r = REC[id];
     var h = (P.page ? '<div class="ses srec">' : '<div class="srec rbox">') + headHTML(P, id, sid, r) + (P.page ? '' : '<div class="cbb" tabindex="-1">'), end = P.page ? '</div>' : '</div></div>';
+    if (SHELL.offline()) return h + '<p class="empty">' + esc(OFFLINE_CHAT) + '</p>' + end;
     if (!r || !r.answer) {
       if (r && r.failed) return h + '<p class="empty">' + esc(r.failed) + ' <button type="button" class="act" data-a="s-retry" data-x="' + esc(P.key + id) + '">Read it again</button></p>' + end;
       return h + '<p class="empty">Reading the record…</p>' + end;

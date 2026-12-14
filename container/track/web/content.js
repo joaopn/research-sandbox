@@ -509,7 +509,7 @@ var CONTENT = (function () {
     var h = '', cs = DB.checks(id);
     DB.figures(id).forEach(function (fg) {   // every figure, in the order they were added
       var fr = DB.work(fg); if (!fr || !fr.blob_hash) return;
-      h += '<figure class="fig"><img src="api/figure/' + encodeURIComponent(fr.blob_hash) + '" alt="' + esc(plain(fr.name)) + '" loading="lazy">' +
+      h += '<figure class="fig"><img src="' + SHELL.figureSrc(fr.blob_hash) + '" alt="' + esc(plain(fr.name)) + '" loading="lazy">' +
         '<figcaption>' + esc(plain(fr.name)) + (fr.data && fr.data.caption && plain(fr.data.caption) !== plain(fr.name) ? ' · ' + line(fr.data.caption, ui) : '') + '</figcaption></figure>';
     });
     if (d.mark_reason && DB.standing(id) !== 'withdrawn' && DB.level(id) === 'major') h += '<p class="rec">' + esc(cap(d.mark || 'mark')) + ': ' + line(d.mark_reason, ui) + '</p>';
@@ -577,7 +577,7 @@ var CONTENT = (function () {
     if (p.type === 'finding') h += findingHTML(id, d, ui);
     if (p.type === 'check') h += checkHTML(id, d, ui);
     if (p.type === 'report') h += reportHTML(id, ui);
-    if (p.type === 'file' && p.blob_hash) h += '<figure class="fig"><img src="api/figure/' + encodeURIComponent(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
+    if (p.type === 'file' && p.blob_hash) h += '<figure class="fig"><img src="' + SHELL.figureSrc(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
     h += otherTexts(id, info, d, ui);
     if (ui && ui.more) h += ui.more(id, ui);
     h += relationsHTML(id, ui);

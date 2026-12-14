@@ -128,7 +128,20 @@
    can_open false, no_open why); nothing for a worker that is not a session. The place's act calls
    SHELL.openSession(id), which sends `open <the session's id as its runtime names it>` with SHELL.send and says the
    service's answer or refusal (its first line) in the status line, the session's name in place of the id it sent;
-   true when it sent. Neither draws nor sends while the project is stopped or its service predates the verb (above). */
+   true when it sent. Neither draws nor sends while the project is stopped or its service predates the verb (above).
+
+   An offline copy. The web UI saves a lab project's Research page as one file (⚙ → Project → Save for offline,
+   webui/server.py broker_offline_handler): this page's files inlined, and the record as it stood then in an element
+   <script type="application/json" id="rs-offline"> (OFFLINE_ID) holding {project, saved_at (UTC), record: the answer
+   of api/record, figures: {<sha256>: "data:<type>;base64,…"}}. When that element is there the page is the copy: it
+   loads the record from it and never asks the service anything (no api/changes, no look after it, no terminal's
+   address, no call, no view's read), and its meta says live false, so every button that would send a verb is left
+   out as for a stopped project (above); the Terminal button is never offered. The bar says "Offline copy, saved
+   <when>" (in the browser's time) where the project's state stands. A figure is drawn from the copy's figures
+   (figureSrc: every place that draws one asks it), the logo from the copy's icon, and a view's style sheet is
+   already in the copy (view adds no link). A session's or a helper's chat (api/session/<id>) is not in the copy:
+   where it would be read, one line says so (offline). The copy carries a policy that lets it reach nothing outside
+   itself, so anything it would still ask for fails rather than leaves the file. */
 var SHELL = (function () {
   'use strict';
   var esc = CONTENT.esc;
@@ -221,11 +234,55 @@ var SHELL = (function () {
   /* the title of the Terminal button while the project is stopped */
   var TERM_STOPPED = 'The project is stopped: its terminal opens when it runs.';
 
+  /* ---------- an offline copy (see the top of this file) ---------- */
+  /* the copy's data element: LOCKSTEP with webui/server.py OFFLINE_DATA_ID */
+  var OFFLINE_ID = 'rs-offline';
+  /* what the copy says in the status line when its data cannot be read (a file cut short or edited) */
+  var OFFLINE_BROKEN = 'This offline copy cannot be read: its record is damaged. Save the project for offline reading again.';
+  /* what a place that would ask the service says in a copy (a session's chat, any other read) */
+  var OFFLINE_NO_READ = 'This is not in the offline copy.';
+  /* the bar's state in a copy: its word, its mark (a page's outline) and its title */
+  var STATE_OFFLINE = { cls: 'stop off', word: 'Offline copy', title: 'A copy of the research saved for reading offline: it changes nothing, and nothing in it changes.',
+    svg: '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><rect x="2.5" y="1.5" width="7" height="9" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>' };
+  /* The copy's data, read once when this script runs (the element stands in the head, before every script): null on
+     the live page; {project, saved_at, record, figures} in a copy; {broken: true} when the element is there and its
+     data is not that shape. */
+  var OFFLINE = (function () {
+    var e = typeof document !== 'undefined' && document.getElementById ? document.getElementById(OFFLINE_ID) : null, d;
+    if (!e) return null;
+    try { d = JSON.parse(e.textContent); } catch (x) { return { broken: true }; }
+    if (!d || typeof d !== 'object' || !d.record || typeof d.record !== 'object' || !d.record.meta || typeof d.record.meta !== 'object' ||
+        !d.figures || typeof d.figures !== 'object') return { broken: true };
+    return { project: String(d.project || ''), saved_at: String(d.saved_at || ''), record: d.record, figures: d.figures };
+  })();
+  function offline() { return OFFLINE !== null; }
+  /* The address of a figure (its sha256) for an image element, safe inside an attribute: the read api/figure/<hash>
+     on the live page, as every place drew it before; the copy's data address in a copy ('data:,' for a figure the
+     copy does not hold: an empty image, never a request). */
+  function figureSrc(hash) {
+    if (!OFFLINE) return 'api/figure/' + encodeURIComponent(hash);
+    var f = OFFLINE.figures && Object.prototype.hasOwnProperty.call(OFFLINE.figures, hash) ? OFFLINE.figures[hash] : '';
+    return esc(typeof f === 'string' && f.indexOf('data:') === 0 ? f : 'data:,');
+  }
+  /* a figure's data address in a copy ('' when it holds none, and on the live page) */
+  function figureData(hash) {
+    var f = OFFLINE && OFFLINE.figures && Object.prototype.hasOwnProperty.call(OFFLINE.figures, hash) ? OFFLINE.figures[hash] : '';
+    return typeof f === 'string' && f.indexOf('data:') === 0 ? f : '';
+  }
+  /* the logo: the page's own file; in a copy, the copy's icon (its data address) */
+  function logoSrc() {
+    if (!OFFLINE) return 'logo.svg';
+    var l = document.querySelector ? document.querySelector('link[rel="icon"]') : null, h = l ? l.getAttribute('href') || '' : '';
+    return h.indexOf('data:') === 0 ? h : 'data:,';
+  }
+
   /* ---------- the views ---------- */
   function view(spec) {
     if (!VIEWS[spec.name]) ORDER.push(spec.name);
     VIEWS[spec.name] = spec;
-    if (spec.style && typeof document !== 'undefined') {
+    /* A copy holds the view's style sheet already: the web UI finds it in the view's script, written as style: '<x>.css'
+       (LOCKSTEP with webui/server.py OFFLINE_VIEW_STYLE), and puts it in the copy's head. */
+    if (spec.style && typeof document !== 'undefined' && !OFFLINE) {
       var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = spec.style; document.head.appendChild(l);
     }
   }
@@ -244,7 +301,7 @@ var SHELL = (function () {
      is made in the pane when it opens), then the box's place. A draw replaces only the insides of the regions, so the
      terminal's frame is never moved (a moved frame loads again). */
   function skeleton() {
-    return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="logo.svg" alt="" width="36" height="36"></a>' +
+    return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="' + esc(logoSrc()) + '" alt="" width="36" height="36"></a>' +
       '<nav class="tabs" id="tabs" aria-label="Views"></nav><div class="bdoors" id="doors"><span class="bsub" id="bpick"></span><span class="bsub" id="bright"></span></div><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
       '<div class="status" id="status" role="status"></div>' +
       '<div class="crow" id="crow"><div class="carea" id="carea">' +
@@ -627,8 +684,19 @@ var SHELL = (function () {
   /* the project's state in the bar; '' until the record is read */
   function stateHTML() {
     if (!DB.loaded()) return '';
+    if (OFFLINE) {   // a copy: when it was saved, shortened in the bar (it gives way on a narrow page: shell.css .off), whole in its title
+      return '<span class="cstate ' + STATE_OFFLINE.cls + '" title="' + esc(STATE_OFFLINE.title + savedWords(true)) + '">' + STATE_OFFLINE.svg +
+        '<span class="cw">' + esc(STATE_OFFLINE.word + savedWords(false)) + '</span></span>';
+    }
     var st = live() ? STATE_RUNNING : STATE_STOPPED;
     return '<span class="cstate ' + st.cls + '" title="' + esc(st.title) + '">' + st.svg + esc(st.word) + '</span>';
+  }
+  /* when a copy was saved, in the browser's time: ", saved 8 Dec 2026, 14:03", or whole (" Saved Monday 8 December 2026,
+     14:03."); '' when it does not say */
+  function savedWords(whole) {
+    var d = new Date(OFFLINE.saved_at);
+    if (isNaN(d.getTime())) return '';
+    return whole ? ' Saved ' + CONTENT.dayLong(d) + ' ' + d.getFullYear() + ', ' + CONTENT.hm(d) + '.' : ', saved ' + CONTENT.day(d) + ' ' + d.getFullYear() + ', ' + CONTENT.hm(d);
   }
 
   /* the bar's right group: the web UI's dropdown, the Terminal button, then the project's state and the doors; one of them that had the focus,
@@ -668,6 +736,7 @@ var SHELL = (function () {
   var IMPORT_SCRIPT = 'bash finish-import.sh';
   function importLine() {
     var m = DB.meta()['import'];
+    if (OFFLINE) return '';   // a copy: what an import waited for then is no task for its reader
     if (apiVersion() < IMPORT_SINCE_API || !m || typeof m !== 'object') return '';
     var from = typeof m.source === 'string' && m.source ? ' from ' + m.source : '';
     var n = importCount(m.left), r = apiVersion() < REPORTS_SINCE_API ? 0 : importCount(m.reports);
@@ -686,6 +755,7 @@ var SHELL = (function () {
      and at the root of the service's own port, and a relative address reaches the reads in both, as it would under
      any folder the page were served from. */
   function ask(addr, once) {   // resolves with the answer; rejects with {line, stop}. once: a view's read, not asked again by itself
+    if (OFFLINE) return Promise.reject({ line: OFFLINE_NO_READ, stop: true });   // a copy asks nothing
     var noAnswer = once ? SAID.noAnswerOnce : SAID.noAnswer;
     return fetch(addr, { cache: 'no-store' }).then(function (r) {
       if (r.status === 200) return r.json().catch(function () { throw { line: (once ? SAID.ownOnce : SAID.own) + 'the answer to ' + addr + ' is not JSON.' }; });
@@ -702,6 +772,7 @@ var SHELL = (function () {
      made as soon as it is answered; TIMER, the next look's wait; STOPPED, the page cannot follow the record any more. */
   var LOOKING = false, AGAIN = false, TIMER = 0, STOPPED = false;
   function look() {
+    if (OFFLINE) { lookOffline(); return; }
     var first = !DB.loaded();
     LOOKING = true;
     ask(first ? 'api/record' : 'api/changes?since=' + encodeURIComponent(DB.point())).then(function (answer) {
@@ -717,6 +788,20 @@ var SHELL = (function () {
       LOOKING = false;
       if (e.stop) STOPPED = true; else next();
     });
+  }
+  /* A copy's one look: its record loaded from the copy, as a stopped project's (live false), and never another look */
+  function lookOffline() {
+    if (OFFLINE.broken) { say(OFFLINE_BROKEN); STOPPED = true; return; }
+    var rec = OFFLINE.record, meta = {};
+    for (var k in rec.meta) if (Object.prototype.hasOwnProperty.call(rec.meta, k)) meta[k] = rec.meta[k];
+    meta.live = false;
+    var answer = {};
+    for (k in rec) if (Object.prototype.hasOwnProperty.call(rec, k)) answer[k] = rec[k];
+    answer.meta = meta;
+    try { DB.load(answer); } catch (e) { if (typeof console !== 'undefined') console.error(e); say(OFFLINE_BROKEN); STOPPED = true; return; }
+    STOPPED = true;   // nothing to follow: soon() and the looks stay quiet
+    say('');
+    draw(null);
   }
   /* A look that comes due while the page is hidden (another browser tab in front, a minimised window) is not made: it waits, and
      is made at once when the page is shown again. */
@@ -739,6 +824,7 @@ var SHELL = (function () {
   var CALL = 'call';   // the service's address for a call, relative as every address of the page
   function send(words) {
     function fail(line) { throw { line: line }; }
+    if (OFFLINE) return Promise.reject({ line: OFFLINE_NO_READ });   // a copy sends nothing (no button that sends is drawn in one)
     return fetch(CALL, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ words: words }) }).then(function (r) {
       if (r.status === 200) {
         return r.json().then(function (a) {
@@ -853,7 +939,7 @@ var SHELL = (function () {
     document.addEventListener('keydown', keyed);
     draw(null);
     look();
-    probeTerminal();
+    if (!OFFLINE) probeTerminal();   // a copy offers no terminal
   }
   document.addEventListener('DOMContentLoaded', boot);
 
@@ -861,5 +947,5 @@ var SHELL = (function () {
 
   return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, LOOK_MS: LOOK_MS,
     send: send, confirm: confirm, stored: stored, store: store, showPane: showPane, openButton: openButton, openSession: openSession,
-    live: live };
+    live: live, offline: offline, figureSrc: figureSrc, figureData: figureData, OFFLINE_NO_READ: OFFLINE_NO_READ };
 })();

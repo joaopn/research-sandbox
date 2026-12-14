@@ -21735,6 +21735,26 @@ function appendProjectSection(box, project, stopped, agentsRead) {
         btn, el("div", { class: "config-action-text" }, [what]),
     ]));
     if (runsHere && agentsRead) section.appendChild(projectEgressRow(name, agentsRead));
+    // Save for offline: a lab project only (its record says `tracking: true`, the
+    // server's own rule, read from the window's one read of the project's agents),
+    // running or stopped. Its place is kept here and filled once the read lands.
+    if (runsHere && agentsRead) {
+        const slot = el("div");   // empty (no room taken) until it is filled
+        section.appendChild(slot);
+        agentsRead.then(({ res, b }) => {
+            if (!b || !res || !res.ok || !b.ok || !b.result || b.result.tracking !== true) return;
+            const save = el("button", { class: "btn-small" }, ["Save for offline"]);
+            const line = el("div", { class: "config-action-text" }, [
+                "Downloads one file holding the project's Research page as it is now — "
+                + "its graph, wiki, reports with their figures, timeline and table — that "
+                + "opens in any browser with no network and without RS. Read-only; the "
+                + "sessions' chats are not included. Anyone holding the file can read it."]);
+            const said = el("div", { class: "config-action-text", hidden: true });
+            save.onclick = () => saveProjectOffline(name, stopped, save, said);
+            slot.className = "config-action";
+            slot.replaceChildren(save, line, said);
+        });
+    }
     if (runsHere && !stopped) {
         const update = el("button", { class: "btn-small" }, ["Update"]);
         update.onclick = () => mgmtUpdate(name);
@@ -21754,6 +21774,59 @@ function appendProjectSection(box, project, stopped, agentsRead) {
             + "sandbox is created, changed or destroyed.");
     }
     box.appendChild(section);
+}
+
+// ⚙ → Project → Save for offline: build the project's offline copy on the
+// server (GET /broker/offline/<project>) and save it with the server's file
+// name. A stopped project's record is read by its reader, asked for first as
+// Services → Research asks for it (POST /broker/research/reader). `said` is
+// the line under the button: the busy state while the copy is built, then
+// what happened. The button stays disabled while it runs.
+const OFFLINE_SIGNED_OUT = "Not saved: your Management sign-in has ended — sign in again under Host, then press again.";
+const OFFLINE_UNREACHABLE = "Not saved: the web UI could not be reached. Try again in a moment.";
+async function saveProjectOffline(name, stopped, btn, said) {
+    const say = (text) => { said.textContent = text; said.hidden = !text; };
+    btn.disabled = true;
+    say("Building the copy…");
+    try {
+        if (stopped) {
+            const { status, body } = await mcpPost("/broker/research/reader", { project: name });
+            if (status === 401) return say(OFFLINE_SIGNED_OUT);
+            if (status !== 200) return say("Not saved: the broker could not be reached to read this project's record.");
+            if (!body || !body.ok) return say("Not saved: " + mgmtErrText(body));
+            const r = body.result;
+            if (r && r.state === "refused") return say("Not saved: " + String(r.sentence || "the project's record cannot be read."));
+            if (!r || r.state !== "loaded") return say("Not saved: " + RESEARCH_READER_ODD_TEXT);
+        }
+        let res;
+        try {
+            res = await fetch(`/broker/offline/${encodeURIComponent(name)}`, { cache: "no-store" });
+        } catch (e) { return say(OFFLINE_UNREACHABLE); }
+        if (res.status === 401) return say(OFFLINE_SIGNED_OUT);
+        const type = res.headers.get("Content-Type") || "";
+        if (res.status === 200 && type.startsWith("text/html")) {
+            const blob = await res.blob();
+            const disp = res.headers.get("Content-Disposition") || "";
+            const m = /filename="([^"]+)"/.exec(disp);
+            const file = m ? m[1] : `${name}.html`;
+            const url = URL.createObjectURL(blob);
+            const a = el("a", { href: url, download: file });
+            a.style.display = "none";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 0);
+            return say(`Saved as ${file}.`);
+        }
+        let body = null;
+        try { body = await res.json(); } catch (e) { body = null; }
+        say(body && body.ok === false ? "Not saved: " + mgmtErrText(body)
+                                      : "Not saved: the web UI's answer was not a copy.");
+    } catch (e) {
+        say(OFFLINE_UNREACHABLE);
+    } finally {
+        btn.disabled = false;
+    }
 }
 
 // The Project tab's Egress row: the mode RS's router holds for the project

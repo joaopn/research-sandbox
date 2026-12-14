@@ -114,7 +114,7 @@ var PANE = (function () {
     var name = plain(fr.name), cp = fr.data && fr.data.caption && plain(fr.data.caption) !== name ? ' · ' + esc(plain(fr.data.caption)) : '';
     var mt = fr.data && typeof fr.data.media_type === 'string' ? fr.data.media_type : '';
     if (mt && !IMAGE.test(mt)) return notImage(name, cp, mt);   // a file the record says is no image: named, in the pane and on a saved page (it is not read)
-    if (!o.page) return '<figure class="fig fig-s"><img src="api/figure/' + encodeURIComponent(fr.blob_hash) + '" alt="' + esc(name) + '" loading="lazy"><figcaption>' + esc(name) + cp + '</figcaption></figure>';
+    if (!o.page) return '<figure class="fig fig-s"><img src="' + SHELL.figureSrc(fr.blob_hash) + '" alt="' + esc(name) + '" loading="lazy"><figcaption>' + esc(name) + cp + '</figcaption></figure>';
     var b = o.figs[fr.blob_hash];
     if (!b) throw new Error('the figure "' + name + '" was not read');
     if (!IMAGE.test(b.media)) return notImage(name, cp, b.media);
@@ -374,7 +374,14 @@ var PANE = (function () {
     for (var i = 0; i < u.length; i += SLICE) s += String.fromCharCode.apply(null, u.subarray(i, i + SLICE));
     return btoa(s);
   }
+  /* A figure's bytes for the saved page: the figure read; in an offline copy, the copy's own data address, taken
+     apart into its media type and base64 (the copy holds every figure it draws, as data:<type>;base64,<bytes>). */
+  var DATA_ADDRESS = /^data:([^;,]+);base64,(.*)$/;
   function readFigure(hash, name) {
+    if (SHELL.offline()) {
+      var m = DATA_ADDRESS.exec(SHELL.figureData(hash));
+      return m ? Promise.resolve({ media: m[1], b64: m[2] }) : Promise.reject(new Error('the figure "' + name + '" is not in this offline copy'));
+    }
     return fetch('api/figure/' + encodeURIComponent(hash), { cache: 'no-store' }).then(function (r) {
       if (r.status !== 200) throw new Error('the figure "' + name + '" could not be read (the service answered ' + r.status + ')');
       var media = (r.headers.get('Content-Type') || '').split(';')[0].trim();

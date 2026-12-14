@@ -35,7 +35,7 @@ The left rail lists your projects, with New Project, Services, Host and Settings
   | Sharing | The project's read-only folders (applied at its next start) and each box's folders (saving restarts that box fresh, which signs its agent out) |
   | Ports | Ports a project or box serves, as tabs |
   | Alerts | Arm a notification when one of the project's agent sessions hands back |
-  | Project | Update (running projects: recreates the container with the latest templates), Destroy (type the project name *and* the master password again; a stopped project has only this), Remove from sidebar (drops this browser's bookmark) |
+  | Project | Update (running projects: recreates the container with the latest templates), Destroy (type the project name *and* the master password again; a stopped project has only this), Remove from sidebar (drops this browser's bookmark); for a lab project, Save for offline (downloads its Research page as one file that opens with no network, see [Lab projects](lab.md#saving-for-offline-reading)) |
 
 - **Boxes.** On a project with inner Docker, the **+** button on its tab strip adds a box (a type plus agent / editor / MCP options); the ✕ on the box's terminal tab removes it. See [Capabilities](capabilities.md#boxes).
 - **The Research tab.** A lab project has a **Research** tab, where you read and steer its research record: its views Graph, Wiki, Sessions, Timeline and Table, what needs you, and its buttons. Its **Terminal** button opens the project's terminal inside the page, at the right of its columns, and closes it again; it is the same session and has the same settings as the project's terminal tab. See [Lab projects](lab.md).

@@ -48,6 +48,8 @@ body{height:100vh;overflow:hidden}
 .cstate svg{flex:none}
 .cstate.run svg{color:var(--acc)}
 .cstate.stop{color:var(--mute)}
+.cstate.off{flex:0 1 auto;min-width:0}   /* an offline copy's state (shell.js): its words give way first on a narrow bar, the doors keep their size */
+.cstate.off .cw{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* before the doors, the Terminal button (shell.js: while the terminal is offered), pressed while the terminal is open;
    drawn as the doors are */
 .btool{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);border-radius:12px;padding:1px 10px;color:var(--ink);background:var(--card);white-space:nowrap;line-height:inherit}

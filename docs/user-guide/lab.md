@@ -116,6 +116,21 @@ The page's bar says whether the project runs. **Running**: the page reads the pr
 
 The badge and the buttons follow at the page's next look when the project is stopped or started. The project's own Research tab closes with its other tabs when the project stops; its record is then opened from Services → Research.
 
+## Saving for offline reading
+
+A lab project's research can be saved as one file that you read without the sandbox: on a laptop on a train, or to send to a colleague. In the project's ⚙ window, open the **Project** tab and press **Save for offline**; it is there for a running project and for one in the "Stopped" fold. The web interface builds the copy, which takes a moment while the button says so, and your browser downloads it as `<project>-<date>-<time>.html` (the date and time it was saved, in UTC).
+
+Open the file in any browser, on a computer or a phone, with no network and nothing else installed. It is the project's Research page as it stood when you saved it: the Graph, the Wiki, the Sessions list, the Timeline and the Table, every report with its figures, Find, Filters and the Wiki's search. Its bar says **Offline copy** and when it was saved, in place of Running or Stopped.
+
+The copy only reads:
+
+- It is a snapshot. Nothing in it changes when the project goes on working; save again for a newer one.
+- The buttons that act (Raise, Lower, Choose, Close, Drop, Open session, Take a backup) and the **Terminal** button are not in it. **Save as a page** still saves one report as its own page.
+- The sessions' chats are not in it: where a chat would show, a line says so. Their reports are.
+- It reaches nothing outside itself: the file carries a rule that stops the browser from loading anything over the network while it is open.
+
+The file holds the record itself, so anyone who has it can read everything in it, as you can in the Research tab. Keep it, or send it, as you would the research.
+
 ## Services → Research
 
 **Services → Research** (and the sidebar's **Research** entry) shows one lab project's Research view, filling the page: the same page as the project's Research tab, with the same remembered sizes and choices, and with the state, buttons and limits above. It opens on the project you picked last while it still exists, otherwise on the first running lab project by name, otherwise on the first lab project by name. To see another project, use the dropdown at the right of the view's own top bar, before its **Running** or **Stopped** state: it lists every lab project, running or stopped, each with its state ("lab-pi — Running", "lab-scripted — Stopped"), on a phone too. The list is read again when the page opens and every few seconds while it is shown, so a project stopped or started elsewhere shows its new state in the dropdown, and the view's next look follows. Opening a stopped project's view the first time after a while takes a moment while its record is read. When a view cannot be shown, a line says why: when the list of projects cannot be read, a **Refresh** button sits above it; when a stopped project's record or a project's view cannot be opened, a small bar above it holds the dropdown of projects and **Refresh**, and the page stops trying: press **Refresh** to try again (starting or stopping the project, or picking it again, tries again too). With no lab project at all the page only says so. The view here has its **Terminal** button too, after the dropdown, and its terminal is the shown project's. Starting or stopping a project is done from the sidebar.

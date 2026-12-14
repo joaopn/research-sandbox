@@ -135,6 +135,19 @@ flowchart LR
   W -. "connection cannot be made" .-> R[Reader of the stopped record]
 ```
 
+## Offline copies
+
+A lab project's Research page can be saved as one HTML file that is read with no network and no RS at all: ⚙ → Project → **Save for offline**, for a running project and a stopped one. The browser asks the web interface for `GET /broker/offline/<project>`, a request of the Management session like the web interface's other `/broker/` reads; for a stopped project it first asks for the project's reader, as Services → Research does. The web interface checks that the project is a lab project (its record marker says `tracking: true`) and builds the copy itself:
+
+| Part of the copy | Read from |
+|---|---|
+| The page (`index.html`), its style sheets, its scripts, its icon, and each view's own style sheet | The viewer, without the browser's cookies |
+| The record (`api/record`) and every figure the page draws (`api/figure/<sha256>`: each file of the record kept as bytes whose media type is an image or not said, once) | The project's tracking service, the connection given a few seconds; only when no connection can be made, the reader of its stopped record through its socket. One copy reads all of it from the one that answered first. No cookie goes with these requests |
+
+Each style sheet and script is put inline in the page, so that none of them can end its element early, the icon becomes a data address, and the record and figures go into one element, `<script type="application/json" id="rs-offline">`, as `{project, saved_at, record, figures}`, each figure a `data:` address, with `<`, `>`, `&` and every non-ASCII character escaped. The first element of the head is a content security policy: `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'`, so the file loads nothing from anywhere and sends nothing anywhere. The answer is that HTML as an attachment named `<project>-<UTC date and time>.html`, never cached. A record or figure that cannot be read, or a page whose files are not in the shape the web interface knows, is refused with a sentence and no file.
+
+The page finds that element and becomes the copy: it loads the record from it and never asks the service anything (no look for changes, no terminal, no button's call), its record counts as not live, so every button that acts is left out as for a stopped project and the Terminal button is never offered, its bar says "Offline copy" and when it was saved, every figure is drawn from the copy (one helper draws all four places a figure shows), and where a session's chat would be read a line says the chat is not in the copy. **Save as a page** still works, from the copy's figures. Online, the page draws exactly what it drew before.
+
 ## Both agents
 
 Claude Code and pi get the same: the same command and service, the same instructions, the session hooks (Claude Code's settings, pi's extension), the analyst, the referee, the waking of an idle session and the saved chats. The one difference is a researcher's: under Claude Code a survey of the web goes to a surveyor helper, and under pi there is none yet.
@@ -284,6 +297,8 @@ What stays by design: the imported pieces and their history (each says it came f
 **A stopped project's record is read by a reader of its own, with no network.** Each reader holds one project's record and can reach nothing, so a record crafted to attack its reader cannot reach another project's record, the network or the host. It costs a container's start the first time a stopped project's record is opened.
 
 **Whether a project runs is learned from a connection, never from its files.** The tab's reads go to the project first and to its reader only when the project cannot be connected to; nothing on the tab's path reads a project's files, and a running project's record is never read from outside it. Services → Research reads only each project's marker (whether it is a lab project) at its looks, and the broker opens a stopped project's record only to start its reader.
+
+**An offline copy is the page itself, with the record inside it.** The copy is the same Research page, its files and the record put into one file, rather than a second, simpler export: every view reads as in the tab, and it changes with the page. It is read-only by construction (its record is not live, and nothing in it can reach a service) and a policy in the file forbids any request at all, so a copy opened anywhere stays a closed file. It holds the reports, not the sessions' chats, which would make it far larger and carry everything said in them. The costs: the copy is a snapshot that never updates, and it holds the record in the clear, so anyone with the file can read the research.
 
 **Backups are made by hand.** Take a backup writes a copy beside the record. The user decides when one is worth keeping.
 

@@ -7,6 +7,8 @@ the webui has on each project — no docker socket, no host mounts; connectivity
 is via `docker network connect` of this container to every `rs-net-<project>`.
 """
 import asyncio
+import base64
+import contextlib
 import ipaddress
 import json
 import logging
@@ -1146,6 +1148,330 @@ async def broker_research_reader_handler(request: web.Request) -> web.Response:
         return refusal
     status, body = await _relay(request, "track_reader", {"project": project})
     return web.json_response(body, status=status)
+
+
+# --- offline copies (⚙ → Project → Save for offline) --------------------------
+# One self-contained HTML file holding a lab project's Research page as it
+# stands: the page's own files from the shared viewer, inlined; the record
+# (`api/record`) and every figure it draws (`api/figure/<sha256>`) read the way
+# the Research tab's requests reach them (_track_reads); a policy that lets the
+# file reach nothing outside itself. The page reads its data from the element
+# OFFLINE_DATA_ID and is then an offline copy (container/track/web/shell.js:
+# no read, no button that acts, no terminal). Only lab projects (the record
+# marker's `tracking: true`) have a copy for now; another type would be one
+# more builder chosen in broker_offline_handler.
+
+# The copy's data element. LOCKSTEP with shell.js OFFLINE_ID.
+OFFLINE_DATA_ID = "rs-offline"
+# The copy reaches nothing: no request of any kind (its scripts and styles are
+# inline, its images data addresses), no form, no base address.
+OFFLINE_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+               "img-src data:; form-action 'none'; base-uri 'none'")
+# The page the copy is built from, on the viewer, and the shapes of its
+# references the copy inlines (container/track/web/index.html): the icon, each
+# style sheet and each script. A name is one file of the viewer's folder.
+OFFLINE_INDEX = "index.html"
+OFFLINE_FILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*\.(?:html|css|js|svg)")
+OFFLINE_ICON = re.compile(r'<link rel="icon" href="([^"]+)">')
+OFFLINE_STYLE = re.compile(r'<link rel="stylesheet" href="([^"]+)">')
+OFFLINE_SCRIPT = re.compile(r'<script src="([^"]+)"></script>')
+# A reference the copy would still make after inlining (a link that is not
+# the icon's data address, a script with a source): the page has a shape this
+# builder does not know, and no copy is made.
+OFFLINE_LEFT_REFERENCE = re.compile(r'<link\b(?![^>]*\bhref="data:)|<script\b[^>]*\bsrc\s*=', re.I)
+# A view's own style sheet, named in its script (`SHELL.view({style: 'x.css'})`,
+# which adds its link at run time and adds none in a copy). LOCKSTEP with
+# shell.js view(). Matched outside the scripts' block comments, in script
+# order: the order the live page adds them.
+OFFLINE_VIEW_STYLE = re.compile(r"\bstyle: '([a-z0-9][a-z0-9_-]*\.css)'")
+OFFLINE_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+# What could end an inlined element early, or change how its text is parsed:
+# a closing tag of either kind, and in a script the opening of an HTML comment.
+OFFLINE_CLOSER = re.compile(r"</(script|style)", re.I)
+OFFLINE_COMMENT_OPEN = "<!--"
+# The figures the page draws (container/track/web: content.js, pane.js,
+# wikipages.js): a file of the record kept as bytes, its media type an image
+# or not said. LOCKSTEP with service.py FIGURE_HASH and the page's IMAGE; a
+# media type is sent in a data address only in service.py's MEDIA_TYPE shape.
+OFFLINE_FIGURE_HASH = re.compile(r"[0-9a-f]{64}")
+OFFLINE_IMAGE_MEDIA = re.compile(r"image/[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+OFFLINE_MEDIA = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+/[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+OFFLINE_RECORD_UNREAD = ("The project's record could not be read, so no copy was made. "
+                         "Open its Research tab once and try again.")
+OFFLINE_FIGURE_UNREAD = ("A figure of the project's record could not be read, so no copy "
+                         "was made. Try again in a moment.")
+OFFLINE_PAGE_UNREAD = ("The Research page's own files could not be read, so no copy was "
+                       "made. Try again in a moment.")
+OFFLINE_PAGE_SHAPE = ("The Research page's files are not in a shape the web UI can save "
+                      "for offline reading, so no copy was made.")
+
+
+class _OfflineRefused(Exception):
+    """An offline copy refused: its kind and its sentence (no host path, no
+    command), answered as the neighbours' {ok:false, error:{kind,message}}."""
+
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+
+@contextlib.asynccontextmanager
+async def _track_reads(project: str):
+    """Reads of `project`'s record for the web UI itself, reached as
+    _proxy_research reaches them: the project's tracking service, the
+    connection bounded by TCP_PROBE_TIMEOUT_SECONDS; only when no connection
+    to it could be made, the reader of its stopped record through its socket
+    (the descriptor closed at the end). Yields get(tail) -> (status, media
+    type, body). The first get settles which of the two answers, and every
+    later one asks the same: one copy reads one record. A request that fails
+    once a connection was made raises; a stopped project whose reader is not
+    there is refused. No request carries a cookie or any browser header."""
+    port = int(services.SERVICES[RESEARCH_SERVICE_ID]["default_port"])
+    made: list[bool] = []
+
+    async def _connected(_session, _ctx, _params) -> None:
+        made.append(True)
+
+    trace = TraceConfig()
+    trace.on_connection_create_end.append(_connected)
+    service = ClientSession(
+        timeout=ClientTimeout(total=None, sock_read=None, connect=TCP_PROBE_TIMEOUT_SECONDS),
+        trace_configs=[trace])
+    lane: dict = {"to": None, "reader": None, "fd": None}
+
+    async def ask(sess: ClientSession, url: str) -> tuple[int, str, bytes]:
+        async with sess.get(url, allow_redirects=False) as r:
+            return r.status, r.headers.get("Content-Type", ""), await r.read()
+
+    async def get(tail: str) -> tuple[int, str, bytes]:
+        if lane["to"] == "reader":
+            return await ask(lane["reader"], f"http://localhost/{tail}")
+        try:
+            got = await ask(service, f"http://{PROJECT_CONTAINER_PREFIX}{project}:{port}/{tail}")
+        except Exception:
+            if lane["to"] == "service" or made:
+                raise
+            fd = _reader_socket_fd(project)
+            if fd is None:
+                raise _OfflineRefused("unreadable", OFFLINE_RECORD_UNREAD) from None
+            lane["fd"] = fd
+            lane["reader"] = ClientSession(
+                timeout=ClientTimeout(total=None, sock_read=None),
+                connector=UnixConnector(path=f"/proc/self/fd/{fd}"))
+            lane["to"] = "reader"
+            return await ask(lane["reader"], f"http://localhost/{tail}")
+        lane["to"] = "service"
+        return got
+
+    try:
+        yield get
+    finally:
+        await service.close()
+        if lane["reader"] is not None:
+            await lane["reader"].close()
+        if lane["fd"] is not None:
+            os.close(lane["fd"])
+
+
+def _offline_figure_hashes(record: dict) -> list[str]:
+    """The figures the page draws from `record` (an `api/record` answer), each
+    once, in the record's order: every file of `work` kept as bytes whose
+    media type is an image or not said (a file the record says is no image is
+    named in words by the page, never drawn)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for row in record.get("work") or []:
+        if not isinstance(row, dict) or row.get("type") != "file":
+            continue
+        digest = row.get("blob_hash")
+        if not isinstance(digest, str) or not OFFLINE_FIGURE_HASH.fullmatch(digest) or digest in seen:
+            continue
+        data = row.get("data") if isinstance(row.get("data"), dict) else {}
+        media = data.get("media_type")
+        if isinstance(media, str) and media and not OFFLINE_IMAGE_MEDIA.fullmatch(media):
+            continue
+        seen.add(digest)
+        out.append(digest)
+    return out
+
+
+def _offline_data_address(media: str, content: bytes) -> str:
+    """`content` as a data address; a media type not in the service's shape is
+    sent as application/octet-stream, as the service itself does."""
+    media = media.split(";", 1)[0].strip()
+    if not OFFLINE_MEDIA.fullmatch(media):
+        media = "application/octet-stream"
+    return f"data:{media};base64,{base64.b64encode(content).decode('ascii')}"
+
+
+def _offline_inline(text: str, script: bool) -> str:
+    """A file's text made safe inside an inlined <script> or <style> element:
+    no closing tag of either kind can end it early (`</` becomes `<\\/`, the
+    same text in a script's string, a style's string or a comment), and in a
+    script no `<!--` can change how the rest is parsed (`\\x3C!--`, the same
+    text in a string)."""
+    text = OFFLINE_CLOSER.sub(lambda m: "<\\/" + m.group(1), text)
+    return text.replace(OFFLINE_COMMENT_OPEN, "\\x3C!--") if script else text
+
+
+def _offline_json(data: dict) -> str:
+    """`data` as JSON safe inside a <script type="application/json"> element:
+    every non-ASCII character escaped (U+2028 and U+2029 among them) and `<`,
+    `>`, `&` written as their \\u escapes, so the text holds no tag, no comment
+    opening and no character reference."""
+    text = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+    return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def _offline_assemble(index: str, files: dict, view_styles: list[str], data: dict) -> str:
+    """The copy's HTML from the page's `index` and its `files` ({name: (media
+    type, bytes)}): the policy first in the head, the icon a data address,
+    each style sheet and script inlined, the views' own style sheets after the
+    page's, the data element last in the head (before every script runs).
+    Raises _OfflineRefused when the page has a shape this does not know."""
+    def text(name: str) -> str:
+        try:
+            return files[name][1].decode("utf-8")
+        except (KeyError, UnicodeDecodeError):
+            raise _OfflineRefused("unsupported", OFFLINE_PAGE_SHAPE) from None
+
+    if index.count("<head>") != 1 or index.count("</head>") != 1:
+        raise _OfflineRefused("unsupported", OFFLINE_PAGE_SHAPE)
+    out = index.replace("<head>", '<head>\n<meta http-equiv="Content-Security-Policy" content="'
+                        + OFFLINE_CSP + '">', 1)
+    out = OFFLINE_ICON.sub(lambda m: '<link rel="icon" href="'
+                           + _offline_data_address(*files[m.group(1)]) + '">', out)
+    out = OFFLINE_STYLE.sub(lambda m: "<style>" + _offline_inline(text(m.group(1)), False)
+                            + "</style>", out)
+    out = OFFLINE_SCRIPT.sub(lambda m: "<script>" + _offline_inline(text(m.group(1)), True)
+                             + "</script>", out)
+    if OFFLINE_LEFT_REFERENCE.search(out):
+        raise _OfflineRefused("unsupported", OFFLINE_PAGE_SHAPE)
+    tail = "".join("<style>" + _offline_inline(text(n), False) + "</style>\n" for n in view_styles)
+    tail += ('<script type="application/json" id="' + OFFLINE_DATA_ID + '">'
+             + _offline_json(data) + "</script>\n")
+    return out.replace("</head>", tail + "</head>", 1)
+
+
+async def _offline_page_files() -> tuple[str, dict, list[str]]:
+    """The page's files from the shared viewer (its address as
+    _proxy_research derives it, no cookie): index.html, then every file it
+    names and every view's style sheet its scripts name, each once. (index
+    text, {name: (media type, bytes)}, the views' style sheets in order)."""
+    port = int(services.SERVICES[RESEARCH_SERVICE_ID]["default_port"])
+    files: dict = {}
+    try:
+        async with ClientSession(timeout=ClientTimeout(
+                total=None, sock_read=None, connect=TCP_PROBE_TIMEOUT_SECONDS)) as sess:
+            async def fetch(name: str) -> None:
+                if name in files:
+                    return
+                if not OFFLINE_FILE_NAME.fullmatch(name):
+                    raise _OfflineRefused("unsupported", OFFLINE_PAGE_SHAPE)
+                async with sess.get(f"http://{RESEARCH_VIEWER_HOST}:{port}/{name}",
+                                    allow_redirects=False) as r:
+                    if r.status != 200:
+                        raise _OfflineRefused("unreadable", OFFLINE_PAGE_UNREAD)
+                    files[name] = (r.headers.get("Content-Type", ""), await r.read())
+
+            await fetch(OFFLINE_INDEX)
+            try:
+                index = files[OFFLINE_INDEX][1].decode("utf-8")
+            except UnicodeDecodeError:
+                raise _OfflineRefused("unsupported", OFFLINE_PAGE_SHAPE) from None
+            scripts = OFFLINE_SCRIPT.findall(index)
+            for name in OFFLINE_ICON.findall(index) + OFFLINE_STYLE.findall(index) + scripts:
+                await fetch(name)
+            view_styles: list[str] = []
+            for name in scripts:
+                try:
+                    code = OFFLINE_BLOCK_COMMENT.sub("", files[name][1].decode("utf-8"))
+                except UnicodeDecodeError:
+                    raise _OfflineRefused("unsupported", OFFLINE_PAGE_SHAPE) from None
+                for style in OFFLINE_VIEW_STYLE.findall(code):
+                    if style not in view_styles:
+                        view_styles.append(style)
+            for name in view_styles:
+                await fetch(name)
+    except _OfflineRefused:
+        raise
+    except Exception:
+        log.exception("offline copy: the Research viewer's files could not be read")
+        raise _OfflineRefused("unreadable", OFFLINE_PAGE_UNREAD) from None
+    return index, files, view_styles
+
+
+async def _offline_lab(project: str, saved: datetime) -> str:
+    """A lab project's offline copy: its record and figures as they stand,
+    in the Research page's files."""
+    index, files, view_styles = await _offline_page_files()
+    figures: dict[str, str] = {}
+    try:
+        async with _track_reads(project) as get:
+            status, _media, body = await get("api/record")
+            record = None
+            if status == 200:
+                try:
+                    record = json.loads(body)
+                except ValueError:
+                    record = None
+            if (not isinstance(record, dict) or not isinstance(record.get("meta"), dict)
+                    or not isinstance(record.get("work"), list)):
+                raise _OfflineRefused("unreadable", OFFLINE_RECORD_UNREAD)
+            for digest in _offline_figure_hashes(record):
+                status, media, content = await get(f"api/figure/{digest}")
+                if status != 200:
+                    raise _OfflineRefused("unreadable", OFFLINE_FIGURE_UNREAD)
+                figures[digest] = _offline_data_address(media, content)
+    except _OfflineRefused:
+        raise
+    except Exception:
+        log.exception(f"offline copy of {project}: its record could not be read")
+        raise _OfflineRefused("unreadable", OFFLINE_RECORD_UNREAD) from None
+    data = {"project": project, "saved_at": saved.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "record": record, "figures": figures}
+    return _offline_assemble(index, files, view_styles, data)
+
+
+async def broker_offline_handler(request: web.Request) -> web.Response:
+    """GET /broker/offline/{project} — a lab project's Research page saved
+    for offline reading, running or stopped (a stopped one's reader is asked
+    for first, POST /broker/research/reader): one HTML file, sent as an
+    attachment named <project>-<UTC yyyy-mm-dd-HHMM>.html. Management-
+    session-gated (the cookie lives under /broker); a refusal is the
+    neighbours' {ok:false, error:{kind,message}}. The project's type picks
+    the builder: a lab project (its record marker says `tracking: true`, the
+    Research tab's listing rule) is the only type with one for now."""
+    if _broker_session(request) is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
+    project = request.match_info.get("project", "")
+    if not PROJECT_NAME_RE.match(project) or _project_workspace(project) is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "not_found",
+             "message": f"There is no project named {project}."}}, status=200)
+    if _read_project_marker(project).get("tracking") is True:
+        build = _offline_lab
+    else:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "validation",
+             "message": f"Project {project} cannot be saved for offline reading: "
+                        "only a lab project's research can be saved this way."}},
+            status=200)
+    saved = datetime.now(timezone.utc)
+    try:
+        page = await build(project, saved)
+    except _OfflineRefused as e:
+        return web.json_response(
+            {"ok": False, "error": {"kind": e.kind, "message": e.message}}, status=200)
+    name = f"{project}-{saved.strftime('%Y-%m-%d-%H%M')}.html"
+    return web.Response(body=page.encode("utf-8"), headers={
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Disposition": f'attachment; filename="{name}"',
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 # --- the search service (Services → Search) ----------------------------------
@@ -5530,6 +5856,7 @@ def main() -> None:
     app.router.add_post("/broker/aldine/session", broker_aldine_session_handler)
     app.router.add_post("/broker/research/session", broker_research_session_handler)
     app.router.add_post("/broker/research/reader", broker_research_reader_handler)
+    app.router.add_get("/broker/offline/{project}", broker_offline_handler)
     app.router.add_get("/broker/search", broker_search_status_handler)
     app.router.add_get("/broker/search/settings", broker_search_settings_handler)
     app.router.add_post("/broker/search/settings", broker_search_settings_set_handler)
