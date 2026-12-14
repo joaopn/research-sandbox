@@ -116,11 +116,65 @@ const RSTerminal = (() => {
         el.addEventListener("touchcancel", endOrCancel, { capture: true });
     }
 
+    // Soft-keyboard typing on a phone. xterm reads a soft keyboard's input from
+    // its hidden helper textarea (term.textarea) and sends what changed there,
+    // but two things let that textarea fill up: its paste handler sends the
+    // clipboard without cancelling the paste, so the browser then inserts the
+    // same text into the textarea, and xterm empties the textarea only on
+    // Enter, Ctrl+C and blur, so everything typed since the last Enter stays.
+    // When the keyboard then changes that text in a way that is not an append
+    // (a suggestion replacing the current word, an autocorrect), xterm finds no
+    // common prefix and sends the textarea's whole content: a garbled copy of
+    // everything pasted and typed since the last Enter. So: cancel the
+    // browser's own paste in the capture phase (xterm's paste listeners still
+    // run and still read clipboardData; no stopPropagation), and empty the
+    // textarea once xterm has read it. xterm reads it in 0 ms timeouts it
+    // queues in its own keydown listener (the diff against the value it saw at
+    // keydown) and compositionend listener (the composed text, by
+    // substring(start)); both listeners are on the textarea, registered at
+    // term.open before ours, so a 0 ms timeout queued from our keydown and
+    // compositionend listeners runs after xterm has read and sent. Not inside
+    // onData: replies to the host and touch-scroll mouse reports also fire it,
+    // and one landing between the keyboard's insert and xterm's read would
+    // empty a keystroke before it is sent. A clear is skipped while a
+    // composition is open, and when another keydown or compositionend came
+    // since it was queued: that later event's xterm read saw the text, and its
+    // own clear follows its read (emptying under it would make xterm send a
+    // stray DEL). A composition that reopens before the tick after its end
+    // stays "composing". Only on a device whose primary pointer is touch,
+    // decided once at create time: with a mouse or trackpad nothing is
+    // installed, so the desktop path is unchanged. Not mobileModeActive(): that
+    // follows the window width and a Settings override, and lives in app.js,
+    // which the Research page's terminal page does not load. The key bar's
+    // Paste button goes through term.paste(), not a paste event.
+    function installSoftKeyboardGuard(term, pad) {
+        if (!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches)) return;
+        const ta = term.textarea;
+        pad.addEventListener("paste", (ev) => { ev.preventDefault(); }, { capture: true });
+        let composing = false;
+        let compositions = 0;
+        let clears = 0;
+        const clearSoon = () => {
+            const seen = ++clears;
+            setTimeout(() => { if (clears === seen && !composing) ta.value = ""; }, 0);
+        };
+        ta.addEventListener("keydown", clearSoon);
+        ta.addEventListener("compositionstart", () => {
+            compositions++;
+            composing = true;
+        });
+        ta.addEventListener("compositionend", () => {
+            const seen = compositions;
+            setTimeout(() => { if (compositions === seen) composing = false; }, 0);
+            clearSoon();   // queued after the line above, so it sees composing settled
+        });
+    }
+
 
     // Build a terminal inside `pad` (a .terminal-pad wrapper, already in the
     // document): xterm with the settings' options, the fit, links and search
-    // addons, touch scrolling, the WebGL renderer when the browser has one,
-    // then a first fit and the focus. `hooks`:
+    // addons, touch scrolling, the phone keyboard guard, the WebGL renderer
+    // when the browser has one, then a first fit and the focus. `hooks`:
     //   openSearch()    — Ctrl+F (the page's search bar)
     //   copyOnSelect()  — asked at each selection, so a change of the setting
     //                     reaches an open terminal with nothing to re-wire
@@ -140,6 +194,7 @@ const RSTerminal = (() => {
         term.loadAddon(searchAddon);
         term.open(pad);
         installTouchScroll(term);
+        installSoftKeyboardGuard(term, pad);
         try {
             const webgl = new WebglAddon.WebglAddon();
             webgl.onContextLoss(() => webgl.dispose());
