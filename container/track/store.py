@@ -146,6 +146,8 @@ class Store:
         self._con = con
         if not existed:
             self._create()
+        else:
+            self._bring_words()
         self._types = {w: json.loads(f) for w, f in con.execute("SELECT word, fields FROM vocabulary WHERE type = 'type'")}
         self._user = con.execute("SELECT id FROM worker WHERE mode = 'researcher'").fetchone()[0]
         self._project = con.execute("SELECT id FROM work WHERE type = 'scope' AND kind = 'project'").fetchone()[0]
@@ -169,6 +171,28 @@ class Store:
             if con.in_transaction:
                 con.execute('ROLLBACK')
             con.close()             # the lock goes with it
+            raise
+
+    def _bring_words(self):
+        """Bring the record's seeded words to schema.sql's seed, in one transaction: a seeded row the record lacks is
+        added, and one whose fields, ends, reading back or description differ is changed to the seed's. No row is
+        deleted: the kinds a project added stay. Nothing is written when the record has the seed already."""
+        seed = _seed()
+        have = {(r[0], r[1]): r for r in self._con.execute('SELECT %s FROM vocabulary' % ', '.join(VOCABULARY_COLUMNS))}
+        missing = [r for key, r in seed.items() if key not in have]
+        differ = [r for key, r in seed.items() if key in have and have[key] != r]
+        if not missing and not differ:
+            return
+        try:
+            with self.transaction():
+                for r in missing:
+                    self._con.execute('INSERT INTO vocabulary(%s) VALUES (%s)'
+                                      % (', '.join(VOCABULARY_COLUMNS), ', '.join('?' * len(r))), r)
+                for r in differ:
+                    self._con.execute('UPDATE vocabulary SET %s WHERE word = ? AND type = ?'
+                                      % ', '.join('%s = ?' % c for c in VOCABULARY_COLUMNS[2:]), r[2:] + r[:2])
+        except BaseException:
+            self._con.close()       # the lock goes with it
             raise
 
     def _stamp(self):
@@ -311,8 +335,9 @@ class Store:
         with self.transaction():
             return self._insert_work(actor_id, type, kind, name, state, data, scope_id, parent_id, question_id, None, note)
 
-    def add_figure(self, actor_id, content, *, name, state, scope_id, data=None, note=''):
-        """Store a figure's bytes (once per content, zlib-packed) and record its `file` row of kind `figure`.
+    def add_figure(self, actor_id, content, *, name, state, scope_id, data=None, note='', kind='figure'):
+        """Store a file's bytes (once per content, zlib-packed) and record its `file` row of kind `kind` (a figure, or
+        a source's file: `document`).
 
         `data` may carry path, media_type and caption; the store sets size. Returns (id, handle).
         """
@@ -321,7 +346,7 @@ class Store:
         with self.transaction():
             self._con.execute("INSERT INTO blob(hash, size, packing, bytes) VALUES (?, ?, 'zlib', ?) ON CONFLICT(hash) DO NOTHING",
                               (digest, len(content), zlib.compress(content)))
-            return self._insert_work(actor_id, 'file', 'figure', name, state, data, scope_id, None, None, digest, note)
+            return self._insert_work(actor_id, 'file', kind, name, state, data, scope_id, None, None, digest, note)
 
     def _encode(self, type, field, value):
         if value is None:
@@ -949,6 +974,20 @@ def layout_shape(con, objects):
             cols = None     # a trigger or a view: its presence and its name are its shape
         shape[(type, name, table)] = cols
     return shape
+
+
+# The columns of a vocabulary row, the key (word, type) first.
+VOCABULARY_COLUMNS = ('word', 'type', 'from_type', 'to_type', 'reads_back', 'fields', 'description')
+
+
+def _seed():
+    """The vocabulary rows schema.sql seeds, made from it in memory: {(word, type): the row's columns}."""
+    con = sqlite3.connect(':memory:')
+    try:
+        con.executescript(SCHEMA.read_text())
+        return {(r[0], r[1]): r for r in con.execute('SELECT %s FROM vocabulary' % ', '.join(VOCABULARY_COLUMNS))}
+    finally:
+        con.close()
 
 
 def _layout():

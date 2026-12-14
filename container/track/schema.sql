@@ -3,7 +3,10 @@
 --   The workers: worker, message, event            -- point at the work, never the other way
 -- Only store.py runs this file, once, when it creates the database, inside one transaction; it then stamps
 -- the layout version (PRAGMA user_version). Foreign keys are switched on by the store at every open
--- (the setting lasts one connection, so it is not set here).
+-- (the setting lasts one connection, so it is not set here). At every later open for writing, the store brings the
+-- record's rows of the words seeded at the end of this file to what this file seeds: a missing row is added, a row
+-- that differs is changed, and no row is deleted (kinds a project added stay). So a new word or field here reaches
+-- the records made before it, without a change of the layout version.
 -- Ids of work, link and worker are UUID version 7 text given by the store, so the work of one project can be
 -- copied into another as it is. Every CHECK has a name: the store turns a refusal into a sentence by that name.
 
@@ -48,7 +51,7 @@ CREATE TABLE work (
   scope_id    TEXT REFERENCES work(id),                    -- the package (or the project) it belongs to
   question_id TEXT REFERENCES work(id),                    -- the question it was made for. A finding must have one
   made_at     TEXT NOT NULL,
-  blob_hash   TEXT REFERENCES blob(hash),                  -- a file kept as bytes (a figure)
+  blob_hash   TEXT REFERENCES blob(hash),                  -- a file kept as bytes (a figure, a source's file)
   data        TEXT NOT NULL DEFAULT '{}',                  -- what only this type has; never a reference
   FOREIGN KEY (kind, type) REFERENCES vocabulary(word, type),
   CONSTRAINT work_type CHECK (type NOT IN ('relation', 'worker', 'type')),
@@ -69,7 +72,7 @@ CREATE TRIGGER question_is_a_question_u BEFORE UPDATE OF question_id ON work WHE
 BEGIN SELECT RAISE(ABORT, 'question_id must name a question') WHERE NOT EXISTS (SELECT 1 FROM work q WHERE q.id = NEW.question_id AND q.type = 'question'); END;
 CREATE UNIQUE INDEX tag_name ON work(name) WHERE type = 'tag';
 
--- Every relation between two pieces of work: rests on, contradicts, led to, shows, checks, tagged,
+-- Every relation between two pieces of work: rests on, contradicts, led to, shows, keeps, checks, tagged,
 -- and a report's bullets (a report "includes" findings, in order).
 CREATE TABLE link (
   id            TEXT PRIMARY KEY,
@@ -97,7 +100,7 @@ BEGIN
                       AND (v.from_type IS NULL OR v.from_type = a.type) AND (v.to_type IS NULL OR v.to_type = b.type));
 END;
 
--- Bytes, stored once per content: figures.
+-- Bytes, stored once per content: figures and sources' files.
 CREATE TABLE blob (
   hash        TEXT PRIMARY KEY,                            -- sha256 of the bytes before packing
   size        INTEGER NOT NULL,                            -- before packing
@@ -203,8 +206,9 @@ INSERT INTO vocabulary (word, type, fields, description) VALUES
      "headline": {"json": "text", "required": true, "amend": true},
      "context": {"json": "text", "required": true, "amend": true},
      "unsure": {"json": "text", "amend": true},
+     "body": {"json": "text", "amend": true},
      "updates": {"json": "array"}}}',
-  'a session''s headline, context and what is unsure; its bullets are the findings it includes'),
+  'a session''s headline, context, what is unsure and its written analysis (body, Markdown); its bullets are the findings it includes'),
  ('decision', 'type', '{"main": "ask", "fields": {
      "ask": {"json": "text", "required": true, "amend": true},
      "options": {"json": "array", "required": true},
@@ -227,7 +231,7 @@ INSERT INTO vocabulary (word, type, fields, description) VALUES
      "media_type": {"json": "text"},
      "size": {"json": "integer"},
      "caption": {"json": "text", "amend": true}}}',
-  'a file kept with the work: a figure'),
+  'a file kept with the work: a figure, or the file a source is'),
  ('tag', 'type', '{"main": null, "fields": {}}',
   'a word that filters every view');
 
@@ -245,6 +249,7 @@ INSERT INTO vocabulary (word, type, description) VALUES
  ('source', 'reference', 'where something comes from'),
  ('definition', 'reference', 'what a word means here'),
  ('figure', 'file', 'an image'),
+ ('document', 'file', 'a file a source is: a paper, a table'),
  ('tag', 'tag', ''),
  ('researcher', 'worker', 'the user'),
  ('planning session', 'worker', 'a session that plans the packages'),
@@ -252,11 +257,14 @@ INSERT INTO vocabulary (word, type, description) VALUES
  ('helper', 'worker', 'a subagent of a session');
 
 -- The relations: what each may join (NULL = anything) and how it reads back from the other end.
+-- `shows` starts from any type here; the service lets only a finding, a note, a question, a source and a report
+-- show a figure.
 INSERT INTO vocabulary (word, type, from_type, to_type, reads_back, description) VALUES
  ('rests on', 'relation', 'finding', NULL, 'what rests on this', 'a finding and what it is built on'),
  ('contradicts', 'relation', 'finding', 'finding', 'contradicted by', 'two findings that cannot both hold'),
  ('led to', 'relation', NULL, NULL, 'came from', 'one piece of work prompted another'),
- ('shows', 'relation', 'finding', 'file', 'shown under', 'a finding and its figure'),
+ ('shows', 'relation', NULL, 'file', 'shown under', 'a piece and its figure'),
+ ('keeps', 'relation', 'reference', 'file', 'kept with', 'a source and its file'),
  ('checks', 'relation', 'check', 'finding', 'checked by', 'a check and the finding it concluded on'),
  ('includes', 'relation', 'report', 'finding', 'in the report', 'a report''s bullets, in order'),
  ('tagged', 'relation', NULL, 'tag', 'on', 'a piece of work and its tag');

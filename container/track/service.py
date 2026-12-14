@@ -172,17 +172,21 @@ LINK_VERBS = (LINKED, TAGGED, UNLINKED, UNTAGGED)
 # The relations `link` writes and `unlink` takes off; the others are written by the verbs they belong to.
 LINK_RELATIONS = ('rests on', 'contradicts', 'led to')
 OTHER_RELATIONS = {
-    'shows': 'a figure is joined to its finding by --figure on `rs-track add finding` or `rs-track amend`',
+    'shows': 'a figure is joined to its piece by --figure on `rs-track add finding`, `add note`, `add question`, '
+             '`add source`, `rs-track report` or `rs-track amend`',
+    'keeps': "a source's file is kept with it by --file on `rs-track add source` or `rs-track amend`",
     'tagged': 'a tag is added with `rs-track tag <handle> <tag>`',
-    'includes': "a report's findings are joined by the verb that writes the report",
+    'includes': "a report's findings are joined by the verb that writes the report (`rs-track report`, its --add)",
     'checks': 'a check is joined to its finding by the check itself',
 }
 # How a link `unlink` does not take off is changed instead.
 OTHER_UNLINKS = {
-    'shows': 'a figure is taken off its finding with `rs-track amend <finding> --drop-figure <figure> --reason <why>`',
+    'shows': 'a figure is taken off its piece with `rs-track amend <handle> --drop-figure <figure> --reason <why>`',
+    'keeps': "a source's file is replaced with `rs-track amend <source> --file <path> --reason <why>`",
     'tagged': 'a tag is taken off with `rs-track untag <handle> <tag>`',
-    'includes': "a report's bullets follow its session's major findings: they change with `rs-track raise`, "
-                '`rs-track lower` and the next `rs-track report`',
+    'includes': "a report's bullets are its session's major findings and the minor ones it adds: a minor finding is "
+                'taken off with `rs-track report --drop <finding>` (a major one is lowered first, with `rs-track '
+                'lower <handle>`) and put in with `rs-track report --add <finding>`',
     'checks': "a check's link to its finding is the checks' own: raising the finding again starts new checks",
 }
 # Fields that have their own verb (or option), so `amend --field` never changes them.
@@ -269,6 +273,7 @@ TOOK, CHARTERED, MARKED_DONE = 'took', 'chartered', 'marked done'
 # in a package (or the project) is its current report; the lines appended to a report write no such event.
 REPORTED = 'reported'
 REPORT_FIELDS = ('headline', 'context', 'unsure')     # what a session writes; the bullets are assembled
+REPORT_BODY = 'body'        # a report's written analysis (Markdown), from --body <file>; never carried over
 
 # The role a session-role shortcut starts its agent in: `plan` or `work:<package>`. A start that names one takes
 # nothing: the session's first prompt takes what the role names.
@@ -855,18 +860,43 @@ def figure_files(store, finding_id):
     return out
 
 
-def finding_text(store, p, figure_names):
+def kept_file(store, source_id):
+    """The file kept with a source (its `keeps` link), as a piece, or None."""
+    kept = [r['other']['id'] for r in store.relations(source_id) if r['direction'] == 'out' and r['relation'] == KEEPS]
+    return store.piece(kept[-1]) if kept else None
+
+
+def source_files(store, finding_id):
+    """The files of the sources a finding rests on, in the order of its `rests on` links, as its checks get them:
+    [(the file's hash, its file's name in the check's folder, the source's id)]: `source-1.<ending>`,
+    `source-2.<ending>`, ... (the ending of the file each was read from). A source without a file has none."""
+    out = []
+    for r in store.relations(finding_id):
+        if r['direction'] != 'out' or r['relation'] != 'rests on':
+            continue
+        o = store.piece(r['other']['id'])
+        f = kept_file(store, o['id']) if o['type'] == 'reference' and o['kind'] == SOURCE_KIND else None
+        if f is not None:
+            name = '%s-%d%s' % (checks.SOURCE_STEM, len(out) + 1, Path(f['data'].get('path', '')).suffix)
+            out.append((f['blob_hash'], name, o['id']))
+    return out
+
+
+def finding_text(store, p, figure_names, source_names=None):
     """The finding as recorded, as its checks are given it (FINDING_FILE in each check's folder). `figure_names`: the
-    files of its figures in that folder."""
+    files of its figures in that folder; `source_names`: {a source's id: the file of that source in that folder}."""
     d = p['data']
     q = store.piece(p['question_id'])
     scope = store.piece(p['scope_id'])
+    source_names = source_names or {}
     rests = []
     for r in store.relations(p['id']):
         if r['direction'] == 'out' and r['relation'] == 'rests on':
             o = store.piece(r['other']['id'])
             where = o['data'].get('locator')
-            rests.append('%s "%s"%s' % (o['kind'], o['name'], ', at %s' % where if where else ''))
+            kept = source_names.get(o['id'])
+            rests.append('%s "%s"%s%s' % (o['kind'], o['name'], ', at %s' % where if where else '',
+                                          ', its file %s in this folder' % kept if kept else ''))
     return '\n'.join([
         '# The finding, as recorded', '',
         'Statement: %s' % d['statement'],
@@ -883,6 +913,36 @@ def finding_text(store, p, figure_names):
 # ------------------------------------------------------------------ the verbs
 
 HANDLE_WORD = re.compile(r'w[0-9]+')       # a word that is a handle (w12), not a file's path
+SOURCE_KIND, DOCUMENT_KIND = 'source', 'document'     # a reference that is a source; the kind of a source's file
+KEEPS = 'keeps'                                      # a source and its file
+# The pieces that show figures (`shows`): these types, and a reference of kind source.
+FIGURE_TYPES = ('finding', 'note', 'question', 'report')
+FIGURE_PIECES = 'a finding, a note, a question, a source or a report'
+
+
+def shows_figures(p):
+    """Whether a piece may show figures: a finding, a note, a question, a source (not a definition) or a report."""
+    return p['type'] in FIGURE_TYPES or (p['type'] == 'reference' and p['kind'] == SOURCE_KIND)
+
+
+def keep_source_file(ctx, source, given, note=''):
+    """Keep the file `given` names (a relative path is read from the caller's folder, as a figure is) with the source
+    `source` (a piece): its bytes as a `file` of kind document, joined by `keeps`. A source keeps one file: the file
+    it kept before is taken off (it stays in the record). Returns (the file's handle, its path, the handle of the
+    file taken off or None)."""
+    s = ctx.store
+    path, content = _skill_source(ctx, given, "The source's file", '--file')
+    data = {'path': str(path)}
+    media = mimetypes.guess_type(path.name)[0]
+    if media:
+        data['media_type'] = media
+    old = kept_file(s, source['id'])
+    if old is not None:
+        s.unlink(ctx.me, source['id'], KEEPS, old['id'], note=note)
+    fid, fhandle = s.add_figure(ctx.me, content, name=path.name, state=KEPT, scope_id=source['scope_id'], data=data,
+                                kind=DOCUMENT_KIND)
+    s.link(ctx.me, source['id'], KEEPS, fid, note=note)
+    return fhandle, path, old['handle'] if old else None
 
 
 def figure_to_show(ctx, given, caption, scope_id, kept=False):
@@ -895,7 +955,7 @@ def figure_to_show(ctx, given, caption, scope_id, kept=False):
         f = s.piece(s.resolve(given))
         if f['type'] != 'file' or f['kind'] != 'figure':
             raise Refused('%s is a %s, not a figure: --figure takes an image file, or the handle of a figure kept in '
-                          'the record.' % (given, f['type']))
+                          'the record.' % (given, f['kind'] if f['type'] == 'file' else f['type']))
         if caption is not None:
             raise Refused('--caption describes an image file given with --figure; the figure %s is kept with its own '
                           'caption, which rs-track amend %s <new caption> --reason <why> corrects.' % (given, given))
@@ -932,8 +992,7 @@ def figure_to_show(ctx, given, caption, scope_id, kept=False):
 
 def v_add_finding(ctx, a):
     s = ctx.store
-    if 'caption' in a and 'figure' not in a:
-        raise Refused('--caption describes a figure: give the figure with it, as --figure <path> --caption <text>.')
+    _caption_alone(a)
     question = s.resolve(a['question'])
     text = a['statement']
     data = {'statement': text, 'level': MINOR}
@@ -944,9 +1003,7 @@ def v_add_finding(ctx, a):
                            question_id=question, data=data)
     lines = ['%s recorded: a minor finding under the question %s.' % (handle, a['question'])]
     if 'figure' in a:
-        fid, fhandle, path = figure_to_show(ctx, a['figure'], a.get('caption'), ctx.scope)
-        s.link(ctx.me, wid, FIGURE_RELATION, fid)
-        lines.append('%s recorded: the figure %s, shown under %s.' % (fhandle, path, handle))
+        lines.append(show_figure(ctx, wid, handle, a, ctx.scope))
     for t in a.get('tag', []):
         s.tag(ctx.me, wid, t)
     if a.get('tag'):
@@ -954,30 +1011,60 @@ def v_add_finding(ctx, a):
     return '\n'.join(lines), handle
 
 
+def _caption_alone(a):
+    """Refuse --caption without --figure (a source's file given with --file has no caption)."""
+    if 'caption' in a and 'figure' not in a:
+        if 'file' in a:
+            raise Refused("--caption describes a figure given with --figure; a source's file given with --file is kept "
+                          'without a caption (the source\'s own text says what it is).')
+        raise Refused('--caption describes a figure: give the figure with it, as --figure <path> --caption <text>.')
+
+
+def show_figure(ctx, wid, handle, a, scope_id):
+    """A call's --figure (with its --caption): the image file kept as a figure of `scope_id` and shown under the
+    piece `wid`. Returns the answer's line, or None when no figure was given."""
+    if 'figure' not in a:
+        return None
+    fid, fhandle, path = figure_to_show(ctx, a['figure'], a.get('caption'), scope_id)
+    ctx.store.link(ctx.me, wid, FIGURE_RELATION, fid)
+    return '%s recorded: the figure %s, shown under %s.' % (fhandle, path, handle)
+
+
 def v_add_question(ctx, a):
+    _caption_alone(a)
     data = {'text': a['text']}
     if 'expect' in a:
         data['expect'] = a['expect']
-    _, handle = ctx.store.record(ctx.me, 'question', 'question', _name(a, a['text']), state=QUESTION_OPEN,
-                                 scope_id=ctx.scope, data=data)
-    return '%s recorded: an open question.' % handle, handle
+    wid, handle = ctx.store.record(ctx.me, 'question', 'question', _name(a, a['text']), state=QUESTION_OPEN,
+                                   scope_id=ctx.scope, data=data)
+    lines = ['%s recorded: an open question.' % handle, show_figure(ctx, wid, handle, a, ctx.scope)]
+    return '\n'.join(x for x in lines if x), handle
 
 
 def v_add_note(ctx, a):
+    _caption_alone(a)
     kind = a.get('kind', 'note')
     if 'kind' in a:
         ctx.store.define_kind(kind, 'note')
-    _, handle = ctx.store.record(ctx.me, 'note', kind, _name(a, a['body']), state=KEPT, scope_id=ctx.scope,
-                                 data={'body': a['body']})
-    return '%s recorded: a note of kind %s.' % (handle, kind), handle
+    wid, handle = ctx.store.record(ctx.me, 'note', kind, _name(a, a['body']), state=KEPT, scope_id=ctx.scope,
+                                   data={'body': a['body']})
+    lines = ['%s recorded: a note of kind %s.' % (handle, kind), show_figure(ctx, wid, handle, a, ctx.scope)]
+    return '\n'.join(x for x in lines if x), handle
 
 
 def v_add_source(ctx, a):
+    _caption_alone(a)
     data = {'body': a['body']}
     if 'locator' in a:
         data['locator'] = a['locator']
-    _, handle = ctx.store.record(ctx.me, 'reference', 'source', _name(a, a['body']), state=KEPT, scope_id=ctx.scope, data=data)
-    return '%s recorded: a source.' % handle, handle
+    wid, handle = ctx.store.record(ctx.me, 'reference', SOURCE_KIND, _name(a, a['body']), state=KEPT,
+                                   scope_id=ctx.scope, data=data)
+    lines = ['%s recorded: a source.' % handle]
+    if 'file' in a:
+        fhandle, path, _ = keep_source_file(ctx, ctx.store.piece(wid), a['file'])
+        lines.append('%s recorded: the file %s, kept with %s.' % (fhandle, path, handle))
+    lines.append(show_figure(ctx, wid, handle, a, ctx.scope))
+    return '\n'.join(x for x in lines if x), handle
 
 
 def v_add_definition(ctx, a):
@@ -1069,7 +1156,9 @@ def _refuse_scope_fields(p, fields, verb):
                       'package keeps the name it was added with.' % verb)
 
 
-FINDING_OPTIONS = ('figure', 'drop-figure', 'question')     # the options of `amend` that change a finding only
+FIGURE_OPTIONS = ('figure', 'drop-figure')     # the options of `amend` that change a piece's figures (FIGURE_PIECES)
+FINDING_OPTIONS = ('question',)                # the options of `amend` that change a finding only
+SOURCE_OPTIONS = ('file',)                     # the options of `amend` that change a source only
 
 
 def _scope_words(store, scope_id):
@@ -1081,19 +1170,26 @@ def v_amend(ctx, a):
     s = ctx.store
     p = _piece(ctx, a['handle'])
     handle, reason = a['handle'], a['reason']
-    if 'caption' in a and 'figure' not in a:
-        raise Refused('--caption describes the image file given with --figure: give them together, as --figure <path> '
-                      '--caption <text>.')
+    _caption_alone(a)
     if 'cost' in a and 'option' not in a:
         raise Refused("--cost is an option's cost: give the option's number with it, as --option <n> --cost <text>.")
-    given = [o for o in FINDING_OPTIONS if o in a]
-    if given and p['type'] != 'finding':
-        raise Refused('%s is a %s, not a finding: --%s changes a finding only.' % (handle, p['type'], given[0]))
+    figures = [o for o in FIGURE_OPTIONS if o in a]
+    if figures and not shows_figures(p):
+        raise Refused('%s is a %s, not a piece that shows figures: --%s changes the figures of %s only.'
+                      % (handle, p['kind'] if p['type'] == 'reference' else p['type'], figures[0], FIGURE_PIECES))
+    finding = [o for o in FINDING_OPTIONS if o in a]
+    if finding and p['type'] != 'finding':
+        raise Refused('%s is a %s, not a finding: --%s changes a finding only.' % (handle, p['type'], finding[0]))
+    source = [o for o in SOURCE_OPTIONS if o in a]
+    if source and not (p['type'] == 'reference' and p['kind'] == SOURCE_KIND):
+        raise Refused("%s is a %s, not a source: --%s replaces a source's file only."
+                      % (handle, p['kind'] if p['type'] == 'reference' else p['type'], source[0]))
+    given = figures + finding + source
     if 'option' in a:
         return _amend_option(ctx, p, a), None
     if 'text' not in a and not given:
-        raise WrongWords('`rs-track amend` needs <text>, the new text, unless --figure, --drop-figure or --question '
-                         'makes the change.', find_verb(['amend']))
+        raise WrongWords('`rs-track amend` needs <text>, the new text, unless --figure, --drop-figure, --question or '
+                         '--file makes the change.', find_verb(['amend']))
     if 'text' not in a and 'field' in a:
         raise Refused('--field names the field the new text goes into: give the new text with it.')
     lines = []
@@ -1123,7 +1219,8 @@ def v_amend(ctx, a):
             raise Refused('%s does not show %s, so no figure was taken off: rs-track show %s lists the figures it '
                           'shows.' % (handle, a['drop-figure'], handle))
         n = s.unlink(ctx.me, p['id'], FIGURE_RELATION, fid, note=reason)
-        append_report_lines(ctx, p['id'], 'had a figure taken off')
+        if p['type'] == 'finding':
+            append_report_lines(ctx, p['id'], 'had a figure taken off')
         lines.append('%s: the figure %s taken off; it stays in the record (version %d).' % (handle, a['drop-figure'], n))
     if 'figure' in a:
         fid, fhandle, path = figure_to_show(ctx, a['figure'], a.get('caption'), p['scope_id'], kept=True)
@@ -1132,7 +1229,8 @@ def v_amend(ctx, a):
             raise Refused('%s shows the figure %s already.' % (handle, fhandle))
         s.link(ctx.me, p['id'], FIGURE_RELATION, fid, note=reason)
         n = s.latest_event()
-        append_report_lines(ctx, p['id'], 'had a figure added')
+        if p['type'] == 'finding':
+            append_report_lines(ctx, p['id'], 'had a figure added')
         lines.append('%s recorded: the figure %s, shown under %s (version %d).' % (fhandle, path, handle, n) if path
                      else '%s: the figure %s shown again (version %d).' % (handle, fhandle, n))
     if 'question' in a:
@@ -1150,6 +1248,11 @@ def v_amend(ctx, a):
             append_report_lines(ctx, p['id'], 'was moved under another question')
         lines.append('%s moved under the question %s (version %d).' % (handle, a['question'], n) if moved else
                      '%s is under the question %s already; the version is kept (version %d).' % (handle, a['question'], n))
+    if 'file' in a:
+        fhandle, path, old = keep_source_file(ctx, p, a['file'], note=reason)
+        lines.append('%s recorded: the file %s, kept with %s (version %d)%s.'
+                     % (fhandle, path, handle, s.latest_event(),
+                        '; its earlier file %s was taken off and stays in the record' % old if old else ''))
     return '\n'.join(lines), None
 
 
@@ -1606,8 +1709,8 @@ def release_refusal(ctx):
                                                                      'it' if len(raised) == 1 else 'them'))
     return ('This session raised %s in %s since it took it, and %s. A session gives back what it holds only with a '
             'report of what it raised, and the release cannot be forced. Write the report: rs-track report --headline '
-            '<text> --context <text> [--unsure <text>]. Its major findings become its bullets. Then run rs-track '
-            'release again.' % (_findings_words(raised), held_words(s, ctx.session), missing))
+            '<text> --context <text> [--unsure <text>] [--body <file>]. Its major findings become its bullets. Then '
+            'run rs-track release again.' % (_findings_words(raised), held_words(s, ctx.session), missing))
 
 
 def _own_report(store, session_id, scope_id):
@@ -1616,32 +1719,68 @@ def _own_report(store, session_id, scope_id):
     return store.piece(mine[-1]['work_id']) if mine else None
 
 
+def _report_body(ctx, given):
+    """The text of the Markdown file --body names (a relative path is read from the caller's folder)."""
+    path, content = _skill_source(ctx, given, "The report's body", '--body')
+    try:
+        return content.decode('utf-8')
+    except UnicodeDecodeError:
+        raise Refused("The report's body %s is not UTF-8 text: give the path of a Markdown file, as --body <path>."
+                      % path) from None
+
+
+def _bullet_findings(ctx, a, scope):
+    """The findings --add and --drop name, as pieces, checked: each a finding in what the session holds, none given
+    to both. Returns (to add, to drop)."""
+    s, out = ctx.store, {}
+    for option in ('add', 'drop'):
+        out[option] = []
+        for h in dict.fromkeys(a.get(option, [])):
+            f = _piece(ctx, h, 'finding', 'report --%s' % option)
+            if f['scope_id'] != scope:
+                raise Refused('%s is a finding of %s, and this report is of %s: --%s takes a finding of what the '
+                              'session holds.' % (h, _scope_words(s, f['scope_id']), _scope_words(s, scope), option))
+            out[option].append(f)
+    both = {f['id'] for f in out['add']} & {f['id'] for f in out['drop']}
+    if both:
+        raise Refused('%s is given to both --add and --drop: give each finding to one of them.'
+                      % ', '.join(f['handle'] for f in out['add'] if f['id'] in both))
+    return out['add'], out['drop']
+
+
 def v_report(ctx, a):
     s, sid, scope = ctx.store, ctx.session['id'], ctx.scope
     where = held_words(s, ctx.session)
+    _caption_alone(a)
+    to_add, to_drop = _bullet_findings(ctx, a, scope)
     given = {f: a[f] for f in REPORT_FIELDS if f in a}
     mine = _own_report(s, sid, scope)
     if mine is None:
-        # A first report takes what it leaves out from the current report of what the session holds.
+        # A first report takes what it leaves out from the current report of what the session holds; never its body.
         found = current_report(s, scope)
         carried = [f for f in REPORT_FIELDS if f not in given and found and f in found[0]['data']]
         data = dict(given, **{f: found[0]['data'][f] for f in carried})
         lacking = [f for f in ('headline', 'context') if not data.get(f, '').strip()]
         if lacking:
             raise Refused('A first report in %s needs %s, and %s: rs-track report --headline <text> --context <text> '
-                          '[--unsure <text>].' % (where, ' and '.join('--%s <text>' % f for f in lacking),
+                          '[--unsure <text>] [--body <file>].' % (where, ' and '.join('--%s <text>' % f for f in lacking),
                                                   'there is no current report here to carry it over from' if not found
                                                   else 'the current report here has none to carry over'))
+        if 'body' in a:
+            data[REPORT_BODY] = _report_body(ctx, a['body'])
         rid, handle = s.record(ctx.me, 'report', 'report', data['headline'].split('\n')[0], state=KEPT,
                                scope_id=scope, data=data)
         done = 'written' + (' (%s carried over from %s)' % (' and '.join(carried), found[0]['handle']) if carried else '')
     else:
         rid, handle = mine['id'], mine['handle']
+        if 'body' in a:
+            given[REPORT_BODY] = _report_body(ctx, a['body'])
         changed = [f for f, v in given.items() if mine['data'].get(f) != v]
         for f in changed:
             s.edit(ctx.me, rid, f, given[f], verb=AMENDED, note='by rs-track report')
         done = 'written again (%s)' % ('changed: ' + ' and '.join(changed) if changed else 'no field changed')
-    # The bullets: every major finding here that is not withdrawn, after the ones the report has; never unlinked.
+    # The bullets: every major finding here that is not withdrawn, after the ones the report has; then the minor
+    # findings --add puts in and the bullets --drop takes off (a major finding is never taken off).
     links = [r for r in s.relations(rid) if r['direction'] == 'out' and r['relation'] == 'includes']
     linked = {r['other']['id'] for r in links}
     position = max([r['position'] or 0 for r in links] or [0])
@@ -1650,14 +1789,46 @@ def v_report(ctx, a):
         if f['state'] != FINDING_WITHDRAWN and f['id'] not in linked:
             position += 1
             s.link(ctx.me, rid, 'includes', f['id'], position=position)
+            linked.add(f['id'])
             new.append(f['handle'])
+    added, already, dropped = [], [], []
+    for f in to_add:
+        if f['level'] == MAJOR:
+            already.append(f['handle'])     # a major finding is a bullet by itself
+            continue
+        if f['state'] == FINDING_WITHDRAWN:
+            raise Refused('%s is withdrawn, so it is not put in the report: rs-track reopen %s --reason <why> puts it '
+                          'back first.' % (f['handle'], f['handle']))
+        if f['id'] in linked:
+            raise Refused('%s is a bullet of %s already.' % (f['handle'], handle))
+        position += 1
+        s.link(ctx.me, rid, 'includes', f['id'], position=position)
+        linked.add(f['id'])
+        added.append(f['handle'])
+    for f in to_drop:
+        if f['id'] not in linked:
+            raise Refused('%s is not a bullet of %s, so nothing was taken off: rs-track show %s lists its bullets.'
+                          % (f['handle'], handle, handle))
+        if f['level'] == MAJOR:
+            raise Refused('%s is a major finding, and a report lists every major finding: lower it first with '
+                          'rs-track lower %s, then take it off with rs-track report --drop %s.'
+                          % (f['handle'], f['handle'], f['handle']))
+        s.unlink(ctx.me, rid, 'includes', f['id'])
+        linked.discard(f['id'])
+        dropped.append(f['handle'])
+    figure = show_figure(ctx, rid, handle, a, scope)
     s.add_event(ctx.me, REPORTED, rid)
-    count = len(links) + len(new)
+    count = len(linked)
     bullets = ('It has no bullets.' if not count else
-               'It has %d bullet%s; %s.' % (count, '' if count == 1 else 's',
-                                            'new: %s' % ', '.join(new) if new else 'none is new'))
-    return ('%s %s: this session\'s report in %s. %s It is now the current report of %s.'
-            % (handle, done, where, bullets, where)), handle
+               'It has %d bullet%s%s.' % (count, '' if count == 1 else 's',
+                                          '; new: %s' % ', '.join(new) if new else
+                                          '' if added or dropped else '; none is new'))
+    chosen = ''.join([
+        ' Put in: %s.' % ', '.join(added) if added else '',
+        ' Taken off: %s (kept in the report\'s history).' % ', '.join(dropped) if dropped else '',
+        ' Major, so a bullet by itself already: %s.' % ', '.join(already) if already else ''])
+    return ('%s %s: this session\'s report in %s. %s%s It is now the current report of %s.%s'
+            % (handle, done, where, bullets, chosen, where, '\n' + figure if figure else '')), handle
 
 
 def v_plan(ctx, a):
@@ -1943,8 +2114,8 @@ def v_job_done(ctx, a):
 # only, never a row.
 
 def _skill_source(ctx, given, what, option):
-    """(the path, the bytes) of a file the caller names for a skill, read against the caller's folder as a figure is:
-    opened without waiting and read only when it is a regular file."""
+    """(the path, the bytes) of a file the caller names for a skill (and for a source's file or a report's body), read
+    against the caller's folder as a figure is: opened without waiting and read only when it is a regular file."""
     p = Path(given)
     if not p.is_absolute():
         if not ctx.cwd:
@@ -2195,14 +2366,16 @@ def v_import_resolve(ctx, a):
 NAME = Arg('name', OPTION, 'the short name shown for it (default: the first line of the text)', meta='text')
 REASON = Arg('reason', OPTION, 'why', required=True, meta='text')
 HANDLE = Arg('handle', WORD, 'the handle of the piece (w12)', required=True)
+FIGURE = Arg('figure', OPTION, 'an image file that shows it (a relative path is read from your folder)', meta='path')
+CAPTION = Arg('caption', OPTION, "the figure's caption", meta='text')
 SKILL_NAME_ARG = Arg('name', WORD, "the skill's name: lowercase letters, digits and single hyphens (earned- is put "
                                    'in front)', required=True)
 
 VERBS = [
     Verb('add finding', [
         Arg('question', OPTION, 'the question it was found for', required=True, meta='handle'),
-        Arg('figure', OPTION, 'an image file that shows it (a relative path is read from your folder)', meta='path'),
-        Arg('caption', OPTION, "the figure's caption", meta='text'),
+        FIGURE,
+        CAPTION,
         Arg('rerun', OPTION, 'the command that produces the finding again', meta='command'),
         Arg('covers', OPTION, 'what it covers: the data, cases or range it was found on', meta='text'),
         Arg('hedge', OPTION, 'what may limit it', meta='text'),
@@ -2213,18 +2386,26 @@ VERBS = [
     Verb('add question', [
         NAME,
         Arg('expect', OPTION, 'what you expect before looking', meta='text'),
+        FIGURE,
+        CAPTION,
         Arg('text', TEXT, 'the question', required=True),
     ], ANYONE, v_add_question, 'Record a research question.'),
     Verb('add note', [
         Arg('kind', OPTION, 'what kind of note (a new word is added)', meta='word'),
         NAME,
+        FIGURE,
+        CAPTION,
         Arg('body', TEXT, 'the note', required=True),
     ], ANYONE, v_add_note, 'Record a note of the working record.'),
     Verb('add source', [
         Arg('locator', OPTION, 'where it is (a link, a file, a page)', meta='where'),
+        Arg('file', OPTION, "the source's own file (a paper, a table), kept in the record beside its locator (a "
+                            'relative path is read from your folder)', meta='path'),
         NAME,
+        FIGURE,
+        CAPTION,
         Arg('body', TEXT, 'what it is and what it says', required=True),
-    ], ANYONE, v_add_source, 'Record a source that findings rest on.'),
+    ], ANYONE, v_add_source, 'Record a source that findings rest on, with its file if you have it.'),
     Verb('add definition', [
         NAME,
         Arg('body', TEXT, 'the word and what it means here', required=True),
@@ -2260,18 +2441,22 @@ VERBS = [
         REASON,
         Arg('field', OPTION, "the field the text changes (default: the piece's main text; a finding's re-run "
                              'command is rerun)', meta='field'),
-        Arg('figure', OPTION, 'a finding: show one more figure, an image file (a relative path is read from your '
-                              'folder) or the handle of a figure kept in the record', meta='path|handle'),
+        Arg('figure', OPTION, 'a finding, note, question, source or report: show one more figure, an image file (a '
+                              'relative path is read from your folder) or the handle of a figure kept in the record',
+            meta='path|handle'),
         Arg('caption', OPTION, 'the caption of the image file given with --figure', meta='text'),
-        Arg('drop-figure', OPTION, 'a finding: take off a figure it shows (it stays in the record)', meta='handle'),
+        Arg('drop-figure', OPTION, 'a finding, note, question, source or report: take off a figure it shows (it stays '
+                                   'in the record)', meta='handle'),
         Arg('question', OPTION, 'a finding: move it under another question of its package', meta='handle'),
+        Arg('file', OPTION, "a source: keep this file as its file, in place of the one it kept (which stays in the "
+                            'record)', meta='path'),
         Arg('option', OPTION, "a decision: the option to correct; the text is the option's new text", type=int,
             meta='n'),
         Arg('cost', OPTION, "with --option: the option's new cost", meta='text'),
-        Arg('text', TEXT, 'the new text (not needed when --figure, --drop-figure, --question or --cost makes the '
-                          'change)'),
-    ], ANYONE, v_amend, "Correct a piece: its text, a finding's figures or question, a decision's option; each change "
-                        'is kept as a version.'),
+        Arg('text', TEXT, 'the new text (not needed when --figure, --drop-figure, --question, --file or --cost makes '
+                          'the change)'),
+    ], ANYONE, v_amend, "Correct a piece: its text, its figures, a finding's question, a source's file, a decision's "
+                        'option; each change is kept as a version.'),
     Verb('withdraw', [HANDLE, REASON], ANYONE, v_withdraw, 'Withdraw a finding.'),
     Verb('reopen', [HANDLE, REASON], ANYONE, v_reopen, 'Put back a withdrawn finding, or reopen a closed or dropped '
                                                        'question.'),
@@ -2329,7 +2514,17 @@ VERBS = [
                                 'current report to carry it over from)', meta='text'),
         Arg('context', OPTION, 'what was asked and how it was looked at (carried over as the headline is)', meta='text'),
         Arg('unsure', OPTION, 'what is not settled (carried over as the headline is)', meta='text'),
-    ], (SESSION,), v_report, "Write the session's report in what it holds; its major findings become its bullets."),
+        Arg('body', OPTION, 'a Markdown file with the written analysis, kept as the report\'s body (never carried '
+                            'over; a relative path is read from your folder; ![caption](w12) places a figure of its '
+                            'findings)', meta='path'),
+        Arg('add', OPTION, 'a minor finding of what the session holds, put in as a bullet; may be given more than once',
+            repeat=True, meta='handle'),
+        Arg('drop', OPTION, 'a bullet taken off (kept in the report\'s history); a major finding is lowered first; may '
+                            'be given more than once', repeat=True, meta='handle'),
+        FIGURE,
+        CAPTION,
+    ], (SESSION,), v_report, "Write the session's report in what it holds; its major findings become its bullets, "
+                             'with the minor ones you add.'),
     Verb('package add', [
         Arg('name', WORD, 'the package\'s name: letters, digits, - and _, a letter or digit first', required=True),
         Arg('charter', OPTION, 'the charter draft: ## Questions, ## Data, ## Out of scope', required=True, meta='path'),
@@ -2549,10 +2744,14 @@ class StartText:
         piece, since = found
         d = piece['data']
         lines = ['## The current report',
-                 '%s, written by %s. A first rs-track report here carries over each field it leaves out.'
+                 '%s, written by %s. A first rs-track report here carries over each of the headline, the context and '
+                 'what is not settled that it leaves out (never the body).'
                  % (piece['handle'], _runtime_words(self.s.worker(piece['made_by']))),
                  'Headline: %s' % d['headline'], 'Context: %s' % d['context'],
-                 'Not settled: %s' % (d.get('unsure') or 'nothing written'), 'Bullets:']
+                 'Not settled: %s' % (d.get('unsure') or 'nothing written')]
+        if d.get(REPORT_BODY):
+            lines.append('Body: a written analysis (rs-track show %s prints it).' % piece['handle'])
+        lines.append('Bullets:')
         bullets = [r['other'] for r in self.s.relations(piece['id'])
                    if r['direction'] == 'out' and r['relation'] == 'includes']
         for o in bullets:
@@ -2560,7 +2759,7 @@ class StartText:
             lines.append('- %s "%s": %s, %s, mark %s (%s)' % ((f['handle'], f['name'], f['data'].get('level'), f['state'])
                                                               + finding_mark(self.s, f['id'])))
         if not bullets:
-            lines.append('None (no major finding was here when it was written).')
+            lines.append('None (no major finding was here when it was written, and none was put in).')
         return '\n'.join(lines), since
 
     def unreported(self, scope_id, piece, since):
@@ -2904,7 +3103,8 @@ class Checker:
                         ended.append(run['id'])
         p = s.piece(finding_id)
         figures = figure_files(s, finding_id)
-        text = finding_text(s, p, [name for _, name in figures])
+        sources = source_files(s, finding_id)
+        text = finding_text(s, p, [name for _, name in figures], {sid: name for _, name, sid in sources})
         if ctx.session is not None:
             runtime = ctx.session['runtime']
         else:
@@ -2921,7 +3121,8 @@ class Checker:
             data = {'check': cid, 'finding': finding_id, 'kind': entry.kind, 'runtime': runtime,
                     'folder': str(self.folder / cid)}
             rid = s.add_run(ctx.me, p['scope_id'], entry.runner, entry.runner_name, data)
-            jobs.append(dict(data, run=rid, rerun=p['data']['rerun'], text=text, figures=figures))
+            jobs.append(dict(data, run=rid, rerun=p['data']['rerun'], text=text,
+                             files=figures + [(digest, name) for digest, name, _ in sources]))
         return lambda: self._queue.put((ended, jobs))
 
     # ---------------------------------------------------------- the starting thread
@@ -2989,7 +3190,7 @@ class Checker:
             if entry.task:
                 task = Path(__file__).with_name(entry.task).read_text().replace('{folder}', str(folder))
                 self._new_file(folder / checks.TASK_FILE, task.encode())
-            for digest, name in job['figures']:
+            for digest, name in job['files']:     # the figures' files and the sources' files
                 found = self._write(lambda: self.store.figure(digest))
                 if found is not None:
                     packing, content, _media = found

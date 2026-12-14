@@ -13,6 +13,8 @@ The folder `{folder}` holds what you are given:
   in, what it rests on, and the command that produces it again (its re-run
   command).
 - the figures' files, when the finding has figures: `finding.md` names them.
+- the files of the sources it rests on, when they were kept with them (a
+  paper, a table): `finding.md` names each beside its source.
 
 Then read, in the project's files, what the finding and its re-run command
 name: the scripts, notebooks, data and outputs they point at, and what those
