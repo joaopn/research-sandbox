@@ -6,8 +6,11 @@
    it runs). The meta kept is the latest answer's, whether or not its rows changed anything; the shell reads api and
    live from it (SHELL.live()).
    load(answer) takes the answer of api/record. fold(answer) folds in an answer of api/changes by the rows' keys: a
-   row whose key is held already replaces it, a new one is added; it returns {<table>: [keys of the rows added or
-   changed]}, or null when nothing changed. Nothing here writes to the service.
+   row whose key is held already replaces it, a new one is added. A link taken off (an `unlinked` or `untagged`
+   event) deletes its row in the record, and an answer only ever carries rows that exist: for each such event the
+   answer carries every link row still holding its two ends and relation (the service reads the links an event names
+   by those three), so a held row of those three that the answer does not carry is dropped. It returns {<table>:
+   [keys of the rows added, changed or dropped]}, or null when nothing changed. Nothing here writes to the service.
    Lookups, for the views:
      sessions()          the sessions' ids, newest first, but the empty ones
      empty(id)           whether a session is one in which nothing happened (Claude Code started only to sign in, then
@@ -41,7 +44,8 @@
      eventsOf(id)        a piece's events, oldest first; events() every event in time order
      links(id, rel), linksTo(id, rel)   the links from a piece and to it (of one relation, or all), in their order
      targets(id, rel), sources(id, rel) the pieces at their other ends
-     tags(id)            the tags a piece carries; figure(id) a finding's figure; checks(id) a finding's checks
+     tags(id)            the tags a piece carries; checks(id) a finding's checks
+     figures(id)         a finding's figures, in the order they were added; figure(id) the first of them ('' when none)
      typeInfo(type)      a type's row of the vocabulary: {main: its main text field or null, fields: {...}}
      readsBack(rel)      how a relation reads from its other end ("rests on": "what rests on this")
      root(), packages()  the project's scope row's id; the packages' ids, in the order they were recorded
@@ -105,10 +109,30 @@ var DB = (function () {
       changed[t] = ks;
       if (ks.length) any = true;
     });
+    var gone = dropTakenOff(answer);
+    if (gone.length) { changed.link = changed.link.concat(gone); any = true; }
     D.meta = answer.meta;
     if (!any) return null;
     VER++; MEMO = {};
     return changed;
+  }
+  /* the link rows an answer's `unlinked` and `untagged` events took off: a held row of an event's two ends and
+     relation that the answer does not carry (it carries every row of those three still in the record). Returns
+     their keys; the link table's places are counted again when any is dropped. */
+  var TAKEN_OFF = { unlinked: 1, untagged: 1 };
+  function triple(from, to, rel) { return from + '\u0000' + to + '\u0000' + rel; }
+  function dropTakenOff(answer) {
+    var off = Object.create(null), any = false, sent = Object.create(null), gone = [];
+    answer.event.forEach(function (e) { if (TAKEN_OFF[e.verb] && e.work_id && e.other_id && e.field) { off[triple(e.work_id, e.other_id, e.field)] = 1; any = true; } });
+    if (!any) return gone;
+    answer.link.forEach(function (l) { sent[KEY.link(l)] = 1; });
+    D.link = D.link.filter(function (l) {
+      var k = KEY.link(l);
+      if (off[triple(l.from_id, l.to_id, l.relation)] && !sent[k]) { gone.push(k); return false; }
+      return true;
+    });
+    if (gone.length) { AT.link = {}; D.link.forEach(function (l, i) { AT.link[KEY.link(l)] = i; }); }
+    return gone;
   }
   function memo(key, fn) { if (MEMO[key] === undefined) MEMO[key] = fn(); return MEMO[key]; }
   /* what depends on the events alone: kept while the number of events stays the same */
@@ -250,7 +274,8 @@ var DB = (function () {
   function targets(id, rel) { return links(id, rel).map(function (l) { return l.to_id; }); }
   function sources(id, rel) { return linksTo(id, rel).map(function (l) { return l.from_id; }); }
   function tags(id) { return targets(id, 'tagged'); }
-  function figure(id) { return targets(id, 'shows')[0] || ''; }
+  function figures(id) { return targets(id, 'shows'); }   // in link order: the order they were added
+  function figure(id) { return figures(id)[0] || ''; }
   function checks(id) { return sources(id, 'checks'); }
 
   /* ---------- the vocabulary ---------- */
@@ -448,9 +473,9 @@ var DB = (function () {
   }
   function findingNode(lv, id) {
     var nd = leaf(lv, id);
-    nd.kids = function () {   // its figure, its checks, what it rests on (a finding there is a cross-reference)
-      var out = [], fg = figure(id);
-      if (fg && work(fg)) out.push(leaf(lv, fg));
+    nd.kids = function () {   // its figures (in the order they were added), its checks, what it rests on (a finding there is a cross-reference)
+      var out = [];
+      figures(id).forEach(function (fg) { if (work(fg)) out.push(leaf(lv, fg)); });
       checks(id).forEach(function (c) { if (work(c)) out.push(leaf(lv, c)); });
       targets(id, 'rests on').forEach(function (t) { if (row(t)) out.push(leaf(lv, t, type(t) === 'finding')); });
       return out;
@@ -493,7 +518,7 @@ var DB = (function () {
     researcher: function () { return meta().researcher_id; }, sessions: sessions, empty: empty, helpers: helpers, name: name, rebuilt: rebuilt, kind: kind, runtimeName: runtimeName, byHandle: byHandle,
     row: row, type: type, state: state, data: data, level: level, when: when, scopeOf: scopeOf, questionOf: questionOf, sessionOf: sessionOf,
     events: events, eventsOf: eventsOf, rec: rec, actor: actor, links: links, linksTo: linksTo, targets: targets, sources: sources, tags: tags,
-    figure: figure, checks: checks, typeInfo: typeInfo, readsBack: readsBack, root: root, packages: packages, questions: questions,
+    figure: figure, figures: figures, checks: checks, typeInfo: typeInfo, readsBack: readsBack, root: root, packages: packages, questions: questions,
     findingsOf: findingsOf, standing: standing, universe: universe,
     levels: function () { return LEVELS; }, treeFor: treeFor, defaultOpen: defaultOpen, isWorker: isWorker, kids: kids, childScopes: childScopes,
     questionsOf: questionsOf, madeBy: madeBy, took: took, workersIn: workersIn, planners: planners, homeParent: homeParent, sessionsAt: sessionsAt, strays: strays,

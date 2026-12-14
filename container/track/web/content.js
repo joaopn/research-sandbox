@@ -346,11 +346,17 @@ var CONTENT = (function () {
      fields the verb itself changes, with the value it sets ('*': any), which the line does not name again; of, a verb
      that names the one field it changed before the piece ("amended the statement of ..."); link, a verb that joins
      the piece to another (the relation and the other piece follow); about, a verb whose other piece the line names
-     ("about <finding>"). A verb not in this table is shown as the event has it, with its field. */
+     ("about <finding>"); off, a verb that takes a link off (its line says what the piece no longer is). A verb not in
+     this table is shown as the event has it, with its field. A line of links that are all figures (the relation
+     `shows`) says the figures were added or taken off, a line of tags taken off which tags, and a line of
+     `amended` events that all moved the piece to another question names both questions (linesOfOwn, below). */
   var VERBS = {
     recorded: { w: 'recorded' },
     linked: { w: 'linked', link: true },
     tagged: { w: 'tagged', link: true },
+    unlinked: { w: 'unlinked', link: true, off: true },
+    untagged: { w: 'took off', link: true, off: true },
+    reopened: { w: 'reopened', own: { state: '*' } },
     raised: { w: 'raised', own: { level: 'major' } },
     lowered: { w: 'lowered', own: { level: 'minor' } },
     withdrawn: { w: 'withdrew', own: { state: 'withdrawn' } },
@@ -383,8 +389,16 @@ var CONTENT = (function () {
     var v = value(e, 'after'), os = DB.data(e.work_id).options || [];
     return (Array.isArray(v) ? v : []).map(function (n) { var o = os[n - 1]; return o ? '“' + esc(plain(o.text)) + '”' : esc(String(n)); }).join(', ');
   }
+  /* a question a move names: the event keeps its id (as it is, or as a JSON text) */
+  var MOVED = 'question';   // the field of an `amended` event that moved a finding to another question
+  function movedTo(v) {
+    if (v === null || v === undefined) return '';
+    if (DB.row(v)) return v;
+    try { var x = JSON.parse(v); return typeof x === 'string' ? x : ''; } catch (err) { return ''; }
+  }
   function fieldPhrase(e, vb) {
     var f = e.field; if (!f) return '';
+    if (f === MOVED && e.verb === 'amended') return 'question ' + pieceName(movedTo(e.after));
     var after = value(e, 'after');
     if (vb.own && vb.own[f] !== undefined && (vb.own[f] === '*' || vb.own[f] === after)) return '';
     if (f === 'chosen') return 'chose ' + optionTexts(e);
@@ -393,6 +407,23 @@ var CONTENT = (function () {
     return word;
   }
   function pieceName(id) { return id && DB.row(id) ? '<span class="pn">' + esc(plain(DB.name(id))) + '</span>' : '<span class="pn">a piece no longer in the record</span>'; }
+  function vbs(t) { return '<span class="vb">' + esc(t) + '</span>'; }
+  function others(evs) { var os = []; evs.forEach(function (x) { if (os.indexOf(x.other_id) < 0) os.push(x.other_id); }); return os.map(pieceName).join(', '); }
+  /* the lines a verb's own words do not say well: figures added or taken off, tags taken off, a move to another
+     question; '' for any other line */
+  function linesOfOwn(evs, it) {
+    var e = evs[0], n = evs.length > 1;
+    if ((e.verb === 'linked' || e.verb === 'unlinked') && evs.every(function (x) { return x.field === 'shows'; })) {
+      return e.verb === 'linked' ? vbs('added the ' + (n ? 'figures' : 'figure')) + ' ' + others(evs) + ' ' + vbs('to') + ' ' + it
+        : vbs('took the ' + (n ? 'figures' : 'figure')) + ' ' + others(evs) + ' ' + vbs('off') + ' ' + it;
+    }
+    if (e.verb === 'untagged') return vbs('took the ' + (n ? 'tags' : 'tag')) + ' ' + others(evs) + ' ' + vbs('off') + ' ' + it;
+    if (e.verb === 'amended' && evs.every(function (x) { return x.field === MOVED; })) {
+      var last = evs[evs.length - 1], from = movedTo(e.before);
+      return vbs('moved') + ' ' + it + (from ? ' ' + vbs('from the question') + ' ' + pieceName(from) + ' ' + vbs('to') : ' ' + vbs('to the question')) + ' ' + pieceName(movedTo(last.after));
+    }
+    return '';
+  }
   /* pn, when given, is the HTML that names the line's piece (the Wiki: a link to its article); '' leaves the name out,
      for a line on the piece's own page: "raised it", "amended the hedge", "gave the re-run command" */
   function actionHTML(evs, who, pn) {
@@ -404,12 +435,14 @@ var CONTENT = (function () {
       return h + '<span class="vb">' + esc(e.verb) + '</span> ' + it +
         evs.filter(function (x) { return x.field; }).map(function (x) { return ' <span class="vb">(' + esc(x.field) + ')</span>'; }).join('');
     }
+    var mine = linesOfOwn(evs, it); if (mine) return h + mine;
     var fs = [], seen = {};
     evs.forEach(function (x) { var p = vb.link ? '' : fieldPhrase(x, vb); if (p && !seen[p]) { seen[p] = 1; fs.push(p); } });
     if (vb.of && fs.length === 1 && !VALUED[e.field]) return h + '<span class="vb">' + esc(vb.w) + ' the ' + fs[0] + (own ? '</span>' : ' of</span> ' + pn);
     if (own && / of$/.test(vb.w)) h += '<span class="vb">' + esc(vb.w.replace(/ of$/, '')) + '</span>';   // "gave the re-run command of": on its own page, no "of it"
     else h += '<span class="vb">' + esc(vb.w) + '</span> ' + it + (vb.tail ? ' <span class="vb">' + esc(vb.tail) + '</span>' : '');
-    if (vb.link) h += evs.map(function (x) { return ', <span class="vb">' + esc(x.verb === 'tagged' ? 'with the tag' : x.field || 'with') + '</span> ' + pieceName(x.other_id); }).join('');
+    if (vb.link && vb.off) h += ': ' + evs.map(function (x) { return '<span class="vb">no longer ' + esc(x.field || 'linked with') + '</span> ' + pieceName(x.other_id); }).join(', ');
+    else if (vb.link) h += evs.map(function (x) { return ', <span class="vb">' + esc(x.verb === 'tagged' ? 'with the tag' : x.field || 'with') + '</span> ' + pieceName(x.other_id); }).join('');
     if (vb.about) { var os = []; evs.forEach(function (x) { if (x.other_id && os.indexOf(x.other_id) < 0) os.push(x.other_id); }); if (os.length) h += ' <span class="vb">about</span> ' + os.map(pieceName).join(', '); }
     if (fs.length) h += ': <span class="fl">' + fs.join(', ') + '</span>';
     return h;
@@ -473,12 +506,12 @@ var CONTENT = (function () {
     }).join('');
   }
   function findingHTML(id, d, ui) {
-    var h = '', fg = DB.figure(id), cs = DB.checks(id);
-    if (fg && DB.work(fg) && DB.work(fg).blob_hash) {
-      var fr = DB.work(fg);
+    var h = '', cs = DB.checks(id);
+    DB.figures(id).forEach(function (fg) {   // every figure, in the order they were added
+      var fr = DB.work(fg); if (!fr || !fr.blob_hash) return;
       h += '<figure class="fig"><img src="api/figure/' + encodeURIComponent(fr.blob_hash) + '" alt="' + esc(plain(fr.name)) + '" loading="lazy">' +
         '<figcaption>' + esc(plain(fr.name)) + (fr.data && fr.data.caption && plain(fr.data.caption) !== plain(fr.name) ? ' · ' + line(fr.data.caption, ui) : '') + '</figcaption></figure>';
-    }
+    });
     if (d.mark_reason && DB.standing(id) !== 'withdrawn' && DB.level(id) === 'major') h += '<p class="rec">' + esc(cap(d.mark || 'mark')) + ': ' + line(d.mark_reason, ui) + '</p>';
     if (cs.length) {
       h += '<h3>Checks</h3>' + cs.map(function (c) {

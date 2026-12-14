@@ -38,7 +38,7 @@
   ];
   /* an event's group: by its verb and its piece's type */
   function grp(e) {
-    var t = DB.type(e.work_id), link = e.verb === 'linked' || e.verb === 'tagged';
+    var t = DB.type(e.work_id), link = e.verb === 'linked' || e.verb === 'tagged' || e.verb === 'unlinked' || e.verb === 'untagged';
     if (t === 'check') return 'find';
     if (t === 'decision') return 'dec';
     if (link) return 'lnk';

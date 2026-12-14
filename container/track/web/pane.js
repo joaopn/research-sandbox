@@ -16,7 +16,7 @@
                            package's current report, packages, sessions and questions, a tag's pieces)
    A session's report: the quiet line (package, kind, state, day); "Waiting in the terminal" with its last message
    while it waits; the headline; the context; a planning session's packages, each with its current report's headline;
-   the bullets under their questions (statement, standing, figure); "Not settled"; the questions it raised; the
+   the bullets under their questions (statement, standing, figures); "Not settled"; the questions it raised; the
    report's update lines (CONTENT.updateHTML, from their events); "Left with the session" (its minor findings) and its
    helpers, folded; the door to its record in the Sessions tab, its Open session button (SHELL.openButton, the
    Graph's action open, which hands it to SHELL.openSession), and "Save as a page".
@@ -40,8 +40,8 @@
    so under the button, and so does a report that is no longer in the record.
    chainOf(id) is the path line's chain: what holds a thing, top first, and the thing.
    For the Wiki's article of a report and of a finding: reportParts(rid, ui), a report's own parts as the pane draws
-   them ({headline, context, body, updates}: no part of the session's, no button); figure(f, ui), a finding's figure as the pane
-   draws it.
+   them ({headline, context, body, updates}: no part of the session's, no button); figure(f, ui), a finding's figures as the pane
+   draws them, in the order they were added; figureCount(f), how many it draws.
 
    What needs the user: with ui.needs (the Graph's second drawing, needs.js), the pane asks it first for what it reads
    (the lists of the bar's doors, a decision), and a session's report and a package's card add what it gives (their
@@ -107,8 +107,10 @@ var PANE = (function () {
   }
   var IMAGE = /^image\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;   // a media type of an image (type/subtype, as the service sends one)
   function notImage(name, cp, media) { return '<p class="nofig">Figure: ' + esc(name) + cp + ' (a file of type ' + esc(media) + ', not an image: it is not shown here)</p>'; }
-  function figureHTML(f, o) {   // a finding's figure: an image element, its address the figure read (a data address on a saved page)
-    var fg = DB.figure(f), fr = fg && DB.work(fg); if (!fr || !fr.blob_hash) return '';
+  /* a finding's figures that hold bytes, in the order they were added */
+  function figureRows(f) { return DB.figures(f).map(function (fg) { return DB.work(fg); }).filter(function (fr) { return fr && fr.blob_hash; }); }
+  function figureHTML(f, o) { return figureRows(f).map(function (fr) { return oneFigure(fr, o); }).join(''); }   // every figure of a finding, in order
+  function oneFigure(fr, o) {   // a figure: an image element, its address the figure read (a data address on a saved page)
     var name = plain(fr.name), cp = fr.data && fr.data.caption && plain(fr.data.caption) !== name ? ' · ' + esc(plain(fr.data.caption)) : '';
     var mt = fr.data && typeof fr.data.media_type === 'string' ? fr.data.media_type : '';
     if (mt && !IMAGE.test(mt)) return notImage(name, cp, mt);   // a file the record says is no image: named, in the pane and on a saved page (it is not read)
@@ -355,8 +357,10 @@ var PANE = (function () {
   function figuresOf(rid) {
     var out = {};
     bullets(rid).forEach(function (f) {
-      var fg = DB.figure(f), fr = fg && DB.work(fg), mt = fr && fr.data && typeof fr.data.media_type === 'string' ? fr.data.media_type : '';
-      if (fr && fr.blob_hash && !(mt && !IMAGE.test(mt))) out[fr.blob_hash] = plain(fr.name);   // a file the record says is no image is named in words, not read
+      figureRows(f).forEach(function (fr) {
+        var mt = fr.data && typeof fr.data.media_type === 'string' ? fr.data.media_type : '';
+        if (!(mt && !IMAGE.test(mt))) out[fr.blob_hash] = plain(fr.name);   // a file the record says is no image is named in words, not read
+      });
     });
     return out;
   }
@@ -393,6 +397,7 @@ var PANE = (function () {
 
   return { html: html, more: more, chainOf: chainOf, page: page, fileName: fileName, save: save,
     reportParts: function (rid, ui) { return ownParts(rid, { ui: ui }); }, figure: function (f, ui) { return figureHTML(f, { ui: ui }); },
+    figureCount: function (f) { return figureRows(f).length; },
     reportsOf: reportsOf, reportOf: reportOf, currentReport: currentReport, sessionOfReport: sessionOfReport, bullets: bullets,
     raisedQuestions: raisedQuestions, leftWith: leftWith, home: home };
 })();

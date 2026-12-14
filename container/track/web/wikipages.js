@@ -204,7 +204,7 @@ var WPAGES = (function () {
       qid ? ['Question', link(qid)] : null, ['Recorded by', who(DB.actor(id))], ['When', esc(C.when(p.made_at))], tagsRow(id)]);
     var secs = [sec('What it covers', d.covers ? txt(d.covers) : ''), sec('Hedge', d.hedge ? txt(d.hedge) : ''),
       sec('To run it again', str(d.rerun) ? '<pre class="code">' + esc(plain(d.rerun)) + '</pre>' : lack('It has no command to run it again.')),
-      sec('Figure', PANE.figure(id, UI))];
+      sec(PANE.figureCount(id) > 1 ? 'Figures' : 'Figure', PANE.figure(id, UI))];
     var ro = only(DB.targets(id, 'rests on'));
     secs.push(sec(cap('rests on'), ro.length ? list(win, 'rests', ro) : ''));
     secs = secs.concat(both(win, id, 'contradicts'), both(win, id, 'led to'));
@@ -384,7 +384,7 @@ var WPAGES = (function () {
     return [out(A, ka, 'del'), out(B, kb, 'ins')];
   }
   function whole(t) { return esc(plain(t)).replace(/\n/g, '<br>'); }
-  var LINKS = { linked: 1, tagged: 1 };   // verbs whose field is a relation, not a field of the piece
+  var LINKS = { linked: 1, tagged: 1, unlinked: 1, untagged: 1 };   // verbs whose field is a relation, not a field of the piece
   function isText(e) {
     if (!e.field || LINKS[e.verb] || C.VALUED[e.field]) return false;
     var f = DB.typeInfo(DB.type(e.work_id)).fields[e.field];

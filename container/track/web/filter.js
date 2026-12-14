@@ -84,7 +84,7 @@ var FILTER = (function () {
     if (facet === 'state') { var st = DB.state(id); return st ? [st] : []; }
     if (facet === 'who') { if (w) return [w.kind]; var a = DB.worker(DB.actor(id)); return a ? [a.kind] : []; }
     if (facet === 'tag') return DB.tags(id);
-    if (facet === 'fig') return t === 'finding' && DB.figure(id) ? ['yes'] : [];
+    if (facet === 'fig') return t === 'finding' && DB.figures(id).length ? ['yes'] : [];   // any figure
     if (facet === 'date') return [CONTENT.dayKey(DB.when(id))];
     return [];
   }

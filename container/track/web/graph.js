@@ -1,6 +1,6 @@
 /* graph.js: the Graph tab of the Research page, its first tab. The project drawn as a tree, top-down (or left to
    right), at one of three levels: Agents (you, the sessions, the helpers and runs each started, what each found),
-   Ontology (the project, its packages, their questions, the findings under each with their figure, their checks and
+   Ontology (the project, its packages, their questions, the findings under each with their figures, their checks and
    what they rest on), Workflow (each package's work by kind of worker, in the order the kinds first ran). The trees are
    DB.treeFor's; this file lays them out, draws them as SVG and moves the drawing.
 
@@ -100,15 +100,15 @@ var GRAPH = (function () {
   var EV = { n: -1, top: 0, drawn: 0 }, WS = { ver: -1, sig: '' };
   /* What the trees read of the events: who took what (took), who recorded what, and the pieces the levels draw, with
      their names, states and data, and the links they follow. An event counts when it is a `took`, changes a name, is
-     on a piece of a type the levels draw (but for a tag put on it), or is on a piece something rests on (a box of the
-     Ontology level, whatever its type); a link's event is on the piece it starts from, with the relation as its field,
-     so the links the levels follow (shows, checks, rests on) are among these. A decision's events count too: whether
-     it is open outlines the session that asked it and its package. A note, a report and its update lines, a tag count
-     for nothing. */
+     on a piece of a type the levels draw (but for a tag put on it or taken off), or is on a piece something rests on (a
+     box of the Ontology level, whatever its type); a link's event (made or taken off) is on the piece it starts from,
+     with the relation as its field, so the links the levels follow (shows, checks, rests on) are among these. A
+     decision's events count too: whether it is open outlines the session that asked it and its package. A note, a
+     report and its update lines, a tag count for nothing. */
   var DRAWN = { scope: 1, question: 1, finding: 1, file: 1, check: 1, reference: 1, decision: 1 };
   function drawnEvent(e) {
     if (e.verb === 'took' || e.field === 'name') return true;
-    if (!e.work_id || e.verb === 'tagged') return false;
+    if (!e.work_id || e.verb === 'tagged' || e.verb === 'untagged') return false;
     return !!DRAWN[DB.type(e.work_id)] || DB.sources(e.work_id, 'rests on').length > 0;
   }
   function latestEvent() {   // the numbers of the latest event and of the latest the trees read (events are only ever added)
