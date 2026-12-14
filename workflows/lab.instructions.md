@@ -17,15 +17,18 @@ This is a lab project. The research agent the PI talks to runs the work, does th
 
 Record as you go, not at the end: a piece is in the record the moment `rs-track` prints its handle. Write prose, as you would say it to the PI: the record keeps your words, and no text needs a file's path.
 - **A question** the work asks: `rs-track add question "<the question>"`, with `--expect "<what you expect before looking>"` when you have a guess. Look first whether it is already there (`rs-track search <words>`).
-- **A finding**: `rs-track add finding --question <handle> --rerun "<command>" "<what was found>"`, with `--name "<a few words naming it>"`, and `--figure <image file>` with `--caption "<caption>"` when a figure shows it. It names its question because a finding is read under the question it answers. The command produces the finding again from the data: a whole command (a script with its arguments, full paths) that can be run from any folder, writes only into the analysis's own folder, and ends with an error when it fails. A finding is recorded minor: only a session makes it major.
+- **A finding**: `rs-track add finding --question <handle> --rerun "<command>" "<what was found>"`, with `--name "<a few words naming it>"`, `--covers "<what it was found on>"`, `--hedge "<what may limit it>"`, and `--figure <image file>` with `--caption "<caption>"` when a figure shows it (more figures are added with `rs-track amend`, below). It names its question because a finding is read under the question it answers. The command produces the finding again from the data: a whole command (a script with its arguments, full paths) that can be run from any folder, writes only into the analysis's own folder, and ends with an error when it fails. A finding is recorded minor: only a session makes it major.
 - **A note** of the working record: `rs-track add note --kind <kind> "<text>"`. Kinds: `did`, `dead-end` (an approach that failed, and why: the most valuable note for a later session), `surprise`, `correction` (something believed earlier was wrong).
 - **A source** a finding rests on: `rs-track add source --locator "<link or reference>" "<what it is and what it says>"`. **A definition**: `rs-track add definition "<the word and what it means here>"`.
-- **Relations and tags:** `rs-track link <handle> "rests on" <handle>` (or `contradicts`, `"led to"`); `rs-track tag <handle> <tag>…`.
+- **Relations and tags:** `rs-track link <handle> "rests on" <handle>` (or `contradicts`, `"led to"`); `rs-track tag <handle> <tag>…`. `rs-track unlink` with the same words, and `rs-track untag <handle> <tag>…`, take one off.
 
 **Correcting, as in a wiki.** Anyone may correct any piece, another session's included, and every version is kept. Correct a piece rather than recording it again: its handle and its links stay.
-- `rs-track amend <handle> --reason "<why>" "<the new text>"` corrects its text.
+- `rs-track amend <handle> --reason "<why>" "<the new text>"` corrects its text; `--field <field>` another of its texts, such as a finding's `covers`, `hedge` or `rerun` (its re-run command, a minor finding's too).
+- On a finding, `amend` also adds a figure (`--figure <image file or a figure's handle>`, with `--caption "<caption>"` for a file), takes one off (`--drop-figure <the figure's handle>`), or moves it under another question of its package (`--question <handle>`); the new text is then left out.
+- On a decision, `rs-track amend <handle> --option <n> --reason "<why>" "<the option's new text>"` corrects an option; `--cost "<what it costs>"` corrects its cost.
 - `rs-track withdraw <handle> --reason "<why>"` withdraws a finding that does not hold.
 - `rs-track close <handle> --reason "<why>"` closes an answered question; with `--dropped`, one that is no longer asked.
+- `rs-track reopen <handle> --reason "<why>"` puts back a withdrawn finding, or reopens a closed or dropped question.
 - `rs-track show <handle>` shows a piece with its package, question, relations and versions; `rs-track restore <handle> --version <n>` puts an earlier version back.
 
 **Reading the record.** `rs-track search <words>` finds pieces (by default the major findings, reports and questions; `--type`, `--level`, `--question`, `--tag` and `--all` widen or narrow it), and `rs-track show <handle>` shows one.

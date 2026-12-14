@@ -19527,7 +19527,10 @@ TRACK_KIT_LABEL = "research.track-kit"
 # decisions with `rs-track import continue`.
 # Version 8: the import's brief relies on `rs-track import flags`, `rs-track
 # import brief` and `rs-track import resolve --map`.
-TRACK_KIT_VERSION = "8"
+# Version 9: the agents' instructions rely on `rs-track amend`'s --figure,
+# --drop-figure, --question, --option and --cost and on `--field rerun`, on
+# `add finding --covers/--hedge`, and on `rs-track reopen`, `untag` and `unlink`.
+TRACK_KIT_VERSION = "9"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,

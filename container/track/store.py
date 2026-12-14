@@ -326,12 +326,12 @@ class Store:
     def _encode(self, type, field, value):
         if value is None:
             return None
-        if field in ('name', 'state') or self._types[type]['fields'].get(field, {}).get('json') == 'text':
+        if field in ('name', 'state', 'question') or self._types[type]['fields'].get(field, {}).get('json') == 'text':
             return value
         return json.dumps(value)
 
     def _decode(self, type, field, text):
-        if text is None or type is None or field in ('name', 'state'):
+        if text is None or type is None or field in ('name', 'state', 'question'):
             return text
         f = self._types.get(type, {}).get('fields', {}).get(field)
         if f is None or f['json'] == 'text':
@@ -341,18 +341,24 @@ class Store:
     def edit(self, actor_id, work_id, field, value, *, verb, note='', other_id=None, session_id=None):
         """Set one field of a piece and write its version (field, before, after, who, when; `note` is the reason).
 
-        `field` is 'name', 'state' or a field of the type's data; a data field set to None is removed. The piece as
-        it ends up is checked against its type's row. `verb` names the change (amended, raised, withdrawn, ...).
+        `field` is 'name', 'state', 'question' (the question the piece was made for: `value` is the question's id,
+        which the database checks names a question) or a field of the type's data; a data field set to None is
+        removed. The piece as it ends up is checked against its type's row. `verb` names the change (amended, raised,
+        withdrawn, ...).
         `session_id`: the session the change is done for, when it is not the actor's own (an answer to the session
         that asked): the event names it as its session, so the change shows in that session's "what others changed".
         Returns the version's number (its event number).
         """
         with self.transaction():
-            row = self._con.execute('SELECT type, name, state, data FROM work WHERE id = ?', (work_id,)).fetchone()
+            row = self._con.execute('SELECT type, name, state, data, question_id FROM work WHERE id = ?',
+                                    (work_id,)).fetchone()
             if row is None:
                 raise Refused('There is no piece of work %r in the record.' % work_id)
             type, name, state, data = row[0], row[1], row[2], json.loads(row[3])
-            if field == 'name':
+            if field == 'question':
+                before = row[4]
+                self._con.execute('UPDATE work SET question_id = ? WHERE id = ?', (value, work_id))
+            elif field == 'name':
                 before = name
                 self._con.execute('UPDATE work SET name = ? WHERE id = ?', (value, work_id))
             elif field == 'state':
@@ -387,6 +393,27 @@ class Store:
             tag_id = row[0] if row else self._insert_work(actor_id, 'tag', 'tag', tag_name, 'in use', None, None, None, None, None, '')[0]
             self.link(actor_id, work_id, 'tagged', tag_id, verb='tagged')
             return tag_id
+
+    def unlink(self, actor_id, from_id, relation, to_id, note='', *, verb='unlinked'):
+        """Take off the link that joins two pieces of work by a relation, with its event (verb `unlinked`, the far end
+        as `other`, the relation as its field): the link's row goes, its history stays. Returns the event's number."""
+        with self.transaction():
+            cur = self._con.execute('DELETE FROM link WHERE from_id = ? AND to_id = ? AND relation = ?',
+                                    (from_id, to_id, relation))
+            if cur.rowcount == 0:
+                raise Refused('These two pieces of work are not joined by %r, so there is no such link to take off.'
+                              % relation)
+            return self._event(actor_id, verb, from_id, other_id=to_id, field=relation, note=note)
+
+    def untag(self, actor_id, work_id, tag_name):
+        """Take a tag off a piece of work, with its event (verb `untagged`); the tag itself stays in the record.
+        Returns the event's number."""
+        with self.transaction():
+            row = self._con.execute("SELECT id FROM work WHERE type = 'tag' AND name = ?", (tag_name,)).fetchone()
+            if row is None or not self._con.execute(
+                    "SELECT 1 FROM link WHERE from_id = ? AND to_id = ? AND relation = 'tagged'", (work_id, row[0])).fetchone():
+                raise Refused('That piece of work does not carry the tag %r, so there is no such tag to take off.' % tag_name)
+            return self.unlink(actor_id, work_id, 'tagged', row[0], verb='untagged')
 
     # ------------------------------------------------------------------ workers
 

@@ -8,7 +8,7 @@ is read from its folder, and which of its conclusions are objections. A new chec
 Each check runs as a process that leads a session and process group of its own, started through `WRAPPER`, in the
 workspace's top folder, with the service's environment minus the variables that name a session plus the marker
 `CHECK_MARKER`. Its folder, `checks/<the check's id>/` under the data folder, holds what it was given (`TASK_FILE`,
-`FINDING_FILE`, the figure's file), its output (`OUT_FILE`, `ERR_FILE`) and, once it ended, its exit status
+`FINDING_FILE`, the figures' files), its output (`OUT_FILE`, `ERR_FILE`) and, once it ended, its exit status
 (`EXIT_FILE`). The service (service.py) starts, waits for, ends and records the checks; this file knows no store.
 
 `mark` is the one rule that turns a finding's checks and its amendments into its mark and the line of reason.
@@ -27,7 +27,9 @@ from pathlib import Path
 CHECKS_DIR = 'checks'                   # under the data folder: one folder per check, named by the check's id
 TASK_FILE = 'referee.md'                # the task text, its {folder} filled in (an entry with a task)
 FINDING_FILE = 'finding.md'             # the finding as recorded when it was raised
-FIGURE_STEM = 'figure'                  # the figure's file: this name with the ending of the file it was read from
+FIGURE_STEM = 'figure'                  # a figure's file: this name (one figure) or this name, -1, -2, ...
+                                        # (several, in the order they were shown), with the ending of the
+                                        # file each was read from
 OUT_FILE, ERR_FILE = 'out', 'err'       # the run's standard output and standard error
 EXIT_FILE = 'exit'                      # the run's exit status, written by the wrapper when the run ends
 

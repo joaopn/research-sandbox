@@ -83,7 +83,7 @@ The agent **asks you** before a choice that changes the question, the data or th
 
 When the work is done or you end the session, the agent writes its **report** (a headline, the context and what is not settled, with the major findings of what it holds as bullets, under their questions) and gives back what it held. It cannot give a package back with raised findings and no report. With the planner on, it never marks a package done on its own: it tells you what is answered, and you say when the package is done.
 
-You can correct anything by telling the agent: amend a finding's text, withdraw one that does not hold, add a question or a tag. Every version is kept.
+You can correct anything by telling the agent: amend a finding's text or its re-run command, add a figure to it or take one off, move it under another question of its package, correct a decision's option or its cost, withdraw a finding that does not hold or put it back, reopen a closed question, add or take off a tag or a link. Every version is kept.
 
 ## The Research tab
 

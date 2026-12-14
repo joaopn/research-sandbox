@@ -12,7 +12,7 @@ The folder `{folder}` holds what you are given:
   said to cover, its hedge, the question it answers and the package it sits
   in, what it rests on, and the command that produces it again (its re-run
   command).
-- the figure's file, when the finding has a figure: `finding.md` names it.
+- the figures' files, when the finding has figures: `finding.md` names them.
 
 Then read, in the project's files, what the finding and its re-run command
 name: the scripts, notebooks, data and outputs they point at, and what those

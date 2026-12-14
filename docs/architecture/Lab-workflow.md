@@ -40,12 +40,12 @@ flowchart TD
 | Report | A session's headline, context and what is not settled; its bullets are the major findings of what the session holds (the project, or its package) | A session |
 | Note | The working record: what was done, a dead end, a surprise, a correction | Any agent |
 | Reference | A source or a definition that findings rest on | Any agent |
-| File | A figure, kept as bytes in the record | Any agent, with a finding |
+| File | A figure, kept as bytes in the record; a finding may show several | Any agent, with a finding or added to one later |
 | Tag | A word that filters every view | Any agent |
 
-Pieces link to each other: a finding **rests on** a source or another finding, **contradicts** another finding, and any piece **led to** another (a finding that led to a decision, say). The service adds its own links: a check **checks** its finding, a report **includes** its bullets, a finding **shows** its figure, a piece is **tagged**.
+Pieces link to each other: a finding **rests on** a source or another finding, **contradicts** another finding, and any piece **led to** another (a finding that led to a decision, say). The service adds its own links: a check **checks** its finding, a report **includes** its bullets, a finding **shows** its figures, a piece is **tagged**. `rs-track unlink` takes off a link `rs-track link` wrote, and `rs-track untag` a tag; the removal is an event in the piece's history, and the Research page drops the link or tag at once. The service's own links change only through their own verbs: a figure is taken off with `rs-track amend --drop-figure`, a report's bullets follow the major findings, and a check's link is the check's.
 
-A finding has a **level**, minor or major, and a **standing**: withdrawn, not raised (minor), or, once major, the mark its checks give it. Anyone may correct the text of any piece, and every version is kept with who changed it, when and why; history itself is never changed or deleted.
+A finding has a **level**, minor or major, and a **standing**: withdrawn, not raised (minor), or, once major, the mark its checks give it. Anyone may correct any piece, and every version is kept with who changed it, when and why; history itself is never changed or deleted. `rs-track amend` corrects a text (a finding's re-run command too, minor or major), adds a figure to a finding or takes one off, moves a finding under another question of its own package, and corrects a decision's option or its cost. `rs-track reopen` puts back a withdrawn finding, or reopens a closed or dropped question. What keeps its own verb: making a finding major or minor (raising starts the checks), the check mark (only the checks set it) and a report's bullets. A piece never moves to another package.
 
 The service refuses, with a sentence that says what was wrong and what to type instead: a finding without its question; a helper raising a finding, asking a decision or writing a report; raising a finding without the command that re-runs it; giving a package back while the session has raised findings and no report, or a report older than its latest raised finding.
 
@@ -69,7 +69,7 @@ Subagents and checks are what a new session starts with; `/rs-mode` (pi: `/skill
 
 Raising a finding makes it major and, with checks on, starts two checks at once, which run while the session goes on. A **referee**, another agent that only reads, reads the finding and its evidence; a **re-run** runs the finding's command again in a fresh shell. Each check's outcome is recorded as a check piece linked to the finding.
 
-The checks give the finding one **mark**: `objected` when a check objects (the referee found the finding overreaches or is unsupported, or the re-run ended with an error), `being checked` while a check runs, `checked` when both have a result and neither objects, otherwise `not checked`. An objection stands until the finding is amended and a later check of the same kind supports it. A check that gives no result is kept and does not count. When a finding's text, level, withdrawal or mark changes, every report that includes it gets a dated line with its new status.
+The checks give the finding one **mark**: `objected` when a check objects (the referee found the finding overreaches or is unsupported, or the re-run ended with an error), `being checked` while a check runs, `checked` when both have a result and neither objects, otherwise `not checked`. An objection stands until the finding is amended (its text, its re-run command, its question, or a figure added or taken off) and a later check of the same kind supports it. A check that gives no result is kept and does not count. The checks get every figure the finding shows. When a finding's text, figures, question, level, withdrawal or mark changes, every report that includes it gets a dated line with its new status.
 
 ## Decisions
 
@@ -271,7 +271,7 @@ What stays by design: the imported pieces and their history (each says it came f
 
 **Reports are enforced where work is given back.** A session cannot give back its package with raised findings and no current report, and there is no way to force a release. The report is what the user and the next session start from.
 
-**Edits as in a wiki.** Anyone may correct any piece, and every version is kept with who, when and why. A correction keeps the piece's links, and nothing said is lost.
+**Edits as in a wiki.** Anyone may correct any piece, and every version is kept with who, when and why. A correction keeps the piece's links, and nothing said is lost: a link, a tag or a figure taken off stays in the history, and a withdrawn finding or a closed question can be put back.
 
 **The work apart from the workers.** The tables of the work never point at a session or a helper, and every id is unique across projects. The work can later be copied into another project as it is.
 

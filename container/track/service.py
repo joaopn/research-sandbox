@@ -160,27 +160,37 @@ KEPT = 'kept'                          # a note, a source, a definition, a figur
 MINOR, MAJOR = 'minor', 'major'        # a finding's level
 
 # The verbs of the versions the service writes (the store writes `recorded`, `linked` and `tagged`).
-RAISED, LOWERED, WITHDRAWN, CLOSED, ANSWERED, AMENDED, RESTORED = (
-    'raised', 'lowered', 'withdrawn', 'closed', 'answered', 'amended', 'restored')
+RAISED, LOWERED, WITHDRAWN, CLOSED, ANSWERED, AMENDED, RESTORED, REOPENED = (
+    'raised', 'lowered', 'withdrawn', 'closed', 'answered', 'amended', 'restored', 'reopened')
 UPDATED = 'updated'                    # a report's appended line about one of its findings
 CHECKED = 'checked'                    # a finding's check mark or its reason, set by its checks
 RERUN_GIVEN = 'rerun given'            # the command that re-runs a finding, given when it is raised
-LINK_VERBS = ('linked', 'tagged')      # events on a piece that are not versions of a field
+# Events on a piece that are not versions of a field (the store writes them): a link or a tag added or taken off.
+LINKED, TAGGED, UNLINKED, UNTAGGED = 'linked', 'tagged', 'unlinked', 'untagged'
+LINK_VERBS = (LINKED, TAGGED, UNLINKED, UNTAGGED)
 
-# The relations `link` writes; the others are written by the verbs they belong to.
+# The relations `link` writes and `unlink` takes off; the others are written by the verbs they belong to.
 LINK_RELATIONS = ('rests on', 'contradicts', 'led to')
 OTHER_RELATIONS = {
-    'shows': 'a figure is joined to its finding by --figure on `rs-track add finding`',
+    'shows': 'a figure is joined to its finding by --figure on `rs-track add finding` or `rs-track amend`',
     'tagged': 'a tag is added with `rs-track tag <handle> <tag>`',
     'includes': "a report's findings are joined by the verb that writes the report",
     'checks': 'a check is joined to its finding by the check itself',
 }
-# Fields that have their own verb, so `amend` never changes them.
+# How a link `unlink` does not take off is changed instead.
+OTHER_UNLINKS = {
+    'shows': 'a figure is taken off its finding with `rs-track amend <finding> --drop-figure <figure> --reason <why>`',
+    'tagged': 'a tag is taken off with `rs-track untag <handle> <tag>`',
+    'includes': "a report's bullets follow its session's major findings: they change with `rs-track raise`, "
+                '`rs-track lower` and the next `rs-track report`',
+    'checks': "a check's link to its finding is the checks' own: raising the finding again starts new checks",
+}
+# Fields that have their own verb (or option), so `amend --field` never changes them.
 OWN_VERB = {
     'level': 'a finding is made major or minor with `rs-track raise` and `rs-track lower`',
-    'state': 'the state changes with `rs-track withdraw`, `rs-track close` and `rs-track answer`',
+    'state': 'the state changes with `rs-track withdraw`, `rs-track close`, `rs-track reopen` and `rs-track answer`',
     'chosen': 'a choice is recorded with `rs-track answer`',
-    'rerun': 'the re-run command is given with `rs-track raise <handle> --rerun <command>`',
+    'options': "an option's text or cost is corrected with `rs-track amend <decision> --option <n>`",
     'mark': "the check mark is set by the finding's checks",
 }
 
@@ -720,9 +730,17 @@ def _piece(ctx, handle, want=None, verb=None):
     return p
 
 
+# Fields `amend --field` changes besides the texts its type's row marks: a finding's re-run command (a minor finding's
+# too; `raise --rerun` gives it as well).
+AMEND_ALSO = {'finding': ('rerun',)}
+# What `restore` puts back besides those: what the options of `amend` change (a finding's question, a decision's
+# options).
+RESTORE_ALSO = {'finding': ('question',), 'decision': ('options',)}
+
+
 def _amendable(ctx, type):
     spec = ctx.store.type_row(type)['fields']
-    return ['name'] + [f for f, x in spec.items() if x.get('amend')]
+    return ['name'] + [f for f, x in spec.items() if x.get('amend')] + list(AMEND_ALSO.get(type, ()))
 
 
 def _stamp():
@@ -737,8 +755,8 @@ def append_report_lines(ctx, finding_id, what):
 def report_lines(s, actor_id, finding_id, what):
     """Append one dated line to every report that includes the finding, with a version of its own by `actor_id`.
 
-    Called whenever a finding's statement, level, withdrawal or check mark changes. The line says what changed
-    and the finding's status now: its level, its state and its mark. Returns how many reports got a line.
+    Called whenever a finding's statement, figures, question, level, withdrawal or check mark changes. The line says
+    what changed and the finding's status now: its level, its state and its mark. Returns how many reports got a line.
     """
     reports = [r['other']['id'] for r in s.relations(finding_id) if r['direction'] == 'in' and r['relation'] == 'includes']
     if not reports:
@@ -758,10 +776,12 @@ def report_lines(s, actor_id, finding_id, what):
 
 # ------------------------------------------------------------------ a finding's checks and its mark
 
-# The versions of a finding that amend it, for its mark: a new statement, what it covers, its hedge or its re-run
-# command, written by these verbs.
-AMENDING_FIELDS = ('statement', 'covers', 'hedge', 'rerun')
+# The versions of a finding that amend it, for its mark: a new statement, what it covers, its hedge, its re-run
+# command or its question, written by these verbs; and a figure added or taken off after it was first checked
+# (`linked` or `unlinked` with the relation FIGURE_RELATION; a figure shown from its recording precedes every check).
+AMENDING_FIELDS = ('statement', 'covers', 'hedge', 'rerun', 'question')
 AMENDING_VERBS = (AMENDED, RESTORED, RERUN_GIVEN)
+FIGURE_RELATION = 'shows'
 SUPERSEDED = 'superseded: the finding was raised again, and the checks of that raise count'
 RESTARTED = 'the tracking service was restarted'
 MARK_FIELDS = ('mark', 'mark_reason')      # a finding's mark and its line of reason, as update_mark keeps them
@@ -786,9 +806,16 @@ def finding_checks(store, finding_id):
 def finding_mark(store, finding_id):
     """The finding's mark and its line of reason now (`checks.mark` over its checks and its amendments). An amendment
     is a version whose value differs from the one before: the same command or text given again amends nothing."""
-    amendments = [e['number'] for e in store.history(finding_id)
-                  if e['verb'] in AMENDING_VERBS and e['field'] in AMENDING_FIELDS and e['before'] != e['after']]
-    return checks.mark(finding_checks(store, finding_id), amendments)
+    found = finding_checks(store, finding_id)
+    first = min((c['started'] for c in found), default=None)
+    amendments = []
+    for e in store.history(finding_id):
+        if e['verb'] in AMENDING_VERBS and e['field'] in AMENDING_FIELDS and e['before'] != e['after']:
+            amendments.append(e['number'])
+        elif (e['verb'] in (LINKED, UNLINKED) and e['field'] == FIGURE_RELATION and first is not None
+              and e['number'] > first):
+            amendments.append(e['number'])
+    return checks.mark(found, amendments)
 
 
 def update_mark(store, actor_id, finding_id, report=True):
@@ -814,8 +841,23 @@ def checked_finding(store, check_id):
     return next(r['other']['id'] for r in store.relations(check_id) if r['direction'] == 'out' and r['relation'] == 'checks')
 
 
-def finding_text(store, p, figure_name):
-    """The finding as recorded, as its checks are given it (FINDING_FILE in each check's folder)."""
+def figure_files(store, finding_id):
+    """The figures a finding shows, in the order they were joined to it, as its checks get them: [(the figure's hash,
+    its file's name in the check's folder)]. One figure is `figure.<ending>`; several are `figure-1.<ending>`,
+    `figure-2.<ending>`, ... (the ending of the file each was read from)."""
+    # `relations` gives a piece's own links by relation, then by when each was made.
+    shown = [store.piece(r['other']['id']) for r in store.relations(finding_id)
+             if r['direction'] == 'out' and r['relation'] == FIGURE_RELATION]
+    out = []
+    for n, f in enumerate(shown, 1):
+        stem = checks.FIGURE_STEM if len(shown) == 1 else '%s-%d' % (checks.FIGURE_STEM, n)
+        out.append((f['blob_hash'], stem + Path(f['data'].get('path', '')).suffix))
+    return out
+
+
+def finding_text(store, p, figure_names):
+    """The finding as recorded, as its checks are given it (FINDING_FILE in each check's folder). `figure_names`: the
+    files of its figures in that folder."""
     d = p['data']
     q = store.piece(p['question_id'])
     scope = store.piece(p['scope_id'])
@@ -834,10 +876,59 @@ def finding_text(store, p, figure_name):
         'Package: %s' % ('the project' if scope['kind'] == PROJECT_KIND else scope['name']),
         'Rests on: %s' % ('; '.join(rests) or 'nothing recorded'),
         'Re-run command: %s' % d.get('rerun'),
-        'Figure: %s' % ('the file %s in this folder' % figure_name if figure_name else 'none'), ''])
+        ('Figures: the files %s in this folder' % ', '.join(figure_names) if len(figure_names) > 1 else
+         'Figure: %s' % ('the file %s in this folder' % figure_names[0] if figure_names else 'none')), ''])
 
 
 # ------------------------------------------------------------------ the verbs
+
+HANDLE_WORD = re.compile(r'w[0-9]+')       # a word that is a handle (w12), not a file's path
+
+
+def figure_to_show(ctx, given, caption, scope_id, kept=False):
+    """The figure `given` names, for a finding to show: an image file, read and kept now as a figure of `scope_id`
+    with `caption` (a relative path is read from the caller's folder), or, with `kept` and `given` a handle (w12), a
+    figure kept in the record already (one taken off a finding earlier). Returns (its id, its handle, its path or
+    None)."""
+    s = ctx.store
+    if kept and HANDLE_WORD.fullmatch(given):
+        f = s.piece(s.resolve(given))
+        if f['type'] != 'file' or f['kind'] != 'figure':
+            raise Refused('%s is a %s, not a figure: --figure takes an image file, or the handle of a figure kept in '
+                          'the record.' % (given, f['type']))
+        if caption is not None:
+            raise Refused('--caption describes an image file given with --figure; the figure %s is kept with its own '
+                          'caption, which rs-track amend %s <new caption> --reason <why> corrects.' % (given, given))
+        return f['id'], given, None
+    path = Path(given)
+    if not path.is_absolute():
+        if not ctx.cwd:
+            raise Refused('The figure %s is a relative path and this call names no folder to read it from: '
+                          'give its full path.' % path)
+        path = Path(ctx.cwd) / path
+    try:
+        # Opened without waiting (a FIFO's open would wait for a writer) and read only when it is a regular
+        # file (a FIFO or a device such as /dev/zero would hold the store's lock for every caller).
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Refused('The figure %s is not a regular file: give the path of an image file.' % path)
+            with open(fd, 'rb', closefd=False) as f:
+                content = f.read()
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise Refused('The figure %s could not be read (%s): give the path of an image file.' % (path, e.strerror)) from None
+    data = {'path': str(path)}
+    media = mimetypes.guess_type(path.name)[0]
+    if media:
+        data['media_type'] = media
+    if caption is not None:
+        data['caption'] = caption
+    fid, fhandle = s.add_figure(ctx.me, content, name=(caption or path.name).split('\n')[0] or path.name,
+                                state=KEPT, scope_id=scope_id, data=data)
+    return fid, fhandle, path
+
 
 def v_add_finding(ctx, a):
     s = ctx.store
@@ -846,40 +937,15 @@ def v_add_finding(ctx, a):
     question = s.resolve(a['question'])
     text = a['statement']
     data = {'statement': text, 'level': MINOR}
-    if 'rerun' in a:
-        data['rerun'] = a['rerun']
+    for field in ('rerun', 'covers', 'hedge'):
+        if field in a:
+            data[field] = a[field]
     wid, handle = s.record(ctx.me, 'finding', 'finding', _name(a, text), state=FINDING_KEPT, scope_id=ctx.scope,
                            question_id=question, data=data)
     lines = ['%s recorded: a minor finding under the question %s.' % (handle, a['question'])]
     if 'figure' in a:
-        path = Path(a['figure'])
-        if not path.is_absolute():
-            if not ctx.cwd:
-                raise Refused('The figure %s is a relative path and this call names no folder to read it from: '
-                              'give its full path.' % path)
-            path = Path(ctx.cwd) / path
-        try:
-            # Opened without waiting (a FIFO's open would wait for a writer) and read only when it is a regular
-            # file (a FIFO or a device such as /dev/zero would hold the store's lock for every caller).
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-            try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise Refused('The figure %s is not a regular file: give the path of an image file.' % path)
-                with open(fd, 'rb', closefd=False) as f:
-                    content = f.read()
-            finally:
-                os.close(fd)
-        except OSError as e:
-            raise Refused('The figure %s could not be read (%s): give the path of an image file.' % (path, e.strerror)) from None
-        data = {'path': str(path)}
-        media = mimetypes.guess_type(path.name)[0]
-        if media:
-            data['media_type'] = media
-        if 'caption' in a:
-            data['caption'] = a['caption']
-        fid, fhandle = s.add_figure(ctx.me, content, name=a.get('caption', path.name).split('\n')[0] or path.name,
-                                    state=KEPT, scope_id=ctx.scope, data=data)
-        s.link(ctx.me, wid, 'shows', fid)
+        fid, fhandle, path = figure_to_show(ctx, a['figure'], a.get('caption'), ctx.scope)
+        s.link(ctx.me, wid, FIGURE_RELATION, fid)
         lines.append('%s recorded: the figure %s, shown under %s.' % (fhandle, path, handle))
     for t in a.get('tag', []):
         s.tag(ctx.me, wid, t)
@@ -955,11 +1021,40 @@ def v_link(ctx, a):
     return '%s %s %s: linked.' % (a['from'], relation, a['to']), None
 
 
+def v_unlink(ctx, a):
+    s = ctx.store
+    relation = a['relation']
+    if relation not in LINK_RELATIONS:
+        other = OTHER_UNLINKS.get(relation)
+        raise Refused('`rs-track unlink` takes off only what `rs-track link` writes: %s%s.'
+                      % (', '.join(LINK_RELATIONS), '; ' + other if other else ''))
+    from_id, to_id = s.resolve(a['from']), s.resolve(a['to'])
+    if not any(r['direction'] == 'out' and r['relation'] == relation and r['other']['id'] == to_id
+               for r in s.relations(from_id)):
+        raise Refused('%s is not joined to %s by %s, so nothing was taken off: rs-track show %s lists its relations.'
+                      % (a['from'], a['to'], relation, a['from']))
+    n = s.unlink(ctx.me, from_id, relation, to_id)
+    return '%s %s %s: taken off (version %d).' % (a['from'], relation, a['to'], n), None
+
+
 def v_tag(ctx, a):
     wid = ctx.store.resolve(a['handle'])
     for t in a['tags']:
         ctx.store.tag(ctx.me, wid, t)
     return '%s tagged: %s.' % (a['handle'], ', '.join(a['tags'])), None
+
+
+def v_untag(ctx, a):
+    s = ctx.store
+    wid = s.resolve(a['handle'])
+    carried = {r['other']['name'] for r in s.relations(wid) if r['direction'] == 'out' and r['relation'] == 'tagged'}
+    missing = [t for t in a['tags'] if t not in carried]
+    if missing:
+        raise Refused('%s does not carry the tag%s %s, so nothing was taken off: rs-track show %s lists its tags.'
+                      % (a['handle'], 's' if len(missing) > 1 else '', ', '.join(missing), a['handle']))
+    for t in dict.fromkeys(a['tags']):
+        s.untag(ctx.me, wid, t)
+    return '%s untagged: %s.' % (a['handle'], ', '.join(dict.fromkeys(a['tags']))), None
 
 
 SCOPE_OWN_FIELDS = ('charter', 'name')       # a package's and the project's: never amended or restored
@@ -974,25 +1069,112 @@ def _refuse_scope_fields(p, fields, verb):
                       'package keeps the name it was added with.' % verb)
 
 
+FINDING_OPTIONS = ('figure', 'drop-figure', 'question')     # the options of `amend` that change a finding only
+
+
+def _scope_words(store, scope_id):
+    p = store.piece(scope_id)
+    return 'the project' if p['kind'] == PROJECT_KIND else 'package %s' % p['name']
+
+
 def v_amend(ctx, a):
     s = ctx.store
     p = _piece(ctx, a['handle'])
-    main = s.type_row(p['type'])['main']
-    field = a.get('field') or main
-    if field is None:
-        raise Refused('A %s has no text of its own to amend; give --field name to rename it.' % p['type'])
-    _refuse_scope_fields(p, [field], 'amend')
-    amendable = _amendable(ctx, p['type'])
-    if field not in amendable:
-        own = OWN_VERB.get(field)
-        raise Refused('amend does not change the field %r of a %s%s. amend changes: %s.'
-                      % (field, p['type'], ' (%s)' % own if own else '', ', '.join(amendable)))
-    n = s.edit(ctx.me, p['id'], field, a['text'], verb=AMENDED, note=a['reason'])
-    if p['type'] == 'finding' and field == main:
-        append_report_lines(ctx, p['id'], 'had its statement amended')
-    if p['type'] == 'check':
-        update_mark(s, ctx.me, checked_finding(s, p['id']))     # the mark's reason may come from the check's text
-    return '%s amended: %s (version %d).' % (a['handle'], field, n), None
+    handle, reason = a['handle'], a['reason']
+    if 'caption' in a and 'figure' not in a:
+        raise Refused('--caption describes the image file given with --figure: give them together, as --figure <path> '
+                      '--caption <text>.')
+    if 'cost' in a and 'option' not in a:
+        raise Refused("--cost is an option's cost: give the option's number with it, as --option <n> --cost <text>.")
+    given = [o for o in FINDING_OPTIONS if o in a]
+    if given and p['type'] != 'finding':
+        raise Refused('%s is a %s, not a finding: --%s changes a finding only.' % (handle, p['type'], given[0]))
+    if 'option' in a:
+        return _amend_option(ctx, p, a), None
+    if 'text' not in a and not given:
+        raise WrongWords('`rs-track amend` needs <text>, the new text, unless --figure, --drop-figure or --question '
+                         'makes the change.', find_verb(['amend']))
+    if 'text' not in a and 'field' in a:
+        raise Refused('--field names the field the new text goes into: give the new text with it.')
+    lines = []
+    if 'text' in a:
+        main = s.type_row(p['type'])['main']
+        field = a.get('field') or main
+        if field is None:
+            raise Refused('A %s has no text of its own to amend; give --field name to rename it.' % p['type'])
+        _refuse_scope_fields(p, [field], 'amend')
+        amendable = _amendable(ctx, p['type'])
+        if field not in amendable:
+            own = OWN_VERB.get(field)
+            if field == 'question' and p['type'] == 'finding':
+                own = 'a finding is moved under another question with --question <handle>'
+            raise Refused('amend does not change the field %r of a %s%s. amend changes: %s.'
+                          % (field, p['type'], ' (%s)' % own if own else '', ', '.join(amendable)))
+        n = s.edit(ctx.me, p['id'], field, a['text'], verb=AMENDED, note=reason)
+        if p['type'] == 'finding' and field == main:
+            append_report_lines(ctx, p['id'], 'had its statement amended')
+        if p['type'] == 'check':
+            update_mark(s, ctx.me, checked_finding(s, p['id']))     # the mark's reason may come from the check's text
+        lines.append('%s amended: %s (version %d).' % (handle, field, n))
+    if 'drop-figure' in a:
+        fid = s.resolve(a['drop-figure'])
+        if not any(r['direction'] == 'out' and r['relation'] == FIGURE_RELATION and r['other']['id'] == fid
+                   for r in s.relations(p['id'])):
+            raise Refused('%s does not show %s, so no figure was taken off: rs-track show %s lists the figures it '
+                          'shows.' % (handle, a['drop-figure'], handle))
+        n = s.unlink(ctx.me, p['id'], FIGURE_RELATION, fid, note=reason)
+        append_report_lines(ctx, p['id'], 'had a figure taken off')
+        lines.append('%s: the figure %s taken off; it stays in the record (version %d).' % (handle, a['drop-figure'], n))
+    if 'figure' in a:
+        fid, fhandle, path = figure_to_show(ctx, a['figure'], a.get('caption'), p['scope_id'], kept=True)
+        if any(r['direction'] == 'out' and r['relation'] == FIGURE_RELATION and r['other']['id'] == fid
+               for r in s.relations(p['id'])):
+            raise Refused('%s shows the figure %s already.' % (handle, fhandle))
+        s.link(ctx.me, p['id'], FIGURE_RELATION, fid, note=reason)
+        n = s.latest_event()
+        append_report_lines(ctx, p['id'], 'had a figure added')
+        lines.append('%s recorded: the figure %s, shown under %s (version %d).' % (fhandle, path, handle, n) if path
+                     else '%s: the figure %s shown again (version %d).' % (handle, fhandle, n))
+    if 'question' in a:
+        q = s.piece(s.resolve(a['question']))
+        if q['type'] != 'question':
+            raise Refused('%s is a %s, not a question: --question takes the handle of a question.'
+                          % (a['question'], q['type']))
+        if q['scope_id'] != p['scope_id']:
+            raise Refused('The question %s is in %s and the finding %s in %s: a finding moves only under another '
+                          'question of its own package.' % (a['question'], _scope_words(s, q['scope_id']), handle,
+                                                             _scope_words(s, p['scope_id'])))
+        moved = q['id'] != p['question_id']
+        n = s.edit(ctx.me, p['id'], 'question', q['id'], verb=AMENDED, note=reason)
+        if moved:
+            append_report_lines(ctx, p['id'], 'was moved under another question')
+        lines.append('%s moved under the question %s (version %d).' % (handle, a['question'], n) if moved else
+                     '%s is under the question %s already; the version is kept (version %d).' % (handle, a['question'], n))
+    return '\n'.join(lines), None
+
+
+def _amend_option(ctx, p, a):
+    """`amend <decision> --option <n>`: the option's new text (the text given), its new cost, or both."""
+    s, handle = ctx.store, a['handle']
+    if p['type'] != 'decision':
+        raise Refused("%s is a %s, not a decision: --option corrects a decision's option." % (handle, p['type']))
+    if 'field' in a:
+        raise Refused("--option corrects an option of the decision, and --field another field: give them in two calls.")
+    options = p['data']['options']
+    n = a['option']
+    if not 1 <= n <= len(options):
+        raise Refused('%d names no option of %s: its options are numbered 1 to %d (rs-track show %s lists them).'
+                      % (n, handle, len(options), handle))
+    if 'text' not in a and 'cost' not in a:
+        raise Refused("--option %d needs what changes: the option's new text, --cost <its new cost>, or both." % n)
+    new = [dict(o) for o in options]
+    if 'text' in a:
+        new[n - 1]['text'] = a['text']
+    if 'cost' in a:
+        new[n - 1]['cost'] = a['cost']
+    v = s.edit(ctx.me, p['id'], 'options', new, verb=AMENDED, note=a['reason'])
+    what = ' and '.join(k for k in ('text', 'cost') if k in a)
+    return '%s amended: the %s of option %d (version %d).' % (handle, what, n, v)
 
 
 def v_withdraw(ctx, a):
@@ -1000,6 +1182,21 @@ def v_withdraw(ctx, a):
     n = ctx.store.edit(ctx.me, p['id'], 'state', FINDING_WITHDRAWN, verb=WITHDRAWN, note=a['reason'])
     append_report_lines(ctx, p['id'], 'was withdrawn')
     return '%s withdrawn (version %d).' % (a['handle'], n), None
+
+
+def v_reopen(ctx, a):
+    p = _piece(ctx, a['handle'])
+    if p['type'] == 'finding' and p['state'] == FINDING_WITHDRAWN:
+        state = FINDING_KEPT
+    elif p['type'] == 'question' and p['state'] in (QUESTION_CLOSED, QUESTION_DROPPED):
+        state = QUESTION_OPEN
+    else:
+        raise Refused('%s is a %s that is %s: `rs-track reopen` puts back a withdrawn finding, or reopens a closed or '
+                      'dropped question.' % (a['handle'], p['type'], p['state']))
+    n = ctx.store.edit(ctx.me, p['id'], 'state', state, verb=REOPENED, note=a['reason'])
+    if p['type'] == 'finding':
+        append_report_lines(ctx, p['id'], 'was put back')
+    return '%s reopened: %s (version %d).' % (a['handle'], state, n), None
 
 
 def v_close(ctx, a):
@@ -1112,7 +1309,7 @@ def _value(s, p, field, value):
 
 
 def _link_words(e):
-    if e['verb'] == 'tagged':
+    if e['verb'] in (TAGGED, UNTAGGED):
         return '%s "%s"' % (e['other_handle'], e['other_name'])
     return '%s %s "%s"' % (e['field'], e['other_handle'], e['other_name'])
 
@@ -1151,6 +1348,8 @@ def v_show(ctx, a):
         line = '  %d %s %s by %s' % (e['number'], e['at'], e['verb'], actor_words(s, e['actor_id']))
         if e['verb'] in LINK_VERBS:
             line += ': ' + _link_words(e)
+        elif e['field'] == 'question':
+            line += ': question from %s to %s' % tuple(s.handle(q) if q else 'none' for q in (e['before'], e['after']))
         elif e['field']:
             line += ': %s from %s to %s' % (e['field'], _version(e['before']), _version(e['after']))
         if e['note']:
@@ -1168,7 +1367,7 @@ def v_restore(ctx, a):
     if version is None or version['verb'] in LINK_VERBS:
         raise Refused('%d is not a version of %s: rs-track show %s lists its versions with their numbers.'
                       % (n, a['handle'], a['handle']))
-    amendable = _amendable(ctx, p['type'])
+    amendable = _amendable(ctx, p['type']) + list(RESTORE_ALSO.get(p['type'], ()))
     if version['verb'] == 'recorded':
         targets = {}
         for e in history:
@@ -1186,6 +1385,8 @@ def v_restore(ctx, a):
         last = s.edit(ctx.me, p['id'], field, value, verb=RESTORED, note='back to version %d' % n)
     if p['type'] == 'finding' and s.type_row('finding')['main'] in targets:
         append_report_lines(ctx, p['id'], 'had its statement restored')
+    if p['type'] == 'finding' and targets.get('question', p['question_id']) != p['question_id']:
+        append_report_lines(ctx, p['id'], 'was moved back under an earlier question')
     if p['type'] == 'check':
         update_mark(s, ctx.me, checked_finding(s, p['id']))     # the mark's reason may come from the check's text
     return '%s restored to version %d: %s (version %d).' % (a['handle'], n, ', '.join(targets), last), None
@@ -2003,6 +2204,8 @@ VERBS = [
         Arg('figure', OPTION, 'an image file that shows it (a relative path is read from your folder)', meta='path'),
         Arg('caption', OPTION, "the figure's caption", meta='text'),
         Arg('rerun', OPTION, 'the command that produces the finding again', meta='command'),
+        Arg('covers', OPTION, 'what it covers: the data, cases or range it was found on', meta='text'),
+        Arg('hedge', OPTION, 'what may limit it', meta='text'),
         NAME,
         Arg('tag', OPTION, 'a tag (created if new); may be given more than once', repeat=True),
         Arg('statement', TEXT, 'what was found', required=True),
@@ -2039,17 +2242,39 @@ VERBS = [
         Arg('relation', TEXT, ' or '.join(LINK_RELATIONS), required=True),
         Arg('to', WORD, 'the handle it points at', required=True, meta='handle'),
     ], ANYONE, v_link, 'Relate two pieces: %s.' % ', '.join(LINK_RELATIONS)),
+    Verb('unlink', [
+        Arg('from', WORD, 'the handle the relation starts from', required=True, meta='handle'),
+        Arg('relation', TEXT, ' or '.join(LINK_RELATIONS), required=True),
+        Arg('to', WORD, 'the handle it points at', required=True, meta='handle'),
+    ], ANYONE, v_unlink, 'Take off a relation `link` wrote (%s); its history stays.' % ', '.join(LINK_RELATIONS)),
     Verb('tag', [
         HANDLE,
         Arg('tags', WORDS, 'one or more tags (a tag is created if new)', required=True, meta='tag'),
     ], ANYONE, v_tag, 'Tag a piece.'),
+    Verb('untag', [
+        HANDLE,
+        Arg('tags', WORDS, 'one or more tags the piece carries', required=True, meta='tag'),
+    ], ANYONE, v_untag, 'Take tags off a piece; its history stays.'),
     Verb('amend', [
         HANDLE,
         REASON,
-        Arg('field', OPTION, "the field to change (default: the piece's main text)", meta='field'),
-        Arg('text', TEXT, 'the new text', required=True),
-    ], ANYONE, v_amend, "Correct a piece's text; the earlier text is kept as a version."),
+        Arg('field', OPTION, "the field the text changes (default: the piece's main text; a finding's re-run "
+                             'command is rerun)', meta='field'),
+        Arg('figure', OPTION, 'a finding: show one more figure, an image file (a relative path is read from your '
+                              'folder) or the handle of a figure kept in the record', meta='path|handle'),
+        Arg('caption', OPTION, 'the caption of the image file given with --figure', meta='text'),
+        Arg('drop-figure', OPTION, 'a finding: take off a figure it shows (it stays in the record)', meta='handle'),
+        Arg('question', OPTION, 'a finding: move it under another question of its package', meta='handle'),
+        Arg('option', OPTION, "a decision: the option to correct; the text is the option's new text", type=int,
+            meta='n'),
+        Arg('cost', OPTION, "with --option: the option's new cost", meta='text'),
+        Arg('text', TEXT, 'the new text (not needed when --figure, --drop-figure, --question or --cost makes the '
+                          'change)'),
+    ], ANYONE, v_amend, "Correct a piece: its text, a finding's figures or question, a decision's option; each change "
+                        'is kept as a version.'),
     Verb('withdraw', [HANDLE, REASON], ANYONE, v_withdraw, 'Withdraw a finding.'),
+    Verb('reopen', [HANDLE, REASON], ANYONE, v_reopen, 'Put back a withdrawn finding, or reopen a closed or dropped '
+                                                       'question.'),
     Verb('close', [
         HANDLE,
         REASON,
@@ -2678,12 +2903,8 @@ class Checker:
                         s.update_worker(run['id'], state=DONE, ended=True)
                         ended.append(run['id'])
         p = s.piece(finding_id)
-        figure = None
-        for r in s.relations(finding_id):
-            if r['direction'] == 'out' and r['relation'] == 'shows':
-                f = s.piece(r['other']['id'])
-                figure = (f['blob_hash'], checks.FIGURE_STEM + Path(f['data'].get('path', '')).suffix)
-        text = finding_text(s, p, figure and figure[1])
+        figures = figure_files(s, finding_id)
+        text = finding_text(s, p, [name for _, name in figures])
         if ctx.session is not None:
             runtime = ctx.session['runtime']
         else:
@@ -2700,7 +2921,7 @@ class Checker:
             data = {'check': cid, 'finding': finding_id, 'kind': entry.kind, 'runtime': runtime,
                     'folder': str(self.folder / cid)}
             rid = s.add_run(ctx.me, p['scope_id'], entry.runner, entry.runner_name, data)
-            jobs.append(dict(data, run=rid, rerun=p['data']['rerun'], text=text, figure=figure))
+            jobs.append(dict(data, run=rid, rerun=p['data']['rerun'], text=text, figures=figures))
         return lambda: self._queue.put((ended, jobs))
 
     # ---------------------------------------------------------- the starting thread
@@ -2768,11 +2989,11 @@ class Checker:
             if entry.task:
                 task = Path(__file__).with_name(entry.task).read_text().replace('{folder}', str(folder))
                 self._new_file(folder / checks.TASK_FILE, task.encode())
-            if job['figure']:
-                found = self._write(lambda: self.store.figure(job['figure'][0]))
+            for digest, name in job['figures']:
+                found = self._write(lambda: self.store.figure(digest))
                 if found is not None:
                     packing, content, _media = found
-                    self._new_file(folder / job['figure'][1], zlib.decompress(content) if packing == 'zlib' else content)
+                    self._new_file(folder / name, zlib.decompress(content) if packing == 'zlib' else content)
         except OSError as e:
             return self._record(job, checks.NoResult('its folder %s could not be written (%s)' % (folder, e.strerror)))
         try:
