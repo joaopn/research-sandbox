@@ -3,10 +3,12 @@
      cut(text, n)                    text cut to n characters, the cut marked with "…"
      day(time), hm(time)             a time of the record (UTC, as the service writes it) as the day ("8 Dec") and the
                                      hour ("14:03") where the browser is
-     para(text, cls)                 text as paragraphs (a blank line parts two), its markdown drawn: headings, bold,
-                                     italic, code, code blocks, lists; not links, tables, images or HTML (below, "a
-                                     text's markdown"); cls is the paragraphs' class
-     foldText(text, ui, key, cls)    a long text: its first whole blocks and "Show all"; ui = {open: {key: true}} says which
+     para(text, cls, opt)            text as paragraphs (a blank line parts two), its markdown drawn: headings, bold,
+                                     italic, code, code blocks, lists, tables; not links, images or HTML (below, "a
+                                     text's markdown"); cls is the paragraphs' class. opt.image(handle, caption), when
+                                     given (a report's body only: reportBody), places a figure where a line of its own
+                                     is the image ![caption](w12): the HTML it gives, or '' to leave the line as text
+     foldText(text, ui, key, cls, opt)  a long text: its first whole blocks and "Show all"; ui = {open: {key: true}} says which
                                      folds of a place are open. The button is data-a="tog" data-x="<key>": the view's
                                      act() turns ui.open[key] on or off and draws again. With ui.whole (the Wiki) or
                                      ui.page a text is always whole, with no button.
@@ -43,8 +45,20 @@
                                      a session, a helper or a run (a worker: no page of its own) to the Graph, which
                                      selects it (#graph/<id>). With ui.page (a page saved to a file) or no ui, a name is
                                      plain text: no link and no action.
-     text(t, ui, k, cls), key(ui, k) a long text of a card, folded in its place, its handles as names; a fold's key
+     text(t, ui, k, cls, opt), key(ui, k)  a long text of a card, folded in its place, its handles as names (opt as
+                                     para's); a fold's key
      updateHTML(event)               a report's update line, drawn from its event
+     figureHTML(fileRow, ui, cap), figuresHTML(id, ui)
+                                     a figure as a card draws it (its address from SHELL.figureSrc), its name and caption
+                                     under it, or cap (a caption a text wrote for it); every figure a piece shows, in the
+                                     order they were added
+     reportBody(rid, ui, k, cls, draw)  a report's body (data.body, markdown), folded in its place, an image line
+                                     ![caption](w12) drawn as draw(fileRow, caption) when w12 is a figure the report shows
+                                     or one of its bullets shows (bodyFigures); any other image stays text; '' with no body
+     keptFile(id), fileLink(fileRow) the file a source keeps (its `keeps` link: a paper's PDF, a table), and the line that
+                                     names a file: its name as a download of its bytes (api/figure/<hash>), its type and
+                                     size; in an offline copy, which holds only image figures, its name and that it is
+                                     not in the copy
    With ui.page every fold is open and shows no button: a page with no script cannot open one.
    Every text an agent or a tool wrote goes in through esc; no id and no handle is put in any text, title or label. */
 var CONTENT = (function () {
@@ -56,17 +70,20 @@ var CONTENT = (function () {
   function day(ts) { if (!ts) return ''; var d = new Date(ts); return d.getDate() + ' ' + MON[d.getMonth()]; }
   function hm(ts) { if (!ts) return ''; var d = new Date(ts); return two(d.getHours()) + ':' + two(d.getMinutes()); }
   function isOpen(ui, k) { return !!(ui && (ui.page || (ui.open && ui.open[k]))); }
-  function para(text, cls) { return blocksOf(String(text || '')).map(function (b) { return drawBlock(b, cls); }).join(''); }
+  function para(text, cls, opt) { return withImages(opt, function () { return blocksOf(String(text || '')).map(function (b) { return drawBlock(b, cls); }).join(''); }); }
+  /* fn() with opt.image as the resolver of an image line (IMG), put back after: no other text places a figure */
+  var IMG = null;
+  function withImages(opt, fn) { var was = IMG; IMG = opt && typeof opt.image === 'function' ? opt.image : null; try { return fn(); } finally { IMG = was; } }
   /* a long text: longer than about a screen it shows its first blocks (a single long paragraph: up to the end of a
      sentence) and "Show all"; the text itself is unchanged. A block is cut whole: a list with its nested items and its
-     inner paragraphs, a code block, a heading, a paragraph. */
+     inner paragraphs, a code block, a table, a placed figure, a heading, a paragraph. */
   var FOLD_AT = 1500;   // characters: about a screen of a reading column at 1366 x 768 (some 30 lines of 50 characters)
   var KEEP = 600;       // characters shown while folded: the first blocks, about a third of a screen
-  function foldText(text, ui, key, cls) {
-    text = String(text || '');
-    if (text.length <= FOLD_AT || (ui && (ui.page || ui.whole))) return para(text, cls);
+  function foldText(text, ui, key, cls, opt) { return withImages(opt, function () { return folded(String(text || ''), ui, key, cls, opt); }); }
+  function folded(text, ui, key, cls, opt) {
+    if (text.length <= FOLD_AT || (ui && (ui.page || ui.whole))) return para(text, cls, opt);
     var open = isOpen(ui, key), btn = '<div class="tfold"><button type="button" class="act quiet" data-a="tog" data-x="' + esc(key) + '" aria-expanded="' + open + '">' + (open ? 'Show less' : 'Show all') + '</button></div>';
-    if (open) return para(text, cls) + btn;
+    if (open) return para(text, cls, opt) + btn;
     var bs = blocksOf(text), head = [], n = 0;
     for (var i = 0; i < bs.length && (!head.length || n + bs[i].n <= KEEP); i++) { head.push(bs[i]); n += bs[i].n; }
     var last = head[head.length - 1];
@@ -81,8 +98,12 @@ var CONTENT = (function () {
   /* What is drawn: headings (# to ######, as h4, h5 and h6: smaller than the titles around a text), paragraphs (a single
      newline in one stays a line break: the paragraphs are white-space: pre-wrap where texts are shown), **bold**,
      *italic*, `code`, fenced code blocks (``` or ~~~), bullet (- or *) and numbered (1., 0., ...) lists nested by
-     indentation, a list item holding further paragraphs, lists or code blocks indented under it. Not drawn: links,
-     tables, images, rules, quotes, raw HTML: they stay as written (HTML escaped like all text). Every character is
+     indentation, a list item holding further paragraphs, lists or code blocks indented under it, tables as GitHub
+     writes them (a header row, a separator row of --- cells, :--: centred and --: at the right, then the body's rows
+     up to a blank line; a cell's \| is a | in it; a row short of cells is filled, a longer one cut to the header's).
+     In a report's body only (an image resolver given, IMG), a line that is nothing but ![caption](w12) is the figure
+     the resolver draws, when it draws one. Not drawn: links, images (anywhere else, or that the resolver does not
+     draw), rules, quotes, raw HTML: they stay as written (HTML escaped like all text). Every character is
      escaped; the only tags are the drawing's own, each with the class md. Markup that does not close (a lone **, a
      lone backtick, a fence without its closing fence) stays as written; inside code nothing else is drawn. A text with
      no block of markdown keeps its paragraphs exactly as before markdown was drawn (split at blank lines, as written). */
@@ -105,19 +126,58 @@ var CONTENT = (function () {
     }
     return null;
   }
-  /* a line that ends a paragraph without a blank line: a heading, a fence that closes, a bullet, a list numbered from 1 */
-  function interrupts(ls, i) { var m = ITEM.exec(ls[i]); return !!(headOf(ls[i]) || fenceAt(ls, i) || (m && (!m[3] || +m[3] === 1))); }
+  /* a table starting at line i (its header row; the separator row after it, with as many cells): {end, head, align,
+     rows}, or null. Both rows hold a |; a separator cell is three dashes or more, with a colon at either end. */
+  var SEP_CELL = /^(:?)-{3,}(:?)$/;
+  function cellsOf(l) {
+    var s = l.trim(), out = [], cur = '';
+    if (s.charAt(0) === '|') s = s.slice(1);
+    if (s.charAt(s.length - 1) === '|' && s.charAt(s.length - 2) !== '\\') s = s.slice(0, -1);
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (c === '\\' && s.charAt(i + 1) === '|') { cur += '|'; i++; continue; }
+      if (c === '|') { out.push(cur.trim()); cur = ''; continue; }
+      cur += c;
+    }
+    out.push(cur.trim());
+    return out;
+  }
+  function tableAt(ls, i) {
+    if (i + 1 >= ls.length || ls[i].indexOf('|') < 0 || ls[i + 1].indexOf('|') < 0 || indentOf(ls[i]) > 3) return null;
+    var head = cellsOf(ls[i]), seps = cellsOf(ls[i + 1]), align = [];
+    if (head.length !== seps.length) return null;
+    for (var k = 0; k < seps.length; k++) { var m = SEP_CELL.exec(seps[k]); if (!m) return null; align.push(m[1] && m[2] ? 'c' : m[2] ? 'r' : ''); }
+    var rows = [], j = i + 2;
+    for (; j < ls.length && !BLANK.test(ls[j]) && !headOf(ls[j]) && !fenceAt(ls, j) && !ITEM.test(ls[j]) && !imageAt(ls[j]); j++) {
+      var cs = cellsOf(ls[j]);
+      rows.push(head.map(function (x, n) { return n < cs.length ? cs[n] : ''; }));
+    }
+    return { end: j, head: head, align: align, rows: rows };
+  }
+  /* a line that is a figure placed in a report's body: {html} when the resolver draws it, else null */
+  var IMAGE_LINE = /^ {0,3}!\[([^\]\n]*)\]\((w[0-9]+)\)[ \t]*$/;
+  function imageAt(l) {
+    if (!IMG) return null;
+    var m = IMAGE_LINE.exec(l), h = m ? IMG(m[2], m[1]) : '';
+    return h ? { html: h } : null;
+  }
+  /* a line that ends a paragraph without a blank line: a heading, a fence that closes, a bullet, a list numbered from
+     1, a table's header row, a placed figure */
+  function interrupts(ls, i) { var m = ITEM.exec(ls[i]); return !!(headOf(ls[i]) || fenceAt(ls, i) || (m && (!m[3] || +m[3] === 1)) || tableAt(ls, i) || imageAt(ls[i])); }
   function span(ls, s, e) { var n = Math.max(0, e - s - 1); for (var k = s; k < e; k++) n += ls[k].length; return n; }
   function indentOf(l) { return /^ */.exec(l)[0].length; }
   /* the blocks of lines: {t: 'p', text} | {t: 'h', level, text} | {t: 'code', text} | {t: 'list', num, start, items:
-     [blocks]}; n, each block's length in the text (the fold counts it) */
+     [blocks]} | {t: 'table', head, align, rows} | {t: 'img', html}; n, each block's length in the text (the fold
+     counts it) */
   function blocks(ls) {
     var out = [], i = 0;
     while (i < ls.length) {
-      var l = ls[i], f, h, s = i;
+      var l = ls[i], f, h, tb, im, s = i;
       if (BLANK.test(l)) { i++; continue; }
       if ((f = fenceAt(ls, i))) { out.push({ t: 'code', text: f.text, n: span(ls, i, f.end) }); i = f.end; continue; }
       if ((h = headOf(l))) { out.push({ t: 'h', level: h[1].length, text: h[2], n: l.length }); i++; continue; }
+      if ((tb = tableAt(ls, i))) { out.push({ t: 'table', head: tb.head, align: tb.align, rows: tb.rows, n: span(ls, i, tb.end) }); i = tb.end; continue; }
+      if ((im = imageAt(l))) { out.push({ t: 'img', html: im.html, n: l.length }); i++; continue; }
       if (ITEM.test(l)) { var r = list(ls, i); out.push(r.b); i = r.end; continue; }
       for (i++; i < ls.length && !BLANK.test(ls[i]) && !interrupts(ls, i); i++) {}
       out.push({ t: 'p', text: ls.slice(s, i).map(function (x) { return x.replace(/^[ \t]+/, ''); }).join('\n'), n: span(ls, s, i) });
@@ -156,6 +216,12 @@ var CONTENT = (function () {
     if (b.t === 'p') return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + inline(b.text) + '</p>';
     if (b.t === 'h') { var hl = 'h' + Math.min(6, b.level + 3); return '<' + hl + ' class="md">' + inline(b.text, true) + '</' + hl + '>'; }
     if (b.t === 'code') return '<pre class="md"><code>' + esc(b.text) + '</code></pre>';
+    if (b.t === 'img') return '<div class="md mdfig">' + b.html + '</div>';
+    if (b.t === 'table') {
+      var cell = function (tag, row) { return '<tr>' + row.map(function (c, k) { return '<' + tag + (b.align[k] ? ' class="a' + b.align[k] + '"' : '') + '>' + inline(c) + '</' + tag + '>'; }).join('') + '</tr>'; };
+      return '<div class="md tbl"><table class="md"><thead>' + cell('th', b.head) + '</thead>' +
+        (b.rows.length ? '<tbody>' + b.rows.map(function (r) { return cell('td', r); }).join('') + '</tbody>' : '') + '</table></div>';
+    }
     var tag = b.num ? 'ol' : 'ul';
     return '<' + tag + ' class="md"' + (b.num && b.start !== 1 ? ' start="' + b.start + '"' : '') + '>' + b.items.map(function (bs) {
       return '<li>' + bs.map(function (x, k) { return k === 0 && x.t === 'p' ? inline(x.text, true) : drawBlock(x, cls); }).join('') + '</li>';
@@ -348,8 +414,10 @@ var CONTENT = (function () {
      the piece to another (the relation and the other piece follow); about, a verb whose other piece the line names
      ("about <finding>"); off, a verb that takes a link off (its line says what the piece no longer is). A verb not in
      this table is shown as the event has it, with its field. A line of links that are all figures (the relation
-     `shows`) says the figures were added or taken off, a line of tags taken off which tags, and a line of
-     `amended` events that all moved the piece to another question names both questions (linesOfOwn, below). */
+     `shows`) says the figures were added or taken off, one of a source's file (`keeps`) that it kept or took off
+     the file, one of a report's bullets (`includes`) that they were added to or taken off the report, a line of
+     tags taken off which tags, and a line of `amended` events that all moved the piece to another question names
+     both questions (linesOfOwn, below). */
   var VERBS = {
     recorded: { w: 'recorded' },
     linked: { w: 'linked', link: true },
@@ -378,6 +446,9 @@ var CONTENT = (function () {
     updates: 'update lines', ask: 'ask', options: 'options', recommended: 'recommendation', chosen: 'choice', outcome: 'outcome',
     body: 'text', locator: 'where to find it', caption: 'caption', charter: 'charter', switches: 'switches', name: 'name', state: 'state', level: 'level' };
   var VALUED = { state: 1, level: 1, outcome: 1, mark: 1 };
+  /* a field a type names in its own words ("amended the body of <report>", where a note's body is its text) */
+  var TYPE_FIELDWORD = { report: { body: 'body' } };
+  function fieldWordOf(id, f) { var t = TYPE_FIELDWORD[DB.type(id)]; return t && t[f] || FIELDWORD[f] || f.replace(/_/g, ' '); }
   /* a field's value in an event: a text field as it is, any other as JSON (the store's rule); null when absent */
   function value(e, which) {
     var v = e[which]; if (v === null || v === undefined) return null;
@@ -402,21 +473,28 @@ var CONTENT = (function () {
     var after = value(e, 'after');
     if (vb.own && vb.own[f] !== undefined && (vb.own[f] === '*' || vb.own[f] === after)) return '';
     if (f === 'chosen') return 'chose ' + optionTexts(e);
-    var word = esc(FIELDWORD[f] || f.replace(/_/g, ' '));
+    var word = esc(fieldWordOf(e.work_id, f));
     if (VALUED[f]) return word + ' ' + (after === null ? 'none' : esc(plain(typeof after === 'string' ? after : JSON.stringify(after))));
     return word;
   }
   function pieceName(id) { return id && DB.row(id) ? '<span class="pn">' + esc(plain(DB.name(id))) + '</span>' : '<span class="pn">a piece no longer in the record</span>'; }
   function vbs(t) { return '<span class="vb">' + esc(t) + '</span>'; }
   function others(evs) { var os = []; evs.forEach(function (x) { if (os.indexOf(x.other_id) < 0) os.push(x.other_id); }); return os.map(pieceName).join(', '); }
-  /* the lines a verb's own words do not say well: figures added or taken off, tags taken off, a move to another
-     question; '' for any other line */
-  function linesOfOwn(evs, it) {
-    var e = evs[0], n = evs.length > 1;
-    if ((e.verb === 'linked' || e.verb === 'unlinked') && evs.every(function (x) { return x.field === 'shows'; })) {
-      return e.verb === 'linked' ? vbs('added the ' + (n ? 'figures' : 'figure')) + ' ' + others(evs) + ' ' + vbs('to') + ' ' + it
+  /* the lines a verb's own words do not say well: figures added or taken off, a source's file kept or taken off, a
+     report's bullets added or taken off, tags taken off, a move to another question; '' for any other line. own: the
+     line is on the piece's own page (it is "it"; a report is "the report") */
+  function linesOfOwn(evs, it, own) {
+    var e = evs[0], n = evs.length > 1, put = e.verb === 'linked';
+    function all(f) { return (put || e.verb === 'unlinked') && evs.every(function (x) { return x.field === f; }); }
+    if (all('shows')) {
+      return put ? vbs('added the ' + (n ? 'figures' : 'figure')) + ' ' + others(evs) + ' ' + vbs('to') + ' ' + it
         : vbs('took the ' + (n ? 'figures' : 'figure')) + ' ' + others(evs) + ' ' + vbs('off') + ' ' + it;
     }
+    if (all('keeps')) {
+      return put ? vbs('kept the ' + (n ? 'files' : 'file')) + ' ' + others(evs) + ' ' + vbs('with') + ' ' + it
+        : vbs('took the ' + (n ? 'files' : 'file')) + ' ' + others(evs) + ' ' + vbs('off') + ' ' + it;
+    }
+    if (all('includes')) return vbs(put ? 'added' : 'took') + ' ' + others(evs) + ' ' + vbs(put ? 'to the report' : 'off the report') + (own ? '' : ' ' + it);
     if (e.verb === 'untagged') return vbs('took the ' + (n ? 'tags' : 'tag')) + ' ' + others(evs) + ' ' + vbs('off') + ' ' + it;
     if (e.verb === 'amended' && evs.every(function (x) { return x.field === MOVED; })) {
       var last = evs[evs.length - 1], from = movedTo(e.before);
@@ -435,7 +513,7 @@ var CONTENT = (function () {
       return h + '<span class="vb">' + esc(e.verb) + '</span> ' + it +
         evs.filter(function (x) { return x.field; }).map(function (x) { return ' <span class="vb">(' + esc(x.field) + ')</span>'; }).join('');
     }
-    var mine = linesOfOwn(evs, it); if (mine) return h + mine;
+    var mine = linesOfOwn(evs, it, own); if (mine) return h + mine;
     var fs = [], seen = {};
     evs.forEach(function (x) { var p = vb.link ? '' : fieldPhrase(x, vb); if (p && !seen[p]) { seen[p] = 1; fs.push(p); } });
     if (vb.of && fs.length === 1 && !VALUED[e.field]) return h + '<span class="vb">' + esc(vb.w) + ' the ' + fs[0] + (own ? '</span>' : ' of</span> ' + pn);
@@ -450,7 +528,7 @@ var CONTENT = (function () {
 
   /* ---------- the card of a piece or a worker ---------- */
   function key(ui, k) { return (ui && ui.key ? ui.key + '|' : '') + k; }
-  function text(t, ui, k, cls) { return names(foldText(t, ui, key(ui, k), cls), false, ui); }   // a long text, folded in this place, with its handles as names
+  function text(t, ui, k, cls, opt) { return names(foldText(t, ui, key(ui, k), cls, opt), false, ui); }   // a long text, folded in this place, with its handles as names
   function line(t, ui) { return names(esc(t), false, ui); }
   function rn(id, ui) { return go(id, ui, mark(markOf(id)) + esc(plain(DB.name(id))), 'rn'); }   // a piece named on a line of its own
   function when(ts) { return ts ? day(ts) + ', ' + hm(ts) : ''; }
@@ -458,16 +536,16 @@ var CONTENT = (function () {
      check's outcome, the re-run command and a file's path (as code), a figure's caption (under the figure) */
   var NOT_TEXTS = { level: 1, mark: 1, mark_reason: 1, outcome: 1, rerun: 1, path: 1 };
   function otherTexts(id, info, d, ui) {
-    var h = '';
+    var h = '', rep = DB.type(id) === 'report';
     Object.keys(info.fields).forEach(function (f) {
-      if (f === info.main || NOT_TEXTS[f] || info.fields[f].json !== 'text' || typeof d[f] !== 'string' || !d[f]) return;
+      if (f === info.main || NOT_TEXTS[f] || (rep && f === 'body') || info.fields[f].json !== 'text' || typeof d[f] !== 'string' || !d[f]) return;   // a report's body: under its headline (reportHTML)
       h += '<h3>' + esc(cap(FIELDWORD[f] || f.replace(/_/g, ' '))) + '</h3>' + text(d[f], ui, f);
     });
     if (typeof d.rerun === 'string' && d.rerun) h += '<h3>To run it again</h3><p><code>' + line(d.rerun, ui) + '</code></p>';
     if (typeof d.path === 'string' && d.path) h += '<h3>File</h3><p><code>' + line(d.path, ui) + '</code></p>';
     return h;
   }
-  var SKIP = { shows: 1, tagged: 1, checks: 1, includes: 1 };   // relations a card shows in a place of their own
+  var SKIP = { shows: 1, tagged: 1, checks: 1, includes: 1, keeps: 1 };   // relations a card shows in a place of their own
   function relationsHTML(id, ui) {
     var groups = [], at = {};
     function add(k, word, other) { if (!DB.row(other)) return; var g = at[k]; if (!g) { g = at[k] = { word: word, ids: [] }; groups.push(g); } if (g.ids.indexOf(other) < 0) g.ids.push(other); }
@@ -505,13 +583,43 @@ var CONTENT = (function () {
         (ch.length ? '<div class="ol"><span class="lb">Changes</span><span>' + ch.map(function (x) { return go(x, ui, esc(plain(DB.name(x))), 'rn'); }).join('') + '</span></div>' : '') + '</section>';
     }).join('');
   }
+  /* a figure: its image, its name and caption under it; cap, a caption a text wrote for it in its place (escaped
+     here; the handles in it are named by the text's names) */
+  function figureHTML(fr, ui, cap) {
+    return '<figure class="fig"><img src="' + SHELL.figureSrc(fr.blob_hash) + '" alt="' + esc(plain(fr.name)) + '" loading="lazy">' +
+      '<figcaption>' + (cap ? esc(cap) : esc(plain(fr.name)) + (fr.data && fr.data.caption && plain(fr.data.caption) !== plain(fr.name) ? ' · ' + line(fr.data.caption, ui) : '')) + '</figcaption></figure>';
+  }
+  function figureRows(id) { return DB.figures(id).map(function (fg) { return DB.work(fg); }).filter(function (fr) { return fr && fr.blob_hash; }); }
+  function figuresHTML(id, ui) { return figureRows(id).map(function (fr) { return figureHTML(fr, ui); }).join(''); }   // every figure, in the order they were added
+  /* the figures a report's body may place: the report's own and its bullets', {file id: its row} */
+  function bodyFigures(rid) {
+    var ok = Object.create(null);
+    [rid].concat(DB.targets(rid, 'includes')).forEach(function (x) { figureRows(x).forEach(function (fr) { ok[fr.id] = fr; }); });
+    return ok;
+  }
+  function reportBody(rid, ui, k, cls, draw) {
+    var t = DB.data(rid).body;
+    if (typeof t !== 'string' || !t.trim()) return '';
+    var ok = bodyFigures(rid);
+    return text(t, ui, k, cls, { image: function (h, cap) { var p = DB.byHandle(h); return p && ok[p.id] ? draw(ok[p.id], cap) : ''; } });
+  }
+  /* the file a source keeps: the first `keeps` link's file that holds bytes, or null */
+  function keptFile(id) { return DB.targets(id, 'keeps').map(function (x) { return DB.work(x); }).filter(function (fr) { return fr && fr.blob_hash; })[0] || null; }
+  /* a file named for reading: its name as a link that downloads its bytes under its own file name (never drawn in the
+     page: the service serves them in a sandbox), its type and size; an offline copy holds only image figures, so
+     there its name and that it is not in the copy */
+  function fileLink(fr) {
+    var d = fr.data || {}, name = plain(fr.name), bits = [];
+    var base = typeof d.path === 'string' ? d.path.replace(/^.*[\/\\]/, '') : '';
+    if (typeof d.media_type === 'string' && d.media_type) bits.push(esc(d.media_type));
+    if (typeof d.size === 'number') bits.push(esc(bytes(d.size)));
+    var what = bits.length ? ' <span class="quiet">' + bits.join(' · ') + '</span>' : '';
+    if (SHELL.offline()) return esc(name) + what + ' <span class="quiet">' + esc(SHELL.OFFLINE_NO_READ) + '</span>';
+    return '<a class="kf" href="' + SHELL.figureSrc(fr.blob_hash) + '" download="' + esc(base || name) + '">' + esc(name) + '</a>' + what;
+  }
+  function fileRow(fr) { return '<div class="rel"><span class="lb">File</span><span>' + fileLink(fr) + '</span></div>'; }
   function findingHTML(id, d, ui) {
-    var h = '', cs = DB.checks(id);
-    DB.figures(id).forEach(function (fg) {   // every figure, in the order they were added
-      var fr = DB.work(fg); if (!fr || !fr.blob_hash) return;
-      h += '<figure class="fig"><img src="' + SHELL.figureSrc(fr.blob_hash) + '" alt="' + esc(plain(fr.name)) + '" loading="lazy">' +
-        '<figcaption>' + esc(plain(fr.name)) + (fr.data && fr.data.caption && plain(fr.data.caption) !== plain(fr.name) ? ' · ' + line(fr.data.caption, ui) : '') + '</figcaption></figure>';
-    });
+    var h = figuresHTML(id, ui), cs = DB.checks(id);
     if (d.mark_reason && DB.standing(id) !== 'withdrawn' && DB.level(id) === 'major') h += '<p class="rec">' + esc(cap(d.mark || 'mark')) + ': ' + line(d.mark_reason, ui) + '</p>';
     if (cs.length) {
       h += '<h3>Checks</h3>' + cs.map(function (c) {
@@ -524,7 +632,9 @@ var CONTENT = (function () {
     return h;
   }
   function reportHTML(id, ui) {
-    var fs = DB.targets(id, 'includes').filter(function (f) { return DB.work(f); }), order = [], by = {}, h = '';
+    var fs = DB.targets(id, 'includes').filter(function (f) { return DB.work(f); }), order = [], by = {}, put = Object.create(null);
+    var h = reportBody(id, ui, 'body', '', function (fr, cap) { put[fr.id] = 1; return figureHTML(fr, ui, cap); });   // its body, then its own figures it does not place
+    h += figureRows(id).filter(function (fr) { return !put[fr.id]; }).map(function (fr) { return figureHTML(fr, ui); }).join('');
     fs.forEach(function (f) { var q = DB.questionOf(f); if (!by[q]) { by[q] = []; order.push(q); } by[q].push(f); });
     if (fs.length) h += '<h3>Findings</h3>' + order.map(function (q) {
       return (q ? '<div class="lq">' + go(q, ui, esc(plain(DB.name(q)))) + '</div>' : '') + '<ul class="bl">' + by[q].map(function (f) { return '<li>' + go(f, ui, esc(plain(DB.name(f)))) + ' ' + standingHTML(f) + '</li>'; }).join('') + '</ul>';
@@ -573,11 +683,13 @@ var CONTENT = (function () {
     var h = '<article class="card c-' + esc(p.type) + '">' + ctxHTML(id) + '<h2>' + esc(plain(p.name)) + '</h2><div class="quiet">' + bits.join(' · ') + '</div>';
     if (info.main && typeof d[info.main] === 'string' && d[info.main] && plain(d[info.main]) !== plain(p.name)) h += text(d[info.main], ui, 'main', 'stmt');
     if (ui && ui.acts) h += ui.acts(id, ui);
+    if (p.type !== 'finding' && p.type !== 'report' && p.type !== 'file') h += figuresHTML(id, ui);   // a finding's and a report's: in their own parts
+    var kf = keptFile(id); if (kf) h += fileRow(kf);
     if (p.type === 'decision') h += decisionHTML(id, d, ui);
     if (p.type === 'finding') h += findingHTML(id, d, ui);
     if (p.type === 'check') h += checkHTML(id, d, ui);
     if (p.type === 'report') h += reportHTML(id, ui);
-    if (p.type === 'file' && p.blob_hash) h += '<figure class="fig"><img src="' + SHELL.figureSrc(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
+    if (p.type === 'file' && p.blob_hash) h += p.kind === 'document' ? fileRow(p) : '<figure class="fig"><img src="' + SHELL.figureSrc(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';   // a source's document: named, to download
     h += otherTexts(id, info, d, ui);
     if (ui && ui.more) h += ui.more(id, ui);
     h += relationsHTML(id, ui);
@@ -590,6 +702,7 @@ var CONTENT = (function () {
     names: names, plain: plain, unhandle: unhandle, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
     sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS, card: card,
     go: go, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML, tagsHTML: tagsHTML,
+    figureHTML: figureHTML, figuresHTML: figuresHTML, bodyFigures: bodyFigures, reportBody: reportBody, keptFile: keptFile, fileLink: fileLink,
     HANDLE: HANDLE, actions: actions, fieldWord: function (f) { return FIELDWORD[f] || String(f || '').replace(/_/g, ' '); }, VALUED: VALUED,
     optionsHTML: optionsHTML };
 })();

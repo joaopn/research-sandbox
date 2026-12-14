@@ -12,7 +12,9 @@
      article(id)          the title's text (the piece's main text, whole), a box of facts at the right, a contents
                           list when there are TOC_AT sections or more, the sections that have something, per type:
                           finding, question, decision, report, scope (the project, a package), check, note, reference,
-                          file, tag (any other type: as a note)
+                          file, tag (any other type: as a note); a piece's figures (its `shows` links) wherever it has
+                          them, a source's kept file (its `keeps` link) as a download (CONTENT.fileLink), a report's
+                          markdown body and own figures as the pane draws them (PANE.reportParts)
      discussion(id)       a finding's checks, then the notes linked with the piece by "led to" (either way) and the
                           notes it rests on; "Nothing here." when there is none
      history(id)          its actions, newest first (CONTENT.actions, the Timeline's lines), CHANGES_WIN at a time:
@@ -204,7 +206,7 @@ var WPAGES = (function () {
       qid ? ['Question', link(qid)] : null, ['Recorded by', who(DB.actor(id))], ['When', esc(C.when(p.made_at))], tagsRow(id)]);
     var secs = [sec('What it covers', d.covers ? txt(d.covers) : ''), sec('Hedge', d.hedge ? txt(d.hedge) : ''),
       sec('To run it again', str(d.rerun) ? '<pre class="code">' + esc(plain(d.rerun)) + '</pre>' : lack('It has no command to run it again.')),
-      sec(PANE.figureCount(id) > 1 ? 'Figures' : 'Figure', PANE.figure(id, UI))];
+      figSec(id)];
     var ro = only(DB.targets(id, 'rests on'));
     secs.push(sec(cap('rests on'), ro.length ? list(win, 'rests', ro) : ''));
     secs = secs.concat(both(win, id, 'contradicts'), both(win, id, 'led to'));
@@ -215,12 +217,15 @@ var WPAGES = (function () {
     return assemble(id, opening(d.statement), box, secs);
   }
 
+  /* a piece's figures, as the pane draws them, in the order they were added */
+  function figSec(id) { return sec(PANE.figureCount(id) > 1 ? 'Figures' : 'Figure', PANE.figure(id, UI)); }
+
   /* ---------- a question ---------- */
   function question(id, win) {
     var p = DB.work(id), d = p.data || {}, ma = DB.findingsOf(id, 'major'), mi = DB.findingsOf(id, 'minor');
     var box = infobox('Question', [['Kind', esc(p.kind)], pkgRow(id), ['Recorded by', whoWhen(DB.actor(id), p.made_at)], ['State', esc(p.state)],
       ['Major findings', ma.length + (ma.length ? ' (' + standings(ma) + ')' : '')], ['Minor findings', String(mi.length)], tagsRow(id)]);
-    var secs = [sec(cap(C.fieldWord('expect')), d.expect ? txt(d.expect) : '')];
+    var secs = [sec(cap(C.fieldWord('expect')), d.expect ? txt(d.expect) : ''), figSec(id)];
     if (ma.length || mi.length) secs.push(sec('Findings', ma.length ? windowed(win, 'major', ma, inPlace, '', '') : lack('No major findings.'),
       mi.length ? [{ title: 'Minor findings', html: list(win, 'minor', mi) }] : []));
     secs = secs.concat(both(win, id, 'led to'));
@@ -249,7 +254,7 @@ var WPAGES = (function () {
     var sid = PANE.sessionOfReport(id), rep = DB.eventsOf(id).filter(function (e) { return e.verb === 'reported'; }).pop();
     var box = infobox('Report', [pkgRow(id), sid && DB.row(sid) ? ['Written by', who(sid)] : null, ['Last reported', rep ? esc(C.when(rep.at)) : 'not yet'], tagsRow(id)]);
     var own = PANE.reportParts(id, UI), same = plain(str(DB.data(id).headline) || DB.name(id)).trim() === plain(DB.name(id)).trim();
-    return { html: box + '<div class="card wrep">' + (same ? '' : own.headline) + own.context + own.body + own.updates + '</div>', sections: 0 };   // its headline is its title
+    return { html: box + '<div class="card wrep">' + (same ? '' : own.headline) + own.context + own.text + own.figures + own.body + own.updates + '</div>', sections: 0 };   // its headline is its title
   }
 
   /* ---------- the project, a package ---------- */
@@ -297,7 +302,7 @@ var WPAGES = (function () {
     var p = DB.work(id), d = p.data || {};
     var box = infobox(cap(p.type), [['Kind', esc(p.kind)], pkgRow(id), ['Recorded by', who(DB.actor(id))], ['When', esc(C.when(p.made_at))],
       str(d.locator) ? [cap(C.fieldWord('locator')), C.names(esc(d.locator), false, UI)] : null, tagsRow(id)]);
-    var secs = both(win, id, 'led to'), ro = only(DB.sources(id, 'rests on'));
+    var kf = C.keptFile(id), secs = [figSec(id), sec('File', kf ? '<p class="kfile">' + C.fileLink(kf) + '</p>' : '')].concat(both(win, id, 'led to')), ro = only(DB.sources(id, 'rests on'));
     secs.push(sec(cap(DB.readsBack('rests on')), ro.length ? list(win, 'restsin', byTime(ro)) : ''));
     return assemble(id, opening(main(id)), box, secs);
   }
@@ -309,7 +314,7 @@ var WPAGES = (function () {
     var box = infobox('File', [['Kind', esc(p.kind)], pkgRow(id), mt ? ['Media type', esc(mt)] : null, typeof d.size === 'number' ? ['Size', esc(C.bytes(d.size))] : null,
       str(d.path) ? ['Path', '<code class="path">' + esc(plain(d.path)) + '</code>'] : null, ['Recorded by', who(DB.actor(id))], tagsRow(id)]);
     var img = '';
-    if (p.blob_hash) img = mt && !IMAGE.test(mt) ? lack('A file of type ' + mt + ', not an image: it is not shown here.') :
+    if (p.blob_hash) img = mt && !IMAGE.test(mt) ? (p.kind === 'document' ? '<p class="kfile">' + C.fileLink(p) + '</p>' : lack('A file of type ' + mt + ', not an image: it is not shown here.')) :
       '<figure class="fig"><img src="' + SHELL.figureSrc(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
     var sh = only(DB.sources(id, 'shows'));
     return assemble(id, opening(d.caption) + img, box, [sec(cap(DB.readsBack('shows')), sh.length ? list(win, 'shows', byTime(sh), function (x) { return ' · ' + standing(x); }) : '')]);

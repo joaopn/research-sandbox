@@ -15,7 +15,9 @@
      any other piece       its card (CONTENT.card), with what the pane adds (more(): a question's findings, a
                            package's current report, packages, sessions and questions, a tag's pieces)
    A session's report: the quiet line (package, kind, state, day); "Waiting in the terminal" with its last message
-   while it waits; the headline; the context; a planning session's packages, each with its current report's headline;
+   while it waits; the headline; the context; the report's body (its markdown, a figure placed where an image line
+   names one the report or a bullet shows: CONTENT.reportBody); the report's own figures the body does not place; a
+   planning session's packages, each with its current report's headline;
    the bullets under their questions (statement, standing, figures); "Not settled"; the questions it raised; the
    report's update lines (CONTENT.updateHTML, from their events); "Left with the session" (its minor findings) and its
    helpers, folded; the door to its record in the Sessions tab, its Open session button (SHELL.openButton, the
@@ -34,14 +36,16 @@
    the report as drawn with every fold open and no action or link of the page in it, its own small stylesheet, no
    script; each figure an image element whose address is a data address of its bytes (figs: {<hash>: {media, b64}},
    read beforehand through the figure read), a figure whose media type is not an image named in words. Every text is
-   escaped, its markdown drawn as in the pane (headings, bold, italic, code, lists; not links, tables, images or
-   HTML: CONTENT.para). PANE.fileName(rid) names the file. PANE.save(rid) reads the figures (not those the record says are no
+   escaped, its markdown drawn as in the pane (headings, bold, italic, code, lists, tables; not links, images but
+   those the report's body places, or HTML: CONTENT.para). PANE.fileName(rid) names the file. PANE.save(rid) reads the
+   figures (the report's own and its bullets', which hold every figure its body can place; not those the record says are no
    image), makes the page and hands it to the browser's download; a figure that cannot be read saves nothing and says
    so under the button, and so does a report that is no longer in the record.
    chainOf(id) is the path line's chain: what holds a thing, top first, and the thing.
    For the Wiki's article of a report and of a finding: reportParts(rid, ui), a report's own parts as the pane draws
-   them ({headline, context, body, updates}: no part of the session's, no button); figure(f, ui), a finding's figures as the pane
-   draws them, in the order they were added; figureCount(f), how many it draws.
+   them ({headline, context, text, figures, body, updates}: text is its markdown body, figures its own figures that
+   text does not place, body its bullets and what is not settled; no part of the session's, no button); figure(f,
+   ui), a piece's figures as the pane draws them, in the order they were added; figureCount(f), how many it draws.
 
    What needs the user: with ui.needs (the Graph's second drawing, needs.js), the pane asks it first for what it reads
    (the lists of the bar's doors, a decision), and a session's report and a package's card add what it gives (their
@@ -107,18 +111,21 @@ var PANE = (function () {
   }
   var IMAGE = /^image\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;   // a media type of an image (type/subtype, as the service sends one)
   function notImage(name, cp, media) { return '<p class="nofig">Figure: ' + esc(name) + cp + ' (a file of type ' + esc(media) + ', not an image: it is not shown here)</p>'; }
-  /* a finding's figures that hold bytes, in the order they were added */
+  /* a piece's figures that hold bytes, in the order they were added */
   function figureRows(f) { return DB.figures(f).map(function (fg) { return DB.work(fg); }).filter(function (fr) { return fr && fr.blob_hash; }); }
-  function figureHTML(f, o) { return figureRows(f).map(function (fr) { return oneFigure(fr, o); }).join(''); }   // every figure of a finding, in order
-  function oneFigure(fr, o) {   // a figure: an image element, its address the figure read (a data address on a saved page)
+  function figureHTML(f, o) { return figureRows(f).map(function (fr) { return oneFigure(fr, o); }).join(''); }   // every figure of a piece, in order
+  /* a figure: an image element, its address the figure read (a data address on a saved page); cap, a caption a
+     report's body wrote for it where it places it, said instead of its own name and caption */
+  function oneFigure(fr, o, cap) {
     var name = plain(fr.name), cp = fr.data && fr.data.caption && plain(fr.data.caption) !== name ? ' · ' + esc(plain(fr.data.caption)) : '';
+    var said = cap ? esc(cap) : esc(name) + cp;   // what its caption says
     var mt = fr.data && typeof fr.data.media_type === 'string' ? fr.data.media_type : '';
     if (mt && !IMAGE.test(mt)) return notImage(name, cp, mt);   // a file the record says is no image: named, in the pane and on a saved page (it is not read)
-    if (!o.page) return '<figure class="fig fig-s"><img src="' + SHELL.figureSrc(fr.blob_hash) + '" alt="' + esc(name) + '" loading="lazy"><figcaption>' + esc(name) + cp + '</figcaption></figure>';
+    if (!o.page) return '<figure class="fig fig-s"><img src="' + SHELL.figureSrc(fr.blob_hash) + '" alt="' + esc(name) + '" loading="lazy"><figcaption>' + said + '</figcaption></figure>';
     var b = o.figs[fr.blob_hash];
     if (!b) throw new Error('the figure "' + name + '" was not read');
     if (!IMAGE.test(b.media)) return notImage(name, cp, b.media);
-    return '<figure class="fig"><img src="' + esc('data:' + b.media + ';base64,' + b.b64) + '" alt="' + esc(name) + '"><figcaption>' + esc(name) + cp + '</figcaption></figure>';
+    return '<figure class="fig"><img src="' + esc('data:' + b.media + ';base64,' + b.b64) + '" alt="' + esc(name) + '"><figcaption>' + said + '</figcaption></figure>';
   }
   function byQuestion(fs) { var order = [], by = {}; fs.forEach(function (f) { var q = DB.questionOf(f) || ''; if (!by[q]) { by[q] = []; order.push(q); } by[q].push(f); }); return { order: order, by: by }; }
   function quietLine(sid, scope, o) {
@@ -160,7 +167,7 @@ var PANE = (function () {
       var others = reportsOf(sid).filter(function (r) { return r !== rid; }).reverse();
       if (others.length && !o.page) h += '<div class="others"><span class="lb">Its other reports</span><span>' + others.map(function (r) { return nm(r, o, 'rn', plain(DB.name(DB.work(r).scope_id)) + ': ' + plain(DB.name(r))); }).join('') + '</span></div>';
       var own = ownParts(rid, o);
-      h += own.headline + own.context;
+      h += own.headline + own.context + own.text + own.figures;
       var packs = planned(sid);
       if (packs.length) h += '<div class="pls">' + packs.map(function (p) {
         var cr = currentReport(p);
@@ -190,11 +197,13 @@ var PANE = (function () {
      not settled), updates (its dated update lines). The rest of a session's report (where the
      session waits, a planning session's packages, its questions, what was left with it, the doors) is the session's. */
   function ownParts(rid, o) {
-    var d = DB.data(rid), body = '', g = byQuestion(bullets(rid));
+    var d = DB.data(rid), body = '', g = byQuestion(bullets(rid)), put = Object.create(null);
+    var text = CONTENT.reportBody(rid, o.ui, 'body', '', function (fr, cap) { put[fr.id] = 1; return oneFigure(fr, o, cap); });
+    var figs = figureRows(rid).filter(function (fr) { return !put[fr.id]; }).map(function (fr) { return oneFigure(fr, o); }).join('');
     g.order.forEach(function (q) { body += '<section class="rq"><h3>' + (q ? nm(q, o) : 'With no question') + '</h3><ul class="bl">' + g.by[q].map(function (f) { return bulletHTML(f, o); }).join('') + '</ul></section>'; });
     if (d.unsure) body += '<section class="rs"><h3>Not settled</h3>' + txt(d.unsure, o, 'unsure') + '</section>';
     var ups = DB.eventsOf(rid).filter(function (e) { return e.verb === 'updated'; });
-    return { headline: '<h1>' + esc(plain(d.headline || DB.name(rid))) + '</h1>', context: txt(d.context, o, 'ctx', 'lead'), body: body,
+    return { headline: '<h1>' + esc(plain(d.headline || DB.name(rid))) + '</h1>', context: txt(d.context, o, 'ctx', 'lead'), text: text, figures: figs, body: body,
       updates: ups.length ? '<section class="rs"><h3>Updates</h3><ul class="upd">' + ups.map(function (e) { return '<li>' + CONTENT.updateHTML(e, o.ui) + '</li>'; }).join('') + '</ul></section>' : '' };
   }
   /* a session that wrote no report: its state, what it was asked, its last message, where it worked, what it recorded */
@@ -314,7 +323,8 @@ var PANE = (function () {
 
   /* ---------- the report saved as a page ---------- */
   /* its own stylesheet: light, plain, readable printed; it loads nothing. A text's markdown (CONTENT.para: headings,
-     lists, code, each of class md) is drawn here as in the pane, its headings below the report's own. */
+     lists, code, tables, a figure its body places, each of class md) is drawn here as in the pane, its headings below
+     the report's own. */
   var PAGE_CSS = 'body{margin:0;background:#fff;color:#1d1f22;font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}' +
     'main{max-width:46em;margin:0 auto;padding:28px 22px 48px}' +
     '.quiet{color:#5e6166;font-size:13px}.who{color:#5e6166;margin:2px 0 0}' +
@@ -336,6 +346,8 @@ var PANE = (function () {
     'ul.md,ol.md{margin:0 0 10px;padding-left:22px}.md li{margin:2px 0}.md li>ul.md,.md li>ol.md{margin:2px 0}.md li>p{margin:4px 0}' +
     'code.md{background:#f3f3f1;border:1px solid #deded9;border-radius:3px;padding:0 3px;font:13px ui-monospace,Menlo,Consolas,monospace}' +
     'pre.md{margin:0 0 10px;padding:8px 11px;background:#f3f3f1;border:1px solid #deded9;border-radius:5px;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}pre.md code{font:inherit}' +
+    '.md.tbl{overflow-x:auto;margin:0 0 10px}table.md{border-collapse:collapse;font-size:14px}table.md th,table.md td{border:1px solid #c9c9c3;padding:3px 9px;text-align:left;vertical-align:top}table.md th{background:#f3f3f1;font-weight:650}table.md .ac{text-align:center}table.md .ar{text-align:right}' +
+    '.mdfig{margin:8px 0 12px}' +
     '@media print{main{max-width:none;padding:0}a{color:inherit}}';
   function page(rid, figs) {
     var sid = sessionOfReport(rid);
@@ -353,10 +365,10 @@ var PANE = (function () {
     var stem = (nmx + ' ' + CONTENT.dayKey(ev ? ev.at : DB.when(rid))).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
     return stem + '.html';
   }
-  /* the figures of a report's bullets: {hash: name} */
+  /* the figures of a report and of its bullets (every figure its body can place, CONTENT.bodyFigures): {hash: name} */
   function figuresOf(rid) {
     var out = {};
-    bullets(rid).forEach(function (f) {
+    [rid].concat(bullets(rid)).forEach(function (f) {
       figureRows(f).forEach(function (fr) {
         var mt = fr.data && typeof fr.data.media_type === 'string' ? fr.data.media_type : '';
         if (!(mt && !IMAGE.test(mt))) out[fr.blob_hash] = plain(fr.name);   // a file the record says is no image is named in words, not read
