@@ -1000,6 +1000,54 @@ async def broker_mcp_wiring_handler(request: web.Request) -> web.Response:
     return web.json_response(body, status=status)
 
 
+# --- Host → Writing styles: the library of writing styles -------------------
+
+async def broker_styles_handler(request: web.Request) -> web.Response:
+    """GET /broker/styles — every writing style, RS's own and the user's, with
+    its text, for the dropdowns and Host → Writing styles. Session-gated read."""
+    status, body = await _relay(request, "style_list")
+    return web.json_response(body, status=status)
+
+
+# verb per action, and the body keys each may carry — the hand-picked leg of
+# the request-field ↔ STYLE_*_WEBUI_FIELDS ↔ app.js payload lockstep.
+_STYLE_ACTIONS = {
+    "save": ("style_set", ("name", "description", "text")),
+    "remove": ("style_remove", ("name",)),
+}
+
+
+def _style_action_handler(action: str):
+    verb, fields = _STYLE_ACTIONS[action]
+
+    async def handler(request: web.Request) -> web.Response:
+        """POST /broker/styles/<action> — origin-checked, session-gated, only
+        the verb's own fields cross. A style whose frame the broker would
+        refuse unread (a broken pipe, read as "broker unreachable") is refused
+        here first with a sentence; the text is the part the user controls."""
+        if not origin_ok(request):
+            return web.Response(status=403, text="origin rejected")
+        s = _broker_session(request)
+        if s is None:
+            return web.json_response(
+                {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        args = {k: body[k] for k in fields if k in body}
+        if _broker_frame_len(verb, args, s["broker_token"]) > BROKER_MAX_REQUEST_BYTES:
+            return web.json_response(
+                {"ok": False, "error": {"kind": "validation", "message":
+                 "this style's text is too long to save from the browser"}},
+                status=200)
+        status, reply = await _relay(request, verb, args)
+        return web.json_response(reply, status=status)
+    return handler
+
+
 # --- the shared Aldine editor (Services → Aldine) ----------------------------
 # Turn on is the build-lane verb `aldine_on` (POST /broker/software/build, in
 # _BUILD_VERBS); the status and Turn off are inline relays. None takes a field.
@@ -2681,6 +2729,7 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       "harness_mode", "doer_model", "checker_model",
                       "pi_doer_model", "pi_doer_thinking",
                       "pi_checker_model", "pi_checker_thinking", "test_policy",
+                      "style",
                       # the ⚙ Extensions status-bar switch (#524)
                       "status_bar",
                       # the ⚙ Agents switch for Claude's links to the
@@ -2807,11 +2856,12 @@ async def broker_box_add_handler(request: web.Request) -> web.Response:
             "setup": body.get("setup"), "branch": body.get("branch"),
             "model": body.get("model"), "effort": body.get("effort"),
             # The box's working mode and doer/checker models (lockstep with
-            # BOX_ADD_WEBUI_FIELDS; dev boxes only, gated in box_add).
+            # BOX_ADD_WEBUI_FIELDS; dev boxes only, gated in box_add), and its
+            # writing style (any box with an agent, gated in box_add too).
             **{f: body.get(f) for f in ("harness_mode", "doer_model", "checker_model",
                                        "pi_doer_model", "pi_doer_thinking",
                                        "pi_checker_model", "pi_checker_thinking",
-                                       "test_policy")},
+                                       "test_policy", "style")},
             # Read-only folders (a list of workspace-relative paths) — raw; the
             # broker request validates the shape, box_add the folders.
             "folders": body.get("folders"),
@@ -2894,7 +2944,8 @@ async def broker_box_settings_handler(request: web.Request) -> web.Response:
     args = {"project": project}
     for k in ("name", "model", "effort", "reset", "harness_mode", "doer_model",
               "checker_model", "pi_doer_model", "pi_doer_thinking",
-              "pi_checker_model", "pi_checker_thinking", "test_policy", "status_bar",
+              "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
+              "status_bar",
               # the box's switch for Claude's links to the Anthropic account
               "block_account_links"):
         if body.get(k) is not None:
@@ -3641,7 +3692,7 @@ async def broker_dev_box_handler(request: web.Request) -> web.Response:
             **{f: body.get(f) for f in ("harness_mode", "doer_model", "checker_model",
                                        "pi_doer_model", "pi_doer_thinking",
                                        "pi_checker_model", "pi_checker_thinking",
-                                       "test_policy")},
+                                       "test_policy", "style")},
             # Share files — RAW like the plain box route's (tri-state; the
             # broker request refuses anything but a bool or absent).
             "share": body.get("share"),
@@ -3719,7 +3770,7 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
             **{f: body.get(f) for f in ("harness_mode", "doer_model", "checker_model",
                                        "pi_doer_model", "pi_doer_thinking",
                                        "pi_checker_model", "pi_checker_thinking",
-                                       "test_policy")},
+                                       "test_policy", "style")},
             # The agent set; an absent key relays as None ⇒ the workflow preset.
             "agents": body.get("agents"),
             # Read-only folders, relative to RS's data folder (the broker gates).
@@ -6381,6 +6432,9 @@ def main() -> None:
     for _action in _MCP_RUN_ACTIONS:
         app.router.add_post(f"/broker/mcp/run/{_action}",
                             _mcp_run_action_handler(_action))
+    app.router.add_get("/broker/styles", broker_styles_handler)
+    for _action in _STYLE_ACTIONS:
+        app.router.add_post(f"/broker/styles/{_action}", _style_action_handler(_action))
     app.router.add_get("/broker/mcp/wiring", broker_mcp_wiring_handler)
     for _action in _MCP_WIRING_ACTIONS:
         app.router.add_post(f"/broker/mcp/{_action}",

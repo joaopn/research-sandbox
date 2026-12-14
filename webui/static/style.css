@@ -3171,6 +3171,41 @@ html.mobile .searchsvc-msg { max-width: 92%; }
 .mcp-wire-cards { margin: 8px 10px 0; }
 .mcp-wire-status { margin: 8px 10px 0; font-size: 12px; color: var(--fg-muted); }
 
+/* The writing style's dropdown (New Project, Add box, the ⚙ windows): the
+   model picker's select look, no wider than its column. */
+.style-switch select {
+    max-width: 100%;
+    padding: 6px 8px;
+    font-size: 13px;
+    background: var(--bg-input);
+    color: var(--fg-base);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+}
+.box-style .style-switch { margin-bottom: 0; }
+/* Host → Writing styles: a row per style (name, actions, description, its
+   origin, its folded text) and the Add/Edit form. Self-scoped classes only. */
+.style-row { flex-wrap: wrap; }
+.style-name { font-weight: 600; color: var(--fg-base); flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.style-actions { display: flex; gap: 6px; }
+.style-meta { flex: 1 0 100%; color: var(--fg-muted); font-size: 12px; overflow-wrap: anywhere; }
+.style-meta:empty { display: none; }
+.style-source { font-style: italic; }
+.style-text-fold { flex: 1 0 100%; font-size: 12px; color: var(--fg-muted); }
+.style-text-fold > summary { cursor: pointer; }
+.style-text {
+    background: var(--bg-input); border: 1px solid var(--border); border-radius: 4px;
+    padding: 8px 10px; margin: 6px 0 0; max-height: 40vh;
+    overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px;
+    color: var(--fg-base); line-height: 1.4;
+}
+/* The Add box window's width (.box-add-card), so a style's text has room;
+   (0,3,0) stays below html.mobile .modal-backdrop .card, so a phone keeps
+   its sheet. */
+.modal-backdrop .card.style-card { width: min(720px, 94vw); max-width: min(720px, 94vw); }
+.style-card .style-text-input { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+
 /* ===================== Mobile shell (html.mobile) ==========================
    Applied by app.js (mobileModeActive: width <= the 768px breakpoint, or the
    Settings Layout override). The desktop layout above is untouched — every
@@ -3390,6 +3425,9 @@ html.mobile .field input, html.mobile .field textarea { font-size: 16px; }
 /* The phone's text size in the Research page's dropdown, as in its fields
    (a smaller one makes a phone zoom the page when it opens). */
 html.mobile .research-select { font-size: 16px; }
+/* The same for the writing style's dropdown and the style form's text. */
+html.mobile .style-switch select,
+html.mobile .style-card .style-text-input { font-size: 16px; }
 
 /* Host pages and the floating boxes' content squeezed to one column. */
 html.mobile .management-view { padding: 12px; }

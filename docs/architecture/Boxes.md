@@ -61,6 +61,7 @@ The box window takes a name (default `box-N`), a type, and the options below. Th
 | Block links to the Anthropic account | On by default: Claude in the box gets no claude.ai connectors, no Remote Control, no Claude in Chrome and no claude.ai artifacts | Claude boxes; changeable later in ⚙ |
 | Working mode | The dev box agent's working mode and Doer/Checker models | Dev boxes with an agent, outside research projects |
 | Test policy | Light (default) or Full, see [Dev lane](Dev-lane.md) | Same as the working mode |
+| Writing style | How the box's agent writes what you read: None (default), one of RS's styles or one of yours from Host → Writing styles, see [Working mode, test policy and writing style](../user-guide/working-mode.md); changeable later in ⚙ | Any box with an agent, outside research projects |
 | MCP tools | The project's allowed MCP servers, through the project's MCP proxy | Not on dev boxes |
 | Editor | A code-server editor tab for the box | — |
 | Browser | Browser image with Playwright and headless Chromium | Not on dev boxes |
@@ -104,7 +105,7 @@ Each box adds a terminal tab (`<box> (CLI)`). It can also add an editor tab, a `
 | Add | Waits until the box has finished booting (clone, setup); a failed boot stops the box and shows its log |
 | Model change in ⚙ | Written into the running box at once |
 | Links to the Anthropic account changed in ⚙ | Written into the running box at once; a stopped box takes it at its next start. While the box is blocked, every start writes the block again |
-| Folders, working mode, test policy or ports changed in ⚙ | The box restarts fresh |
+| Folders, working mode, test policy, writing style or ports changed in ⚙ | The box restarts fresh |
 | Project stop | The boxes stop with it |
 | Project start | Every box runs again from its saved settings (a fresh restart), on the box image Rebuild all last built |
 | Remove | Asks for the master password; deletes the container and the box's folder unless "preserve artifacts" is ticked; files RS cannot delete (such as ones made as root inside the box) stay behind, and the remove warns where they are |

@@ -521,6 +521,8 @@ const state = {
     workingModesError: "",
     testPolicies: null,      // [{id, label, description}] from /broker/test-policies; null = unfetched or failed (testPoliciesError says why)
     testPoliciesError: "",
+    styles: null,            // [{name, label, description, text, shipped}] from /broker/styles; null = unfetched or failed (stylesError says why)
+    stylesError: "",
     modelCatalog: null,     // { efforts, models, defaults, types } from /broker/models; null = unfetched. The webui image has no `models/` (it sits outside the ./webui build context), so this relay is the only source — and every picker pre-selects from its `defaults`, the same ones the verbs fall back to, so browser and CLI cannot diverge.
     activeService: null,     // string | null
     serviceRegistry: null,   // { [serviceId]: spec } from /services
@@ -2611,7 +2613,7 @@ const HOST_PAGES = {
         title: "Host",
         landing: "projects",
         tabs: [["projects", "Projects"], ["software", "Software"],
-               ["ports", "Ports"], ["defaults", "Defaults"]],
+               ["styles", "Writing styles"], ["ports", "Ports"], ["defaults", "Defaults"]],
         get: () => hostActiveTab,
         set: (k) => { hostActiveTab = k; },
     },
@@ -2996,7 +2998,8 @@ function leaveHostView() {
 }
 
 // Host: the projects table (Projects), the software fleet (Software: dists,
-// images, pins), the pass-through ports (Ports) and the installation-wide
+// images, pins), the library of writing styles (Writing styles), the
+// pass-through ports (Ports) and the installation-wide
 // defaults new projects start with (Defaults). The Projects table's read also
 // syncs the rail and re-seeds the background-action watchers; the other tabs
 // do not read the project list for that, so they run the same session hooks
@@ -3008,6 +3011,12 @@ function renderHostInto(view) {
         syncSidebarFromBroker();
         seedLifecycleFromBroker();   // Software seeds its own builds
         return renderSoftwareInto(view);
+    }
+    if (tab === "styles") {
+        syncSidebarFromBroker();
+        seedLifecycleFromBroker();
+        seedSoftwareFromBroker();
+        return renderStylesInto(view);
     }
     if (tab === "ports") {
         // Ports syncs the rail from the project list it reads anyway.
@@ -5231,6 +5240,199 @@ function renderDefaultsInto(view) {
     appendDefaultModelRow(view, plannerRow, "planner", "Planning session model");
     appendDefaultModelRow(view, workRow, "work", "Work session model");
     appendSettingsSection(view);
+}
+
+// Host → Writing styles: the installation's library of writing styles — RS's
+// own (read-only) and the user's (added, edited and deleted here). The page
+// reads GET /broker/styles with the same transport-vs-verb split as every
+// host page; a save or a removal answers with the whole library, which redraws
+// the page and replaces the dropdowns' cached list (stylesTake).
+async function renderStylesInto(view) {
+    view.innerHTML = "";
+    view.appendChild(el("div", { class: "mgmt-loading" }, ["Loading the writing styles…"]));
+    let res;
+    try {
+        res = await fetch("/broker/styles");
+    } catch (e) { return renderMgmtUnavailable(view); }
+    if (res.status === 401) return renderMgmtLogin(view, view.__rsRender || renderStylesInto);
+    if (res.status === 403) return renderMgmtRejected(view);
+    if (res.status === 503) return renderMgmtUnavailable(view);
+    let body;
+    try { body = await res.json(); } catch (e) { return renderMgmtUnavailable(view); }
+    if (!res.ok || !body.ok || !body.result) {
+        return renderMgmtVerbError(view, body, renderStylesInto);
+    }
+    stylesTake(body.result);
+    renderStylesScreen(view, body.result);
+}
+
+// The line naming where one of RS's carried styles comes from: the first line
+// of its text when that line says so.
+const STYLE_SOURCE_PREFIX = "Source:";
+function styleSourceLine(text) {
+    const first = String(text || "").split("\n", 1)[0].trim();
+    return first.startsWith(STYLE_SOURCE_PREFIX) ? first : "";
+}
+
+// A style's text, folded until opened, read-only (None has none to open).
+function styleTextFold(text) {
+    if (!text) return null;
+    return el("details", { class: "style-text-fold" }, [
+        el("summary", {}, ["Text"]),
+        el("pre", { class: "style-text" }, [text]),
+    ]);
+}
+
+function renderStylesScreen(view, result) {
+    view.innerHTML = "";
+    const styles = Array.isArray(result.styles) ? result.styles : [];
+    const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
+    refresh.onclick = () => rerenderView(view);
+    const addBtn = el("button", { class: "btn-small" }, ["Add a style"]);
+    addBtn.onclick = () => styleDialog(view, null);
+    view.appendChild(el("div", { class: "mgmt-header" }, [
+        el("div", { class: "mgmt-toolbar" }, [refresh, addBtn]),
+    ]));
+    view.appendChild(el("div", { class: "hint" }, [
+        "A writing style sets how an agent writes what you read. A project or a box "
+        + "picks one in its settings; a change to a style's text reaches each project "
+        + "and box at its next start."]));
+
+    const shipped = el("div", { class: "mgmt-infra" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["RS's styles"])]);
+    for (const s of styles.filter((x) => x && x.shipped)) {
+        const source = styleSourceLine(s.text);
+        shipped.appendChild(el("div", { class: "mgmt-row mgmt-infra-row style-row" }, [
+            el("span", { class: "style-name" }, [s.label || s.name]),
+            el("div", { class: "style-meta" }, [s.description || ""]),
+            source ? el("div", { class: "style-meta style-source" }, [source]) : null,
+            styleTextFold(s.text),
+        ]));
+    }
+    view.appendChild(shipped);
+
+    const own = el("div", { class: "mgmt-infra" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["Your styles"])]);
+    // A damaged style of the user's: the library's own sentence (it names the
+    // style and what to do); the style is not in the list, and Add a style
+    // under its name replaces the damaged file.
+    if (result.error) {
+        own.appendChild(el("div", { class: "mcp-list-error" }, [
+            el("div", { class: "error" }, [String(result.error)])]));
+    }
+    const mine = styles.filter((x) => x && !x.shipped);
+    if (!mine.length && !result.error) {
+        own.appendChild(el("div", { class: "mgmt-settings-hint" }, [
+            "You have no styles of your own yet."]));
+    }
+    for (const s of mine) {
+        const edit = el("button", { class: "btn-small" }, ["Edit"]);
+        edit.onclick = () => styleDialog(view, s);
+        const del = el("button", { class: "btn-small" }, ["Delete"]);
+        del.onclick = () => styleDeleteDialog(view, s.name);
+        own.appendChild(el("div", { class: "mgmt-row mgmt-infra-row style-row" }, [
+            el("span", { class: "style-name" }, [s.name]),
+            el("span", { class: "style-actions" }, [edit, del]),
+            el("div", { class: "style-meta" }, [s.description || ""]),
+            styleTextFold(s.text),
+        ]));
+    }
+    view.appendChild(own);
+}
+
+// After a save or a removal: the answer is the whole library. It replaces the
+// cached list, and redraws the page when the page is still on screen.
+function stylesAnswered(view, result) {
+    stylesTake(result);
+    if (view.isConnected && state.hostPage === "host" && hostActiveTab === "styles") {
+        renderStylesScreen(view, result);
+    }
+}
+
+// Add a style (existing null) or edit one of the user's (its name fixed). A
+// refusal is shown in the form as the server wrote it.
+function styleDialog(view, existing) {
+    if (document.querySelector(".modal-backdrop")) return null;
+    const backdrop = el("div", { class: "modal-backdrop" });
+    const errEl = el("div", { class: "error" });
+    const nameI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
+                                placeholder: "lab-notes" });
+    const descI = el("input", { type: "text", autocomplete: "off" });
+    const textT = el("textarea", { rows: "12", autocomplete: "off", class: "style-text-input" });
+    if (existing) {
+        nameI.value = existing.name; nameI.disabled = true;
+        descI.value = existing.description || "";
+        textT.value = existing.text || "";
+    }
+    const cancel = el("button", { class: "btn btn-secondary" }, ["Cancel"]);
+    cancel.onclick = () => backdrop.remove();
+    const go = el("button", { class: "btn" }, ["Save"]);
+    go.onclick = async () => {
+        errEl.textContent = "";
+        go.disabled = true; cancel.disabled = true;
+        const { status, body } = await mcpPost("/broker/styles/save", {
+            name: nameI.value.trim(), description: descI.value.trim(), text: textT.value,
+        });
+        const redirect = mgmtStatusRedirect(view, status, view.__rsRender || renderStylesInto);
+        if (redirect) { backdrop.remove(); return redirect(); }
+        if (status !== 200 || !body.ok || !body.result) {
+            go.disabled = false; cancel.disabled = false;
+            errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
+            return;
+        }
+        backdrop.remove();
+        stylesAnswered(view, body.result);
+    };
+    backdrop.appendChild(el("div", { class: "card style-card" }, [
+        el("h2", {}, [existing ? "Edit " + existing.name : "Add a style"]),
+        el("div", { class: "field" }, [el("label", {}, ["Name"]), nameI]),
+        existing ? null : el("div", { class: "hint" }, [
+            "Lowercase words joined by hyphens, as in lab-notes."]),
+        el("div", { class: "field" }, [el("label", {}, ["Description"]), descI]),
+        el("div", { class: "hint" }, ["One line, shown under the style where it is picked."]),
+        el("div", { class: "field" }, [el("label", {}, ["Text"]), textT]),
+        el("div", { class: "hint" }, [
+            "The instructions the agent will follow when writing to you."]),
+        el("div", { class: "btn-row" }, [cancel, go]),
+        errEl,
+    ]));
+    document.body.appendChild(backdrop);
+    (existing ? descI : nameI).focus();
+    return backdrop;
+}
+
+// Delete one of the user's styles, after a confirmation. A refusal (the style
+// is in use) is shown in the box as the server wrote it.
+function styleDeleteDialog(view, name) {
+    if (document.querySelector(".modal-backdrop")) return null;
+    const backdrop = el("div", { class: "modal-backdrop" });
+    const errEl = el("div", { class: "error" });
+    const cancel = el("button", { class: "btn btn-secondary" }, ["Cancel"]);
+    cancel.onclick = () => backdrop.remove();
+    const go = el("button", { class: "btn" }, ["Delete"]);
+    go.onclick = async () => {
+        errEl.textContent = "";
+        go.disabled = true; cancel.disabled = true;
+        const { status, body } = await mcpPost("/broker/styles/remove", { name });
+        const redirect = mgmtStatusRedirect(view, status, view.__rsRender || renderStylesInto);
+        if (redirect) { backdrop.remove(); return redirect(); }
+        if (status !== 200 || !body.ok || !body.result) {
+            go.disabled = false; cancel.disabled = false;
+            errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
+            return;
+        }
+        backdrop.remove();
+        stylesAnswered(view, body.result);
+    };
+    backdrop.appendChild(el("div", { class: "card" }, [
+        el("h2", {}, ["Delete " + name]),
+        el("p", {}, ["The style is deleted from this installation. A style a project " +
+                     "or a box is set to cannot be deleted."]),
+        el("div", { class: "btn-row" }, [cancel, go]),
+        errEl,
+    ]));
+    document.body.appendChild(backdrop);
+    return backdrop;
 }
 
 // Services → Aldine: the shared LaTeX editor itself, like Services → Gitea —
@@ -15410,6 +15612,113 @@ function testPolicyCreateField(out, sw) {
     return out;
 }
 
+// The writing style — every project that receives RS's working-mode files and
+// every box with an agent in one: how an agent writes what you read. The
+// styles are the installation's library, read through GET /broker/styles: RS's
+// own first (None first), then the user's (`shipped` false), each with its
+// name, label, description and text. Its own read, apart from the catalogs,
+// so it fails alone. A change on Host → Writing styles replaces the cached
+// list (stylesTake), so the next dropdown drawn has it.
+async function ensureStyles() {
+    if (state.styles) return state.styles;
+    const failed = "The writing styles could not be loaded.";
+    try {
+        const res = await fetch("/broker/styles");
+        const body = await res.json().catch(() => null);
+        if (res.ok && body && body.ok && body.result && Array.isArray(body.result.styles)) {
+            stylesTake(body.result);
+            return state.styles;
+        }
+        // The library's own refusal says what is wrong; anything else (a
+        // broker that predates the read, a transport failure) is one plain line.
+        state.stylesError = body && body.ok === false && body.error
+            && body.error.kind === "validation" && body.error.message
+            ? body.error.message : failed;
+    } catch (e) {
+        state.stylesError = failed;
+    }
+    return null;
+}
+
+// Keep a library payload ({styles, error}) as the cached list: the read's, or
+// the one a save or a removal answers with.
+function stylesTake(result) {
+    const list = result && Array.isArray(result.styles) ? result.styles : [];
+    state.styles = list.filter((s) => s && typeof s.name === "string" && s.name);
+    state.stylesError = "";
+}
+
+// The style a project or a box has when none is set. It is never sent: a
+// create leaves the style unset, and a ⚙ change back to it is a reset.
+const STYLE_DEFAULT = "none";
+
+// One style's library entry (null for a style the library does not list).
+function styleSpec(name) {
+    return (state.styles || []).find((s) => s.name === name) || null;
+}
+
+// The dropdown: RS's styles, then the user's under "Your styles", and under it
+// the selected style's description. onChange (optional) runs after every
+// change and once at build. `initial` (the ⚙ boxes: the recorded style) is
+// selected; a recorded style the library does not list gets its own option,
+// never None, so an unrelated save can never reset it. Without the library
+// there is no dropdown: the hint says why and what follows (a create surface
+// starts with no style; a ⚙ box keeps the recorded one), and value() keeps
+// that style, so nothing about it is sent.
+function styleSwitch(onChange, initial) {
+    const creating = initial === undefined;
+    const keep = initial || STYLE_DEFAULT;
+    const list = state.styles || [];
+    if (!list.length) {
+        const node = el("div", { class: "field style-switch" }, [
+            el("label", {}, ["Writing style"]),
+            el("div", { class: "hint" }, [
+                (state.stylesError || "The writing styles could not be loaded.") +
+                (creating ? " New sessions start with no writing style."
+                          : " The writing style stays as it is."),
+            ]),
+        ]);
+        if (onChange) onChange(keep);
+        return { node, value: () => keep };
+    }
+    // name → description, a Map: a style's name is the user's text.
+    const descs = new Map();
+    const option = (s) => {
+        descs.set(s.name, s.description || "");
+        return el("option", { value: s.name }, [s.label || s.name]);
+    };
+    const select = el("select", { "aria-label": "Writing style" },
+                      list.filter((s) => s.shipped).map(option));
+    const own = list.filter((s) => !s.shipped);
+    if (own.length) select.appendChild(el("optgroup", { label: "Your styles" }, own.map(option)));
+    if (!descs.has(keep)) {
+        select.appendChild(option({ name: keep, description:
+            "A writing style this RS does not list; it is kept until you pick another." }));
+    }
+    select.value = keep;
+    const hint = el("div", { class: "hint" });
+    const sync = () => {
+        hint.textContent = descs.get(select.value) || "";
+        if (onChange) onChange(select.value);
+    };
+    select.onchange = sync;
+    const node = el("div", { class: "field style-switch" }, [
+        el("label", {}, ["Writing style"]),
+        select,
+        hint,
+    ]);
+    sync();
+    return { node, value: () => select.value };
+}
+
+// What a create surface sends for the writing style: nothing for None (a new
+// project or box with no style set has none), the chosen name otherwise.
+function styleCreateField(out, sw) {
+    const style = sw ? sw.value() : STYLE_DEFAULT;
+    if (style !== STYLE_DEFAULT) out.style = style;
+    return out;
+}
+
 // What the Doer/Checker rows' hint says about the roles the chosen mode uses.
 function harnessRolesHint(roles) {
     const doer = roles.includes("doer"), checker = roles.includes("checker");
@@ -15988,6 +16297,10 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // The test policy sits directly under the working mode, on the same
     // workflows (the hero's right column).
     const policySwitch = isDev ? testPolicySwitch(null) : null;
+    // The writing style, on every workflow whose project gets RS's
+    // working-mode files (the Docker-in-Docker sandbox type, dev included):
+    // in the dev hero under the test policy, else the first row of Settings.
+    const styleSw = boxCapable ? styleSwitch(null) : null;
     if (harnessClaude) claudePanel.appendChild(harnessClaude.node);
     if (harnessPi) piPanel.appendChild(harnessPi.node);
     // Claude's links to the operator's Anthropic account (claude.ai connectors,
@@ -16128,6 +16441,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         }
         // The test policy: sent only when it is not Light (DEV_PROJECT_WEBUI_FIELDS).
         testPolicyCreateField(out, policySwitch);
+        // The writing style: sent only when it is not None (CREATE_WEBUI_FIELDS
+        // and DEV_PROJECT_WEBUI_FIELDS).
+        styleCreateField(out, styleSw);
         return out;
     };
     const repoI = el("input", { type: "text", autocomplete: "off",
@@ -16339,7 +16655,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const egressField = el("div", { class: "field" }, [el("label", {}, ["Egress"]), egressS]);
     // The agent badges beside the project name (a <span> caption, since a
     // <label> in a .field is forced block and uppercase), with the agents'
-    // hint under them; and one folded Settings box holding egress, the worker
+    // hint under them; and one folded Settings box holding the writing style
+    // (outside dev, whose hero carries it), egress, the worker
     // presets (a workflow with a worker layer), the clone group and the shared
     // folders. Folding only hides: the payload reads the same controls.
     const agentsField = el("div", { class: "field" }, [
@@ -16363,6 +16680,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     if (importS) fillImportChoices(importS);
     const importPicked = () => !!(importS && importS.value);
     const settingsBox = collapsibleBox("Settings", [
+        ...(styleSw && !isDev ? [styleSw.node] : []),
         egressField,
         ...(hasWorkerLayer ? [enableField] : []),
         ...(showClone ? [cloneToggle, cloneGroup] : []),
@@ -16404,7 +16722,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     } else if (isDev) {
         heroContent = el("div", { class: "create-dev-hero" }, [
             devGroup,
-            el("div", { class: "create-dev-switches" }, [harnessSwitch.node, policySwitch.node]),
+            el("div", { class: "create-dev-switches" },
+               [harnessSwitch.node, policySwitch.node, styleSw ? styleSw.node : null]),
         ]);
     }
 
@@ -16738,6 +17057,7 @@ async function renderWorkflowsInto(view) {
     await ensureModelCatalog();
     await ensureWorkingModes();
     await ensureTestPolicies();
+    await ensureStyles();
     renderWorkflowsScreen(view, body.result);
 }
 
@@ -17139,6 +17459,7 @@ async function mgmtBoxAddDialog(project) {
     const boxCat = await ensureModelCatalog();
     await ensureWorkingModes();
     await ensureTestPolicies();
+    await ensureStyles();
     const boxModelP = boxCat
         ? modelPicker(boxCat, "box", "Agent",
                       "The model this box's agent runs on.", {})
@@ -17260,7 +17581,15 @@ async function mgmtBoxAddDialog(project) {
     const syncBoxHarness = () => {
         boxHarnessGroup.style.display = boxHarnessOn() ? "" : "none";
         syncBoxHarnessRows(boxHarnessSwitch.value());
+        boxStyleGroup.style.display = boxStyleOn() ? "" : "none";
     };
+    // The writing style: any box with an agent outside a research project,
+    // whatever its type (a research project gets no working-mode files).
+    // Hidden with the agent like the rest; the payloads read the same predicate.
+    const boxStyleSwitch = styleSwitch(null);
+    const boxStyleGroup = el("div", { class: "box-opt-group box-style" }, [boxStyleSwitch.node]);
+    const boxStyleOn = () => !!agentS.value && agentS.value !== "none"
+        && projectFlavor !== "research";
     function markAgent() {
         for (const { value, card } of agentCardEls) {
             card.classList.toggle("selected", value === agentS.value);
@@ -17669,6 +17998,7 @@ async function mgmtBoxAddDialog(project) {
                 ]),
                 boxLinksGroup,
                 boxHarnessGroup,
+                boxStyleGroup,
                 el("div", { class: "box-opt-group" }, [
                     el("div", { class: "box-opt-caption" }, ["MCP tools"]),
                     mcpList,
@@ -17784,6 +18114,9 @@ async function mgmtBoxAddDialog(project) {
                     // The test policy: sent only when it is not Light.
                     testPolicyCreateField(payload, boxPolicySwitch);
                 }
+                // The writing style, where its dropdown shows; not when None
+                // (lockstep: DEV_BOX_WEBUI_FIELDS).
+                if (boxStyleOn()) styleCreateField(payload, boxStyleSwitch);
                 return fetch(`/broker/project/${encodeURIComponent(project)}/dev-box`, {
                     method: "POST", headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(payload),
@@ -17825,6 +18158,9 @@ async function mgmtBoxAddDialog(project) {
                 if (v.model) payload.model = v.model;
                 if (v.effort) payload.effort = v.effort;
             }
+            // The writing style, where its dropdown shows; not when None
+            // (lockstep: BOX_ADD_WEBUI_FIELDS).
+            if (boxStyleOn()) styleCreateField(payload, boxStyleSwitch);
             if (selectedPreset.clone) {
                 const repo = repoI.value.trim(), ref = refI.value.trim(),
                     setup = setupT.value.trim();
@@ -20629,6 +20965,7 @@ function appendAgentsBox(box, project, enabled) {
         const cat = await ensureModelCatalog();
         await ensureWorkingModes();
         await ensureTestPolicies();
+        await ensureStyles();
         // What can be added: the host's pulled agents (the create form's read).
         let staged = [];
         if (d.kind === "dind") {
@@ -20911,11 +21248,14 @@ function agentsBoxContent(name, d, cat, staged) {
     sync();
     // The test policy, directly under the working mode, on the same projects.
     const tp = d.dev ? testPolicySwitch(null, harness.test_policy || TEST_POLICY_DEFAULT) : null;
+    // The writing style, on every project that gets RS's working-mode files
+    // (Docker-in-Docker, not research): under the test policy where it shows.
+    const st = isDind ? styleSwitch(null, harness.style || STYLE_DEFAULT) : null;
     // ---- Apply ----
     const apply = el("button", { class: "btn btn-secondary" }, ["Apply"]);
     const applyMsg = el("div", { class: "config-empty" });
     apply.onclick = () => { applyMsg.textContent = agentsBoxApply(name, d, {
-        on, local, isDind, isResearch, harness, sw, tp, claudeRows, piRows, researchPickers,
+        on, local, isDind, isResearch, harness, sw, tp, st, claudeRows, piRows, researchPickers,
         refereePicker, helperPickers,
         piReferee: piRefereeNode ? { model: () => piRefereeModelI.value.trim(),
                                      thinking: () => piRefereeThinkS.value,
@@ -20947,6 +21287,7 @@ function agentsBoxContent(name, d, cat, staged) {
             : null,
         sw ? sw.node : null,
         tp ? tp.node : null,
+        st ? st.node : null,
         tabsRow,
         panelsWrap,
         d.running ? null : el("div", { class: "hint" }, [
@@ -21009,11 +21350,11 @@ function accountLinksRow(name, al, running) {
 
 // The ⚙ Box agents section (I33 slice 3, the box half): a box's agent
 // settings after it was added — a Claude box's model and effort (any project),
-// and a dev box's working mode, test policy and Doer/Checker models (outside
-// research projects). Same data as the Agents box (its one read); same inline
-// save as ⚙ Box folders. A model change is written into the running box at
-// once; a working-mode or test-policy change restarts the box fresh; a stopped
-// box takes either when it next starts.
+// a dev box's working mode, test policy and Doer/Checker models, and any box's
+// writing style (both outside research projects). Same data as the Agents box
+// (its one read); same inline save as ⚙ Box folders. A model change is written
+// into the running box at once; a working-mode, test-policy or writing-style
+// change restarts the box fresh; a stopped box takes either when it next starts.
 function boxAgentsSection(name, d, cat) {
     const state = d.boxes_state;
     // No boxes to speak of: a project without Docker-in-Docker ("none"), or a
@@ -21038,8 +21379,11 @@ function boxAgentsSection(name, d, cat) {
             ["Couldn't read the project's boxes."]));
         return section;
     }
+    // Every box listed has an agent; outside a research project each takes a
+    // writing style, whatever its type.
+    const styleOn = d.kind === "dind";
     const boxes = (Array.isArray(d.boxes) ? d.boxes : [])
-        .filter((b) => b.agent === "claude" || b.mode_editable);
+        .filter((b) => b.agent === "claude" || b.mode_editable || styleOn);
     if (!boxes.length) return null;
     const sel = el("select", {}, boxes.map((b) =>
         el("option", { value: b.name }, [b.name + " (" + (AGENTS_BOX_LABELS[b.agent] || b.agent) +
@@ -21051,7 +21395,7 @@ function boxAgentsSection(name, d, cat) {
     let cur = null;
     const draw = () => {
         const b = boxes.find((x) => x.name === sel.value) || boxes[0];
-        cur = boxAgentsRows(b, cat, () => { what.textContent = boxAgentsWhat(b, cur); });
+        cur = boxAgentsRows(b, cat, () => { what.textContent = boxAgentsWhat(b, cur); }, styleOn);
         rowsWrap.replaceChildren(cur.node);
         what.textContent = boxAgentsWhat(b, cur);
         status.replaceChildren();
@@ -21108,7 +21452,8 @@ function boxAgentsSection(name, d, cat) {
         rowsWrap, what, status,
         el("div", { class: "config-hint" }, [
             "A box starts from a fresh home whenever it is restarted fresh — at every " +
-            "project start, and when a working-mode, test-policy, folder or port change restarts it — " +
+            "project start, and when a working-mode, test-policy, writing-style, folder or port " +
+            "change restarts it — " +
             "so a model picked inside the box with /model lasts until then — unless " +
             "you save it here, which keeps what this section shows."]),
         // One row per Claude box (the read carries it only there).
@@ -21210,10 +21555,11 @@ function boxAccountLinksRow(name, b) {
 
 // One box's controls: Claude's model + effort (a Claude box), the working-mode
 // switch, the test-policy switch and the Doer/Checker rows (a dev box outside
-// research).
-function boxAgentsRows(b, cat, onChange) {
+// research), and the writing style (`styleOn`: any box outside research).
+function boxAgentsRows(b, cat, onChange, styleOn) {
     const parts = [];
-    let modelI = null, effortS = null, sw = null, tp = null, claudeRows = null, piRows = null;
+    let modelI = null, effortS = null, sw = null, tp = null, st = null;
+    let claudeRows = null, piRows = null;
     if (b.agent === "claude") {
         const init = b.claude || { model: "", effort: "" };
         const listId = "box-agents-models-" + (++agentsBoxSeq);
@@ -21271,12 +21617,19 @@ function boxAgentsRows(b, cat, onChange) {
         parts.push(sw.node, tp.node, rows ? rows.node : null);
         syncRows();
     }
+    if (styleOn) {
+        // The writing style re-runs the box too, so the line under the
+        // controls follows it.
+        st = styleSwitch(() => onChange(), (b.harness || {}).style || STYLE_DEFAULT);
+        parts.push(st.node);
+    }
     return {
         node: el("div", { class: "box-agents-rows" }, parts.filter((n) => n)),
         model: () => (modelI ? modelI.value.trim() : null),
         effort: () => (effortS ? effortS.value : null),
         mode: () => (sw ? sw.value() : null),
         policy: () => (tp ? tp.value() : null),
+        style: () => (st ? st.value() : null),
         rowsFields: () => (sw && harnessModeRoles(sw.value()).length
             ? Object.assign({}, claudeRows ? claudeRows.fields() : {}, piRows ? piRows.fields() : {})
             : {}),
@@ -21309,13 +21662,13 @@ function boxAgentsPayload(b, cur) {
         if (ec && !mc && m) payload.model = m;
         if (mc || ec) next.claude = Object.assign({}, claudeInit, { model: m, effort: cur.effort() });
     }
+    const h = b.harness || {};
+    const nh = Object.assign({}, h);
     if (cur.mode() !== null) {
         const bad = cur.piInvalid();
         if (bad) return { error: bad };
-        const h = b.harness || {};
         const was = h.harness_mode || "none";
         const mode = cur.mode();
-        const nh = Object.assign({}, h);
         if (mode !== was) {
             modeChanged = true;
             if (mode === "none") { reset.push("harness_mode"); delete nh.harness_mode; }
@@ -21338,8 +21691,16 @@ function boxAgentsPayload(b, cur) {
             if (policy === TEST_POLICY_DEFAULT) { reset.push("test_policy"); delete nh.test_policy; }
             else { payload.test_policy = policy; nh.test_policy = policy; }
         }
-        if (modeChanged) next.harness = nh;
     }
+    // The writing style re-runs the box like the mode does: the chosen name
+    // when it changed, a change back to None as a reset.
+    const style = cur.style();
+    if (style !== null && style !== (h.style || STYLE_DEFAULT)) {
+        modeChanged = true;
+        if (style === STYLE_DEFAULT) { reset.push("style"); delete nh.style; }
+        else { payload.style = style; nh.style = style; }
+    }
+    if (modeChanged) next.harness = nh;
     if (reset.length) payload.reset = reset;
     const changed = Object.keys(payload).length > 0;
     return { payload, changed, modeChanged, next };
@@ -21451,6 +21812,20 @@ function agentsBoxApply(name, d, f) {
             if (policy === TEST_POLICY_DEFAULT) reset.push("test_policy"); else payload.test_policy = policy;
             const spec = testPolicySpec(policy);
             lines.push(`Test policy: ${spec ? spec.label : policy}.`);
+        }
+    }
+    // The writing style, like the test policy: the chosen name when it
+    // changed, a change back to None as a reset. Without the library the
+    // dropdown keeps the recorded style, so nothing is sent.
+    let styleChanged = false;
+    if (f.st) {
+        const style = f.st.value();
+        const was = f.harness.style || STYLE_DEFAULT;
+        if (style !== was) {
+            styleChanged = true;
+            if (style === STYLE_DEFAULT) reset.push("style"); else payload.style = style;
+            const spec = styleSpec(style);
+            lines.push(`Writing style: ${spec ? spec.label || spec.name : style}.`);
         }
     }
     f.researchPickers.forEach(([ct, p]) => {
@@ -21581,6 +21956,7 @@ function agentsBoxApply(name, d, f) {
                       "keeps them until it is restarted (switch the working mode in a running " +
                       "session with /rs-mode, or /skill:rs-mode in pi" +
                       (policyChanged ? ", and the test policy with /rs-test, or /skill:rs-test in pi" : "") +
+                      (styleChanged ? ", and the writing style with /rs-style, or /skill:rs-style in pi" : "") +
                       ")."
                     : "The project is stopped: the change is saved and applied at its next " +
                       "start; nothing is started.",

@@ -43,6 +43,10 @@ The two are independent: the test policy holds in every working mode, `none` inc
 
 A style sets how the agent writes your replies, reports, write-ups and notes. It never changes its reasoning, its code, or text whose shape something else prescribes, such as a commit message, an issue template or a file format. It reaches the session you talk to and, in a researcher or lab project, the analyst, whose write-ups and record entries you read directly; the other helpers write as before. The project's own instructions win over the style. The four carried styles are the sources' own texts, with a few parts RS does not use cut out; each one opens with its source and what RS removed.
 
+In the browser the style is a dropdown labelled Writing style: in the New Project window (beside the working mode and the test policy for a dev project, first in the folded Settings box for the other workflows), in the project's ⚙ window, and, for a box with an agent, in the Add box window and the box's ⚙ settings. New projects and boxes start on None.
+
+Your own styles live under Host → Writing styles, one library for the whole installation: add a style with a name, a one-line description and its text, edit or delete it there, and read RS's styles beside it. Each of yours appears in every dropdown under Your styles. A change to a style's text reaches each project and box that uses it at its next start. A style a project or a box is set to cannot be deleted; change their writing style first. A project whose style was removed some other way, such as its file deleted by hand, refuses to start until you choose another style in its ⚙ window or add that style again under Host → Writing styles.
+
 The setting is what every new session starts with. Inside a running session, switch that session only:
 
 | | Claude Code | pi |
@@ -51,8 +55,8 @@ The setting is what every new session starts with. Inside a running session, swi
 | Test policy | `/rs-test <policy>` | `/skill:rs-test <policy>` |
 | Writing style | `/rs-style <style>` | `/skill:rs-style <style>` |
 
-`/rs-mode` also takes the mode's code (`/rs-mode 2b`). A project's change in the ⚙ panel needs no restart and reaches new sessions; a dev box restarts when its working mode or test policy changes.
+`/rs-mode` also takes the mode's code (`/rs-mode 2b`). A project's change in the ⚙ panel needs no restart and reaches new sessions; a box restarts when its working mode, test policy or writing style changes.
 
-From the command line, `project create` and `project update` take `--harness-mode <mode>`, `--test-policy <policy>` and `--style <style>`; a box takes its writing style in its settings the same way as its test policy.
+From the command line too, `project create` and `project update` take `--harness-mode <mode>`, `--test-policy <policy>` and `--style <style>`; a box takes its writing style in its settings the same way as its test policy.
 
 An analyst launched after a `/rs-style` switch still writes in the project's style: the switch changes the session you talk to, not the helpers it launches.
