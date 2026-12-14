@@ -21735,22 +21735,33 @@ function appendProjectSection(box, project, stopped, agentsRead) {
         btn, el("div", { class: "config-action-text" }, [what]),
     ]));
     if (runsHere && agentsRead) section.appendChild(projectEgressRow(name, agentsRead));
-    // Save for offline: a lab project only (its record says `tracking: true`, the
-    // server's own rule, read from the window's one read of the project's agents),
-    // running or stopped. Its place is kept here and filled once the read lands.
+    // Save for offline, running or stopped: a lab project (its record says
+    // `tracking: true`, the server's own rule, read from the window's one read of
+    // the project's agents) saves its Research page; a researcher or a companion
+    // (the workflow the rail's badge read for it) saves its pages. Its place is
+    // kept here and filled once the read lands.
     if (runsHere && agentsRead) {
         const slot = el("div");   // empty (no room taken) until it is filled
         section.appendChild(slot);
         agentsRead.then(({ res, b }) => {
-            if (!b || !res || !res.ok || !b.ok || !b.result || b.result.tracking !== true) return;
+            const lab = !!(b && res && res.ok && b.ok && b.result && b.result.tracking === true);
+            const pages = !lab && OFFLINE_PAGE_WORKFLOWS.has(railWorkflowLabels.get(name));
+            if (!lab && !pages) return;
             const save = el("button", { class: "btn-small" }, ["Save for offline"]);
-            const line = el("div", { class: "config-action-text" }, [
-                "Downloads one file holding the project's Research page as it is now — "
-                + "its graph, wiki, reports with their figures, timeline and table — that "
-                + "opens in any browser with no network and without RS. Read-only; the "
-                + "sessions' chats are not included. Anyone holding the file can read it."]);
+            const line = el("div", { class: "config-action-text" }, [lab
+                ? "Downloads one file holding the project's Research page as it is now — "
+                  + "its graph, wiki, reports with their figures, timeline and table — that "
+                  + "opens in any browser with no network and without RS. Read-only; the "
+                  + "sessions' chats are not included. Anyone holding the file can read it."
+                : "Downloads one file holding the project's pages as they are now — the "
+                  + "front page, the results, the claims waiting for you, the logbook and "
+                  + "the analyses' pages, with their pictures — that opens in any browser "
+                  + "with no network and without RS. Read-only; other files the pages link "
+                  + "to (data, notebooks, scripts) are named with their size, not included. "
+                  + "Anyone holding the file can read it."]);
             const said = el("div", { class: "config-action-text", hidden: true });
-            save.onclick = () => saveProjectOffline(name, stopped, save, said);
+            // Only a stopped lab project's record needs its reader first.
+            save.onclick = () => saveProjectOffline(name, stopped && lab, save, said);
             slot.className = "config-action";
             slot.replaceChildren(save, line, said);
         });
@@ -21778,18 +21789,22 @@ function appendProjectSection(box, project, stopped, agentsRead) {
 
 // ⚙ → Project → Save for offline: build the project's offline copy on the
 // server (GET /broker/offline/<project>) and save it with the server's file
-// name. A stopped project's record is read by its reader, asked for first as
-// Services → Research asks for it (POST /broker/research/reader). `said` is
-// the line under the button: the busy state while the copy is built, then
-// what happened. The button stays disabled while it runs.
+// name. A stopped lab project's record is read by its reader, asked for first
+// as Services → Research asks for it (POST /broker/research/reader): its
+// caller passes `needsReader`; a researcher's or a companion's copy is read
+// from the project's folder and needs none. `said` is the line under the
+// button: the busy state while the copy is built, then what happened. The
+// button stays disabled while it runs.
+// The workflows whose pages are saved (the server's OFFLINE_PAGE_WORKFLOWS).
+const OFFLINE_PAGE_WORKFLOWS = new Set(["researcher", "companion"]);
 const OFFLINE_SIGNED_OUT = "Not saved: your Management sign-in has ended — sign in again under Host, then press again.";
 const OFFLINE_UNREACHABLE = "Not saved: the web UI could not be reached. Try again in a moment.";
-async function saveProjectOffline(name, stopped, btn, said) {
+async function saveProjectOffline(name, needsReader, btn, said) {
     const say = (text) => { said.textContent = text; said.hidden = !text; };
     btn.disabled = true;
     say("Building the copy…");
     try {
-        if (stopped) {
+        if (needsReader) {
             const { status, body } = await mcpPost("/broker/research/reader", { project: name });
             if (status === 401) return say(OFFLINE_SIGNED_OUT);
             if (status !== 200) return say("Not saved: the broker could not be reached to read this project's record.");

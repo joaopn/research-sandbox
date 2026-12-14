@@ -65,6 +65,21 @@ The logbook is not a view. The user asks for it with `/log`, the same command un
 
 The evidence copy is what makes a result page last: a finding's notebook output may be rewritten next week, while the copy stays as it was accepted. An accept whose copy cannot be made is refused before anything moves. An entry accepted before the copies existed gets one at the next session start when its file still has the hash it was accepted with; otherwise its page says that the file had changed and no copy was kept.
 
+### Offline copies
+
+⚙ → Project → **Save for offline** saves a researcher's or a companion's pages as one HTML file, for a running project and a stopped one (`GET /broker/offline/<project>`, the same request as a lab project's copy; the project's record names its workflow). The web interface builds it from the project's folder on its read-only projects mount, off its event loop, with no reader and nothing asked of the project:
+
+| Part of the copy | From |
+|---|---|
+| The pages, in this order | `README.md`; `results/index.md` and `results/<id>/*.md`; `staging/*.md`; `logbook/*.md`, newest first by name; every `*.md` under `analyses/`, by path |
+| Each page | Its markdown rendered (tables, fenced code); any HTML written in it is shown as text, never kept as HTML, and a line holding only an HTML comment (the marker line each page starts with) is left out |
+| A link to a page in the copy | A jump to that page's section (a `#fragment` goes to the page's top) |
+| A link to another file in the workspace | The link's text, with the file's name and size and "not in the offline copy" |
+| A picture (png, jpg, gif, webp, svg) that is a file in the workspace | Drawn from a `data:` address (an SVG is drawn as a picture, where its scripts never run) |
+| A link with `http`, `https` or `mailto` | Kept; any other scheme, and a target that is missing, hidden or outside the workspace, becomes its text |
+
+The folder is the agent's, which controls every byte in it, and the web interface mounts every project, so the builder never follows a link: every folder is opened relative to the one above it without following a link, every file is checked to be a plain file before it is read (a FIFO is never opened for reading), and nothing hidden (a name starting with `.`), no `__pycache__` or `node_modules` (the Reader's own rule) and nothing outside the workspace is read. A link planted to another project's file is named, never followed. A folder that cannot be read refuses the copy with a sentence that names no path. The file's first element is a content security policy, `default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'`: no script runs and nothing loads. The answer is that HTML as an attachment named `<project>-<UTC date and time>.html`, never cached.
+
 ## The memory command
 
 The agent keeps its memory through one command, `rs-memory`. Its refusals name the next step.

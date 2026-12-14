@@ -74,4 +74,12 @@ In a `researcher` or `companion` project you talk with one research agent in its
   - **Claims only when you ask.** Claims, accept, strike and amend work as in a researcher, but the agent stages a claim only when you ask for one; it may offer to when a result looks like something you will cite. The front page shows "Waiting for you" only while a claim waits for you, and "What is known" only once you accepted one.
   - **The logbook per task.** `/log` writes one entry per task, under the task folder's name.
 
+### Saving for offline reading
+
+A researcher's or a companion's pages can be saved as one file that you read without the sandbox, on a computer or a phone. In the project's ⚙ window, open the **Project** tab and press **Save for offline**; it is there for a running project and for one in the "Stopped" fold. Your browser downloads `<project>-<date>-<time>.html` (saved at that date and time, in UTC).
+
+The file holds the pages as they were when you saved it: a contents list, then the front page, the results (the index and each accepted entry), the claims waiting for you, the logbook (newest first) and every page under `analyses/`, each with its path above it and its pictures drawn in. A link from one page to another jumps inside the file. A link to any other file (data, a notebook, a script) shows the file's name and size, and says it is not in the copy. Hidden files and anything outside the project's folder are never included.
+
+The copy only reads: it runs no script, loads nothing over the network, and never changes. Save again for a newer one. Anyone who has the file can read every page in it.
+
 How the memory works: [Researcher: memory and pages](../architecture/Researcher-workflow.md). The helpers and the checks: [Researcher: helpers, checks and work packages](../architecture/Researcher-with-subagents.md). What differs in a companion: [The companion](../architecture/Researcher-workflow.md#the-companion).

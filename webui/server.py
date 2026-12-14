@@ -9,6 +9,8 @@ is via `docker network connect` of this container to every `rs-net-<project>`.
 import asyncio
 import base64
 import contextlib
+import errno
+import html
 import ipaddress
 import json
 import logging
@@ -23,9 +25,10 @@ import struct
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import asyncssh
+import markdown
 from aiohttp import web, ClientSession, ClientTimeout, TraceConfig, UnixConnector, WSMsgType
 from multidict import CIMultiDict
 from cryptography import x509
@@ -1157,9 +1160,10 @@ async def broker_research_reader_handler(request: web.Request) -> web.Response:
 # the Research tab's requests reach them (_track_reads); a policy that lets the
 # file reach nothing outside itself. The page reads its data from the element
 # OFFLINE_DATA_ID and is then an offline copy (container/track/web/shell.js:
-# no read, no button that acts, no terminal). Only lab projects (the record
-# marker's `tracking: true`) have a copy for now; another type would be one
-# more builder chosen in broker_offline_handler.
+# no read, no button that acts, no terminal). Lab projects (the record
+# marker's `tracking: true`) get this builder; a researcher's and a
+# companion's pages have their own (_offline_pages, below), and
+# broker_offline_handler chooses by the project's type.
 
 # The copy's data element. LOCKSTEP with shell.js OFFLINE_ID.
 OFFLINE_DATA_ID = "rs-offline"
@@ -1434,15 +1438,492 @@ async def _offline_lab(project: str, saved: datetime) -> str:
     return _offline_assemble(index, files, view_styles, data)
 
 
+# --- offline copies of a researcher's or a companion's pages -------------------
+# One self-contained HTML file holding the pages a `researcher` or `companion`
+# project writes for its user (docs/architecture/Researcher-workflow.md, "The
+# pages the user reads"), each rendered from its markdown, with the pictures
+# they show inlined and the links between them pointing inside the file. It is
+# built here from the project's folder on the read-only projects mount, so a
+# stopped project works and no reader is needed; nothing in it runs a script.
+#
+# The folder belongs to the project's agent, root in its container and in
+# control of every byte, and this web UI mounts EVERY project: so every open is
+# made relative to a directory descriptor opened without following a link,
+# every file is checked to be a regular file before it is read (a planted FIFO
+# would block, a planted link could pull another project's files in), and no
+# hidden name, no __pycache__ or node_modules (the Reader's deny rule,
+# container/supervisor/reader-server.py), and nothing outside the workspace is
+# ever read.
+
+OFFLINE_PAGE_WORKFLOWS = ("researcher", "companion")
+# The copy runs nothing and loads nothing: its one style sheet is inline, its
+# pictures are data addresses, and there is no script at all.
+OFFLINE_PAGES_CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+                     "form-action 'none'; base-uri 'none'")
+# Names never read, at any depth. LOCKSTEP with reader-server.py's _DENY_DIRS
+# (the dot rule is the other half of the Reader's deny rule).
+OFFLINE_DENY_NAMES = frozenset({"__pycache__", "node_modules"})
+# A picture is drawn when its link names a regular file with one of these
+# extensions; an SVG is drawn in an <img>, where its scripts never run.
+OFFLINE_PICTURE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+                         "gif": "image/gif", "webp": "image/webp", "svg": "image/svg+xml"}
+# The copy's groups of pages, in its order, each with the heading its
+# contents list shows.
+OFFLINE_PAGE_GROUPS = (("front", "Front page"), ("results", "Results"),
+                       ("staging", "Waiting for your decision"), ("logbook", "Logbook"),
+                       ("analyses", "Analyses"))
+OFFLINE_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+OFFLINE_FILE_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NOCTTY
+# The markers python-markdown puts in a tree's text (a backslash escape, a
+# stashed piece of HTML): unescaped in a link's address, dropped from a title.
+OFFLINE_MD_ESCAPE = re.compile("\x02(\\d+)\x03")
+OFFLINE_MD_MARKER = re.compile("\x02[^\x03]*\x03")
+OFFLINE_COMMENT_LINE = re.compile(r" {0,3}<!--(?:(?!-->).)*-->\s*")
+OFFLINE_URL_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
+OFFLINE_KEPT_SCHEMES = frozenset({"http", "https", "mailto"})
+OFFLINE_FOLDER_UNREAD = ("The project's folder could not be read, so no copy was made. "
+                         "Try again in a moment.")
+OFFLINE_PAGES_FAILED = ("The project's pages could not be put into one file, so no copy "
+                        "was made.")
+OFFLINE_PAGES_STYLE = """
+:root{color-scheme:light dark;--fg:#1f2328;--bg:#fff;--muted:#626a73;--rule:#d8dce1;--code:#f3f4f6;--link:#1d5fbf}
+@media (prefers-color-scheme:dark){:root{--fg:#e2e4e8;--bg:#15171a;--muted:#9aa2ad;--rule:#33383f;--code:#202328;--link:#7cb0ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:break-word}
+.wrap{max-width:46rem;margin:0 auto;padding:0 1rem 3rem}
+header.copy{border-bottom:1px solid var(--rule);padding:1rem 0 .75rem;margin-bottom:1rem}
+header.copy h1{font-size:1.4rem;margin:0}
+header.copy p{margin:.25rem 0 0;color:var(--muted);font-size:.9rem}
+nav.contents h2{font-size:1.1rem}
+nav.contents h3{font-size:.95rem;margin:1rem 0 .25rem;color:var(--muted)}
+nav.contents ul{margin:0;padding-left:1.25rem}
+nav.contents .path,.page-path{color:var(--muted);font-size:.8rem;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+section.page{border-top:2px solid var(--rule);margin-top:2.5rem;padding-top:.5rem}
+.page-path{margin:0 0 .5rem;font-weight:normal}
+.page-path a{margin-left:.5rem}
+a{color:var(--link)}
+img{max-width:100%;height:auto}
+pre{overflow-x:auto;background:var(--code);padding:.75rem;border-radius:4px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em}
+:not(pre)>code{background:var(--code);padding:0 .2em;border-radius:3px}
+table{display:block;overflow-x:auto;border-collapse:collapse;max-width:100%}
+th,td{border:1px solid var(--rule);padding:.3rem .6rem;text-align:left;vertical-align:top}
+blockquote{margin:0;padding-left:1rem;border-left:3px solid var(--rule);color:var(--muted)}
+.not-in-copy{color:var(--muted)}
+"""
+
+
+def _offline_page_id(rel: str) -> str:
+    """The element id of the page at `rel` (a workspace path): `p-` and the
+    path, every byte outside [A-Za-z0-9/._-] written as `~` and two hex
+    digits — one id per path, the same at every save, and an address
+    fragment as it stands."""
+    out = []
+    for b in rel.encode("utf-8"):
+        c = chr(b)
+        out.append(c if (c.isascii() and (c.isalnum() or c in "/._-")) else f"~{b:02X}")
+    return "p-" + "".join(out)
+
+
+def _offline_size_text(n: int) -> str:
+    """A file's size for a reader: bytes, then KB, MB, GB and TB (of 1024)."""
+    if n < 1024:
+        return f"{n} byte" + ("" if n == 1 else "s")
+    size = float(n)
+    for unit in ("KB", "MB", "GB", "TB"):
+        size /= 1024
+        if size < 1024 or unit == "TB":
+            return f"{size:.1f} {unit}"
+    return f"{n} bytes"
+
+
+def _offline_name_ok(name: str) -> bool:
+    """A name the copy may read: not hidden, not denied, nothing the kernel
+    or the path rules would read otherwise (a slash, a NUL, `.`, `..`)."""
+    return (bool(name) and not name.startswith(".") and name not in OFFLINE_DENY_NAMES
+            and "/" not in name and "\0" not in name)
+
+
+class _OfflineFolder:
+    """The project's workspace, read without ever following a link: `fd` is
+    the workspace opened O_DIRECTORY|O_NOFOLLOW, and every path below it is a
+    tuple of names, each folder opened relative to the one above it. Every
+    method raises OSError for a failure that is not "not there"."""
+
+    def __init__(self, fd: int):
+        self.fd = fd
+
+    def _open_dir(self, names: tuple) -> int:
+        """A new descriptor for the folder at `names` (the caller closes it)."""
+        fd = os.dup(self.fd)
+        try:
+            for name in names:
+                nxt = os.open(name, OFFLINE_DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = nxt
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def kind(self, names: tuple):
+        """("file", size) for a regular file, ("dir", 0) for a folder, None for
+        anything else or nothing there: a link (at any step), a FIFO, a
+        missing name."""
+        if not names or not all(_offline_name_ok(n) for n in names):
+            return None
+        try:
+            fd = self._open_dir(names[:-1])
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return None
+            raise
+        try:
+            st = os.stat(names[-1], dir_fd=fd, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        finally:
+            os.close(fd)
+        if stat.S_ISREG(st.st_mode):
+            return ("file", st.st_size)
+        if stat.S_ISDIR(st.st_mode):
+            return ("dir", 0)
+        return None
+
+    def read(self, names: tuple):
+        """The bytes of the regular file at `names`, or None when it is not
+        one (a link, a FIFO, a folder, nothing there)."""
+        if not names or not all(_offline_name_ok(n) for n in names):
+            return None
+        try:
+            dfd = self._open_dir(names[:-1])
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return None
+            raise
+        try:
+            try:
+                st = os.stat(names[-1], dir_fd=dfd, follow_symlinks=False)
+            except (FileNotFoundError, NotADirectoryError):
+                return None
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            try:
+                fd = os.open(names[-1], OFFLINE_FILE_FLAGS, dir_fd=dfd)
+            except FileNotFoundError:
+                return None
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    return None
+                raise
+        finally:
+            os.close(dfd)
+        with os.fdopen(fd, "rb") as f:   # closes fd
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None
+            return f.read()
+
+    def listing(self, names: tuple):
+        """The folder at `names`: ([(name, is folder)] of its readable
+        entries, sorted by name), each a regular file or a folder seen
+        without following a link; [] when it is not there or not a folder."""
+        try:
+            fd = self._open_dir(names)
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return []
+            raise
+        try:
+            out = []
+            with os.scandir(fd) as it:
+                for entry in it:
+                    if not _offline_name_ok(entry.name):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        out.append((entry.name, True))
+                    elif entry.is_file(follow_symlinks=False):
+                        out.append((entry.name, False))
+            return sorted(out)
+        finally:
+            os.close(fd)
+
+
+def _offline_md_pages(folder: "_OfflineFolder") -> list:
+    """The pages the copy holds, in its order, as (group, path names):
+    README.md; results/index.md and results/<id>/*.md; staging/*.md; the
+    logbook's entries, newest first by name; every *.md under analyses/, by
+    path. Only regular files whose every step is a folder (no link)."""
+    def md_files(names: tuple) -> list:
+        return [names + (n,) for n, is_dir in folder.listing(names)
+                if not is_dir and n.endswith(".md")]
+
+    pages = []
+    if (folder.kind(("README.md",)) or ("",))[0] == "file":
+        pages.append(("front", ("README.md",)))
+    results = [("results", p) for p in md_files(("results",)) if p == ("results", "index.md")]
+    for name, is_dir in folder.listing(("results",)):
+        if is_dir:
+            results += [("results", p) for p in md_files(("results", name))]
+    pages += results
+    pages += [("staging", p) for p in md_files(("staging",))]
+    pages += [("logbook", p) for p in reversed(md_files(("logbook",)))]
+
+    def walk(names: tuple) -> list:
+        out = []
+        for name, is_dir in folder.listing(names):
+            out += walk(names + (name,)) if is_dir else (
+                [names + (name,)] if name.endswith(".md") else [])
+        return out
+
+    pages += [("analyses", p) for p in sorted(walk(("analyses",)), key="/".join)]
+    return pages
+
+
+def _offline_target(base: tuple, ref: str):
+    """The workspace path (a tuple of names) a relative address `ref` (no
+    fragment, no query) names from a page in folder `base`, or None when it
+    leaves the workspace, is absolute, or has a hidden or denied step."""
+    if ref.startswith("/"):
+        return None
+    out = list(base)
+    for part in unquote(ref, errors="replace").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not out:
+                return None
+            out.pop()
+            continue
+        if not _offline_name_ok(part):
+            return None
+        out.append(part)
+    return tuple(out) if out else None
+
+
+def _offline_render_page(folder: "_OfflineFolder", names: tuple, text: str,
+                         pages: dict) -> tuple:
+    """One page's markdown as HTML (tables, fenced code; any HTML in it shown
+    as text, never passed through), its links and pictures made to work
+    inside the copy (_OfflineLinks). (html, the first heading's text or "")."""
+    links = _OfflineLinks(folder, names, pages)
+    md = markdown.Markdown(extensions=["tables", "fenced_code"], output_format="html")
+    # Raw HTML in a page is escaped: no block of it is kept aside, no inline
+    # tag is passed through.
+    md.preprocessors.deregister("html_block")
+    md.inlinePatterns.deregister("html")
+    # A line that is one HTML comment alone (the memory command's marker
+    # line opens every page) is dropped, as a reader of the rendered page
+    # never sees it; after fenced code (25) has set its blocks aside.
+    md.preprocessors.register(_OfflineDropComments(md), "rs_offline_comments", 20)
+    # After the inline patterns (20), which make the links and pictures.
+    md.treeprocessors.register(links, "rs_offline_links", 15)
+    body = md.convert(text)
+    return body, links.title
+
+
+class _OfflineDropComments(markdown.preprocessors.Preprocessor):
+    """Drops each line that is a single HTML comment and nothing else (at
+    most three spaces before it, as a markdown block): it would show as
+    text, since the copy shows a page's HTML as text."""
+
+    def run(self, lines):
+        return [line for line in lines if not OFFLINE_COMMENT_LINE.fullmatch(line)]
+
+
+class _OfflineLinks(markdown.treeprocessors.Treeprocessor):
+    """Rewrites one page's links and pictures for the copy:
+    - a link to a page in the copy: to that page's section (a fragment never
+      maps, since the copy's headings carry no ids, so to its top);
+    - a link to another regular file in the workspace: its text, and the
+      file's name and size, "not in the offline copy";
+    - a link to http, https or mailto: kept; any other scheme, and a target
+      that is missing, unsafe or outside the workspace: its text alone;
+    - a picture of a known type that is a regular file: drawn from a data
+      address; any other picture: its alt text, or its file name.
+    Also remembers the page's first heading, for the contents list."""
+
+    def __init__(self, folder, page: tuple, pages: dict):
+        super().__init__()
+        self.folder, self.page, self.base, self.pages = folder, page, page[:-1], pages
+        self.title = ""
+
+    @staticmethod
+    def _address(raw: str) -> str:
+        """An address as written, python-markdown's markers undone (a
+        backslash escape, the entity-coded e-mail address of an autolink)."""
+        raw = OFFLINE_MD_ESCAPE.sub(lambda m: chr(int(m.group(1))), raw)
+        return html.unescape(raw.replace(markdown.util.AMP_SUBSTITUTE, "&"))
+
+    @staticmethod
+    def _scheme(address: str):
+        """The address's scheme in lower case as a browser reads it (ASCII
+        spaces and controls ignored), or None for a relative address."""
+        cleaned = "".join(c for c in address if not (ord(c) <= 0x20 or ord(c) == 0x7f))
+        m = OFFLINE_URL_SCHEME.match(cleaned)
+        return m.group(1).lower() if m else None
+
+    @staticmethod
+    def _plain(elem, note: str = "") -> None:
+        """`elem` (a link) becomes its own text, with `note` after it."""
+        elem.tag = "span"
+        elem.attrib.clear()
+        if note:
+            elem.set("class", "not-in-copy")
+            note = note.replace("\x02", "").replace("\x03", "")
+            if len(elem):
+                elem[-1].tail = (elem[-1].tail or "") + note
+            else:
+                elem.text = (elem.text or "") + note
+
+    def _link(self, a) -> None:
+        address = self._address(a.get("href", ""))
+        scheme = self._scheme(address)
+        if scheme is not None:
+            if scheme in OFFLINE_KEPT_SCHEMES:
+                a.set("href", address)
+            else:
+                self._plain(a)
+            return
+        ref = address.split("#", 1)[0].split("?", 1)[0]
+        target = self.page if not ref else _offline_target(self.base, ref)
+        if target is None:
+            return self._plain(a)
+        if target in self.pages:
+            a.attrib.pop("title", None)
+            a.set("href", "#" + self.pages[target])
+            return
+        found = self.folder.kind(target)
+        if not found or found[0] != "file":
+            return self._plain(a)
+        name, size = target[-1], _offline_size_text(found[1])
+        text = "".join(a.itertext()).strip()
+        if text in (name, "/".join(target), ref):
+            self._plain(a, f" ({size}, not in the offline copy)")
+        else:
+            self._plain(a, f" ({name}, {size}, not in the offline copy)")
+
+    def _picture(self, img) -> None:
+        address = self._address(img.get("src", ""))
+        ref = address.split("#", 1)[0].split("?", 1)[0]
+        target = None
+        if ref and self._scheme(address) is None:
+            target = _offline_target(self.base, ref)
+        kind = target[-1].rsplit(".", 1)[-1].lower() if target and "." in target[-1] else ""
+        content = (self.folder.read(target)
+                   if target and kind in OFFLINE_PICTURE_TYPES else None)
+        if content is not None:
+            img.set("src", f"data:{OFFLINE_PICTURE_TYPES[kind]};base64,"
+                    + base64.b64encode(content).decode("ascii"))
+            return
+        alt = img.get("alt") or (target[-1] if target else "") or "picture"
+        img.tag = "span"
+        img.attrib.clear()
+        img.set("class", "not-in-copy")
+        img.text = ("[" + alt + "]").replace("\x02", "").replace("\x03", "")
+
+    def run(self, root):
+        for elem in root.iter():
+            if elem.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+                self.title = OFFLINE_MD_MARKER.sub("", "".join(elem.itertext())).strip()
+                break
+        for img in list(root.iter("img")):
+            self._picture(img)
+        for a in list(root.iter("a")):
+            self._link(a)
+        return None
+
+
+def _offline_pages_copy(project: str, workspace: str, saved: datetime) -> str:
+    """A researcher's or a companion's offline copy, built from its folder
+    `workspace` (synchronous: run it off the event loop). Raises
+    _OfflineRefused, with a sentence and no path."""
+    try:
+        root = os.open(workspace, OFFLINE_DIR_FLAGS)
+    except OSError:
+        raise _OfflineRefused("unreadable", OFFLINE_FOLDER_UNREAD) from None
+    folder = _OfflineFolder(root)
+    try:
+        found = _offline_md_pages(folder)
+        pages = {names: _offline_page_id("/".join(names)) for _group, names in found}
+        sections, contents = [], {}
+        for group, names in found:
+            content = folder.read(names)
+            if content is None:   # gone, or swapped for a link, since it was listed
+                continue
+            body, title = _offline_render_page(
+                folder, names, content.decode("utf-8", errors="replace"), pages)
+            path, pid = "/".join(names), pages[names]
+            contents.setdefault(group, []).append((pid, path, title))
+            sections.append(
+                f'<section class="page" id="{pid}">\n'
+                f'<h2 class="page-path">{html.escape(path)}'
+                f'<a href="#contents">contents</a></h2>\n{body}\n</section>')
+    except OSError:
+        log.exception(f"offline copy of {project}: its folder could not be read")
+        raise _OfflineRefused("unreadable", OFFLINE_FOLDER_UNREAD) from None
+    except Exception:
+        log.exception(f"offline copy of {project}: its pages could not be rendered")
+        raise _OfflineRefused("unreadable", OFFLINE_PAGES_FAILED) from None
+    finally:
+        os.close(root)
+    nav = []
+    for group, heading in OFFLINE_PAGE_GROUPS:
+        if group not in contents:
+            continue
+        nav.append(f"<h3>{html.escape(heading)}</h3>\n<ul>")
+        for pid, path, title in contents[group]:
+            shown = html.escape(title or path)
+            nav.append(f'<li><a href="#{pid}">{shown}</a>'
+                       + (f' <span class="path">{html.escape(path)}</span>' if title else "")
+                       + "</li>")
+        nav.append("</ul>")
+    if not nav:
+        nav.append("<p>This project has no pages yet.</p>")
+    name = html.escape(project)
+    when = saved.strftime("%Y-%m-%d %H:%M")
+    return ("<!doctype html>\n<html lang=\"en\">\n<head>\n"
+            f'<meta http-equiv="Content-Security-Policy" content="{OFFLINE_PAGES_CSP}">\n'
+            '<meta charset="utf-8">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            f"<title>{name} \u2014 offline copy</title>\n"
+            f"<style>{OFFLINE_PAGES_STYLE}</style>\n</head>\n<body>\n<div class=\"wrap\">\n"
+            f'<header class="copy"><h1>{name}</h1>'
+            f"<p>Offline copy, saved {when} UTC</p></header>\n"
+            '<nav class="contents" id="contents"><h2>Contents</h2>\n'
+            + "\n".join(nav) + "\n</nav>\n"
+            + "\n".join(sections)
+            + "\n</div>\n</body>\n</html>\n")
+
+
+async def _offline_pages(project: str, saved: datetime) -> str:
+    """A researcher's or a companion's offline copy, built off the event
+    loop from its folder on the read-only projects mount (so a stopped
+    project works and no reader is asked)."""
+    def build() -> str:
+        workspace = _project_workspace(project)
+        if workspace is None:
+            raise _OfflineRefused("unreadable", OFFLINE_FOLDER_UNREAD)
+        return _offline_pages_copy(project, str(workspace), saved)
+    return await asyncio.to_thread(build)
+
+
 async def broker_offline_handler(request: web.Request) -> web.Response:
-    """GET /broker/offline/{project} — a lab project's Research page saved
-    for offline reading, running or stopped (a stopped one's reader is asked
-    for first, POST /broker/research/reader): one HTML file, sent as an
+    """GET /broker/offline/{project} — a project's research saved for
+    offline reading, running or stopped: one HTML file, sent as an
     attachment named <project>-<UTC yyyy-mm-dd-HHMM>.html. Management-
     session-gated (the cookie lives under /broker); a refusal is the
     neighbours' {ok:false, error:{kind,message}}. The project's type picks
     the builder: a lab project (its record marker says `tracking: true`, the
-    Research tab's listing rule) is the only type with one for now."""
+    Research tab's listing rule) gets its Research page (a stopped one's
+    reader is asked for first, POST /broker/research/reader); a researcher
+    or a companion (the marker's `workflow`) gets its pages, read from its
+    folder."""
     if _broker_session(request) is None:
         return web.json_response(
             {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
@@ -1451,13 +1932,17 @@ async def broker_offline_handler(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": {"kind": "not_found",
              "message": f"There is no project named {project}."}}, status=200)
-    if _read_project_marker(project).get("tracking") is True:
+    marker = _read_project_marker(project)
+    if marker.get("tracking") is True:
         build = _offline_lab
+    elif marker.get("workflow") in OFFLINE_PAGE_WORKFLOWS:
+        build = _offline_pages
     else:
         return web.json_response(
             {"ok": False, "error": {"kind": "validation",
              "message": f"Project {project} cannot be saved for offline reading: "
-                        "only a lab project's research can be saved this way."}},
+                        "only a lab, researcher or companion project's research can be "
+                        "saved this way."}},
             status=200)
     saved = datetime.now(timezone.utc)
     try:
