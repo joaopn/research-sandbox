@@ -71,12 +71,16 @@
 #     the standing writing style, written for a style other than none whatever
 #     the mode, and ~/.claude/rules/rs-search.md — the web through the
 #     search service (rules/search.md), written when
-#     RS_HARNESS_SUBAGENTS and RS_HARNESS_SEARCH are both 1. With a style other
-#     than none, the analyst's text (both agents) also ends with that style.
+#     RS_HARNESS_SUBAGENTS and RS_HARNESS_SEARCH are both 1; otherwise, for an
+#     agent wired to `search` and/or `search-vpn` (RS_HARNESS_SEARCH_SERVERS),
+#     the search service as the default route for a search: a heading and a
+#     line naming the wired servers, then rules/search-default.md. With a style
+#     other than none, the analyst's text (both agents) also ends with that
+#     style.
 #     Claude Code loads every ~/.claude/rules/*.md at session start; pi loads
 #     the same folder through RS's rules extension (rs-rules). Mode none removes
 #     rs-harness.md, the light test policy removes rs-tests.md, the style none
-#     rs-style.md and a project not wired to the search service rs-search.md,
+#     rs-style.md and an agent wired to neither search server rs-search.md,
 #     each that one file, by name; beside them only the surveyor and RS's own
 #     deny entries above are ever removed.
 #
@@ -139,6 +143,11 @@
 #                                     the search service (the MCP server
 #                                     `search`), so all web access goes through
 #                                     it (read with RS_HARNESS_SUBAGENTS only)
+#   RS_HARNESS_SEARCH_SERVERS         RS's search servers this agent is wired
+#                                     to (`search`, `search-vpn`, space
+#                                     separated; any other name is dropped):
+#                                     the general search rule, where the one
+#                                     above does not apply
 #   RS_HARNESS_ANALYST_MCP            the MCP servers the project's own agents
 #                                     are wired to (space separated), which pi's
 #                                     analyst names (pi gives a child no MCP
@@ -275,7 +284,7 @@ for f in agents/doer.md agents/checker.md agents/analyst.md agents/surveyor.md s
         skill-style/SKILL.md styles/LIST \
         skill-research/SKILL.md agents/source-checker.md skill-paper-check/SKILL.md skill-paper-check/bibpass.py \
         skill-roles/rs-plan.md skill-roles/rs-work.md skill-roles/shortcut.sh \
-        agents/analyst-search.md agents/source-checker-search.md rules/search.md \
+        agents/analyst-search.md agents/source-checker-search.md rules/search.md rules/search-default.md \
         agents/analyst-lab.md agents/analyst-search-lab.md rules/search-lab.md skill-lab/SKILL.md \
         skill-roles/rs-plan-lab.md skill-roles/rs-work-lab.md skill-roles/shortcut-lab.sh; do
     if [ ! -r "$SRC/$f" ]; then
@@ -366,6 +375,29 @@ for s in ${RS_HARNESS_ANALYST_MCP:-}; do
     esac
 done
 set +f
+# RS's search servers this agent is wired to, for the general search rule:
+# only the two names count (MIRROR of search.MCP_SERVER_NAME and
+# search.MCP_VPN_SERVER_NAME), anything else is dropped with a warning. Split
+# the same way as the list above; the rule names them in a fixed order.
+SEARCH_ON=0
+SEARCH_VPN_ON=0
+set -f
+for s in ${RS_HARNESS_SEARCH_SERVERS:-}; do
+    case "$s" in
+        search) SEARCH_ON=1 ;;
+        search-vpn) SEARCH_VPN_ON=1 ;;
+        *) warn "ignoring a name in RS_HARNESS_SEARCH_SERVERS: not one of RS's search servers" ;;
+    esac
+done
+set +f
+SEARCH_NAMES=
+if [ "$SEARCH_ON" = 1 ] && [ "$SEARCH_VPN_ON" = 1 ]; then
+    SEARCH_NAMES='`search` and `search-vpn`'
+elif [ "$SEARCH_ON" = 1 ]; then
+    SEARCH_NAMES='`search`'
+elif [ "$SEARCH_VPN_ON" = 1 ]; then
+    SEARCH_NAMES='`search-vpn`'
+fi
 CLAUDE_ROLES="doer checker"
 PI_ROLES="doer checker"
 if [ "$SUBAGENTS" = 1 ]; then
@@ -827,11 +859,19 @@ if [ "$HAS_CLAUDE" = 1 ] || [ "$HAS_PI" = 1 ]; then
             cat "$SRC/styles/$STYLE.md"
         } | put "$STYLE_RULE" || FAILED=1
     fi
-    # The web through the search service: its rule while the project is wired
-    # to it, else that one file is removed, by name.
+    # The web through the search service: its strict rule while a researcher
+    # or lab project is wired to it; else, for an agent wired to either search
+    # server, the general rule (the service is the default route for a
+    # search); else that one file is removed, by name.
     SEARCH_RULE="$HOME/.claude/rules/rs-search.md"
     if [ "$SEARCH" = 1 ]; then
         put "$SEARCH_RULE" < "$SRC/$SEARCH_RULE_SRC" || FAILED=1
+    elif [ -n "$SEARCH_NAMES" ]; then
+        {
+            printf '%s\n' '# Searching: the search service (set by RS for this project)' '' \
+                "This container is wired to RS's search service ($SEARCH_NAMES)." ''
+            cat "$SRC/rules/search-default.md"
+        } | put "$SEARCH_RULE" || FAILED=1
     elif [ -e "$SEARCH_RULE" ] && ! rm -f "$SEARCH_RULE"; then
         warn "could not remove $SEARCH_RULE"
         FAILED=1

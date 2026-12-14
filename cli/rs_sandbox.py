@@ -3068,14 +3068,43 @@ def _box_carried_agents() -> list[str]:
     return list(dict.fromkeys(["claude", *_project_agents()]))
 
 
-def _install_harness(cname: str, agents: list[str]) -> None:
+# RS's search servers, in the installer's order — MIRROR of
+# rscore.HARNESS_SEARCH_SERVERS (search.MCP_SERVER_NAME, MCP_VPN_SERVER_NAME).
+HARNESS_SEARCH_SERVERS = ("search", "search-vpn")
+
+
+def _box_search_servers(name: str) -> list[str]:
+    """RS's search servers box `name` is wired to, from the wanted sets the
+    host staged for the sync tool (the same file the box's MCP servers come
+    from; read for its server names only). None staged: the project has no
+    wiring. An unreadable file is a warning and reads as none."""
+    # MIRROR of rscore.MCP_SYNC_HOME_DIR and the file its staging writes.
+    try:
+        wanted = json.loads((Path.home() / ".rs-mcp" / "wanted.json").read_bytes())
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RecursionError):
+        print(f"warning: the MCP wiring staged for box {name!r} could not be read; "
+              f"it runs without its search rule", file=sys.stderr)
+        return []
+    boxes = wanted.get("boxes") if isinstance(wanted, dict) else None
+    entry = boxes.get(name) if isinstance(boxes, dict) else None
+    servers = entry.get("servers") if isinstance(entry, dict) else None
+    if not isinstance(servers, dict):
+        return []
+    return [n for n in HARNESS_SEARCH_SERVERS if n in servers]
+
+
+def _install_harness(name: str, cname: str, agents: list[str]) -> None:
     """Lay the working-mode suite (RS's doer/checker subagents, the rs-mode
     skill, the standing-mode rules file) into a freshly run agent box, as the
     box user. Run from here rather than from the box image so it reaches boxes
     whose project has not been restarted since a rebuild, and at every run, because a re-run
     box starts from a fresh home. `agents` is what the box carries (the shared
     copy deploys the project's whole set); the box's mode and pairs come from
-    its own environment (set at `docker run` from its entry).
+    its own environment (set at `docker run` from its entry); the search
+    servers it is wired to (its search rule) from the staged wiring, which can
+    change while the box runs (the host then runs the installer again).
     DETACHED, after the box's own boot: the entrypoint copies the agents into
     ~/.local while it boots, and pi's agent dir lives under ~/.local, so an
     installer running alongside that copy makes the copy fail (measured: the
@@ -3084,8 +3113,10 @@ def _install_harness(cname: str, agents: list[str]) -> None:
     its agent deploy. No time bound is needed: a pending exec dies with the
     box's process when it stops or restarts. Never fatal; a failed install
     leaves the box without the suite until the next refresh or re-run."""
+    search = _box_search_servers(name)
+    search_env = ["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(search)}"] if search else []
     r = _docker("exec", "-d", "-u", "1000", "-e", "HOME=/home/worker",
-                "-e", f"RS_HARNESS_AGENTS={' '.join(agents)}", cname, "sh", "-c",
+                "-e", f"RS_HARNESS_AGENTS={' '.join(agents)}", *search_env, cname, "sh", "-c",
                 # one-second poll: the boot copy takes seconds; finer buys nothing
                 f"until [ -e /home/worker/.rs-role ]; do sleep 1; done; sh {HARNESS_INSTALLER}")
     if r.returncode != 0:
@@ -3501,7 +3532,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     # the project staged an installer into it (never research). Checked in this
     # container's own filesystem, where the shared copy is a real directory.
     if agent_mount and os.path.isfile(HARNESS_INSTALLER):
-        _install_harness(cname, _box_carried_agents())
+        _install_harness(name, cname, _box_carried_agents())
     # RS's status bar (#524): the files into every agent box at every run (a
     # later Enable needs them), so a fix reaches boxes at their next run.
     bar_warnings: list[dict] = []

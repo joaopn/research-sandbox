@@ -11113,6 +11113,10 @@ HARNESS_FILES = ("install.sh", "agents/doer.md", "agents/checker.md",
                  # (~/.claude/rules/rs-search.md).
                  "agents/analyst-search.md", "agents/source-checker-search.md",
                  "rules/search.md",
+                 # The general search rule's body, for every other agent wired
+                 # to the search service (the installer writes its heading and
+                 # the line naming the wired servers).
+                 "rules/search-default.md",
                  # The lab type's own texts, which the installer picks in
                  # place of the researcher's under RS_HARNESS_TRACKING: the
                  # analyst's text and its search line, the search rule, the
@@ -11604,10 +11608,13 @@ def _harness_env(agents: "Sequence[str]") -> list[str]:
     return ["-e", f"RS_HARNESS_AGENTS={' '.join(agents)}"]
 
 
-def _harness_analyst_servers(container: str) -> list[str]:
-    """The MCP servers the project's own agents are wired to, from the wiring
-    table (the gateway's truth), for pi's analyst to name. [] for a table that
-    cannot be read or a container that is not a project's."""
+def _harness_wired_servers(container: str,
+                           consumer_key: str = mcp_servers.AGENT_CONSUMER) -> list[str]:
+    """The MCP servers one consumer of a project is wired to (the project's own
+    agents by default, or one of its boxes under its consumer key), from the
+    wiring table (the gateway's truth): for pi's analyst to name, and for the
+    installer's search rule. `container` is the project container. [] for a
+    table that cannot be read or a container that is not a project's."""
     if not container.startswith(CONTAINER_PREFIX):
         return []
     try:
@@ -11617,8 +11624,22 @@ def _harness_analyst_servers(container: str) -> list[str]:
     if state != mcp_servers.OK:
         return []
     row = data["projects"].get(container[len(CONTAINER_PREFIX):]) or {}
-    consumer = (row.get("consumers") or {}).get(mcp_servers.AGENT_CONSUMER) or {}
+    consumer = (row.get("consumers") or {}).get(consumer_key) or {}
     return sorted(n for n in consumer.get("servers") or [] if mcp_servers.NAME_RE.match(n))
+
+
+# RS's search servers, in the order the installer's general search rule names
+# them (its MIRROR is the installer's check of RS_HARNESS_SEARCH_SERVERS).
+HARNESS_SEARCH_SERVERS = (search.MCP_SERVER_NAME, search.MCP_VPN_SERVER_NAME)
+
+
+def _harness_search_env(servers: "Sequence[str]") -> list[str]:
+    """`-e` arg naming RS's search servers among `servers` (what the agent is
+    wired to), for the installer's general search rule; none when it is wired
+    to neither. Every installer run passes it: a run without it removes the
+    rule."""
+    names = [n for n in HARNESS_SEARCH_SERVERS if n in servers]
+    return ["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(names)}"] if names else []
 
 
 def _harness_helper_pairs(marker: dict) -> dict[str, str]:
@@ -11648,17 +11669,17 @@ def _harness_helper_pairs(marker: dict) -> dict[str, str]:
     return out
 
 
-def _harness_subagents_env(container: str, marker: dict) -> list[str]:
+def _harness_subagents_env(marker: dict, servers: "Sequence[str]") -> list[str]:
     """`-e` args that give the installer the helper roles, with their recorded
     models (_harness_helper_pairs), when the project's record carries
-    `"subagents": true`; none otherwise. With the project's own agents wired
-    to the search service, RS_HARNESS_SEARCH=1 too: all web access then goes
-    through it (Claude's own web tools denied, no surveyor, the search rule).
-    With `"tracking": true` as well (the lab type), RS_HARNESS_TRACKING=1:
-    the lab's own texts in place of the researcher's."""
+    `"subagents": true`; none otherwise. `servers` are the MCP servers the
+    project's own agents are wired to (_harness_wired_servers). With the
+    search service among them, RS_HARNESS_SEARCH=1 too: all web access then
+    goes through it (Claude's own web tools denied, no surveyor, the strict
+    search rule). With `"tracking": true` as well (the lab type),
+    RS_HARNESS_TRACKING=1: the lab's own texts in place of the researcher's."""
     if marker.get(SUBAGENTS_RECORD_KEY) is not True:
         return []
-    servers = _harness_analyst_servers(container)
     args = ["-e", "RS_HARNESS_SUBAGENTS=1",
             "-e", f"RS_HARNESS_ANALYST_MCP={' '.join(servers)}"]
     if marker.get(TRACKING_RECORD_KEY) is True:
@@ -11689,14 +11710,17 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
     """Run the staged installer in the project container as the agent user,
     with the project's working mode, doer/checker models, helper roles and
     paper check from its marker (`workspace_path`; none ⇒ mode none, no
-    helper roles, no paper check). Returns
+    helper roles, no paper check), and the search servers its own agents are
+    wired to (the search rule). Returns
     the operator-facing warnings; never raises (a timeout is the warning)."""
     marker = _read_marker_dict(workspace_path) if workspace_path is not None else {}
     settings = _read_harness(workspace_path) if workspace_path is not None else {}
+    servers = _harness_wired_servers(container)
     try:
         r = run(["docker", "exec", "-u", "1000", "-e", "HOME=/home/research",
                  *_harness_env(local), *_harness_settings_env(settings),
-                 *_harness_subagents_env(container, marker),
+                 *_harness_subagents_env(marker, servers),
+                 *_harness_search_env(servers),
                  *_harness_paper_check_env(marker),
                  container, "sh", HARNESS_INSTALLER],
                 capture_output=True, timeout=timeout)
@@ -11919,6 +11943,21 @@ BOX_SKILLS_IN_BOX = "/opt/rs-box-skills"
 BOX_OLD_FILES_MARK = ".old-files"
 
 
+def _box_harness_cmd(supervisor: str, box: str, agents: "Sequence[str]") -> list[str]:
+    """The host's run of the working-mode installer inside a running box
+    (`box` is its container name, rs-box-<name>), as the box user: the box's
+    mode and pairs come from its own container environment, the agent set it
+    carries and the search servers it is wired to (the box's consumer in the
+    wiring table) are given here. Nothing where the shared copy has no
+    installer (a research project)."""
+    prefix = extension.container_name("")
+    servers = (_harness_wired_servers(supervisor, mcp_servers.consumer_key(box[len(prefix):]))
+               if box.startswith(prefix) else [])
+    return ["docker", "exec", supervisor, "docker", "exec", "-u", "1000",
+            "-e", f"HOME={_BOX_HOME}", *_harness_env(agents), *_harness_search_env(servers),
+            box, "sh", "-c", f"[ ! -f {HARNESS_INSTALLER} ] || sh {HARNESS_INSTALLER}"]
+
+
 def _refresh_running_boxes(supervisor: str, agents: "Sequence[str]", progress,
                            *, force_ext: bool) -> tuple[list[str], list[str]]:
     """Bring every RUNNING agent-bearing box of a dind project to the project's
@@ -12008,13 +12047,12 @@ def _refresh_running_boxes(supervisor: str, agents: "Sequence[str]", progress,
                 [*inner, "-u", "1000", "-e", f"HOME={_BOX_HOME}", box], _BOX_HOME, force_ext):
             progress.step("agents", f"box {box}: the editor extension could not be installed")
         # The working-mode suite (I33): the same installer the box ran at its
-        # start, with the box's own mode and pairs from its environment and the
-        # agent set it now carries; skipped where the shared copy has no
-        # installer (a research project). Its own exec, never part of `deploy`.
+        # start, with the box's own mode and pairs from its environment, the
+        # agent set it now carries and the search servers it is wired to;
+        # skipped where the shared copy has no installer (a research project).
+        # Its own exec, never part of `deploy`.
         if ok:
-            h = run([*inner, "-u", "1000", "-e", f"HOME={_BOX_HOME}", *_harness_env(agents),
-                     box, "sh", "-c", f"[ ! -f {HARNESS_INSTALLER} ] || sh {HARNESS_INSTALLER}"],
-                    capture_output=True)
+            h = run(_box_harness_cmd(supervisor, box, agents), capture_output=True)
             if h.returncode != 0 or HARNESS_FAILED_SENTINEL in (h.stdout or ""):
                 progress.step("agents", f"box {box}: the working-mode files could not all be installed")
             for line in _harness_old_warnings(h.stdout if h.returncode == 0 else "", f"box {box}"):
@@ -24080,9 +24118,9 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
     is gone (refused by the gateway), never a listed server that lost its
     wiring. `if_url` (Aldine's Turn off): remove the server only when it is on
     the list at exactly that address, and otherwise change nothing — an
-    absent one included — instead of refusing. A running researcher
-    project whose own agent it unwired has its helpers restaged at once, as a
-    wiring change does (_mcp_restage_unwired): the web follows the search
+    absent one included — instead of refusing. A running project whose own
+    agent it unwired has the kit's installer run again at once, as a wiring
+    change does (_mcp_restage_unwired): the search rule follows the search
     service's wiring without a start."""
     removed = False
     unwired: set[str] = set()
@@ -24144,9 +24182,10 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
 
 def _mcp_restage_unwired(projects: "set[str]", deadline: float | None) -> None:
     """A removal took servers from these projects' own agents: in each one
-    that is RUNNING, restage the helpers (_mcp_restage_helpers, a no-op for a
-    project without them), as a wiring change does, so the web of a
-    researcher project follows the search service's wiring at once.
+    that is RUNNING, run the kit's installer again (_mcp_restage_helpers, a
+    no-op for a project it does not run in), as a wiring change does, so the
+    search rule, and the web of a researcher project, follow the search
+    service's wiring at once.
     A stopped project gets it at its next start. Never raises: the removal is
     already done, and one project's failure is a warning naming it."""
     for project in sorted(projects):
@@ -26047,6 +26086,12 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
                 req.project, {"subnet": subnet, "consumers": {}})
             row["subnet"] = subnet
             consumer = row["consumers"].get(key)
+            # Whether this change touches RS's search servers (a box's search
+            # rule follows them; a consumer that did not exist had none).
+            search_before = {n for n in (consumer or {}).get("servers") or []
+                             if n in HARNESS_SEARCH_SERVERS}
+            search_changed = search_before != {n for n in req.servers
+                                               if n in HARNESS_SEARCH_SERVERS}
             if req.servers:
                 if consumer is None:
                     consumer = row["consumers"][key] = {
@@ -26090,20 +26135,28 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
             pass
     if running and req.box is None:
         _mcp_restage_helpers(req.project, container, deadline)
+    elif running and search_changed:
+        _mcp_restage_box_harness(req.project, container, req.box, deadline)
     return {"wiring": mcp_wiring(req.project), "consumer": key, "applied": applied}
 
 
 def _mcp_restage_helpers(project: str, container: str, deadline: float | None) -> None:
-    """The project's own agents' servers changed: in a project whose record
-    gives it the helper roles, run the kit's installer again so that pi's
-    analyst names the servers it has now (Claude's inherits them), and the web
-    follows the wiring of the search service (wired: Claude's own web tools
-    denied, no surveyor, the search rule; unwired: as before). Nothing for
-    any other project. Its warnings are printed, never raised: the wiring is
-    already applied."""
-    workspace_path = workspace_path_for(project, load_config())
-    if _read_marker_dict(workspace_path).get(SUBAGENTS_RECORD_KEY) is not True:
+    """The project's own agents' servers changed: in a project the kit's
+    installer runs in (Docker-in-Docker, not research), run it again so that
+    the search rule follows the wiring of the search service (wired to
+    `search` and/or `search-vpn`: the general rule; to neither: none), and,
+    where the record gives the project the helper roles, pi's analyst names
+    the servers it has now (Claude's inherits them) and the web follows the
+    wiring of `search` (wired: Claude's own web tools denied, no surveyor, the
+    strict search rule; unwired: as before). Nothing for any other project.
+    Its warnings are printed, never raised: the wiring is already applied."""
+    labels = _container_layout_labels(container)
+    if labels is None:
+        _report_warnings([_HARNESS_WARNING])
         return
+    if labels[0] == Substrate.DOCKER.value or labels[1] in ("", PROJECT_TYPE_RESEARCH):
+        return
+    workspace_path = workspace_path_for(project, load_config())
     local = _read_dind_agent_sets(workspace_path)[1]
     if not local:
         return
@@ -26112,6 +26165,49 @@ def _mcp_restage_helpers(project: str, container: str, deadline: float | None) -
         _report_warnings([_HARNESS_WARNING])
         return
     _report_warnings(_run_harness_installer(container, local, workspace_path, timeout=left))
+
+
+def _mcp_restage_box_harness(project: str, container: str, box: str,
+                             deadline: float | None) -> None:
+    """One box's RS search servers changed and the project's sync tool rewrote
+    its agents' server lists in place: run the kit's installer in that box
+    again, as the host's box refresh does (_box_harness_cmd), so that its
+    search rule follows the wiring at the same moment. A box that is not
+    running (or does not exist) is left alone: it computes its rule at its
+    next start from the staged wiring. A running box still booting gets the
+    rule its own start computed; it is told so. Nothing where the box carries
+    no agent or the project has no installer. Its warnings are printed, never
+    raised: the wiring is already applied."""
+    staged = _read_dind_agent_sets(workspace_path_for(project, load_config()))[0]
+    if not staged:
+        return
+    box_c = extension.container_name(box)
+    try:
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            raise subprocess.TimeoutExpired("installer", 0)
+        state = run(["docker", "exec", container, "docker", "container", "inspect", "-f",
+                     "{{.State.Running}}", box_c], capture_output=True, timeout=left)
+        if state.returncode != 0 or (state.stdout or "").strip() != "true":
+            return
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            raise subprocess.TimeoutExpired("installer", 0)
+        booted = run(["docker", "exec", container, "docker", "exec", box_c, "test", "-e",
+                      f"{_BOX_HOME}/.rs-role"], capture_output=True, timeout=left)
+        if booted.returncode != 0:
+            _report_warnings([f"box {box} is still starting: its search rule follows "
+                              "this wiring at the box's next start"])
+            return
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            raise subprocess.TimeoutExpired("installer", 0)
+        h = run(_box_harness_cmd(container, box_c, staged), capture_output=True, timeout=left)
+    except subprocess.TimeoutExpired:
+        _report_warnings([f"box {box}: the working-mode files could not all be installed"])
+        return
+    if h.returncode != 0 or HARNESS_FAILED_SENTINEL in (h.stdout or ""):
+        _report_warnings([f"box {box}: the working-mode files could not all be installed"])
 
 
 def mcp_grants_reset(*, blocking: bool = True, deadline: float | None = None) -> dict:
