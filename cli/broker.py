@@ -1227,7 +1227,7 @@ CREATE_WEBUI_FIELDS = frozenset({
     # elsewhere in from_kwargs): IN-BOX — they land in the agent's own config
     # files inside the container; tiers, pi ids and levels are shape-checked.
     "harness_mode", "doer_model", "checker_model", "pi_doer_model", "pi_doer_thinking",
-    "pi_checker_model", "pi_checker_thinking", "test_policy",
+    "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
     # Opt-in rs-fetch (any non-dev workflow): an IN-BOX capability toggle —
     # stages the read-only fetch tool + operator token + wiring INSIDE the
     # container (the supervisor, on dind); no path, no host port, no mount.
@@ -1301,7 +1301,7 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # back to their default (field names from rscore.UPDATE_RESETTABLE only).
     "pi_model", "pi_thinking", "reset",
     "harness_mode", "doer_model", "checker_model", "pi_doer_model", "pi_doer_thinking",
-    "pi_checker_model", "pi_checker_thinking", "test_policy",
+    "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
     # The ⚙ Extensions status-bar switch (#524): IN-BOX, a plain bool, live on
     # a running project only (update refuses it otherwise).
     "status_bar",
@@ -1391,7 +1391,7 @@ BOX_ADD_WEBUI_FIELDS = frozenset({"project", "name", "preset", "agent", "editor"
                                   # models (in-box; dev boxes only, gated in box_add).
                                   "harness_mode", "doer_model", "checker_model",
                                   "pi_doer_model", "pi_doer_thinking",
-                                  "pi_checker_model", "pi_checker_thinking", "test_policy",
+                                  "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
                                   # Read-only folders. These name a mount
                                   # SOURCE — the class the host-root boundary
                                   # forbids in general — and are relayable only
@@ -1440,7 +1440,7 @@ BOX_FOLDERS_WEBUI_FIELDS = frozenset({"project", "name", "folders"})
 BOX_SETTINGS_WEBUI_FIELDS = frozenset({
     "project", "name", "model", "effort", "reset",
     "harness_mode", "doer_model", "checker_model", "pi_doer_model", "pi_doer_thinking",
-    "pi_checker_model", "pi_checker_thinking", "test_policy",
+    "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
     # The box's status-bar switch (#524; a bool, in-box).
     "status_bar",
     # The box's switch for Claude's links to the Anthropic account (a bool,
@@ -1668,7 +1668,7 @@ DEV_BOX_WEBUI_FIELDS = frozenset({"project", "url", "pat", "name", "agent",
                                   # models (in-box; gated in box_add).
                                   "harness_mode", "doer_model", "checker_model",
                                   "pi_doer_model", "pi_doer_thinking",
-                                  "pi_checker_model", "pi_checker_thinking", "test_policy",
+                                  "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
                                   # Share files with the project (bool or absent
                                   # ⇒ off, the dev type's default) — like the
                                   # plain box window's field.
@@ -1703,7 +1703,7 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       "harness_mode", "doer_model", "checker_model",
                                       "pi_doer_model", "pi_doer_thinking",
                                       "pi_checker_model", "pi_checker_thinking",
-                                      "test_policy",
+                                      "test_policy", "style",
                                       # The project's agent SET (an enum list,
                                       # in-box): absent ⇒ the workflow preset;
                                       # validated pre-spawn by the create

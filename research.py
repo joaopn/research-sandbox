@@ -3161,8 +3161,9 @@ def cmd_workflow_list(args: argparse.Namespace) -> None:
 
 def _add_harness_args(p: argparse.ArgumentParser, what: str) -> None:
     """The working mode and the doer/checker models (dev projects and dev
-    boxes only), one flag per rscore.HARNESS_FIELDS entry."""
-    g = p.add_argument_group("working mode (dev only)")
+    boxes only) and the writing style (any project that receives RS's
+    working-mode files), one flag per rscore.HARNESS_FIELDS entry."""
+    g = p.add_argument_group("working mode and test policy (dev only), writing style")
     # No `choices`: the modes come from RS's catalog, read only when a mode is
     # set (rscore checks the value), so a broken catalog never breaks the parser.
     g.add_argument("--harness-mode", dest="harness_mode", default="", metavar="MODE",
@@ -3186,6 +3187,10 @@ def _add_harness_args(p: argparse.ArgumentParser, what: str) -> None:
     g.add_argument("--test-policy", dest="test_policy", default="", metavar="POLICY",
                    help="the test policy this project's sessions start on: light or full "
                         "(default light)")
+    # No `choices` either: the styles come from RS's catalog.
+    g.add_argument("--style", dest="style", default="", metavar="STYLE",
+                   help="the writing style this project's sessions start on (one of RS's "
+                        "writing styles; default none)")
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -665,6 +665,16 @@ _OLD_BOX_TOOL_POLICY_MSG = ("this project's box tool predates the test policy �
 _RETIRED_POLICY_MSG = "RS no longer offers this test policy — pick another one"
 _UNSTAGED_POLICY_MSG = ("this project's working-mode files do not include this test "
                         "policy — restart the project, then try again")
+# The writing style's three twins of the same refusals.
+_OLD_BOX_TOOL_STYLE_MSG = ("this project's box tool predates the writing style — "
+                           "restart the project, then try again")
+_RETIRED_STYLE_MSG = "RS no longer offers this writing style — pick another one"
+_UNSTAGED_STYLE_MSG = ("this project's working-mode files do not include this writing "
+                       "style — restart the project, then try again")
+# A writing style asked for where RS never installs its working-mode files (a
+# research project and its boxes, a single-container project).
+_STYLE_NO_SUITE_MSG = ("a writing style is for projects that run their agents with RS's "
+                       "working-mode files, which this project type does not")
 # The current box tool's `create` help names the working-mode value with this
 # metavar (rs_sandbox.HARNESS_MODE_METAVAR, pytest-pinned equal); a tool from
 # before the mode catalog shows another. No space or hyphen, so argparse's
@@ -1530,6 +1540,9 @@ class CreateRequest:
     pi_checker_model: str = ""
     pi_checker_thinking: str = ""
     test_policy: str = ""
+    # The writing style (HARNESS_FIELDS, "" = none): unlike the fields above,
+    # for every project that receives RS's working-mode files, not only dev.
+    style: str = ""
     # RS's status bar in the project container's agents (#524): on by
     # default, the New Project Extensions card. In-box (broker-openable).
     status_bar: bool = True
@@ -1890,7 +1903,11 @@ class CreateRequest:
                                                  agents=agents, catalog=catalog,
                                                  pairs=model_pairs, pi_model=pi_model,
                                                  tracking=research_tracking)
+        # The working-mode files reach a project exactly where create() stages
+        # them: the Docker-in-Docker substrate with the sandbox-dind type.
         harness = _validated_harness(_harness_shape(kw), dev=bool(manifest.get("dev")),
+                                     suite=(project_type is ProjectType.SANDBOX_DIND
+                                            and substrate is Substrate.DIND_SYSBOX),
                                      agents=agents)
         switches = _research_switch_args(kw, research_tracking)
         if any(switches.values()) and not research_subagents:
@@ -2019,7 +2036,8 @@ def _validated_subagent_pairs(kw: dict, *, subagents: bool, agents: "Sequence[st
     return out
 
 
-# The working mode, the test policy and RS's doer/checker subagents (I33). One
+# The working mode, the test policy, the writing style and RS's doer/checker
+# subagents (I33). One
 # flat field set, the same names in every request, allowlist, marker key and
 # CLI flag, so a lockstep is a name match. The installer
 # (container/harness/install.sh) reads them as these environment variables and
@@ -2055,6 +2073,7 @@ HARNESS_ENV = {
     "pi_checker_model": "RS_HARNESS_PI_CHECKER_MODEL",
     "pi_checker_thinking": "RS_HARNESS_PI_CHECKER_THINKING",
     "test_policy": "RS_HARNESS_TEST_POLICY",
+    "style": "RS_HARNESS_STYLE",
 }
 HARNESS_FIELDS = tuple(HARNESS_ENV)
 _HARNESS_CLAUDE = ("doer_model", "checker_model")
@@ -2066,6 +2085,7 @@ _HARNESS_LABELS = {
     "pi_doer_thinking": "pi Doer thinking level", "pi_checker_model": "pi Checker model",
     "pi_checker_thinking": "pi Checker thinking level",
     "test_policy": "test policy",
+    "style": "writing style",
 }
 
 
@@ -2298,8 +2318,9 @@ def _recorded_harness_ok(field: str, value: str) -> bool:
     is kept when its shape holds — the mode by its characters only, never by
     the catalog, so a changed or broken catalog never drops a recorded mode and
     a writer copying the recorded set never erases one; every other field by
-    _harness_shape as before. The test policy is read like the mode."""
-    if field in ("harness_mode", "test_policy"):
+    _harness_shape as before. The test policy and the writing style are read
+    like the mode."""
+    if field in ("harness_mode", "test_policy", "style"):
         return bool(HARNESS_MODE_ID_RE.fullmatch(value))
     try:
         _harness_shape({field: value})
@@ -2312,7 +2333,8 @@ def _harness_shape(kw: "dict") -> dict[str, str]:
     """The harness fields from `kw`, stripped, each shape-checked on its own:
     the mode is one of the catalog's (harness_catalog, read only when a mode is
     set), the test policy one of its catalog's (read only when one other than
-    the default is set), a Claude model is a catalog tier, a pi
+    the default is set), the writing style likewise one of its catalog's, a
+    Claude model is a catalog tier, a pi
     model matches PI_MODEL_RE, a thinking level is one of pi's. Context-free
     (which workflow, which agents) is the caller's: _validated_harness."""
     out: dict[str, str] = {}
@@ -2338,6 +2360,14 @@ def _harness_shape(kw: "dict") -> dict[str, str]:
         if out["test_policy"] not in ids:
             raise ValidationError(f"test policy {out['test_policy']!r} is not one of "
                                   f"{', '.join(ids)}")
+    # The default writing style is the unset state too.
+    if out["style"] == STYLE_DEFAULT:
+        out["style"] = ""
+    if out["style"]:
+        ids = harness_style_ids()
+        if out["style"] not in ids:
+            raise ValidationError(f"writing style {out['style']!r} is not one of "
+                                  f"{', '.join(ids)}")
     if any(out[f] for f in _HARNESS_CLAUDE):
         tiers = [m["alias"] for m in _model_catalog_checked()["models"]]
         for f in _HARNESS_CLAUDE:
@@ -2356,17 +2386,22 @@ def _harness_shape(kw: "dict") -> dict[str, str]:
     return out
 
 
-def _validated_harness(values: dict[str, str], *, dev: bool,
+def _validated_harness(values: dict[str, str], *, dev: bool, suite: bool,
                        agents: "Sequence[str]") -> dict[str, str]:
     """`values` (from _harness_shape) checked against where they would land:
-    only a dev workflow (or a dev box) takes them, Claude's pair needs Claude
-    among `agents`, pi's pair needs pi. Returns `values` unchanged."""
+    only a dev workflow (or a dev box) takes them, except the writing style,
+    which any place that receives RS's working-mode files takes (`suite`: a
+    Docker-in-Docker project other than research, or an agent's box in one);
+    Claude's pair needs Claude among `agents`, pi's pair needs pi. Returns
+    `values` unchanged."""
     if not any(values.values()):
         return values
-    if not dev:
+    if not dev and any(v for f, v in values.items() if f != "style"):
         raise ValidationError(
             "the working mode, the test policy and the Doer and Checker models are for dev "
             "projects and dev boxes")
+    if values.get("style") and not suite:
+        raise ValidationError(_STYLE_NO_SUITE_MSG)
     if any(values[f] for f in _HARNESS_CLAUDE) and DEFAULT_AGENT not in agents:
         raise ValidationError("the Doer and Checker models for Claude need Claude as an agent")
     if any(values[f] for f in _HARNESS_PI) and "pi" not in agents:
@@ -2553,6 +2588,7 @@ class UpdateRequest:
     pi_checker_model: str = ""
     pi_checker_thinking: str = ""
     test_policy: str = ""
+    style: str = ""
     reset: tuple[str, ...] = ()
     # RS's status bar in the project container's agents (#524): None =
     # unchanged. Applied live, on a running project only.
@@ -2715,16 +2751,21 @@ class UpdateRequest:
             pi_roles[f"pi_{role}_model"], pi_roles[f"pi_{role}_thinking"] = pm, pt
         raw_mode = kw.get("harness_mode")
         raw_policy = kw.get("test_policy")
+        raw_style = kw.get("style")
         harness = _harness_shape(kw)
         # On UPDATE an explicit "none" is a request to go back to no mode, not
         # "unchanged" (_harness_shape maps it to "" for create): carry it as a
-        # reset so it is never a silent no-op. The default test policy likewise.
+        # reset so it is never a silent no-op. The default test policy and the
+        # default writing style likewise.
         reset = list(dict.fromkeys(_as_tuple(kw.get("reset"))))
         if isinstance(raw_mode, str) and raw_mode.strip() == "none" and "harness_mode" not in reset:
             reset.append("harness_mode")
         if (isinstance(raw_policy, str) and raw_policy.strip() == TEST_POLICY_DEFAULT
                 and "test_policy" not in reset):
             reset.append("test_policy")
+        if (isinstance(raw_style, str) and raw_style.strip() == STYLE_DEFAULT
+                and "style" not in reset):
+            reset.append("style")
         for r in reset:
             if r not in UPDATE_RESETTABLE:
                 raise ValidationError(f"{r!r} cannot be reset (resettable: "
@@ -2970,7 +3011,8 @@ class BoxAddRequest:
     trusted_browser: bool = False
     # The box's working mode and doer/checker models (HARNESS_FIELDS; dev
     # boxes with an agent, outside research — gated in box_add, which has the
-    # catalog and the project type). Shape-checked here.
+    # catalog and the project type). The writing style: any box with an agent,
+    # outside research. Shape-checked here.
     harness_mode: str = ""
     doer_model: str = ""
     checker_model: str = ""
@@ -2979,6 +3021,7 @@ class BoxAddRequest:
     pi_checker_model: str = ""
     pi_checker_thinking: str = ""
     test_policy: str = ""
+    style: str = ""
     # RS's status bar in the box's agents (#524): on by default.
     status_bar: bool = True
     # Claude's links to the operator's Anthropic account (claude.ai connectors,
@@ -3100,7 +3143,8 @@ class BoxAddRequest:
         if any(harness[f] for f in _HARNESS_PI) and agent != "pi":
             raise ValidationError("the Doer and Checker models for pi apply to a pi box")
         if any(harness.values()) and agent == "none":
-            raise ValidationError("a box without an agent has no working mode or test policy")
+            raise ValidationError("a box without an agent has no working mode, test policy "
+                                  "or writing style")
         # Allowing the links is Claude's alone: refused on an explicitly
         # non-Claude box (a defaulted agent is re-checked in box_add).
         block_account_links = _account_links_arg(kw.get("block_account_links"), default=True)
@@ -3145,10 +3189,10 @@ class BoxFoldersRequest:
 @dataclass(frozen=True)
 class BoxSettingsRequest:
     """Change a box's agent settings after it was added (the ⚙ Box agents
-    section): the Claude model and effort, the working mode and the doer/checker
-    models. "" = unchanged (as on UpdateRequest); `reset` names the fields to put
-    back to their default. Shape only here; box_settings checks them against the
-    box."""
+    section): the Claude model and effort, the working mode, the test policy,
+    the writing style and the doer/checker models. "" = unchanged (as on
+    UpdateRequest); `reset` names the fields to put back to their default.
+    Shape only here; box_settings checks them against the box."""
     project: str
     name: str
     model: str = ""
@@ -3161,6 +3205,7 @@ class BoxSettingsRequest:
     pi_checker_model: str = ""
     pi_checker_thinking: str = ""
     test_policy: str = ""
+    style: str = ""
     reset: tuple[str, ...] = ()
     # RS's status bar in the box's agents (#524): None = unchanged.
     status_bar: bool | None = None
@@ -3192,6 +3237,7 @@ class BoxSettingsRequest:
                                       f"of {cat['efforts']}")
         raw_mode = kw.get("harness_mode")
         raw_policy = kw.get("test_policy")
+        raw_style = kw.get("style")
         harness = _harness_shape(kw)
         reset = list(dict.fromkeys(_as_tuple(kw.get("reset"))))
         if isinstance(raw_mode, str) and raw_mode.strip() == "none" and "harness_mode" not in reset:
@@ -3199,6 +3245,9 @@ class BoxSettingsRequest:
         if (isinstance(raw_policy, str) and raw_policy.strip() == TEST_POLICY_DEFAULT
                 and "test_policy" not in reset):
             reset.append("test_policy")
+        if (isinstance(raw_style, str) and raw_style.strip() == STYLE_DEFAULT
+                and "style" not in reset):
+            reset.append("style")
         allowed = ("model", "effort", *HARNESS_FIELDS)
         for r in reset:
             if r not in allowed:
@@ -4707,6 +4756,7 @@ class DevBoxProvisionRequest:
     pi_checker_model: str = ""
     pi_checker_thinking: str = ""
     test_policy: str = ""
+    style: str = ""
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "DevBoxProvisionRequest":
@@ -4796,6 +4846,7 @@ class DevProjectProvisionRequest:
     pi_checker_model: str = ""
     pi_checker_thinking: str = ""
     test_policy: str = ""
+    style: str = ""
     # The project's agent SET. None ⇒ the workflow's preset (a body without the
     # key); an explicit list is validated by the CreateRequest delegation below
     # (known agents, pulled dists, and the dev floor: at least one agent).
@@ -5562,7 +5613,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if pi_models:
         marker["pi_models"] = pi_models
     # The working mode and the doer/checker models, only what the create chose
-    # (from_kwargs refused them outside a dev workflow). _stage_harness reads
+    # (from_kwargs refused them outside a dev workflow, the writing style where
+    # the working-mode files never land). _stage_harness reads
     # them back at every deploy (_read_harness).
     if _harness_set(req):
         marker["harness"] = _harness_set(req)
@@ -21798,10 +21850,17 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
                 new_h.pop(f, None)
         if harness_asked:
             if is_research:
-                raise ValidationError("the working mode, the test policy and the Doer and "
-                                      "Checker models are for dev projects and dev boxes")
+                # The writing style alone (set or reset) gets its own text:
+                # research never receives the working-mode files.
+                if (any(getattr(req, f) for f in HARNESS_FIELDS if f != "style")
+                        or (reset & set(HARNESS_FIELDS)) - {"style"}):
+                    raise ValidationError("the working mode, the test policy and the Doer and "
+                                          "Checker models are for dev projects and dev boxes")
+                raise ValidationError(_STYLE_NO_SUITE_MSG)
             set_now = {f: getattr(req, f) for f in HARNESS_FIELDS}
-            _validated_harness(set_now, dev=dev, agents=local)
+            # The working-mode files reach a Docker-in-Docker project other
+            # than research (_stage_harness's callers).
+            _validated_harness(set_now, dev=dev, suite=not docker, agents=local)
         if new_h != old_h:
             plan.harness = new_h
     if "pi" in removed and plan.pi is None:
@@ -30243,7 +30302,8 @@ def _require_home_skills_box_tool(container: str) -> None:
         raise ValidationError(_OLD_BOX_TOOL_FILES_MSG)
 
 
-def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str = "") -> None:
+def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str = "",
+                                    style: str = "") -> None:
     """Refuse, before any side effect, when the project's box tool cannot take
     the request (a project not restarted since RS gained it): a tool without
     the working-mode flags at all, or — for a `mode` beyond the three every
@@ -30254,8 +30314,10 @@ def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str 
     working-mode files lack (the box would silently run with none). A test
     `policy` other than the default gets the same three checks first: a tool
     without the test-policy flag, a policy RS no longer lists, a policy whose
-    rule the staged files lack. A tool or container that cannot be asked is not
-    judged here, and nothing is probed for the default policy."""
+    rule the staged files lack; a writing `style` other than the default gets
+    them too (the writing-style flag, the style catalog, the staged style
+    text). A tool or container that cannot be asked is not judged here, and
+    nothing is probed for the default policy or the default style."""
     r = run(["docker", "exec", container, "rs-sandbox", "create", "--help"],
             capture_output=True)
     if r.returncode != 0:
@@ -30278,6 +30340,19 @@ def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str 
                 capture_output=True)
         if r.returncode == 0 and (r.stdout or "").strip() == "absent":
             raise ValidationError(_UNSTAGED_POLICY_MSG)
+    if style and style != STYLE_DEFAULT:
+        if "--style" not in out:
+            raise ValidationError(_OLD_BOX_TOOL_STYLE_MSG)
+        # The box installs the staged text and falls back to none when it is
+        # missing, as for the policy above; same probe, same rules.
+        if style not in harness_style_ids():
+            raise ValidationError(_RETIRED_STYLE_MSG)
+        r = run(["docker", "exec", container, "sh", "-c",
+                 'if [ -r "$1" ]; then echo present; else echo absent; fi', "sh",
+                 f"{HARNESS_STAGE_DIR}/styles/{style}.md"],
+                capture_output=True)
+        if r.returncode == 0 and (r.stdout or "").strip() == "absent":
+            raise ValidationError(_UNSTAGED_STYLE_MSG)
     if not mode or mode == "none":
         return
     # The box installs the project's STAGED rule for its mode, detached, and
@@ -30297,11 +30372,11 @@ def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str 
 
 def _refuse_harness_on_research(container: str) -> None:
     """A research project never stages the working-mode suite, so a box there
-    cannot take a mode or doer/checker models."""
+    cannot take a mode, a test policy, a writing style or doer/checker models."""
     if _container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND:
         raise ValidationError(
-            "a box in a research project has no working mode, test policy or doer and "
-            "checker agents")
+            "a box in a research project has no working mode, test policy, writing style "
+            "or doer and checker agents")
 
 
 def _gate_box_history(req: "BoxAddRequest", catalog: dict, container: str,
@@ -30581,24 +30656,29 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
             f"first (`research project mcp allow ...`) or omit them")
     # The working mode and doer/checker models: a dev box with an agent, in a
     # project that stages the suite (never research), the pairs following the
-    # box's EFFECTIVE agent — all pure checks (one docker inspect for the
-    # project type, one box-tool probe), before any Gitea work and the box
+    # box's EFFECTIVE agent; the writing style: any box with an agent in such a
+    # project, whatever its preset — all pure checks (one docker inspect for
+    # the project type, one box-tool probe), before any Gitea work and the box
     # tool / image staging.
     harness = _harness_set(req)
     if harness:
         harness_agent = req.agent if req.agent is not None else (
             DEFAULT_AGENT if catalog.get(req.preset, {}).get("agent_default") else "none")
-        if not catalog.get(req.preset, {}).get("dev"):
+        harness_dev = bool(catalog.get(req.preset, {}).get("dev"))
+        if not harness_dev and any(f != "style" for f in harness):
             raise ValidationError(
                 "the working mode, the test policy and the Doer and Checker models are for "
                 "dev boxes")
         _refuse_harness_on_research(container)
         if harness_agent == "none":
-            raise ValidationError("a box without an agent has no working mode or test policy")
-        _validated_harness({f: harness.get(f, "") for f in HARNESS_FIELDS}, dev=True,
-                           agents=[harness_agent])
+            raise ValidationError("a box without an agent has no working mode, test policy "
+                                  "or writing style")
+        # The suite reaches every agent's box outside research (refused above).
+        _validated_harness({f: harness.get(f, "") for f in HARNESS_FIELDS}, dev=harness_dev,
+                           suite=True, agents=[harness_agent])
         _require_harness_aware_box_tool(container, harness.get("harness_mode", ""),
-                                        harness.get("test_policy", ""))
+                                        harness.get("test_policy", ""),
+                                        harness.get("style", ""))
     # Allowing the links to the Anthropic account is a Claude box's choice
     # alone (the effective agent: a preset default may be no agent). A pure
     # check, before any Gitea work.
@@ -31374,9 +31454,10 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
     (no restart) or, for a working-mode change, re-runs the box fresh; a box that
     is not running applies them at its next start. Every check runs here first —
     the box tool trusts them, as at box add: the model only on a Claude box (any
-    project), the working mode and doer/checker models only on a dev box outside
-    a research project, for the box's own agent. The box tool always receives
-    the full resolved set (an empty value means none)."""
+    project), the working mode, test policy and doer/checker models only on a
+    dev box outside a research project, the writing style on any box with an
+    agent outside a research project, for the box's own agent. The box tool
+    always receives the full resolved set (an empty value means none)."""
     cfg = load_config()
     container = _running_dind_supervisor(req.project)
     ws = workspace_path_for(req.project, cfg)
@@ -31406,9 +31487,19 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
                               "pi picks its model inside pi")
     research = _container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND
     if harness_asked:
-        if research or not entry.get("dev") or agent == "none":
-            raise ValidationError("the working mode, the test policy and the Doer and "
-                                  "Checker models are for dev boxes outside research projects")
+        # The writing style alone is not a dev setting: any box with an agent
+        # outside research takes it.
+        if (any(getattr(req, f) for f in HARNESS_FIELDS if f != "style")
+                or (reset & set(HARNESS_FIELDS)) - {"style"}):
+            if research or not entry.get("dev") or agent == "none":
+                raise ValidationError("the working mode, the test policy and the Doer and "
+                                      "Checker models are for dev boxes outside research "
+                                      "projects")
+        if research:
+            _refuse_harness_on_research(container)
+        if agent == "none":
+            raise ValidationError("a box without an agent has no working mode, test policy "
+                                  "or writing style")
     # The full resolved set: the entry's values (re-checked — the record is
     # writable from inside the project), with this request's changes applied.
     def _entry_str(k: str) -> str:
@@ -31437,15 +31528,18 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
         elif f in reset:
             v = ""
         if v and not (f == "harness_mode" and v == "none") \
-                and not (f == "test_policy" and v == TEST_POLICY_DEFAULT):
+                and not (f == "test_policy" and v == TEST_POLICY_DEFAULT) \
+                and not (f == "style" and v == STYLE_DEFAULT):
             harness[f] = v
     if harness_asked:
+        # The suite reaches every agent's box outside research (refused above).
         _validated_harness({f: harness.get(f, "") for f in HARNESS_FIELDS},
-                           dev=True, agents=[agent])
-        # The mode and test policy actually sent (a model-only change carries
-        # the recorded ones).
+                           dev=bool(entry.get("dev")), suite=True, agents=[agent])
+        # The mode, test policy and writing style actually sent (a model-only
+        # change carries the recorded ones).
         _require_harness_aware_box_tool(container, harness.get("harness_mode", ""),
-                                        harness.get("test_policy", ""))
+                                        harness.get("test_policy", ""),
+                                        harness.get("style", ""))
     # The groups this change writes; the box tool keeps the others as its
     # record has them — so a model-only change never touches the working mode,
     # and a named model half is written even when the record already holds it
@@ -31459,11 +31553,11 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
             f"--write={','.join(write)}",
             f"--model={model if agent == 'claude' else ''}",
             f"--effort={effort if agent == 'claude' else ''}",
-            # The test policy only when set: the box tool reads a missing flag as
-            # the default, and a box tool from before the test policy would
-            # refuse the flag on every working-mode change.
+            # The test policy and the writing style only when set: the box tool
+            # reads a missing flag as the default, and a box tool from before
+            # either would refuse the flag on every working-mode change.
             *((f"--{f.replace('_', '-')}={harness.get(f, '')}" for f in HARNESS_FIELDS
-               if f != "test_policy" or harness.get(f))
+               if f not in ("test_policy", "style") or harness.get(f))
               if harness_asked else ()),
             *((("--status-bar" if req.status_bar else "--no-status-bar"),) if bar_asked else ()),
             *((("--block-account-links" if req.block_account_links
@@ -35559,10 +35653,12 @@ def dev_box_provision(req: "DevBoxProvisionRequest", progress=None) -> dict:  # 
     if _harness_set(req):
         sup = _running_dind_supervisor(req.project)
         _refuse_harness_on_research(sup)
-        # A mode or test policy the project's box tool predates would be
-        # refused by box_add's tool — after the mirror below; refuse it before.
+        # A mode, test policy or writing style the project's box tool predates
+        # would be refused by box_add's tool — after the mirror below; refuse
+        # it before.
         _require_harness_aware_box_tool(sup, getattr(req, "harness_mode", "") or "",
-                                        getattr(req, "test_policy", "") or "")
+                                        getattr(req, "test_policy", "") or "",
+                                        getattr(req, "style", "") or "")
     progress.step("repo", "mirroring the repo")
     dev_repo_add(DevRepoAddRequest.from_kwargs(url=req.url, pat=req.pat))
     # req.name is ALWAYS set here: from_kwargs derived+validated the default

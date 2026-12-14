@@ -2518,7 +2518,8 @@ def _link_box_commands(cname: str, tools: "tuple[str, ...]") -> None:
 # into; absent on research, where a box therefore installs nothing.
 HARNESS_INSTALLER = f"{AGENT_DIST_MOUNT}/rs-harness/install.sh"
 HARNESS_FAILED_SENTINEL = "RS_HARNESS_INSTALL_FAILED"
-# The box's working mode, test policy and doer/checker models: field → the
+# The box's working mode, test policy, writing style and doer/checker models:
+# field → the
 # installer's environment variable — MIRROR of rscore.HARNESS_ENV (pytest-pinned
 # equal).
 # Stored on the box entry, passed as container environment at every run (the
@@ -2532,6 +2533,7 @@ HARNESS_ENV = {
     "pi_checker_model": "RS_HARNESS_PI_CHECKER_MODEL",
     "pi_checker_thinking": "RS_HARNESS_PI_CHECKER_THINKING",
     "test_policy": "RS_HARNESS_TEST_POLICY",
+    "style": "RS_HARNESS_STYLE",
 }
 # The working mode is checked by its characters only — MIRROR of
 # rscore.HARNESS_MODE_ID_RE and install.sh's `case` (pytest-pinned): the host
@@ -2553,10 +2555,15 @@ _HARNESS_SHAPES = {
     "pi_checker_thinking": re.compile(r"^(off|minimal|low|medium|high|xhigh|max)$"),
     # The test policy, like the mode: its characters only.
     "test_policy": _HARNESS_MODE_ID_RE,
+    # The writing style, like the mode: its characters only.
+    "style": _HARNESS_MODE_ID_RE,
 }
 # The default test policy — MIRROR of rscore.TEST_POLICY_DEFAULT: the unset
 # state, skipped like mode none.
 TEST_POLICY_DEFAULT = "light"
+# The default writing style — MIRROR of rscore.STYLE_DEFAULT: the unset state,
+# skipped like the default test policy.
+STYLE_DEFAULT = "none"
 
 
 def _box_harness(args: argparse.Namespace, agent: str) -> dict:
@@ -2566,15 +2573,17 @@ def _box_harness(args: argparse.Namespace, agent: str) -> dict:
     out = {}
     for f in HARNESS_ENV:
         v = (getattr(args, f, "") or "").strip()
-        # none and the default test policy = unset, as on the host
+        # none, the default test policy and the default writing style =
+        # unset, as on the host
         if not v or (f == "harness_mode" and v == "none") \
-                or (f == "test_policy" and v == TEST_POLICY_DEFAULT):
+                or (f == "test_policy" and v == TEST_POLICY_DEFAULT) \
+                or (f == "style" and v == STYLE_DEFAULT):
             continue
         if not _HARNESS_SHAPES[f].fullmatch(v):
             die(f"invalid --{f.replace('_', '-')} value {v!r}")
         out[f] = v
     if out and agent == "none":
-        die("a box without an agent has no working mode or test policy")
+        die("a box without an agent has no working mode, test policy or writing style")
     if (out.get("doer_model") or out.get("checker_model")) and agent != "claude":
         die("--doer-model/--checker-model apply to a claude box")
     if any(out.get(f) for f in ("pi_doer_model", "pi_doer_thinking",
@@ -3004,7 +3013,8 @@ def _preset_paper_check(preset: "dict | None") -> bool:
 def _harness_env_pairs(harness: "dict | None", agent: str, *,
                        paper_check: bool) -> list[tuple[str, str]]:
     """The RS_HARNESS_* variables a box runs with, from its entry and its
-    type: set values only, `none` and the default test policy read as unset,
+    type: set values only, `none`, the default test policy and the default
+    writing style read as unset,
     RS_HARNESS_PAPER_CHECK=1 when its type carries the paper check
     (_preset_paper_check), nothing for an agent-less box. ONE helper for what
     _run_box emits and what a start compares against."""
@@ -3014,7 +3024,8 @@ def _harness_env_pairs(harness: "dict | None", agent: str, *,
     for f, var in HARNESS_ENV.items() if isinstance(harness, dict) else ():
         v = harness.get(f)
         if not isinstance(v, str) or not v or (f == "harness_mode" and v == "none") \
-                or (f == "test_policy" and v == TEST_POLICY_DEFAULT):
+                or (f == "test_policy" and v == TEST_POLICY_DEFAULT) \
+                or (f == "style" and v == STYLE_DEFAULT):
             continue
         out.append((var, v))
     if paper_check:
@@ -4569,9 +4580,10 @@ def _own_folder_leftovers(folder: Path) -> list[str]:
 
 def cmd_settings(args: argparse.Namespace) -> None:
     """Replace a box's agent settings — the Claude model and effort, the
-    working-mode fields and the test policy — with exactly the values given
-    (the host resolves and checks the full set; an empty value means none). A
-    working-mode or test-policy change re-runs a running box fresh (that
+    working-mode fields, the test policy and the writing style — with exactly
+    the values given (the host resolves and checks the full set; an empty value
+    means none). A working-mode, test-policy or writing-style change re-runs a
+    running box fresh (that
     environment is fixed at run); a
     model/effort-only change is written into the running box's settings file
     (no restart); a box that is not running is only saved (its next start
@@ -5027,7 +5039,9 @@ def build_parser() -> argparse.ArgumentParser:
                      ("pi_checker_model", "pi provider/model for the checker subagent"),
                      ("pi_checker_thinking", "pi thinking level for the checker subagent"),
                      ("test_policy", "the test policy this box's agent starts on (one of "
-                                     "RS's test policies; default light)")):
+                                     "RS's test policies; default light)"),
+                     ("style", "the writing style this box's agent starts on (one of "
+                               "RS's writing styles; default none)")):
         c.add_argument(f"--{f.replace('_', '-')}", dest=f, default="", help=help_,
                        **({"metavar": HARNESS_MODE_METAVAR} if f == "harness_mode" else {}))
     # Tri-state on purpose (first BooleanOptionalAction in this codebase):
@@ -5163,8 +5177,8 @@ def build_parser() -> argparse.ArgumentParser:
     ac_.set_defaults(func=cmd_activity)
 
     st_ = sub.add_parser("settings", help="replace a box's agent settings (model, "
-                                         "effort, working mode, test policy) with the "
-                                         "values given")
+                                         "effort, working mode, test policy, writing "
+                                         "style) with the values given")
     st_.add_argument("name")
     st_.add_argument("--model", default="", help="the Claude model (empty: Claude's own default)")
     st_.add_argument("--effort", default="", help="the Claude effort (empty: Claude's default)")
