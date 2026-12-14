@@ -51,7 +51,7 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --role-mcp-upstream ROLE=CSV   Pin an explicit upstream list for a --enable'd role-mcp (repeatable)
 --harness-mode <mode>      Working mode a dev project's agent starts in (none, direct, doer-checker, checker-doer, planner-doer-checker)
 --test-policy <policy>     Test policy a dev project starts on: light (default) or full
---style <style>            Writing style the project's agent starts on: none (default), academic, direct, terse, stop-slop or humanizer
+--style <style>            Writing style the project's agent starts on: none (default), academic, direct, terse, stop-slop, humanizer or one of your own (`style list`)
 --import-from PROJECT      (lab workflow) Start from a stopped researcher project's research: its workspace copied
                            into the new one, every file at its old place, its research imported into the record. The new project
                            starts signed out; entries the import could not place are finished by running
@@ -112,6 +112,17 @@ webui  stop | status | import | cert-tailscale
 ```
 workflow list                      List available workflows (built-in + store + BYO)
 ```
+
+### Writing styles (your own, beside RS's)
+
+```
+style list                         List every writing style: RS's own, then yours
+style set <name> --description TEXT --file PATH
+                                   Add one of your own styles, or replace it; its text is read from PATH (- reads stdin)
+style remove <name>                Remove one of your own styles (refused while a project or box is set to it)
+```
+
+Your styles are kept in `~/.research-sandbox/styles/`, one `<name>.json` per style. A change reaches each project and box at its next start.
 
 ### `mcp` registry — external tools (reached through the per-project proxy)
 

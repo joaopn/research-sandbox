@@ -925,6 +925,41 @@ def cmd_settings(args: argparse.Namespace) -> None:
           "their current limit until then)")
 
 
+# --- the user's own writing styles (`research style ...`) ---------------------
+
+def cmd_style_list(_args: argparse.Namespace) -> None:
+    payload = _call(rscore.style_list)
+    if payload.get("error"):
+        print(f"warning: {payload['error']}", file=sys.stderr)
+    for row in payload["styles"]:
+        origin = "RS" if row["shipped"] else "yours"
+        print(f"  {row['name']}  ({origin})  {row['description']}")
+
+
+def cmd_style_set(args: argparse.Namespace) -> None:
+    """Add or replace one of your own writing styles; its text is read from
+    --file (`-` = standard input)."""
+    try:
+        if args.file == "-":
+            text = sys.stdin.read()
+        else:
+            text = Path(args.file).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        die(f"cannot read the style's text from {args.file}: "
+            f"{getattr(e, 'strerror', None) or e}")
+    req = _build(rscore.StyleSetRequest, name=args.name,
+                 description=args.description, text=text)
+    _call(rscore.style_set, req)
+    print(f"saved writing style {req.name!r}; projects and boxes set to it use it "
+          "from their next start")
+
+
+def cmd_style_remove(args: argparse.Namespace) -> None:
+    req = _build(rscore.StyleNameRequest, name=args.name)
+    _call(rscore.style_remove, req)
+    print(f"removed writing style {req.name!r}")
+
+
 def cmd_project_destroy(args: argparse.Namespace) -> None:
     cfg = load_config()
     # De-dup (preserve order) so a repeated name doesn't error on the 2nd pass.
@@ -3187,10 +3222,10 @@ def _add_harness_args(p: argparse.ArgumentParser, what: str) -> None:
     g.add_argument("--test-policy", dest="test_policy", default="", metavar="POLICY",
                    help="the test policy this project's sessions start on: light or full "
                         "(default light)")
-    # No `choices` either: the styles come from RS's catalog.
+    # No `choices` either: the styles come from RS's catalog and the user's own.
     g.add_argument("--style", dest="style", default="", metavar="STYLE",
                    help="the writing style this project's sessions start on (one of RS's "
-                        "writing styles; default none)")
+                        "writing styles or your own, see `style list`; default none)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -4412,6 +4447,26 @@ def build_parser() -> argparse.ArgumentParser:
                      help=f"a whole number from 1 to {rscore.PROJECT_PIDS_LIMIT_MAX}, "
                           "or 'default'")
     stp.set_defaults(func=cmd_settings)
+
+    sty = sub.add_parser(
+        "style",
+        help="your own writing styles, beside RS's (the webui's Host → Writing styles); "
+             "a change reaches each project and box at its next start")
+    sty_sub = sty.add_subparsers(dest="style_action", required=True)
+    sty_sub.add_parser("list", help="list every writing style, RS's and yours"
+                       ).set_defaults(func=cmd_style_list)
+    sts = sty_sub.add_parser("set", help="add one of your own writing styles, or replace it")
+    sts.add_argument("name", help="lowercase words joined by single hyphens")
+    sts.add_argument("--description", required=True,
+                     help="one line saying what the style does")
+    sts.add_argument("--file", required=True, metavar="PATH",
+                     help="the file holding the style's text, the agent's instructions "
+                          "(- reads standard input)")
+    sts.set_defaults(func=cmd_style_set)
+    str_ = sty_sub.add_parser("remove", help="remove one of your own writing styles "
+                                             "(refused while a project or box is set to it)")
+    str_.add_argument("name")
+    str_.set_defaults(func=cmd_style_remove)
 
     wu = sub.add_parser("webui", help="manage the optional browser UI container")
     wu_sub = wu.add_subparsers(dest="webui_action", required=True)

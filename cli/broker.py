@@ -404,6 +404,30 @@ def _verb_host_settings_set(args: dict, _progress=None) -> dict:
     return rscore.host_settings_set(req)
 
 
+# --- the user's own writing styles (Host → Writing styles) ------------------
+# All inline and token-gated: file work under ~/.research-sandbox/styles only
+# (no docker call, no network, no lock). A change reaches a project or a box at
+# its next start. Every failure is a ValidationError (path-free text).
+
+def _verb_style_list(_args: dict, _progress=None) -> dict:
+    """Every writing style, RS's own and the user's, with its text."""
+    return rscore.style_list()
+
+
+def _verb_style_set(args: dict, _progress=None) -> dict:
+    """Add or replace one of the user's own styles."""
+    safe = {k: v for k, v in args.items() if k in STYLE_SET_WEBUI_FIELDS}
+    req = rscore.StyleSetRequest.from_kwargs(**safe)
+    return rscore.style_set(req)
+
+
+def _verb_style_remove(args: dict, _progress=None) -> dict:
+    """Remove one of the user's own styles (refused while one is set to it)."""
+    safe = {k: v for k, v in args.items() if k in STYLE_NAME_WEBUI_FIELDS}
+    req = rscore.StyleNameRequest.from_kwargs(**safe)
+    return rscore.style_remove(req)
+
+
 # --- the MCP gateway's server list (Services → MCP) -------------------------
 # All inline and token-gated. Each takes ONE deadline (rscore.MCP_INLINE_DEADLINE_S)
 # that every docker call inside it shares, and takes the list lock without
@@ -1738,6 +1762,11 @@ MODEL_DEFAULT_WEBUI_FIELDS = frozenset({"type", "model", "effort", "clear"})
 # Save the project task cap or put it back to the default (the task limit
 # on Host → Defaults). A number and a bool — nothing host-shaped.
 HOST_SETTINGS_SET_WEBUI_FIELDS = frozenset({"pids_limit", "reset"})
+# The user's own writing styles (Host → Writing styles): a name checked against
+# the style-name pattern (the only value a file path is built from), a one-line
+# description and a text that are only ever stored as JSON values.
+STYLE_SET_WEBUI_FIELDS = frozenset({"name", "description", "text"})
+STYLE_NAME_WEBUI_FIELDS = frozenset({"name"})
 
 # The MCP gateway's server list (Services → MCP). An address and header
 # NAMES are operator text; header VALUES are secrets that go only into the 0600
@@ -2071,6 +2100,9 @@ VERBS = {
     "model_default_set": _verb_model_default_set,
     "host_settings": _verb_host_settings,
     "host_settings_set": _verb_host_settings_set,
+    "style_list": _verb_style_list,
+    "style_set": _verb_style_set,
+    "style_remove": _verb_style_remove,
     "mcp_server_list": _verb_mcp_server_list,
     "aldine_off": _verb_aldine_off,
     "aldine_status": _verb_aldine_status,

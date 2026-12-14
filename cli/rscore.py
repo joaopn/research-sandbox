@@ -2253,20 +2253,34 @@ def harness_test_policies_public() -> list[dict]:
 
 # The writing style: how the agent writes what the user reads. Its own catalog
 # (container/harness/styles.json, read lazily like the test policies), the
-# default first. The default is the unset state: nothing recorded, no rule
-# laid; every other style is a text under styles/<id>.md that the installer
-# lays as ~/.claude/rules/rs-style.md.
+# default first, then the user's own styles (USER_STYLES_DIR). The default is
+# the unset state: nothing recorded, no rule laid; every other style is a text
+# staged as styles/<id>.md that the installer lays as
+# ~/.claude/rules/rs-style.md.
 STYLE_DEFAULT = "none"
+# The user's own writing styles, one for the whole installation: one file
+# <name>.json per style, holding its one-line description and its text. Read
+# at call time through the module attribute (never at import), like the
+# shipped catalog. A name starting with a dot is a save in progress (a fresh
+# temporary name, renamed into place) and is not a style.
+USER_STYLES_DIR = Path.home() / ".research-sandbox" / "styles"
+USER_STYLE_KEYS = frozenset({"description", "text"})
+# Where the browser offers the user's own styles; named by every refusal whose
+# remedy is there.
+_USER_STYLES_PLACE = "Host → Writing styles"
 
 
-def harness_styles() -> list[dict]:
+def _style_catalog_error(why: str) -> ValidationError:
+    return ValidationError(f"RS's writing-style catalog is broken: {why}")
+
+
+def _shipped_styles() -> list[dict]:
     """The writing styles from container/harness/styles.json, checked: a
-    non-empty list of {id, label, description} in display order, ids unique and
-    matching HARNESS_MODE_ID_RE, STYLE_DEFAULT first, every other style a file
-    under styles/. Raises ValidationError naming what is wrong (never a host
-    path)."""
-    def bad(why: str) -> ValidationError:
-        return ValidationError(f"RS's writing-style catalog is broken: {why}")
+    non-empty list of {id, label, description, shipped: True} in display
+    order, ids unique and matching HARNESS_MODE_ID_RE, STYLE_DEFAULT first,
+    every other style a file under styles/. Raises ValidationError naming what
+    is wrong (never a host path)."""
+    bad = _style_catalog_error
     try:
         raw = (HARNESS_SRC / "styles.json").read_bytes()
     except OSError as e:
@@ -2294,7 +2308,7 @@ def harness_styles() -> list[dict]:
             raise bad(f"writing style {sid!r} has no label")
         if not isinstance(desc, str) or not desc.strip():
             raise bad(f"writing style {sid!r} has no description")
-        out.append({"id": sid, "label": label, "description": desc})
+        out.append({"id": sid, "label": label, "description": desc, "shipped": True})
     if out[0]["id"] != STYLE_DEFAULT:
         raise bad(f"the first writing style must be {STYLE_DEFAULT!r}")
     for s in out[1:]:
@@ -2307,10 +2321,271 @@ def harness_styles() -> list[dict]:
     return out
 
 
+def _shipped_style_text(sid: str) -> str:
+    """A shipped style's text (its file under styles/); "" for the default."""
+    if sid == STYLE_DEFAULT:
+        return ""
+    try:
+        return (HARNESS_SRC / "styles" / f"{sid}.md").read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise _style_catalog_error(f"writing style {sid!r} has no readable text") from None
+
+
+def _user_style_problem(data: Any) -> str | None:
+    """Why `data` (one user style's stored object) is not of the stored shape,
+    or None: exactly a description (non-empty, one line) and a text
+    (non-empty), both text that can be written out as UTF-8."""
+    if not isinstance(data, dict) or set(data) != USER_STYLE_KEYS:
+        return "does not hold exactly a description and a text"
+    for key in ("description", "text"):
+        try:
+            if _style_value(key, data[key]) != data[key]:
+                return f"has a {key} that is not in its stored form"
+        except ValidationError as e:
+            return f"is not usable ({e})"
+    return None
+
+
+def _style_value(key: str, value: Any) -> str:
+    """A style's `description` (non-empty, one line; stripped) or `text`
+    (non-empty; as given), either one text that can be written out as UTF-8.
+    Raises ValidationError naming the field."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"a writing style needs a {key}")
+    if key == "description":
+        if "\n" in value or "\r" in value:
+            raise ValidationError("a writing style's description must be a single line "
+                                  "of text")
+        value = value.strip()
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValidationError(f"a writing style's {key} holds characters that are not "
+                              f"text") from None
+    return value
+
+
+def _user_styles(shipped: "set[str]") -> list[dict]:
+    """The user's own writing styles (USER_STYLES_DIR), sorted by name: each
+    {id, label (its name), description, shipped: False, text}. No folder = none.
+    Every other entry of the folder but a dot-named one must be a readable
+    <name>.json of the stored shape whose name RS does not ship: anything else
+    raises the catalog's ValidationError naming the style (never a host path)."""
+    try:
+        names = sorted(os.listdir(USER_STYLES_DIR))
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise _style_catalog_error(
+            f"the folder of your own writing styles cannot be read "
+            f"({e.strerror or type(e).__name__})") from None
+    out: list[dict] = []
+    for fn in names:
+        if fn.startswith("."):
+            continue
+        sid = fn[:-len(".json")] if fn.endswith(".json") else ""
+        if not HARNESS_MODE_ID_RE.fullmatch(sid):
+            raise _style_catalog_error(
+                f"the folder of your own writing styles holds {fn!r}, which is not "
+                f"a writing style (a style is stored as <name>.json)")
+
+        def bad(why: str) -> ValidationError:
+            return _style_catalog_error(
+                f"your writing style {sid!r} {why}; save it again or remove it under "
+                f"{_USER_STYLES_PLACE}")
+        if sid in shipped:
+            raise _style_catalog_error(
+                f"the folder of your own writing styles holds a style named {sid!r}, "
+                f"the name of one of RS's own styles")
+        try:
+            raw = (USER_STYLES_DIR / fn).read_bytes()
+        except OSError as e:
+            raise bad(f"cannot be read ({e.strerror or type(e).__name__})") from None
+        try:
+            data = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise bad("is not valid JSON") from None
+        problem = _user_style_problem(data)
+        if problem:
+            raise bad(problem)
+        out.append({"id": sid, "label": sid, "description": data["description"],
+                    "shipped": False, "text": data["text"]})
+    return out
+
+
+def _all_styles() -> list[dict]:
+    """The shipped styles, then the user's own (with their text)."""
+    shipped = _shipped_styles()
+    return shipped + _user_styles({s["id"] for s in shipped})
+
+
+def harness_styles() -> list[dict]:
+    """Every writing style, in display order: the shipped catalog's
+    (_shipped_styles), then the user's own sorted by name (_user_styles), each
+    {id, label, description, shipped}. Raises ValidationError naming what is
+    wrong (never a host path) — a broken user style included."""
+    return [{k: s[k] for k in ("id", "label", "description", "shipped")}
+            for s in _all_styles()]
+
+
 def harness_style_ids() -> tuple[str, ...]:
-    """The catalog's writing-style ids, display order (raises like
-    harness_styles)."""
+    """The writing-style ids, display order (raises like harness_styles)."""
     return tuple(s["id"] for s in harness_styles())
+
+
+# --- the user's own writing styles (Host → Writing styles) --------------------
+# File work only (no docker call, no network): the broker runs these inline. An
+# edit reaches a project or a box at its next start, when the suite is staged.
+
+def _style_name(value: Any) -> str:
+    if not isinstance(value, str) or not HARNESS_MODE_ID_RE.fullmatch(value):
+        raise ValidationError(
+            "a writing style's name is lowercase letters and digits, starting with a "
+            "letter, in words joined by single hyphens (as in lab-notes)")
+    return value
+
+
+@dataclass(frozen=True)
+class StyleNameRequest:
+    name: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "StyleNameRequest":
+        return cls(name=_style_name(kw.get("name")))
+
+
+@dataclass(frozen=True)
+class StyleSetRequest:
+    """Add one of the user's own writing styles, or replace it whole."""
+    name: str
+    description: str
+    text: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "StyleSetRequest":
+        return cls(name=_style_name(kw.get("name")),
+                   description=_style_value("description", kw.get("description")),
+                   text=_style_value("text", kw.get("text")))
+
+
+def style_list() -> dict:
+    """Every writing style: {"styles": [{name, label, description, text,
+    shipped}, ...], "error": None or the text naming what is wrong}. RS's own
+    first (a shipped style's text is its file; none's is empty), then the
+    user's own sorted by name. A broken shipped catalog raises; a broken user
+    style does not — the shipped styles are returned with the error, so the
+    page can still offer to save that style again or remove it."""
+    shipped = _shipped_styles()
+    rows = [{"name": s["id"], "label": s["label"], "description": s["description"],
+             "text": _shipped_style_text(s["id"]), "shipped": True} for s in shipped]
+    error = None
+    try:
+        own = _user_styles({s["id"] for s in shipped})
+    except ValidationError as e:
+        own, error = [], str(e)
+    rows += [{"name": s["id"], "label": s["label"], "description": s["description"],
+              "text": s["text"], "shipped": False} for s in own]
+    return {"styles": rows, "error": error}
+
+
+def _shipped_style_ids() -> set[str]:
+    return {s["id"] for s in _shipped_styles()}
+
+
+def style_set(req: StyleSetRequest) -> dict:
+    """Save one of the user's own styles (add, or replace whole) as
+    <name>.json: written to a fresh temporary name in the folder, then renamed
+    into place. A name RS ships is refused. Returns style_list()."""
+    if req.name in _shipped_style_ids():
+        raise ValidationError(f"{req.name!r} is one of RS's own writing styles, and RS's "
+                              f"own styles cannot be replaced: give yours another name")
+    target = USER_STYLES_DIR / f"{req.name}.json"
+    tmp = None
+    try:
+        USER_STYLES_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=USER_STYLES_DIR, prefix=f".{req.name}.",
+                                   suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"description": req.description, "text": req.text},
+                               indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, target)
+    except OSError as e:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise ValidationError(f"cannot save the writing style {req.name!r} on the host "
+                              f"({e.strerror or 'write failed'})") from None
+    return style_list()
+
+
+def _style_users(name: str) -> list[str]:
+    """Who is set to the writing style `name`, as read from what every project
+    records on disk (no docker call): "project <p>" for a project whose marker
+    names it, "box <b> in project <p>" for a box whose record does. Projects
+    are the folders under the projects folder holding a workspace (as
+    list_projects finds them); the readers are the tolerant ones the start
+    uses (_read_harness, extension.load)."""
+    root = Path(load_config().projects_dir).expanduser().resolve()
+    try:
+        children = sorted(root.iterdir(), key=lambda c: c.name) if root.is_dir() else []
+    except OSError as e:
+        raise ValidationError("RS cannot read its projects folder to find who uses the "
+                              f"writing style {name!r} ({e.strerror or 'read failed'})") from None
+    users: list[str] = []
+    for child in children:
+        if not (valid_project_name(child.name) and _has_workspace_dir(child)):
+            continue
+        ws = child / "workspace"
+        if _read_harness(ws).get("style") == name:
+            users.append(f"project {child.name}")
+        for box, entry in sorted(extension.load(ws).items()):
+            h = entry.get("harness") if isinstance(entry, dict) else None
+            if isinstance(h, dict) and h.get("style") == name:
+                users.append(f"box {box} in project {child.name}")
+    return users
+
+
+def style_remove(req: StyleNameRequest) -> dict:
+    """Remove one of the user's own styles (its one file, by name). Refused for
+    a style RS ships, for a name not among the user's styles, and while a
+    project or a box is set to it. Returns style_list()."""
+    if req.name in _shipped_style_ids():
+        raise ValidationError(f"{req.name!r} is one of RS's own writing styles, which "
+                              f"cannot be removed")
+    target = USER_STYLES_DIR / f"{req.name}.json"
+    missing = ValidationError(f"there is no writing style named {req.name!r} among "
+                              f"your own")
+    if not os.path.lexists(target):
+        raise missing
+    users = _style_users(req.name)
+    if users:
+        parts = [f"by {u}" for u in users]
+        who = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+        raise ValidationError(f"the style {req.name!r} is in use {who}: change "
+                              f"{'their' if len(users) > 1 else 'its'} writing style first")
+    try:
+        os.unlink(target)
+    except FileNotFoundError:
+        raise missing from None
+    except OSError as e:
+        raise ValidationError(f"cannot remove the writing style {req.name!r} on the host "
+                              f"({e.strerror or 'remove failed'})") from None
+    return style_list()
+
+
+def _require_recorded_style(project: str, cfg: "Config") -> None:
+    """Refuse a start, before anything is changed, when the project's recorded
+    writing style is no longer among the styles (one of the user's own removed
+    behind RS's back): the suite would lay no style. Nothing falls back to
+    none. The catalog is read only when a style is recorded."""
+    style = _read_harness(workspace_path_for(project, cfg)).get("style", "")
+    if style and style != STYLE_DEFAULT and style not in harness_style_ids():
+        raise ValidationError(
+            f"the writing style {style!r} of project {project} no longer exists: choose "
+            f"another one in the project's settings, or add it again under "
+            f"{_USER_STYLES_PLACE}")
 
 
 def _recorded_harness_ok(field: str, value: str) -> bool:
@@ -6524,6 +6799,12 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
         containers = get_supervisor_containers()
     else:
         containers = [{"name": container_name_for(req.name), "project": req.name}]
+    # A project this start would start whose recorded writing style is gone
+    # refuses the whole start here, before the port-list sweep below.
+    for c in containers:
+        if (valid_project_name(c.get("project") or "") and container_exists(c["name"])
+                and not container_running(c["name"])):
+            _require_recorded_style(c["project"], cfg)
     results: list[ActionResult] = []
     # Old instructions files met on the way: raised once, after every project
     # started, so `--all` still starts them all.
@@ -11170,8 +11451,9 @@ def harness_suite_files() -> dict[str, bytes]:
     plain replacement, so the skill's literal $ARGUMENTS is untouched); and from
     the test-policy catalog, each non-default policy's policies/<id>.md as
     tracked, policies/LIST and skill-test/SKILL.md (filled the same way); and
-    from the writing-style catalog, each non-default style's styles/<id>.md as
-    tracked, styles/LIST and skill-style/SKILL.md (filled the same way). Raises
+    from the writing styles, each non-default style's styles/<id>.md (a shipped
+    one as tracked, one of the user's own from its text), styles/LIST and
+    skill-style/SKILL.md (filled the same way). Raises
     ValidationError for a broken catalog, OSError for a missing tracked file."""
     cat = harness_catalog()
     ids = [m["id"] for m in cat]
@@ -11242,12 +11524,17 @@ def harness_suite_files() -> dict[str, bytes]:
         raise ValidationError("RS's test-policy catalog is broken: the skill template "
                               "has a marker RS does not fill")
     files["skill-test/SKILL.md"] = skill.encode("utf-8")
-    # The writing styles: each non-default style's text as tracked,
-    # styles/LIST (the rule header's phrase) and the rs-style skill.
-    styles = harness_styles()
+    # The writing styles: each non-default shipped style's text as tracked,
+    # each of the user's own styles' text ending in a newline, styles/LIST
+    # (the rule header's phrase) and the rs-style skill.
+    styles = _all_styles()
     for s in styles[1:]:
         rel = f"styles/{s['id']}.md"
-        files[rel] = (HARNESS_SRC / rel).read_bytes()
+        if s["shipped"]:
+            files[rel] = (HARNESS_SRC / rel).read_bytes()
+        else:
+            text = s["text"] if s["text"].endswith("\n") else s["text"] + "\n"
+            files[rel] = text.encode("utf-8")
     sids = [s["id"] for s in styles]
     phrase = harness_test_policy_phrase(sids)
     files["styles/LIST"] = (phrase + "\n").encode("utf-8")
