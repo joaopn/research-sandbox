@@ -20,6 +20,7 @@ flowchart TD
     agent --> docs["rs-docs<br/>docs site"]
     agent --> mode["/rs-mode<br/>working mode"]
     agent --> test["/rs-test<br/>test policy"]
+    agent --> style["/rs-style<br/>writing style"]
   end
   subgraph fetch["Project or box created with rs-fetch"]
     person["Maintainer"] --> rsfetch["rs-fetch<br/>collect work"]
@@ -53,6 +54,7 @@ flowchart TD
 | `rs-issue-github` | Maintainer | Dev projects, dev boxes |
 | `/rs-mode` | Dev agent's session (pi: `/skill:rs-mode`) | Docker sandbox projects and their boxes |
 | `/rs-test` | Dev agent's session (pi: `/skill:rs-test`) | Same as `/rs-mode` |
+| `/rs-style` | The agent's session (pi: `/skill:rs-style`) | Every project with its own inner Docker (all but `research`) and its boxes, whatever the workflow |
 | `rs-fetch` | Maintainer | Projects and boxes created with the rs-fetch option |
 | `rs-sync` | Maintainer | Same as rs-fetch |
 | `rs-publish` | Maintainer | Same as rs-fetch |
@@ -131,6 +133,10 @@ reconcile never changes the order the maintainer set in Now, Next or Backlog.
 ### /rs-test — the test policy
 
 `/rs-test light` or `/rs-test full` changes how much testing RS asks of the current session. The project's setting picks the policy a new session starts on. The two policies are described on the [Dev lane](Dev-lane.md) page.
+
+### /rs-style — the writing style
+
+`/rs-style <style>` changes how the current session writes what the user reads: `none`, `academic`, `direct`, `terse`, `stop-slop` or `humanizer`. The project's setting picks the style a new session starts on. It is not a dev command only: the writing style is a setting of every project with its own inner Docker, whatever the workflow, and of its boxes. The styles are described on the [Working mode, test policy and writing style](../user-guide/working-mode.md) page.
 
 ## For the maintainer
 

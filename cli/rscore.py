@@ -2231,6 +2231,68 @@ def harness_test_policies_public() -> list[dict]:
             for p in harness_test_policies()]
 
 
+# The writing style: how the agent writes what the user reads. Its own catalog
+# (container/harness/styles.json, read lazily like the test policies), the
+# default first. The default is the unset state: nothing recorded, no rule
+# laid; every other style is a text under styles/<id>.md that the installer
+# lays as ~/.claude/rules/rs-style.md.
+STYLE_DEFAULT = "none"
+
+
+def harness_styles() -> list[dict]:
+    """The writing styles from container/harness/styles.json, checked: a
+    non-empty list of {id, label, description} in display order, ids unique and
+    matching HARNESS_MODE_ID_RE, STYLE_DEFAULT first, every other style a file
+    under styles/. Raises ValidationError naming what is wrong (never a host
+    path)."""
+    def bad(why: str) -> ValidationError:
+        return ValidationError(f"RS's writing-style catalog is broken: {why}")
+    try:
+        raw = (HARNESS_SRC / "styles.json").read_bytes()
+    except OSError as e:
+        raise bad(f"styles.json cannot be read ({e.strerror or type(e).__name__})")
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise bad("styles.json is not valid JSON")
+    styles = data.get("styles") if isinstance(data, dict) else None
+    if not isinstance(styles, list) or not styles:
+        raise bad("styles.json has no list of writing styles")
+    out: list[dict] = []
+    seen: set[str] = set()
+    for s in styles:
+        if not isinstance(s, dict):
+            raise bad("a writing-style entry is not an object")
+        sid = s.get("id")
+        if not isinstance(sid, str) or not HARNESS_MODE_ID_RE.fullmatch(sid):
+            raise bad(f"writing style id {sid!r} is not lowercase words joined by hyphens")
+        if sid in seen:
+            raise bad(f"writing style {sid!r} is listed twice")
+        seen.add(sid)
+        label, desc = s.get("label"), s.get("description")
+        if not isinstance(label, str) or not label.strip():
+            raise bad(f"writing style {sid!r} has no label")
+        if not isinstance(desc, str) or not desc.strip():
+            raise bad(f"writing style {sid!r} has no description")
+        out.append({"id": sid, "label": label, "description": desc})
+    if out[0]["id"] != STYLE_DEFAULT:
+        raise bad(f"the first writing style must be {STYLE_DEFAULT!r}")
+    for s in out[1:]:
+        try:
+            found = (HARNESS_SRC / "styles" / f"{s['id']}.md").is_file()
+        except OSError:
+            found = False
+        if not found:
+            raise bad(f"writing style {s['id']!r} has no text file")
+    return out
+
+
+def harness_style_ids() -> tuple[str, ...]:
+    """The catalog's writing-style ids, display order (raises like
+    harness_styles)."""
+    return tuple(s["id"] for s in harness_styles())
+
+
 def _recorded_harness_ok(field: str, value: str) -> bool:
     """A value already RECORDED (a marker or a box record, container-writable)
     is kept when its shape holds — the mode by its characters only, never by
@@ -10980,6 +11042,7 @@ ROLE_MODEL_TYPES = ("planner", "work")
 HELPER_MODEL_TYPES = ("analyst", "surveyor", *ROLE_MODEL_TYPES)
 HARNESS_SKILL_TEMPLATE = "skill/SKILL.template.md"
 HARNESS_TEST_SKILL_TEMPLATE = "skill-test/SKILL.template.md"
+HARNESS_STYLE_SKILL_TEMPLATE = "skill-style/SKILL.template.md"
 # The rs-mode skill of a researcher project (the installer lays it in
 # place of the working-mode one where RS_HARNESS_SUBAGENTS is 1): it switches
 # the session's subagents and checks, and carries the instruction text of
@@ -11028,7 +11091,8 @@ def harness_mode_phrase(modes: "Sequence[dict]") -> str:
 
 def harness_test_policy_phrase(ids: "Sequence[str]") -> str:
     """The test policies as one phrase — "light or full" — the ONE join for the
-    rule header (policies/LIST) and the rs-test skill's description."""
+    rule header (policies/LIST) and the rs-test skill's description; the
+    writing styles use the same join (styles/LIST and the rs-style skill)."""
     names = list(ids)
     if len(names) < 2:
         return "".join(names)
@@ -11053,7 +11117,9 @@ def harness_suite_files() -> dict[str, bytes]:
     (the header's phrase) and skill/SKILL.md (the template's markers filled;
     plain replacement, so the skill's literal $ARGUMENTS is untouched); and from
     the test-policy catalog, each non-default policy's policies/<id>.md as
-    tracked, policies/LIST and skill-test/SKILL.md (filled the same way). Raises
+    tracked, policies/LIST and skill-test/SKILL.md (filled the same way); and
+    from the writing-style catalog, each non-default style's styles/<id>.md as
+    tracked, styles/LIST and skill-style/SKILL.md (filled the same way). Raises
     ValidationError for a broken catalog, OSError for a missing tracked file."""
     cat = harness_catalog()
     ids = [m["id"] for m in cat]
@@ -11124,6 +11190,36 @@ def harness_suite_files() -> dict[str, bytes]:
         raise ValidationError("RS's test-policy catalog is broken: the skill template "
                               "has a marker RS does not fill")
     files["skill-test/SKILL.md"] = skill.encode("utf-8")
+    # The writing styles: each non-default style's text as tracked,
+    # styles/LIST (the rule header's phrase) and the rs-style skill.
+    styles = harness_styles()
+    for s in styles[1:]:
+        rel = f"styles/{s['id']}.md"
+        files[rel] = (HARNESS_SRC / rel).read_bytes()
+    sids = [s["id"] for s in styles]
+    phrase = harness_test_policy_phrase(sids)
+    files["styles/LIST"] = (phrase + "\n").encode("utf-8")
+    n = len(sids)
+    fill = {
+        "{{RS_STYLE_PHRASE}}": phrase,
+        "{{RS_STYLE_HINT}}": " | ".join(sids),
+        # The template writes the default's bullet itself.
+        "{{RS_STYLE_BULLETS}}": "".join(
+            f"- **{sid}** — read `styles/{sid}.md` in this skill's folder and follow it "
+            f"from now on.\n" for sid in sids[1:]),
+        "{{RS_STYLE_COUNT}}": _COUNT_WORDS[n] if n < len(_COUNT_WORDS) else str(n),
+    }
+    try:
+        skill = (HARNESS_SRC / HARNESS_STYLE_SKILL_TEMPLATE).read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValidationError("RS's writing-style catalog is broken: the skill template "
+                              "is not UTF-8 text")
+    for k, v in fill.items():
+        skill = skill.replace(k, v)
+    if "{{RS_STYLE_" in skill:
+        raise ValidationError("RS's writing-style catalog is broken: the skill template "
+                              "has a marker RS does not fill")
+    files["skill-style/SKILL.md"] = skill.encode("utf-8")
     # The rs-mode skills of the researcher and lab types: every per-session
     # switch value's passages from the type's instructions, the switches of
     # the type's kind (its manifest's `tracking`).

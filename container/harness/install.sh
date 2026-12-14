@@ -35,6 +35,8 @@
 #       1 as well the lab one (skill-lab/SKILL.md: the session's helpers)
 #     ~/.claude/skills/rs-test/{SKILL.md,policies/<policy>.md for every staged
 #       test policy} — the test-policy switch
+#     ~/.claude/skills/rs-style/{SKILL.md,styles/<style>.md for every staged
+#       writing style} — the writing-style switch
 #     ~/.claude/skills/rs-plan/SKILL.md, ~/.claude/skills/rs-work/SKILL.md —
 #       the session roles of a researcher project (the planning
 #       session, a work session on one package), with the role's model and
@@ -52,9 +54,10 @@
 #       same. The surveyor is the same for both types.
 #   pi (pi in RS_HARNESS_AGENTS), under pi's agent dir:
 #     agents/doer.md, agents/checker.md, skills/harness/{…same…},
-#     skills/rs-test/{…same…}; agents/analyst.md only when RS_HARNESS_SUBAGENTS
-#     is 1 (pi has no surveyor yet: it has no web search of its own), with the
-#     search service's line under RS_HARNESS_SEARCH 1 as for Claude;
+#     skills/rs-test/{…same…}, skills/rs-style/{…same…}; agents/analyst.md
+#     only when RS_HARNESS_SUBAGENTS is 1 (pi has no surveyor yet: it has no
+#     web search of its own), with the search service's line under
+#     RS_HARNESS_SEARCH 1 as for Claude;
 #     agents/source-checker.md and skills/paper-check/{SKILL.md,bibpass.py}
 #     only when RS_HARNESS_PAPER_CHECK is 1;
 #     skills/rs-plan/SKILL.md, skills/rs-work/SKILL.md (pi's skills take no
@@ -64,15 +67,18 @@
 #       — a link to the role's part, which the extension reads for that child
 #   either (any agent): ~/.claude/rules/rs-harness.md — the standing mode, and
 #     ~/.claude/rules/rs-tests.md — the standing test policy, written for a
-#     policy other than light whatever the mode, and ~/.claude/rules/rs-search.md
-#     — the web through the search service (rules/search.md), written when
-#     RS_HARNESS_SUBAGENTS and RS_HARNESS_SEARCH are both 1.
+#     policy other than light whatever the mode, ~/.claude/rules/rs-style.md —
+#     the standing writing style, written for a style other than none whatever
+#     the mode, and ~/.claude/rules/rs-search.md — the web through the
+#     search service (rules/search.md), written when
+#     RS_HARNESS_SUBAGENTS and RS_HARNESS_SEARCH are both 1. With a style other
+#     than none, the analyst's text (both agents) also ends with that style.
 #     Claude Code loads every ~/.claude/rules/*.md at session start; pi loads
 #     the same folder through RS's rules extension (rs-rules). Mode none removes
-#     rs-harness.md, the light test policy removes rs-tests.md and a project not
-#     wired to the search service rs-search.md, each that one file, by name;
-#     beside them only the surveyor and RS's own deny entries above are ever
-#     removed.
+#     rs-harness.md, the light test policy removes rs-tests.md, the style none
+#     rs-style.md and a project not wired to the search service rs-search.md,
+#     each that one file, by name; beside them only the surveyor and RS's own
+#     deny entries above are ever removed.
 #
 # Inputs (environment; each re-checked here against the charset the host
 # validated — a value that fails is dropped with a warning, never used):
@@ -86,6 +92,9 @@
 #   RS_HARNESS_TEST_POLICY            light, or a test policy this staged suite
 #                                     carries (policies/<policy>.md, from RS's
 #                                     catalog, test-policies.json) — else light
+#   RS_HARNESS_STYLE                  none, or a writing style this staged suite
+#                                     carries (styles/<style>.md, from RS's
+#                                     catalog, styles.json) — else none
 #   RS_HARNESS_DOER_MODEL             Claude tier for doer (empty: the session's)
 #   RS_HARNESS_CHECKER_MODEL          Claude tier for checker
 #   RS_HARNESS_PI_DOER_MODEL          pi provider/model for doer (empty: pi's default)
@@ -260,8 +269,10 @@ checked() {
 
 # Every source must be readable before anything is written: a missing one would
 # otherwise leave a frontmatter-only agent file that reads as a success. A
-# mode's own rule body, and a test policy's, is checked when it is chosen, below.
+# mode's own rule body, a test policy's and a writing style's, is checked when
+# it is chosen, below.
 for f in agents/doer.md agents/checker.md agents/analyst.md agents/surveyor.md skill/SKILL.md modes/LIST skill-test/SKILL.md policies/LIST \
+        skill-style/SKILL.md styles/LIST \
         skill-research/SKILL.md agents/source-checker.md skill-paper-check/SKILL.md skill-paper-check/bibpass.py \
         skill-roles/rs-plan.md skill-roles/rs-work.md skill-roles/shortcut.sh \
         agents/analyst-search.md agents/source-checker-search.md rules/search.md \
@@ -291,6 +302,14 @@ case "$POLICY" in
     light) ;;
     [a-z]*[!a-z0-9-]*|*--*|*-|[!a-z]*) warn "unknown test policy; using light"; POLICY=light ;;
     *) [ -r "$SRC/policies/$POLICY.md" ] || { warn "unknown test policy; using light"; POLICY=light; } ;;
+esac
+# The writing style: none (the default: no rule), or one whose text this suite
+# carries — checked the same way as the mode, characters first.
+STYLE=${RS_HARNESS_STYLE:-none}
+case "$STYLE" in
+    none) ;;
+    [a-z]*[!a-z0-9-]*|*--*|*-|[!a-z]*) warn "unknown writing style; using none"; STYLE=none ;;
+    *) [ -r "$SRC/styles/$STYLE.md" ] || { warn "unknown writing style; using none"; STYLE=none; } ;;
 esac
 DOER_MODEL=$(checked RS_HARNESS_DOER_MODEL "${RS_HARNESS_DOER_MODEL:-}" claude_tier_ok)
 CHECKER_MODEL=$(checked RS_HARNESS_CHECKER_MODEL "${RS_HARNESS_CHECKER_MODEL:-}" claude_tier_ok)
@@ -421,6 +440,16 @@ skill_test() {
     done
 }
 
+# skill_style DIR — the writing-style switch skill (rs-style) with its own copy
+# of every staged writing style's text.
+skill_style() {
+    put "$1/SKILL.md" < "$SRC/skill-style/SKILL.md" || FAILED=1
+    for s in "$SRC"/styles/*.md; do
+        [ -r "$s" ] || continue
+        put "$1/styles/${s##*/}" < "$s" || FAILED=1
+    done
+}
+
 # skill_paper_check DIR — the paper-check skill with its bibliography pass.
 skill_paper_check() {
     put "$1/SKILL.md" < "$SRC/skill-paper-check/SKILL.md" || FAILED=1
@@ -428,10 +457,17 @@ skill_paper_check() {
 }
 
 # analyst_text — the analyst's text, with the search service's line when the
-# web goes through it.
+# web goes through it, and the writing style's section when one other than
+# none is set: the analyst starts without the session's rules, so the style's
+# rule never reaches it, and the user reads what it writes up or records.
 analyst_text() {
     cat "$SRC/$ANALYST_SRC"
     [ "$SEARCH" != 1 ] || cat "$SRC/$ANALYST_SEARCH_SRC"
+    if [ "$STYLE" != none ]; then
+        printf '%s\n' '' "## Writing style: $STYLE" '' \
+            'The user reads what you write up or record directly, so write its prose in the style below. The style changes how that text is written, never what your instructions above ask a write-up or a record entry to contain; it does not apply to your code, your commands or your final answer to the session that launched you.' ''
+        cat "$SRC/styles/$STYLE.md"
+    fi
 }
 
 # web_deny — Claude's own web search and page fetch in the user settings'
@@ -654,6 +690,7 @@ if [ "$HAS_CLAUDE" = 1 ]; then
     fi
     skill "$HOME/.claude/skills/harness"
     skill_test "$HOME/.claude/skills/rs-test"
+    skill_style "$HOME/.claude/skills/rs-style"
 fi
 
 if [ "$HAS_PI" = 1 ]; then
@@ -712,6 +749,7 @@ if [ "$HAS_PI" = 1 ]; then
     fi
     skill "$PI_DIR/skills/harness"
     skill_test "$PI_DIR/skills/rs-test"
+    skill_style "$PI_DIR/skills/rs-style"
     # The role parts for RS's rules extension, beside it (a folder pi never
     # scans). The extension builds a doer's, checker's or analyst's section
     # from the link when it reads as a non-empty file, so the link is made only
@@ -771,6 +809,23 @@ if [ "$HAS_CLAUDE" = 1 ] || [ "$HAS_PI" = 1 ]; then
                 "Where the project's own instructions prescribe a different way of working, the project's instructions win. When such a difference decides something in the work in front of you and the project's instructions do not record the user's ruling on that difference, raise it with the user as a question; until they answer, do everything that does not depend on it and hold the part that does. The user can switch this session's test policy with the \`rs-test\` skill: \`/rs-test <policy>\` in Claude Code, \`/skill:rs-test <policy>\` in pi ($POLICY_LIST)." ''
             cat "$SRC/policies/$POLICY.md"
         } | put "$TEST_RULE" || FAILED=1
+    fi
+    # The writing style's rule, whatever the mode: none removes that one file,
+    # by name; any other style writes it.
+    STYLE_LIST=$(head -n 1 "$SRC/styles/LIST")
+    STYLE_RULE="$HOME/.claude/rules/rs-style.md"
+    if [ "$STYLE" = none ]; then
+        if [ -e "$STYLE_RULE" ] && ! rm -f "$STYLE_RULE"; then
+            warn "could not remove $STYLE_RULE"
+            FAILED=1
+        fi
+    else
+        {
+            printf '%s\n' "# Writing style: $STYLE (set by RS for this project)" '' \
+                'This sets how you write what the user reads: your replies, reports, write-ups and notes. It does not constrain your reasoning, your code, or text whose shape something else prescribes, such as a commit message, an issue template or a file format. If you were launched as a subagent - `doer`, `checker` or any other child agent - ignore this file: your own instructions say how you write.' '' \
+                "Where the project's own instructions prescribe a way of writing, the project's instructions win. The user can switch this session's style with the \`rs-style\` skill: \`/rs-style <style>\` in Claude Code, \`/skill:rs-style <style>\` in pi ($STYLE_LIST)." ''
+            cat "$SRC/styles/$STYLE.md"
+        } | put "$STYLE_RULE" || FAILED=1
     fi
     # The web through the search service: its rule while the project is wired
     # to it, else that one file is removed, by name.

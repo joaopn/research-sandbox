@@ -1,9 +1,9 @@
 ---
-title: Working mode and test policy
+title: Working mode, test policy and writing style
 parent: User guide
 nav_order: 19
 ---
-# Working mode and test policy
+# Working mode, test policy and writing style
 
 A dev project (`--workflow dev`) and each dev box carry two switches that set how their agent works. Both are chosen when the project or box is created and changed afterwards in its ⚙ panel in the browser; Claude Code and pi behave alike.
 
@@ -30,13 +30,29 @@ In the modes with a review, a review ends on a fixed budget. Each finding is eit
 
 The two are independent: the test policy holds in every working mode, `none` included. The project's own instructions win over both.
 
+**Writing style** — how the agent writes what you read. Unlike the two switches above, every project with its own inner Docker (all but the legacy `research` workflow) and each of its boxes has one, whatever the workflow:
+
+| Style | What the agent's writing does | Where it comes from |
+|---|---|---|
+| `none` (default) | The model's own voice | |
+| `academic` | Opens with the context you need, gives the evidence in connected prose and ends on the conclusion, stated once, like a research paper | RS |
+| `direct` | The next action first, numbered steps, no opener or closer | The i-have-adhd skill (MIT licence) |
+| `terse` | The fewest words that keep every fact | The caveman skill (Apache-2.0 licence) |
+| `stop-slop` | Rules and checks against AI writing patterns | The stop-slop skill (MIT licence) |
+| `humanizer` | 26 patterns of AI writing, each with what to write instead and an example | The humanizer skill (MIT licence) |
+
+A style sets how the agent writes your replies, reports, write-ups and notes. It never changes its reasoning, its code, or text whose shape something else prescribes, such as a commit message, an issue template or a file format. It reaches the session you talk to and, in a researcher or lab project, the analyst, whose write-ups and record entries you read directly; the other helpers write as before. The project's own instructions win over the style. The four carried styles are the sources' own texts, with a few parts RS does not use cut out; each one opens with its source and what RS removed.
+
 The setting is what every new session starts with. Inside a running session, switch that session only:
 
 | | Claude Code | pi |
 |---|---|---|
 | Working mode | `/rs-mode <mode>` | `/skill:rs-mode <mode>` |
 | Test policy | `/rs-test <policy>` | `/skill:rs-test <policy>` |
+| Writing style | `/rs-style <style>` | `/skill:rs-style <style>` |
 
 `/rs-mode` also takes the mode's code (`/rs-mode 2b`). A project's change in the ⚙ panel needs no restart and reaches new sessions; a dev box restarts when its working mode or test policy changes.
 
-From the command line, `project create` and `project update` take `--harness-mode <mode>` and `--test-policy <policy>`.
+From the command line, `project create` and `project update` take `--harness-mode <mode>`, `--test-policy <policy>` and `--style <style>`; a box takes its writing style in its settings the same way as its test policy.
+
+An analyst launched after a `/rs-style` switch still writes in the project's style: the switch changes the session you talk to, not the helpers it launches.
