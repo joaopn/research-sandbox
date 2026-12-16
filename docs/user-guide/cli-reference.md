@@ -11,7 +11,9 @@ The complete `research.py` surface. Every subcommand also has `--help`; this is 
 
 ```
 start [--rebuild]                  Build images (if missing) + start the shared fleet (router, registry, gitea,
-                                   enabled MCPs, and the webui if it was stopped) + cache agent/editor dists
+                                   enabled MCPs, and the webui if it was stopped) + cache agent/editor dists.
+                                   A webui created with another address, port, port range or projects folder
+                                   than the settings now give stays down, with a warning; webui start re-creates it
 stop                               Stop the whole shared fleet: webui, shared MCPs, gitea, registry, router.
                                    Projects, images and volumes untouched. Non-zero exit if anything survives
 images versions                    Print current image version pins (from versions.env)

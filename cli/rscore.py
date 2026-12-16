@@ -3716,21 +3716,31 @@ WEBUI_ORIGIN_PORT_LO_DEFAULT = 10100
 WEBUI_ORIGIN_PORT_HI_DEFAULT = 10164
 
 
-def _webui_origin_port_range() -> tuple[int, int]:
+def webui_origin_port_range() -> tuple[int, int]:
     """Resolve WEBUI_ORIGIN_PORT_LO/HI from .env (the same read_env_value
-    pattern as WEBUI_BIND/WEBUI_PORT — the abort message's remedy is 'edit
-    .env', so the read path must honor it). die()s on a malformed range."""
+    pattern as WEBUI_BIND/WEBUI_PORT — the refusal's remedy is 'edit .env', so
+    the read path must honor it). Raises ValidationError on a malformed range,
+    for a caller that must carry on (the resume in `research start`)."""
     try:
         lo = int(read_env_value("WEBUI_ORIGIN_PORT_LO")
                  or WEBUI_ORIGIN_PORT_LO_DEFAULT)
         hi = int(read_env_value("WEBUI_ORIGIN_PORT_HI")
                  or WEBUI_ORIGIN_PORT_HI_DEFAULT)
     except ValueError:
-        die("WEBUI_ORIGIN_PORT_LO/HI in .env must be integers")
+        raise ValidationError("WEBUI_ORIGIN_PORT_LO/HI in .env must be integers")
     if not (0 < lo <= hi < 65536):
-        die(f"invalid webui origin port range {lo}-{hi} "
+        raise ValidationError(
+            f"invalid webui origin port range {lo}-{hi} "
             "(need 0 < LO <= HI < 65536); fix WEBUI_ORIGIN_PORT_LO/HI in .env")
     return lo, hi
+
+
+def _webui_origin_port_range() -> tuple[int, int]:
+    """webui_origin_port_range, die()ing on a malformed range."""
+    try:
+        return webui_origin_port_range()
+    except ValidationError as e:
+        die(str(e))
 
 
 # Project SSH-port block: every project is handed ONE host port from here at
@@ -8610,8 +8620,14 @@ def _resume_webui() -> bool:
     stopped — both with a warning naming `research webui start`, which says so
     when the stop itself failed (`research start` then exits non-zero). The
     same holds for a webui whose container publishes on every address, or
-    whose published address cannot be read (B162; fail closed). Returns False
-    in those cases and when a start failed, True otherwise."""
+    whose published address cannot be read (B162; fail closed). A stopped
+    webui created with another address, port, origin or pass-through range or
+    projects folder than the settings (.env, or the environment) say now is
+    not resumed either, with a warning naming what differs; nor is one when a
+    setting holds a value `research webui start` would refuse, or a
+    PROJECTS_DIR compose cannot use (warned, never a die: `research start`
+    carries on).
+    Returns False in those cases and when a start failed, True otherwise."""
     # Container-scoped: bare `docker inspect` would match the rs-webui IMAGE and
     # turn a deliberate `research webui stop` into a "could not start" warning on
     # every `research start`.
@@ -8658,11 +8674,88 @@ def _resume_webui() -> bool:
         state = "wildcard" if state == "wildcard" else "unreadable"
         print(_webui_bind_warning(state, "not resuming it"), file=sys.stderr)
         return False
+    # Nor is one created with other values than the settings say now:
+    # resuming it would keep the old address, ports or folder up.
+    changed, problem = _webui_resume_changes()
+    if problem:
+        print(f"warning: a webui setting in .env (or the environment) cannot "
+              f"be used ({problem}); not resuming {WEBUI_CONTAINER} — fix it, "
+              f"then run `research webui start`", file=sys.stderr)
+        return False
+    if changed:
+        print(f"warning: {WEBUI_CONTAINER} was created with another "
+              f"{' and '.join(changed)} than the settings in .env (or the "
+              f"environment) say now; not resuming it — run `research webui "
+              f"start`, which recreates it", file=sys.stderr)
+        return False
     if not _start_infra_container(WEBUI_CONTAINER):
         print(f"warning: run `research webui start` to rebind {WEBUI_CONTAINER}",
               file=sys.stderr)
         return False
     return True
+
+
+def _webui_resume_changes() -> "tuple[list[str], str]":
+    """What the existing webui container was created with that the settings
+    (.env, or the environment for PROJECTS_DIR) no longer say: (names of what
+    differs, "") — empty when nothing does — or ([], problem) when a setting
+    holds a value `research webui start` would refuse, or a PROJECTS_DIR
+    compose cannot use. Every value is read with the reader and the default
+    that command uses (the projects folder as compose resolves it), so an
+    unchanged .env never reads as changed; the address is compared as an
+    address (`localhost` is 127.0.0.1, `[::1]` is ::1). Whether the ports
+    differ is judged from the container's own port bindings; which of them is
+    named from the values compose recorded in its environment, since a port
+    range cannot be told apart from the bindings alone ("published ports"
+    when that environment cannot be read). Never dies: `research start`
+    carries on."""
+    bind = read_env_value("WEBUI_BIND") or "127.0.0.1"
+    port = read_env_value("WEBUI_PORT") or "7777"
+    try:
+        bind_addr = webui_bind_address(bind)
+        origin = webui_origin_port_range()
+        passthrough = webui_passthrough_port_range()
+        port_n = int(port)
+    except ValidationError as e:
+        return [], str(e)
+    except ValueError:
+        return [], f"WEBUI_PORT must be a port number (got {port!r})"
+    changed: list[str] = []
+    if webui_published_address(webui_container_bind()) != bind_addr:
+        changed.append("address (WEBUI_BIND)")
+    if webui_ports_changed(port, origin, passthrough):
+        r = run(["docker", "container", "inspect", WEBUI_CONTAINER,
+                 "-f", "{{json .Config.Env}}"], capture_output=True)
+        keys = ("WEBUI_PORT", "WEBUI_ORIGIN_PORT_LO", "WEBUI_ORIGIN_PORT_HI",
+                "WEBUI_PASSTHROUGH_PORT_LO", "WEBUI_PASSTHROUGH_PORT_HI")
+        try:
+            env = dict(v.split("=", 1) for v in json.loads(r.stdout or "null"))
+            had = {k: int(env[k]) for k in keys}
+        except (json.JSONDecodeError, TypeError, ValueError, KeyError):
+            had = None
+        ports = []
+        if had is not None:
+            if had["WEBUI_PORT"] != port_n:
+                ports.append("port (WEBUI_PORT)")
+            if (had["WEBUI_ORIGIN_PORT_LO"], had["WEBUI_ORIGIN_PORT_HI"]) != origin:
+                ports.append("origin port range (WEBUI_ORIGIN_PORT_LO/HI)")
+            if (had["WEBUI_PASSTHROUGH_PORT_LO"],
+                    had["WEBUI_PASSTHROUGH_PORT_HI"]) != passthrough:
+                ports.append("pass-through port range "
+                             "(WEBUI_PASSTHROUGH_PORT_LO/HI)")
+        changed += ports or ["published ports"]
+    # compose asked with the values `research webui start` would export to it
+    # (webui_compose_env), so a bind it takes only as a literal is no refusal
+    projects = webui_projects_changed({
+        "WEBUI_BIND": webui_bind_literal(bind), "WEBUI_PORT": port,
+        "WEBUI_ORIGIN_PORT_LO": str(origin[0]), "WEBUI_ORIGIN_PORT_HI": str(origin[1]),
+        "WEBUI_PASSTHROUGH_PORT_LO": str(passthrough[0]),
+        "WEBUI_PASSTHROUGH_PORT_HI": str(passthrough[1])})
+    if projects is None:
+        return [], "Docker Compose cannot read the webui's settings; PROJECTS_DIR, for one, must name a folder"
+    if projects:
+        changed.append("projects folder (PROJECTS_DIR)")
+    return changed, ""
 
 
 def _webui_bind_warning(state: str, outcome: str) -> str:
@@ -37581,6 +37674,73 @@ def webui_ports_changed(port: str, origin: tuple[int, int],
     except (json.JSONDecodeError, AttributeError, TypeError, KeyError, ValueError):
         return True
     return have != webui_published_ports(port, origin, passthrough)
+
+
+def _clean_abs_path(p: str) -> str:
+    """A path cleaned lexically, as Docker records a bind source: normpath,
+    and a leading `//` (which POSIX normpath keeps) collapsed to `/`. No link
+    is resolved."""
+    p = os.path.normpath(p)
+    return "/" + p.lstrip("/") if p.startswith("//") else p
+
+
+def webui_compose_projects_source(env: "dict[str, str] | None" = None) -> "str | None":
+    """The folder docker compose would bind into the webui at /projects now,
+    asked of compose itself (`config`, no daemon work), so both sides read the
+    setting the same way: this process's environment first (load_config's raw
+    copy of each .env line it could read), then .env by compose's own rules
+    (a line with spaces around `=`, or `export`). `env` adds the variables a
+    caller has not exported (webui_compose_env's set), so compose sees what
+    `up` would see. None when compose cannot say: it refuses the
+    file (a PROJECTS_DIR that names no folder is an undefined volume to it) or
+    does not bind a folder there. Compose's output is never printed."""
+    r = run(["docker", "compose", "-f", str(SCRIPT_DIR / "docker-compose.yml"),
+             "--profile", "webui", "config", "--format", "json"],
+            capture_output=True,
+            env={**os.environ, **env} if env else None)
+    if r.returncode != 0:
+        return None
+    try:
+        vols = json.loads(r.stdout)["services"]["webui"]["volumes"]
+        found = [v for v in vols if v.get("target") == "/projects"]
+    except (json.JSONDecodeError, AttributeError, TypeError, KeyError):
+        return None
+    if len(found) != 1 or found[0].get("type") != "bind" \
+            or not isinstance(found[0].get("source"), str) \
+            or not found[0]["source"].startswith("/"):
+        return None
+    return _clean_abs_path(found[0]["source"])
+
+
+def webui_projects_changed(env: "dict[str, str] | None" = None) -> "bool | None":
+    """Does the existing webui CONTAINER bind another folder at /projects than
+    compose would bind now (PROJECTS_DIR changed since it was created)? The
+    container's side is read from its own .Mounts, like webui_ports_changed
+    reads its ports; the other side is compose's own answer
+    (webui_compose_projects_source). Docker records a bind source unresolved,
+    with a trailing slash and a leading `//` removed, so both sides are
+    cleaned lexically and no link is resolved.
+
+    False when there is no webui container (the container-scoped inspect is
+    the presence read); True when its /projects mount cannot be read (fail
+    closed, as webui_ports_changed does); None when compose cannot say which
+    folder it would bind — the caller decides what that means. `env` as
+    for webui_compose_projects_source."""
+    r = run(["docker", "container", "inspect", WEBUI_CONTAINER,
+             "-f", "{{json .Mounts}}"], capture_output=True)
+    if r.returncode != 0:
+        return False
+    try:
+        sources = [m["Source"] for m in json.loads(r.stdout or "null")
+                   if m.get("Destination") == "/projects"]
+    except (json.JSONDecodeError, AttributeError, TypeError, KeyError):
+        return True
+    want = webui_compose_projects_source(env)
+    if want is None:
+        return None
+    if len(sources) != 1 or not isinstance(sources[0], str):
+        return True
+    return _clean_abs_path(sources[0]) != want
 
 
 def webui_projects_dir() -> "Path | None":

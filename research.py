@@ -2650,17 +2650,25 @@ def cmd_webui(args: argparse.Namespace) -> None:
             os.environ.update(rscore.webui_compose_env(bind, port, listen_subnet, broker.BROKER_RUN_DIR))
         except ValidationError as e:
             die(f"{e} — fix WEBUI_PASSTHROUGH_PORT_LO/HI in .env")
+        # A container binding another folder at /projects than compose would
+        # bind now (PROJECTS_DIR edited since) is recreated too. Asked of
+        # compose after the export above, so in the environment `up` will see.
+        # None (compose cannot name a folder) is no change: the refusal stays
+        # where it is today (webui_compose_env above, or compose at `up`).
+        projects_changed = rscore.webui_projects_changed() is True
         # A Tailscale certificate the operator staged is renewed here, after
         # every refusal that comes before the old webui is removed (B58); a
         # renewed certificate recreates the webui onto the new files.
         renewed = rscore.refresh_webui_tailscale_cert()
-        if (recreate or user_changed or renewed or rebuild or ports_changed) \
+        if (recreate or user_changed or renewed or rebuild or ports_changed
+                or projects_changed) \
                 and rscore._container_present(WEBUI_CONTAINER):
             reason = ("bind/port/listen subnet changed" if recreate
                       else "the webui runs as another user" if user_changed
                       else "the Tailscale certificate was renewed" if renewed
                       else "rebuild requested" if rebuild
-                      else "the published ports changed")
+                      else "the published ports changed" if ports_changed
+                      else "the projects folder changed")
             print(f"{reason}; recreating webui...")
             run(["docker", "rm", "-f", WEBUI_CONTAINER], capture_output=True)
 
