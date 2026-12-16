@@ -3632,13 +3632,22 @@ def evidence_copy_dir(ident: str) -> Path:
     return pages_root() / RESULTS_DIR / ident / EVIDENCE_DIR
 
 
-def in_workspace(path: str) -> bool:
-    root = os.path.abspath(str(pages_root()))
+def _inside(root: Path, path: str) -> bool:
+    r = os.path.abspath(str(root))
     p = os.path.abspath(path)
     try:
-        return os.path.commonpath([root, p]) == root
+        return os.path.commonpath([r, p]) == r
     except ValueError:
         return False
+
+
+def in_workspace(path: str) -> bool:
+    return _inside(workspace(), path)
+
+
+def in_folder(path: str) -> bool:
+    """Inside the folder whose pages these are (a package's own folder there)."""
+    return _inside(pages_root(), path)
 
 
 def rel_link(page: Path, target: "str | Path", text: str) -> str:
@@ -3649,10 +3658,12 @@ def rel_link(page: Path, target: "str | Path", text: str) -> str:
 
 def file_ref(page: Path, path: str, text: "str | None" = None) -> str:
     """A file the record names: a link when it is in the workspace and there,
-    else its path as text."""
+    else its path as text. The text is relative to the pages' folder only for
+    a file inside it: in a package, a workspace-relative text could name a
+    path that also exists in the package."""
     shown = text if text is not None else (
         os.path.relpath(os.path.abspath(path), os.path.abspath(str(pages_root())))
-        if in_workspace(path) else path)
+        if in_folder(path) else path)
     if in_workspace(path) and os.path.isfile(path):
         return rel_link(page, path, shown)
     if in_workspace(path):
