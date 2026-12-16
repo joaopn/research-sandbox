@@ -3425,6 +3425,8 @@ html.mobile .field input, html.mobile .field textarea { font-size: 16px; }
 /* The phone's text size in the Research page's dropdown, as in its fields
    (a smaller one makes a phone zoom the page when it opens). */
 html.mobile .research-select { font-size: 16px; }
+/* The same for the Settings box's dropdowns. */
+html.mobile .float-settings select { font-size: 16px; }
 /* The same for the writing style's dropdown and the style form's text. */
 html.mobile .style-switch select,
 html.mobile .style-card .style-text-input { font-size: 16px; }
