@@ -31710,7 +31710,7 @@ def box_remove(req: "BoxRemoveRequest", progress=None) -> BoxRemoveResult:  # ty
 def box_list(req: "BoxListRequest", _progress=None) -> BoxListResult:  # type: ignore[name-defined]
     """List a project's sandbox boxes with live container state, via
     `rs-sandbox list --json`. Filters to kind=="sandbox" (the rs-sandbox-owned
-    boxes); baked/byo extensions are managed via `research project extension`."""
+    boxes)."""
     container = _running_dind_supervisor(req.project)
     r = run(["docker", "exec", container, "rs-sandbox", "list", "--json"],
             capture_output=True)

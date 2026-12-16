@@ -3728,11 +3728,10 @@ def _rerun_box(name: str, entry: dict) -> list[dict]:
 
 def _box_entry(entries: dict[str, dict], name: str) -> dict:
     """Fetch a kind="sandbox" box entry or die (used by stop/start/discard,
-    which only act on boxes this CLI owns — not baked/byo sandboxes)."""
+    which only act on boxes this CLI owns)."""
     entry = entries.get(name)
     if entry is None or entry.get("kind") != KIND:
-        die(f"no sandbox box named {name!r} "
-            f"(baked/byo sandboxes are managed with `research project extension`)")
+        die(f"no box named {name!r} in this project")
     return entry
 
 
