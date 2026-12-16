@@ -1444,13 +1444,13 @@ def _limit_wait(headers) -> "float | None":
     # doubling at each further such answer (LIMIT_BACKOFF_FACTOR).
     ra = headers.get("retry-after")
     short = False
-    if ra and ra.strip().isdigit():
+    if ra and ra.strip().isascii() and ra.strip().isdigit():
         if float(ra.strip()) >= NO_HEADER_WAIT_S:
             return float(ra.strip())
         short = True                # under the minute: only a reset beyond it counts
     if headers.get("x-ratelimit-remaining") == "0":
         reset = headers.get("x-ratelimit-reset")
-        if reset and reset.strip().isdigit():
+        if reset and reset.strip().isascii() and reset.strip().isdigit():
             left = float(reset) - time.time()
             # A reset already past (a skewed clock) says "retry now": as above.
             if left >= (NO_HEADER_WAIT_S if short else 1.0):
