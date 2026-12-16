@@ -51,13 +51,13 @@ A project or box that still holds a file an older RS wrote there (`/workspace/CL
 
 ## Lifecycle
 
-Stop and Start are on each project's row in the sidebar; Update and Destroy are in its ⚙ window, under Project (see [Browser and broker](Browser-and-broker.md)). Host → Projects lists every project on the host and destroys only one the sidebar cannot show: its container is gone, or stuck in a state other than running or stopped. An inner-Docker project cannot be restarted in place, so every start re-creates its container from the current RS image.
+Stop and Start are on each project's row in the sidebar; Update (for a project with its own inner Docker) and Destroy are in its ⚙ window, under Project (see [Browser and broker](Browser-and-broker.md)). Host → Projects lists every project on the host and destroys only one the sidebar cannot show: its container is gone, or stuck in a state other than running or stopped. An inner-Docker project cannot be restarted in place, so every start re-creates its container from the current RS image.
 
 | Action | Inner-Docker project | Single-container project |
 |---|---|---|
 | Stop | Stopped; everything kept | Stopped; everything kept |
 | Start | Re-created; workspace, logins, folders and limits kept; installs outside `/workspace` lost | Started again as it was; re-created, with logins and settings kept, when folders were changed in ⚙, its app's version changed, or it predates RS's current command layout |
-| Update | Re-created with the latest instruction templates; running work interrupted | Editor on/off only; re-creates the container, keeping logins and settings |
+| Update | Re-created with the latest instruction templates; running work interrupted | No Update button; switching the editor on or off re-creates the container, keeping logins and settings |
 | Destroy | Container, workspace, inner Docker data, network and router rules deleted | The same |
 
 Destroy asks for the project name and the master password, and cannot be undone. Projects created by an earlier RS version are kept across upgrades: a change to a project's shape ships with a repair at its next start or update, or a documented one-time procedure.

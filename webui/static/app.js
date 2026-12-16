@@ -22169,11 +22169,24 @@ function appendProjectSection(box, project, stopped, agentsRead) {
             slot.replaceChildren(save, line, said);
         });
     }
+    // Update: not on a plain Docker project (its kind, from the same read), whose
+    // Update the server always refuses. A failed read still offers it. Its
+    // place is kept here and filled once the read lands.
     if (runsHere && !stopped) {
-        const update = el("button", { class: "btn-small" }, ["Update"]);
-        update.onclick = () => mgmtUpdate(name);
-        action(update, "Recreates the project's container with the latest workspace "
-            + "templates. Running work is interrupted; no image is rebuilt.");
+        const slot = el("div");   // empty (no room taken) until it is filled
+        section.appendChild(slot);
+        const fill = (kind) => {
+            if (kind === "docker") return;
+            const update = el("button", { class: "btn-small" }, ["Update"]);
+            update.onclick = () => mgmtUpdate(name);
+            slot.className = "config-action";
+            slot.replaceChildren(update, el("div", { class: "config-action-text" }, [
+                "Recreates the project's container with the latest workspace "
+                + "templates. Running work is interrupted; no image is rebuilt."]));
+        };
+        if (!agentsRead) fill(null);
+        else agentsRead.then(({ res, b }) => fill(
+            b && res && res.ok && b.ok && b.result ? b.result.kind : null));
     }
     if (runsHere) {
         const destroy = el("button", { class: "btn-small btn-danger" }, ["Destroy"]);
