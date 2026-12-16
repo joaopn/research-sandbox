@@ -696,6 +696,10 @@ _OLD_BOX_TOOL_TRUSTED_MSG = ("this project's box tool predates trusted browsers 
 _OLD_BOX_TOOL_ACCOUNT_LINKS_MSG = ("this project's box tool predates the switch for links "
                                    "to the Anthropic account — restart the project, then "
                                    "retry")
+# A box tool from before RS's status bar adds a box with it on (the flag is
+# passed only when off); adding one with the bar off is refused with this line.
+_OLD_BOX_TOOL_STATUS_BAR_MSG = ("this project's box tool predates RS's status bar — "
+                                "restart the project, then retry")
 # The browser image, not the tool: a project's box images move to the host's
 # current ones at its next start (_bring_box_images_at_start), so a restart helps.
 _TRUSTED_BROWSER_TOO_OLD_MSG = ("this project's browser box image predates trusted "
@@ -31498,6 +31502,8 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
                 die(_OLD_BOX_TOOL_TRUSTED_MSG)
             if not req.block_account_links and "--no-block-account-links" in err:
                 die(_OLD_BOX_TOOL_ACCOUNT_LINKS_MSG)
+            if not req.status_bar and "--no-status-bar" in err:
+                die(_OLD_BOX_TOOL_STATUS_BAR_MSG)
             die(_OLD_BOX_TOOL_SHARE_MSG)
         die(f"failed to add box: {(r.stderr or r.stdout).strip()}")
     try:
