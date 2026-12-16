@@ -24746,13 +24746,19 @@ def _mcp_run_pin(ref: str) -> str:
     (`repo@sha256:…`, the first repo digest), or, for an image with none, its
     image Id. Never the floating tag."""
     print(f"pulling {ref} ...", flush=True)
+    # Docker's error is held back (the progress on stdout stays live): for an
+    # image that exists only on this host it is a misleading registry
+    # complaint, so it reaches the log only when no copy is here to pin.
     try:
-        pulled = run(["docker", "pull", ref]).returncode == 0
+        pull = run(["docker", "pull", ref], stderr=subprocess.PIPE, errors="replace")
     except OSError:
         raise mcp_run.RunError(_MCP_HOST_DOWN) from None
+    pulled = pull.returncode == 0
     r = _mcp_docker(["docker", "image", "inspect", "-f", "{{json .RepoDigests}}|{{.Id}}",
                      ref], None)
     if r.returncode != 0:
+        if pull.stderr:
+            print(pull.stderr.rstrip(), file=sys.stderr, flush=True)
         raise mcp_run.RunError(f"the image {ref} could not be downloaded (the "
                                "operation's log has docker's reason)")
     raw, _, image_id = r.stdout.strip().partition("|")
