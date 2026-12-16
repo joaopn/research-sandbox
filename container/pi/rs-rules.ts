@@ -1,4 +1,4 @@
-// rs-rules v0.11.0
+// rs-rules v0.12.0
 //
 // Claude Code's rules capability for pi, one-to-one, as an RS-owned extension.
 // Shipped inside the pi dist (share/pi-agent/rs/rs-rules.ts) and named from the
@@ -94,7 +94,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const RS_RULES_VERSION = "0.11.0";
+export const RS_RULES_VERSION = "0.12.0";
 
 // The system-prompt SECTION the launch rules ride in (pi wraps it as
 // `<project_rules>…</project_rules>`). A section, never a returned
@@ -418,11 +418,15 @@ export function expandBraces(pattern: string, budget = { count: 0, bytes: 0 }): 
   return { patterns: done, overBudget: false };
 }
 
-// One glob → an anchored RegExp over a `/`-separated relative path. `literalBraces`
-// keeps `{`/`}` as literal characters (the over-budget posture). Returns null for
-// an unreadable pattern (an unclosed `[`), which then matches nothing.
+// One glob → an anchored RegExp over a `/`-separated relative path. A glob with no
+// `/` matches at any depth (`*.py` is every .py file), as in Claude Code; a leading
+// `/` keeps it at the top (`/*.md`). `literalBraces` keeps `{`/`}` as literal
+// characters (the over-budget posture). Returns null for an unreadable pattern (an
+// unclosed `[`), which then matches nothing.
 export function globToRegex(glob: string, literalBraces = false): RegExp | null {
   let g = glob; // a backslash is an ESCAPE in a glob (`\[`), never a separator
+  // Decided on the pattern as written, so `/*.md` and `./x.md` stay at the top.
+  const anyDepth = !g.includes("/");
   if (g.startsWith("./")) g = g.slice(2);
   if (g.startsWith("/")) g = g.slice(1);
   let re = "";
@@ -491,7 +495,7 @@ export function globToRegex(glob: string, literalBraces = false): RegExp | null 
     i++;
   }
   try {
-    return new RegExp("^" + re + "$");
+    return new RegExp("^" + (anyDepth ? "(?:.*/)?" : "") + re + "$");
   } catch {
     return null;
   }
