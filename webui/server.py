@@ -3894,7 +3894,9 @@ ACTIVITY_RUN_MAX_CHARS = 80
 # bytes plus its folder and port lists (each name or number tens of bytes);
 # twelve boxes with a hundred folders and ports each come to about 60 KB.
 # 256 KiB keeps four times that, and parsing a hostile file of that size costs
-# the shared loop a few milliseconds per poll, not a stall.
+# the shared loop a few milliseconds per poll, not a stall. The same cap bounds
+# the box list read for the tab strip and the box editor's routing
+# (_read_project_extensions), which runs on the same shared loop.
 ACTIVITY_ORCH_MAX_BYTES = 256 * 1024
 # A project holds at most one box per box address (rs_sandbox BOX_IP_LO..HI =
 # 14..25), so a longer box list is not one RS wrote.
@@ -5101,18 +5103,19 @@ def _read_project_extensions(project: str) -> dict[str, dict]:
     entry carries `kind` ("sandbox" for a box), and for an editor box `editor` +
     `editor_port`). Tolerates: missing workspace, missing extensions.json (no
     boxes), invalid JSON — all return an empty dict so the tab strip silently omits
-    the box tabs. No cache: the read is cheap and lifecycle changes propagate on
-    next load."""
-    workspace = _project_workspace(project)
-    if workspace is None:
+    the box tabs. The project's container can write this file, so it is read
+    without following a link and capped (ACTIVITY_ORCH_MAX_BYTES); a link, a
+    non-file, an oversized or undecodable file also returns an empty dict. No
+    cache: the capped read is cheap and lifecycle changes propagate on next
+    load."""
+    if not PROJECT_NAME_RE.match(project):
         return {}
-    f = workspace / ".orchestrator" / "extensions.json"
-    if not f.is_file():
+    how, raw = _read_project_bounded(
+        [project, "workspace", ".orchestrator", "extensions.json"],
+        ACTIVITY_ORCH_MAX_BYTES)
+    if how != "ok":
         return {}
-    try:
-        data = json.loads(f.read_text())
-    except (OSError, json.JSONDecodeError):
-        return {}
+    data = _parse_bounded_json(raw)
     if not isinstance(data, dict):
         return {}
     return {n: e for n, e in data.items() if isinstance(e, dict)}
