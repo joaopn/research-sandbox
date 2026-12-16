@@ -2277,20 +2277,24 @@ def _staged_gitea_ip() -> str:
     return ip if _IPV4_RE.match(ip) else ""
 
 
-def _stage_box_sync(cname: str) -> None:
+def _stage_box_sync(cname: str) -> list[dict]:
     """Copy rs-sync and the issue-reading token from this project container's
     own staged copies into a fetch box (the token 0600 over stdin as the box
     user). Each half warns and is skipped on its own failure; nothing here
-    raises, so the rs-fetch halves after it always run."""
+    raises, so the rs-fetch halves after it always run. Returns the structured
+    warnings (kind "fetch") the host turns into its own lines."""
+    warnings: list[dict] = []
     try:
         body = Path(RS_SYNC_BIN).read_bytes()
     except FileNotFoundError:
         body = None
+        warnings.append({"kind": "fetch", "part": "rs-sync", "reason": "not-staged"})
         print(f"warning: rs-sync is not staged in this project, so box {cname!r} "
               f"gets none; stop and start the project, then restart this box",
               file=sys.stderr)
     except OSError as e:
         body = None
+        warnings.append({"kind": "fetch", "part": "rs-sync", "reason": "failed"})
         print(f"warning: rs-sync could not be read in this project "
               f"({e.strerror or type(e).__name__}), so box {cname!r} gets none",
               file=sys.stderr)
@@ -2305,6 +2309,7 @@ def _stage_box_sync(cname: str) -> None:
                 [], 1, b"", (e.strerror or type(e).__name__).encode())
         if r.returncode != 0:
             err = (r.stderr or r.stdout or b"").decode(errors="replace").strip()
+            warnings.append({"kind": "fetch", "part": "rs-sync", "reason": "failed"})
             print(f"warning: staging rs-sync into box {cname!r} failed: "
                   f"{err or 'cat returned non-zero'}", file=sys.stderr)
     try:
@@ -2313,10 +2318,11 @@ def _stage_box_sync(cname: str) -> None:
         raw = b""
     # Only a 40-hex token is copied: anything else in the file is not a token.
     if not re.fullmatch(rb"[0-9a-f]{40}", raw):
+        warnings.append({"kind": "fetch", "part": "issue-token", "reason": "not-staged"})
         print(f"warning: the issue-reading token is not staged in this project, "
               f"so rs-sync in box {cname!r} cannot read Gitea; stop and start "
               f"the project, then restart this box", file=sys.stderr)
-        return
+        return warnings
     try:
         r = subprocess.run(
             ["docker", "exec", "-i", "-u", "worker", cname, "sh", "-c",
@@ -2328,23 +2334,29 @@ def _stage_box_sync(cname: str) -> None:
             [], 1, b"", (e.strerror or type(e).__name__).encode())
     if r.returncode != 0:
         err = (r.stderr or r.stdout or b"").decode(errors="replace").strip()
+        warnings.append({"kind": "fetch", "part": "issue-token", "reason": "failed"})
         print(f"warning: issue-token staging into box {cname!r} failed: {err}",
               file=sys.stderr)
+    return warnings
 
 
-def _stage_box_publish(cname: str) -> None:
+def _stage_box_publish(cname: str) -> list[dict]:
     """Copy rs-publish and the image-reading token from this project
     container's own staged copies into a fetch box — _stage_box_sync's twin.
-    Each half warns and is skipped on its own failure; nothing here raises."""
+    Each half warns and is skipped on its own failure; nothing here raises.
+    Returns the structured warnings (kind "fetch")."""
+    warnings: list[dict] = []
     try:
         body = Path(RS_PUBLISH_BIN).read_bytes()
     except FileNotFoundError:
         body = None
+        warnings.append({"kind": "fetch", "part": "rs-publish", "reason": "not-staged"})
         print(f"warning: rs-publish is not staged in this project, so box "
               f"{cname!r} gets none; stop and start the project, then restart "
               f"this box", file=sys.stderr)
     except OSError as e:
         body = None
+        warnings.append({"kind": "fetch", "part": "rs-publish", "reason": "failed"})
         print(f"warning: rs-publish could not be read in this project "
               f"({e.strerror or type(e).__name__}), so box {cname!r} gets none",
               file=sys.stderr)
@@ -2359,6 +2371,7 @@ def _stage_box_publish(cname: str) -> None:
                 [], 1, b"", (e.strerror or type(e).__name__).encode())
         if r.returncode != 0:
             err = (r.stderr or r.stdout or b"").decode(errors="replace").strip()
+            warnings.append({"kind": "fetch", "part": "rs-publish", "reason": "failed"})
             print(f"warning: staging rs-publish into box {cname!r} failed: "
                   f"{err or 'cat returned non-zero'}", file=sys.stderr)
     try:
@@ -2367,10 +2380,11 @@ def _stage_box_publish(cname: str) -> None:
         raw = b""
     # Only a 40-hex token is copied: anything else in the file is not a token.
     if not re.fullmatch(rb"[0-9a-f]{40}", raw):
+        warnings.append({"kind": "fetch", "part": "image-token", "reason": "not-staged"})
         print(f"warning: the image-reading token is not staged in this project, "
               f"so rs-publish in box {cname!r} cannot read built images; stop "
               f"and start the project, then restart this box", file=sys.stderr)
-        return
+        return warnings
     try:
         r = subprocess.run(
             ["docker", "exec", "-i", "-u", "worker", cname, "sh", "-c",
@@ -2382,11 +2396,13 @@ def _stage_box_publish(cname: str) -> None:
             [], 1, b"", (e.strerror or type(e).__name__).encode())
     if r.returncode != 0:
         err = (r.stderr or r.stdout or b"").decode(errors="replace").strip()
+        warnings.append({"kind": "fetch", "part": "image-token", "reason": "failed"})
         print(f"warning: image-token staging into box {cname!r} failed: {err}",
               file=sys.stderr)
+    return warnings
 
 
-def _stage_box_fetch(cname: str) -> None:
+def _stage_box_fetch(cname: str) -> list[dict]:
     """Copy the opt-in fetch surface into a just-run rs-fetch-ENABLED box: the
     rs-fetch tool (from this supervisor's own staged copy, root-owned 0755) +
     the READ-ONLY operator token (0600, stdin as the box user — never argv,
@@ -2400,27 +2416,34 @@ def _stage_box_fetch(cname: str) -> None:
     without fetch (never die — the box itself is fine). rs-sync and its
     issue-reading token are copied first, then rs-publish and its
     image-reading token, independently: a missing half of one never stops the
-    other."""
-    _stage_box_sync(cname)
-    _stage_box_publish(cname)
+    other. Returns every half's structured warning (kind "fetch", one per
+    part), which the host turns into its own lines; the stderr lines stay for
+    a terminal."""
+    warnings = _stage_box_sync(cname) + _stage_box_publish(cname)
     try:
         tok = OPERATOR_TOKEN_FILE.read_text().strip()
     except OSError:
         tok = ""
     if not tok or not os.path.isfile(RS_FETCH_BIN):
+        if not os.path.isfile(RS_FETCH_BIN):
+            warnings.append({"kind": "fetch", "part": "rs-fetch", "reason": "not-staged"})
+        if not tok:
+            warnings.append({"kind": "fetch", "part": "operator-token",
+                             "reason": "not-staged"})
         print(f"warning: rs-fetch box {cname!r}: the supervisor-side fetch "
               f"halves are not staged (tool "
               f"{'present' if os.path.isfile(RS_FETCH_BIN) else 'missing'}, "
               f"operator token {'present' if tok else 'missing'}); stop/start "
               f"the project to re-stage them, then restart this box",
               file=sys.stderr)
-        return
+        return warnings
     r = subprocess.run(
         ["docker", "exec", "-i", "-u", "0", cname, "sh", "-c",
          f"cat > {BOX_FETCH_BIN} && chmod 755 {BOX_FETCH_BIN}"],
         input=Path(RS_FETCH_BIN).read_bytes(), capture_output=True)
     if r.returncode != 0:
         err = (r.stderr or r.stdout or b"").decode(errors="replace").strip()
+        warnings.append({"kind": "fetch", "part": "rs-fetch", "reason": "failed"})
         print(f"warning: staging rs-fetch into box {cname!r} failed: "
               f"{err or 'cat returned non-zero'}", file=sys.stderr)
     r = subprocess.run(
@@ -2430,6 +2453,7 @@ def _stage_box_fetch(cname: str) -> None:
         input=(tok + "\n").encode(), capture_output=True)
     if r.returncode != 0:
         err = (r.stderr or r.stdout or b"").decode(errors="replace").strip()
+        warnings.append({"kind": "fetch", "part": "operator-token", "reason": "failed"})
         print(f"warning: operator-token staging into box {cname!r} failed: "
               f"{err}", file=sys.stderr)
     # Global fetch wiring (non-secret; rs-fetch's fork-owner source in a box).
@@ -2443,7 +2467,8 @@ def _stage_box_fetch(cname: str) -> None:
         print(f"warning: fetch wiring missing at {FETCH_WIRING_FILE}; rs-fetch "
               f"in box {cname!r} cannot resolve fork owners — stop/start the "
               f"project to re-stage it, then restart this box", file=sys.stderr)
-        return
+        warnings.append({"kind": "fetch", "part": "fetch-wiring", "reason": "not-staged"})
+        return warnings
     r = subprocess.run(
         ["docker", "exec", "-i", "-u", "worker", cname, "sh", "-c",
          'umask 077 && mkdir -p "$HOME/.dev-tokens" && '
@@ -2451,8 +2476,10 @@ def _stage_box_fetch(cname: str) -> None:
         input=wiring.encode(), capture_output=True)
     if r.returncode != 0:
         err = (r.stderr or r.stdout or b"").decode(errors="replace").strip()
+        warnings.append({"kind": "fetch", "part": "fetch-wiring", "reason": "failed"})
         print(f"warning: fetch-wiring staging into box {cname!r} failed: "
               f"{err}", file=sys.stderr)
+    return warnings
 
 
 # RS's helper-command layout (a MIRROR of rscore.RS_COMMANDS_LABEL /
@@ -3520,8 +3547,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     # wiring into the fresh box — ONLY when this box opted in (the universal
     # staging is retired; a dev box never gets it — the flag is rejected on
     # the dev preset at both gates).
-    if fetch:
-        _stage_box_fetch(cname)
+    fetch_warnings = _stage_box_fetch(cname) if fetch else []
     # Typed commands by the box's kind (the image keeps them in RS_LIB_DIR;
     # command-relevance — see _link_box_commands).
     if dev:
@@ -3560,7 +3586,8 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     # The box's home is fresh: give its agents their wired MCP servers back.
     _mcp_sync_box(name)
     return (folder_warnings + mailbox_warnings + history_warnings + browser_warnings
-            + instr_warnings + skill_warnings + files_warnings + bar_warnings)
+            + instr_warnings + skill_warnings + files_warnings + bar_warnings
+            + fetch_warnings)
 
 
 def _mcp_sync_box(name: str) -> None:
@@ -4356,9 +4383,14 @@ def cmd_start(args: argparse.Namespace) -> None:
     print(f"box {args.name!r}: started at {entry['ip']}")
 
 
+# Kinds whose own step has already printed its line: the dict is for the host.
+_PRINTED_KINDS = ("fetch",)
+
+
 def _print_warnings(name: str, warnings: list[dict]) -> None:
     for w in warnings:
-        print(_warning_text(name, w), file=sys.stderr)
+        if w.get("kind") not in _PRINTED_KINDS:
+            print(_warning_text(name, w), file=sys.stderr)
 
 
 def _container_has_skills_mount(cname: str) -> bool:

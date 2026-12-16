@@ -453,6 +453,23 @@ _BOX_ACCOUNT_LINKS_REASONS = {
     "absent": ("Claude has no settings file in the box yet; the block on links to the "
                "Anthropic account is applied at its next start"),
 }
+# The box tool's fetch-staging warnings: the part it names (written inside the
+# project, so only these are read) → what the box started without, and the
+# reason → why. Texts reach the browser.
+_BOX_FETCH_PARTS = {
+    "rs-fetch": "rs-fetch",
+    "operator-token": "rs-fetch's read-only Gitea token",
+    "fetch-wiring": "rs-fetch's list of fork owners",
+    "rs-sync": "rs-sync",
+    "issue-token": "rs-sync's token for reading issues",
+    "rs-publish": "rs-publish",
+    "image-token": "rs-publish's token for reading built images",
+}
+_BOX_FETCH_PART_DEFAULT = "one of its fetch tools"
+_BOX_FETCH_REASONS = {
+    "not-staged": "the project holds no copy of it; stop the project and start it again",
+    "failed": "it could not be copied into the box; stop the project and start it again",
+}
 
 
 def _box_folder_warnings(raw: Any, box: Any) -> list[str]:
@@ -505,6 +522,14 @@ def _box_folder_warnings(raw: Any, box: Any) -> list[str]:
             reason = w.get("reason") if isinstance(w.get("reason"), str) else ""
             out.append(f"{who}: " + _BOX_ACCOUNT_LINKS_REASONS.get(
                 reason, _BOX_ACCOUNT_LINKS_REASONS["failed"]))
+            continue
+        if w.get("kind") == "fetch":
+            part, reason = w.get("part"), w.get("reason")
+            what = (_BOX_FETCH_PARTS.get(part) if isinstance(part, str)
+                    else None) or _BOX_FETCH_PART_DEFAULT
+            why = (_BOX_FETCH_REASONS.get(reason) if isinstance(reason, str)
+                   else None) or _BOX_FETCH_REASONS["failed"]
+            out.append(f"{who} started without {what}: {why}")
             continue
         if w.get("kind") == "mailbox" and w.get("reason") == "agent":
             out.append(f"{who} {_BOX_MAILBOX_AGENT_LINE}")
