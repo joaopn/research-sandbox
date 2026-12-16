@@ -143,7 +143,7 @@ The gateway knows each caller from its token: the project and the consumer (the 
 
 Every search uses the service's one Claude sign-in, whichever project asked. It is a long-lived token: run `claude setup-token` in any project's terminal tab, signed in to the Claude account the searches should use, and paste what it prints on the Search tab. The token is kept on the host in a file only the operator can read, reaches only the service (and from there each search agent), and is never shown again: the page says only whether one is stored.
 
-While a sign-in is stored and the service is running, **Test** checks it: the service makes one tiny model call with the stored token (it costs a fraction of a cent) and the page says whether the sign-in works or why it was refused.
+While a sign-in is stored and the service is running, **Test** checks it: the service makes one tiny model call with the stored token (it costs a fraction of a cent) and the page says whether the sign-in works, why it was refused, or why it could not be tested (Claude did not answer in time, the search agent's image is not staged). Every Test leaves its outcome in the service's log, without the token or what Claude said.
 
 ## Provider API keys
 

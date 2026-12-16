@@ -4211,13 +4211,16 @@ def sign_in_test() -> dict:
     crash leaves nothing remove_leftovers misses) and removed afterwards. It
     never enters the searches table."""
     if not token_present():
+        log("sign-in test: no token is stored")
         return {"ok": False, "text": "no token is stored in the search service; store "
                                      "a long-lived Claude token on the Search page"}
     if not image_present(AGENT_IMAGE):
+        log("sign-in test: the search agent's image is not staged")
         return {"ok": False, "text": "the search agent's image is not staged in the search "
                                      "service; turning the service on again stages it"}
     if not os.path.exists(os.path.join(CLAUDE_DIST, "local", "bin", "claude")) and \
             not os.path.islink(os.path.join(CLAUDE_DIST, "local", "bin", "claude")):
+        log("sign-in test: the Claude download is missing")
         return {"ok": False, "text": "the Claude download is missing on the host; pull it "
                                      "under Host → Software"}
     sid = secrets.token_hex(8)
@@ -4226,6 +4229,7 @@ def sign_in_test() -> dict:
     try:
         r = docker("network", "create", *labels, name)
         if r.returncode != 0:
+            log("sign-in test: its network could not be created")
             return {"ok": False, "text": f"the test's network could not be created "
                                          f"({first_line(r)})"}
         # Hardened as a search's container (run_search); Claude itself is the
@@ -4242,10 +4246,13 @@ def sign_in_test() -> dict:
                    "--tools", "", "--strict-mcp-config",
                    "--output-format", "stream-json", "--verbose")
         if r.returncode != 0:
+            # Docker's own words are in the reply; the log keeps the outcome.
+            log("sign-in test: the test agent could not be started")
             return {"ok": False, "text": f"the test agent could not be started ({first_line(r)})"}
         w = docker("wait", name, timeout=SIGN_IN_TEST_S)
         if w.returncode == 124:
             docker("kill", name)
+            log("sign-in test: Claude did not answer in time")
             return {"ok": False, "text": f"Claude did not answer within {SIGN_IN_TEST_S} "
                                          "seconds, so the sign-in could not be tested; "
                                          "testing again retries"}
@@ -4266,7 +4273,9 @@ def sign_in_test() -> dict:
                                      "it as a sign-in (mint a new one with `claude "
                                      "setup-token` and store it here). Claude said: " + said}
     if agent.get("is_error"):
+        log("sign-in test: the test call ended with an error")
         return {"ok": False, "text": "the test call ended with an error: " + said}
+    log("sign-in test: the test call ended without an answer")
     return {"ok": False, "text": "the test call ended without an answer: " + said}
 
 

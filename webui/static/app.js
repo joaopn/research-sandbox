@@ -10644,7 +10644,12 @@ function searchTestRow(view) {
         if (status !== 200) text = "Connection failed.";
         else if (!body.ok || !body.result) text = mgmtErrText(body);
         else if (body.result.ok === true) { text = "The sign-in works."; bad = false; }
-        else text = "The sign-in was refused: " + String(body.result.text || "");
+        else {
+            // The service's own sentence says whether the token was refused
+            // or the sign-in could not be tested (a timeout, a missing image).
+            const said = String(body.result.text || "");
+            text = said.charAt(0).toUpperCase() + said.slice(1);
+        }
         out.className = "mcp-test " + (bad ? "mcp-test-bad" : "mcp-test-ok");
         out.textContent = text;
         return undefined;
