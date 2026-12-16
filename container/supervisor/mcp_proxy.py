@@ -555,12 +555,13 @@ class Handler(BaseHTTPRequestHandler):
         # hangs up may trip the watch before finish(); that is a normal end.
         gone = client_failed or (aborted and (
             read_error is not None or not self._delivered_in_full(resp)))
-        # An upstream reset with the client still there keeps its old record
-        # (the upstream's status); any other read failure goes to _proxy's
-        # error branches as before.
-        if read_error is not None and not gone and not isinstance(
-                read_error, (BrokenPipeError, ConnectionResetError)):
-            raise read_error
+        # The status line is already sent, so a reply the upstream broke off
+        # can only end by closing the connection: the client then sees the
+        # body end early instead of an error reply inside it, or a wait for
+        # bytes that never come. Only a framed body can be found short
+        # without a read error; a close-delimited one ends like a whole one.
+        short = read_error is not None or (
+            framed and not self._delivered_in_full(resp))
         record = {
             "src": client_ip, "mcp": name, "method": method,
             "path": upstream_path, "status": resp.status,
@@ -571,6 +572,11 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             record.update(status=499, upstream_status=resp.status,
                           error="client disconnected")
+        elif short:
+            self.close_connection = True
+            # The exception's type only: its text could quote reply bytes.
+            record["error"] = "upstream reply cut short" + (
+                f" ({type(read_error).__name__})" if read_error else "")
         audit(record)
 
     @staticmethod
