@@ -36923,6 +36923,39 @@ def shared_gateway_containers() -> list[str]:
             MCP_GATEWAY_CONTAINER]
 
 
+def detach_dead_networks() -> list[tuple[str, str]]:
+    """Detach every shared container from networks that no longer exist (one
+    removed while RS was stopped); returns the (container, network) pairs.
+    Docker refuses to start a container still attached to one, so this runs
+    before the router's compose `up`. Detached by name: a new network may
+    carry the same name, and the wiring steps of `research start` reconnect it.
+    The networks docker-compose.yml names are left to compose, which re-creates
+    the container for them (detached first, it would start with no network)."""
+    r = run(["docker", "network", "ls", "--no-trunc", "--format", "{{.ID}}"],
+            capture_output=True)
+    if r.returncode != 0:
+        return []
+    existing = set(r.stdout.split())
+    detached = []
+    for container in shared_gateway_containers():
+        r = run(["docker", "container", "inspect", "-f",
+                 "{{json .NetworkSettings.Networks}}", container],
+                capture_output=True)
+        if r.returncode != 0:
+            continue
+        for net, info in (json.loads(r.stdout) or {}).items():
+            # An empty id is a network joined while the container was stopped.
+            if not info["NetworkID"] or info["NetworkID"] in existing:
+                continue
+            if (container in (ROUTER_CONTAINER, WEBUI_CONTAINER)
+                    and net in (ROUTER_NETWORK, RESEARCH_VIEWER_NETWORK)):
+                continue
+            if run(["docker", "network", "disconnect", "-f", net, container],
+                   capture_output=True).returncode == 0:
+                detached.append((container, net))
+    return detached
+
+
 def pin_shared_gateways() -> list[str]:
     """Heal every existing shared container created before gateway pinning
     (or resumed by a plain `docker start`); returns the ones re-wired. Runs at

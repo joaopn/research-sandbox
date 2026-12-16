@@ -157,6 +157,9 @@ def cmd_start(args: argparse.Namespace) -> None:
     # when the built image id differs; the re-wiring below handles that.
     compose_up = ["docker", "compose", "-f", str(SCRIPT_DIR / "docker-compose.yml"),
                   "up", "-d", "--build", "router"]
+    # First: a shared container attached to a removed network cannot start.
+    for c, net in rscore.detach_dead_networks():
+        print(f"{c}: detached from {net}, a network that no longer exists")
     run_check(compose_up)
     # Every shared container RS connects to project networks must keep its
     # default route on rs-sandbox (docker would otherwise pick the first
