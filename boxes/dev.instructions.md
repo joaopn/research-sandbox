@@ -724,8 +724,10 @@ the writes and makes none).
   **`rs-board answered N`** when the answer is read (label off, card back to Now). **Stop
   early = `rs-board stop N --reason …`** (card to the bottom of Next). **Landing =
   `rs-board done N --pr M`**: closes the issue naming the PR and removes its card
-  (idempotent). Put `closes #N` in every PR body so the card shows the PR; Gitea closes the
-  issue only when the PR targets the default branch.
+  (idempotent). Put `closes #N` in the body of the PR that finishes issue N, and `refs #N`
+  in each earlier PR of an issue that takes several: Gitea closes every issue a PR's body
+  names with a closing keyword (`closes`, `fixes`, `resolves` and their other forms) when the
+  PR lands, whatever branch it targets; either form lists the PR on the issue.
 - **Filing: name the area board in the create call** (`"projects": [<board id>]` alongside
   `labels`; the ids come from `GET /repos/<owner>/<repo>/projects`), so the card lands in
   Inbox in the same call; a forgotten one is caught by the next reconcile. Keep titles short:
