@@ -842,8 +842,11 @@ def main(argv: list[str] | None = None) -> None:
     # --no-tags: git's default tag-following would import any tag pointing
     # into the fetched ancestry — and every rs-land archive tag points at a
     # merged head, an ancestor of every future branch. The archive namespace
-    # must never ride a fetch into the human's clone.
-    r = git(repo_path, "fetch", "--no-tags", fork_url, f"{branch}:{ref}",
+    # must never ride a fetch into the human's clone. `--` keeps a branch named
+    # like an option (`--upload-pack=x`) from being read as one. The name goes
+    # as it is, never under refs/heads/: a landed PR's head is refs/pull/<N>/head,
+    # and an archive tag is a valid --branch.
+    r = git(repo_path, "fetch", "--no-tags", "--", fork_url, f"{branch}:{ref}",
             with_auth=True)
     if r.returncode != 0:
         print(f"error: branch '{_shown(branch)}' not found at {fork_url}",
