@@ -70,7 +70,10 @@ CONTACT = os.environ.get("RS_SEARCH_CONTACT", "") or "user@example.org"
 # A VPN search's plain-tier sidecar of one exit: the exit's name, written on
 # every trace line (the service shows which exit a call went out through).
 EXIT = os.environ.get("RS_SEARCH_EXIT", "")
-USER_AGENT = f"research-sandbox-search/1 (mailto:{CONTACT})"
+# Every request names RS's searcher, without the contact address: the
+# address goes only to the databases that ask for one, as their own query
+# parameter, never to the other sites a search reads.
+USER_AGENT = "research-sandbox-search/1"
 # This server's name in the agent's tool list (`plain`; in a VPN search the
 # exit's own, `plain-<n>`, which the service sets: service.py server_name —
 # MIRROR), so that its texts name its tools in full, as Claude Code calls them.

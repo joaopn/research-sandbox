@@ -10003,8 +10003,8 @@ const SEARCH_CONTACT_HINT =
     "email, so they can write before they throttle or block a client: Unpaywall " +
     "refuses a request without one, and Crossref and OpenAlex serve requests " +
     "that carry one more reliably. Searches send this address to those " +
-    "databases, and in the identification string of the pages they fetch; it " +
-    "never reaches the agents that call the search service. When it is empty, " +
+    "databases only: never to the other sites a search reads, nor to the " +
+    "agents that call the search service. When it is empty, " +
     "the generic user@example.org is sent, which works but is shared by every " +
     "installation and reaches nobody.";
 // The searcher's browser tiers, in the order a search tries them after the
