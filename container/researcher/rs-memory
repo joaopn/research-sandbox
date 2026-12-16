@@ -4634,7 +4634,7 @@ def open_text(consolidation: "str | None" = None) -> str:
     jobs_part = jobs_section()
     switches = switches_open_line()
     head = open_head()
-    if not (d / "front.md").exists() and not journal_files():
+    if not (d / "front.md").exists() and not journal_files() and not claim_files():
         return ("# rs-memory\nNo memory yet in this "
                 + ("package" if current_package() else "project")
                 + ". Write your first journal entry "
