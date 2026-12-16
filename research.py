@@ -4029,8 +4029,8 @@ def build_parser() -> argparse.ArgumentParser:
                             "value is one line read from stdin, after the "
                             "--header-stdin lines (repeatable)")
         p.add_argument("--destination", action="append", metavar="HOST:PORT[/udp]",
-                       help="(a server RS runs) a place on the local network or this "
-                            "machine it may reach (repeatable"
+                       help="(a server RS runs) a host:port it may reach, any host and port "
+                            "(repeatable"
                             + ("" if add else "; replaces the destinations") + ")")
 
     msa = msv_sub.add_parser("add", help="add a server at an http:// or https:// address "

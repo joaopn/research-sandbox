@@ -18,7 +18,7 @@ The page adds, edits, tests and removes servers. `research mcp server list | add
 
 ## Servers RS runs
 
-The operator gives an image reference, the port and path it serves MCP on (streamable HTTP), and optionally its arguments, a data folder kept across restarts, its settings (environment values, each secret or not), per-request secret headers, and named destinations (`host:port`) on the local network or this machine it may reach. A destination is reached over TCP; one written `host:port/udp` (a WireGuard VPN's endpoint, for instance) is reached over UDP only.
+The operator gives an image reference, the port and path it serves MCP on (streamable HTTP), and optionally its arguments, a data folder kept across restarts, its settings (environment values, each secret or not), per-request secret headers, and named destinations (`host:port`) it may reach, on any host and port. A destination is reached over TCP; one written `host:port/udp` (a WireGuard VPN's endpoint, for instance) is reached over UDP only.
 
 ```mermaid
 flowchart LR
@@ -28,7 +28,7 @@ flowchart LR
     G[MCP gateway rs-mcpgw] -->|calls by name| S
     S -->|default route RS injects| R[rs-router<br/>locked rules + named destinations]
     R -->|80, 443, DNS to the resolvers| I[Internet]
-    R -->|only the named host:port| D[A destination on the LAN or this machine]
+    R -->|only the named host:port| D[A named destination: any host:port]
     F[Settings file on the host, 0600] -.->|docker run --env-file| S
     P[Projects, boxes, workers] -->|token| G
 ```
@@ -36,7 +36,7 @@ flowchart LR
 - The image is pinned by content digest at Add; the container never runs the floating tag. Update fetches the reference again, shows the old and the new digest, and re-creates the server on the new one. An image that exists only on this host is pinned by its image id.
 - The settings reach only the server's container, through a settings file on the host that only the operator can read. A secret setting is never shown again; the page shows its name. Edit replaces or removes a secret explicitly; a secret not mentioned keeps its value.
 - The server's own network is shared only with the gateway and the router. It is created without a route out; RS gives the server its route through the router each time it starts it. Docker never restarts a server by itself, so one that crashed, or that was running when the host restarted, shows as stopped with the reason until Start, Restart or the next RS start.
-- Its outbound traffic follows the rules of a locked project: ports 80 and 443 on the internet and DNS to the configured resolvers, nothing on the local network or this machine, plus each named destination. A destination's name is resolved once, when it is added or edited.
+- Its outbound traffic follows the rules of a locked project: ports 80 and 443 on the internet and DNS to the configured resolvers, nothing on the local network or this machine, plus each named destination, whatever its host and port. A destination's name is resolved once, when it is added or edited.
 - The container runs with every capability dropped and no privilege escalation, publishes no port and mounts no host folder; its only storage is a docker volume RS makes for its data folder.
 - On the page, Add server first asks which kind: an address, or a server RS runs. Add, Edit, Start, Restart and Update run in the background and show their log until they end; Stop, Logs and Remove answer at once. In Edit a secret setting's field starts empty: left empty, the setting keeps its value; its remove box takes it off.
 - Each row shows running, stopped or failed (with the reason), and Logs shows the server's last lines of output. A server may print its own secrets there; Logs is shown only to the signed-in operator.

@@ -13,7 +13,7 @@ A server RS runs from a container image (Add server → a server RS runs) is rea
 2. **Accept its own container name as `Host`.** Requests arrive with `Host: rs-mcpsrv-<name>:<port>`; a server with DNS-rebinding protection lists that value (for the Python SDK, `mcp.settings.transport_security.allowed_hosts`).
 3. **Read its settings from the environment.** Each setting is an environment value, read literally (no `$` expansion). A secret that only works on the command line or from a file is not supported.
 4. **Work without extra privileges.** The container runs with every capability dropped, no privilege escalation, no published port and no host folder. A data folder you name at Add is a docker volume kept across restarts.
-5. **Expect a narrow way out.** It reaches ports 80 and 443 on the internet and DNS; anything on the local network or this machine only when you name it as a destination (`host:port`).
+5. **Expect a narrow way out.** It reaches ports 80 and 443 on the internet and DNS; any other host and port only when you name it as a destination (`host:port`).
 
 From the host:
 
