@@ -42,7 +42,7 @@ Every run ends with a plain summary. After `--apply` it lists what was written. 
 | Closed issues, and open issues without a hold label | Imported issues with their original dates and comments, locked, titled `[rs-sync] <title>`, labelled `rs-sync` |
 | Merged pull requests | Closed, locked `[rs-sync] [PR] <title>` issues labelled `merged-pr` and `rs-sync`, listing the commits they landed as |
 | Issues and merged PRs labelled `sync-skip` | Nothing. A copy already there is deleted first at the next run |
-| Labels in use | The same labels, their descriptions tagged ` (rs-sync)` (`(rs-sync)` alone for a label with no description); a label of the same name already on GitHub is used as it is |
+| Labels in use | The same labels, their descriptions tagged ` (rs-sync)` (`(rs-sync)` alone for a label with no description); a label of the same name already on GitHub is used as it is. Names that differ only in case become one label |
 | The wiki, with `--wiki` | The GitHub wiki's pages and files, one commit per run |
 | The boards, with `--board` | One project: Status from the columns, Area from the board titles |
 

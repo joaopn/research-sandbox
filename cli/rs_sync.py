@@ -1985,11 +1985,15 @@ def made_by_rs_sync(label) -> bool:
 def label_plan(gt_labels, gh_labels, items) -> tuple:
     """Match the items' labels to GitHub's, ignoring case. A name already on
     GitHub takes GitHub's spelling, and a repeat on one item (two spellings of
-    one name) is dropped, so the relabel check settles. Returns the payloads
+    one name) is dropped, so the relabel check settles. A name missing from
+    GitHub gets one spelling across all items (rs-sync's own labels first,
+    then the first item that carries it), since GitHub refuses a second
+    create of a name that differs only in case. Returns the payloads
     of the names missing from GitHub, to create tagged, and the labels in use
     that GitHub already has and rs-sync did not make (used as they are, never
     changed or deleted)."""
     on_gh = {l["name"].lower(): l for l in gh_labels}
+    pick = {n.lower(): n for n in (PR_LABEL, RS_LABEL)}
     reused = set()
     for it in items:
         names, seen = [], set()
@@ -1999,6 +2003,8 @@ def label_plan(gt_labels, gh_labels, items) -> tuple:
                 name = cur["name"]
                 if not made_by_rs_sync(cur):
                     reused.add(name)
+            else:
+                name = pick.setdefault(name.lower(), name)
             if name.lower() not in seen:
                 seen.add(name.lower())
                 names.append(name)
