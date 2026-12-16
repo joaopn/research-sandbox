@@ -5503,7 +5503,7 @@ def cmd_consolidate(a) -> None:
                       "folder and answers")
     if a.prompt:
         delta = (str(Path(a.out).with_suffix("")) + ".delta.json" if a.out
-                 else "<a file of your choice under /workspace/memory/runs/>")
+                 else f"<a file of your choice under {mem_dir() / 'runs'}/>")
         with Lock():
             text, _page, _through = build_brief(delta)
         if a.out:
