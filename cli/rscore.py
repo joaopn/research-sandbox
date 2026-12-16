@@ -1923,11 +1923,12 @@ class CreateRequest:
         model_pairs = _model_defaults_checked(catalog)
         has_worker_layer = (project_type is ProjectType.RESEARCH
                             and substrate is Substrate.DIND_SYSBOX)
-        for f in ("worker_model", "worker_effort", "role_model", "role_effort"):
-            if (kw.get(f) or "") and not has_worker_layer:
-                raise ValidationError(
-                    f"--{f.replace('_', '-')} is only valid on a workflow with a "
-                    f"worker layer (the research workflow); this workflow has none")
+        if not has_worker_layer and any(
+                kw.get(f) or "" for f in
+                ("worker_model", "worker_effort", "role_model", "role_effort")):
+            raise ValidationError(
+                "the Workers and Role-MCPs models apply only to a workflow with a "
+                "worker layer (the research workflow); this workflow has none")
         sup_m, sup_e = _resolve_model_pair(
             "supervisor", kw.get("supervisor_model") or "",
             kw.get("supervisor_effort") or "", catalog=catalog, pairs=model_pairs)
