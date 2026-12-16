@@ -1599,6 +1599,7 @@ async function attachIntoVault(name) {
     if (!res.ok) return false;
     let body; try { body = await res.json(); } catch (e) { return false; }
     if (!body.ok || !body.result) return false;
+    if (!state.vault) return false;   // locked during the attach: no list to add to
     const info = body.result;   // {name, host, port, username, password}
     const existing = state.vault.projects.find((p) => p.name === info.name);
     if (existing) {
@@ -1648,6 +1649,7 @@ async function syncSidebarFromBroker(prefetched, seq) {
         if (!body.ok || !Array.isArray(body.result)) return;
         list = body.result;
     }
+    if (!state.vault) return;                    // locked before the list arrived
     const running = list.filter((p) => p.state === "running");
     let added = 0;
     await Promise.all(running.map(async (p) => {
