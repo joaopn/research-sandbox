@@ -2508,7 +2508,7 @@ def _box_rs_commands(cname: str) -> bool:
     return r.returncode == 0 and (r.stdout or "").strip() == RS_COMMANDS_LAYOUT
 
 
-def _link_box_commands(cname: str, tools: "tuple[str, ...]") -> None:
+def _link_box_commands(cname: str, tools: "tuple[str, ...]") -> list[dict]:
     """Link typed commands the box image keeps in RS_LIB_DIR onto a box's PATH
     (command-relevance: a box gets only the commands its kind uses). The box
     entrypoint runs as `worker`, which cannot write /usr/local/bin, so the
@@ -2517,26 +2517,33 @@ def _link_box_commands(cname: str, tools: "tuple[str, ...]") -> None:
     whose file this image does not carry (an image built before RS shipped it)
     is not linked (`ln -sf` would succeed on the missing target): one warning
     names it, and the other tools are linked all the same. Best-effort per
-    tool: a failure warns."""
+    tool: a failure warns. Returns the structured warnings (kind "command")
+    the host turns into its own lines; the stderr lines stay for a terminal."""
     if not _box_rs_commands(cname):
         print(f"warning: box {cname!r}: {BOX_RS_COMMANDS_OLD}", file=sys.stderr)
-        return
+        return [{"kind": "command", "reason": "old-box"}]
+    warnings: list[dict] = []
     for tool in tools:
         r = _docker("exec", "-u", "0", cname, "test", "-e", f"{RS_LIB_DIR}/{tool}")
         if r.returncode != 0:
             detail = (r.stderr or r.stdout or "").strip()
             if detail:
+                warnings.append({"kind": "command", "command": tool, "reason": "failed"})
                 print(f"warning: checking {tool} in box {cname!r} failed: {detail}",
                       file=sys.stderr)
             else:
+                warnings.append({"kind": "command", "command": tool,
+                                 "reason": "not-in-image"})
                 print(f"warning: {tool} is not installed into box {cname!r}: "
                       f"{BOX_COMMAND_NOT_IN_IMAGE}", file=sys.stderr)
             continue
         r = _docker("exec", "-u", "0", cname, "ln", "-sf",
                     f"{RS_LIB_DIR}/{tool}", f"/usr/local/bin/{tool}")
         if r.returncode != 0:
+            warnings.append({"kind": "command", "command": tool, "reason": "failed"})
             print(f"warning: installing {tool} into box {cname!r} "
                   f"failed: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
+    return warnings
 
 
 # The working-mode suite's installer in the project's shared agent copy (I33) —
@@ -3550,10 +3557,8 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     fetch_warnings = _stage_box_fetch(cname) if fetch else []
     # Typed commands by the box's kind (the image keeps them in RS_LIB_DIR;
     # command-relevance — see _link_box_commands).
-    if dev:
-        _link_box_commands(cname, BOX_LINKS["dev"])
-    elif web:
-        _link_box_commands(cname, BOX_LINKS["web"])
+    command_warnings = (_link_box_commands(cname, BOX_LINKS["dev"]) if dev
+                        else _link_box_commands(cname, BOX_LINKS["web"]) if web else [])
     # The working-mode suite, wherever the box mounts the shared agent copy and
     # the project staged an installer into it (never research). Checked in this
     # container's own filesystem, where the shared copy is a real directory.
@@ -3587,7 +3592,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     _mcp_sync_box(name)
     return (folder_warnings + mailbox_warnings + history_warnings + browser_warnings
             + instr_warnings + skill_warnings + files_warnings + bar_warnings
-            + fetch_warnings)
+            + fetch_warnings + command_warnings)
 
 
 def _mcp_sync_box(name: str) -> None:
@@ -4384,7 +4389,7 @@ def cmd_start(args: argparse.Namespace) -> None:
 
 
 # Kinds whose own step has already printed its line: the dict is for the host.
-_PRINTED_KINDS = ("fetch",)
+_PRINTED_KINDS = ("fetch", "command")
 
 
 def _print_warnings(name: str, warnings: list[dict]) -> None:

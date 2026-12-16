@@ -571,6 +571,20 @@ def _box_folder_warnings(raw: Any, box: Any) -> list[str]:
                    else None) or _BOX_SKILL_REASON_DEFAULT
             out.append(f"{to} did not get {what}: {why}")
             continue
+        if w.get("kind") == "command":
+            reason = w.get("reason")
+            if reason == "old-box":
+                out.append(f"{who} started without its typed commands: "
+                           f"{_BOX_RS_COMMANDS_OLD}")
+                continue
+            cmd = w.get("command")
+            what = cmd if (isinstance(cmd, str)
+                           and cmd in RS_DEV_LINKS + RS_WEB_LINKS) \
+                else "one of its commands"
+            why = RS_COMMAND_NOT_IN_IMAGE if reason == "not-in-image" \
+                else RS_COMMAND_LINK_FAILED
+            out.append(f"{who} started without {what}: {why}")
+            continue
         folder = w.get("folder")
         reason = w.get("reason")
         why = (_BOX_FOLDER_REASONS.get(reason) if isinstance(reason, str)
@@ -6310,7 +6324,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                                         gitea_ip, box=None, user=dev_user,
                                         branch=effective_dev_branch)
                 _stage_dev_gitea(project, cfg, gitea_ip=gitea_ip)
-                _link_dev_commands(project, container_name)
+                _link_dev_commands(project, container_name, progress)
                 clone_dir = _run_dev_clone(container_name, req.dev_repo,
                                            dev_user, effective_dev_branch,
                                            progress)
@@ -14565,7 +14579,7 @@ def _recreate_supervisor(
     # A dev project's own commands (RS_DEV_LINKS) onto its PATH:
     # the recreate's container starts from the image, which keeps them in
     # RS's folder.
-    _link_dev_commands(project, container)
+    _link_dev_commands(project, container, progress)
     # Dev-lane wiring (STAGE_DEV_GITEA S2): the token half lives in the
     # supervisor's own fs, which the recreate just wiped — re-stage BEFORE the
     # box relaunch loop below (a dev box's _rerun_box re-reads it; the
@@ -14680,14 +14694,15 @@ def _project_is_dev(project: str) -> bool:
                for e in gitea.project_entries(project))
 
 
-def _link_dev_commands(project: str, container: str) -> None:
+def _link_dev_commands(project: str, container: str, progress=None) -> None:
     """The dev tools (RS_DEV_LINKS) onto a dev project's PATH. Only the
-    sandbox-dind image keeps them (a docker project has none to link)."""
+    sandbox-dind image keeps them (a docker project has none to link). A
+    failure is a warning, on `progress` too."""
     if _container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND \
             or _container_substrate(container) == Substrate.DOCKER.value:
         return
     if _project_is_dev(project):
-        _link_rs_commands(container, RS_DEV_LINKS, on_old="skip")
+        _link_rs_commands(container, RS_DEV_LINKS, on_old="skip", progress=progress)
 
 
 def _container_project_type(container: str) -> str:
@@ -16559,7 +16574,7 @@ def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
     # fetch consumers are its boxes keeps them in RS's folder as their source.
     if _container_fetches_itself(container):
         _link_rs_commands(container, RS_FETCH_LINKS, on_old="skip",
-                          missing=RS_COMMAND_NOT_COPIED)
+                          missing=RS_COMMAND_NOT_COPIED, progress=progress)
 
 
 def _container_fetches_itself(container: str) -> bool:
@@ -16590,7 +16605,7 @@ RS_FETCH_LINKS = ("rs-fetch", "rs-sync", "rs-publish")
 # carries these, RS copies them in at a start, and a failed copy has already
 # warned. It can reach a browser, so it names no command-line verb.
 RS_COMMAND_NOT_COPIED = (
-    "RS could not copy that command into the project (see the warning above); "
+    "RS could not copy that command into the project; "
     "stop the project and start it again")
 # How often a process waiting for another's token mint looks again. The wait
 # is bounded by gitea.ISSUE_TOKEN_MINT_TIMEOUT_S plus two probe timeouts
@@ -18859,6 +18874,15 @@ RS_WEB_LINKS = ("rs-web-restart",)
 RS_COMMAND_NOT_IN_IMAGE = (
     "this image does not carry that command; rebuild RS's images with Rebuild "
     "all on Host → Software, then stop the project and start it again")
+# Why a typed command is not on the PATH when checking for it or linking it
+# failed; Docker's own output stays out of it (it can reach a browser).
+RS_COMMAND_LINK_FAILED = (
+    "RS could not put that command on its command path; stop the project and "
+    "start it again")
+# A box from before RS's helper-command layout gets none of its typed commands
+# (rs_sandbox.BOX_RS_COMMANDS_OLD's twin).
+_BOX_RS_COMMANDS_OLD = ("this box was started before RS moved its helper "
+                        "commands; stop the project and start it again")
 
 
 def _image_rs_commands(image: str) -> bool:
@@ -19010,7 +19034,7 @@ def _read_rs_helper(container: str, name: str, args: "Sequence[str]" = (), *,
 
 
 def _link_rs_commands(container: str, names: "Sequence[str]", *, on_old: str,
-                      missing: str = RS_COMMAND_NOT_IN_IMAGE) -> None:
+                      missing: str = RS_COMMAND_NOT_IN_IMAGE, progress=None) -> None:
     """Put typed commands RS_LIB_DIR holds onto the container's PATH. Never on
     a container from before the layout: there the link would replace a working
     command with one pointing at nothing. A command whose file is not there is
@@ -19018,7 +19042,9 @@ def _link_rs_commands(container: str, names: "Sequence[str]", *, on_old: str,
     names it with `missing` (the default is for commands the image bakes, an
     image built before RS shipped one; the fetch commands, which RS copies in,
     pass their own), and the other names are linked all the same. Best-effort
-    per name: a failure warns."""
+    per name: a failure warns, on stderr (with Docker's words where it gave
+    any) and as a `warning` step of the caller's `progress` in fixed text (it
+    reaches a browser)."""
     if not names or not _rs_commands_ok(container, on_old, "linking RS's commands"):
         return
     for t in names:
@@ -19031,12 +19057,20 @@ def _link_rs_commands(container: str, names: "Sequence[str]", *, on_old: str,
             else:
                 print(f"warning: {t} is not linked into {container}: {missing}",
                       file=sys.stderr)
+            if progress is not None:
+                progress.step("warning", f"{t} is not on the command path of project "
+                              f"{container.removeprefix(CONTAINER_PREFIX)}: "
+                              + (RS_COMMAND_LINK_FAILED if detail else missing))
             continue
         r = run(["docker", "exec", "-u", "0", container, "ln", "-sf",
                  f"{RS_LIB_DIR}/{t}", f"/usr/local/bin/{t}"], capture_output=True)
         if r.returncode != 0:
             print(f"warning: linking {t} into {container} failed: "
                   f"{(r.stderr or r.stdout).strip()}", file=sys.stderr)
+            if progress is not None:
+                progress.step("warning", f"{t} is not on the command path of project "
+                              f"{container.removeprefix(CONTAINER_PREFIX)}: "
+                              f"{RS_COMMAND_LINK_FAILED}")
 
 
 def _research_instructions_check(project: str, container: str) -> "list[OldInstructions]":
@@ -34330,7 +34364,7 @@ def dev_attach(req: "DevAttachRequest", _progress=None) -> DevAttachResult:  # t
                             box=None, user=dev_user, branch=branch)
     cfg = load_config()
     _stage_dev_gitea(req.project, cfg, gitea_ip=ip)
-    _link_dev_commands(req.project, container)
+    _link_dev_commands(req.project, container, _progress)
     # Unconditional reconcile: change detection lives per-box in
     # _restart_dev_boxes (against actual ExtraHosts) — a record-history
     # comparison cannot work here, detach deletes the prior entry.
