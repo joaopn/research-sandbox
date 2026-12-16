@@ -516,7 +516,7 @@ const state = {
     vault: null,             // { version, projects, settings } | null
     activeProject: null,     // string | null
     hostPage: null,          // a HOST_PAGES key ("services", "host", "search", "gitea", "aldine", "research") | null
-    explainIndex: null,      // string[] of workflows with a rendered Explain doc (/static/explain/index.json); null = unfetched
+    explainIndex: null,      // string[] of workflows and `box-<type>`s with a rendered Explain doc (/static/explain/index.json); null = unfetched
     workingModes: null,      // [{id, label, description, subagents}] from /broker/working-modes; null = unfetched or failed (workingModesError says why)
     workingModesError: "",
     testPolicies: null,      // [{id, label, description}] from /broker/test-policies; null = unfetched or failed (testPoliciesError says why)
@@ -17045,14 +17045,7 @@ async function renderWorkflowsInto(view) {
     if (!res.ok || !body.ok || !body.result) {
         return renderMgmtVerbError(view, body, renderWorkflowsInto);
     }
-    // Which workflows have a rendered Explain doc (baked static index — built-ins
-    // only). Best-effort + cached: a missing index just means no Explain buttons.
-    if (state.explainIndex === null) {
-        try {
-            const ir = await fetch("/static/explain/index.json");
-            state.explainIndex = ir.ok ? await ir.json() : [];
-        } catch (e) { state.explainIndex = []; }
-    }
+    await ensureExplainIndex();
     // The model catalog, so the create dialog (opened synchronously from a card
     // click) can render its pickers without an await. Best-effort: if it fails,
     // the dialog simply omits the pickers and the backend applies its defaults.
@@ -17165,11 +17158,21 @@ function onExplainOutsidePointer(ev) {
 
 function onExplainKeydown(ev) { if (ev.key === "Escape") closeExplainBox(); }
 
+// Which workflows and box types have a rendered Explain doc (baked static
+// index — built-ins only). Best-effort + cached: a missing index just means no
+// Explain buttons.
+async function ensureExplainIndex() {
+    if (state.explainIndex !== null) return;
+    try {
+        const ir = await fetch("/static/explain/index.json");
+        state.explainIndex = ir.ok ? await ir.json() : [];
+    } catch (e) { state.explainIndex = []; }
+}
+
 function explainErrorEl(name) {
     return el("div", { class: "mgmt-error explain-error" }, [
         el("h2", {}, ["Doc unavailable"]),
-        el("p", {}, ["Couldn't load the “" + name + "” explainer. If you just added "
-            + "it, rebuild the webui image so it's rendered into the bundle."]),
+        el("p", {}, ["Couldn't load the “" + name + "” explainer."]),
     ]);
 }
 
@@ -17459,6 +17462,7 @@ async function mgmtBoxAddDialog(project) {
     // future mixed-agent box expressible. Unset ⇒ box_add falls back to the same
     // `box` default from the project marker, so the picker and the fallback agree.
     const boxCat = await ensureModelCatalog();
+    await ensureExplainIndex();
     await ensureWorkingModes();
     await ensureTestPolicies();
     await ensureStyles();
@@ -17491,14 +17495,18 @@ async function mgmtBoxAddDialog(project) {
         const radio = el("input", { type: "radio", name: "box-preset", value: p.name });
         if (p === presets[0]) radio.checked = true;
         radio.onchange = () => { if (radio.checked) { selectedPreset = p; markSelected(); applyPreset(); } };
-        // Per-box explain ⓘ — opens this preset's learning doc (box-<name>.html).
+        // Per-box explain ⓘ — opens this preset's learning doc (box-<name>.html),
+        // only where one is rendered: a type the operator added has none.
         // `explain-btn` whitelists it in onExplainOutsidePointer; stopPropagation
         // keeps the click off the (hidden) radio.
-        const info = el("button", { type: "button", class: "explain-btn box-preset-explain",
-                                    title: "Explain " + p.name }, ["ⓘ"]);
-        info.onclick = (ev) => {
-            ev.preventDefault(); ev.stopPropagation(); openExplain("box-" + p.name);
-        };
+        let info = null;
+        if ((state.explainIndex || []).includes("box-" + p.name)) {
+            info = el("button", { type: "button", class: "explain-btn box-preset-explain",
+                                  title: "Explain " + p.name }, ["ⓘ"]);
+            info.onclick = (ev) => {
+                ev.preventDefault(); ev.stopPropagation(); openExplain("box-" + p.name);
+            };
+        }
         const card = el("div", { class: "box-preset-card" }, [
             el("label", { class: "box-preset-pick" }, [
                 radio,
