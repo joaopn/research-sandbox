@@ -25745,8 +25745,8 @@ def _mcp_run_teardown(name: str, deadline: float | None) -> None:
                 _mcp_docker(["docker", "exec", "-i", ROUTER_CONTAINER, "sh", "-s", "--",
                              info["subnet"]], deadline, input=script)
         for peer in (MCP_GATEWAY_CONTAINER, ROUTER_CONTAINER):
-            if peer in info["members"]:
-                _mcp_docker(["docker", "network", "disconnect", "-f", net, peer], deadline)
+            # Always: docker lists no stopped member, yet one left attached never starts again.
+            _mcp_docker(["docker", "network", "disconnect", "-f", net, peer], deadline)
         r = _mcp_docker(["docker", "network", "rm", net], deadline)
         if r.returncode != 0:
             raise _mcp_run_failed(f"the network of the MCP server {name} could not "
@@ -27501,8 +27501,8 @@ def _search_drop_network(name: str, deadline: float | None) -> None:
                 _search_docker(["docker", "exec", "-i", ROUTER_CONTAINER, "sh", "-s", "--",
                                 info["subnet"]], deadline, input=script)
     for peer in _SEARCH_NET_PEERS[name][1:]:
-        if peer in info["members"]:
-            _search_docker(["docker", "network", "disconnect", "-f", name, peer], deadline)
+        # Always: docker lists no stopped member, yet one left attached never starts again.
+        _search_docker(["docker", "network", "disconnect", "-f", name, peer], deadline)
     r = _search_docker(["docker", "network", "rm", name], deadline)
     if r.returncode != 0:
         raise _search_failed(f"the search service's network {name} could not be removed", r)
