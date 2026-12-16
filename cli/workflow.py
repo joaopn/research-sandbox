@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,9 @@ from typing import Any
 BUILTIN_DIR = Path(__file__).resolve().parent.parent / "workflows"
 REGISTRY_DIR = Path.home() / ".research-sandbox"
 REGISTRY_PATH = REGISTRY_DIR / "workflow-registry.json"
+# How a refusal names the registry. Browser-reachable (the broker relays a
+# WorkflowError's text), so it names neither the file nor its folder.
+REGISTRY_TEXT = "the workflow registry on the host"
 
 VERSION = 1
 
@@ -457,13 +461,43 @@ def load_builtins(builtin_dir: Path = BUILTIN_DIR) -> dict[str, dict]:
 def load_registry(path: Path = REGISTRY_PATH) -> dict[str, dict]:
     """Read + validate the host-side BYO registry. Missing file → {}. Entries
     are keyed by name and must NOT repeat it; the key is injected as `name`
-    before per-entry validation so one validator serves both shapes."""
-    if not path.is_file():
-        return {}
+    before per-entry validation so one validator serves both shapes.
+
+    Every failure is a WorkflowError whose text names no file and no path (it
+    reaches the browser through the broker): an unreadable file or folder,
+    something other than a regular file at the path, bytes that are not UTF-8,
+    or text that is not JSON. Missing (a dangling link included) is "no custom
+    workflows", never a refusal. An explicit stat() rather than is_file(),
+    which would hide an unreadable folder as a missing file."""
     try:
-        data = json.loads(path.read_text())
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except OSError as e:
+        raise WorkflowError(
+            f"{REGISTRY_TEXT} cannot be read ({e.strerror or 'read failed'})") from e
+    if not stat.S_ISREG(st.st_mode):
+        raise WorkflowError(f"{REGISTRY_TEXT} is not a file")
+    try:
+        raw = path.read_bytes()
+    except OSError as e:
+        raise WorkflowError(
+            f"{REGISTRY_TEXT} cannot be read ({e.strerror or 'read failed'})") from e
+    # Decoded explicitly (JSON is UTF-8): json.loads on bytes would guess a
+    # UTF-16 encoding from a byte-order mark. UnicodeDecodeError and
+    # JSONDecodeError are both ValueErrors, so they are caught first.
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as e:
+        raise WorkflowError(f"{REGISTRY_TEXT} is not UTF-8 text") from e
     except json.JSONDecodeError as e:
-        raise WorkflowError(f"registry not valid JSON: {path}: {e}") from e
+        raise WorkflowError(
+            f"{REGISTRY_TEXT} is not valid JSON (line {e.lineno} column "
+            f"{e.colno}: {e.msg})") from e
+    except (ValueError, RecursionError) as e:
+        raise WorkflowError(
+            f"{REGISTRY_TEXT} is not valid JSON (nested too deeply or out of "
+            f"range)") from e
     errs = _validate_envelope(data)
     if errs:
         raise WorkflowError("registry validation failed:\n  " + "\n  ".join(errs))
