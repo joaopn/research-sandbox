@@ -78,6 +78,19 @@ def load(workspace: Path) -> dict[str, dict]:
     regular file — the folder is container-writable, so nothing is read
     through a link)."""
     try:
+        return load_for_operation(workspace)
+    # A number past Python's digit limit, or nesting deeper than the parser's
+    # stack: no more usable than broken JSON.
+    except (ValueError, RecursionError):
+        return {}
+
+
+def load_for_operation(workspace: Path) -> dict[str, dict]:
+    """The same records for an operation on one named box: a file whose content
+    Python refuses to parse for its size or depth RAISES (ValueError or
+    RecursionError), so the operation can say the record cannot be read rather
+    than that the box does not exist."""
+    try:
         data = json.loads(orch_files.read_text(workspace, "extensions.json"))
     except (OSError, json.JSONDecodeError):
         return {}

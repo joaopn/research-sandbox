@@ -112,7 +112,9 @@ def load_role_mcps(workspace: Path) -> dict[str, dict]:
     through a link)."""
     try:
         data = json.loads(orch_files.read_text(workspace, "role-mcps.json"))
-    except (OSError, json.JSONDecodeError):
+    # ValueError: bad JSON or a number past Python's digit limit;
+    # RecursionError: nesting deeper than the parser's stack.
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 

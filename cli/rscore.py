@@ -15290,7 +15290,9 @@ def projects_using_mcp(mcp_name: str) -> list[str]:
         try:
             data = json.loads(orch_files.read_text(
                 workspace_path_for(p.name, cfg), "mcp-allow.json"))
-        except (json.JSONDecodeError, OSError):
+        # ValueError: bad JSON or a number past Python's digit limit;
+        # RecursionError: nesting deeper than the parser's stack.
+        except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(data, list):
             continue
@@ -15389,6 +15391,11 @@ def load_project_allowlist(project: str, cfg: "Config") -> list[dict]:
         data = json.loads(text)
     except json.JSONDecodeError as e:
         die(f"allowlist {orch_files.SHOWN_FOLDER}/mcp-allow.json is invalid JSON: {e}")
+    except (ValueError, RecursionError):
+        # A number past Python's digit limit, or nesting deeper than the
+        # parser's stack. Python's own message is not quoted: this text can
+        # reach the browser, and the digit-limit message names a Python call.
+        die(f"allowlist {orch_files.SHOWN_FOLDER}/mcp-allow.json is invalid JSON")
     if not isinstance(data, list):
         die(f"allowlist {orch_files.SHOWN_FOLDER}/mcp-allow.json must be a JSON array")
     return [e for e in data if isinstance(e, dict)]
@@ -29717,7 +29724,9 @@ def _read_service_override(workspace_path: Path) -> dict[str, bool]:
     """{} when absent, unparseable or not usable (a link — orch_files)."""
     try:
         d = json.loads(orch_files.read_text(workspace_path, "service-overrides.json"))
-    except (OSError, json.JSONDecodeError):
+    # ValueError: bad JSON or a number past Python's digit limit;
+    # RecursionError: nesting deeper than the parser's stack.
+    except (OSError, ValueError, RecursionError):
         return {}
     return {k: bool(v) for k, v in d.items()} if isinstance(d, dict) else {}
 
@@ -29945,7 +29954,7 @@ def _box_entry_saved(workspace_path: "Path", name: str | None) -> bool:
     """Did the box tool save this box's record? Unreadable → treated as saved
     (everything is kept; the box's Remove cleans up)."""
     try:
-        return bool(name) and name in extension.load(workspace_path)
+        return bool(name) and name in extension.load_for_operation(workspace_path)
     except (OSError, ValueError, RecursionError):
         return True
 
@@ -30785,7 +30794,7 @@ def _gate_box_history(req: "BoxAddRequest", catalog: dict, container: str,
     if problem:
         raise ValidationError(problem)
     try:
-        existing = extension.load(workspace_path)
+        existing = extension.load_for_operation(workspace_path)
     except (OSError, ValueError, RecursionError):
         raise ValidationError("could not read this project's boxes")
     if req.name in existing:
@@ -31793,7 +31802,7 @@ def box_folders(req: "BoxFoldersRequest", _progress=None) -> BoxFoldersResult:  
     container = _running_dind_supervisor(req.project)
     ws = workspace_path_for(req.project, cfg)
     try:
-        entries = extension.load(ws)
+        entries = extension.load_for_operation(ws)
     except (OSError, ValueError, RecursionError):
         raise ValidationError("could not read this project's boxes")
     entry = entries.get(req.name) if isinstance(entries, dict) else None
@@ -31845,7 +31854,7 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
     container = _running_dind_supervisor(req.project)
     ws = workspace_path_for(req.project, cfg)
     try:
-        entries = extension.load(ws)
+        entries = extension.load_for_operation(ws)
     except (OSError, ValueError, RecursionError):
         raise ValidationError("could not read this project's boxes")
     entry = entries.get(req.name) if isinstance(entries, dict) else None
