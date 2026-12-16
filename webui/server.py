@@ -143,7 +143,11 @@ HOP_BY_HOP_HEADERS = frozenset({
 # framed only by our own SPA, so the clickjacking protection XFO provided has
 # no meaning inside that boundary — strip it. Request direction keeps the
 # plain hop-by-hop set.
-RESPONSE_DROP_HEADERS = HOP_BY_HOP_HEADERS | frozenset({"x-frame-options"})
+# Clear-Site-Data is dropped too: a project's page would otherwise make the
+# browser wipe every cookie of this host, signing the operator out of
+# Management, every project and Gitea.
+RESPONSE_DROP_HEADERS = HOP_BY_HOP_HEADERS | frozenset({"x-frame-options",
+                                                        "clear-site-data"})
 
 # In-memory session map: cookie token → {"project": str, "expires": float}.
 # Single-process webui; no cross-process sharing needed. Stale entries get
@@ -5577,6 +5581,8 @@ async def _proxy_ws(request: web.Request, upstream_url: str,
     sess = ClientSession(timeout=timeout)
     try:
         try:
+            # The browser's headers, its cookies among them, are deliberately
+            # not copied upstream: only `forward` goes.
             upstream_ws = await sess.ws_connect(
                 upstream_url,
                 protocols=client_subprotocols,
@@ -5671,10 +5677,14 @@ async def _proxy_http(request: web.Request, upstream_url: str,
                       connector=None,
                       connect_timeout: float | None = None,
                       unreachable=None) -> web.StreamResponse:
-    """HTTP pass-through. Streams body both directions; preserves status,
-    headers (minus hop-by-hop), and any Set-Cookie from upstream.
+    """HTTP pass-through. Streams body both directions; preserves status and
+    headers, minus hop-by-hop ones. The browser's Cookie goes upstream without
+    the webui's sign-in cookies and the shared Gitea's (kept on the Gitea
+    origin only, services.strip_cookie_header); a Set-Cookie for one of those
+    names and any Clear-Site-Data are dropped from the response, every other
+    Set-Cookie passes.
     `forward` (exported-port tabs only — see origin_proxy_handler) REPLACES
-    those request headers upstream; None keeps the request exactly as before.
+    those request headers upstream; None replaces none.
     `project`/`frame_origin`: the origin's sentinel or project and the webui
     page's origin — only the shared-Aldine origin's CSP is rewritten
     (_aldine_frame_ancestors); every other origin's headers pass as before.
@@ -5685,6 +5695,14 @@ async def _proxy_http(request: web.Request, upstream_url: str,
     502 when the connection could not be made at all — never once it was made,
     so no byte of the request ever went anywhere before it is called."""
     headers_in = _filter_headers(request.headers, drop)
+    # Built from what the lane kept (the viewer and reader lanes drop every
+    # cookie, and must not get one back).
+    keep_gitea = project == GITEA_ORIGIN_KEY
+    cookies = headers_in.popall("Cookie", [])
+    if cookies:
+        kept = services.strip_cookie_header("; ".join(cookies), keep_gitea)
+        if kept is not None:
+            headers_in["Cookie"] = kept
     for k, v in (forward or {}).items():
         headers_in[k] = v
 
@@ -5732,9 +5750,13 @@ async def _proxy_http(request: web.Request, upstream_url: str,
             req_ctx = None
         if req_ctx is not None:
             try:
-                headers_out = _aldine_frame_ancestors(
-                    project, _filter_headers(upstream_resp.headers, RESPONSE_DROP_HEADERS),
-                    frame_origin)
+                passed = _filter_headers(upstream_resp.headers, RESPONSE_DROP_HEADERS)
+                # Rebuilt pair by pair: several allowed Set-Cookie all survive.
+                passed = CIMultiDict(
+                    [(k, v) for k, v in passed.items()
+                     if k.lower() != "set-cookie"
+                     or not services.set_cookie_blocked(v, keep_gitea)])
+                headers_out = _aldine_frame_ancestors(project, passed, frame_origin)
                 response = web.StreamResponse(
                     status=upstream_resp.status,
                     reason=upstream_resp.reason,

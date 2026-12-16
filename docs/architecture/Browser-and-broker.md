@@ -114,7 +114,7 @@ The browser derives two independent values from it. The **vault key** encrypts t
 
 Unlocking the vault signs in to the broker, which issues an eight-hour session token. The webui keeps the token in memory and gives the browser only an opaque cookie for the management routes. Locking the vault signs out; restarting the broker ends every session; ten failed sign-ins within a minute block sign-in for a minute.
 
-Once signed in, the browser fetches each running project's SSH credentials from the broker and keeps them in memory only. Terminal tabs log in over SSH with them. For web tabs, the webui checks the credentials with an SSH login and issues an eight-hour cookie valid on all of that project's origin ports.
+Once signed in, the browser fetches each running project's SSH credentials from the broker and keeps them in memory only. Terminal tabs log in over SSH with them. For web tabs, the webui checks the credentials with an SSH login and issues an eight-hour cookie valid on all of that project's origin ports. The browser sends that cookie, and every other sign-in cookie of the host, on every port, so the webui removes its own sign-in cookies and the shared Gitea's from every request it relays on an origin port (the Gitea tab keeps Gitea's), and drops any response header that would set one of them or clear the site's cookies. A project's own cookies pass both ways.
 
 | Verb tier | Examples | Gate |
 |---|---|---|

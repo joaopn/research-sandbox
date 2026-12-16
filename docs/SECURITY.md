@@ -59,6 +59,7 @@ These are enforced:
 | Worker cannot reach another worker's workspace | Each worker's workdir is a separate bind-mount |
 | Worker cannot egress beyond the configured policy | rs-router iptables on the per-project subnet |
 | `project destroy` removes everything | Container, network, workspace dir, credentials snapshot, router rules |
+| A tab served through an origin port carries none of RS's own sign-in cookies into a project | The browser sends every cookie of the RS host to every port, so the webui removes its own sign-in cookies (Management's and every project's tab session, for any webui port) and the shared Gitea's sign-in from every request it relays on an origin port; only the Gitea tab keeps Gitea's, in both directions. It drops a response's `Set-Cookie` under any other of those names and every `Clear-Site-Data` header. Other cookies pass both ways |
 
 ## ◾ What is not enforced
 

@@ -108,16 +108,67 @@ def self_signed_regen_reason(files_present: bool, covers_bind: bool,
 # browser reaches each UI on (both publish it), so that port namespaces every
 # cookie name the webui mints and reads. The mint and the read use the same
 # helper and the same port, so they agree by construction.
+BROKER_COOKIE_PREFIX = "rs_broker_"
+SESSION_COOKIE_PREFIX = "rs_session_"
+# Every cookie the webui mints starts with one of these, whatever its port.
+WEBUI_COOKIE_PREFIXES = (BROKER_COOKIE_PREFIX, SESSION_COOKIE_PREFIX)
+
+# The shared Gitea's sign-in cookies: the plain names an older Gitea container
+# uses, and the same names with the webui's port appended (`<name>_<port>`).
+# Gitea's other cookies (_csrf, lang, redirect_to, _flash) carry no sign-in and
+# project apps use the same names, so they are not listed.
+GITEA_SIGNIN_COOKIES = ("i_like_gitea", "gitea_incredible")
+
+
 def broker_cookie_name(webui_port: int) -> str:
     """The Management-session cookie's name for the webui published on
     ``webui_port``."""
-    return f"rs_broker_{int(webui_port)}"
+    return f"{BROKER_COOKIE_PREFIX}{int(webui_port)}"
 
 
 def session_cookie_name(webui_port: int, project: str) -> str:
     """The origin-gate cookie's name for ``project`` (or the shared-gitea
     sentinel) on the webui published on ``webui_port``."""
-    return f"rs_session_{int(webui_port)}_{project}"
+    return f"{SESSION_COOKIE_PREFIX}{int(webui_port)}_{project}"
+
+
+# The browser sends every cookie of this host to every port, so a request the
+# webui passes into a project carries the operator's sign-ins: each project's
+# tab session, Management's session (on /broker paths) and the shared Gitea's.
+# A program in the project could read them and replay them. The proxy removes
+# them on the way in and refuses to let a response set them (which could sign
+# the operator out). Names compare case-sensitively, as browsers do.
+def _signin_cookie(name: str, keep_gitea: bool) -> bool:
+    if name.startswith(WEBUI_COOKIE_PREFIXES):
+        return True
+    if keep_gitea:
+        return False
+    return any(name == g or name.startswith(g + "_") for g in GITEA_SIGNIN_COOKIES)
+
+
+def strip_cookie_header(value: str, keep_gitea: bool) -> str | None:
+    """A request's Cookie value without the webui's sign-in cookies (any port)
+    and, unless ``keep_gitea`` (the shared Gitea's own tab), without Gitea's;
+    the rest in their order, or None when nothing is left. Split on ``;`` by
+    hand: a cookie parser would merge quoted spans and hide a name."""
+    kept = []
+    for part in value.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        if _signin_cookie(part.split("=", 1)[0].strip(), keep_gitea):
+            continue
+        kept.append(part)
+    return "; ".join(kept) or None
+
+
+def set_cookie_blocked(value: str, keep_gitea: bool) -> bool:
+    """Whether a response's Set-Cookie value would set one of the sign-in
+    cookies ``strip_cookie_header`` removes. A leading ``=`` is skipped: a
+    browser stores ``=name=x`` as a nameless cookie and sends it back as
+    ``name=x``."""
+    pair = value.split(";", 1)[0].strip().lstrip("=").strip()
+    return _signin_cookie(pair.split("=", 1)[0].strip(), keep_gitea)
 
 # Each entry's `command` is what the SSH-kind service runs after auth — the
 # byobu invocation lands the user in /workspace, the supervisor's project root.
