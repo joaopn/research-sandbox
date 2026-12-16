@@ -6438,13 +6438,15 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if service_flags.get("code-server"):
         progress.step("editor", "waiting for editor")
         if not _wait_for_service_ready(container_name, CODE_SERVER_STUB_PORT):
-            print(f"warning: editor not listening on :{CODE_SERVER_STUB_PORT} after "
-                  f"{EDITOR_READY_TIMEOUT_S}s; it should come up shortly")
+            _report_warnings([f"editor not listening on :{CODE_SERVER_STUB_PORT} after "
+                              f"{EDITOR_READY_TIMEOUT_S}s; it should come up shortly"],
+                             progress)
     if service_flags.get("reader"):
         progress.step("reader", "waiting for reader")
         if not _wait_for_service_ready(container_name, READER_PORT):
-            print(f"warning: reader not listening on :{READER_PORT} after "
-                  f"{EDITOR_READY_TIMEOUT_S}s; it should come up shortly")
+            _report_warnings([f"reader not listening on :{READER_PORT} after "
+                              f"{EDITOR_READY_TIMEOUT_S}s; it should come up shortly"],
+                             progress)
     # A lab project's tracking service, started by the container's entrypoint.
     # The editor's deadline fits: the service only opens one file and one
     # socket, far less than an editor's start.
