@@ -1584,6 +1584,8 @@ function refreshProjectRail() {
     paintProjectBadges();
     paintActivityBoxes();
     scheduleServicesRefresh();
+    // The sync adds its rows and fold after the first render; say so on the start page too.
+    paintWelcomeText();
 }
 
 // Fetch a project's SSH coordinates from the broker (JIT keyring) and add/refresh
@@ -24371,13 +24373,19 @@ function activateService(serviceId, opts) {
 }
 
 function welcomeText() {
-    const none = !state.vault || state.vault.projects.length === 0;
+    const none = !state.vault || (state.vault.projects.length === 0
+                                  && (state.stoppedProjects || []).length === 0);
     if (mobileModeActive()) {
         return none ? "No projects yet. Add one from the project list."
                     : "Tap the project name to switch projects.";
     }
     return none ? "No projects yet. Click the Projects tab to add one."
                 : "Click the Projects tab to attach.";
+}
+
+function paintWelcomeText() {
+    const welcome = document.getElementById("welcome");
+    if (welcome) welcome.textContent = welcomeText();
 }
 
 // clearTabs=false is the mobile reader empty-state's path: it must keep the
@@ -24399,6 +24407,7 @@ function showWelcome(clearTabs = true) {
     }
     const welcome = document.getElementById("welcome");
     if (welcome) welcome.style.display = "";
+    paintWelcomeText();
     // Callers null state.activeService before showing the welcome — hide the
     // key bar to match (no-op on desktop / when the bar doesn't exist).
     updateMobileKeybar();
