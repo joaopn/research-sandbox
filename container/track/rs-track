@@ -94,7 +94,14 @@ def main(words):
         answer = None
     if not (isinstance(answer, dict) and type(answer.get('exit')) is int and isinstance(answer.get('text'), str)):
         return _no_service('The tracking service of this project gave an answer rs-track cannot read.')
-    print(answer['text'], file=sys.stdout if answer['exit'] == EXIT_DONE else sys.stderr)
+    out = sys.stdout if answer['exit'] == EXIT_DONE else sys.stderr
+    try:
+        print(answer['text'], file=out)
+        out.flush()
+    except BrokenPipeError:
+        # The reader stopped early (`| head`): the call itself was done. Point the stream at /dev/null so the flush
+        # at exit cannot fail again, and keep the call's exit code.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), out.fileno())
     return answer['exit']
 
 
