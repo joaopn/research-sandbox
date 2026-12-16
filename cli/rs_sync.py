@@ -2168,8 +2168,10 @@ def sync(args, env) -> None:
         plan["import"].append(it["n"])
     REPORT["new_items"] = _item_kinds(new_items)
     if not apply:
+        for it in new_items:
+            new_item_payload(ctx, it, rid, env["header"], subjects_index, secrets)
         _fill_existing_plan(plan, items, have, ctx, rid, env, subjects_index, gt, g, owner, repo,
-                            dry=True, kept_off=kept_off)
+                            dry=True, secrets=secrets, kept_off=kept_off)
         if wiki_state:
             wiki_apply(wiki_state, Ctx(owner, repo, target, table, wiki=True), me,
                        env["RS_SYNC_GITHUB_TOKEN"], secrets, dry=True)
@@ -2204,15 +2206,18 @@ def sync(args, env) -> None:
     # The total the progress line counts towards: the dry run's own plan,
     # worked out after the sync-skip deletions (they go first) and before any
     # other write. Its refusals stop the run here, before those writes: the
-    # real pass would refuse the same Gitea state after the imports. REPORT
+    # real pass would refuse the same Gitea state after the imports. A token
+    # in an item's text and a block too large to split stop it too. REPORT
     # is restored from a shallow snapshot (the pass only adds keys), which
     # keeps `done` the same object; the wiki's dry pass is left out, as the
     # wiki push is outside the estimate.
     snapshot = dict(REPORT)
     try:
+        for it in new_items:
+            new_item_payload(ctx, it, rid, env["header"], subjects_index, secrets)
         pplan = {k: [] for k in plan}
         _fill_existing_plan(pplan, items, have, ctx, rid, env, subjects_index, gt, g, owner,
-                            repo, dry=True, kept_off=kept_off)
+                            repo, dry=True, secrets=secrets, kept_off=kept_off)
         bp = None
         if board_state:
             board_apply(gh, board_state, owner, repo, target, wanted,
@@ -2232,14 +2237,8 @@ def sync(args, env) -> None:
     # Imports, in Gitea number order, each awaited before the next.
     sent = {}
     for it in new_items:
-        parts = item_parts(ctx, it, rid, env["header"], subjects_index)
-        payload_comments = [{"body": p, "created_at": it["created_at"]} for p in parts[1:]]
-        for c in it["comments"]:
-            for p in comment_parts(ctx, it, c, rid):
-                payload_comments.append({"body": p, "created_at": c["created_at"]})
-        title = convert_title(ctx, it["title"])
-        check_secrets([title, parts[0]] + [c["body"] for c in payload_comments], secrets,
-                      f"Gitea #{it['n']}")
+        title, parts, payload_comments = new_item_payload(ctx, it, rid, env["header"],
+                                                          subjects_index, secrets)
         issue = {"title": title, "body": parts[0], "created_at": it["created_at"],
                  "closed": it["closed"], "labels": sorted(it["labels"])}
         if it.get("updated_at"):
@@ -2273,6 +2272,23 @@ def sync(args, env) -> None:
         board_apply(gh, board_state, owner, repo, target, wanted, node_of, dry=False)
     gh.check_count()                # a save that failed after the last write
     REPORT["dry_run"] = False
+
+
+def new_item_payload(ctx, it, rid, header_on, subjects_index, secrets) -> tuple:
+    """A new item as its import sends it: the title, the body's parts and the
+    comments, refused when one holds a token's text. The planning pass builds
+    it for every new item so that a token, or a block too large to split,
+    stops the run before its first write; the import builds it again, as a
+    link to an item imported earlier in the run is filled in by then."""
+    parts = item_parts(ctx, it, rid, header_on, subjects_index)
+    payload_comments = [{"body": p, "created_at": it["created_at"]} for p in parts[1:]]
+    for c in it["comments"]:
+        for p in comment_parts(ctx, it, c, rid):
+            payload_comments.append({"body": p, "created_at": c["created_at"]})
+    title = convert_title(ctx, it["title"])
+    check_secrets([title, parts[0]] + [c["body"] for c in payload_comments], secrets,
+                  f"Gitea #{it['n']}")
+    return title, parts, payload_comments
 
 
 def wait_for_imports(gh: GitHub, target, me_id, owner, repo, imported, sent) -> dict:
@@ -2337,8 +2353,7 @@ def _fill_existing_plan(plan, items, have, ctx, rid, env, subjects_index, gt, g,
         num = cur["number"]
         parts = item_parts(ctx, it, rid, env["header"], subjects_index)
         title = convert_title(ctx, it["title"])
-        if not dry:
-            check_secrets([title] + parts, secrets, f"Gitea #{n}")
+        check_secrets([title] + parts, secrets, f"Gitea #{n}")
         if cur["body"] != parts[0] or cur["title"] != title:
             plan["edit"].append(num)
             if not dry:
@@ -2379,8 +2394,7 @@ def _fill_existing_plan(plan, items, have, ctx, rid, env, subjects_index, gt, g,
         for c in it["comments"]:
             for k, p in enumerate(comment_parts(ctx, it, c, rid)):
                 want[(c["kind"], c["id"], k)] = p
-        if not dry:
-            check_secrets(want.values(), secrets, f"a comment of Gitea #{n}")
+        check_secrets(want.values(), secrets, f"a comment of Gitea #{n}")
         for key, body in want.items():
             rec = cur["comments"].get(key)
             if rec is None:
