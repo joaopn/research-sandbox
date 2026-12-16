@@ -503,35 +503,26 @@ _BROKER_LEN = struct.Struct(">I")
 # BROKER_OP_TIMEOUT_S, below) while still failing fast on a hung daemon.
 BROKER_CALL_TIMEOUT_S = 30
 
-# `create` is the slow outlier: workspace + per-project network + sysbox
-# supervisor run + inner-image staging (docker save|load into the inner dockerd)
-# routinely takes 10–30s cold, and the daemon handles it synchronously. Give the
-# create relay a margin well past the worst observed cold create so a legit one
-# isn't cut off mid-flight, while still bounding a truly hung daemon: 120s is
-# ~4× the worst case (headroom for a loaded host / slow staging). Half (60s)
-# brushes a slow cold create with several inner images; 10× (1200s) is too loose
-# to detect a hang. The serial broker means this also caps how long one create
-# blocks other verbs — a job/poll upgrade is the documented path if creates ever
-# exceed this bound.
-BROKER_CREATE_TIMEOUT_S = 120
-
-# Read-timeout for a webui-fired BACKGROUND op (box add+remove and the dev ops —
-# start/stop/update moved to the broker's lifecycle lane, create/destroy to its
-# create lane; the destroy follow below still borrows this bound).
+# Read-timeout for a webui-fired BACKGROUND op: box add and remove and the dev
+# ops (Gitea start and discarding its previous copy, repo removal, consumer
+# purge, password, board export and discard).
+# They run inline on the broker's single serial accept thread; start/stop/update
+# and create/destroy run in the broker's detached lanes instead. The destroy
+# follow below also borrows this bound.
 # Unlike the synchronous relays, the HTTP response already returned the op_id, so
 # this timeout no longer bounds a request — its ONLY job is to terminalize an op
 # whose daemon accepted the connection but never replied (a wedged daemon). A
 # genuinely *down* broker still fails instantly at connect (FileNotFoundError /
 # ConnectionRefused), independent of this value, so a large bound never delays
 # real failure detection — it only stops cutting off a legitimately slow op.
-# It must exceed the worst legitimate wall time: a cold create (<=120s, per
-# BROKER_CREATE_TIMEOUT_S) possibly queued behind another slow op on the serial
-# broker. 600s = 5x the single-op cold ceiling — covers a ~2-deep queue of cold
-# creates with loaded-host headroom; a daemon silent for 10 min is wedged. (Half,
-# 300s, still brushes a queued pair on a slow host; 10x, 3600s, would delay
-# wedged-daemon detection to an hour.) The earlier 120s alias was the bug: a cold
-# create occasionally ran past it and the webui reported "broker unreachable"
-# while the serial daemon finished the create — visible on the next refresh.
+# It must exceed the longest legitimate inline op on its own: the encrypted board
+# export, which bounds itself at 540s (rscore BOARD_EXPORT_TIMEOUT_S) precisely
+# to stay 60s under this value — lower that bound first before lowering this
+# one. It does NOT cover an op queued behind a long export on the serial broker
+# (the queued wait counts against it): such an op can be reported as failed
+# while the daemon still runs it, and shows its real state on the next refresh.
+# Half (300s) would cut off a legitimate export; six times (3600s) would delay
+# wedged-daemon detection to an hour.
 BROKER_OP_TIMEOUT_S = 600
 
 # Management sessions: opaque webui cookie → {broker_token, expires}. Distinct
@@ -562,9 +553,10 @@ RS_BROKER_OPLOG_DIR = str(Path(RS_BROKER_SOCKET).parent / "oplogs")
 # a small local file; ten times it would leave a re-created same-name project
 # seconds in which it inherits the old one's addresses.
 DESTROY_FOLLOW_POLL_S = 0.6
-# The follow gives up after the longest a create/destroy op may legitimately run
-# (BROKER_OP_TIMEOUT_S, reasoned below) — a child killed before its terminal
-# never writes one. The startup sweep stays the backstop for what this misses.
+# The follow gives up after the webui's wait for a broker op (BROKER_OP_TIMEOUT_S)
+# rather than a bound of its own: a destroy in the broker's detached child has
+# no bound to mirror, and a child killed before its terminal never writes one.
+# The startup sweep stays the backstop for what this misses.
 DESTROY_FOLLOW_LIMIT_S = BROKER_OP_TIMEOUT_S
 # One poll reads at most this much of the view log; the byte cursor advances, so
 # a larger log is read over more polls, never lost. Mirrors the broker's own
