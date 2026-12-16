@@ -96,7 +96,7 @@ Each project sits inside multiple boundaries that must all be crossed for a work
   - In every mode: drop private destinations (RFC1918 and link-local: the host's LAN, other docker bridges). This holds for traffic routed through the router; a project's root can route around it, and the host answers at the bridge gateway, until the operator applies the [host rules](#-host-hardening-operator-applied) below.
   - `--egress open`: allow everything else.
   - `--egress locked`: allow only TCP/80, TCP/443, and UDP/TCP 53 to the resolvers configured in `SANDBOX_DNS`; no ICMP (errors still arrive as related traffic; echo does not).
-  - Per-MCP allow rules added by `project mcp-allow`: ACCEPT specifically for `(project_subnet, mcp_ip, mcp_port)`.
+  - Per-MCP allow rules added by `project mcp allow`: ACCEPT specifically for `(project_subnet, mcp_ip, mcp_port)`.
 - Rules are persisted under `/etc/sandbox/rules/` in the router so they survive a router restart.
 
 ### 4. mcp-proxy (in-supervisor)
@@ -210,7 +210,7 @@ Set per-project at `project create` (or in the create form), and fixed for the p
 | `open` | All TCP/UDP/ICMP outbound except private (RFC1918 and link-local) destinations |
 | `locked` | TCP/80, TCP/443, and UDP/TCP 53 to the configured resolvers (`SANDBOX_DNS`) only; no ICMP |
 
-Plus per-MCP ACCEPT rules added by `project mcp-allow`, which take precedence over the egress policy for the specific destination IP+port. Both modes filter only traffic that passes the router; the paths around it are closed by the operator-applied [host rules](#-host-hardening-operator-applied).
+Plus per-MCP ACCEPT rules added by `project mcp allow`, which take precedence over the egress policy for the specific destination IP+port. Both modes filter only traffic that passes the router; the paths around it are closed by the operator-applied [host rules](#-host-hardening-operator-applied).
 
 The egress mode is set at `rs-router` and applies to *all* traffic from the project's subnet, including the supervisor's own outbound (e.g. for Claude Code's own API calls — those need 443 in either mode) and worker traffic.
 

@@ -264,7 +264,7 @@ fi
 # Workers spawned by `rs-worker spawn --mcps ...` join rs-inner and resolve
 # the proxy by DNS as `mcp-proxy:8888`. mcp-reload is idempotent: it renders
 # config, ensures rs-inner exists, and either SIGHUPs a running proxy or
-# spawns one. Same script `research project mcp-allow` invokes via
+# spawns one. Same script `research project mcp allow` invokes via
 # `docker exec` after a per-project allowlist mutation.
 /usr/local/lib/rs/mcp-reload || echo "WARNING: mcp-reload (or the inner guard it re-runs) failed at boot" >&2
 

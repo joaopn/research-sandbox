@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rs-role-mcp — supervisor-side CLI for role-MCP containers.
 #
-# Dual-surface companion to `research project role-mcp` (host-side).
+# Dual-surface companion to `research project worker` (host-side).
 # rs-role-mcp lives inside the supervisor image and exposes:
 #
 #   rs-role-mcp list          list running role-MCP containers + their IPs.

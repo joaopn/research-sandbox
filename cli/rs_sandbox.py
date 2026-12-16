@@ -3863,18 +3863,17 @@ def cmd_create(args: argparse.Namespace) -> None:
         # --gitea-user; a bare in-supervisor `rs-sandbox create` cannot mint
         # it (the gitea admin token is host-only).
         if not (args.gitea_user or "").strip():
-            die("a dev box is created via `research project box add` (or the "
-                "webui box window), which mints its gitea identity — "
-                "--gitea-user is required here")
+            die("a dev box is added from the box window of the web interface, "
+                "which mints its Gitea identity — --gitea-user is required here")
         # Same reasoning as --gitea-user: the host resolves the base branch
         # against the mirror (existence-checked, ""-means-repo-default) BEFORE
         # this runs and passes it concretely, so a new dev box always records
         # its branch (the instructions composer falls back to `<base>` and a
         # sentence only for a record that carries none).
         if not branch:
-            die("a dev box is created via `research project box add` (or the "
-                "webui box window), which resolves its base branch against the "
-                "mirror — --branch is required here")
+            die("a dev box is added from the box window of the web interface, "
+                "which resolves its base branch against the mirror — --branch "
+                "is required here")
         dev_info = _dev_run_info(repo, args.gitea_user.strip())
     elif (repo or setup) and not is_clone:
         die(f"--repo/--setup are only valid for a clone (BYO) preset; "

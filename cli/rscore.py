@@ -8460,7 +8460,7 @@ def _recorded_container_ports() -> dict[str, int]:
 def _reserved_host_ports() -> set[int]:
     """Host ports the product itself publishes (versions.env: the dev-lane
     gitea, the box registry) — never handed to a project even when that
-    service is not running at create time, or a later `dev enable` would
+    service is not running at create time, or a later `dev gitea-enable` would
     find its port owned by a project."""
     v = load_versions()
     out: set[int] = set()
@@ -14573,7 +14573,7 @@ def _recreate_supervisor(
         except SystemExit:
             print(f"warning: failed to restart role-mcp {role!r}; "
                   f"the entry in role-mcps.json is intact, retry with "
-                  f"`research project role-mcp enable {project} {role}`",
+                  f"`research project worker enable {project} {role}`",
                   file=sys.stderr)
 
     # A dev project's own commands (RS_DEV_LINKS) onto its PATH:
@@ -29573,7 +29573,7 @@ def _role_mcp_enable(project: str, cfg: "Config", role: str,
 
     # Resource caps: explicit flag > existing entry > cfg default. The
     # entry always carries a concrete value so _recreate_supervisor and
-    # `role-mcp status` reads don't need access to Config — the persisted
+    # `project worker status` reads don't need access to Config — the persisted
     # state is the source of truth. A bump to DEFAULT_ROLE_MCP_* only
     # affects NEW enables; existing entries keep their captured values
     # until disable+enable (predictable across recreates).

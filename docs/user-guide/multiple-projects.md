@@ -14,6 +14,6 @@ They don't share:
 - Networks (each project has its own `rs-net-<proj>`)
 - Workspaces (each in `<PROJECTS_DIR>/<proj>/`)
 - Credentials (each does its own OAuth)
-- MCP allowance (`project mcp-allow` is per-project)
+- MCP allowance (`project mcp allow` is per-project)
 
 You can run as many concurrent projects as your host can handle. SSH ports are auto-assigned.

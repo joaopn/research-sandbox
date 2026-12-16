@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # entrypoint.role-mcp.sh — role-MCP container boot.
 #
-# Expected mounts (provided by the supervisor's `role-mcp enable` call):
+# Expected mounts (set up by the host's `research project worker enable`):
 #   /workspace                    — per-role RW state (jobs/, memories/, global.md, .calls/)
 #   /etc/orchestrator             — RO snapshot of the supervisor's .orchestrator/
 #                                   (we read mcp-allow.json + role-mcps.json from here;
@@ -307,7 +307,7 @@ if not proxy_inventory_rows:
         lines += [
             "Surface this as a configuration problem in your per-call log",
             "(`outcome: needs_human`, naming the operator action required",
-            "— `research project role-mcp enable <project> <role> "
+            "— `research project worker enable <project> <role> "
             "--upstream <mcp,...>`).",
             "",
         ]

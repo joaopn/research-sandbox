@@ -75,18 +75,18 @@ Register and use:
 ```bash
 docker build -t my-mcp:latest .
 python research.py mcp add    mymcp --kind shared --image my-mcp:latest --port 8000
-python research.py mcp enable mymcp        # required before mcp-allow; also flags auto-start
+python research.py mcp enable mymcp        # required before project mcp allow; also flags auto-start
 python research.py mcp start  mymcp        # launch now (or `research start` brings up enabled)
-python research.py project mcp-allow myproj mymcp
+python research.py project mcp allow myproj mymcp
 # inside supervisor, in your plan, ask the worker to use mymcp; spawn with --mcps mymcp
 ```
 
-`mcp add` only registers. `mcp enable` is the gate: `project mcp-allow`
+`mcp add` only registers. `mcp enable` is the gate: `project mcp allow`
 refuses to grant a disabled MCP. For shared MCPs, `mcp enable` additionally
 arms auto-start — `research start` launches every enabled shared MCP after
 the router comes up. External MCPs have no container lifecycle, so `mcp
 start`/`stop` skip them; `enable` for an external is just the visibility
-gate before `project mcp-allow`.
+gate before `project mcp allow`.
 
 External (already-running) MCPs:
 

@@ -1,7 +1,7 @@
 """mcp_render_config — translate the project's MCP allowlist + role-MCP
 registry into the proxy's config.json, then exit. Called once by
 entrypoint.supervisor.sh and again by mcp-reload after `research project
-mcp allow/deny/sync` or `research project role-mcp enable/disable`.
+mcp allow/deny/sync` or `research project worker enable/disable`.
 
 Stdlib only. Reads:
     /workspace/.orchestrator/mcp-allow.json

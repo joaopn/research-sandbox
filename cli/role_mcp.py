@@ -1,7 +1,7 @@
 """role_mcp — host-side helpers for per-project role-MCP lifecycle.
 
-Stdlib only. Used by research.py's `project role-mcp {enable,disable,
-list,status}` subgroup. Mirrors the shape of cli/mcp_registry.py +
+Stdlib only. Used by research.py's `project worker {enable,disable,stop,
+start,list,status}` subgroup. Mirrors the shape of cli/mcp_registry.py +
 research.py's per-project allowlist module.
 
 Boundary: writes / reads ``<workspace>/.orchestrator/role-mcps.json``

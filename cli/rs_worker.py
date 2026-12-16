@@ -821,7 +821,7 @@ def _write_mcp_config(
             f"  role-MCPs (role-mcps.json): {', '.join(role_names) or '(none)'}\n"
             f"  Services → MCP (analysis workers): {', '.join(gw_names) or '(none)'}\n"
             f"  fix: `research project mcp allow <project> <mcp>` for external MCPs,\n"
-            f"       `research project role-mcp enable <project> <role>` for role-MCPs.\n"
+            f"       `research project worker enable <project> <role>` for role-MCPs.\n"
             f"       Both run on the host. A server on Services → MCP: the PI can\n"
             f"       tick it for \"Analysis workers\" on the MCP tab (Services → MCP)."
         )

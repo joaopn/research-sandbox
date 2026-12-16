@@ -3899,7 +3899,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"comma-separated role-MCP affinities — declares "
                         f"that this MCP serves the named role-MCP(s) as an "
                         f"upstream. Used by `--enable <role>` (sugar for "
-                        f"`project role-mcp enable`) and `project mcp sync` "
+                        f"`project worker enable`) and `project mcp sync` "
                         f"to auto-wire the per-project upstream set. Known "
                         f"roles: "
                         f"{','.join(sorted(role_mcp.ROLE_IMAGES)) or '(none)'}")
