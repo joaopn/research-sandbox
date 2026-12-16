@@ -13827,10 +13827,9 @@ def _latest_version(source: dict[str, str]) -> str:
             f"https://api.github.com/repos/{source['repo']}/releases/latest")
         return str(data["tag_name"]).lstrip("v")
     if kind == "npm":
-        # %2F-encode the scope so the scoped-package GET resolves cleanly.
-        pkg = source["pkg"].replace("/", "%2F")
-        data = _http_json(f"https://registry.npmjs.org/{pkg}")
-        return str(data["dist-tags"]["latest"])
+        # The small `latest` manifest under one deadline: a package document
+        # can run to megabytes.
+        return _npm_latest_bounded(source["pkg"])
     if kind == "pypi":
         data = _http_json(f"https://pypi.org/pypi/{source['pkg']}/json")
         return str(data["info"]["version"])
