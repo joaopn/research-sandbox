@@ -402,6 +402,11 @@ def service_run_argv(*, dind_mode: str, dns: list[str], pins: dict[str, str],
     argv += ["-v", f"{DOCKER_VOLUME}:/var/lib/docker",
              "-v", f"{CONVERSATIONS_VOLUME}:{SERVICE_CONVERSATIONS_DIR}",
              "--tmpfs", "/workspace",
+             # A fresh /run at every boot: a stop kills the inner Docker
+             # without a clean shutdown, and a pid file it left there can
+             # name a process of the next boot, which stops the daemon from
+             # starting after a `docker start`.
+             "--tmpfs", "/run:rw,exec,mode=755",
              "--tmpfs", f"{SERVICE_RUN_DIR}:mode=0700",
              "-v", f"{agent_dist_dir}:{SERVICE_AGENT_DIST}:ro",
              "-e", "DOCKER_DIND=true",

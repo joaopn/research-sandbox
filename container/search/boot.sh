@@ -34,6 +34,10 @@ READY_LINE="=== Sandbox-dind ready ==="
 # inner daemon is not coming and the container stops, which the host reports.
 BOOT_WAIT_S=90
 
+# /run is a fresh tmpfs (cli/search.py service_run_argv), which hides the
+# image's /run/sshd; sshd refuses to start without it, and that ends the
+# dind boot.
+sudo mkdir -p /run/sshd
 /entrypoint.sh > "$SUBSTRATE_LOG" 2>&1 &
 
 ready=""
