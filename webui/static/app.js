@@ -24961,10 +24961,13 @@ async function handleControl(project, key, term, ws, ctrl) {
             project.host_key_fingerprint = ctrl.actual;
             await persistVault();
             term.writeln("\r\n\x1b[33m[host key updated; click the tab to reconnect]\x1b[0m");
+            // Keep the entry, marked disconnected: its pane stays hidden by every
+            // sweep and shows the line above, and the next click on the tab
+            // tears it down and opens one fresh pane (activateService).
             const t = state.terminals[key];
-            if (t) {
-                try { t.ws.close(); } catch (_) {}
-                delete state.terminals[key];
+            if (t && t.ws === ws) {   // not a pane opened while the vault saved
+                try { t.ws.onclose = null; t.ws.close(); } catch (_) {}
+                t.disconnected = true;
             }
         } else {
             term.writeln("\r\n\x1b[31m[host key mismatch — connection rejected]\x1b[0m");
