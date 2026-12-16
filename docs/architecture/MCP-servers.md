@@ -166,7 +166,7 @@ Servers registered with `research mcp add` are granted to a project with `resear
 - **Each project applies its own wiring.** RS stages a small tool into the project; the tool records what it did for the page.
 - **A worker gets only the servers its supervisor names.** Ticking servers for analysis workers makes them available to the supervisor, not to every worker; the supervisor grants each worker the servers its task needs, the same rule as for the per-project registry.
 - **A worker's token is never written to a file.** It reaches the worker through its environment, and the worker's server list refers to it by name. The webui reads every project folder, so a token there would be readable outside the project.
-- **A removed server is refused at once.** Agents' leftover entries are tidied at the next start or wiring change.
+- **A removed server is refused at once.** Agents' leftover entries are tidied at the next start or wiring change; a box drops it at its own next start.
 - **A server sees its own address as the Host.** The gateway follows no redirect and passes no packets between project networks.
 - **A damaged list or wiring table is an error with one explicit remedy.** A file written by a newer RS is never offered for discarding.
 - **The gateway never blocks the fleet.** If it cannot be built or started, `research start` continues with a warning.

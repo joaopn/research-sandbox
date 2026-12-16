@@ -24133,9 +24133,14 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
     absent one included — instead of refusing. A running project whose own
     agent it unwired has the kit's installer run again at once, as a wiring
     change does (_mcp_restage_unwired): the search rule follows the search
-    service's wiring without a start."""
+    service's wiring without a start. A running project whose boxes it
+    unwired has its wanted sets staged again (_mcp_restage_boxes), the file a
+    box reads when it starts, so the box drops the server at its next start;
+    a running box is left as it is until then."""
     removed = False
     unwired: set[str] = set()
+    # Each project whose boxes lost the server → its complete wanted sets.
+    box_wanted: dict[str, dict] = {}
     if if_url is None:
         # A server RS runs: everything RS made for it goes FIRST, each by its
         # name, while it is still on the list — a refusal half-way leaves it
@@ -24172,6 +24177,7 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
                 mcp_servers.save(data)
                 mcp_servers.render(data)
                 touched = False
+                boxed: set[str] = set()
                 for project, row in grants["projects"].items():
                     for key, consumer in row["consumers"].items():
                         if req.name in consumer["servers"]:
@@ -24179,6 +24185,14 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
                             touched = True
                             if key == mcp_servers.AGENT_CONSUMER:
                                 unwired.add(project)
+                            elif key.startswith(mcp_servers.BOX_CONSUMER_PREFIX):
+                                boxed.add(project)
+                # The whole row, after every removal in it: the staged file is
+                # one per project, read by its boxes and its workers alike.
+                descriptions = _mcp_descriptions(data["servers"])
+                for project in boxed:
+                    box_wanted[project] = _mcp_wanted(grants["projects"][project],
+                                                      descriptions)
                 if touched:
                     mcp_servers.save_grants(grants)
                     mcp_servers.render_grants(grants)
@@ -24189,7 +24203,30 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
     if removed:
         _mcp_gateway_hup(deadline)
         _mcp_restage_unwired(unwired, deadline)
+        _mcp_restage_boxes(box_wanted, deadline)
     return mcp_server_list(deadline)
+
+
+def _mcp_restage_boxes(wanted: "dict[str, dict]", deadline: float | None) -> None:
+    """A removal took servers from these projects' boxes: in each one that is
+    RUNNING, stage its wanted sets again (`wanted`: project → its complete
+    sets), so a box drops the server at its next start instead of re-applying
+    the stale file. Nothing runs in a box: a running box keeps it until then,
+    the rule for every agent's leftover entry. A stopped project is staged at
+    its next start. Never raises: the removal is already done, and one
+    project's failure is a warning naming it."""
+    for project in sorted(wanted):
+        container = container_name_for(project)
+        try:
+            r = _mcp_docker(["docker", "container", "inspect", "-f", "{{.State.Running}}",
+                             container], deadline)
+            if r.returncode != 0 or r.stdout.strip() != "true":
+                continue
+            if not _mcp_stage(container, wanted[project], deadline):
+                raise ValidationError("its MCP servers could not be staged")
+        except (ValidationError, OSError, subprocess.TimeoutExpired) as e:
+            _report_warnings([f"project {project}: {e}; its boxes keep the removed "
+                              "server until the project is stopped and started again"])
 
 
 def _mcp_restage_unwired(projects: "set[str]", deadline: float | None) -> None:
