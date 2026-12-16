@@ -405,12 +405,37 @@ def _print_create_report(res, cfg) -> None:
         webui_block = ""
 
     is_docker = res.substrate == rscore.Substrate.DOCKER.value
+    agents = list(getattr(res, "agents", None) or [])
+    agent_cmds = " or ".join(f"`{a}`" for a in agents)
+    which_agent = "the agent" if len(agents) == 1 else "one of its agents"
     steps: list[str] = []
-    if is_docker:
+    if is_docker and agents:
+        steps.append(
+            "  1. Open the box: `python research.py project attach "
+            f"{res.project}` (a plain shell) or the Editor tab. It runs no\n"
+            "     inner docker — a single confined container. Start "
+            f"{which_agent} there:\n"
+            f"     {agent_cmds}. Sign in with /login before anything "
+            "else: the project\n"
+            "     starts signed out."
+        )
+    elif is_docker:
         steps.append(
             "  1. Open the box: `python research.py project attach "
             f"{res.project}` (a plain shell) or the Editor tab. It runs no\n"
             "     inner docker and no agent — a single confined container."
+        )
+    elif res.project_type == PROJECT_TYPE_SANDBOX_DIND and agents:
+        steps.append(
+            "  1. Open the project's terminal: `python research.py project "
+            f"attach {res.project}`\n"
+            f"     (or its tab in the web interface) and start {which_agent} "
+            "there:\n"
+            f"     {agent_cmds}. Sign in with /login before anything "
+            "else:\n"
+            "     the project starts signed out. Boxes are optional: "
+            "`rs-sandbox create`\n"
+            "     spins one."
         )
     elif res.project_type == PROJECT_TYPE_SANDBOX_DIND:
         steps.append(
@@ -427,7 +452,7 @@ def _print_create_report(res, cfg) -> None:
             f"     `python research.py project attach {res.project}`, then in byobu run\n"
             "     `claude` and complete the device-code flow in a local browser."
         )
-    if not is_docker:
+    if not is_docker and res.project_type == PROJECT_TYPE_RESEARCH:
         steps.append(
             f"  {len(steps)+1}. Start working on a problem with the supervisor.")
     next_steps = "\n".join(steps)
