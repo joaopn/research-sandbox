@@ -3941,7 +3941,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     md = mcp_sub.add_parser("disable",
                             help="clear the enabled flag, deny from every project that "
-                                 "currently allows it, and (if shared and running) stop "
+                                 "currently allows it (a failed deny is named in a "
+                                 "warning), and (if shared and running) stop "
                                  "the container")
     md.add_argument("name")
     md.add_argument("--keep-projects", action="store_true",

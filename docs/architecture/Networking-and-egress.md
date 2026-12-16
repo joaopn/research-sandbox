@@ -52,7 +52,7 @@ A project is created with one of two egress modes. Private and link-local addres
 | Ping (ICMP echo) | allowed | blocked |
 | A granted external MCP (its address and port) | allowed | allowed |
 
-Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private or loopback addresses there. A granted external MCP gets its own allow rule for that one address and port, ahead of the private-address block. Destroying a project removes these MCP rules with its other rules, and creating or reviewing a project clears any MCP rules left on its network range before adding its own. The range 100.64.0.0/10, which Tailscale uses, is not blocked.
+Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private or loopback addresses there. A granted external MCP gets its own allow rule for that one address and port, ahead of the private-address block. Removing that grant needs the router running: the router keeps a record of each rule and restores it at its next start, so with the router stopped the removal is refused and the access stays until it is removed with the router up. Destroying a project removes these MCP rules with its other rules, and creating or reviewing a project clears any MCP rules left on its network range before adding its own. The range 100.64.0.0/10, which Tailscale uses, is not blocked.
 
 The egress mode is chosen in the create form. The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
 

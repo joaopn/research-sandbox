@@ -28963,8 +28963,11 @@ def _deny_mcp_for_project(project: str, cfg: "Config", mcp_name: str,
                           *, do_reload: bool = True) -> tuple[bool, str]:
     """Close the router hole, drop the entry from the per-project
     allowlist, optionally reload the supervisor's mcp-proxy. Returns
-    ``(ok, message)``. Tolerates a torn-down project network / stopped
-    router (skips the firewall step in that case)."""
+    ``(ok, message)``. A torn-down project network skips the firewall step
+    (the router's range is purged before reuse); a stopped router or a
+    failed deny refuses and leaves the allowlist as it was, because the
+    router replays its stored rule at its next start. Reached only from the
+    command line, so the refusal may name a command."""
     container_name = container_name_for(project)
     # Never refused on an old container: closing the router hole matters more
     # than the proxy reload, which the gate skips there with a warning.
@@ -28975,12 +28978,21 @@ def _deny_mcp_for_project(project: str, cfg: "Config", mcp_name: str,
         return False, f"{mcp_name!r} is not currently allowed"
 
     network = project_network_for(project)
-    if network_exists(network) and container_running(ROUTER_CONTAINER):
+    if network_exists(network):
+        if not container_running(ROUTER_CONTAINER):
+            return False, ("the router is not running, so the project's access "
+                           "to the MCP was not removed; start RS "
+                           "(`research start`), then deny again")
+        # A router still replaying its stored rules at boot could put this one
+        # back after the deny removed it.
+        _wait_router_ready()
         subnet = get_network_subnet(network)
-        run(["docker", "exec", ROUTER_CONTAINER,
-             "/scripts/mcp-deny.sh", subnet,
-             str(target.get("ip", "")), str(target.get("port", "")), "tcp"],
-            capture_output=True)
+        r = run(["docker", "exec", ROUTER_CONTAINER,
+                 "/scripts/mcp-deny.sh", subnet,
+                 str(target.get("ip", "")), str(target.get("port", "")), "tcp"],
+                capture_output=True)
+        if r.returncode != 0:
+            return False, (r.stderr or r.stdout).strip() or "mcp-deny.sh failed"
 
     allowlist = [e for e in allowlist if e.get("name") != mcp_name]
     save_project_allowlist(project, cfg, allowlist)
