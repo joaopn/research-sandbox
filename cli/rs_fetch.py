@@ -204,6 +204,14 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
+def _shown(name: str) -> str:
+    """A branch name as printed: an agent picks its branch names, and a
+    control character in one (a C1 CSI or OSC introducer, say) would act on
+    the operator's terminal. Only the printed copy is filtered; git always
+    gets the raw name."""
+    return "".join(c if c.isprintable() else "?" for c in name)
+
+
 # The staged non-secret wiring files (host-written; rows carry the repo's
 # ACTIVE fork owner under `user` — per-consumer forks: the owner is no longer
 # derivable from the repo name). TWO homes, cascaded at the ROW level:
@@ -370,7 +378,7 @@ def cmd_list(repo: str, token: str) -> None:
             continue
         head = (p.get("head") or {}).get("ref") or "?"
         print(f"  #{p.get('number'):<5} {p.get('title') or ''}  "
-              f"[{head}]  updated {p.get('updated_at') or '?'}")
+              f"[{_shown(head)}]  updated {p.get('updated_at') or '?'}")
     if len(prs) >= PR_LIST_LIMIT:
         print(f"  (list truncated at {PR_LIST_LIMIT} — more PRs exist)")
     print(f"\nstage one:  rs-fetch {repo} --pr <N>   "
@@ -388,7 +396,7 @@ def resolve_pr(repo: str, pr: int, token: str) -> str:
     if not head or not base:
         die(f"PR #{pr} response missing head/base refs")
     status = "merged" if data.get("merged") else data.get("state", "?")
-    print(f"  PR #{pr} [{status}]: {head} -> {base}")
+    print(f"  PR #{pr} [{status}]: {_shown(head)} -> {_shown(base)}")
     if data.get("title"):
         print(f"  Title: {data['title']}")
     return head
@@ -830,7 +838,7 @@ def main(argv: list[str] | None = None) -> None:
         branch = resolve_pr(repo, args.pr, token)
 
     ref = f"refs/rs-fetch/{branch}"
-    print(f"\nfetching '{branch}' from {fork_url}...")
+    print(f"\nfetching '{_shown(branch)}' from {fork_url}...")
     # --no-tags: git's default tag-following would import any tag pointing
     # into the fetched ancestry — and every rs-land archive tag points at a
     # merged head, an ancestor of every future branch. The archive namespace
@@ -838,7 +846,7 @@ def main(argv: list[str] | None = None) -> None:
     r = git(repo_path, "fetch", "--no-tags", fork_url, f"{branch}:{ref}",
             with_auth=True)
     if r.returncode != 0:
-        print(f"error: branch '{branch}' not found at {fork_url}",
+        print(f"error: branch '{_shown(branch)}' not found at {fork_url}",
               file=sys.stderr)
         r = git(repo_path, "ls-remote", "--heads", fork_url, with_auth=True)
         if r.returncode == 0 and r.stdout.strip():
@@ -846,7 +854,7 @@ def main(argv: list[str] | None = None) -> None:
             for ln in r.stdout.splitlines():
                 parts = ln.split("\t")
                 if len(parts) == 2 and parts[1].startswith("refs/heads/"):
-                    print(f"  {parts[1][len('refs/heads/'):]}")
+                    print(f"  {_shown(parts[1][len('refs/heads/'):])}")
         sys.exit(1)
 
     target = ref
@@ -864,7 +872,7 @@ def main(argv: list[str] | None = None) -> None:
             commit_full, ref).returncode == 0
         if not on_branch:
             git(repo_path, "update-ref", "-d", ref)
-            die(f"commit {args.commit} not found on '{branch}' "
+            die(f"commit {args.commit} not found on '{_shown(branch)}' "
                 f"(is it on a different PR/branch?)")
         target = commit_full
 
