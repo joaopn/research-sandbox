@@ -94,6 +94,8 @@ agent  show | pull | refresh [--agent claude|pi]   Manage the agent dists (Claud
 editor show | pull | refresh                      Manage the code-server (editor) dist
 ```
 
+With the hold on new releases on (`settings release-min-age`, below), `refresh` takes the newest release at least that many days old instead of upstream's newest, and says which newer release it held back.
+
 pi reads `.claude/rules/` (path-scoped rules), `.claude/CLAUDE.md`, `CLAUDE.local.md` and a subdirectory's `CLAUDE.md` like Claude Code does, through the RS-owned `rs-rules` extension the pi dist carries (`/rules` inside pi lists what it found and the extension's version, the one RS ships); it also refuses an edit of a file that was not read first, as Claude Code does, and refuses a single-child subagent launch the agent makes without a brief (an empty or missing `task`) before the child starts: Claude Code's Task tool requires its prompt, and a child started on an empty task may invent one. Every subagent pi itself runs through pi-subagents (in the foreground or the background) loads the same extension, so a child sees the project's `.claude/CLAUDE.md` and rules as the parent does, except RS's own `doer` and `checker`, which get their part of RS's instructions and the workspace's `.claude/CLAUDE.md` and `CLAUDE.md` in place of the session's other rules and instruction files (path-scoped rules still load as they read files); agents on pi-subagents' external-CLI runners (such as `claude-code`) are other programs and load nothing of pi's, and a launch whose capability ceiling denies extensions is refused. The same extension gives pi Claude Code's shell directory: a `cd` in one shell command carries over to the next as long as it stays inside the folder pi was started in (a command that leaves it is answered with "Shell cwd was reset to …" and the next one starts there again), and relative paths given to pi's file tools resolve against that same directory.
 
 pi also carries subagents: the pi dist ships the `pi-subagents` extension package at the `PI_SUBAGENTS_VERSION` pin (the pi row under Host → Software shows it as `subagents`), named in pi's settings. A project whose pi settings predate it gets the entry added once, the first time pi starts after the project's pi download is redeployed (a dev or sandbox-dind project: its next stop and start, Update or agent Add; a docker project: its next editor toggle; a box: an Update or Add while it runs, or its re-creation); a hand-installed `npm:pi-subagents` entry is replaced by the shipped copy. Removing the entry afterwards sticks on a dev or sandbox-dind project (across a stop and start too); a box or a docker project that is re-created starts from the shipped settings again, entry included.
@@ -114,6 +116,17 @@ webui  stop | status | import | cert-tailscale
 ```
 workflow list                      List available workflows (built-in + store + BYO)
 ```
+
+### Host settings (Host → Defaults)
+
+```
+settings                           Show the host settings
+settings pids-limit <N|default>    The task limit (threads + processes) of every project container
+settings release-min-age <DAYS|default>
+                                   The hold on new releases (off by default): only releases at least DAYS days old
+```
+
+While the hold is on, every Refresh (`agent`, `editor`, `reader`, `app refresh`, and Refresh under Host → Software) moves a download only to the newest release published at least that many days ago, never to a pre-release, and names the newer release it held back; the pi, OpenKnowledge and reader downloads also take only dependencies at least that old at every Pull and Refresh, and their Pull stops with an error when the version set for them is younger than the hold. A damaged settings file makes them refuse until **Back to default** (or `settings … default`) replaces it.
 
 ### Writing styles (your own, beside RS's)
 

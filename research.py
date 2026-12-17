@@ -614,6 +614,13 @@ def cmd_agent_show(args: argparse.Namespace) -> None:
               + (f"\n  {'':10} extension {ext}" if ext else ""))
 
 
+def _print_hold_line(prefix: str, held, days, latest: str) -> None:
+    """The held-back line of a Refresh under the hold on new releases (the
+    build lane's text), when a release is held back."""
+    if held:
+        print(f"{prefix}{rscore._hold_line(held, days, latest)}")
+
+
 def cmd_agent_refresh(args: argparse.Namespace) -> None:
     """HITL: check upstream, offer to bump the local pins + re-pull. The bumps
     (CLAUDE_CODE_VERSION and, in tandem, CLAUDE_CODE_EXT_VERSION for the companion
@@ -625,11 +632,25 @@ def cmd_agent_refresh(args: argparse.Namespace) -> None:
     moves to an OLDER upstream (rscore.refresh_target, the policy every Refresh
     surface shares): that pin is "nothing to do"."""
     agent = args.agent
-    current, latest, ext_current, ext_latest = rscore.agent_refresh_check(agent)
+    chk = _call(rscore.agent_refresh_check, agent)
+    current, latest = chk["current"], chk["latest"]
+    ext_current, ext_latest = chk["ext_current"], chk["ext_latest"]
+    days, held, ext_held = chk["min_age_days"], chk["held_back"], chk["ext_held_back"]
     cli_to = rscore.refresh_target(current, latest)
     ext_to = rscore.refresh_target(ext_current, ext_latest) if ext_latest else ext_current
     cli_moved = cli_to != current
     ext_moved = bool(ext_latest) and ext_to != ext_current
+    up = "upstream " if days is None else ""
+    if not cli_moved and not ext_moved and days is not None:
+        # The hold on new releases is on: the same lines the build lane writes.
+        print(f"{agent}: {rscore._hold_nothing_line(current, held, days)}")
+        _print_hold_line(f"{agent}: ", held, days, cli_to)
+        if ext_latest or ext_current:
+            print(f"  extension: {rscore._hold_reason(ext_current, ext_held, days)}")
+            _print_hold_line("  extension: ", ext_held, days, ext_to)
+        if not rscore.dist_present(agent):
+            print(f"  (no dist cached yet — run `research agent pull --agent {agent}`)")
+        return
     if not cli_moved and not ext_moved:
         if current == latest:
             print(f"{agent}: up to date (effective pin {current} == upstream {latest})")
@@ -649,18 +670,22 @@ def cmd_agent_refresh(args: argparse.Namespace) -> None:
     # than printing `X → upstream X`, which reads as a transition that isn't one
     # (and no longer happens: an unchanged pin is not written to the override).
     if cli_moved:
-        print(f"{agent}: effective pin {current or '(unset)'} → upstream {latest}")
+        print(f"{agent}: effective pin {current or '(unset)'} → {up}{latest}")
     elif current == latest:
-        print(f"{agent}: pin {current} already at upstream (unchanged)")
+        print(f"{agent}: pin {current} already at "
+              f"{up.strip() or 'the newest release you can take'} (unchanged)")
     else:
         print(f"{agent}: pin {current} kept (upstream {latest} is older)")
+    _print_hold_line(f"{agent}: ", held, days, cli_to)
     if ext_latest:
         if ext_moved:
-            print(f"  extension: {ext_current or '(unset)'} → upstream {ext_latest}")
+            print(f"  extension: {ext_current or '(unset)'} → {up}{ext_latest}")
         elif ext_current == ext_latest:
-            print(f"  extension: {ext_current} already at upstream (unchanged)")
+            print(f"  extension: {ext_current} already at "
+                  f"{up.strip() or 'the newest release you can take'} (unchanged)")
         else:
             print(f"  extension: pin {ext_current} kept (upstream {ext_latest} is older)")
+        _print_hold_line("  extension: ", ext_held, days, ext_to)
     print("  (this also moves this instance's next `start --rebuild` version)")
     if not args.yes:
         try:
@@ -700,18 +725,25 @@ def cmd_editor_refresh(args: argparse.Namespace) -> None:
     override, not the tracked base — a per-instance change, never a committed one
     — and it also moves this instance's next `start --rebuild` version. An OLDER
     upstream is "nothing to do" (rscore.refresh_target)."""
-    current, latest = rscore.editor_refresh_check()
+    chk = _call(rscore.editor_refresh_check)
+    current, latest = chk["current"], chk["latest"]
+    days, held = chk["min_age_days"], chk["held_back"]
     target = rscore.refresh_target(current, latest)
     if target == current:
-        if current == latest:
+        if days is not None:
+            print(f"editor: {rscore._hold_nothing_line(current, held, days)}")
+        elif current == latest:
             print(f"editor: up to date (effective pin {current} == upstream {latest})")
         else:
             print(f"editor: upstream latest {latest} is older than the effective "
                   f"CODE_SERVER_VERSION {current} — nothing to do")
+        _print_hold_line("editor: ", held, days, target)
         if not rscore.editor_dist_present():
             print("  (no dist cached yet — run `research editor pull`)")
         return
-    print(f"editor: effective CODE_SERVER_VERSION {current or '(unset)'} → upstream {latest}")
+    print(f"editor: effective CODE_SERVER_VERSION {current or '(unset)'} → "
+          f"{'upstream ' if days is None else ''}{latest}")
+    _print_hold_line("editor: ", held, days, target)
     print("  (this also moves this instance's next `start --rebuild` version)")
     if not args.yes:
         try:
@@ -748,18 +780,25 @@ def cmd_reader_refresh(args: argparse.Namespace) -> None:
     never the tracked base. markdown is a bundled pin — bump it by hand-editing
     versions.env, then `research reader pull` (mirrors the editor's extensions).
     An OLDER upstream is "nothing to do" (rscore.refresh_target)."""
-    current, latest = rscore.reader_refresh_check()
+    chk = _call(rscore.reader_refresh_check)
+    current, latest = chk["current"], chk["latest"]
+    days, held = chk["min_age_days"], chk["held_back"]
     target = rscore.refresh_target(current, latest)
     if target == current:
-        if current == latest:
+        if days is not None:
+            print(f"reader: {rscore._hold_nothing_line(current, held, days)}")
+        elif current == latest:
             print(f"reader: up to date (effective nbconvert pin {current} == upstream {latest})")
         else:
             print(f"reader: upstream latest {latest} is older than the effective "
                   f"NBCONVERT_VERSION {current} — nothing to do")
+        _print_hold_line("reader: ", held, days, target)
         if not rscore.reader_dist_present():
             print("  (no dist cached yet — run `research reader pull`)")
         return
-    print(f"reader: effective NBCONVERT_VERSION {current or '(unset)'} → upstream {latest}")
+    print(f"reader: effective NBCONVERT_VERSION {current or '(unset)'} → "
+          f"{'upstream ' if days is None else ''}{latest}")
+    _print_hold_line("reader: ", held, days, target)
     if not args.yes:
         try:
             resp = input("bump the pin (writes versions.local.env) + pull it? [y/N] ").strip().lower()
@@ -803,9 +842,18 @@ def cmd_app_check(args: argparse.Namespace) -> None:
     # effect; changes nothing.
     key = _app_pin_key(args.app)
     try:
-        current, latest = rscore.app_refresh_check(key)
+        chk = rscore.app_refresh_check(key)
     except rscore.ValidationError as e:
         die(str(e))
+    current, latest = chk["current"], chk["latest"]
+    days, held = chk["min_age_days"], chk["held_back"]
+    if days is not None:
+        print(f"{args.app}: in effect {current or '(unset)'}; "
+              + (rscore._hold_nothing_line(current, held, days)
+                 if rscore.refresh_target(current, latest) == current
+                 else f"with the {days}-day hold Refresh takes {latest}"))
+        _print_hold_line(f"{args.app}: ", held, days, latest)
+        return
     print(f"{args.app}: in effect {current or '(unset)'}, latest on npm {latest}"
           + ("" if rscore.refresh_target(current, latest) == latest or current == latest
              else " (older than the version in effect: nothing to do)"))
@@ -832,10 +880,15 @@ def cmd_app_refresh(args: argparse.Namespace) -> None:
         r = rscore.app_refresh(key)
     except rscore.ValidationError as e:
         die(str(e))
+    days, held = r["min_age_days"], r["held_back"]
     if r["changed"]:
         print(f"{args.app}: {r['previous'] or '(unset)'} -> {r['version']} "
               "(versions.local.env); projects and boxes using it move at their next start")
+        _print_hold_line(f"{args.app}: ", held, days, r["version"])
         print(f"{args.app}: downloaded {r['version']} → {rscore.app_dist_dir(key)}")
+    elif days is not None:
+        print(f"{args.app}: {rscore._hold_nothing_line(r['version'], held, days)}")
+        _print_hold_line(f"{args.app}: ", held, days, r["version"])
     elif r["downgrade"]:
         print(f"{args.app}: npm's latest {r['latest']} is older than the version in "
               f"effect {r['version']}; nothing to do")
@@ -924,33 +977,59 @@ def cmd_project_start(args: argparse.Namespace) -> None:
             print(f"start: {r.project}")
 
 
+# The `research settings` verb of each host setting, by its settings-file key.
+_SETTINGS_VERBS = {"pids_limit": "pids-limit", "release_min_age_days": "release-min-age"}
+
+
 def _print_host_settings(s: dict) -> None:
-    p = s["pids_limit"]
     if s.get("error"):
-        die(f"{s['error']}; `research settings pids-limit default` replaces it")
+        # Name the reset of each damaged setting (a damaged file: either reset
+        # replaces it).
+        _data, file_problem, problems = rscore._read_host_settings()
+        keys = list(_SETTINGS_VERBS) if file_problem else [k for k in _SETTINGS_VERBS
+                                                           if k in problems]
+        die(f"{s['error']}; "
+            + " or ".join(f"`research settings {_SETTINGS_VERBS[k]} default`" for k in keys)
+            + " replaces it")
+    p = s["pids_limit"]
     origin = (f"saved; the default is {p['default']}" if p["saved"]
               else "the default")
     print(f"pids-limit: {p['value']} ({origin}; allowed {p['min']}-{p['max']})")
+    a = s["release_min_age_days"]
+    print("release-min-age: "
+          + (f"{a['value']} days (saved; off by default" if a["saved"]
+             else "off (the default")
+          + f"; allowed {a['min']}-{a['max']} days)")
 
 
 def cmd_settings(args: argparse.Namespace) -> None:
-    """Show or change the host settings (the webui's Host →
-    Defaults, the task limit). Projects pick a change up at their next start."""
+    """Show or change the host settings (the webui's Host → Defaults: the task
+    limit, the hold on new releases). Projects pick a task limit change up at
+    their next start; the hold applies from the next Refresh, Pull or check."""
     if args.settings_action is None:
         _print_host_settings(rscore.host_settings())
         return
+    age = args.settings_action == "release-min-age"
     raw = args.value.strip().lower()
     if raw == "default":
-        req = _build(rscore.HostSettingsSetRequest, reset=True)
+        req = _build(rscore.HostSettingsSetRequest,
+                     **({"reset_release_min_age": True} if age else {"reset": True}))
     else:
         # Plain ASCII digits only, as the webui field accepts: int() alone
         # would also take "1_000" and non-ASCII digits.
         if not re.fullmatch(r"[0-9]+", raw):
-            die(f"pids-limit takes a whole number or 'default', not {args.value!r}")
-        req = _build(rscore.HostSettingsSetRequest, pids_limit=int(raw))
+            die(f"{args.settings_action} takes a whole number or 'default', "
+                f"not {args.value!r}")
+        req = _build(rscore.HostSettingsSetRequest,
+                     **({"release_min_age_days": int(raw)} if age
+                        else {"pids_limit": int(raw)}))
     _print_host_settings(_call(rscore.host_settings_set, req))
-    print("each project uses it from its next start (running projects keep "
-          "their current limit until then)")
+    if age:
+        print("Refresh, and the pi, OpenKnowledge and reader downloads' Pull and "
+              "Refresh, use it from their next run")
+    else:
+        print("each project uses it from its next start (running projects keep "
+              "their current limit until then)")
 
 
 # --- the user's own writing styles (`research style ...`) ---------------------
@@ -4484,6 +4563,16 @@ def build_parser() -> argparse.ArgumentParser:
                      help=f"a whole number from 1 to {rscore.PROJECT_PIDS_LIMIT_MAX}, "
                           "or 'default'")
     stp.set_defaults(func=cmd_settings)
+    sta = st_sub.add_parser(
+        "release-min-age",
+        help="the hold on new releases: while set, Refresh moves the downloads it "
+             "manages only to releases published at least N days ago, and the pi, "
+             "OpenKnowledge and reader downloads take only dependencies that old; "
+             "off by default")
+    sta.add_argument("value", metavar="DAYS|default",
+                     help=f"a whole number of days from 1 to {rscore.RELEASE_MIN_AGE_DAYS_MAX}, "
+                          "or 'default' (off)")
+    sta.set_defaults(func=cmd_settings)
 
     sty = sub.add_parser(
         "style",

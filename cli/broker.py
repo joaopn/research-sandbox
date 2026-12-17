@@ -395,7 +395,7 @@ def _verb_host_settings(_args: dict, _progress=None) -> dict:
 
 
 def _verb_host_settings_set(args: dict, _progress=None) -> dict:
-    """Save the project task cap, or reset it to the default. Token-gated,
+    """Save the task cap or the hold on new releases, or reset one. Token-gated,
     inline (a validated sub-ms file write). Projects pick it up at their next
     start or re-creation; nothing running is touched. Every failure is a
     ValidationError (the request and the writer map their own)."""
@@ -1008,13 +1008,21 @@ def _verb_software_status(_args: dict, _progress=None) -> dict:
 # underlying resolve runs an in-container `curl` bounded by
 # rscore._UPSTREAM_RESOLVE_MAX_TIME_S so this inline (serial-daemon) read can't
 # hang the accept thread. rscore.die() on a network/upstream failure → SystemExit →
-# clean failed envelope (the established path).
+# clean failed envelope (the established path); the dated reads of the hold on
+# new releases (and a damaged hold setting) refuse with a pathless
+# ValidationError. With the hold on, `latest` is the newest release Refresh may
+# take (the pin itself when nothing old enough is newer, so `downgrade` never
+# reads true because of the hold), `min_age_days` the hold (None = off) and
+# `held_back` upstream's newer release the hold keeps back ({version,
+# age_days}) or None.
 def _verb_agent_refresh_check(args: dict, _progress=None) -> dict:
     agent = args.get("agent", rscore.DEFAULT_AGENT)
     if agent not in rscore.KNOWN_AGENTS:
         raise rscore.ValidationError(
             f"unknown agent {agent!r} (known: {', '.join(rscore.KNOWN_AGENTS)})")
-    current, latest, ext_current, ext_latest = rscore.agent_refresh_check(agent)
+    chk = rscore.agent_refresh_check(agent)
+    current, latest = chk["current"], chk["latest"]
+    ext_current, ext_latest = chk["ext_current"], chk["ext_latest"]
     # ext_* are absent-as-"" for an agent declaring no companion extension; the
     # webui branches on ext_latest being truthy, so an ext-less agent renders
     # exactly as it does today. downgrade/ext_downgrade say that upstream is OLDER
@@ -1024,19 +1032,25 @@ def _verb_agent_refresh_check(args: dict, _progress=None) -> dict:
             "ext_current": ext_current, "ext_latest": ext_latest,
             "downgrade": rscore.refresh_target(current, latest) != latest,
             "ext_downgrade": bool(ext_latest)
-                             and rscore.refresh_target(ext_current, ext_latest) != ext_latest}
+                             and rscore.refresh_target(ext_current, ext_latest) != ext_latest,
+            "min_age_days": chk["min_age_days"], "held_back": chk["held_back"],
+            "ext_held_back": chk["ext_held_back"]}
 
 
 def _verb_editor_refresh_check(_args: dict, _progress=None) -> dict:
-    current, latest = rscore.editor_refresh_check()
+    chk = rscore.editor_refresh_check()
+    current, latest = chk["current"], chk["latest"]
     return {"current": current, "latest": latest,
-            "downgrade": rscore.refresh_target(current, latest) != latest}
+            "downgrade": rscore.refresh_target(current, latest) != latest,
+            "min_age_days": chk["min_age_days"], "held_back": chk["held_back"]}
 
 
 def _verb_reader_refresh_check(_args: dict, _progress=None) -> dict:
-    current, latest = rscore.reader_refresh_check()
+    chk = rscore.reader_refresh_check()
+    current, latest = chk["current"], chk["latest"]
     return {"current": current, "latest": latest,
-            "downgrade": rscore.refresh_target(current, latest) != latest}
+            "downgrade": rscore.refresh_target(current, latest) != latest,
+            "min_age_days": chk["min_age_days"], "held_back": chk["held_back"]}
 
 
 # An app pin (rscore.APP_PINS — OpenKnowledge): the check is inline, a
@@ -1051,10 +1065,12 @@ def _verb_reader_refresh_check(_args: dict, _progress=None) -> dict:
 def _verb_app_refresh_check(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in APP_REFRESH_WEBUI_FIELDS}
     key = safe.get("key")
-    current, latest = rscore.app_refresh_check(key)
+    chk = rscore.app_refresh_check(key)
+    current, latest = chk["current"], chk["latest"]
     return {"key": key, "label": rscore.APP_PINS[key]["label"],
             "current": current, "latest": latest,
-            "downgrade": rscore.refresh_target(current, latest) != latest}
+            "downgrade": rscore.refresh_target(current, latest) != latest,
+            "min_age_days": chk["min_age_days"], "held_back": chk["held_back"]}
 
 
 def _verb_op_full_tail(args: dict, _progress=None) -> dict:
@@ -1759,9 +1775,12 @@ DEV_BOARD_EXPORT_WEBUI_FIELDS = frozenset({"passphrase"})
 # the Referee, Analyst and Surveyor controls on Host → Defaults). Name-shaped catalog tokens + a bool only — nothing host-shaped;
 # the contract is full-pair-or-clear (no partial writes).
 MODEL_DEFAULT_WEBUI_FIELDS = frozenset({"type", "model", "effort", "clear"})
-# Save the project task cap or put it back to the default (the task limit
-# on Host → Defaults). A number and a bool — nothing host-shaped.
-HOST_SETTINGS_SET_WEBUI_FIELDS = frozenset({"pids_limit", "reset"})
+# Save one host setting or put it back to its default (Host → Defaults: the
+# task limit, the hold on new releases): each setting's number and its own
+# reset bool, one of the four per request — nothing host-shaped.
+HOST_SETTINGS_SET_WEBUI_FIELDS = frozenset({"pids_limit", "reset",
+                                            "release_min_age_days",
+                                            "reset_release_min_age"})
 # The user's own writing styles (Host → Writing styles): a name checked against
 # the style-name pattern (the only value a file path is built from), a one-line
 # description and a text that are only ever stored as JSON values.

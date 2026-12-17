@@ -43,6 +43,7 @@ import contextlib
 import bisect
 import datetime
 import enum
+import functools
 import fcntl
 import hashlib
 import http.client
@@ -72,6 +73,7 @@ import urllib.error
 # silently on a stdlib refactor. Used by the GitHub-host gate in from_kwargs.
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -7764,6 +7766,18 @@ _PI_HEAL_MARKER = ".rs-heal/pi-subagents-package"
 # version; the body is a bare semver string). Read by VERSION_SOURCES and
 # _AGENT_INSTALL["claude"] — one home.
 _CLAUDE_LATEST_URL = "https://downloads.claude.ai/claude-code-releases/latest"
+# The hold on new releases (release_min_age) reads dated release lists: npm's
+# full package documents (their `time` map; Claude Code is published there too)
+# and Open VSX's query of every extension version (version, timestamp,
+# preRelease; it returns the last 100 versions). A Claude Code release's date
+# is the LATER of its npm time and its native download's per-version manifest
+# `buildDate` (same base as the download).
+_CLAUDE_NPM_DOC_URL = "https://registry.npmjs.org/@anthropic-ai/claude-code"
+_CLAUDE_MANIFEST_URL = "https://downloads.claude.ai/claude-code-releases/{ver}/manifest.json"
+_PI_NPM_DOC_URL = "https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent"
+_OPEN_VSX_CLAUDE_EXT_QUERY = ("https://open-vsx.org/api/-/query?namespaceName=Anthropic"
+                              "&extensionName=claude-code&targetPlatform=linux-x64"
+                              "&includeAllVersions=true")
 
 # Upstream datasource per pin, consumed by `research images outdated`. Kept here
 # rather than annotated into versions.env so the manifest stays a clean
@@ -8039,8 +8053,9 @@ def load_config() -> Config:
 
 # ---------------------------------------------------------------------------
 # Host settings — operator choices edited in Host → Defaults (the task
-# limit) (and `research settings`). They live in the operator's home, outside
-# every project, so nothing inside a project can change them.
+# limit, the hold on new releases) (and `research settings`). They live in the
+# operator's home, outside every project, so nothing inside a project can
+# change them.
 # ---------------------------------------------------------------------------
 
 # Read at call time through the module attribute, so tests can repoint it.
@@ -8058,6 +8073,16 @@ PROJECT_PIDS_LIMIT_DEFAULT = 16384
 # ("write file pids.max: Invalid argument"), so a larger saved value would make
 # every project start fail.
 PROJECT_PIDS_LIMIT_MAX = 4194304
+# The hold on new releases (`release_min_age_days`): while it is set, Refresh
+# moves a download only to a release published at least that many days ago,
+# and the package installers of the pi, OpenKnowledge and reader downloads take
+# only dependencies at least that old (absent = off). The upper bound is the
+# number of days from 0001-01-01 to 1970-01-01: "now" is always after 1970, so
+# now − N days stays a valid Python datetime (whose years start at 1), and its
+# ISO form keeps the four-digit year npm's `--before` parses as a date (an ISO
+# 8601 year from 0000 to 9999). Any larger value could make a build compute a
+# date before year 1 and fail.
+RELEASE_MIN_AGE_DAYS_MAX = (datetime.date(1970, 1, 1) - datetime.date.min).days
 _HOST_SETTINGS_REMEDY = ("use Back to default in Host → Defaults to "
                          "replace it")
 
@@ -8068,99 +8093,166 @@ def _valid_pids_limit(value: Any) -> bool:
             and 1 <= value <= PROJECT_PIDS_LIMIT_MAX)
 
 
-def _read_host_settings() -> tuple[dict, str | None]:
-    """(settings, problem). An absent file is ({}, None). A file that cannot be
-    read, is not JSON or is not an object reads as ({}, problem); an object
-    holding an invalid known value comes back WITHOUT that key, plus the
-    problem — so a writer can keep the rest. Problem texts carry no host path
+def _valid_release_min_age(value: Any) -> bool:
+    # bool is an int subclass: JSON `true` must not read as a hold of 1 day.
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and 1 <= value <= RELEASE_MIN_AGE_DAYS_MAX)
+
+
+# Each known key: its validator and the problem text of an invalid value.
+_HOST_SETTINGS_KEYS = {
+    "pids_limit": (_valid_pids_limit,
+                   "holds an invalid task limit (a whole number from 1 to "
+                   f"{PROJECT_PIDS_LIMIT_MAX} is expected)"),
+    "release_min_age_days": (_valid_release_min_age,
+                             "holds an invalid hold on new releases (a whole "
+                             f"number of days from 1 to {RELEASE_MIN_AGE_DAYS_MAX} "
+                             "is expected)"),
+}
+
+
+def _read_host_settings() -> tuple[dict, str | None, dict[str, str]]:
+    """(settings, file problem, problems per key). An absent file is
+    ({}, None, {}). A file that cannot be read, is not JSON or is not an object
+    reads as ({}, problem, {}) — a problem of the whole file, which every reader
+    refuses on. An object comes back WHOLE, invalid values included, with each
+    known key holding an invalid value named in the per-key problems: a reader
+    refuses only on its own key, and a writer that saves one key keeps every
+    other key as it was (a damaged value stays damaged, and keeps refusing,
+    until its own setting is saved or reset). Problem texts carry no host path
     (they reach the browser verbatim)."""
     try:
         raw = HOST_SETTINGS_PATH.read_bytes()
     except FileNotFoundError:
-        return {}, None
+        return {}, None, {}
     except OSError as e:
-        return {}, f"cannot be read ({e.strerror or 'read failed'})"
+        return {}, f"cannot be read ({e.strerror or 'read failed'})", {}
     try:
         data = json.loads(raw)
     except (ValueError, RecursionError):
-        return {}, "is not valid JSON"
+        return {}, "is not valid JSON", {}
     if not isinstance(data, dict):
-        return {}, "does not hold a settings object"
-    if "pids_limit" in data and not _valid_pids_limit(data["pids_limit"]):
-        data = {k: v for k, v in data.items() if k != "pids_limit"}
-        return data, ("holds an invalid task limit (a whole number from 1 to "
-                      f"{PROJECT_PIDS_LIMIT_MAX} is expected)")
-    return data, None
+        return {}, "does not hold a settings object", {}
+    problems = {key: text for key, (valid, text) in _HOST_SETTINGS_KEYS.items()
+                if key in data and not valid(data[key])}
+    return data, None, problems
 
 
 def project_pids_limit() -> int:
     """The task cap a project container gets when it is created or started.
     Fail-closed: a damaged settings file refuses (ValidationError) rather than
     silently falling back — a saved LOWER cap must never quietly become the
-    default. Callers read it before their first side effect."""
-    data, problem = _read_host_settings()
+    default. A damaged value of ANOTHER setting does not refuse here. Callers
+    read it before their first side effect."""
+    data, file_problem, problems = _read_host_settings()
+    problem = file_problem or problems.get("pids_limit")
     if problem:
         raise ValidationError(f"the RS settings file on the host {problem}; "
                               f"{_HOST_SETTINGS_REMEDY}")
     return data.get("pids_limit", PROJECT_PIDS_LIMIT_DEFAULT)
 
 
+def release_min_age() -> int | None:
+    """The hold on new releases in days, or None when it is off. Fail-closed:
+    a damaged settings file, or a damaged value of this setting, refuses
+    (ValidationError with the Back-to-default remedy) — never a silent fallback
+    to "no hold". A damaged task limit does not refuse here."""
+    data, file_problem, problems = _read_host_settings()
+    problem = file_problem or problems.get("release_min_age_days")
+    if problem:
+        raise ValidationError(f"the RS settings file on the host {problem}; "
+                              f"{_HOST_SETTINGS_REMEDY}")
+    return data.get("release_min_age_days")
+
+
 def host_settings() -> dict:
     """The Settings page payload. Never raises for a damaged file: it reports
-    the problem so the page can still offer Back to default."""
-    data, problem = _read_host_settings()
-    saved = "pids_limit" in data and not problem
+    the problems so the page can still offer Back to default."""
+    data, file_problem, problems = _read_host_settings()
+    pids_ok = not file_problem and "pids_limit" not in problems
+    age_ok = not file_problem and "release_min_age_days" not in problems
+    texts = [file_problem] if file_problem else list(problems.values())
     return {
         "pids_limit": {
-            "value": None if problem else data.get("pids_limit",
-                                                   PROJECT_PIDS_LIMIT_DEFAULT),
-            "saved": saved,
+            "value": data.get("pids_limit", PROJECT_PIDS_LIMIT_DEFAULT) if pids_ok else None,
+            "saved": pids_ok and "pids_limit" in data,
             "default": PROJECT_PIDS_LIMIT_DEFAULT,
             "min": 1,
             "max": PROJECT_PIDS_LIMIT_MAX,
         },
-        "error": f"the RS settings file on the host {problem}" if problem else None,
+        "release_min_age_days": {
+            "value": data.get("release_min_age_days") if age_ok else None,
+            "saved": age_ok and "release_min_age_days" in data,
+            "min": 1,
+            "max": RELEASE_MIN_AGE_DAYS_MAX,
+        },
+        "error": ("; ".join(f"the RS settings file on the host {t}" for t in texts)
+                  or None),
     }
 
 
 @dataclass(frozen=True)
 class HostSettingsSetRequest:
-    """Save the project task cap, or put it back to the default (`reset`).
-    Exactly one of the two; the cap is a whole number in 1..PROJECT_PIDS_LIMIT_MAX
-    (no "unlimited" — maintainer decision on B175)."""
+    """Save one host setting, or put it back to its default: the project task
+    cap (`pids_limit` / `reset`) or the hold on new releases
+    (`release_min_age_days` / `reset_release_min_age`, whose default is off).
+    Exactly one of the four per request. The cap is a whole number in
+    1..PROJECT_PIDS_LIMIT_MAX (no "unlimited" — maintainer decision on B175);
+    the hold a whole number of days in 1..RELEASE_MIN_AGE_DAYS_MAX."""
     pids_limit: int | None = None
     reset: bool = False
+    release_min_age_days: int | None = None
+    reset_release_min_age: bool = False
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "HostSettingsSetRequest":
-        reset = kw.get("reset")
-        if reset is None:
-            reset = False
-        if not isinstance(reset, bool):
-            raise ValidationError("reset must be true or false")
-        value = kw.get("pids_limit")
-        if reset:
-            if value is not None:
-                raise ValidationError(
-                    "send either a task limit or a reset to the default, not both")
+        flags = {}
+        for name in ("reset", "reset_release_min_age"):
+            value = kw.get(name)
+            if value is None:
+                value = False
+            if not isinstance(value, bool):
+                raise ValidationError(f"{name} must be true or false")
+            flags[name] = value
+        limit = kw.get("pids_limit")
+        age = kw.get("release_min_age_days")
+        given = [limit is not None, flags["reset"],
+                 age is not None, flags["reset_release_min_age"]]
+        if sum(given) > 1:
+            raise ValidationError("send one setting at a time: a task limit, a "
+                                  "hold on new releases, or a reset of one of them")
+        if flags["reset"]:
             return cls(reset=True)
-        if value is None:
+        if flags["reset_release_min_age"]:
+            return cls(reset_release_min_age=True)
+        if age is not None:
+            if not _valid_release_min_age(age):
+                raise ValidationError("the hold on new releases must be a whole "
+                                      "number of days from 1 to "
+                                      f"{RELEASE_MIN_AGE_DAYS_MAX}")
+            return cls(release_min_age_days=age)
+        if limit is None:
             raise ValidationError("a task limit is required")
-        if not _valid_pids_limit(value):
+        if not _valid_pids_limit(limit):
             raise ValidationError("the task limit must be a whole number from 1 "
                                   f"to {PROJECT_PIDS_LIMIT_MAX}")
-        return cls(pids_limit=value)
+        return cls(pids_limit=limit)
 
 
 def host_settings_set(req: HostSettingsSetRequest) -> dict:
     """Save one setting and return the page payload. A damaged file is REPLACED
     rather than refused (unlike the model-defaults override): the browser has
-    no other remedy, and only what cannot be read is lost — an object with one
-    bad value keeps its other keys. Atomic tmp + replace; only host processes
-    read the file (nothing bind-mounts it)."""
-    data, _problem = _read_host_settings()
+    no other remedy, and only what cannot be read is lost — an object keeps its
+    other keys as they were (a damaged value of another setting included).
+    Atomic tmp + replace; only host processes read the file (nothing
+    bind-mounts it)."""
+    data, _file_problem, _problems = _read_host_settings()
     if req.reset:
         data.pop("pids_limit", None)
+    elif req.reset_release_min_age:
+        data.pop("release_min_age_days", None)
+    elif req.release_min_age_days is not None:
+        data["release_min_age_days"] = req.release_min_age_days
     else:
         data["pids_limit"] = req.pids_limit
     target = HOST_SETTINGS_PATH
@@ -10025,6 +10117,336 @@ def _refresh_older_note(label: str, current: str, latest: str) -> str:
     return f"{label}upstream latest {latest} is older than the pin {current} — nothing to do"
 
 
+# ---- the hold on new releases (release_min_age) ------------------------------
+# While the operator's hold is set (release_min_age()), every Refresh takes the
+# newest release published at least that many days ago instead of the newest
+# release, and never a pre-release. Each lane reads a dated release list from
+# its upstream (in the same place its "latest" read runs) and hands
+# (version, published-at, pre-release) records to ONE selector; refresh_target
+# still applies on top, so Refresh never moves down.
+
+# A release date as the registries write it: ISO 8601 in UTC with a `Z`, with or
+# without a fraction (npm 3 digits, Open VSX and PyPI 6, GitHub and Claude's
+# manifest none). Parsed by hand: Python 3.9's fromisoformat takes neither the
+# `Z` nor every fraction width.
+_RELEASE_TIME_RE = re.compile(r"\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z\Z")
+# A PEP 440 pre-release or development release: one of these marks after the
+# release number (`7.18.0rc1`, `7.0.0a2`, `8.0.0.dev1`). A post release
+# (`7.1.0.post1`) is not one.
+_PEP440_PRE_RE = re.compile(r"\A\d+(?:\.\d+)*[._-]?(?:a|b|c|rc|alpha|beta|pre|preview|dev)", re.I)
+
+
+def _parse_release_time(value: Any) -> "datetime.datetime | None":
+    """An aware UTC datetime from a registry's release date, or None for
+    anything else (a non-string included: upstream data)."""
+    if not isinstance(value, str):
+        return None
+    m = _RELEASE_TIME_RE.match(value)
+    if not m:
+        return None
+    try:
+        return datetime.datetime(*(int(g) for g in m.groups()),
+                                 tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def _version_order(a: str, b: str) -> int:
+    """cmp for sorting versions with _version_older's numeric comparison."""
+    return -1 if _version_older(a, b) else (1 if _version_older(b, a) else 0)
+
+
+def _release_candidates(records, min_age_days: int, now: "datetime.datetime",
+                        upstream_latest: str) -> list[str]:
+    """Every non-pre-release version published at least `min_age_days` before
+    `now` and not newer than `upstream_latest`, newest first."""
+    cutoff = now - datetime.timedelta(days=min_age_days)
+    out = {v for v, published, pre in records
+           if not pre and published <= cutoff
+           and not _version_older(upstream_latest, v)}
+    return sorted(out, key=functools.cmp_to_key(_version_order), reverse=True)
+
+
+def _age_days(published: "datetime.datetime", now: "datetime.datetime") -> int:
+    return max(0, (now - published).days)
+
+
+def select_release(records, min_age_days: int, now: "datetime.datetime",
+                   upstream_latest: str) -> tuple["str | None", "dict | None"]:
+    """THE selector of the hold. `records` are (version, published_at aware
+    datetime, pre-release bool). Returns (the newest non-pre-release version
+    published at least `min_age_days` before `now` and not newer than
+    `upstream_latest`, or None) and the held-back release: None, or
+    {"version": upstream_latest, "age_days": whole days, or None when the list
+    carries no date for it} when upstream's latest is younger than the hold or
+    undated. Pure; versions compare with _version_older."""
+    candidates = _release_candidates(records, min_age_days, now, upstream_latest)
+    cutoff = now - datetime.timedelta(days=min_age_days)
+    dates = [p for v, p, _pre in records if v == upstream_latest]
+    published = max(dates) if dates else None
+    held = None
+    if published is None or published > cutoff:
+        held = {"version": upstream_latest,
+                "age_days": None if published is None else _age_days(published, now)}
+    return (candidates[0] if candidates else None), held
+
+
+def _held_outcome(current: str, chosen: "str | None",
+                  held: "dict | None") -> tuple[str, "dict | None"]:
+    """What a check reports under the hold: the newest release Refresh may take
+    (the pin itself when nothing old enough is newer, so the hold never reads as
+    a downgrade) and the held-back release, kept only when it is newer than the
+    pin (a release the pin already has is not held back)."""
+    latest = current if chosen is None or _version_older(chosen, current) else chosen
+    if held is not None and current and not _version_older(current, held["version"]):
+        held = None
+    return latest, held
+
+
+def _age_phrase(age_days: int) -> str:
+    if age_days == 0:
+        return "less than a day"
+    return f"{age_days} day" + ("" if age_days == 1 else "s")
+
+
+def _hold_line(held: dict, days: int, latest: str) -> str:
+    """The one line a check or a Refresh prints for a held-back release."""
+    age = held.get("age_days")
+    what = (f"{held['version']} has no release date yet" if age is None
+            else f"{held['version']} is {_age_phrase(age)} old")
+    return (f"{what}; with the {days}-day hold the newest release you can take "
+            f"is {latest or 'none'}")
+
+
+def _hold_reason(current: str, held: "dict | None", days: int) -> str:
+    """Why a Refresh under the hold moves nothing."""
+    if held is not None:
+        return f"{held['version']} is held back by the {days}-day hold"
+    return (f"no release newer than {current or 'the version setting'} "
+            f"is at least {_age_phrase(days)} old")
+
+
+def _hold_nothing_line(current: str, held: "dict | None", days: int) -> str:
+    """The "nothing to do" text of a Refresh under the hold."""
+    return f"nothing to do: {_hold_reason(current, held, days)}"
+
+
+def _release_cutoff_iso(days: int) -> str:
+    """The build time minus the hold, as npm's `--before` takes it."""
+    when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+    # isoformat keeps a four-digit year even before 1000 (strftime may not).
+    return when.replace(microsecond=0, tzinfo=None).isoformat() + "Z"
+
+
+def _version_or_refuse(value: Any, what: str) -> str:
+    """An upstream version string (type-checked BEFORE the regex: a json int or
+    None into re.match raises TypeError, which escapes the broker's dispatch),
+    or a pathless ValidationError."""
+    if not isinstance(value, str) or not _AGENT_VERSION_RE.match(value) \
+            or not value[:1].isdigit():
+        raise ValidationError(f"upstream returned an unexpected {what}")
+    return value
+
+
+def _json_or_refuse(body: bytes, what: str) -> Any:
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError):
+        raise ValidationError(f"could not parse {what}") from None
+
+
+def _agent_dated_version(v: Any) -> bool:
+    return isinstance(v, str) and bool(_AGENT_VERSION_RE.match(v)) and v[:1].isdigit()
+
+
+def _npm_release_records(doc: Any, version_ok: Callable[[Any], bool]) -> list:
+    """(version, published, pre-release) out of npm's full package document:
+    its `time` map, for versions the document still lists (an unpublished
+    version keeps its `time` entry); pre-release = a `-` suffix."""
+    if not isinstance(doc, dict):
+        raise ValueError("not a package document")
+    times, versions = doc.get("time"), doc.get("versions")
+    if not isinstance(times, dict) or not isinstance(versions, dict):
+        raise ValueError("no release dates")
+    out = []
+    for v, t in times.items():
+        when = _parse_release_time(t)
+        if when is not None and v in versions and version_ok(v):
+            out.append((v, when, "-" in v))
+    return out
+
+
+def _openvsx_release_records(doc: Any) -> list:
+    """Records out of Open VSX's query answer (`extensions`: version,
+    timestamp, preRelease)."""
+    items = doc.get("extensions") if isinstance(doc, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("no extension list")
+    out = []
+    for e in items:
+        if not isinstance(e, dict):
+            continue
+        v, when = e.get("version"), _parse_release_time(e.get("timestamp"))
+        if when is not None and _agent_dated_version(v):
+            out.append((v, when, e.get("preRelease") is True or "-" in v))
+    return out
+
+
+def _github_release_records(doc: Any) -> list:
+    """Records out of GitHub's releases list (tag_name `v<ver>`, published_at,
+    prerelease); drafts are skipped."""
+    if not isinstance(doc, list):
+        raise ValueError("no release list")
+    out = []
+    for r in doc:
+        if not isinstance(r, dict) or r.get("draft") is True:
+            continue
+        tag, when = r.get("tag_name"), _parse_release_time(r.get("published_at"))
+        v = tag[1:] if isinstance(tag, str) and tag.startswith("v") else tag
+        if when is not None and _agent_dated_version(v):
+            out.append((v, when, r.get("prerelease") is True))
+    return out
+
+
+def _pypi_release_records(doc: Any) -> list:
+    """Records out of PyPI's project JSON: each release's date is its earliest
+    file's upload_time_iso_8601; a release whose files are all yanked (or that
+    has none) is skipped; pre-release by the PEP 440 suffix."""
+    releases = doc.get("releases") if isinstance(doc, dict) else None
+    if not isinstance(releases, dict):
+        raise ValueError("no release list")
+    out = []
+    for v, files in releases.items():
+        if not _agent_dated_version(v) or not isinstance(files, list):
+            continue
+        files = [f for f in files if isinstance(f, dict)]
+        if not files or all(f.get("yanked") is True for f in files):
+            continue
+        dates = [d for d in (_parse_release_time(f.get("upload_time_iso_8601"))
+                             for f in files) if d is not None]
+        if dates:
+            out.append((v, min(dates), bool(_PEP440_PRE_RE.match(v))))
+    return out
+
+
+def _curl_to(url: str, *, compressed: bool = False) -> "Callable[[str, str], str]":
+    """A fetch for _resolve_in_container: curl `url` into its own file."""
+    return lambda out, t: (f"curl -fsSL --max-time {t}"
+                           + (" --compressed" if compressed else "")
+                           + f" -o {out} {shlex.quote(url)}")
+
+
+def _resolve_in_container(fetches: list, what: str, deadline: float) -> list[bytes]:
+    """Run `fetches` (each `(out file, max time) -> shell command`) CONCURRENTLY
+    in ONE throwaway rs-minimal-base container, each bounded by the time left
+    until `deadline` (a time.monotonic() value) and writing its own file, waited
+    on BY PID (a bare `wait` returns 0 unconditionally in POSIX sh). Returns the
+    bodies, in order, as bytes: each file is emitted as its byte count on a line
+    of its own and then the bytes, so nothing in a body can shift the next one.
+    Every failure is a pathless ValidationError naming `what`."""
+    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
+        raise ValidationError("upstream releases are checked in RS's base image, which "
+                              "is not built yet: under Host → Software, Rebuild all "
+                              "builds it, then try again")
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ValidationError(f"ran out of time checking the {what} releases; "
+                              "try again later")
+    t = f"{left:.1f}"
+    outs = [f"/tmp/rs-{i}" for i in range(len(fetches))]
+    script = ("".join(f"{f(o, t)} & p{i}=$!; " for i, (f, o) in enumerate(zip(fetches, outs)))
+              + "".join(f'wait "$p{i}"; s{i}=$?; ' for i in range(len(fetches)))
+              + " && ".join(f'[ "$s{i}" -eq 0 ]' for i in range(len(fetches)))
+              + " || exit 1; for f in " + " ".join(outs)
+              + '; do wc -c < "$f"; cat "$f"; done')
+    try:
+        r = subprocess.run(["docker", "run", "--rm", MINIMAL_BASE_IMAGE, "sh", "-c", script],
+                           capture_output=True)
+    except OSError as e:
+        raise ValidationError(f"could not check the {what} releases "
+                              f"({e.strerror or 'docker did not run'})") from None
+    if r.returncode != 0:
+        errs = [ln for ln in r.stderr.decode("utf-8", "replace").splitlines()
+                if ln.startswith("curl:")]
+        raise ValidationError(f"could not check the {what} releases: "
+                              f"{errs[-1] if errs else 'fetch failed'}")
+    bodies, pos, data = [], 0, r.stdout
+    for _ in fetches:
+        nl = data.find(b"\n", pos)
+        try:
+            size = int(data[pos:nl].strip()) if nl >= 0 else -1
+        except ValueError:
+            size = -1
+        body = data[nl + 1:nl + 1 + size] if size >= 0 else b""
+        if size < 0 or len(body) != size:
+            raise ValidationError(f"could not check the {what} releases: the "
+                                  "answer was cut short")
+        bodies.append(body)
+        pos = nl + 1 + size
+    return bodies
+
+
+# An installer's refusal of a version younger than the hold. npm (`--before`)
+# names the spec and the date; pip (`--uploaded-prior-to`) refuses it as a
+# distribution it cannot find.
+_NPM_HOLD_REFUSAL_RE = re.compile(
+    r"No matching version found for (\S+)@([0-9A-Za-z._+-]+) with a date before")
+_PIP_HOLD_REFUSAL_RE = re.compile(
+    r"No matching distribution found for ([A-Za-z0-9][A-Za-z0-9._-]*)==([0-9A-Za-z._+!-]+)")
+
+
+def _release_age_lookup(kind: str, name: str, version: str) -> "int | None":
+    """The age in whole days of `name` `version` on npm or PyPI (host-side,
+    bounded like the app check), or None when it cannot be learned."""
+    try:
+        if kind == "npm":
+            doc = _json_get_bounded(_npm_doc_url(name), _NPM_DOC_MAX_BYTES,
+                                    _UPSTREAM_RESOLVE_MAX_TIME_S,
+                                    "research-sandbox/release-hold", gzip=True)
+            records = _npm_release_records(doc, lambda v: True)
+        else:
+            doc = _json_get_bounded("https://pypi.org/pypi/"
+                                    + urllib.parse.quote(name) + "/json",
+                                    _NPM_DOC_MAX_BYTES, _UPSTREAM_RESOLVE_MAX_TIME_S,
+                                    "research-sandbox/release-hold", gzip=True)
+            records = _pypi_release_records(doc)
+    except Exception:  # network, HTTP, parse: the age is only unknown
+        return None
+    dates = [p for v, p, _pre in records if v == version]
+    return _age_days(dates[0], datetime.datetime.now(datetime.timezone.utc)) if dates else None
+
+
+def _hold_refusal(output: str, days: int, kind: str,
+                  labels: "dict[str, str] | None" = None) -> "str | None":
+    """ONE browser-safe line for an installer refusal caused by the hold — a
+    pinned version (or a dependency pinned exactly) younger than `days` — or
+    None when `output` holds no such refusal (the caller then reports the build
+    failure as before)."""
+    m = (_NPM_HOLD_REFUSAL_RE if kind == "npm" else _PIP_HOLD_REFUSAL_RE).search(output)
+    if not m:
+        return None
+    name, version = m.groups()
+    label = (labels or {}).get(name if kind == "npm" else name.lower(), name)
+    age = _release_age_lookup(kind, name, version)
+    if age is None:
+        return (f"{label} {version} is not among the releases at least "
+                f"{_age_phrase(days)} old; the {days}-day hold on new releases "
+                "does not allow it")
+    if age >= days:
+        return None
+    return (f"{label} {version} is {_age_phrase(age)} old; the {days}-day hold on "
+            "new releases does not allow it yet")
+
+
+def _release_min_age_or_die() -> "int | None":
+    """release_min_age() for a build: a damaged setting refuses with die() (the
+    build lane prints nothing for a ValidationError)."""
+    try:
+        return release_min_age()
+    except ValidationError as e:
+        die(str(e))
+
+
 def _warn_pins_below_base(what: str, bundled: dict[str, str]) -> list[str]:
     """Warn — never refuse — when a dist build just BUNDLED a pin below the value
     this installation's tracked versions.env ships. The usual cause is a stale
@@ -10134,6 +10556,10 @@ _AGENT_INSTALL = {
         # fetches just this — no install. (Hoisted constant, shared with
         # VERSION_SOURCES.)
         "latest_url": _CLAUDE_LATEST_URL,
+        # The hold on new releases: the dated list (npm's full document) and
+        # the per-version manifest whose buildDate also counts.
+        "dated_url": _CLAUDE_NPM_DOC_URL,
+        "build_date_url": _CLAUDE_MANIFEST_URL,
         # The agent's canonical config, written into the dist tree at `path`
         # (relative to the dist root) at build. claude's lands OUTSIDE local/
         # (its dest is ~/.claude/, installed no-clobber by every deploy site).
@@ -10163,6 +10589,7 @@ _AGENT_INSTALL = {
                     "{ver}/file/Anthropic.claude-code-{ver}@linux-x64.vsix"),
             "latest_url": _OPEN_VSX_CLAUDE_EXT_API,
             "latest_json_key": "version",
+            "dated_url": _OPEN_VSX_CLAUDE_EXT_QUERY,
             "file": "anthropic.claude-code.vsix",
         },
     },
@@ -10210,7 +10637,10 @@ _AGENT_INSTALL = {
     # The recipe is `.format`-ed: its only braces are the format keys and the
     # doubled `${{0%/*}}` of the launcher (no external `dirname` — a PATH that
     # carries only ~/.local/bin, or none at all, must still resolve the tree;
-    # `cd`, `pwd -P` and parameter expansion are shell builtins).
+    # `cd`, `pwd -P` and parameter expansion are shell builtins). `{npm_hold}` is
+    # the hold on new releases at build time (_agent_build_dist): empty while it
+    # is off, else ` --before <build time − N days>`, so npm takes only a pin
+    # and dependencies published at least N days before the build.
     "pi": {
         "version_key": "PI_CODING_AGENT_VERSION",
         # APPENDED order matters: the Host → Software tab lists the sub-rows in this
@@ -10228,7 +10658,7 @@ _AGENT_INSTALL = {
             " && export PATH=~/.local/share/pi-agent/node/bin:$PATH"
             " && npm install -g --ignore-scripts --prefix ~/.local/share/pi-agent/pi"
             " --no-fund --no-audit --loglevel=error"
-            f" {_PI_NPM_PACKAGE}@{{ver}}"
+            f" {_PI_NPM_PACKAGE}@{{ver}}{{npm_hold}}"
             # pi-subagents into its version folder below the fixed wrapper (see
             # _PI_SUBAGENTS_DIR). Peers omitted: pi supplies its own packages to
             # extensions, and a physical copy of one breaks pi's module mapping
@@ -10236,7 +10666,7 @@ _AGENT_INSTALL = {
             f" && mkdir -p ~/.local/share/pi-agent/{_PI_SUBAGENTS_DIR}/{{subagents_ver}}"
             f" && npm install --prefix ~/.local/share/pi-agent/{_PI_SUBAGENTS_DIR}/{{subagents_ver}}"
             " --omit=peer --ignore-scripts --no-fund --no-audit --loglevel=error"
-            f" {_PI_SUBAGENTS_NPM}@{{subagents_ver}}"
+            f" {_PI_SUBAGENTS_NPM}@{{subagents_ver}}{{npm_hold}}"
             " && printf '%s\\n'"
             " '#!/bin/sh'"
             " '# RS launcher for pi: resolves the private node + the bundled cli.js'"
@@ -10278,6 +10708,7 @@ _AGENT_INSTALL = {
         "launcher_symlink": False,
         "latest_url": _PI_LATEST_URL,
         "latest_json_key": "version",
+        "dated_url": _PI_NPM_DOC_URL,
         "config": None,
         # NO mcp.json and NO trust.json: on pi >= 1.0 both are the PI's own state
         # (`pi mcp add`, `/mcp` toggles, trust answers) — the supervisor's
@@ -10786,6 +11217,11 @@ def _agent_build_dist(agent: str, version: str) -> None:
     # a half-written dist behind a sidecar that still describes the old build.
     file_contents = [(f["path"], f["content"](extras) if callable(f["content"]) else f["content"], f.get("mode"))
                      for f in (spec.get("files") or [])]
+    # The hold on new releases reaches a recipe that runs a package installer
+    # (pi's npm installs carry `{npm_hold}`): read once per build, before the
+    # docker run; a damaged setting refuses. Other recipes never read it.
+    hold_days = _release_min_age_or_die() if "{npm_hold}" in spec["install"] else None
+    npm_hold = f" --before {_release_cutoff_iso(hold_days)}" if hold_days else ""
     ext_dl = ""
     if ext:
         ext_ver = load_versions().get(ext["version_key"])
@@ -10810,7 +11246,7 @@ def _agent_build_dist(agent: str, version: str) -> None:
         # resolves. Root container: su to research for the install, then chown the
         # captured tree to the operator (so a non-1000 host owns its cache).
         inner = ("set -e; set -o pipefail; "
-                 + spec["install"].format(ver=version, **extras)
+                 + spec["install"].format(ver=version, npm_hold=npm_hold, **extras)
                  + f" && test -x ~/.local/bin/{bin_}"
                  + ext_dl                       # tuck the .vsix into ~/.local BEFORE the capture
                  + " && cp -a ~/.local /out/.local")
@@ -10838,6 +11274,12 @@ def _agent_build_dist(agent: str, version: str) -> None:
                 break
             last_err = ((r.stderr or "") + (r.stdout or "")).strip()
             shutil.rmtree(captured, ignore_errors=True)   # clear a partial /out
+            # npm refused a pin younger than the hold: no retry repeats it, and
+            # the previous download (moved only after a build) is untouched.
+            labels = {_PI_NPM_PACKAGE: agent, _PI_SUBAGENTS_NPM: _PI_SUBAGENTS_NPM}
+            refusal = _hold_refusal(last_err, hold_days, "npm", labels) if hold_days else None
+            if refusal:
+                die(refusal)
         if not built:
             die(f"agent {agent} build failed after {_AGENT_BUILD_ATTEMPTS} "
                 f"attempts (version {version}):\n{last_err[-_AGENT_ERR_TAIL:] or 'no output'}")
@@ -12372,20 +12814,120 @@ def _cli_latest_from_body(spec: dict, body: str, agent: str) -> str:
     return _checked_upstream_version(value, agent, "version")
 
 
-def agent_refresh_check(agent: str = "claude") -> tuple[str, str, str, str]:
-    """Side-effect-free: return (current pin, upstream latest, current ext pin,
-    upstream ext latest). The ext pair is ("", "") for an agent that declares no
-    companion extension. Effective pins are load_versions()'s merged view (tracked
-    base ⊕ untracked versions.local.env override)."""
+def agent_refresh_check(agent: str = "claude") -> dict:
+    """Side-effect-free: {current, latest, ext_current, ext_latest,
+    min_age_days, held_back, ext_held_back}. The ext pair is ("", "") and
+    ext_held_back None for an agent that declares no companion extension.
+    Effective pins are load_versions()'s merged view (tracked base ⊕ untracked
+    versions.local.env override). With the hold on new releases off
+    (min_age_days None), latest/ext_latest are upstream's latest as always and
+    nothing is held back; with it on they are the newest releases Refresh may
+    take (_agent_check_held). A damaged hold setting refuses (ValidationError)."""
     if agent not in _AGENT_INSTALL:
         die(f"unknown agent {agent!r} (known: {', '.join(KNOWN_AGENTS)})")
+    days = release_min_age()
     versions = load_versions()
     spec = _AGENT_INSTALL[agent]
     ext = spec.get("ext")
     current = versions.get(spec["version_key"], "")
     ext_current = versions.get(ext["version_key"], "") if ext else ""
+    if days is not None:
+        return _agent_check_held(agent, days, current, ext_current)
     latest, ext_latest = _agent_resolve_upstream(agent)
-    return current, latest, ext_current, ext_latest
+    return {"current": current, "latest": latest,
+            "ext_current": ext_current, "ext_latest": ext_latest,
+            "min_age_days": None, "held_back": None, "ext_held_back": None}
+
+
+def _upstream_latest_or_refuse(spec: dict, body: bytes, what: str) -> str:
+    """Upstream's latest out of a `latest_url` body (the _cli_latest_from_body
+    reading: bare text, or `latest_json_key` of a JSON object), refusing with a
+    pathless ValidationError."""
+    key = spec.get("latest_json_key")
+    if key:
+        meta = _json_or_refuse(body, f"the upstream {what}")
+        if not isinstance(meta, dict):
+            raise ValidationError(f"the upstream {what} was not a JSON object")
+        value = meta.get(key)
+    else:
+        try:
+            value = body.decode("utf-8").strip()
+        except ValueError:
+            raise ValidationError(f"could not parse the upstream {what}") from None
+    prefix = spec.get("latest_strip_prefix")
+    if prefix and isinstance(value, str) and value.startswith(prefix):
+        value = value[len(prefix):]
+    return _version_or_refuse(value, what)
+
+
+def _records_or_refuse(parse: Callable[[Any], list], body: bytes, what: str) -> list:
+    """Release records out of a dated list's body, or a pathless ValidationError."""
+    try:
+        return parse(_json_or_refuse(body, what))
+    except ValueError:
+        raise ValidationError(f"{what} carries no release dates") from None
+
+
+def _agent_check_held(agent: str, days: int, current: str, ext_current: str) -> dict:
+    """agent_refresh_check under the hold on new releases. ONE container fetches
+    upstream's latest and the dated list of the CLI and — when the agent has a
+    companion extension — of the extension, all CONCURRENTLY under ONE deadline
+    (_UPSTREAM_RESOLVE_MAX_TIME_S); the CLI and the extension are selected
+    INDEPENDENTLY (never one derived from the other). Claude Code's chosen
+    release must also pass its manifest's buildDate (_agent_first_built), a
+    follow-up that gets only the time left."""
+    spec = _AGENT_INSTALL[agent]
+    ext = spec.get("ext")
+    deadline = time.monotonic() + _UPSTREAM_RESOLVE_MAX_TIME_S
+    fetches = [_curl_to(spec["latest_url"]), _curl_to(spec["dated_url"], compressed=True)]
+    if ext:
+        fetches += [_curl_to(ext["latest_url"]), _curl_to(ext["dated_url"], compressed=True)]
+    bodies = _resolve_in_container(fetches, agent, deadline)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    upstream = _upstream_latest_or_refuse(spec, bodies[0], f"{agent} version")
+    records = _records_or_refuse(lambda d: _npm_release_records(d, _agent_dated_version),
+                                 bodies[1], f"the {agent} release list")
+    chosen, held = select_release(records, days, now, upstream)
+    if spec.get("build_date_url"):
+        chosen = _agent_first_built(agent, records, days, now, upstream, current, deadline)
+    latest, held = _held_outcome(current, chosen, held)
+    ext_latest, ext_held = "", None
+    if ext:
+        ext_upstream = _upstream_latest_or_refuse(ext, bodies[2], f"{agent} extension version")
+        ext_records = _records_or_refuse(_openvsx_release_records, bodies[3],
+                                         f"the {agent} extension release list")
+        ext_chosen, ext_held = select_release(ext_records, days, now, ext_upstream)
+        ext_latest, ext_held = _held_outcome(ext_current, ext_chosen, ext_held)
+    return {"current": current, "latest": latest,
+            "ext_current": ext_current, "ext_latest": ext_latest,
+            "min_age_days": days, "held_back": held, "ext_held_back": ext_held}
+
+
+def _agent_first_built(agent: str, records: list, days: int, now: "datetime.datetime",
+                       upstream: str, current: str, deadline: float) -> "str | None":
+    """The newest release old enough by BOTH its npm time and its native
+    download's manifest buildDate (the later of the two is its date), or None
+    when none newer than the pin `current` is. Only releases newer than the pin
+    are fetched, newest first, one manifest each, each within the time left
+    until `deadline`; out of time is a named error."""
+    spec = _AGENT_INSTALL[agent]
+    cutoff = now - datetime.timedelta(days=days)
+    published: dict = {}
+    for v, p, _pre in records:
+        published[v] = max(p, published.get(v, p))
+    for cand in _release_candidates(records, days, now, upstream):
+        if current and not _version_older(current, cand):
+            return None
+        [body] = _resolve_in_container(
+            [_curl_to(spec["build_date_url"].format(ver=cand))], agent, deadline)
+        manifest = _json_or_refuse(body, f"the {agent} {cand} manifest")
+        built = _parse_release_time(manifest.get("buildDate")
+                                    if isinstance(manifest, dict) else None)
+        if built is None:
+            raise ValidationError(f"the {agent} {cand} manifest carries no build date")
+        if max(published[cand], built) <= cutoff:
+            return cand
+    return None
 
 
 def _set_version_pin(key: str, value: str) -> None:
@@ -12554,21 +13096,52 @@ def pin_reset(req: PinResetRequest) -> dict:
 # own timeout is per socket operation and does not cover name resolution, so
 # the read runs in a daemon thread the caller stops waiting for.
 _NPM_LATEST_MAX_BYTES = 256 * 1024
+# The hold on new releases needs the release dates, which only npm's FULL
+# package document carries (its `time` map; the `latest` manifest and the
+# abbreviated document have none). Measured 2026-12-17: OpenKnowledge's is
+# 7.5 MB uncompressed (546 KB gzip, 0.6 s), Claude Code's 1.7 MB, pi's 354 KB,
+# and each grows by a few KB per release (OpenKnowledge: ~4.3 KB per version
+# over 1749 versions). The cap bounds the DECOMPRESSED document — the memory a
+# check may hold in the broker — at about four times the largest measured, so
+# years of releases fit before it refuses; half of it would leave OpenKnowledge
+# only ~2x headroom, ten times would let a broken or hostile registry make the
+# broker buffer hundreds of MB. It also bounds the PyPI project document read
+# for an installer refusal's age (nbconvert's: 175 KB).
+_NPM_DOC_MAX_BYTES = 32 * 1024 * 1024
 
 
-def _json_get_bounded(url: str, max_bytes: int, timeout: float, agent: str) -> Any:
+def _npm_doc_url(pkg: str) -> str:
+    """npm's full package document of `pkg` (a scope's `/` as %2F)."""
+    return "https://registry.npmjs.org/" + urllib.parse.quote(pkg, safe="@")
+
+
+def _json_get_bounded(url: str, max_bytes: int, timeout: float, agent: str,
+                      gzip: bool = False) -> Any:
     """One GET of a JSON document under ONE total deadline (`timeout` seconds,
     name resolution included) and a byte cap; an exception otherwise
-    (TimeoutError past the deadline; anything the read raised)."""
+    (TimeoutError past the deadline; anything the read raised). `gzip` asks for
+    a compressed answer and decompresses it within the same cap (the cap holds
+    for the compressed and the decompressed bytes alike)."""
     out: dict = {}
 
     def read() -> None:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": agent})
+            headers = {"User-Agent": agent}
+            if gzip:
+                headers["Accept-Encoding"] = "gzip"
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read(max_bytes + 1)
+                encoding = (resp.headers.get("Content-Encoding") or "").strip().lower()
             if len(raw) > max_bytes:
                 raise ValueError("answer too large")
+            if gzip and encoding == "gzip":
+                unzip = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                raw = unzip.decompress(raw, max_bytes + 1)
+                if len(raw) > max_bytes or unzip.unconsumed_tail:
+                    raise ValueError("answer too large")
+                if not unzip.eof:
+                    raise ValueError("answer cut short")
             out["doc"] = json.loads(raw.decode("utf-8"))
         except BaseException as e:  # handed to the caller's thread
             out["error"] = e
@@ -12614,23 +13187,46 @@ def _app_pin_spec(key) -> dict[str, str]:
     return spec
 
 
-def app_refresh_check(key: str) -> tuple[str, str]:
-    """(effective pin, npm's latest) for an app pin (APP_PINS). Side-effect
-    free. A host-side GET of npm's small `latest` manifest under one total
-    deadline (_npm_latest_bounded). Every failure is a browser-safe ValidationError;
-    npm's answer must be a version number (it is upstream data and the value
-    goes into a shell command once written)."""
+def app_refresh_check(key: str) -> dict:
+    """{current effective pin, latest, min_age_days, held_back} for an app pin
+    (APP_PINS). Side-effect free. With the hold on new releases off: a
+    host-side GET of npm's small `latest` manifest under one total deadline
+    (_npm_latest_bounded), latest = npm's latest, nothing held back. With it
+    on: ONE GET of npm's full package document (gzip, capped at
+    _NPM_DOC_MAX_BYTES decompressed, the same one deadline), whose dist-tags
+    give npm's latest and whose `time` map the dated releases; latest = the
+    newest release Refresh may take. Every failure is a browser-safe
+    ValidationError (a damaged hold setting included); npm's answer must be a
+    version number (it is upstream data and the value goes into a shell command
+    once written)."""
     spec = _app_pin_spec(key)
+    days = release_min_age()
     current = _load_versions_or_refuse().get(key, "")
     try:
-        latest = _npm_latest_bounded(spec["pkg"])
+        if days is None:
+            upstream, records = _npm_latest_bounded(spec["pkg"]), []
+        else:
+            doc = _json_get_bounded(_npm_doc_url(spec["pkg"]), _NPM_DOC_MAX_BYTES,
+                                    _UPSTREAM_RESOLVE_MAX_TIME_S,
+                                    "research-sandbox/app-refresh", gzip=True)
+            tags = doc.get("dist-tags") if isinstance(doc, dict) else None
+            upstream = tags.get("latest") if isinstance(tags, dict) else None
+            if not isinstance(upstream, str):
+                raise ValueError("no latest tag")
+            records = _npm_release_records(
+                doc, lambda v: isinstance(v, str) and bool(APP_PIN_VERSION_RE.fullmatch(v)))
     except Exception:  # network, HTTP, parse — none of their text reaches the page
         raise ValidationError(f"could not check npm for the latest {spec['label']} "
                               "release; try again later") from None
-    if not APP_PIN_VERSION_RE.fullmatch(latest):
+    if not APP_PIN_VERSION_RE.fullmatch(upstream):
         raise ValidationError(f"npm's latest {spec['label']} release is not a plain "
                               "version number; nothing was changed")
-    return current, latest
+    if days is None:
+        return {"current": current, "latest": upstream,
+                "min_age_days": None, "held_back": None}
+    now = datetime.datetime.now(datetime.timezone.utc)
+    latest, held = _held_outcome(current, *select_release(records, days, now, upstream))
+    return {"current": current, "latest": latest, "min_age_days": days, "held_back": held}
 
 
 def app_refresh(key: str, progress=None) -> dict:
@@ -12647,12 +13243,15 @@ def app_refresh(key: str, progress=None) -> dict:
     progress = progress or _NULL_PROGRESS
     label = _app_pin_spec(key)["label"]
     progress.step("resolve", f"checking npm for the latest {label} release")
-    current, latest = app_refresh_check(key)
+    chk = app_refresh_check(key)
+    current, latest = chk["current"], chk["latest"]
+    days, held = chk["min_age_days"], chk["held_back"]
     target = refresh_target(current, latest)
     changed = target != current
     if changed:
         progress.step("bump", f"moving the {label} version setting to {target} "
-                              "and building its download")
+                              "and building its download"
+                      + (f"; {_hold_line(held, days, target)}" if held else ""))
         try:
             _set_version_pin(key, target)
         except OSError as e:
@@ -12662,13 +13261,15 @@ def app_refresh(key: str, progress=None) -> dict:
             raise ValidationError(_VERSIONS_NOT_TEXT) from None
         _app_build_dist(key, target)
     else:
-        progress.step("uptodate", _refresh_older_note(f"{label}: ", current, latest)
+        progress.step("uptodate", f"{label}: {_hold_nothing_line(current, held, days)}"
+                      if days is not None else
+                      _refresh_older_note(f"{label}: ", current, latest)
                       if latest != current else
                       f"the {label} version setting is already at npm's latest "
                       f"{latest} — use Pull to (re)build the download")
     return {"key": key, "label": label, "previous": current,
             "version": target, "latest": latest, "changed": changed,
-            "downgrade": target != latest}
+            "downgrade": target != latest, "min_age_days": days, "held_back": held}
 
 
 # ---- app downloads -----------------------------------------------------------
@@ -12744,6 +13345,11 @@ def _app_build_dist(key: str, version: str) -> None:
         die(f"the {label} download is built with the node runtime, which is not "
             "downloaded yet: under Host → Software, Pull on the node row downloads "
             "it, then try again")
+    # The hold on new releases: read once per build, before any side effect;
+    # npm then takes only a pin and dependencies published at least N days
+    # before the build.
+    hold_days = _release_min_age_or_die()
+    npm_hold = f" --before {_release_cutoff_iso(hold_days)}" if hold_days else ""
     dist = app_dist_dir(key)
     # Made as the operator BEFORE the mount, so Docker never creates it root-owned.
     try:
@@ -12757,7 +13363,7 @@ def _app_build_dist(key: str, version: str) -> None:
     inner = (
         "set -e; "
         f"export PATH={NODE_DIST_MOUNT}/.local/bin:$PATH; "
-        f"npm install -g --prefix {prefix} {shlex.quote(spec['pkg'] + '@' + version)}; "
+        f"npm install -g --prefix {prefix} {shlex.quote(spec['pkg'] + '@' + version)}{npm_hold}; "
         f"test -L {cmd} || {{ echo 'build check failed: bin/{b} is not a link' >&2; exit 1; }}; "
         f'case "$(readlink {cmd})" in '
         f"/*) echo 'build check failed: bin/{b} is an absolute link' >&2; exit 1;; esac; "
@@ -12786,6 +13392,13 @@ def _app_build_dist(key: str, version: str) -> None:
             built = True
             break
         last_err = ((r.stderr or "") + (r.stdout or "")).strip()
+        # npm refused a pin younger than the hold: no retry repeats it, and the
+        # install fails before the container empties /out, so the previous
+        # download is untouched.
+        refusal = _hold_refusal(last_err, hold_days, "npm",
+                                {spec["pkg"]: label}) if hold_days else None
+        if refusal:
+            die(refusal)
     if not built:
         die(f"the {label} download build failed after {_AGENT_BUILD_ATTEMPTS} "
             f"attempts:\n{last_err[-_AGENT_ERR_TAIL:] or 'no output'}")
@@ -12889,10 +13502,24 @@ def agent_refresh(agent: str = "claude", progress=None) -> dict:
     leaves it unwritten. The result's version/ext_version are the targets."""
     progress = progress or _NULL_PROGRESS
     progress.step("resolve", f"resolving upstream {agent} version")
-    current, latest, ext_current, ext_latest = agent_refresh_check(agent)
+    try:        # the build lane prints nothing for a ValidationError
+        chk = agent_refresh_check(agent)
+    except ValidationError as e:
+        die(str(e))
+    current, latest = chk["current"], chk["latest"]
+    ext_current, ext_latest = chk["ext_current"], chk["ext_latest"]
+    days, held, ext_held = chk["min_age_days"], chk["held_back"], chk["ext_held_back"]
+    hold = {"min_age_days": days, "held_back": held, "ext_held_back": ext_held}
     cli_to = refresh_target(current, latest)
     ext_to = refresh_target(ext_current, ext_latest) if ext_latest else ext_current
     if cli_to == current and ext_to == ext_current:
+        if days is not None:
+            note = _hold_nothing_line(current, held, days)
+            if ext_latest or ext_current:
+                note += "; extension: " + _hold_reason(ext_current, ext_held, days)
+            progress.step("uptodate", note)
+            return {"agent": agent, "version": current,
+                    "ext_version": ext_current or None, "bumped": False, **hold}
         older = []
         if latest != current:
             older.append(_refresh_older_note("", current, latest))
@@ -12905,12 +13532,15 @@ def agent_refresh(agent: str = "claude", progress=None) -> dict:
                           + (f" / extension {ext_latest}" if ext_latest else "")
                           + " — use Pull to (re)build the dist")
         return {"agent": agent, "version": current,
-                "ext_version": ext_current or None, "bumped": False}
+                "ext_version": ext_current or None, "bumped": False, **hold}
+    held_notes = ([_hold_line(held, days, cli_to)] if held else []) \
+        + ([f"extension {_hold_line(ext_held, days, ext_to)}"] if ext_held else [])
     progress.step("bump", f"bumping pin to {cli_to}"
-                  + (f" / extension {ext_to}" if ext_latest else ""))
+                  + (f" / extension {ext_to}" if ext_latest else "")
+                  + "".join(f"; {n}" for n in held_notes))
     agent_apply_refresh(agent, cli_to, ext_to)
     return {"agent": agent, "version": cli_to,
-            "ext_version": ext_to or None, "bumped": True}
+            "ext_version": ext_to or None, "bumped": True, **hold}
 
 
 def agent_list() -> list[dict]:
@@ -13107,10 +13737,39 @@ def _editor_resolve_latest() -> str:
     return ver
 
 
-def editor_refresh_check() -> tuple[str, str]:
-    """Side-effect-free: (current CODE_SERVER_VERSION pin, upstream latest)."""
+# code-server's releases with their dates (the hold on new releases reads it;
+# GitHub's default page holds the 30 newest).
+_CODE_SERVER_RELEASES_API = "https://api.github.com/repos/coder/code-server/releases"
+
+
+def editor_refresh_check() -> dict:
+    """Side-effect-free: {current CODE_SERVER_VERSION pin, latest, min_age_days,
+    held_back}. With the hold on new releases off, latest is upstream's latest
+    (_editor_resolve_latest) and nothing is held back; with it on, latest is the
+    newest release Refresh may take: ONE container reads upstream's latest the
+    same way (the /releases/latest redirect) and GitHub's dated releases list
+    CONCURRENTLY under one deadline. A damaged hold setting refuses."""
+    days = release_min_age()
     current = load_versions().get(_CODE_SERVER_VERSION_KEY, "")
-    return current, _editor_resolve_latest()
+    if days is None:
+        return {"current": current, "latest": _editor_resolve_latest(),
+                "min_age_days": None, "held_back": None}
+    deadline = time.monotonic() + _UPSTREAM_RESOLVE_MAX_TIME_S
+    eff_body, list_body = _resolve_in_container(
+        [lambda out, t: (f"curl -fsSL --max-time {t} -o /dev/null -w '%{{url_effective}}' "
+                         f"{shlex.quote(_CODE_SERVER_LATEST_URL)} > {out}"),
+         _curl_to(_CODE_SERVER_RELEASES_API, compressed=True)],
+        "code-server", deadline)
+    eff = eff_body.decode("utf-8", "replace").strip()
+    if "/releases/tag/" not in eff:     # see _editor_resolve_latest
+        raise ValidationError("could not resolve a concrete upstream code-server "
+                              "version: expected a /releases/tag/ redirect")
+    upstream = _version_or_refuse(eff.rsplit("/", 1)[-1].lstrip("v"), "code-server version")
+    records = _records_or_refuse(_github_release_records, list_body,
+                                 "the code-server release list")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    latest, held = _held_outcome(current, *select_release(records, days, now, upstream))
+    return {"current": current, "latest": latest, "min_age_days": days, "held_back": held}
 
 
 def editor_apply_refresh(cs_version: str) -> None:
@@ -13133,16 +13792,25 @@ def editor_refresh(progress=None) -> dict:
     streams to the host-only full log."""
     progress = progress or _NULL_PROGRESS
     progress.step("resolve", "resolving upstream code-server version")
-    current, latest = editor_refresh_check()
+    try:        # the build lane prints nothing for a ValidationError
+        chk = editor_refresh_check()
+    except ValidationError as e:
+        die(str(e))
+    current, latest = chk["current"], chk["latest"]
+    days, held = chk["min_age_days"], chk["held_back"]
+    hold = {"min_age_days": days, "held_back": held}
     target = refresh_target(current, latest)
     if target == current:
-        progress.step("uptodate", _refresh_older_note("", current, latest)
+        progress.step("uptodate", _hold_nothing_line(current, held, days)
+                      if days is not None else
+                      _refresh_older_note("", current, latest)
                       if latest != current else
                       f"pin already at upstream {latest} — use Pull to (re)build the dist")
-        return {"code_server_version": current, "bumped": False}
-    progress.step("bump", f"bumping pin to {target}")
+        return {"code_server_version": current, "bumped": False, **hold}
+    progress.step("bump", f"bumping pin to {target}"
+                  + (f"; {_hold_line(held, days, target)}" if held else ""))
     editor_apply_refresh(target)
-    return {"code_server_version": target, "bumped": True}
+    return {"code_server_version": target, "bumped": True, **hold}
 
 
 def _deploy_supervisor_editor(container: str) -> None:
@@ -13304,6 +13972,10 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
     for p in (server_src, deploy_src):
         if not p.is_file():
             die(f"reader dist build: missing repo file {p}")
+    # The hold on new releases: read once per build, before any side effect;
+    # pip then takes only distributions uploaded at least N days ago.
+    hold_days = _release_min_age_or_die()
+    pip_hold = f" --uploaded-prior-to P{hold_days}D" if hold_days else ""
     READER_DIST_DIR.parent.mkdir(parents=True, exist_ok=True)
     tmp: Path | None = Path(tempfile.mkdtemp(dir=str(READER_DIST_DIR.parent)))
     py_abi = ""
@@ -13319,7 +13991,7 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
         # runtime, and the deploy-side guard compares against the same interpreter.
         inner = (
             "set -e; set -o pipefail; "
-            f"{_CONDA_PY} -m pip install --user --no-warn-script-location "
+            f"{_CONDA_PY} -m pip install --user --no-warn-script-location{pip_hold} "
             f"nbconvert=={nbconvert_ver} markdown=={markdown_ver}; "
             f"test -x ~/.local/bin/{_READER_BIN}; "
             "cp -a ~/.local /out/.local; "
@@ -13341,6 +14013,11 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
             shutil.rmtree(captured_local, ignore_errors=True)
             if abi_file.exists():
                 abi_file.unlink()
+            # pip refused a pin younger than the hold: no retry repeats it, and
+            # the previous download (replaced only after a build) is untouched.
+            refusal = _hold_refusal(last_err, hold_days, "pip") if hold_days else None
+            if refusal:
+                die(refusal)
         if not built:
             die(f"reader dist build failed after {_AGENT_BUILD_ATTEMPTS} attempts:\n"
                 f"{last_err[-_AGENT_ERR_TAIL:] or 'no output'}")
@@ -13418,10 +14095,38 @@ def _reader_resolve_latest() -> str:
     return ver
 
 
-def reader_refresh_check() -> tuple[str, str]:
-    """Side-effect-free: (current NBCONVERT_VERSION pin, upstream latest)."""
+# nbconvert's PyPI project JSON: `info.version` (upstream's latest, what
+# _reader_resolve_latest reads) and every release's files with their upload
+# dates and yanked flags (the hold on new releases reads those).
+_NBCONVERT_PYPI_URL = "https://pypi.org/pypi/nbconvert/json"
+
+
+def reader_refresh_check() -> dict:
+    """Side-effect-free: {current NBCONVERT_VERSION pin, latest, min_age_days,
+    held_back}. With the hold on new releases off, latest is upstream's latest
+    (_reader_resolve_latest) and nothing is held back; with it on, ONE
+    in-container fetch of PyPI's project JSON gives both upstream's latest and
+    the dated releases, and latest is the newest release Refresh may take. A
+    damaged hold setting refuses."""
+    days = release_min_age()
     current = load_versions().get(_NBCONVERT_VERSION_KEY, "")
-    return current, _reader_resolve_latest()
+    if days is None:
+        return {"current": current, "latest": _reader_resolve_latest(),
+                "min_age_days": None, "held_back": None}
+    deadline = time.monotonic() + _UPSTREAM_RESOLVE_MAX_TIME_S
+    [body] = _resolve_in_container([_curl_to(_NBCONVERT_PYPI_URL, compressed=True)],
+                                   "nbconvert", deadline)
+    doc = _json_or_refuse(body, "the nbconvert release list")
+    info = doc.get("info") if isinstance(doc, dict) else None
+    upstream = _version_or_refuse(info.get("version") if isinstance(info, dict) else None,
+                                  "nbconvert version")
+    try:
+        records = _pypi_release_records(doc)
+    except ValueError:
+        raise ValidationError("the nbconvert release list carries no release dates") from None
+    now = datetime.datetime.now(datetime.timezone.utc)
+    latest, held = _held_outcome(current, *select_release(records, days, now, upstream))
+    return {"current": current, "latest": latest, "min_age_days": days, "held_back": held}
 
 
 def reader_apply_refresh(nbconvert_ver: str) -> None:
@@ -13442,16 +14147,25 @@ def reader_refresh(progress=None) -> dict:
     Milestones carry only the _AGENT_VERSION_RE-guarded version."""
     progress = progress or _NULL_PROGRESS
     progress.step("resolve", "resolving upstream nbconvert version")
-    current, latest = reader_refresh_check()
+    try:        # the build lane prints nothing for a ValidationError
+        chk = reader_refresh_check()
+    except ValidationError as e:
+        die(str(e))
+    current, latest = chk["current"], chk["latest"]
+    days, held = chk["min_age_days"], chk["held_back"]
+    hold = {"min_age_days": days, "held_back": held}
     target = refresh_target(current, latest)
     if target == current:
-        progress.step("uptodate", _refresh_older_note("", current, latest)
+        progress.step("uptodate", _hold_nothing_line(current, held, days)
+                      if days is not None else
+                      _refresh_older_note("", current, latest)
                       if latest != current else
                       f"pin already at upstream {latest} — use Pull to (re)build the dist")
-        return {"nbconvert_version": current, "bumped": False}
-    progress.step("bump", f"bumping pin to {target}")
+        return {"nbconvert_version": current, "bumped": False, **hold}
+    progress.step("bump", f"bumping pin to {target}"
+                  + (f"; {_hold_line(held, days, target)}" if held else ""))
     reader_apply_refresh(target)
-    return {"nbconvert_version": target, "bumped": True}
+    return {"nbconvert_version": target, "bumped": True, **hold}
 
 
 def _deploy_supervisor_reader(container: str) -> None:
