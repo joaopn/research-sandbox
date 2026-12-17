@@ -6878,6 +6878,7 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
             results.append(ActionResult(c["name"], c.get("project"), "start", "skip:already"))
             continue
         print(f"=== Starting project: {c['project']} ===")
+        _restore_project_network(c["project"], c["name"], progress)
         if _container_substrate(c["name"]) == Substrate.DOCKER.value:
             # Folders saved in ⚙ change the container's binds, and a changed
             # app version (or a container from before managed app versions)
@@ -8780,6 +8781,23 @@ def network_exists(name: str) -> bool:
     return run_quiet(["docker", "network", "inspect", name])
 
 
+def _network_id(name: str) -> str:
+    """The id of the network that carries this name now; "" when none does."""
+    r = run(["docker", "network", "inspect", "-f", "{{.Id}}", name], capture_output=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _attached_network_id(container: str, network: str) -> "str | None":
+    """The id of the network the container is attached to under this name: None
+    when it is attached to none, "" when it joined one while stopped (docker
+    fills the id in at the start). An id other than _network_id's is a network
+    that was removed, and docker refuses to start the container."""
+    r = run_check(["docker", "container", "inspect", "-f",
+                   "{{json .NetworkSettings.Networks}}", container])
+    ep = (json.loads(r.stdout) or {}).get(network)
+    return None if ep is None else ep["NetworkID"]
+
+
 def sysbox_available() -> bool:
     r = run(["docker", "info", "--format", "{{json .Runtimes}}"], capture_output=True)
     return '"sysbox-runc"' in r.stdout
@@ -9440,6 +9458,38 @@ def ensure_project_network(project: str, mode: str) -> tuple[str, str]:
     purge_router_range(network, strict=True)
     apply_firewall_rules(network, mode)
     return network, router_ip
+
+
+PROJECT_NETWORK_REMADE = (
+    "the network of project {project!r} had been removed, so it was made again. Its "
+    "egress setting was lost with the old one, so the project is now Locked (web and "
+    "DNS only); if it was Open, switch it back in its ⚙ window, on the Project tab")
+
+
+def _restore_project_network(project: str, container: str, progress) -> None:
+    """Before a stopped project starts: make its network again when it was
+    removed meanwhile (docker removes one whose only members are stopped).
+    The egress mode was recorded under the old network's range only, so the
+    new one is locked, and the start says so. A docker-substrate container is
+    started as it is, so it is moved onto the new network here; any other is
+    re-created on it by the start."""
+    network = project_network_for(project)
+    current = _network_id(network)
+    held = _attached_network_id(container, network)
+    # A network of the same name with another id was made by someone else.
+    remade = not current or (bool(held) and held != current)
+    if remade:
+        progress.step("network", "making the project's network again")
+        ensure_project_network(project, Egress.LOCKED.value)
+        wire_webui_to_projects()
+    if (_container_substrate(container) == Substrate.DOCKER.value
+            and (remade or held is None)):
+        # By name: it is how the container knows the removed network.
+        run(["docker", "network", "disconnect", "-f", network, container],
+            capture_output=True)
+        run_check(["docker", "network", "connect", network, container])
+    if remade:
+        _report_warnings([PROJECT_NETWORK_REMADE.format(project=project)], progress)
 
 
 @contextlib.contextmanager
@@ -25306,6 +25356,10 @@ def _mcp_run_up(name: str, entry: dict, *, recreate: bool) -> None:
                                       "could not be created", r)
         elif vowner != name:
             raise _mcp_run_foreign("volume", mcp_run.volume_name(name), name)
+    # A container whose network was removed while it was stopped cannot start:
+    # it is re-created on the one _mcp_run_net_up made.
+    if state != "absent" and _attached_network_id(cname, net) not in ("", _network_id(net)):
+        recreate = True
     if state != "absent" and recreate:
         r = _mcp_docker(["docker", "rm", "-f", cname], None)
         if r.returncode != 0:
