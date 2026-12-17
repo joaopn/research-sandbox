@@ -875,8 +875,10 @@ async def broker_settings_handler(request: web.Request) -> web.Response:
 
 
 async def broker_settings_set_handler(request: web.Request) -> web.Response:
-    """POST /broker/settings {pids_limit} | {reset:true} — save the project
-    task cap or put it back to the default. Origin-checked because it POSTs and
+    """POST /broker/settings {pids_limit} | {reset:true} |
+    {release_min_age_days} | {reset_release_min_age:true} — save the project
+    task cap or the hold on new releases, or put one of them back to its
+    default (the hold's default is off). Origin-checked because it POSTs and
     writes host state. Args are HAND-PICKED — this handler is the fourth leg of
     the request-field ↔ HOST_SETTINGS_SET_WEBUI_FIELDS ↔ app.js payload
     lockstep. An absent key is sent as absent (never a default), so the
@@ -890,7 +892,8 @@ async def broker_settings_set_handler(request: web.Request) -> web.Response:
         body = {}
     if not isinstance(body, dict):
         body = {}
-    args = {k: body[k] for k in ("pids_limit", "reset") if k in body}
+    args = {k: body[k] for k in ("pids_limit", "reset", "release_min_age_days",
+                                 "reset_release_min_age") if k in body}
     status, reply = await _relay(request, "host_settings_set", args)
     return web.json_response(reply, status=status)
 

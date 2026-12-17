@@ -8172,6 +8172,13 @@ def host_settings() -> dict:
     pids_ok = not file_problem and "pids_limit" not in problems
     age_ok = not file_problem and "release_min_age_days" not in problems
     texts = [file_problem] if file_problem else list(problems.values())
+
+    def own_error(key: str) -> str | None:
+        """This setting's problem for its own row: the whole-file problem, or
+        its own key's — the same text the top-level `error` uses."""
+        problem = file_problem or problems.get(key)
+        return f"the RS settings file on the host {problem}" if problem else None
+
     return {
         "pids_limit": {
             "value": data.get("pids_limit", PROJECT_PIDS_LIMIT_DEFAULT) if pids_ok else None,
@@ -8179,12 +8186,14 @@ def host_settings() -> dict:
             "default": PROJECT_PIDS_LIMIT_DEFAULT,
             "min": 1,
             "max": PROJECT_PIDS_LIMIT_MAX,
+            "error": own_error("pids_limit"),
         },
         "release_min_age_days": {
             "value": data.get("release_min_age_days") if age_ok else None,
             "saved": age_ok and "release_min_age_days" in data,
             "min": 1,
             "max": RELEASE_MIN_AGE_DAYS_MAX,
+            "error": own_error("release_min_age_days"),
         },
         "error": ("; ".join(f"the RS settings file on the host {t}" for t in texts)
                   or None),

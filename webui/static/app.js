@@ -12918,60 +12918,113 @@ function devVersionOlder(a, b) {
     return false;
 }
 
-// Host → Defaults → Task limit: the task cap every project container gets
-// (threads and processes together). The section's static DOM is appended
-// synchronously, like the rows above it, so the page order never depends on fetch
-// timing; the row then fills from GET /broker/settings. A read failure is a
-// quiet badge in the row (the page's Refresh retries), never a page card.
+// Host → Defaults → Task limit and Hold on new releases: the task cap every
+// project container gets (threads and processes together), and the optional
+// hold that keeps every Refresh on releases at least N days old. The sections'
+// static DOM is appended synchronously, like the rows above them, so the page
+// order never depends on fetch timing; both rows then fill from ONE
+// GET /broker/settings. A read failure is a quiet badge in both rows (the
+// page's Refresh retries), never a page card. A save or a reset in either row
+// answers with the whole payload, which re-fills BOTH rows.
 const SETTINGS_PIDS_LABEL = "Task limit per project container";
+const SETTINGS_AGE_LABEL = "Only update to releases at least N days old";
+
+// One entry per row: the payload key it reads, its label, what Save and Back
+// to default POST, the notices they leave and the badge it shows.
+const SETTINGS_ROWS = {
+    pids: {
+        field: "pids_limit",
+        label: SETTINGS_PIDS_LABEL,
+        save: (n) => ({ pids_limit: n }),
+        saved: "Saved. Each project uses it from its next start.",
+        reset: { reset: true },
+        resetDone: "Back to the default. Each project uses it from its next start.",
+        badge: (p) => (p.saved ? `saved · default ${p.default}` : "default"),
+    },
+    age: {
+        field: "release_min_age_days",
+        label: SETTINGS_AGE_LABEL,
+        save: (n) => ({ release_min_age_days: n }),
+        saved: "Saved. The next Refresh or Pull uses it.",
+        reset: { reset_release_min_age: true },
+        resetDone: "Back to the default: no hold. The next Refresh or Pull uses it.",
+        badge: (p) => (p.saved ? "saved · off by default" : "off"),
+    },
+};
 
 async function appendSettingsSection(view) {
-    const row = el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
-        el("span", {}, [SETTINGS_PIDS_LABEL]),
-        el("span", { class: "mgmt-loading" }, ["…"]),
-    ]);
+    const rows = {};
+    for (const key of Object.keys(SETTINGS_ROWS)) {
+        rows[key] = el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
+            el("span", {}, [SETTINGS_ROWS[key].label]),
+            el("span", { class: "mgmt-loading" }, ["…"]),
+        ]);
+    }
     view.appendChild(el("div", { class: "mgmt-infra" }, [
         el("h3", { class: "mgmt-infra-title" }, ["Task limit"]),
-        row,
+        rows.pids,
         el("div", { class: "mgmt-settings-hint" }, [
             "Threads and processes together, per project. Saving changes "
             + "no running project: each one picks the value up the next "
             + "time it starts."]),
     ]));
+    view.appendChild(el("div", { class: "mgmt-infra" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["Hold on new releases"]),
+        rows.age,
+        el("div", { class: "mgmt-settings-hint" }, [
+            "Every Refresh on Host → Software, and the dependencies of the pi, "
+            + "OpenKnowledge and reader downloads, take only releases at least "
+            + "this many days old. Saving changes nothing already downloaded: "
+            + "the hold applies from the next Refresh or Pull."]),
+    ]));
+    const badgeAll = (make) => {
+        for (const key of Object.keys(rows)) {
+            rows[key].replaceChildren(el("span", {}, [SETTINGS_ROWS[key].label]), make());
+        }
+    };
     let body = null;
     try {
         const res = await fetch("/broker/settings");
         if (res.ok) body = await res.json();
     } catch (e) { /* the quiet badge below */ }
     if (!body) {
-        row.replaceChildren(el("span", {}, [SETTINGS_PIDS_LABEL]),
-                            el("span", { class: "type-badge" }, ["unavailable"]));
+        badgeAll(() => el("span", { class: "type-badge" }, ["unavailable"]));
         return;
     }
     if (!body.ok) {
-        // A broker started before this setting existed does not know the
+        // A broker started before these settings existed does not know the
         // verb: the same quiet badge as an unreachable read. Any other refusal
-        // is the broker's own message, beside the label.
+        // is the broker's own message, beside each label.
         const unknown = body.error && body.error.kind === "unknown_verb";
-        row.replaceChildren(el("span", {}, [SETTINGS_PIDS_LABEL]),
-                            unknown
-                                ? el("span", { class: "type-badge" }, ["unavailable"])
-                                : el("span", { class: "mgmt-reviewer-err" }, [mgmtErrText(body)]));
+        badgeAll(() => (unknown
+            ? el("span", { class: "type-badge" }, ["unavailable"])
+            : el("span", { class: "mgmt-reviewer-err" }, [mgmtErrText(body)])));
         return;
     }
-    fillSettingsRow(view, row, body.result || {}, "");
+    fillSettingsRows(view, rows, body.result || {}, {});
 }
 
-function fillSettingsRow(view, row, settings, notice) {
-    const p = settings.pids_limit || {};
+// Re-fill every Defaults settings row from one payload; `notices` maps a row
+// key to the success notice it shows (only the row that was saved has one).
+function fillSettingsRows(view, rows, settings, notices) {
+    for (const key of Object.keys(rows)) {
+        fillSettingsRow(view, rows, key, settings, notices[key] || "");
+    }
+}
+
+function fillSettingsRow(view, rows, key, settings, notice) {
+    const spec = SETTINGS_ROWS[key];
+    const row = rows[key];
+    const p = settings[spec.field] || {};
     const lo = p.min || 1;
     const hi = p.max || 0;
     const input = el("input", { type: "number", class: "mgmt-settings-num",
                                 min: String(lo), max: String(hi), step: "1" });
     input.value = p.value !== null && p.value !== undefined ? String(p.value) : "";
     const errEl = el("span", { class: "mgmt-reviewer-err" }, []);
-    if (settings.error) {
-        errEl.textContent = settings.error + "; Back to default replaces it.";
+    // Only THIS setting's problem: the whole-file problem, or its own value's.
+    if (p.error) {
+        errEl.textContent = p.error + "; Back to default replaces it.";
     }
     const noteEl = el("span", { class: "mgmt-settings-note" }, [notice || ""]);
     let busy = false;
@@ -13007,7 +13060,7 @@ function fillSettingsRow(view, row, settings, notice) {
             errEl.textContent = mgmtErrText(body);
             return;
         }
-        fillSettingsRow(view, row, body.result || {}, done);
+        fillSettingsRows(view, rows, body.result || {}, { [key]: done });
     };
     const save = el("button", { class: "btn-small" }, ["Save"]);
     save.onclick = () => {
@@ -13017,19 +13070,16 @@ function fillSettingsRow(view, row, settings, notice) {
             errEl.textContent = `Enter a whole number from ${lo} to ${hi}.`;
             return;
         }
-        post({ pids_limit: n },
-             "Saved. Each project uses it from its next start.");
+        post(spec.save(n), spec.saved);
     };
     input.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
-    const children = [el("span", {}, [SETTINGS_PIDS_LABEL]), input, save];
-    if (!settings.error) {
-        children.push(el("span", { class: "type-badge" },
-                         [p.saved ? `saved · default ${p.default}` : "default"]));
+    const children = [el("span", {}, [spec.label]), input, save];
+    if (!p.error) {
+        children.push(el("span", { class: "type-badge" }, [spec.badge(p)]));
     }
-    if (p.saved || settings.error) {
+    if (p.saved || p.error) {
         const reset = el("button", { class: "btn-small" }, ["Back to default"]);
-        reset.onclick = () => post({ reset: true },
-                                   "Back to the default. Each project uses it from its next start.");
+        reset.onclick = () => post(spec.reset, spec.resetDone);
         children.push(reset);
     }
     children.push(noteEl, errEl);
@@ -15032,7 +15082,7 @@ function swRefreshAllDialog(view, targets) {
     cancel.onclick = () => backdrop.remove();
     const go = el("button", { class: "btn" }, ["Refresh all"]);
     const bodyEl = el("div", {}, [
-        el("p", {}, ["Each dist is checked against upstream: it is rebuilt only when upstream has a newer version, and left as it is when it is already at the latest. The refreshes run one at a time in the background; a notice reports when each one ends."]),
+        el("p", {}, ["Each dist is checked against upstream: it is rebuilt only when upstream has a newer version, and left as it is when it is already at the latest. While a hold on new releases is set under Host → Defaults, only releases at least that many days old count. The refreshes run one at a time in the background; a notice reports when each one ends."]),
         el("ul", {}, targets.map((t) => el("li", {}, [t.name]))),
         el("div", { class: "btn-row" }, [cancel, go]),
     ]);
@@ -15083,6 +15133,11 @@ function swRefreshAllDialog(view, targets) {
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);
     return backdrop;
+}
+
+// "1 day" / "7 days": the hold's length, or a release's age, in whole days.
+function swDaysText(n) {
+    return n === 1 ? "1 day" : `${n} days`;
 }
 
 // Two-step dist refresh: check the upstream version, then (only if newer) confirm
@@ -15167,6 +15222,35 @@ async function mgmtRefreshDialog(view, cfg) {
     const cliMoved = body.result.current !== body.result.latest && !cliDown;
     const extMoved = !!extLatest && body.result.ext_current !== body.result.ext_latest
         && !extDown;
+    // The hold on new releases (Host → Defaults): a number of days, or null /
+    // absent when it is off — then every text below is exactly the hold-less
+    // one. With it on, `latest` is already the newest release Refresh may take
+    // and `held_back` / `ext_held_back` name the newer release it keeps back;
+    // both are the server's verdicts, never compared here.
+    const holdDays = typeof body.result.min_age_days === "number"
+        ? body.result.min_age_days : null;
+    const holdNewest = holdDays === null ? ""
+        : `the newest release at least ${swDaysText(holdDays)} old`;
+    const heldLine = (label, held) => {
+        if (!held || !held.version) return null;
+        const age = held.age_days;
+        return el("p", {}, [
+            label + ": ",
+            el("span", { class: "sw-mono" }, [held.version]),
+            (typeof age === "number"
+                ? ` is ${age === 0 ? "less than a day" : swDaysText(age)} old`
+                : " has no release date yet")
+                + ` — held back by the ${holdDays}-day hold on new releases`
+                + " (Host → Defaults).",
+        ]);
+    };
+    const appendHeld = () => {
+        if (holdDays === null) return;
+        for (const node of [heldLine(cfg.distLabel, body.result.held_back),
+                            heldLine("editor extension", body.result.ext_held_back)]) {
+            if (node) bodyEl.appendChild(node);
+        }
+    };
     bodyEl.innerHTML = "";
     // A stale cached dist at the same pin is covered by Pull. EITHER pin moving
     // disqualifies up-to-date — the CLI and the extension publish independently,
@@ -15190,19 +15274,26 @@ async function mgmtRefreshDialog(view, cfg) {
                 " — nothing to do.",
             ]));
         }
+        appendHeld();
         bodyEl.appendChild(closeRow());
         return backdrop;
     }
     if (!cliMoved && !extMoved) {
         const kids = [
-            cfg.distLabel + " is already at the upstream version ",
+            cfg.distLabel + (holdDays === null
+                ? " is already at the upstream version "
+                : " stays at "),
             el("span", { class: "sw-mono" }, [latest]),
         ];
         if (extLatest) {
             kids.push(" (extension ", el("span", { class: "sw-mono" }, [extLatest]), ")");
         }
+        if (holdDays !== null) {
+            kids.push(`: no newer release is at least ${swDaysText(holdDays)} old`);
+        }
         kids.push(". Use Pull to (re)build the dist if the cache is stale.");
         bodyEl.appendChild(el("p", {}, kids));
+        appendHeld();
         bodyEl.appendChild(closeRow());
         return backdrop;
     }
@@ -15216,18 +15307,26 @@ async function mgmtRefreshDialog(view, cfg) {
         " — kept (upstream ",
         el("span", { class: "sw-mono" }, [up]),
         " is older).",
-    ] : [
+    ] : holdDays === null ? [
         label + ": pin ",
         el("span", { class: "sw-mono" }, [cur]),
         moved ? " → upstream " : " — already at upstream ",
         el("span", { class: "sw-mono" }, [up]),
         ".",
+    ] : [
+        label + ": pin ",
+        el("span", { class: "sw-mono" }, [cur]),
+        moved ? " → " : " — stays at ",
+        el("span", { class: "sw-mono" }, [up]),
+        moved ? ` (${holdNewest}).`
+              : `: no newer release is at least ${swDaysText(holdDays)} old.`,
     ]);
     bodyEl.appendChild(pinLine(cfg.distLabel, current, latest, cliMoved, cliDown));
     if (extLatest) {
         bodyEl.appendChild(pinLine("editor extension", extCurrent, extLatest,
                                    extMoved, extDown));
     }
+    appendHeld();
     bodyEl.appendChild(el("p", {}, [
         (extLatest && cliMoved && extMoved)
             ? "Bump both pins to the versions above (at last check) in the local "
