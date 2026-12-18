@@ -3375,8 +3375,9 @@ def _scope_kind(p):
     return 'project' if p['kind'] == PROJECT_KIND else 'package'
 
 
-def _figure_lines(store, p, files, listed):
-    """The lines of the figures piece `p` shows, each with its file in the editor's folder (added to `files`)."""
+def _figure_lines(store, p, files, listed, whose=''):
+    """The lines of the figures piece `p` shows, each with its file in the editor's folder (added to `files`), and
+    `whose` before the file when given."""
     out = []
     for r in store.relations(p['id']):
         if r['direction'] == 'out' and r['relation'] == FIGURE_RELATION:
@@ -3385,7 +3386,8 @@ def _figure_lines(store, p, files, listed):
             if f['blob_hash'] and (f['blob_hash'], name) not in files:
                 files.append((f['blob_hash'], name))
             listed.add(f['handle'])
-            out.append('- Figure %s (its file %s): %s' % (f['handle'], name, f['data'].get('caption') or f['name']))
+            out.append('- Figure %s (%sits file %s): %s' % (f['handle'], whose + '; ' if whose else '', name,
+                                                       f['data'].get('caption') or f['name']))
     return out
 
 
@@ -3427,9 +3429,34 @@ def _piece_words(store, p):
     return '%s, in %s' % (what, _scope_words(store, p['scope_id'])) if p['scope_id'] else what
 
 
+def _quoted(text):
+    """A charter (Markdown with sections of its own) as a quote inside the editor's list of pieces."""
+    return '\n'.join('> ' + x for x in text.strip().split('\n'))
+
+
+def _sessions_of(store, scope_id):
+    """The sessions that took a package or the project, in the order they first took it."""
+    seen = []
+    for e in store.events(TOOK, work_id=scope_id):
+        if e['session_id'] and e['session_id'] not in seen:
+            seen.append(e['session_id'])
+    return [store.worker(sid) for sid in seen]
+
+
+def _span(w):
+    return _date(w['started_at']) + (' to %s' % _date(w['ended_at']) if w['ended_at'] else '')
+
+
 def editor_inputs(store, report_id, scope_id):
     """What the editor of a report is given, read inside the caller's transaction: {scope_kind, report (the text of
-    report.md), pieces (pieces.md), page (page.md, or None), files [(hash, name)], the figures' files}."""
+    report.md), pieces (pieces.md), page (page.md, or None), files [(hash, name)], the figures' files}.
+
+    pieces.md: the project (its name and charter); the package with its state, its sessions so far and its charter
+    (for the project's own report, the project so, with its packages); its questions with their state; its findings
+    (statement, question, standing with the reason of an objection, who and when, what it covers, what may limit it,
+    figures with their captions, what it rests on); the figures the report shows itself; its decisions with their
+    options, costs and the recommended one; its notes; sources and definitions; its reports; its sessions and their
+    helpers; and every other piece the report (or the page as it stands) names by handle."""
     s = store
     rp, scope = s.piece(report_id), s.piece(scope_id)
     kind = _scope_kind(scope)
@@ -3447,15 +3474,39 @@ def editor_inputs(store, report_id, scope_id):
     report += ['- %s (%s finding) %s' % (b['handle'], b['level'], b['name']) for b in bullets] or ['None.']
     files, listed = [], {rp['handle'], scope['handle']}
     where = 'the project' if kind == 'project' else 'the package'
-    charter = '\n'.join('> ' + x for x in scope['data']['charter'].strip().split('\n')) \
-        if scope['data'].get('charter') else ''
+    sessions = _sessions_of(s, scope_id)
+    so_far = '%d session%s so far%s' % (len(sessions), '' if len(sessions) == 1 else 's', ': ' + ', '.join(
+        '%s %s' % (w['kind'], _span(w)) for w in sessions) if sessions else '')
     lines = ["# The pieces of the record this report names, and the rest of its %s" % kind, '',
              'Each piece has a handle (w<number>). Use the handle to link to a piece or to mark a sentence with a '
              'finding; never show a handle to the reader.', '',
-             '## The %s' % kind, '',
-             '%s **%s** (state: %s).%s' % (scope['handle'], scope['name'], scope['state'],
-                                           ' Its charter:\n\n%s' % charter if charter else ''), '']
-    lines += ['## Questions of %s' % where, '']
+             '## The project', '']
+    project = scope if kind == 'project' else s.piece(s.project())
+    if kind == 'project':
+        lines.append('%s **%s** (state: %s; %s).' % (scope['handle'], scope['name'], scope['state'], so_far))
+    else:
+        lines.append('%s **%s**.' % (project['handle'], project['name']))
+    lines += ['', 'Its charter:\n\n%s' % _quoted(project['data']['charter']) if project['data'].get('charter')
+              else 'It has no charter in the record.']
+    if kind == 'package':
+        lines += ['', '## The package', '',
+                  '%s **%s** (state: %s; %s).' % (scope['handle'], scope['name'], scope['state'], so_far), '',
+                  'Its charter:\n\n%s' % _quoted(scope['data']['charter']) if scope['data'].get('charter')
+                  else 'It has no charter in the record.']
+    else:
+        packages = s.search(type='scope', kind='package')
+        if packages:
+            lines += ['', '## Packages of the project', '']
+            for k in packages:
+                listed.add(k['handle'])
+                charter = s.piece(k['id'])['data'].get('charter') or ''
+                try:
+                    asks = charter_sections(charter, 'the charter')['Questions'] if charter else ''
+                except Refused:
+                    asks = charter.strip()
+                lines.append('- %s (%s) **%s**%s' % (k['handle'], k['state'], k['name'],
+                                                    '. Its questions: %s' % ' '.join(asks.split()) if asks else ''))
+    lines += ['', '## Questions of %s' % where, '']
     for q in s.search(type='question', scope=scope_id):
         qd = s.piece(q['id'])
         listed.add(q['handle'])
@@ -3485,6 +3536,9 @@ def editor_inputs(store, report_id, scope_id):
         if fd['data'].get('hedge'):
             lines.append('- What may limit it: %s' % fd['data']['hedge'])
         lines += _figure_lines(s, fd, files, listed) + _link_lines(s, fd)
+    lines += ['', '## Figures of the report itself', '']
+    lines += _figure_lines(s, rp, files, listed, 'a figure of the report %s, not of a finding' % rp['handle']) \
+        or ['None.']
     lines += ['', '## Decisions of %s' % where]
     decisions = s.search(type='decision', scope=scope_id)
     if not decisions:
@@ -3520,21 +3574,20 @@ def editor_inputs(store, report_id, scope_id):
         lines += ['  ' + x for x in _figure_lines(s, rd, files, listed)]
     if lines[-1] == '':
         lines.append('None.')
-    shown = _figure_lines(s, rp, files, listed)
-    if shown:
-        lines += ['', "## The report's own figures", ''] + shown
+    lines += ['', '## Reports of %s' % where, '']
+    for r in s.search(type='report', scope=scope_id):
+        listed.add(r['handle'])
+        if r['id'] == report_id:
+            lines.append("- %s (this session's report, %s) %s" % (r['handle'], _date(r['made_at']), r['name']))
+            continue
+        lines.append('- %s (report of %s) %s' % (r['handle'], _date(r['made_at']), r['name']))
+        lines += ['  ' + x for x in _figure_lines(s, s.piece(r['id']), files, listed)]
     lines += ['', '## Sessions and their helpers', '']
-    seen = []
-    for e in s.events(TOOK, work_id=scope_id):
-        if e['session_id'] and e['session_id'] not in seen:
-            seen.append(e['session_id'])
-    for sid in seen:
-        w = s.worker(sid)
-        span = _date(w['started_at']) + (' to %s' % _date(w['ended_at']) if w['ended_at'] else '')
-        lines.append('- %s "%s", %s, %s' % (w['kind'], w['name'], span, w['state']))
-        for h in s.helpers_of(sid):
+    for w in sessions:
+        lines.append('- %s "%s", %s, %s' % (w['kind'], w['name'], _span(w), w['state']))
+        for h in s.helpers_of(w['id']):
             lines.append('  - %s "%s", %s, %s' % (h['kind'], h['name'], _date(h['started_at']), h['state']))
-    if not seen:
+    if not sessions:
         lines.append('None recorded.')
     page = scope['data'].get(PAGE)
     texts = [str(d.get(f) or '') for f in REPORT_FIELDS + (REPORT_BODY,)] + [page or '']
@@ -3576,33 +3629,64 @@ def style_text():
     return text if text.strip() else None
 
 
-def _kind_of(store):
+def _piece_of(store):
     """For the check of a page, inside the caller's transaction: what a handle names, as `checks.page_problems` takes
-    it (None: no piece; 'figure': a figure's file some piece shows; else the piece's type, or kind for a reference or
-    a scope)."""
-    def kind_of(h):
+    it (None: no piece; else (kind, name), the kind 'figure' for a figure's file some piece shows, else the piece's
+    type, or kind for a reference or a scope)."""
+    def piece_of(h):
         try:
             p = store.piece(store.resolve(h))
         except Refused:
             return None
         if p['type'] == 'file':
             shown = any(r['direction'] == 'in' and r['relation'] == FIGURE_RELATION for r in store.relations(p['id']))
-            return 'figure' if p['kind'] == 'figure' and shown else '%s file' % p['kind']
-        return p['kind'] if p['type'] in ('scope', 'reference') else p['type']
-    return kind_of
+            kind = 'figure' if p['kind'] == 'figure' and shown else '%s file' % p['kind']
+            return kind, p['data'].get('caption') or p['name']
+        return (p['kind'] if p['type'] in ('scope', 'reference') else p['type']), p['name']
+    return piece_of
+
+
+def _figures_of(store, work_id):
+    """The figures piece `work_id` shows, each (handle, caption or name), in link order."""
+    out = []
+    for r in store.relations(work_id):
+        if r['direction'] == 'out' and r['relation'] == FIGURE_RELATION:
+            f = store.piece(r['other']['id'])
+            out.append((f['handle'], f['data'].get('caption') or f['name']))
+    return out
+
+
+def _needed_figures(store, findings, report_id):
+    """The figures a page must place: those of `findings` [(handle, name, id)], then those the report shows itself,
+    each (handle, caption, whose), each figure once."""
+    out, seen = [], set()
+    for h, name, fid in findings:
+        for fh, caption in _figures_of(store, fid):
+            if fh not in seen:
+                seen.add(fh)
+                out.append((fh, caption, 'a figure of the finding %s "%s"' % (h, name)))
+    for fh, caption in _figures_of(store, report_id):
+        if fh not in seen:
+            seen.add(fh)
+            out.append((fh, caption, 'a figure of the report itself'))
+    return out
 
 
 def check_pages(store, report_id, scope_id, report_page, scope_page):
     """What the report's page and the package's (or project's) page lack, each a list of sentences, by the record as
     it is now (inside the caller's transaction)."""
-    kind_of = _kind_of(store)
-    bullets = [(r['other']['handle'], r['other']['name']) for r in store.relations(report_id)
+    piece_of = _piece_of(store)
+    bullets = [(r['other']['handle'], r['other']['name'], r['other']['id']) for r in store.relations(report_id)
                if r['direction'] == 'out' and r['relation'] == 'includes']
-    majors = [(f['handle'], f['name']) for f in store.search(type='finding', level=MAJOR, scope=scope_id)
+    majors = [(f['handle'], f['name'], f['id']) for f in store.search(type='finding', level=MAJOR, scope=scope_id)
               if f['state'] != FINDING_WITHDRAWN]
+    questions = [(q['handle'], q['name']) for q in store.search(type='question', scope=scope_id)]
     where = _scope_words(store, scope_id)
-    return (checks.page_problems(report_page, kind_of, bullets, 'a bullet of the report'),
-            checks.page_problems(scope_page, kind_of, majors, 'a major finding of %s' % where))
+    kind = _scope_kind(store.piece(scope_id))
+    return (checks.page_problems(report_page, piece_of, 'report', [b[:2] for b in bullets], 'a bullet of the report',
+                                 figures=_needed_figures(store, bullets, report_id)),
+            checks.page_problems(scope_page, piece_of, kind, [m[:2] for m in majors], 'a major finding of %s' % where,
+                                 questions, 'a question of %s' % where, _needed_figures(store, majors, report_id)))
 
 
 def again_text(folder, scope_kind, report_problems, scope_problems):
@@ -3758,8 +3842,9 @@ class Editor(Checker):
             self.folder.mkdir(exist_ok=True)
             folder.mkdir()
             template = Path(__file__).with_name(checks.EDITOR_TASK).read_text()
+            form = Path(__file__).with_name(checks.EDITOR_FORM % inputs['scope_kind']).read_text()
             self._new_file(folder / checks.EDITOR_TASK,
-                           checks.editor_task(template, folder, inputs['scope_kind']).encode())
+                           checks.editor_task(template, form, folder, inputs['scope_kind']).encode())
             self._new_file(folder / checks.REPORT_FILE, inputs['report'].encode())
             self._new_file(folder / checks.PIECES_FILE, inputs['pieces'].encode())
             if inputs['page']:

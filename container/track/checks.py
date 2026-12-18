@@ -393,19 +393,41 @@ EDITOR_AGAIN_PROMPT = ('Read the files %s and %s and do exactly what they say. T
 REPORT_PART = '=== REPORT PAGE ==='
 SCOPE_PARTS = {'package': '=== PACKAGE PAGE ===', 'project': '=== PROJECT PAGE ==='}
 
-# The handles a page may use: a link, a mark (a finding), a figure; any other w<number> left in the text is bare.
+# The form of the pages, one text per kind of piece the session held (EDITOR_FORM % 'package' or 'project'), put in
+# the task at its {form}; and the task's other words that differ between the two (EDITOR_WORDS, at their {<key>}).
+EDITOR_FORM = 'editor-%s.md'
+EDITOR_WORDS = {
+    'package': {'mark_handles': "a finding's, a question's or a decision's",
+                'project_described': '',
+                'not_known': 'this package'},
+    'project': {'mark_handles': "a finding's, a question's, a decision's or a package's",
+                'project_described': ' beyond what the form below asks for it',
+                'not_known': 'what the project itself has found'},
+}
+
+# The handles a page may use: a link, a mark, a figure; any other w<number> left in the text is bare. A link to a
+# section of the same page names the section's title after a #.
 PAGE_FIGURE = re.compile(r'!\[([^\]]*)\]\((w[0-9]+)\)')
 PAGE_LINK = re.compile(r'(?<!!)\[([^\]]+)\]\((w[0-9]+)\)')
 PAGE_MARK = re.compile(r'(?<![!\]])\[(w[0-9]+)\](?!\()')
+PAGE_SECTION_LINK = re.compile(r'(?<!!)\[([^\]]+)\]\(#([^)]+)\)')
+PAGE_SECTION = re.compile(r'^(#{2,3}) +(.+?) *$', re.M)
 PAGE_BARE = re.compile(r'\bw[0-9]+\b')
 PAGE_PATH = re.compile(r'/workspace\S*')
+# What a mark may rest on: the page draws a finding's mark as its standing, the others' as their state.
+MARK_KINDS = ('finding', 'question', 'decision', 'package')
+# The first section of each page, by the form: the report's page, and the page of a package or of the project.
+FIRST_SECTIONS = {'report': 'Context', 'package': 'About this package', 'project': 'About this project'}
 
 
-def editor_task(template, folder, scope_kind):
-    """The editor's task text: `template` (EDITOR_TASK of this folder) with its folder, and with the words of a
-    package's page or of the project's page (`scope_kind`: package or project)."""
-    return (template.replace('{folder}', str(folder)).replace('{scope}', scope_kind)
-            .replace('{SCOPE}', scope_kind.upper()))
+def editor_task(template, form, folder, scope_kind):
+    """The editor's task text: `template` (EDITOR_TASK of this folder) with the form of its pages (`form`, the text of
+    EDITOR_FORM for `scope_kind`), its folder, and the words of a package's page or of the project's page
+    (`scope_kind`: package or project; EDITOR_WORDS)."""
+    text = template.replace('{form}', form.strip()).replace('{folder}', str(folder))
+    for key, words in EDITOR_WORDS[scope_kind].items():
+        text = text.replace('{%s}' % key, words)
+    return text.replace('{scope}', scope_kind).replace('{SCOPE}', scope_kind.upper())
 
 
 def editor_model(record, runtime):
@@ -456,31 +478,52 @@ def split_pages(answer, scope_kind):
     return ('\n'.join(lines[r + 1:p]).strip(), '\n'.join(lines[p + 1:]).strip(), '\n'.join(lines[:r]).strip())
 
 
-def page_problems(text, kind_of, must, must_words):
+def _title_key(title):
+    """A section's title as a link names it: its words, compared ignoring case and punctuation."""
+    return ' '.join(re.sub(r'[^\w\s]', ' ', title.lower()).split())
+
+
+def page_problems(text, piece_of, page, must, must_words, questions=(), question_words='', figures=()):
     """What a page breaks of the rules the service checks before it keeps it, each in one sentence (an empty list
-    when it breaks none). `kind_of(handle)`: None when no piece of the record has that handle, else 'finding', 'figure'
-    (a figure's file that some piece shows) or another type's word. `must`: [(handle, name)], the findings the page
-    must mark; `must_words` names them ("a bullet of the report")."""
+    when it breaks none). `piece_of(handle)`: None when no piece of the record has that handle, else (kind, name),
+    the kind 'finding', 'figure' (a figure's file that some piece shows) or another type's word, a package's
+    'package'. `page`: which page it is ('report', 'package' or 'project'), which names its first section
+    (FIRST_SECTIONS). `must`: [(handle, name)], the findings the page must mark; `must_words` names them ("a bullet of
+    the report"). `questions`: [(handle, name)], the questions whose state the page must mark; `question_words` names
+    them ("a question of package gaps"). `figures`: [(handle, name, whose)], the figures the page must place, `whose`
+    naming what shows each ("a figure of the report itself")."""
     out = []
     first = next((line for line in text.split('\n') if line.strip()), '')
     if not first.startswith('# '):
         out.append('the page does not start with its title, one line "# <title>"')
-    figures = PAGE_FIGURE.findall(text)
+    sections = [t for _, t in PAGE_SECTION.findall(text)]
+    want = FIRST_SECTIONS[page]
+    if not sections:
+        out.append('the page has no section: its first section is "## %s"' % want)
+    elif _title_key(sections[0]) != _title_key(want):
+        out.append('the first section of the page is "%s": its first section is "## %s"' % (sections[0], want))
+    figured = PAGE_FIGURE.findall(text)
     links = PAGE_LINK.findall(text)
     marks = PAGE_MARK.findall(text)
-    for h in dict.fromkeys([h for _, h in figures] + [h for _, h in links] + marks):
-        if kind_of(h) is None:
+    for h in dict.fromkeys([h for _, h in figured] + [h for _, h in links] + marks):
+        if piece_of(h) is None:
             out.append('the handle %s names no piece of this record' % h)
     for h in dict.fromkeys(marks):
-        kind = kind_of(h)
-        if kind is not None and kind != 'finding':
-            out.append('the mark [%s] is on a piece that is not a finding (a %s): a mark rests a sentence on a '
-                       'finding; link other pieces as [words](%s)' % (h, kind, h))
-    for _, h in figures:
-        kind = kind_of(h)
-        if kind is not None and kind != 'figure':
-            out.append('![...](%s) is not a figure among the pieces (it is a %s)' % (h, kind))
-    rest = PAGE_MARK.sub('', PAGE_LINK.sub('', PAGE_FIGURE.sub('', text)))
+        found = piece_of(h)
+        if found is not None and found[0] not in MARK_KINDS:
+            out.append('the mark [%s] is on a %s, %s "%s": a mark is on a finding, a question, a decision or a '
+                       'package; %s' % (h, found[0], h, found[1], 'place a figure as ![caption](%s)' % h
+                                        if found[0] == 'figure' else 'link a %s as [words](%s)' % (found[0], h)))
+    for h in dict.fromkeys(h for _, h in figured):
+        found = piece_of(h)
+        if found is not None and found[0] != 'figure':
+            out.append('![...](%s) is not a figure among the pieces: %s "%s" is a %s' % (h, h, found[1], found[0]))
+    titles = {_title_key(t) for t in sections}
+    for words, title in dict.fromkeys(PAGE_SECTION_LINK.findall(text)):
+        if _title_key(title) not in titles:
+            out.append('the link [%s](#%s) names no section of this page: its sections are %s'
+                       % (words, title, ', '.join('"%s"' % t for t in sections) or 'none'))
+    rest = PAGE_SECTION_LINK.sub('', PAGE_MARK.sub('', PAGE_LINK.sub('', PAGE_FIGURE.sub('', text))))
     for h in dict.fromkeys(PAGE_BARE.findall(rest)):
         out.append('the handle %s stands bare in the text: a handle appears only in a link [words](%s), a mark [%s] '
                    'or a figure ![caption](%s)' % (h, h, h, h))
@@ -491,6 +534,14 @@ def page_problems(text, kind_of, must, must_words):
         if h not in marked:
             out.append('%s, %s "%s", is not marked: a sentence that states its result ends with [%s]'
                        % (must_words, h, name, h))
+    for h, name in questions:
+        if h not in marked:
+            out.append('%s, %s "%s", has no state mark: its link is followed by [%s]' % (question_words, h, name, h))
+    placed = {h for _, h in figured}
+    for h, name, whose in figures:
+        if h not in placed:
+            out.append('%s, %s "%s", is not placed: it stands on a line of its own as ![caption](%s)'
+                       % (whose, h, name, h))
     return out
 
 
