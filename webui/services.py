@@ -311,6 +311,38 @@ def box_term_service(name: str) -> dict | None:
     }
 
 
+# The image types a terminal takes on paste, each with the file ending it is
+# saved under. The browser names only the type; the file's name is the
+# server's.
+PASTED_IMAGE_EXTENSIONS = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+}
+
+# Saves its input as the file named by one further argument, which the caller
+# appends: readable by the container's user only, never over an existing file
+# (set -C), and with nothing left behind when the write fails (a full disk).
+_SAVE_IMAGE_COMMAND = (
+    "sh -c 'umask 077; set -C; exec 3> \"$1\" || exit 1; "
+    "cat >&3 || { rm -f \"$1\"; exit 1; }' sh"
+)
+
+
+def save_image_command(service_id: str) -> str | None:
+    """The command that saves a pasted image in the container the terminal
+    ``service_id`` works in (the path still to be appended): the project's, or
+    the box's for a ``box-term-<name>`` id. None if the box name fails
+    validation. Run without a pty, on the terminal's own SSH connection."""
+    if not service_id.startswith(BOX_TERM_ID_PREFIX):
+        return _SAVE_IMAGE_COMMAND
+    name = service_id[len(BOX_TERM_ID_PREFIX):]
+    if not _BOX_NAME_RE.match(name):
+        return None
+    return f"docker exec -i rs-box-{name} {_SAVE_IMAGE_COMMAND}"
+
+
 # A box that opted into the editor publishes its code-server stub onto the
 # supervisor netns (inner `docker run -p <editor_port>:8443`), so the webui reaches
 # it at rs-project-<proj>:<editor_port> like any http service. The editor tab's id

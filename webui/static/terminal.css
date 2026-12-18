@@ -115,6 +115,24 @@
     color: var(--fg-base);
 }
 
+/* An image being pasted (terminal.js installImagePaste): "Pasting image…",
+   or why it was not. Out of the pad's flow, so the fit addon's measure of
+   the pad does not change; top left, clear of the search bar. */
+.paste-note {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    max-width: calc(100% - 16px);
+    padding: 4px 8px;
+    background: var(--bg-card);
+    color: var(--fg-base);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 13px;
+    z-index: 10;
+}
+.paste-note.hidden { display: none; }
+
 /* ---- the terminal page (terminal.html, html[data-rs-terminal-page]) ----
    One terminal filling the window. Everything below is scoped to that page,
    so none of it reaches the web UI's page. */

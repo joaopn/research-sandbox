@@ -170,14 +170,139 @@ const RSTerminal = (() => {
         });
     }
 
+    // How much of a pasted image one socket message carries. The server's
+    // socket refuses a message over 4 MiB, and drops a browser that has not
+    // answered within 15 s of the check it sends when nothing came for 30 s;
+    // each message that arrives counts as an answer, so one must get through
+    // well within that time on a slow connection. 256 KiB (a third more as
+    // base64) does at a few hundred kbit/s.
+    const IMAGE_PIECE_BYTES = 256 * 1024;
+    // The V key as xterm itself reads it with Ctrl held: by keyCode, which
+    // stays the same on a non-Latin layout, where `key` is another letter.
+    const V_KEY_CODE = 86;
+    // Ctrl+V as the program in the terminal receives it.
+    const CTRL_V = "\x16";
+    // On Apple's systems the browser pastes on Cmd+V, and no paste event
+    // follows a Ctrl+V.
+    const APPLE = /^(Mac|iP)/.test(navigator.platform);
+
+    // Pasting an image. A terminal carries text only, so the image goes to
+    // the server over the terminal's own socket, the server saves it as a
+    // file in the terminal's container, and the file's path is pasted here.
+    // xterm turns Ctrl+V into the control character and cancels the
+    // browser's paste; pasteKey lets that paste happen instead, and the
+    // paste event then decides: an image with no text beside it is sent; any
+    // other paste that Ctrl+V started (text, or nothing at all: the event
+    // fires with an empty clipboard too) reaches the program as the Ctrl+V it
+    // always was; a paste from Cmd+V, Ctrl+Shift+V or the menu is left to
+    // xterm. Capture phase, so it runs before xterm's own paste listeners.
+    // The clipboard is read nowhere else. `hooks.socket()` is the terminal's
+    // socket while it is open, else null; with none a key keeps xterm's path.
+    // Returns {pasteKey}: asked for each key event, true when the key is to
+    // be left to the browser.
+    function installImagePaste(term, pad, hooks) {
+        const note = document.createElement("div");
+        note.className = "paste-note hidden";
+        note.setAttribute("role", "status");
+        pad.appendChild(note);
+        const show = (text) => {
+            note.textContent = text;
+            note.classList.toggle("hidden", !text);
+        };
+        let sending = false;   // one image at a time; a paste meanwhile is dropped
+        let ctrlV = false;     // the last key pressed was a Ctrl+V left to the browser
+
+        // A failure's reason stays until the next key, or a click on it.
+        const dismiss = () => { if (!sending) show(""); };
+        term.onKey(dismiss);
+        note.addEventListener("click", () => { dismiss(); term.focus(); });
+
+        // Sends the image and waits for the server's one answer:
+        // {path}, or {msg} with the reason it was not saved.
+        async function send(image, socket) {
+            let bytes;
+            try {
+                bytes = new Uint8Array(await image.arrayBuffer());
+            } catch (_) {
+                return { msg: "The browser could not read the image." };
+            }
+            const ended = { msg: "The connection ended before the image was saved." };
+            if (socket.readyState !== WebSocket.OPEN) return ended;
+            const answer = new Promise((resolve) => {
+                const listening = new AbortController();   // both listeners go with the answer
+                const settle = (a) => { listening.abort(); resolve(a); };
+                socket.addEventListener("message", (ev) => {
+                    if (typeof ev.data !== "string") return;
+                    let ctrl;
+                    try { ctrl = JSON.parse(ev.data); } catch (_) { return; }
+                    if (ctrl && (ctrl.type === "image_saved" || ctrl.type === "image_failed")) {
+                        settle(ctrl);
+                    }
+                }, { signal: listening.signal });
+                socket.addEventListener("close", () => settle(ended),
+                                        { signal: listening.signal });
+            });
+            socket.send(JSON.stringify({ type: "image_start", mime: image.type }));
+            for (let at = 0; at < bytes.length; at += IMAGE_PIECE_BYTES) {
+                let piece = "";
+                for (const b of bytes.subarray(at, at + IMAGE_PIECE_BYTES)) {
+                    piece += String.fromCharCode(b);
+                }
+                socket.send(JSON.stringify({ type: "image_data", data: btoa(piece) }));
+            }
+            socket.send(JSON.stringify({ type: "image_end" }));
+            return answer;
+        }
+
+        async function pasteImage(image, socket) {
+            sending = true;
+            show("Pasting image…");
+            const answer = await send(image, socket);
+            sending = false;
+            show(answer.path ? "" : String(answer.msg));
+            // The spaces keep the path off the words around it.
+            if (answer.path) term.paste(` ${answer.path} `);
+        }
+
+        pad.addEventListener("paste", (ev) => {
+            const fromCtrlV = ctrlV;
+            ctrlV = false;
+            const data = ev.clipboardData;
+            const image = data && !data.types.includes("text/plain")
+                && [...data.files].find((f) => f.type.startsWith("image/"));
+            const socket = hooks.socket();
+            if (image && socket) {
+                if (!sending) pasteImage(image, socket);
+            } else if (fromCtrlV) {
+                dismiss();
+                term.input(CTRL_V);
+            } else {
+                return;
+            }
+            ev.preventDefault();
+            ev.stopPropagation();
+        }, { capture: true });
+
+        return {
+            pasteKey(ev) {
+                if (ev.type !== "keydown") return false;
+                ctrlV = !APPLE && ev.keyCode === V_KEY_CODE && ev.ctrlKey
+                    && !ev.altKey && !ev.metaKey && !ev.shiftKey
+                    && hooks.socket() !== null;
+                return ctrlV;
+            },
+        };
+    }
 
     // Build a terminal inside `pad` (a .terminal-pad wrapper, already in the
     // document): xterm with the settings' options, the fit, links and search
-    // addons, touch scrolling, the phone keyboard guard, the WebGL renderer
-    // when the browser has one, then a first fit and the focus. `hooks`:
+    // addons, touch scrolling, the phone keyboard guard, image pasting, the
+    // WebGL renderer when the browser has one, then a first fit and the
+    // focus. `hooks`:
     //   openSearch()    — Ctrl+F (the page's search bar)
     //   copyOnSelect()  — asked at each selection, so a change of the setting
     //                     reaches an open terminal with nothing to re-wire
+    //   socket()        — the terminal's socket while it is open, else null
     // Returns {term, fitAddon, searchAddon}; the caller owns the connection.
     function create(pad, settings, hooks) {
         const options = {};
@@ -195,6 +320,7 @@ const RSTerminal = (() => {
         term.open(pad);
         installTouchScroll(term);
         installSoftKeyboardGuard(term, pad);
+        const imagePaste = installImagePaste(term, pad, hooks);
         try {
             const webgl = new WebglAddon.WebglAddon();
             webgl.onContextLoss(() => webgl.dispose());
@@ -211,6 +337,8 @@ const RSTerminal = (() => {
                 hooks.openSearch();
                 return false;
             }
+            // No preventDefault: the browser's paste event must follow.
+            if (imagePaste.pasteKey(ev)) return false;
             return true;
         });
         // Copy selected text, read at each selection; a clipboard refusal is
@@ -382,6 +510,9 @@ const RSTerminal = (() => {
         paintPageBackground(settings);
 
         let entry = null;
+        let socket = null;
+        const openSocket = () =>
+            (socket && socket.readyState === WebSocket.OPEN ? socket : null);
         const search = searchBar({
             parent: () => document.body,
             current: () => entry,
@@ -389,6 +520,7 @@ const RSTerminal = (() => {
         entry = create(pad, settings, {
             openSearch: search.open,
             copyOnSelect: () => settings.copyOnSelect === true,
+            socket: openSocket,
         });
         const { term, fitAddon } = entry;
 
@@ -434,7 +566,6 @@ const RSTerminal = (() => {
             term.focus();
         });
 
-        let socket = null;
         let ended = false;   // the connection ended: the next key connects again
         const encoder = new TextEncoder();
 

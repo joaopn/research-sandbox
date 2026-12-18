@@ -25152,16 +25152,18 @@ function openSshTerminal(project, serviceId, svc) {
     container.appendChild(pad);
     document.getElementById("terminal-area").appendChild(container);
 
+    let ws = null;   // opened below, once the terminal it serves is built
     // Every option from Settings → Terminal; copy on select is read at each
     // selection (setTermCopyOnSelect reaches open terminals that way).
     const { term, fitAddon, searchAddon } = RSTerminal.create(pad, terminalSettings(), {
         openSearch: terminalSearchBar.open,
         copyOnSelect: () => state.termCopyOnSelect,
+        socket: () => (ws && ws.readyState === WebSocket.OPEN ? ws : null),
     });
 
     const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${wsProto}//${location.host}/ws/${encodeURIComponent(project.name)}/${encodeURIComponent(serviceId)}`;
-    const ws = new WebSocket(wsUrl);
+    ws = new WebSocket(wsUrl);
     ws.binaryType = "arraybuffer";
 
     const key = tkey(project.name, serviceId);

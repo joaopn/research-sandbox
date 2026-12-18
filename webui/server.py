@@ -90,6 +90,20 @@ TCP_PROBE_TIMEOUT_SECONDS = 3.0
 TERMINAL_CONNECT_WAIT_SECONDS = 10
 TERMINAL_WS_HEARTBEAT_SECONDS = 30
 
+# An image pasted into a terminal is saved in that terminal's container as
+# /tmp/pasted-image-<random>.<ext>. 8 random bytes: short enough to read in a
+# prompt, and a name that is already taken is refused, never overwritten.
+PASTED_IMAGE_PATH = "/tmp/pasted-image-{}.{}"
+PASTED_IMAGE_NAME_BYTES = 8
+# Why a pasted image was not saved: what the failed command printed, and the
+# sentence the browser shows for it (the last one when nothing matches).
+PASTED_IMAGE_FAILURES = (
+    ("No space left on device", "The image was not saved: the disk is full."),
+    ("is not running", "The image was not saved: the box is not running."),
+    ("No such container", "The image was not saved: the box is not running."),
+    ("", "The image could not be saved in this container."),
+)
+
 # The web check of a detected app (STAGE_AUTO_PORTS) waits this long for the
 # first reply bytes after sending `HEAD /` (the connect itself keeps the probe
 # timeout above). Measured dev servers answer in milliseconds (busybox httpd and
@@ -4382,13 +4396,15 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
 
     await _ssh_bridge(ws, host=host, port=port, username=username,
                       password=password, fingerprint=expected_fp,
-                      command=svc["command"], rows=rows, cols=cols)
+                      command=svc["command"],
+                      image_command=services.save_image_command(service_id),
+                      rows=rows, cols=cols)
     return ws
 
 
 async def _ssh_bridge(ws: web.WebSocketResponse, *, host: str, port: int,
                       username: str, password: str, fingerprint: str | None,
-                      command: str, rows: int, cols: int,
+                      command: str, image_command: str, rows: int, cols: int,
                       on_connected=None) -> None:
     """Run one terminal over an already-open browser websocket: SSH to
     host:port with the password, checking the host key against `fingerprint`
@@ -4398,7 +4414,12 @@ async def _ssh_bridge(ws: web.WebSocketResponse, *, host: str, port: int,
     key's fingerprint), `fingerprint_mismatch` (with the key it got),
     `auth_failed`, or `error` (with `msg`). After `connected`, binary frames
     carry the terminal both ways and a text `{"type":"resize",rows,cols}`
-    from the browser resizes it. `on_connected(fingerprint)`, when given, is
+    from the browser resizes it. A pasted image comes as text messages too:
+    `{"type":"image_start",mime}`, its bytes in order as `{"type":
+    "image_data",data:<base64>}`, then `{"type":"image_end"}`. It is saved by
+    `image_command` (services.save_image_command) on the same SSH connection,
+    beside the terminal, and answered once, with `{"type":"image_saved",path}`
+    or `{"type":"image_failed",msg}`. `on_connected(fingerprint)`, when given, is
     called once the sign-in succeeded, before any byte is pumped. The socket
     is closed on return."""
     validator = HostKeyValidator(fingerprint)
@@ -4439,6 +4460,74 @@ async def _ssh_bridge(ws: web.WebSocketResponse, *, host: str, port: int,
                 command=command,
                 encoding=None,
             )
+            # One message at a time to the browser: the socket compresses, and
+            # a large message is compressed outside the event loop, so a
+            # second sender in between would garble both.
+            sending = asyncio.Lock()
+
+            async def send_json(reply: dict) -> None:
+                async with sending:
+                    with contextlib.suppress(ConnectionResetError):
+                        await ws.send_json(reply)
+
+            async def save_image(mime, messages: asyncio.Queue) -> None:
+                ext = (services.PASTED_IMAGE_EXTENSIONS.get(mime)
+                       if isinstance(mime, str) else None)
+                if ext is None:
+                    await send_json({"type": "image_failed", "msg":
+                                     "Only PNG, JPEG, GIF and WebP images can be pasted."})
+                    return
+                path = PASTED_IMAGE_PATH.format(
+                    secrets.token_hex(PASTED_IMAGE_NAME_BYTES), ext)
+                try:
+                    async with await conn.create_process(
+                            f"{image_command} {path}", encoding=None) as saver:
+                        try:
+                            while (m := await messages.get())["type"] == "image_data":
+                                saver.stdin.write(
+                                    base64.b64decode(m.get("data"), validate=True))
+                                await saver.stdin.drain()
+                            saver.stdin.write_eof()
+                        except OSError:
+                            pass    # it ended early; its exit status says why
+                        done = await saver.wait()
+                except (OSError, asyncssh.Error, TypeError, ValueError) as e:
+                    log.warning(f"saving a pasted image failed: {e}")
+                    await send_json({"type": "image_failed",
+                                     "msg": PASTED_IMAGE_FAILURES[-1][1]})
+                    return
+                if done.exit_status == 0:
+                    await send_json({"type": "image_saved", "path": path})
+                    return
+                stderr = bytes(done.stderr or b"").decode(errors="replace")
+                log.warning(f"saving a pasted image failed: exit "
+                            f"{done.exit_status}: {stderr.strip()}")
+                await send_json({"type": "image_failed", "msg": next(
+                    msg for sign, msg in PASTED_IMAGE_FAILURES if sign in stderr)})
+
+            image_tasks: set[asyncio.Task] = set()
+            # The image being received: its saver's task and the queue that
+            # feeds it. Its messages are only queued here, so a key typed
+            # behind them never waits for the file. One out of order is
+            # ignored, except that a new image replaces an unfinished one.
+            receiving: tuple[asyncio.Task, asyncio.Queue] | None = None
+
+            def image_message(ctrl: dict) -> None:
+                nonlocal receiving
+                if ctrl["type"] == "image_start":
+                    if receiving:
+                        receiving[0].cancel()
+                    messages: asyncio.Queue = asyncio.Queue()
+                    task = asyncio.create_task(
+                        save_image(ctrl.get("mime"), messages))
+                    image_tasks.add(task)
+                    task.add_done_callback(image_tasks.discard)
+                    receiving = (task, messages)
+                elif receiving:
+                    if not receiving[0].done():     # else it already answered
+                        receiving[1].put_nowait(ctrl)
+                    if ctrl["type"] == "image_end":
+                        receiving = None
 
             async def from_browser():
                 async for msg in ws:
@@ -4454,6 +4543,9 @@ async def _ssh_bridge(ws: web.WebSocketResponse, *, host: str, port: int,
                                 width=int(ctrl.get("cols", cols)),
                                 height=int(ctrl.get("rows", rows)),
                             )
+                        elif ctrl.get("type") in ("image_start", "image_data",
+                                                  "image_end"):
+                            image_message(ctrl)
 
             async def to_browser():
                 while True:
@@ -4462,14 +4554,15 @@ async def _ssh_bridge(ws: web.WebSocketResponse, *, host: str, port: int,
                         break
                     if isinstance(chunk, str):
                         chunk = chunk.encode()
-                    await ws.send_bytes(chunk)
+                    async with sending:
+                        await ws.send_bytes(chunk)
 
             done, pending = await asyncio.wait(
                 [asyncio.create_task(from_browser()),
                  asyncio.create_task(to_browser())],
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            for t in pending:
+            for t in pending | image_tasks:
                 t.cancel()
             try:
                 proc.terminate()
@@ -6302,6 +6395,7 @@ async def _research_terminal_socket(request: web.Request,
                       username=creds["username"], password=creds["password"],
                       fingerprint=creds["fingerprint"],
                       command=services.SERVICES["supervisor"]["command"],
+                      image_command=services.save_image_command("supervisor"),
                       rows=rows, cols=cols, on_connected=pin)
     return ws
 
