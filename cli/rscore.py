@@ -21186,7 +21186,9 @@ TRACK_KIT_LABEL = "research.track-kit"
 # `add question`, `add source` and `report`, on `add source --file` and
 # `amend --file`, and on `report --body`, `--add` and `--drop`.
 # Version 11: the agents' instructions rely on the editor, which writes the
-# report's page and its package's (or project's) page after `rs-track report`.
+# report's page and its package's (or project's) page after `rs-track report`,
+# and on `rs-track project describe` (the project's description). Both came in
+# one change that no image had shipped yet, so one version covers them.
 TRACK_KIT_VERSION = "11"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits

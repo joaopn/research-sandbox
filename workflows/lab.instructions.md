@@ -38,14 +38,20 @@ Record as you go, not at the end: a piece is in the record the moment `rs-track`
 
 ## Your session
 
-**Start of a session.** Its start text is loaded for you, at a start and after a compaction: what this session holds, the charter, the current report, the open decisions, the jobs not marked done, and what changed since the report. `rs-track start` prints it again. Resume from it; do not redo what it shows as done. Before you ask the PI something, look whether the record already answers it (`rs-track search`, `rs-track show`).
+**Start of a session.** Its start text is loaded for you, at a start and after a compaction: what this session holds, the project's description, the charter, the current report, the open decisions, the jobs not marked done, and what changed since the report. `rs-track start` prints it again. Resume from it; do not redo what it shows as done. Before you ask the PI something, look whether the record already answers it (`rs-track search`, `rs-track show`).
 
 **One holder at a time.** A session records only into what it holds, and so do its helpers. When the project does not work in packages, a session holds the project itself: its start takes the project when no other live session holds it. While another live session holds it, this session and its helpers can read (`rs-track search`, `rs-track show`) but record nothing until that session gives it back or ends; then `rs-track take` takes it. Tell the PI when this happens.
+<!-- rs-switch: planner off -->
+
+**The project's description.** When the start text says that no description of the project is recorded, the first session that holds the project records it, after talking with the PI: a few sentences in a file on what the project studies, the data it works on and what is outside it, recorded with `rs-track project describe --description <file>`. Write it from what the PI said and what the record holds, never invented: it is what the Wiki's front page says about the project. When the project's subject, its data or its bounds change, change it the same way; every version is kept.
+<!-- rs-switch: end -->
 <!-- rs-switch: planner on -->
 
 **Work packages.** This project works in work packages: each is a unit of the work with a charter (its questions, its data, what is out of its scope). A session holds either the project (the planning session, one at a time) or one package, and what it and its helpers record goes there. `rs-track package list` shows every package and who holds it.
 
 **This session is a work session**, on one package, unless it plans. Its start either took a package for this session (the only open one no live session holds), or lists the free packages (ask the PI which to take, then invoke `/rs-work <package>`, pi: `/skill:rs-work <package>`, which runs `rs-track take <package>`), or says there is nothing to work on (tell the PI so). Plan only when the PI asks for it: `/rs-plan` (pi: `/skill:rs-plan`) makes this session the planning session and says how that role works, and in the project's terminal `claude-plan` (pi: `pi-plan`) starts one; after a compaction the planning session invokes `/rs-plan` again (its start text says it plans).
+
+**The project's description** is the planning session's to record. After talking with the PI, before or while it cuts the packages, it writes a few sentences in a file on what the project studies, the data it works on and what is outside it, and records them with `rs-track project describe --description <file>`; when the project's subject, its data or its bounds change, it changes the description the same way, and every version is kept. Write it from what the PI said and what the record holds, never invented: it is what the Wiki's front page says about the project. A work session brings a change it sees to the PI.
 
 The work session's work, once it holds a package:
 - **Read the package's charter** first (the start text shows it), and work only inside it.

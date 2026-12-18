@@ -270,6 +270,12 @@ PROJECT_KIND, PACKAGE_KIND = 'project', 'package'
 PACKAGE_OPEN, PACKAGE_DONE, PACKAGE_CLOSED = 'open', 'done', 'closed'
 PACKAGE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
 CHARTER_SECTIONS = ('Questions', 'Data', 'Out of scope')
+# The project's description (`rs-track project describe`: short prose, none of a charter's sections) is kept in the
+# project scope's `charter` field, where a package keeps its charter, so the editor's inputs and the reads carry it as
+# they carry a package's. A record without it is an ordinary record: no description yet.
+DESCRIBE_LINE = ('No description of the project is recorded yet: after talking with the user, write in a file a few '
+                 'sentences on what the project studies, the data it works on and what is outside it, and record it '
+                 'with rs-track project describe --description <path>; the Wiki\'s front page shows it.')
 PLANNING_KIND = 'planning session'      # SESSION_KIND ('work session') is the other kind of session
 
 # The verbs of the events the package verbs and the takes write.
@@ -1157,8 +1163,9 @@ def _refuse_scope_fields(p, fields, verb):
     never change them."""
     if p['type'] == 'scope' and set(fields) & set(SCOPE_OWN_FIELDS):
         raise Refused('`rs-track %s` does not change the charter or the name of a package or of the project: a '
-                      'package\'s charter is changed with rs-track package charter <name> --charter <path>, and a '
-                      'package keeps the name it was added with.' % verb)
+                      'package\'s charter is changed with rs-track package charter <name> --charter <path>, the '
+                      'project\'s description with rs-track project describe --description <path>, and a package '
+                      'keeps the name it was added with.' % verb)
 
 
 FIGURE_OPTIONS = ('figure', 'drop-figure')     # the options of `amend` that change a piece's figures (FIGURE_PIECES)
@@ -1863,8 +1870,9 @@ def v_report(ctx, a):
 def v_plan(ctx, a):
     _need_planner(ctx, 'plan')
     take(ctx.store, ctx.session, ctx.store.project(), PLANNING_KIND, ctx.agent, ctx.no_agent)
-    return ('This session plans: it holds the project. Define the task with the user and write the packages and their '
-            'charters with rs-track package add, package charter, package done and package close. rs-track start '
+    return ('This session plans: it holds the project. Define the task with the user, record the project\'s description '
+            'with rs-track project describe, and write the packages and their charters with rs-track package add, '
+            'package charter, package done and package close. rs-track start '
             'prints what it works with; rs-track release gives the project back.'), None
 
 
@@ -1928,23 +1936,79 @@ def v_switch(ctx, a):
             'project\'s settings.' % switch_words(session_switches(record, session))), None
 
 
-def _charter_draft(ctx, path):
-    """The text of a charter draft file and its checked sections."""
+def _draft_file(ctx, path, what, option):
+    """The text of a file a verb records (`what`: 'The charter draft'; `option`: the option that names it), read
+    from the caller's folder when the path is relative."""
     p = Path(path)
     if not p.is_absolute():
         if not ctx.cwd:
-            raise Refused('The charter draft %s is a relative path and this call names no folder to read it from: give '
-                          'its full path, as --charter <path>.' % p)
+            raise Refused('%s %s is a relative path and this call names no folder to read it from: give its full path, '
+                          'as --%s <path>.' % (what, p, option))
         p = Path(ctx.cwd) / p
     try:
-        text = read_regular(p).decode('utf-8')
+        return p, read_regular(p).decode('utf-8')
     except (OSError, ValueError) as e:
-        raise Refused('The charter draft %s could not be read (%s): give the path of a text file, as --charter <path>.'
-                      % (p, e.strerror if isinstance(e, OSError) else e)) from None
+        raise Refused('%s %s could not be read (%s): give the path of a text file, as --%s <path>.'
+                      % (what, p, e.strerror if isinstance(e, OSError) else e, option)) from None
+
+
+def _charter_draft(ctx, path):
+    """The text of a charter draft file and its checked sections."""
+    p, text = _draft_file(ctx, path, 'The charter draft', 'charter')
     try:
         return text, charter_sections(text, 'The charter draft %s' % p)
     except Refused as e:
         raise Refused(e.sentence + ' Fix the draft, then run the same rs-track call again.') from None
+
+
+def project_description(store):
+    """The project's description as recorded (`rs-track project describe`), or '' when it has none."""
+    return (store.piece(store.project())['data'].get('charter') or '').strip()
+
+
+def _refuse_unless_project(ctx, what):
+    """The refusal of a verb only the session that holds the project runs (`what`: what it does), for any other
+    session: what this session holds, who holds the project, and what to do."""
+    s = ctx.store
+    if ctx.session['holds_id'] == s.project():
+        return
+    mine = held_words(s, ctx.session)
+    mine = 'holds %s' % mine if mine else 'holds nothing'
+    h = holder(s, s.project())
+    other = h is not None and h['id'] != ctx.session['id'] and alive(h)
+    if planner_on(ctx.service.record):
+        raise Refused('Only the session that holds the project %s: in this project, which works in packages, that is '
+                      'the planning session. This session %s. %s' % (what, mine, (
+                          'The planning session now is %s: bring what you would change to the user, who changes it '
+                          'there.' % _session_words(h)) if other else (
+                          'When the user asks this session to plan, %srun rs-track plan, then this call again; otherwise '
+                          'bring what you would change to the user.' % (
+                              'give the package back (rs-track release), ' if ctx.session['holds_id'] else ''))))
+    raise Refused('Only the session that holds the project %s, and this session %s. %s' % (what, mine, (
+        'Another live session, %s, holds the project: bring what you would change to the user, who changes it there, '
+        'or take the project once that session gives it back or ends (rs-track take).' % _session_words(h)) if other
+        else 'Take the project with rs-track take, then run this call again.'))
+
+
+def v_project_describe(ctx, a):
+    _refuse_unless_project(ctx, "records the project's description")
+    path, text = _draft_file(ctx, a['description'], 'The description file', 'description')
+    text = text.strip()
+    if not text:
+        raise Refused('The description file %s is empty: write in it, in a few sentences, what the project studies, the '
+                      'data it works on and what is outside it, then run the same rs-track call again.' % path)
+    p = ctx.store.piece(ctx.store.project())
+    old = project_description(ctx.store)
+    if text == old:
+        raise Refused("The description file %s says what the project's description says already; nothing changed. "
+                      'Edit the file, then run rs-track project describe --description <path> again.' % path)
+    n = ctx.store.edit(ctx.me, p['id'], 'charter', text, verb=CHARTERED,
+                       note="the project's description %s" % ('changed' if old else 'recorded'))
+    if old:
+        return ("The project's description changed (version %d; the earlier one is kept in the project's history, "
+                'rs-track show %s).' % (n, p['handle'])), None
+    return ("The project's description is recorded (version %d). The Wiki's front page says it about the project; "
+            'rs-track project describe --description <path> changes it.' % n), None
 
 
 def v_package_add(ctx, a):
@@ -2554,6 +2618,12 @@ VERBS = [
         CAPTION,
     ], (SESSION,), v_report, "Write the session's report in what it holds; its major findings become its bullets, "
                              'with the minor ones you add.'),
+    Verb('project describe', [
+        Arg('description', OPTION, 'a Markdown file with a short description of the project, from what the user said: '
+                                   'what it studies, the data it works on and what is outside it, in a few sentences '
+                                   '(a relative path is read from your folder)', required=True, meta='path'),
+    ], (SESSION,), v_project_describe, "Record what the project is about, or change it; each version is kept, and the "
+                                       "Wiki's front page says it (the session that holds the project).", holds=False),
     Verb('package add', [
         Arg('name', WORD, 'the package\'s name: letters, digits, - and _, a letter or digit first', required=True),
         Arg('charter', OPTION, 'the charter draft: ## Questions, ## Data, ## Out of scope', required=True, meta='path'),
@@ -2674,10 +2744,12 @@ def counts_words(counts):
 class StartText:
     """The text a session is told at its start (and by `rs-track start`), made of parts, and the line the user sees.
 
-    A work session (holding a package, or the project with the planner off): what it holds, the charter, the current
-    report, the open decisions, the jobs not marked done, what changed since the report. The planning session: what
-    it is, the project's current report, the packages, the open questions and decisions of the whole project, what
-    changed since the project's report. A session that holds nothing: what to take, and the packages.
+    A work session (holding a package, or the project with the planner off): what it holds, the project's
+    description, the charter, the current report, the open decisions, the jobs not marked done, what changed since the
+    report. The planning session: what it is, the project's description, the project's current report, the packages,
+    the open questions and decisions of the whole project, what changed since the project's report. A session that
+    holds nothing: what to take, the project's description, and the packages. A session that holds the project is
+    told in one line when the project has no description yet.
     """
 
     def __init__(self, service, session, planner, role, note, limit=None):
@@ -2691,21 +2763,22 @@ class StartText:
                  % switch_words(session_switches(self.service.record, self.session))]
         if held is None:
             line, head = self.unheld()
-            parts += [head, self.note]
+            parts += [head, self.note, self.description(False)]
             if self.planner:
                 parts.append(self.packages())
         elif is_planning(s, self.session):
             line = 'Planning session.'
             report_text, since = self.report(held)
-            parts += [self.planning_head(), report_text, self.packages(), self.open_pieces('question', QUESTION_OPEN, None),
-                      self.open_pieces('decision', DECISION_OPEN, None)]
+            parts += [self.planning_head(), self.description(True), report_text, self.packages(),
+                      self.open_pieces('question', QUESTION_OPEN, None), self.open_pieces('decision', DECISION_OPEN, None)]
             parts.append(self.changes(None, since, self.room(parts)))
         else:
             piece = s.piece(held)
             what = 'the project' if piece['kind'] == PROJECT_KIND else 'package %s' % piece['name']
             line = 'Work session on %s.' % what
             report_text, since = self.report(held)
-            parts += [self.work_head(piece, what), self.note, self.charter(piece), report_text,
+            parts += [self.work_head(piece, what), self.note, self.description(piece['kind'] == PROJECT_KIND),
+                      self.charter(piece), report_text,
                       self.unreported(held, piece, since), self.open_pieces('decision', DECISION_OPEN, held), self.jobs(held)]
             parts.append(self.changes(held, since, self.room(parts)))
         return line, '\n\n'.join(p for p in parts if p) + '\n'
@@ -2746,8 +2819,9 @@ class StartText:
 
     def planning_head(self):
         return ('## This session plans\nThis session is the planning session: it holds the project. Define the task with '
-                'the user and write the packages and their charters with rs-track package add, package charter, package '
-                'done and package close. rs-track release gives the project back.')
+                'the user, record the project\'s description with rs-track project describe, and write the packages and '
+                'their charters with rs-track package add, package charter, package done and package close. rs-track '
+                'release gives the project back.')
 
     def work_head(self, piece, what):
         if piece['kind'] == PROJECT_KIND:
@@ -2758,11 +2832,19 @@ class StartText:
                 'its charter, and bring an idea outside it to the user as a suggestion. rs-track release gives it back.'
                 % (what, what))
 
+    def description(self, holds_project):
+        """The project's description, for every session; when it has none, one line that says so to a session that
+        holds the project (which records it), and nothing to another."""
+        text = project_description(self.s)
+        if text:
+            return "## The project's description\n%s" % text
+        return DESCRIBE_LINE if holds_project else None
+
     def charter(self, piece):
-        """A package's charter; the project's only when it has one (with the planner off it never has)."""
-        text = piece['data'].get('charter')
-        if not text and piece['kind'] == PROJECT_KIND:
+        """A package's charter (the project's description is a part of its own, `description`)."""
+        if piece['kind'] == PROJECT_KIND:
             return None
+        text = piece['data'].get('charter')
         return '## The charter\n%s' % (text.strip() if text else 'None was written.')
 
     def report(self, scope_id):
@@ -3752,7 +3834,8 @@ def _needed_figures(store, findings, report_id):
 
 def check_pages(store, report_id, scope_id, report_page, scope_page):
     """What the report's page and the package's (or project's) page lack, each a list of sentences, by the record as
-    it is now (inside the caller's transaction)."""
+    it is now (inside the caller's transaction). Whether the project has a description decides the project's page's
+    first section (`checks.page_problems`' `described`)."""
     piece_of = _piece_of(store)
     bullets = [(r['other']['handle'], r['other']['name'], r['other']['id']) for r in store.relations(report_id)
                if r['direction'] == 'out' and r['relation'] == 'includes']
@@ -3764,7 +3847,8 @@ def check_pages(store, report_id, scope_id, report_page, scope_page):
     return (checks.page_problems(report_page, piece_of, 'report', [b[:2] for b in bullets], 'a bullet of the report',
                                  figures=_needed_figures(store, bullets, report_id)),
             checks.page_problems(scope_page, piece_of, kind, [m[:2] for m in majors], 'a major finding of %s' % where,
-                                 questions, 'a question of %s' % where, _needed_figures(store, majors, report_id)))
+                                 questions, 'a question of %s' % where, _needed_figures(store, majors, report_id),
+                                 described=bool(project_description(store))))
 
 
 def again_text(folder, scope_kind, report_problems, scope_problems):

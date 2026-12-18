@@ -428,6 +428,9 @@ PAGE_PATH = re.compile(r'/workspace\S*')
 MARK_KINDS = ('finding', 'question', 'decision', 'package')
 # The first section of each page, by the form: the report's page, and the page of a package or of the project.
 FIRST_SECTIONS = {'report': 'Context', 'package': 'About this package', 'project': 'About this project'}
+# The section the project's page starts with while the project has no description recorded (editor-project.md): its
+# About this project is then left out. The check refuses that section on such a page and names this one.
+UNDESCRIBED_FIRST_SECTION = 'Where it stands'
 
 
 def editor_task(template, form, folder, scope_kind):
@@ -512,22 +515,31 @@ def _title_key(title):
     return ' '.join(re.sub(r'[^\w\s]', ' ', title.lower()).split())
 
 
-def page_problems(text, piece_of, page, must, must_words, questions=(), question_words='', figures=()):
+def page_problems(text, piece_of, page, must, must_words, questions=(), question_words='', figures=(), described=True):
     """What a page breaks of the rules the service checks before it keeps it, each in one sentence (an empty list
     when it breaks none). `piece_of(handle)`: None when no piece of the record has that handle, else (kind, name),
     the kind 'finding', 'figure' (a figure's file that some piece shows) or another type's word, a package's
     'package'. `page`: which page it is ('report', 'package' or 'project'), which names its first section
-    (FIRST_SECTIONS). `must`: [(handle, name)], the findings the page must mark; `must_words` names them ("a bullet of
-    the report"). `questions`: [(handle, name)], the questions whose state the page must mark; `question_words` names
-    them ("a question of package gaps"). `figures`: [(handle, name, whose)], the figures the page must place, `whose`
-    naming what shows each ("a figure of the report itself")."""
+    (FIRST_SECTIONS); `described`: for the project's page, whether the project has a description recorded, without
+    which the page must not have that section at all. `must`: [(handle, name)], the findings the page must mark;
+    `must_words` names them ("a bullet of the report"). `questions`: [(handle, name)], the questions whose state the
+    page must mark; `question_words` names them ("a question of package gaps"). `figures`: [(handle, name, whose)],
+    the figures the page must place, `whose` naming what shows each ("a figure of the report itself")."""
     out = []
     first = next((line for line in text.split('\n') if line.strip()), '')
     if not first.startswith('# '):
         out.append('the page does not start with its title, one line "# <title>"')
     sections = [t for _, t in PAGE_SECTION.findall(text)]
     want = FIRST_SECTIONS[page]
-    if not sections:
+    if page == 'project' and not described:
+        # No description of the project is recorded: the page says nothing of what the project is about.
+        if not sections:
+            out.append('the page has no section: its first section is "## %s"' % UNDESCRIBED_FIRST_SECTION)
+        elif any(_title_key(t) == _title_key(want) for t in sections):
+            out.append('the page has the section "## %s", and the project has no description recorded (the pieces say '
+                       'it has no charter): leave that section out, and start the page with "## %s"'
+                       % (want, UNDESCRIBED_FIRST_SECTION))
+    elif not sections:
         out.append('the page has no section: its first section is "## %s"' % want)
     elif _title_key(sections[0]) != _title_key(want):
         out.append('the first section of the page is "%s": its first section is "## %s"' % (sections[0], want))
