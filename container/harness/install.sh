@@ -65,6 +65,16 @@
 #     model and thinking level of the role) only when RS_HARNESS_SUBAGENTS is 1
 #     and beside RS's rules extension, ~/.local/share/pi-agent/rs/roles/<role>.md
 #       — a link to the role's part, which the extension reads for that child
+#   A doer or checker with a chosen agent (RS_HARNESS_DOER_AGENT /
+#     RS_HARNESS_CHECKER_AGENT) runs on that agent whichever one the session
+#     runs on: that agent's role file is as above, and
+#     ~/.local/bin/rs-role (rs-role.py, with the choices in it) launches the
+#     role there. Chosen claude: pi's agents/<role>.md is an external command,
+#     rs-role. Chosen pi: Claude Code has no such thing, so its
+#     agents/<role>.md is not written and an earlier one is removed, by name,
+#     and a paragraph on rs-role follows each mode's text that uses the role
+#     (rs-harness.md and the switch skill's modes/<mode>.md). With no choice,
+#     an earlier rs-role is removed, by name.
 #   either (any agent): ~/.claude/rules/rs-harness.md — the standing mode, and
 #     ~/.claude/rules/rs-tests.md — the standing test policy, written for a
 #     policy other than light whatever the mode, ~/.claude/rules/rs-style.md —
@@ -81,8 +91,8 @@
 #     the same folder through RS's rules extension (rs-rules). Mode none removes
 #     rs-harness.md, the light test policy removes rs-tests.md, the style none
 #     rs-style.md and an agent wired to neither search server rs-search.md,
-#     each that one file, by name; beside them only the surveyor and RS's own
-#     deny entries above are ever removed.
+#     each that one file, by name; beside them only the surveyor, a role file
+#     and rs-role, and RS's own deny entries above are ever removed.
 #
 # Inputs (environment; each re-checked here against the charset the host
 # validated — a value that fails is dropped with a warning, never used):
@@ -105,6 +115,10 @@
 #   RS_HARNESS_PI_DOER_THINKING       pi thinking level for doer
 #   RS_HARNESS_PI_CHECKER_MODEL       pi provider/model for checker
 #   RS_HARNESS_PI_CHECKER_THINKING    pi thinking level for checker
+#   RS_HARNESS_DOER_AGENT             the agent the doer runs on, whichever one
+#                                     the session runs on: claude or pi, one of
+#                                     RS_HARNESS_AGENTS (empty: the session's)
+#   RS_HARNESS_CHECKER_AGENT          the same for the checker
 #   RS_HARNESS_SUBAGENTS              1: also write the analyst and surveyor
 #                                     helper roles (the project's record asks
 #                                     for them), and the research rs-mode
@@ -233,7 +247,9 @@ PI_LAB_FLOOR=0.11.0
 # takes only a positive whole number of milliseconds up to 2147483647 (about
 # 24.8 days; 0 and "none" are refused) and otherwise ends a background child
 # after 30 minutes. RS has no reason to cut an analysis short, so the deadline
-# is pi's own bound, not a number of RS's.
+# is pi's own bound, not a number of RS's. A doer or checker with a chosen
+# agent is a background child of pi too, on either agent, and takes the same
+# deadline.
 PI_ANALYST_TIMEOUT_MS=2147483647
 # pi's default tools (its settings' `defaultTools` default). Naming an MCP
 # server in a child's `tools:` makes that list strict, so the analyst's list
@@ -280,7 +296,7 @@ checked() {
 # otherwise leave a frontmatter-only agent file that reads as a success. A
 # mode's own rule body, a test policy's and a writing style's, is checked when
 # it is chosen, below.
-for f in agents/doer.md agents/checker.md agents/analyst.md agents/surveyor.md skill/SKILL.md modes/LIST skill-test/SKILL.md policies/LIST \
+for f in rs-role.py agents/doer.md agents/checker.md agents/analyst.md agents/surveyor.md skill/SKILL.md modes/LIST skill-test/SKILL.md policies/LIST \
         skill-style/SKILL.md styles/LIST \
         skill-research/SKILL.md agents/source-checker.md skill-paper-check/SKILL.md skill-paper-check/bibpass.py \
         skill-roles/rs-plan.md skill-roles/rs-work.md skill-roles/shortcut.sh \
@@ -415,6 +431,20 @@ for a in $(printf '%s' "${RS_HARNESS_AGENTS:-}" | tr ',' ' '); do
     esac
 done
 
+# role_agent NAME VALUE — the agent chosen for a role when empty or one this
+# container runs, else "" plus a warning.
+role_agent() {
+    case "$HAS_CLAUDE:$HAS_PI:$2" in
+        ?:?:) ;;
+        1:?:claude|?:1:pi) printf '%s' "$2" ;;
+        ?:?:claude|?:?:pi) warn "ignoring $1: $2 is not one of this container's agents" ;;
+        *) warn "ignoring $1: not a valid value" ;;
+    esac
+}
+DOER_AGENT=$(role_agent RS_HARNESS_DOER_AGENT "${RS_HARNESS_DOER_AGENT:-}")
+CHECKER_AGENT=$(role_agent RS_HARNESS_CHECKER_AGENT "${RS_HARNESS_CHECKER_AGENT:-}")
+RS_ROLE_CMD="$HOME/.local/bin/rs-role"
+
 DOER_DESC="Implements one unit of work from a self-contained brief (shipped by RS)."
 CHECKER_DESC="Reviews a change or a plan read-only - verifies against the code, asserts defects, flags forks (shipped by RS)."
 # The search service's tools as Claude Code names those of the user-scope MCP
@@ -445,6 +475,31 @@ if [ "$TRACKING" = 1 ]; then
     SWITCH_SKILL_SRC=skill-lab/SKILL.md
 fi
 
+# remove FILE — one file of RS's, by name, when it is there.
+remove() {
+    if [ -e "$1" ] && ! rm -f "$1"; then
+        warn "could not remove $1"
+        FAILED=1
+    fi
+}
+
+# mode_text FILE — a staged mode's rule body; after it, when the mode uses a
+# role that runs on pi beside Claude Code, how a Claude Code session launches
+# it. What a mode uses is its subagents line (MIRROR of
+# rscore.harness_subagents_line), which every staged mode's text carries.
+mode_text() {
+    cat "$1"
+    [ "$HAS_CLAUDE" = 1 ] || return 0
+    MT_USES=$(grep "^This mode's subagents: " "$1")
+    MT_ROLES=
+    for role in doer checker; do
+        case "$role:$DOER_AGENT:$CHECKER_AGENT" in doer:pi:*|checker:*:pi) ;; *) continue ;; esac
+        case "$MT_USES" in *"\`$role\`"*) MT_ROLES="$MT_ROLES${MT_ROLES:+ and }\`$role\`" ;; esac
+    done
+    [ -n "$MT_ROLES" ] || return 0
+    printf '%s\n' '' "**Launching $MT_ROLES: on pi.** The user chose pi for this, whichever agent this session runs on. In pi, launch the subagent as always. In Claude Code there is no subagent of that name: write the brief to a file and run \`rs-role <role> <file>\` as a background command; what it prints is the report. A role launched this way cannot be sent a follow-up message, so a fix goes in a fresh launch. If the command fails, tell the user the error it printed, and do not replace the role with another agent."
+}
+
 # skill DIR — the mode-switch skill (named rs-mode; its folder keeps the name
 # harness, so nothing is ever removed) with its own copy of every staged mode's
 # rule body. A researcher project's rs-mode is the research one: it
@@ -458,7 +513,7 @@ skill() {
     put "$1/SKILL.md" < "$SRC/$SKILL_SRC" || FAILED=1
     for m in "$SRC"/modes/*.md; do
         [ -r "$m" ] || continue
-        put "$1/modes/${m##*/}" < "$m" || FAILED=1
+        mode_text "$m" | put "$1/modes/${m##*/}" || FAILED=1
     done
 }
 
@@ -602,6 +657,20 @@ lean_lines() {
         '  - rs-project-instructions' '  - rs-workspace-instructions'
 }
 
+# pi_external ROLE DESC — pi's agent file of a role that runs on Claude Code:
+# an external command, rs-role, which gets the brief on stdin and prints the
+# report. The file has no text of its own, since pi would put it before the
+# brief. pi runs such a command in the background only. `acceptanceRole:
+# read-only`, for the doer too, only keeps pi from adding its own report form
+# to the brief; it takes no right away.
+pi_external() {
+    printf '%s\n' '---' "name: $1" "description: $2" 'runner:' '  type: external-cli' \
+        "  command: \"$RS_ROLE_CMD\"" "  args: [\"$1\", \"-\"]" '  promptDelivery: stdin' \
+        'async: true' "timeoutMs: $PI_ANALYST_TIMEOUT_MS" 'acceptanceRole: read-only' \
+        'systemPromptMode: replace' 'inheritProjectContext: false' 'inheritSkills: false' '---' \
+        | put "$PI_DIR/agents/$1.md" || FAILED=1
+}
+
 if [ "$HAS_CLAUDE" = 1 ]; then
     # The deployed Claude Code's version, from its launcher (a link whose
     # target ends versions/<version>). No launcher: the agent is not deployed
@@ -642,19 +711,27 @@ if [ "$HAS_CLAUDE" = 1 ]; then
             FAILED=1
         fi
     fi
-    {
-        printf '%s\n' '---' 'name: doer' "description: $DOER_DESC" "model: \"${DOER_MODEL:-inherit}\""
-        lean_lines doer
-        printf '%s\n' '---' ''
-        cat "$SRC/agents/doer.md"
-    } | put "$HOME/.claude/agents/doer.md" || FAILED=1
-    {
-        printf '%s\n' '---' 'name: checker' "description: $CHECKER_DESC" "model: \"${CHECKER_MODEL:-inherit}\"" \
-            'tools: Read, Grep, Glob'
-        lean_lines checker
-        printf '%s\n' '---' ''
-        cat "$SRC/agents/checker.md"
-    } | put "$HOME/.claude/agents/checker.md" || FAILED=1
+    if [ "$DOER_AGENT" = pi ]; then
+        remove "$HOME/.claude/agents/doer.md"
+    else
+        {
+            printf '%s\n' '---' 'name: doer' "description: $DOER_DESC" "model: \"${DOER_MODEL:-inherit}\""
+            lean_lines doer
+            printf '%s\n' '---' ''
+            cat "$SRC/agents/doer.md"
+        } | put "$HOME/.claude/agents/doer.md" || FAILED=1
+    fi
+    if [ "$CHECKER_AGENT" = pi ]; then
+        remove "$HOME/.claude/agents/checker.md"
+    else
+        {
+            printf '%s\n' '---' 'name: checker' "description: $CHECKER_DESC" "model: \"${CHECKER_MODEL:-inherit}\"" \
+                'tools: Read, Grep, Glob'
+            lean_lines checker
+            printf '%s\n' '---' ''
+            cat "$SRC/agents/checker.md"
+        } | put "$HOME/.claude/agents/checker.md" || FAILED=1
+    fi
     if [ "$SUBAGENTS" = 1 ]; then
         # The analyst keeps every tool of the session (the project's MCP
         # servers included, which a fixed list would drop) except the one
@@ -731,21 +808,31 @@ if [ "$HAS_PI" = 1 ]; then
         "~") PI_DIR=$HOME ;;
         "~/"*) PI_DIR=$HOME/${PI_DIR#\~/} ;;
     esac
-    {
-        printf '%s\n' '---' 'name: doer' "description: $DOER_DESC" 'inheritProjectContext: true' 'acceptanceRole: writer'
-        [ -z "$PI_DOER_MODEL" ] || printf '%s\n' "model: \"$PI_DOER_MODEL\""
-        [ -z "$PI_DOER_THINKING" ] || printf '%s\n' "thinking: \"$PI_DOER_THINKING\""
-        printf '%s\n' '---' ''
-        cat "$SRC/agents/doer.md"
-    } | put "$PI_DIR/agents/doer.md" || FAILED=1
-    {
-        printf '%s\n' '---' 'name: checker' "description: $CHECKER_DESC" 'tools: read, grep, find, ls' \
-            'inheritProjectContext: true' 'acceptanceRole: read-only'
-        [ -z "$PI_CHECKER_MODEL" ] || printf '%s\n' "model: \"$PI_CHECKER_MODEL\""
-        [ -z "$PI_CHECKER_THINKING" ] || printf '%s\n' "thinking: \"$PI_CHECKER_THINKING\""
-        printf '%s\n' '---' ''
-        cat "$SRC/agents/checker.md"
-    } | put "$PI_DIR/agents/checker.md" || FAILED=1
+    if [ "$DOER_AGENT" = claude ]; then
+        pi_external doer "$DOER_DESC"
+    else
+        {
+            printf '%s\n' '---' 'name: doer' "description: $DOER_DESC" 'inheritProjectContext: true' 'acceptanceRole: writer'
+            [ -z "$PI_DOER_MODEL" ] || printf '%s\n' "model: \"$PI_DOER_MODEL\""
+            [ -z "$PI_DOER_THINKING" ] || printf '%s\n' "thinking: \"$PI_DOER_THINKING\""
+            [ -z "$DOER_AGENT" ] || printf '%s\n' "timeoutMs: $PI_ANALYST_TIMEOUT_MS"
+            printf '%s\n' '---' ''
+            cat "$SRC/agents/doer.md"
+        } | put "$PI_DIR/agents/doer.md" || FAILED=1
+    fi
+    if [ "$CHECKER_AGENT" = claude ]; then
+        pi_external checker "$CHECKER_DESC"
+    else
+        {
+            printf '%s\n' '---' 'name: checker' "description: $CHECKER_DESC" 'tools: read, grep, find, ls' \
+                'inheritProjectContext: true' 'acceptanceRole: read-only'
+            [ -z "$PI_CHECKER_MODEL" ] || printf '%s\n' "model: \"$PI_CHECKER_MODEL\""
+            [ -z "$PI_CHECKER_THINKING" ] || printf '%s\n' "thinking: \"$PI_CHECKER_THINKING\""
+            [ -z "$CHECKER_AGENT" ] || printf '%s\n' "timeoutMs: $PI_ANALYST_TIMEOUT_MS"
+            printf '%s\n' '---' ''
+            cat "$SRC/agents/checker.md"
+        } | put "$PI_DIR/agents/checker.md" || FAILED=1
+    fi
     if [ "$SUBAGENTS" = 1 ]; then
         # The analyst runs in the background by default, with pi's longest
         # deadline; it names the project's MCP servers, with pi's default
@@ -809,6 +896,17 @@ if [ "$HAS_PI" = 1 ]; then
 fi
 
 if [ "$HAS_CLAUDE" = 1 ] || [ "$HAS_PI" = 1 ]; then
+    if [ -n "$DOER_AGENT$CHECKER_AGENT" ]; then
+        {
+            printf '%s\n' '#!/usr/bin/env -S python3 -I' \
+                '# rs-role — written by RS (its harness installer); rewritten at every RS start and settings change.' \
+                "ROLE_AGENTS = {\"doer\": \"$DOER_AGENT\", \"checker\": \"$CHECKER_AGENT\"}" \
+                "ROLE_CLAUDE_MODELS = {\"doer\": \"$DOER_MODEL\", \"checker\": \"$CHECKER_MODEL\"}"
+            cat "$SRC/rs-role.py"
+        } | put "$RS_ROLE_CMD" 755 || FAILED=1
+    else
+        remove "$RS_ROLE_CMD"
+    fi
     # The header's list of modes, as the host joined it (one line).
     MODE_LIST=$(head -n 1 "$SRC/modes/LIST")
     RULE="$HOME/.claude/rules/rs-harness.md"
@@ -822,7 +920,7 @@ if [ "$HAS_CLAUDE" = 1 ] || [ "$HAS_PI" = 1 ]; then
             printf '%s\n' "# Working mode: $MODE (set by RS for this project)" '' \
                 'This sets how the session that talks with the user works. If you were launched as a subagent - `doer`, `checker` or any other child agent - ignore this file and do the task in your brief.' '' \
                 "Where the project's own instructions prescribe a different way of working, the project's instructions win. When such a difference decides something in the work in front of you and the project's instructions do not record the user's ruling on that difference, raise it with the user as a question; until they answer, do everything that does not depend on it and hold the part that does. The user can switch this session's mode with the \`rs-mode\` skill: \`/rs-mode <mode>\` in Claude Code, \`/skill:rs-mode <mode>\` in pi ($MODE_LIST)." ''
-            cat "$SRC/modes/$MODE.md"
+            mode_text "$SRC/modes/$MODE.md"
         } | put "$RULE" || FAILED=1
     fi
     # The test policy's rule, whatever the mode: light removes that one file,

@@ -11794,7 +11794,7 @@ def _harness_old_warnings(stdout: "str | None", where: str) -> list[str]:
 # stray). The rest of the suite is generated from the catalog by
 # harness_suite_files(); the installer checks the names it needs before it
 # writes anything.
-HARNESS_FILES = ("install.sh", "agents/doer.md", "agents/checker.md",
+HARNESS_FILES = ("install.sh", "rs-role.py", "agents/doer.md", "agents/checker.md",
                  "agents/analyst.md", "agents/surveyor.md",
                  "agents/source-checker.md", "skill-paper-check/SKILL.md",
                  "skill-paper-check/bibpass.py",
