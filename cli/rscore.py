@@ -5952,9 +5952,9 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         chosen = {k: getattr(req, f) for k, f in RESEARCH_SWITCH_FIELDS.items()
                   if getattr(req, f)}
         if chosen:
-            defaults = research_kind_defaults(req.research_tracking)
+            kind_defaults = research_kind_defaults(req.research_tracking)
             marker[RESEARCH_SWITCHES_KEY] = {
-                **{k: defaults[k]
+                **{k: kind_defaults[k]
                    for k in research_kind_session_switches(req.research_tracking)},
                 **chosen}
     if req.research_companion:
