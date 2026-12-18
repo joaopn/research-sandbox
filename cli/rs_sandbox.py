@@ -25,6 +25,8 @@ out to the ``docker`` CLI (static-IP pinning is awkward through docker-py).
 from __future__ import annotations
 
 import argparse
+import contextlib
+import datetime
 import json
 import errno
 import os
@@ -2741,7 +2743,8 @@ def _write_box_model_now(cname: str, ops: list[str]) -> str:
 # STATUS_BAR_FILES' names, STATUS_BAR_AGENTS and STATUS_BAR_SCRIPT — pinned.
 # ---------------------------------------------------------------------------
 BOX_STATUS_BAR_DIR = "/usr/local/lib/rs"
-BOX_STATUS_BAR_FILES = ("rs-statusbar.py", "rs-statusbar.ts", "rs-activity.py", "rs-activity.ts")
+BOX_STATUS_BAR_FILES = ("rs-statusbar.py", "rs-statusbar.ts", "rs-activity.py", "rs-activity.ts",
+                        "rs-usage-prices.json", "rs-usage.py")
 BOX_STATUS_BAR_AGENTS = ("claude", "pi")
 BOX_STATUS_BAR_STATES = ("on", "off", "own", "absent", "failed")
 BOX_STATUS_BAR_SCRIPT = 'op="$1"; shift\ncs="$HOME/.claude/settings.json"; pd="$HOME/.local/share/pi-agent/agent"\npf="$pd/extensions/rs-statusbar.ts"\nfor a in "$@"; do\nif [ "$a" = claude ]; then\n  [ -f "$cs" ] || { echo claude=absent; continue; }\n  if [ "$op" = on ] || [ "$op" = off ]; then\n    if [ "$(wc -c < "$cs")" -le 1048576 ] && jq --arg op "$op" --arg cmd /usr/local/lib/rs/rs-statusbar.py --argjson ri 30 \'if $op == "on" then (if has("statusLine") then . else .statusLine = {"type": "command", "command": $cmd, "refreshInterval": $ri} end) elif $op == "off" then (if (.statusLine | type) == "object" and .statusLine.command == $cmd then del(.statusLine) else . end) else . end\' "$cs" > "$cs.rs-tmp" && [ -s "$cs.rs-tmp" ] && mv "$cs.rs-tmp" "$cs"; then :; else rm -f "$cs.rs-tmp"; echo claude=failed; continue; fi\n  fi\n  s=$(head -c 1048576 "$cs" | jq -r --arg cmd /usr/local/lib/rs/rs-statusbar.py \'if (.statusLine | type) == "object" and .statusLine.command == $cmd then "on" elif has("statusLine") then "own" else "off" end\' 2>/dev/null) || s=failed\n  echo "claude=${s:-failed}"\nelif [ "$a" = pi ]; then\n  [ -f "$pd/settings.json" ] || { echo pi=absent; continue; }\n  w=no\n  if [ "$op" = on ]; then w=yes; fi\n  if [ "$op" = refresh ] && [ -f "$pf" ] && [ ! -L "$pf" ]; then w=yes; fi\n  if [ "$w" = yes ]; then\n    if rm -f "$pf.rs-tmp" && mkdir -p "$pd/extensions" && cp /usr/local/lib/rs/rs-statusbar.ts "$pf.rs-tmp" && mv -f "$pf.rs-tmp" "$pf"; then :; else rm -f "$pf.rs-tmp"; echo pi=failed; continue; fi\n  fi\n  if [ "$op" = off ] && { [ -e "$pf" ] || [ -L "$pf" ]; }; then\n    rm -f "$pf" || { echo pi=failed; continue; }\n  fi\n  if [ -f "$pf" ]; then echo pi=on; else echo pi=off; fi\nfi\ndone\n'
@@ -2780,7 +2783,7 @@ def _parse_box_status_bar(out: str, agents: "list[str]") -> dict:
 # ACTIVITY_SCRIPT (pinned).
 BOX_ACTIVITY_SCRIPT = 'op="$1"; shift\ncs="$HOME/.claude/settings.json"; pd="$HOME/.local/share/pi-agent/agent"\npf="$pd/extensions/rs-activity.ts"\nfor a in "$@"; do\nif [ "$a" = claude ]; then\n  [ -f "$cs" ] || { echo claude=absent; continue; }\n  if [ "$op" = on ]; then\n    if [ "$(wc -c < "$cs")" -le 1048576 ] && jq --arg cmd "/usr/local/lib/rs/rs-activity.py hook" --arg audit /usr/local/lib/rs/rs-audit-stop --arg wrap "sh -c \'[ -x /usr/local/lib/rs/rs-activity.py ] && exec /usr/local/lib/rs/rs-activity.py stop-audit || exec /usr/local/lib/rs/rs-audit-stop\'" --arg evs "SessionStart UserPromptSubmit Stop StopFailure SubagentStart SubagentStop SessionEnd" \'def has_cmd($c): any(.[]?; (.hooks // []) | any(.[]?; .command == $c)); .hooks = (if .hooks == null then {} elif (.hooks | type) == "object" then .hooks else error("hooks is not an object") end) | reduce ($evs | split(" ")[]) as $e (.; .hooks[$e] = (if .hooks[$e] == null then [] elif (.hooks[$e] | type) == "array" then .hooks[$e] else error("a hook event is not a list") end) | if $e == "Stop" and (.hooks.Stop | has_cmd($audit) or has_cmd($wrap)) then .hooks.Stop |= (map(if (.hooks | type) == "array" then .hooks |= map(if .command == $audit then .command = $wrap else . end) else . end) | map(if (.hooks | type) == "array" and any(.hooks[]; .command == $cmd) then .hooks |= map(select(.command != $cmd)) else . end) | map(select(.hooks != []))) elif (.hooks[$e] | has_cmd($cmd)) then . else .hooks[$e] += [{"hooks": [{"type": "command", "command": $cmd}]}] end)\' "$cs" > "$cs.rs-tmp" && [ -s "$cs.rs-tmp" ] && mv "$cs.rs-tmp" "$cs"; then :; else rm -f "$cs.rs-tmp"; echo claude=failed; continue; fi\n  fi\n  if [ "$(wc -c < "$cs")" -le 1048576 ] && k=$(jq \'has("cleanupPeriodDays")\' "$cs") && { [ "$k" = true ] || { jq \'.cleanupPeriodDays = 36500\' "$cs" > "$cs.rs-tmp" && [ -s "$cs.rs-tmp" ] && mv "$cs.rs-tmp" "$cs"; }; }; then :; else rm -f "$cs.rs-tmp"; echo claude=failed; continue; fi\n  s=$(head -c 1048576 "$cs" | jq -r --arg cmd "/usr/local/lib/rs/rs-activity.py hook" --arg audit /usr/local/lib/rs/rs-audit-stop --arg wrap "sh -c \'[ -x /usr/local/lib/rs/rs-activity.py ] && exec /usr/local/lib/rs/rs-activity.py stop-audit || exec /usr/local/lib/rs/rs-audit-stop\'" --arg evs "SessionStart UserPromptSubmit Stop StopFailure SubagentStart SubagentStop SessionEnd" \'def has_cmd($c): any(.[]?; (.hooks // []) | any(.[]?; .command == $c)); [($evs | split(" ")[]) as $e | ((if (.hooks | type) == "object" then .hooks[$e] else null end) // []) | if type == "array" then (has_cmd($cmd) or ($e == "Stop" and has_cmd($wrap))) else false end] | if all then "on" else "off" end\' 2>/dev/null) || s=failed\n  echo "claude=${s:-failed}"\nelif [ "$a" = pi ]; then\n  [ -f "$pd/settings.json" ] || { echo pi=absent; continue; }\n  w=no\n  if [ "$op" = on ]; then w=yes; fi\n  if [ "$op" = refresh ] && [ -f "$pf" ] && [ ! -L "$pf" ]; then w=yes; fi\n  if [ "$w" = yes ]; then\n    if rm -f "$pf.rs-tmp" && mkdir -p "$pd/extensions" && cp /usr/local/lib/rs/rs-activity.ts "$pf.rs-tmp" && mv -f "$pf.rs-tmp" "$pf"; then :; else rm -f "$pf.rs-tmp"; echo pi=failed; continue; fi\n  fi\n  if [ -f "$pf" ]; then echo pi=on; else echo pi=off; fi\nfi\ndone\nif [ -x /usr/local/lib/rs/rs-activity.py ]; then /usr/local/lib/rs/rs-activity.py reset >/dev/null 2>&1; fi\n:\n'
 def _stage_box_status_bar(cname: str) -> bool:
-    """Copy the two files from this project container into a running box, as
+    """Copy the files from this project container into a running box, as
     root at the same path. False when they are not here (a project not
     started since RS gained the status bar) or the copy failed."""
     for n in BOX_STATUS_BAR_FILES:
@@ -4884,12 +4887,149 @@ def cmd_agents(args: argparse.Namespace) -> None:
     print(json.dumps(rows))
 
 
+# What a removed box's agents used, kept for the project (the box's own
+# usage.json, written by rs-usage.py, goes with its folder): the same shape,
+# summed over every box removed so far.
+USAGE_DIR = ".rs"
+USAGE_FILE = "usage.json"
+USAGE_REMOVED_FILE = "usage-removed.json"
+USAGE_VERSION = 1                # rs-usage.py SUMMARY_VERSION
+USAGE_AGENTS = ("claude", "pi")
+USAGE_DAYS = 30                  # rs-usage.py DAYS: older days are only in the totals
+USAGE_COUNTS = ("input", "output", "cache_write", "cache_read", "unpriced")
+# A model takes about 4 KB (30 days of sums), so this holds some 250 models; a
+# larger file is not one rs-usage.py wrote.
+USAGE_MAX_BYTES = 1024 * 1024
+USAGE_MAX_NUMBER = 2 ** 53       # rs-usage.py MAX_COUNT
+_USAGE_DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _usage_dir(*parts: str) -> int:
+    """A folder under /workspace, opened one name at a time, never through a link."""
+    fd = os.open(WORKSPACE, os.O_RDONLY | os.O_DIRECTORY)
+    for part in parts:
+        try:
+            sub = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = sub
+    return fd
+
+
+def _usage_sums(c: object) -> dict:
+    if not isinstance(c, dict):
+        raise ValueError("its sums are not in the expected form")
+    for k in (*USAGE_COUNTS, "usd"):
+        v = c.get(k)
+        if (type(v) is not int and (k != "usd" or type(v) is not float)
+                or not 0 <= v <= USAGE_MAX_NUMBER):
+            raise ValueError("it holds a number that is not a sum")
+    return {k: c[k] for k in (*USAGE_COUNTS, "usd")}
+
+
+def _read_usage(dfd: int, fname: str) -> dict:
+    """A usage file an agent could have written: a regular file only, bounded,
+    every field checked. FileNotFoundError when there is none."""
+    fd = os.open(fname, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("it is not a regular file")
+        raw = fh.read(USAGE_MAX_BYTES + 1)
+    if len(raw) > USAGE_MAX_BYTES:
+        raise ValueError("it is too large")
+    data = json.loads(raw)
+    agents = data.get("agents") if isinstance(data, dict) else None
+    if (not isinstance(agents, dict) or type(data.get("version")) is not int
+            or data["version"] != USAGE_VERSION):
+        raise ValueError("it is not in the expected form")
+    since = data.get("since")
+    out: dict = {"since": None if since is None else _usage_day(since), "agents": {}}
+    for agent in USAGE_AGENTS:
+        models = agents.get(agent, {})
+        if not isinstance(models, dict):
+            raise ValueError("it is not in the expected form")
+        out["agents"][agent] = {}
+        for model, m in models.items():
+            if not model.isprintable() or not isinstance(m, dict) \
+                    or not isinstance(m.get("days"), dict):
+                raise ValueError("it is not in the expected form")
+            out["agents"][agent][model] = {
+                "total": _usage_sums(m.get("total")),
+                "days": {_usage_day(d): _usage_sums(c) for d, c in m["days"].items()}}
+    return out
+
+
+def _usage_day(v: object) -> str:
+    if not isinstance(v, str) or not _USAGE_DAY_RE.fullmatch(v):
+        raise ValueError("it holds a day that is not a date")
+    datetime.date.fromisoformat(v)
+    return v
+
+
+def _keep_removed_usage(name: str) -> None:
+    """Before a box's folder is deleted (its container is gone): add its usage
+    to the project's usage-removed.json, then unlink the box's file, so a
+    folder that survives the delete is not counted twice. A box without the
+    file adds nothing; a failure warns and never stops the removal."""
+    try:
+        box = _usage_dir("boxes", name, USAGE_DIR)
+        try:
+            _add_removed_usage(_read_usage(box, USAGE_FILE))
+            os.unlink(USAGE_FILE, dir_fd=box)
+        finally:
+            os.close(box)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, RecursionError) as e:
+        print(f"warning: the usage of box {name!r} could not be kept for the project: {e}",
+              file=sys.stderr)
+
+
+def _add_removed_usage(gone: dict) -> None:
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(WORKSPACE / USAGE_DIR)
+    dfd = _usage_dir(USAGE_DIR)
+    try:
+        try:
+            kept = _read_usage(dfd, USAGE_REMOVED_FILE)
+        except FileNotFoundError:
+            kept = {"since": None, "agents": {a: {} for a in USAGE_AGENTS}}
+        now = datetime.datetime.now(datetime.timezone.utc)
+        first = (now.date() - datetime.timedelta(days=USAGE_DAYS - 1)).isoformat()
+        zero = {k: 0 for k in (*USAGE_COUNTS, "usd")}
+        for agent, models in gone["agents"].items():
+            for model, m in models.items():
+                to = kept["agents"][agent].setdefault(model, {"total": dict(zero), "days": {}})
+                for c, more in [(to["total"], m["total"]),
+                                *((to["days"].setdefault(d, dict(zero)), c)
+                                  for d, c in m["days"].items())]:
+                    for k, v in more.items():
+                        c[k] += v
+        for models in kept["agents"].values():
+            for m in models.values():
+                m["days"] = {d: c for d, c in m["days"].items() if d >= first}
+        text = json.dumps({
+            "version": USAGE_VERSION,
+            "since": min(filter(None, (kept["since"], gone["since"])), default=None),
+            "updated": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "agents": kept["agents"]})
+        tmp = f".{USAGE_REMOVED_FILE}.tmp"
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp, dir_fd=dfd)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=dfd)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.rename(tmp, USAGE_REMOVED_FILE, src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
 def cmd_discard(args: argparse.Namespace) -> None:
     """Remove a box: its container, its dev bridge, its registry entry and —
     unless --keep-workspace — its workspace boxes/<name>/, which is deleted
     only when it is provably the box's own folder (_remove_own_folder; a
-    project whose boxes/ folder is itself a link deletes nothing). A workspace
-    left in place does not fail the discard (the host's box cleanup must still
+    project whose boxes/ folder is itself a link deletes nothing); what the
+    box's agents used is kept for the project first (_keep_removed_usage). A
+    workspace left in place does not fail the discard (the host's box cleanup must still
     run): the outcome is JSON on stdout, {"name", "workspace": "kept" |
     "removed" | "partial" | "link-removed" | "refused", "mailbox_kept",
     "warnings": [{"kind": "workspace", "reason": …}]}, plus a human line on
@@ -4928,8 +5068,11 @@ def cmd_discard(args: argparse.Namespace) -> None:
         boxes = WORKSPACE / "boxes"
         # The parent check lives here, not in the mirrored helper: a boxes/
         # that is a link would point every box's folder somewhere else.
-        reason = ("parent-link" if os.path.islink(boxes)
-                  else _remove_own_folder(boxes, args.name))
+        if os.path.islink(boxes):
+            reason = "parent-link"
+        else:
+            _keep_removed_usage(args.name)
+            reason = _remove_own_folder(boxes, args.name)
         # A delete that removed only part of the folder (files created as
         # root inside the box, a folder that is not writable) is reported,
         # never read as removed: the same read-only walk destroy runs.

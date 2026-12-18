@@ -20427,7 +20427,9 @@ STATUS_BAR_PI = f"{STATUS_BAR_DIR}/rs-statusbar.ts"
 # (file, mode): the Claude script is the command Claude runs; pi reads its file.
 STATUS_BAR_FILES = (("rs-statusbar.py", 0o755), ("rs-statusbar.ts", 0o644),
                     # the activity recorder travels with the status bar (#560)
-                    ("rs-activity.py", 0o755), ("rs-activity.ts", 0o644))
+                    ("rs-activity.py", 0o755), ("rs-activity.ts", 0o644),
+                    # and the usage tally the recorder starts, after its prices
+                    ("rs-usage-prices.json", 0o644), ("rs-usage.py", 0o755))
 STATUS_BAR_AGENTS = ("claude", "pi")
 # Claude Code reruns the command on its own events; the refresh keeps the cache
 # countdown moving while the agent is idle. The countdown shows whole minutes,
@@ -20506,7 +20508,7 @@ STATUS_BAR_HOME_NOT_READY = (
 
 
 def _stage_status_bar(container: str) -> bool:
-    """Put the two files at STATUS_BAR_DIR in a RUNNING container, as root,
+    """Put the files at STATUS_BAR_DIR in a RUNNING container, as root,
     each through a temp name and a rename (replacing what an earlier start
     staged). False on any failure; never raises."""
     for name, mode in STATUS_BAR_FILES:

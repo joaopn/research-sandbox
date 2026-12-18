@@ -7,7 +7,8 @@
 // webui's sidebar (sessions working, sessions waiting, subagents running).
 //
 // - Only an interactive session counts: a pi without a UI (`pi -p`, a
-//   background subagent's runner) and any pi-subagents child do nothing.
+//   background subagent's runner) only says when it ends, for the usage tally
+//   the recorder starts, and any pi-subagents child does nothing.
 // - Every count is kept by the session that launched the work: a foreground
 //   `subagent` tool call counts while it runs (one per task when it lists
 //   `tasks`), a background run from its `subagent:async-started` to its
@@ -123,7 +124,10 @@ export default function (pi: any) {
 	pi.on("tool_execution_start", (e: any) => guard(() => toolStart(e)));
 	pi.on("tool_execution_end", (e: any) => guard(() => toolEnd(e)));
 	pi.on("session_shutdown", () => {
-		if (!on) return;
+		if (!on) {
+			runRecorderNow(["headless_end", {}]);
+			return;
+		}
 		on = false;
 		q.close();                 // nothing queued may land after the drop
 		runRecorderNow(["session_shutdown", {}]);

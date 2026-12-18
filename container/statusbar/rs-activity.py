@@ -15,7 +15,12 @@ Called by:
 - pi, through rs-activity.ts (`rs-activity.py pi <event> <pid>`, a small JSON
   payload on stdin);
 - RS at every start of the container (`rs-activity.py reset`);
-- itself, as one watcher per live agent process (`rs-activity.py watch <key>`).
+- itself, as one watcher per live agent process (`rs-activity.py watch <key>`),
+  and as one wait for the end of a headless one (`rs-activity.py headless <key>`).
+
+It also starts the usage tally (rs-usage.py, beside this file), detached: at a
+turn's and a session's end, headless runs included, when an agent process
+exits, and at a container start.
 
 One record per agent PROCESS lives in a folder under /dev/shm (fresh at every
 container start), keyed by the process id plus its start time, so a reused id
@@ -61,6 +66,10 @@ SESSION_SOURCES = ("startup", "clear", "resume")
 ENDED = "ended"                  # a session ended in a process still finishing
 COUNTED = ("working", "waiting")  # the states a watcher is kept for
 WATCH_OP = "watch"
+HEADLESS_OP = "headless"
+TALLY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rs-usage.py")
+TURN_ENDS = ("Stop", "StopFailure")
+PI_ENDS = ("agent_end", "session_shutdown", "headless_end")
 # A record's name: p-<pid>-<start time>.json (ASCII digits only).
 KEY_RE = re.compile(r"p-([0-9]+)-([0-9]+)\.json")
 WATCH_RE = re.compile(r"([0-9]+)-([0-9]+)")
@@ -315,6 +324,21 @@ def _watcher_alive(ident, key: str) -> bool:
     return any(argv[i:i + 2] == want for i in range(len(argv) - 1))
 
 
+def _detached(*argv: str) -> "subprocess.Popen":
+    return subprocess.Popen(
+        [sys.executable, *argv], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+
+
+def start_tally() -> None:
+    """The usage tally, never waited for; a failed start means the next one
+    reads this one's lines too."""
+    try:
+        _detached(TALLY)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
 def ensure_watcher(state: State, key: str) -> None:
     """Under the lock, after an event: a working or waiting record of a live
     process gets a watcher unless its recorded one still runs. Spawned fully
@@ -327,10 +351,7 @@ def ensure_watcher(state: State, key: str) -> None:
     if _watcher_alive(rec.get("watch"), key):
         return
     try:
-        proc = subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), WATCH_OP, key],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+        proc = _detached(os.path.abspath(__file__), WATCH_OP, key)
     except (OSError, ValueError, subprocess.SubprocessError):
         return
     st = start_time(proc.pid)
@@ -354,18 +375,33 @@ def _pidfd_open(pid: int) -> int:
 
 def cmd_watch(key: str) -> None:
     """Wait for the key's process to exit, then rewrite the summary (which
-    drops its record). No lock is held while waiting. A process already gone
-    (or its pid reused) is not waited for; a kernel that refuses pidfds ends
-    the watch at once (the record is then dropped at the next event)."""
+    drops its record) and start the tally."""
+    if wait_exit(key):
+        start_tally()
+        with_state(lambda s: None)
+
+
+def cmd_headless(key: str) -> None:
+    """A headless run ended: the tally once its process is gone, its log then
+    complete. It has no record and the counts are not touched."""
+    if wait_exit(key):
+        start_tally()
+
+
+def wait_exit(key: str) -> bool:
+    """Wait for the key's process to exit. No lock is held while waiting. A
+    process already gone (or its pid reused) is not waited for; a kernel that
+    refuses pidfds ends the wait at once, with False (a watched record is then
+    dropped at the next event)."""
     parts = _key_parts(key)
     if not parts:
-        return
+        return False
     pid, st = parts
     try:
         fd = _pidfd_open(pid)
     except OSError as e:
         if e.errno != errno.ESRCH:
-            return
+            return False
         fd = -1                                   # already gone
     if fd >= 0:
         try:
@@ -377,7 +413,7 @@ def cmd_watch(key: str) -> None:
                     pass
         finally:
             os.close(fd)
-    with_state(lambda s: None)
+    return True
 
 
 # -- events -----------------------------------------------------------------
@@ -609,9 +645,19 @@ def with_state(fn, key: "str | None" = None) -> None:
 
 
 def cmd_hook(raw: bytes) -> None:
-    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-"):
-        return                                  # a headless run is never counted
     data = _load(raw)
+    ev = data.get("hook_event_name")
+    if ev in TURN_ENDS:
+        start_tally()
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-"):
+        # a headless run is never counted, and no watcher waits for its exit
+        if ev == "SessionEnd":
+            key = record_key(agent_pid_from_hook())
+            if key:
+                _detached(os.path.abspath(__file__), HEADLESS_OP, key)
+        return
+    if ev == "SessionEnd":
+        start_tally()
     pid = agent_pid_from_hook()
     key = record_key(pid) if pid else None
     if not key:
@@ -643,6 +689,10 @@ def cmd_stop_audit(raw: bytes) -> int:
 
 
 def cmd_pi(ev: str, pid_s: str, raw: bytes) -> None:
+    if ev in PI_ENDS:
+        start_tally()
+    if ev == "headless_end":
+        return                                  # a pi without a UI is never counted
     try:
         pid = int(pid_s)
     except ValueError:
@@ -657,7 +707,7 @@ def cmd_pi(ev: str, pid_s: str, raw: bytes) -> None:
 def main(argv: "list[str]") -> int:
     op = argv[1] if len(argv) > 1 else ""
     try:
-        raw = b"" if op in ("reset", WATCH_OP) else sys.stdin.buffer.read()
+        raw = b"" if op in ("reset", WATCH_OP, HEADLESS_OP) else sys.stdin.buffer.read()
     except Exception:
         raw = b""
     if op == "stop-audit":
@@ -668,9 +718,12 @@ def main(argv: "list[str]") -> int:
         elif op == "pi" and len(argv) == 4:
             cmd_pi(argv[2], argv[3], raw)
         elif op == "reset":
+            start_tally()
             with_state(lambda s: None)
         elif op == WATCH_OP and len(argv) == 3:
             cmd_watch(argv[2])
+        elif op == HEADLESS_OP and len(argv) == 3:
+            cmd_headless(argv[2])
     except Exception:
         pass
     return 0

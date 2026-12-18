@@ -1,0 +1,21 @@
+{
+  "about": "Anthropic's list prices for the calls in Claude Code's logs, read by rs-usage.py. Dollars per million tokens; web_search is dollars per request. A model id matches exactly, or followed by a date or a [suffix]. fast: how many times the price a fast-mode call costs (a model without it has no fast price here). above: the prices of a request whose whole prompt is larger than prompt_tokens.",
+  "web_search": 0.01,
+  "models": {
+    "claude-fable-5-2": {"input": 8, "cache_write_5m": 10, "cache_write_1h": 16, "cache_read": 0.20, "output": 40, "fast": 2},
+    "claude-fable-5-1": {"input": 10, "cache_write_5m": 12.5, "cache_write_1h": 20, "cache_read": 0.25, "output": 50},
+    "claude-fable-5": {"input": 10, "cache_write_5m": 12.5, "cache_write_1h": 20, "cache_read": 1, "output": 50},
+    "claude-opus-5-5": {"input": 4, "cache_write_5m": 5, "cache_write_1h": 8, "cache_read": 0.20, "output": 20, "fast": 2},
+    "claude-opus-5": {"input": 5, "cache_write_5m": 6.25, "cache_write_1h": 10, "cache_read": 0.50, "output": 25, "fast": 2},
+    "claude-opus-4-8": {"input": 5, "cache_write_5m": 6.25, "cache_write_1h": 10, "cache_read": 0.50, "output": 25},
+    "claude-opus-4-7": {"input": 5, "cache_write_5m": 6.25, "cache_write_1h": 10, "cache_read": 0.50, "output": 25},
+    "claude-opus-4-6": {"input": 5, "cache_write_5m": 6.25, "cache_write_1h": 10, "cache_read": 0.50, "output": 25},
+    "claude-opus-4-5": {"input": 5, "cache_write_5m": 6.25, "cache_write_1h": 10, "cache_read": 0.50, "output": 25},
+    "claude-sonnet-5-5": {"input": 2, "cache_write_5m": 2.5, "cache_write_1h": 4, "cache_read": 0.10, "output": 10},
+    "claude-sonnet-5": {"input": 2, "cache_write_5m": 2.5, "cache_write_1h": 4, "cache_read": 0.20, "output": 10},
+    "claude-sonnet-4-6": {"input": 3, "cache_write_5m": 3.75, "cache_write_1h": 6, "cache_read": 0.30, "output": 15},
+    "claude-haiku-5-5": {"input": 0.10, "cache_write_5m": 0.125, "cache_write_1h": 0.20, "cache_read": 0.01, "output": 0.50,
+                         "above": {"prompt_tokens": 100000, "input": 0.50, "cache_write_5m": 0.625, "cache_write_1h": 1, "cache_read": 0.05, "output": 2.50}},
+    "claude-haiku-4-5": {"input": 1, "cache_write_5m": 1.25, "cache_write_1h": 2, "cache_read": 0.10, "output": 5}
+  }
+}
