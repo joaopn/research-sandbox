@@ -22,7 +22,9 @@ Two data files, two jobs:
     Management-page control). The ``referee`` type (a finding's independent
     referee in a researcher project) is frozen into the marker of
     those projects only, and changed there per project; so are ``analyst`` and
-    ``surveyor`` (that project's Claude helper roles).
+    ``surveyor`` (that project's Claude helper roles). The ``editor`` type (the
+    run that writes a lab project's pages after each session report) is frozen
+    into the marker of lab projects only, the same way.
 
 `load_defaults()` READS AND VALIDATES (mirroring `box_catalog.load_registry`) — it
 is not a bare merge. That matters because the resolved pairs are frozen into a
@@ -71,8 +73,13 @@ OVERRIDE_PATH = OVERRIDE_DIR / "model-defaults.json"
 # two roles a session of such a project takes with its planner on, the
 # planning session and a work session on one package (the installer writes
 # the pair into the role's skill and its claude-plan / claude-work shortcut).
+# `editor` is the read-only run a lab project's tracking service starts after
+# each session report to write the pages the user reads: frozen into the
+# marker of lab projects only (models.editor, read by the service at each run)
+# and overridden per project in its ⚙ Agents box, like the referee. It is its
+# own type: it never falls back to the referee's pair.
 TYPES = ("supervisor", "worker", "role", "box", "reviewer", "referee",
-         "analyst", "surveyor", "planner", "work")
+         "analyst", "surveyor", "planner", "work", "editor")
 
 ALIAS_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 

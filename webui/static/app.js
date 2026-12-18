@@ -5202,8 +5202,8 @@ async function renderPortsInto(view) {
 }
 
 // Host → Defaults: the installation-wide choices a project picks up when it is
-// created or next starts — the researcher models (referee, analyst,
-// surveyor, planning session, work session) and the task limit. Every row is built synchronously before any
+// created or next starts — the researcher models (referee, a lab project's
+// editor, analyst, surveyor, planning session, work session) and the task limit. Every row is built synchronously before any
 // fetch, so the order never depends on fetch timing; each fills through its
 // own read, and a failed read is a quiet badge in its row (Refresh retries).
 function renderDefaultsInto(view) {
@@ -5217,6 +5217,7 @@ function renderDefaultsInto(view) {
         el("span", { class: "mgmt-loading" }, ["…"]),
     ]);
     const refereeRow = rowFor();
+    const editorRow = rowFor();
     const analystRow = rowFor();
     const surveyorRow = rowFor();
     const plannerRow = rowFor();
@@ -5228,6 +5229,12 @@ function renderDefaultsInto(view) {
         el("div", { class: "hint" }, [
             "The referee checks a finding in a researcher project before you " +
             "accept it. A new project of that type starts with this model; change an " +
+            "existing one in its ⚙ Agents box."]),
+        el("div", { class: "mgmt-infra-sub" }, ["Editor"]),
+        editorRow,
+        el("div", { class: "hint" }, [
+            "The editor writes the pages you read from each session's report in a lab " +
+            "project. A new project of that type starts with this model; change an " +
             "existing one in its ⚙ Agents box."]),
         el("div", { class: "mgmt-infra-sub" }, ["Analyst"]),
         analystRow,
@@ -5255,6 +5262,7 @@ function renderDefaultsInto(view) {
             "existing one in its ⚙ Agents box."]),
     ]));
     appendDefaultModelRow(view, refereeRow, "referee", "Referee model");   // async, own fetch path
+    appendDefaultModelRow(view, editorRow, "editor", "Editor model");
     appendDefaultModelRow(view, analystRow, "analyst", "Analyst model");
     appendDefaultModelRow(view, surveyorRow, "surveyor", "Surveyor model");
     appendDefaultModelRow(view, plannerRow, "planner", "Planning session model");
@@ -16687,8 +16695,13 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const cat = state.modelCatalog;
     const modelPickers = cat
         ? [...MODEL_PICKER_SPECS.filter(([ctype]) => ctype === "supervisor" || hasWorkerLayer),
-           ...(isSubagents ? SUBAGENT_PICKER_SPECS.map(([ct, title, hint]) =>
-               [ct, title, isLab && ct === "referee" ? LAB_REFEREE_WHAT : hint]) : [])]
+           ...(isSubagents ? SUBAGENT_PICKER_SPECS.flatMap(([ct, title, hint]) =>
+               [[ct, title, isLab && ct === "referee" ? LAB_REFEREE_WHAT : hint],
+                // a lab project's editor, beside its referee
+                ...(isLab && ct === "referee" ? [LAB_EDITOR_SPEC] : [])])
+               : []),
+           // (a lab manifest without helpers still has its editor)
+           ...(isLab && !isSubagents ? [LAB_EDITOR_SPEC] : [])]
               .map(([ctype, title, hint]) => [ctype, modelPicker(cat, ctype, title, hint, {})])
         : [];
     // One `.field` per container type, with its model and effort side by side.
@@ -16924,6 +16937,30 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         el("option", { value: "" }, ["pi's default"]),
         ...PI_THINKING_LEVELS.map((lv) => el("option", { value: lv }, [lv])),
     ]);
+    // pi's editor (a lab workflow), the referee's way: empty model = the
+    // Agent model above (create refuses when both are empty).
+    const piEditorModelI = el("input", {
+        type: "text", autocomplete: "off", spellcheck: "false",
+        placeholder: "provider/model (empty: the Agent model)",
+    });
+    const piEditorThinkingS = el("select", {}, [
+        el("option", { value: "" }, ["pi's default"]),
+        ...PI_THINKING_LEVELS.map((lv) => el("option", { value: lv }, [lv])),
+    ]);
+    const piEditorNode = isLab ? el("div", { class: "field" }, [
+        el("label", {}, ["Editor"]),
+        el("div", { class: "model-row agent-pi-row" }, [
+            el("div", { class: "model-cell agent-pi-model" }, [
+                el("span", { class: "model-cap" }, ["model"]), piEditorModelI,
+            ]),
+            el("div", { class: "model-cell" }, [
+                el("span", { class: "model-cap" }, ["thinking"]), piEditorThinkingS,
+            ]),
+        ]),
+        el("div", { class: "hint" }, [
+            LAB_EDITOR_WHAT + " Empty: the Agent model above. One of the two needs a model.",
+        ]),
+    ]) : null;
     const piAnalystModelI = el("input", {
         type: "text", autocomplete: "off", spellcheck: "false",
         placeholder: "provider/model (empty: pi's default)",
@@ -16977,6 +17014,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 " Empty: the Agent model above. One of the two needs a model.",
             ]),
         ]));
+        if (piEditorNode) piPanel.appendChild(piEditorNode);
         piPanel.appendChild(el("div", { class: "field" }, [
             el("label", {}, ["Analyst"]),
             el("div", { class: "model-row agent-pi-row" }, [
@@ -16993,6 +17031,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             ]),
         ]));
         piRoleRows.forEach((r) => piPanel.appendChild(r.node));
+    } else if (piEditorNode) {
+        piPanel.appendChild(piEditorNode);
     }
     const claudePanel = el("div", { class: "agent-tab-panel" },
         modelFields.length ? modelFields : [el("div", { class: "hint" }, [
@@ -17154,6 +17194,12 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     if (m) out["pi_" + r.role + "_model"] = m;
                     if (r.thinkingS.value) out["pi_" + r.role + "_thinking"] = r.thinkingS.value;
                 });
+            }
+            // pi's editor, on a lab workflow (CREATE_WEBUI_FIELDS)
+            if (isLab) {
+                const em = piEditorModelI.value.trim();
+                if (em) out.pi_editor_model = em;
+                if (piEditorThinkingS.value) out.pi_editor_thinking = piEditorThinkingS.value;
             }
         }
         // The working mode: sent only when it is not None, the Doer/Checker
@@ -17640,8 +17686,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 // analyst_*/surveyor_*/referee_* on a researcher
                 // workflow only, likewise (planner_*/work_* too); pi_model/pi_thinking
                 // while pi is on, and pi_referee_*/pi_analyst_*/pi_planner_*/pi_work_*
-                // there too on that workflow. Every key is in
-                // CREATE_WEBUI_FIELDS.
+                // there too on that workflow; editor_*/pi_editor_* on a lab
+                // workflow only. Every key is in CREATE_WEBUI_FIELDS.
                 ...agentModelPayload(),
             };
             // The researcher workflow's switches: only those that differ from
@@ -21251,6 +21297,12 @@ const RESEARCH_LAB_RUNNING_SESSIONS_LINE = "Running sessions keep their own suba
 // accepted).
 const LAB_REFEREE_WHAT = "Checks a finding when it is raised, while checks are on.";
 const LAB_REFEREE_NEXT = "The next finding raised uses a change.";
+// The editor's line in a lab project: the read-only run the tracking service
+// starts after each session report, which writes the pages you read. Its row
+// sits beside the referee's (New Project's Agent settings, the ⚙ Agents box).
+const LAB_EDITOR_WHAT = "Writes the pages you read from each session's report.";
+const LAB_EDITOR_NEXT = "The next report recorded uses a change.";
+const LAB_EDITOR_SPEC = ["editor", "Editor", LAB_EDITOR_WHAT];
 
 // The box's rows for a switch table (the host's shape): the specs of the
 // switches it has, in the box's order, each with the values it has.
@@ -21775,6 +21827,23 @@ function agentsBoxContent(name, d, cat, staged) {
             ". " + (d.tracking === true ? LAB_REFEREE_NEXT : "The next referee run uses a change."),
             { unchanged: true })
         : null;
+    // A lab project: the editor's model under Claude (pi's editor has its own
+    // row on pi's tab). Read at each editor run, so a change restarts nothing.
+    // A project made before the editor had a row records none (Claude Code's
+    // own default runs): the row then starts from the installation default,
+    // and Apply saves that pair into the record.
+    const editorRec = d.tracking === true ? (d.editor || { model: "", effort: "" }) : null;
+    const editorUnset = !!editorRec && !editorRec.model;
+    const editorPicker = editorRec && cat
+        ? modelPicker(cat, "editor", "Editor",
+            LAB_EDITOR_WHAT + " Now: " +
+            (editorUnset
+                ? "not set, so Claude Code's own default runs; Apply saves the model shown " +
+                  "(the default from Host → Defaults)"
+                : editorRec.model + (editorRec.effort ? ", " + editorRec.effort : "")) +
+            ". " + LAB_EDITOR_NEXT,
+            editorUnset ? {} : { unchanged: true })
+        : null;
     // Its helper roles under Claude: the analyst and the surveyor. A change
     // rewrites their definitions, so the next one launched uses it; nothing
     // is restarted. "" = the session's own model (a project from before).
@@ -21839,6 +21908,7 @@ function agentsBoxContent(name, d, cat, staged) {
         claudeRows.node,
         ...researchPickers.map(([, p]) => p.node),
         refereePicker ? refereePicker.node : null,
+        editorPicker ? editorPicker.node : null,
         ...helperPickers.map(([, p]) => p.node),
     ]);
     // ---- pi's tab ----
@@ -21891,6 +21961,31 @@ function agentsBoxContent(name, d, cat, staged) {
             (d.tracking === true ? LAB_REFEREE_WHAT : "Checks a finding before you accept it.") +
             " Empty: the Agent model above. One of the two needs a model. " +
             (d.tracking === true ? LAB_REFEREE_NEXT : "The next referee run uses a change.")]),
+    ]) : null;
+    // pi's editor (a lab project), the referee's way: its own model and
+    // thinking level, empty model = the Agent model above. Read at each editor
+    // run, so a change restarts nothing.
+    const piEditorInit = d.pi_editor || { model: "", thinking: "" };
+    const piEditorModelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
+                                         placeholder: "provider/model (empty: the Agent model)" });
+    piEditorModelI.value = piEditorInit.model || "";
+    const piEditorThinkS = el("select", {}, [
+        el("option", { value: "" }, ["pi's default"]),
+        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
+    ]);
+    piEditorThinkS.value = HARNESS_PI_THINKING.includes(piEditorInit.thinking)
+        ? piEditorInit.thinking : "";
+    const piEditorNode = editorRec ? el("div", { class: "field" }, [
+        el("label", {}, ["Editor"]),
+        el("div", { class: "model-row agent-pi-row" }, [
+            el("div", { class: "model-cell agent-pi-model" }, [
+                el("span", { class: "model-cap" }, ["model"]), piEditorModelI]),
+            el("div", { class: "model-cell" }, [
+                el("span", { class: "model-cap" }, ["thinking"]), piEditorThinkS]),
+        ]),
+        el("div", { class: "hint" }, [
+            LAB_EDITOR_WHAT + " Empty: the Agent model above. One of the two needs a model. " +
+            LAB_EDITOR_NEXT]),
     ]) : null;
     const piAnalystNode = referee ? el("div", { class: "field" }, [
         el("label", {}, ["Analyst"]),
@@ -21951,6 +22046,7 @@ function agentsBoxContent(name, d, cat, staged) {
             "What pi's settings say now — a model picked inside pi shows here.",
         ]),
         piRefereeNode,
+        piEditorNode,
         piAnalystNode,
         ...piRoles.map((r) => r.node),
         piRows.node,
@@ -22001,10 +22097,13 @@ function agentsBoxContent(name, d, cat, staged) {
     const applyMsg = el("div", { class: "config-empty" });
     apply.onclick = () => { applyMsg.textContent = agentsBoxApply(name, d, {
         on, local, isDind, isResearch, harness, sw, roleAgents, tp, st, claudeRows, piRows, researchPickers,
-        refereePicker, helperPickers,
+        refereePicker, helperPickers, editorPicker, editorUnset,
         piReferee: piRefereeNode ? { model: () => piRefereeModelI.value.trim(),
                                      thinking: () => piRefereeThinkS.value,
                                      init: piRefereeInit } : null,
+        piEditor: piEditorNode ? { model: () => piEditorModelI.value.trim(),
+                                   thinking: () => piEditorThinkS.value,
+                                   init: piEditorInit } : null,
         piAnalyst: piAnalystNode ? { model: () => piAnalystModelI.value.trim(),
                                      thinking: () => piAnalystThinkS.value,
                                      init: piAnalystInit } : null,
@@ -22599,6 +22698,19 @@ function agentsBoxApply(name, d, f) {
                 : "Referee's model: the next referee run uses it; nothing is restarted.");
         }
     }
+    // The editor's (a lab project), while Claude's tab shows: a project with
+    // no recorded pair sends the pair the row shows, which saves it.
+    if (f.editorPicker && f.on.has("claude")) {
+        const v = f.editorPicker.value();
+        if (v.model) payload.editor_model = v.model;
+        if (v.effort) payload.editor_effort = v.effort;
+        if (v.model || v.effort) {
+            lines.push(f.editorUnset
+                ? `Editor's model: ${v.model}${v.effort ? ", " + v.effort : ""}, saved for ` +
+                  "this project; the next report recorded uses it, nothing is restarted."
+                : "Editor's model: the next report recorded uses it; nothing is restarted.");
+        }
+    }
     if (f.helperPickers && f.on.has("claude")) {
         f.helperPickers.forEach(([ct, p]) => {
             const v = p.value();
@@ -22619,6 +22731,17 @@ function agentsBoxApply(name, d, f) {
                        `${rt || "pi's default"}; the next ` +
                        (d.tracking === true ? "finding raised" : "referee run") +
                        " uses it, nothing is restarted.");
+        }
+    }
+    if (f.piEditor && f.on.has("pi")) {
+        const em = f.piEditor.model(), et = f.piEditor.thinking();
+        const wasM = f.piEditor.init.model || "", wasT = f.piEditor.init.thinking || "";
+        if (em !== wasM || et !== wasT) {
+            setOrReset("pi_editor_model", em, wasM, null);
+            setOrReset("pi_editor_thinking", et, wasT, null);
+            lines.push(`pi's Editor: ${em || "the Agent model"}, thinking ` +
+                       `${et || "pi's default"}; the next report recorded uses it, nothing is ` +
+                       "restarted.");
         }
     }
     if (f.piAnalyst && f.on.has("pi")) {
@@ -22650,7 +22773,7 @@ function agentsBoxApply(name, d, f) {
     // next helper or referee reads the new definition): only a change made of
     // those alone gets the hint that says so, every other change keeps the
     // restart hint.
-    const LIVE_FIELDS = /^(referee|analyst|surveyor|planner|work|pi_analyst|pi_referee|pi_planner|pi_work)_/;
+    const LIVE_FIELDS = /^(referee|editor|analyst|surveyor|planner|work|pi_analyst|pi_referee|pi_editor|pi_planner|pi_work)_/;
     const liveOnly = Object.keys(payload).every((k) => LIVE_FIELDS.test(k) ||
         (k === "reset" && payload.reset.every((r) => LIVE_FIELDS.test(r))));
     const validate = () => {
@@ -22663,6 +22786,10 @@ function agentsBoxApply(name, d, f) {
         }
         if (payload.pi_referee_model && !HARNESS_PI_MODEL_PATTERN.test(payload.pi_referee_model)) {
             return "Write pi's Referee model as provider/model, e.g. " +
+                   "openrouter/anthropic/claude-opus-latest.";
+        }
+        if (payload.pi_editor_model && !HARNESS_PI_MODEL_PATTERN.test(payload.pi_editor_model)) {
+            return "Write pi's Editor model as provider/model, e.g. " +
                    "openrouter/anthropic/claude-opus-latest.";
         }
         if (payload.pi_analyst_model && !HARNESS_PI_MODEL_PATTERN.test(payload.pi_analyst_model)) {
@@ -22701,7 +22828,7 @@ function agentsBoxApply(name, d, f) {
             el("ul", {}, lines.map((t) => el("li", {}, [t]))),
             el("div", { class: "hint" }, [
                 liveOnly
-                    ? "The next helper or referee launched, role skill invoked or shortcut typed " +
+                    ? "The next helper, referee or editor launched, role skill invoked or shortcut typed " +
                       "uses the new model, in a session running now too; nothing is restarted."
                     : d.running
                     ? "Each agent's next session uses its new settings; a session running now " +

@@ -2728,6 +2728,9 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       # Claude's and pi's
                       "referee_model", "referee_effort",
                       "pi_referee_model", "pi_referee_thinking",
+                      # the Editor rows (lab), Claude's and pi's
+                      "editor_model", "editor_effort",
+                      "pi_editor_model", "pi_editor_thinking",
                       # its Analyst and Surveyor rows, and pi's Analyst row
                       "analyst_model", "analyst_effort",
                       "surveyor_model", "surveyor_effort",

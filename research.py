@@ -565,6 +565,8 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         analyst_model=args.analyst_model, analyst_effort=args.analyst_effort,
         surveyor_model=args.surveyor_model, surveyor_effort=args.surveyor_effort,
         pi_referee_model=args.pi_referee_model, pi_referee_thinking=args.pi_referee_thinking,
+        editor_model=args.editor_model, editor_effort=args.editor_effort,
+        pi_editor_model=args.pi_editor_model, pi_editor_thinking=args.pi_editor_thinking,
         pi_analyst_model=args.pi_analyst_model, pi_analyst_thinking=args.pi_analyst_thinking,
         planner_model=args.planner_model, planner_effort=args.planner_effort,
         work_model=args.work_model, work_effort=args.work_effort,
@@ -1165,6 +1167,8 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         analyst_model=args.analyst_model, analyst_effort=args.analyst_effort,
         surveyor_model=args.surveyor_model, surveyor_effort=args.surveyor_effort,
         pi_referee_model=args.pi_referee_model, pi_referee_thinking=args.pi_referee_thinking,
+        editor_model=args.editor_model, editor_effort=args.editor_effort,
+        pi_editor_model=args.pi_editor_model, pi_editor_thinking=args.pi_editor_thinking,
         pi_analyst_model=args.pi_analyst_model, pi_analyst_thinking=args.pi_analyst_thinking,
         planner_model=args.planner_model, planner_effort=args.planner_effort,
         work_model=args.work_model, work_effort=args.work_effort,
@@ -3557,6 +3561,13 @@ def build_parser() -> argparse.ArgumentParser:
                         "project (unset = the installation default)")
     c.add_argument("--referee-effort", default="", metavar="LEVEL",
                    help="effort level of the finding referee (unset = the installation default)")
+    # A lab project's editor (the run that writes its pages after each
+    # session report), frozen into its record the same way.
+    c.add_argument("--editor-model", default="", metavar="MODEL",
+                   help="model of the editor, in a lab project (unset = the installation "
+                        "default)")
+    c.add_argument("--editor-effort", default="", metavar="LEVEL",
+                   help="effort level of the editor (unset = the installation default)")
     c.add_argument("--analyst-model", default="", metavar="MODEL",
                    help="model of Claude's analyst helper, in a researcher or lab "
                         "project (unset = the installation default)")
@@ -3574,6 +3585,14 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--pi-referee-thinking", dest="pi_referee_thinking", default="",
                    choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
                    help="thinking level of the finding referee under pi, with its own "
+                        "model (unset = pi's default)")
+    c.add_argument("--pi-editor-model", dest="pi_editor_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="model of the editor under pi, in a lab project "
+                        "(unset = the Agent model). Needs pi among the agents.")
+    c.add_argument("--pi-editor-thinking", dest="pi_editor_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="thinking level of the editor under pi, with its own "
                         "model (unset = pi's default)")
     c.add_argument("--pi-analyst-model", dest="pi_analyst_model", default="",
                    metavar="PROVIDER/MODEL",
@@ -3742,6 +3761,13 @@ def build_parser() -> argparse.ArgumentParser:
                         "researcher or lab project (unset = leave unchanged)")
     u.add_argument("--referee-effort", default="", metavar="LEVEL",
                    help="effort level of the finding referee (unset = leave unchanged)")
+    # A lab project's editor: written into its record, read at each editor
+    # run, no restart.
+    u.add_argument("--editor-model", default="", metavar="MODEL",
+                   help="model of the editor under Claude, in a lab project "
+                        "(unset = leave unchanged)")
+    u.add_argument("--editor-effort", default="", metavar="LEVEL",
+                   help="effort level of the editor (unset = leave unchanged)")
     # The helper roles of a researcher project (update only, like
     # the referee): written into each helper's definition, no restart.
     u.add_argument("--analyst-model", default="", metavar="MODEL",
@@ -3762,6 +3788,15 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--pi-referee-thinking", dest="pi_referee_thinking", default="",
                    choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
                    help="thinking level of the finding referee under pi "
+                        "(unset = leave unchanged)")
+    u.add_argument("--pi-editor-model", dest="pi_editor_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="model of the editor under pi, in a lab project "
+                        "(unset = leave unchanged; --reset pi_editor_model = "
+                        "the Agent model)")
+    u.add_argument("--pi-editor-thinking", dest="pi_editor_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="thinking level of the editor under pi "
                         "(unset = leave unchanged)")
     u.add_argument("--pi-analyst-model", dest="pi_analyst_model", default="",
                    metavar="PROVIDER/MODEL",

@@ -1252,6 +1252,11 @@ CREATE_WEBUI_FIELDS = frozenset({
     "referee_model", "referee_effort", "analyst_model", "analyst_effort",
     "surveyor_model", "surveyor_effort", "pi_referee_model", "pi_referee_thinking",
     "pi_analyst_model", "pi_analyst_thinking",
+    # A lab project's editor (the Editor rows): IN-BOX like the referee's —
+    # a catalog token pair and a pi provider/model id frozen into the record,
+    # which the tracking service reads inside the container at each editor
+    # run. from_kwargs refuses them on any workflow without `tracking`.
+    "editor_model", "editor_effort", "pi_editor_model", "pi_editor_thinking",
     # Its session roles with the planner on (the Planning session and Work
     # session rows): IN-BOX like the helper pairs — catalog tokens and pi
     # provider/model ids frozen into the record, which the kit's installer
@@ -1316,6 +1321,11 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # rs-memory reads inside the container; refused in update() on any other
     # project. No container is touched.
     "referee_model", "referee_effort", "pi_referee_model", "pi_referee_thinking",
+    # A lab project's editor pairs (the same box): catalog tokens and a pi
+    # provider/model id written into the record, which the tracking service
+    # reads at each editor run; refused in update() on any project that is not
+    # a lab one. No container is touched.
+    "editor_model", "editor_effort", "pi_editor_model", "pi_editor_thinking",
     # The helper roles' pairs (the same box, the same project type): catalog
     # tokens and a pi provider/model id written into the project's record,
     # which the kit's installer reads inside the container; refused in

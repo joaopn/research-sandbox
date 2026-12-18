@@ -1259,13 +1259,16 @@ def _resolve_all_model_pairs(supervisor: tuple[str, str] = ("", ""),
                              role: tuple[str, str] = ("", ""),
                              box: tuple[str, str] = ("", ""),
                              subagents: bool = False,
-                             helpers: dict[str, tuple[str, str]] | None = None
+                             helpers: dict[str, tuple[str, str]] | None = None,
+                             tracking: bool = False
                              ) -> dict[str, dict[str, str]]:
     """Resolve all FOUR container types into concrete, mutually-valid pairs — the
     exact shape written into `.orchestrator/project.json`. `subagents` adds the
     finding referee's pair and the analyst's and surveyor's, for a
     researcher project only: `rs-memory referee` reads the first from
-    the record, the kit's installer the other two. `helpers` maps each of those
+    the record, the kit's installer the other two. `tracking` adds the
+    editor's pair, for a lab project only: its tracking service reads it at
+    each editor run. `helpers` maps each of those
     types to the create's requested pair, taken over the defaults ("" halves =
     the default, as for the four types above).
 
@@ -1292,6 +1295,11 @@ def _resolve_all_model_pairs(supervisor: tuple[str, str] = ("", ""),
             m, e = _resolve_model_pair(ctype, supplied[0], supplied[1],
                                        catalog=catalog, pairs=pairs)
             out[ctype] = {"model": m, "effort": e}
+    if tracking:
+        supplied = (helpers or {}).get(EDITOR_MODEL_TYPE, ("", ""))
+        m, e = _resolve_model_pair(EDITOR_MODEL_TYPE, supplied[0], supplied[1],
+                                   catalog=catalog, pairs=pairs)
+        out[EDITOR_MODEL_TYPE] = {"model": m, "effort": e}
     return out
 
 
@@ -1349,9 +1357,9 @@ def model_default_set(req: "ModelDefaultSetRequest") -> dict:  # type: ignore[na
     remedy — fail-closed, never clobbered (the unreadable-state-file lesson).
     Atomic tmp+replace; the file has host-only readers (nothing bind-mounts
     it), so the inode change is safe. The reviewer consumes the result on its
-    very next run (review_pr resolves live); the four project types, and the
-    referee of a researcher project, consume it at their next
-    create/box-add. Returns the type's post-write merged default
+    very next run (review_pr resolves live); the four project types, the
+    referee of a researcher project and the editor of a lab project consume
+    it at their next create/box-add. Returns the type's post-write merged default
     plus whether an override now exists for it."""
     catalog = _model_catalog_checked()
     try:
@@ -1552,6 +1560,16 @@ class CreateRequest:
     pi_referee_thinking: str = ""
     pi_analyst_model: str = ""
     pi_analyst_thinking: str = ""
+    # A lab project's editor (the read-only run its tracking service starts
+    # after each session report), the same way as the referee: Claude's pair
+    # resolved here, frozen into models.editor instead of the installation
+    # default; pi's into pi_models.editor ("" = pi's Agent model). Refused on
+    # any workflow without `tracking`; Claude's need Claude among the agents,
+    # pi's need pi.
+    editor_model: str = ""
+    editor_effort: str = ""
+    pi_editor_model: str = ""
+    pi_editor_thinking: str = ""
     # Its two session roles with the planner on (the planning session and a
     # work session, ROLE_MODEL_TYPES), the same way: Claude's pairs into
     # models.planner / models.work, pi's into pi_models.planner /
@@ -1953,6 +1971,9 @@ class CreateRequest:
                                                  agents=agents, catalog=catalog,
                                                  pairs=model_pairs, pi_model=pi_model,
                                                  tracking=research_tracking)
+        editor_pairs = _validated_editor_pairs(kw, tracking=research_tracking,
+                                               agents=agents, catalog=catalog,
+                                               pairs=model_pairs, pi_model=pi_model)
         # The working-mode files reach a project exactly where create() stages
         # them: the Docker-in-Docker substrate with the sandbox-dind type.
         harness = _validated_harness(_harness_shape(kw, HARNESS_PROJECT_FIELDS),
@@ -2012,6 +2033,7 @@ class CreateRequest:
             role_model=rol_m, role_effort=rol_e,
             pi_model=pi_model, pi_thinking=pi_thinking,
             **helper_pairs,
+            **editor_pairs,
             **switches,
             **harness,
         )
@@ -2083,6 +2105,61 @@ def _validated_subagent_pairs(kw: dict, *, subagents: bool, agents: "Sequence[st
                 f"openrouter/anthropic/claude-opus-latest")
         if pt and pt not in PI_THINKING_LEVELS:
             raise ValidationError(f"pi {role} thinking level {pt!r} is not one of "
+                                  f"{', '.join(PI_THINKING_LEVELS)}")
+    return out
+
+
+# A lab project's editor (CreateRequest and UpdateRequest, the same names): the
+# catalog type `editor` under Claude (models.editor), and pi's pair
+# (pi_models.editor). Its own type and its own pair: it never takes the
+# referee's.
+EDITOR_MODEL_TYPE = "editor"
+EDITOR_FIELDS = ("editor_model", "editor_effort")
+PI_EDITOR_FIELDS = ("pi_editor_model", "pi_editor_thinking")
+
+
+def _validated_editor_pairs(kw: dict, *, tracking: bool, agents: "Sequence[str]",
+                            catalog: dict, pairs: dict, pi_model: str) -> dict[str, str]:
+    """The create's editor pairs, checked before any side effect, the way
+    _validated_subagent_pairs checks the referee's: refused on a workflow
+    without `tracking` (only a lab project has an editor), Claude's without
+    Claude among the agents and pi's without pi. A Claude pair given (either
+    half) is resolved against the catalog; an empty one stays "" and create()
+    freezes the installation default. A lab project with pi needs a model for
+    pi's editor: its own (pi_editor_model) or pi's Agent model (`pi_model`),
+    else the create is refused, since the editor then has none. The texts
+    reach the browser verbatim: they name the window's rows, never a flag."""
+    out: dict[str, str] = {}
+    for f in (*EDITOR_FIELDS, *PI_EDITOR_FIELDS):
+        v = kw.get(f)
+        if v is not None and not isinstance(v, str):
+            raise ValidationError(f"{f} must be a string")
+        out[f] = (v or "").strip()
+    if tracking and "pi" in agents and not (pi_model or out["pi_editor_model"]):
+        raise ValidationError("pi's editor needs a model in a lab project: set the Editor row "
+                              "(or the Agent row) on pi's tab")
+    if not any(out.values()):
+        return out
+    if not tracking:
+        raise ValidationError("the Editor model applies only to a lab project; "
+                              "this workflow has none")
+    m, e = out["editor_model"], out["editor_effort"]
+    if m or e:
+        if DEFAULT_AGENT not in agents:
+            raise ValidationError("the Editor model for Claude needs Claude among the "
+                                  "project's agents")
+        out["editor_model"], out["editor_effort"] = _resolve_model_pair(
+            EDITOR_MODEL_TYPE, m, e, catalog=catalog, pairs=pairs)
+    pm, pt = out["pi_editor_model"], out["pi_editor_thinking"]
+    if pm or pt:
+        if "pi" not in agents:
+            raise ValidationError("the Editor model for pi needs pi among the project's agents")
+        if pm and not PI_MODEL_RE.match(pm):
+            raise ValidationError(
+                f"pi editor model {pm!r} must be written provider/model, e.g. "
+                f"openrouter/anthropic/claude-opus-latest")
+        if pt and pt not in PI_THINKING_LEVELS:
+            raise ValidationError(f"pi editor thinking level {pt!r} is not one of "
                                   f"{', '.join(PI_THINKING_LEVELS)}")
     return out
 
@@ -2911,6 +2988,14 @@ class UpdateRequest:
     pi_referee_thinking: str = ""
     pi_analyst_model: str = ""
     pi_analyst_thinking: str = ""
+    # A lab project's editor (checked in update() against the record like
+    # the referee's): Claude's pair into models.editor, pi's into
+    # pi_models.editor; the tracking service reads them at each editor run, so
+    # no container is touched.
+    editor_model: str = ""
+    editor_effort: str = ""
+    pi_editor_model: str = ""
+    pi_editor_thinking: str = ""
     # Its session roles (ROLE_MODEL_TYPES, checked in update() like the
     # helpers'): Claude's into models.planner / models.work, pi's into
     # pi_models.planner / pi_models.work; the kit's installer is re-run so the
@@ -2980,6 +3065,7 @@ class UpdateRequest:
                             ("worker", self.worker_model, self.worker_effort),
                             ("role", self.role_model, self.role_effort),
                             ("referee", self.referee_model, self.referee_effort),
+                            (EDITOR_MODEL_TYPE, self.editor_model, self.editor_effort),
                             ("analyst", self.analyst_model, self.analyst_effort),
                             ("surveyor", self.surveyor_model, self.surveyor_effort),
                             ("planner", self.planner_model, self.planner_effort),
@@ -3003,6 +3089,11 @@ class UpdateRequest:
         return bool(self.pi_referee_model or self.pi_referee_thinking
                     or set(self.reset) & {"pi_referee_model", "pi_referee_thinking"})
 
+    def pi_editor_asked(self) -> bool:
+        """pi's editor pair is set or reset by this request."""
+        return bool(self.pi_editor_model or self.pi_editor_thinking
+                    or set(self.reset) & set(PI_EDITOR_FIELDS))
+
     def pi_roles_asked(self) -> bool:
         """pi's pair of a session role (the planning session, a work session)
         is set or reset by this request."""
@@ -3024,6 +3115,7 @@ class UpdateRequest:
         for f in ("supervisor_model", "supervisor_effort", "worker_model",
                   "worker_effort", "role_model", "role_effort",
                   "referee_model", "referee_effort",
+                  *EDITOR_FIELDS,
                   "analyst_model", "analyst_effort",
                   "surveyor_model", "surveyor_effort",
                   "planner_model", "planner_effort",
@@ -3055,7 +3147,8 @@ class UpdateRequest:
         # against a STORED effort is re-checked in update() against the marker
         # (there the stored effort is dropped, not rejected — the researcher
         # explicitly asked for the new model, so the model wins).
-        for ctype in ("supervisor", "worker", "role", "referee", *HELPER_MODEL_TYPES):
+        for ctype in ("supervisor", "worker", "role", "referee", EDITOR_MODEL_TYPE,
+                      *HELPER_MODEL_TYPES):
             m, e = vals[f"{ctype}_model"], vals[f"{ctype}_effort"]
             if m and e and not _claude_effort_ok(m, e, catalog):
                 # Reaches the browser (the ⚙ Agents box): names no flag.
@@ -3091,10 +3184,10 @@ class UpdateRequest:
         if pi_thinking and pi_thinking not in PI_THINKING_LEVELS:
             raise ValidationError(f"pi thinking level {pi_thinking!r} is not one of "
                                   f"{', '.join(PI_THINKING_LEVELS)}")
-        # pi's referee, analyst and session-role pairs: the same shape as
-        # pi's own (which project: update()).
+        # pi's referee, editor, analyst and session-role pairs: the same shape
+        # as pi's own (which project: update()).
         pi_roles: dict[str, str] = {}
-        for role in ("referee", "analyst", *ROLE_MODEL_TYPES):
+        for role in ("referee", EDITOR_MODEL_TYPE, "analyst", *ROLE_MODEL_TYPES):
             pm = kw.get(f"pi_{role}_model") or ""
             pt = kw.get(f"pi_{role}_thinking") or ""
             for v, what in ((pm, f"pi {role} model"), (pt, f"pi {role} thinking level")):
@@ -5959,7 +6052,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         role=(req.role_model, req.role_effort),
         subagents=req.research_subagents,
         helpers={t: (getattr(req, f"{t}_model"), getattr(req, f"{t}_effort"))
-                 for t in SUBAGENT_MODEL_TYPES})
+                 for t in (*SUBAGENT_MODEL_TYPES, EDITOR_MODEL_TYPE)},
+        tracking=req.research_tracking)
     marker = {"type": project_type, "substrate": substrate.value,
               "workflow": req.workflow, "agents": deployed_agents,
               "models": model_pairs,
@@ -6033,6 +6127,11 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if req.pi_analyst_model or req.pi_analyst_thinking:
         pi_models["analyst"] = {"model": req.pi_analyst_model,
                                 "thinking": req.pi_analyst_thinking}
+    # pi's editor likewise (a lab create only, gated in from_kwargs); unset =
+    # pi's Agent model, which the tracking service falls back to.
+    if req.pi_editor_model or req.pi_editor_thinking:
+        pi_models[EDITOR_MODEL_TYPE] = {"model": req.pi_editor_model,
+                                        "thinking": req.pi_editor_thinking}
     # pi's session roles likewise; unset = pi's Agent model (the shortcut and
     # the skill name no model, so pi starts on its own).
     for role in ROLE_MODEL_TYPES:
@@ -7201,6 +7300,16 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     if pi_referee_asked and "pi" not in (list(req.agents) if req.agents is not None
                                          else _project_running_agents(workspace_path)):
         raise ValidationError("the Referee model for pi needs pi as an agent")
+    # The editor exists only in a lab project (its tracking service runs it):
+    # its pair is refused anywhere else, the referee's way, and pi's needs pi.
+    pi_editor_asked = req.pi_editor_asked()
+    if ((req.editor_model or req.editor_effort or pi_editor_asked)
+            and _read_marker_dict(workspace_path).get(TRACKING_RECORD_KEY) is not True):
+        raise ValidationError(f"the Editor model applies only to a lab project; "
+                              f"{project!r} is not one")
+    if pi_editor_asked and "pi" not in (list(req.agents) if req.agents is not None
+                                        else _project_running_agents(workspace_path)):
+        raise ValidationError("the Editor model for pi needs pi as an agent")
     # The helper roles likewise, and each runtime's helper needs that agent
     # (after this update's own agent change, when it carries one).
     pi_analyst_asked = req.pi_analyst_asked()
@@ -7237,7 +7346,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # whatever the old container's image — and relaunches the role services
     # from it) — nothing is started.
     if (plan.any() or req.agents is not None or req.model_changes() or pi_analyst_asked
-            or pi_referee_asked or pi_roles_asked):
+            or pi_referee_asked or pi_editor_asked or pi_roles_asked):
         others = req.enable or req.disable or req.role_mcp_upstream or req.rebuild
         if not others and not container_running(container):
             agents_added = _validate_agents_update(req, container, workspace_path)
@@ -7251,6 +7360,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
                 _apply_pi_analyst_change(workspace_path, req)
             if pi_referee_asked:
                 _apply_pi_referee_change(workspace_path, req)
+            if pi_editor_asked:
+                _apply_pi_editor_change(workspace_path, req)
             if pi_roles_asked:
                 _apply_pi_role_changes(workspace_path, req)
             _agent_settings_commit(plan, workspace_path)
@@ -7368,6 +7479,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         _apply_pi_analyst_change(workspace_path, req)
     if pi_referee_asked:
         _apply_pi_referee_change(workspace_path, req)
+    if pi_editor_asked:
+        _apply_pi_editor_change(workspace_path, req)
     if pi_roles_asked:
         _apply_pi_role_changes(workspace_path, req)
     _agent_settings_commit(plan, workspace_path)
@@ -7402,7 +7515,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         if not (touched or req.rebuild or enable_workers or disable_workers
                 or req.role_mcp_upstream or model_changes or agents_added or plan.removed
                 or claude_recreate or pi_analyst_asked or pi_referee_asked
-                or pi_roles_asked):
+                or pi_editor_asked or pi_roles_asked):
             progress.step("agents", "applied to the project's agents")
             print(f"agent settings of {project!r} updated; each agent's next session uses them.")
             _raise_old_instructions(found)
@@ -7418,7 +7531,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
                and not req.role_mcp_upstream and not model_changes
                and not agents_added and not plan.removed and not claude_recreate
                and not plan.any() and not pi_analyst_asked and not pi_referee_asked
-               and not pi_roles_asked)
+               and not pi_editor_asked and not pi_roles_asked)
     if live_ok and touched == {"code-server"}:
         enable = "code-server" in _parse_service_list(enable_services)
         return _live_toggle_editor(project, cfg, container, workspace_path, enable, progress)
@@ -7532,7 +7645,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # below, which re-reads the marker anyway (the code-server/reader precedent).
     # `not agents_added` is load-bearing: `--worker-model haiku --agent <other>`
     # would otherwise return here with the marker claiming an agent nothing staged.
-    if ((model_changes or pi_analyst_asked or pi_referee_asked or pi_roles_asked) and not touched
+    if ((model_changes or pi_analyst_asked or pi_referee_asked or pi_editor_asked
+            or pi_roles_asked) and not touched
             and not req.rebuild
             and not enable_workers and not disable_workers and not req.role_mcp_upstream
             and not agents_added and not plan.removed and not claude_recreate):
@@ -7542,12 +7656,20 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         #     and its shortcuts from the record, and the next helper launched,
         #     skill invoked or shortcut typed reads it. Nothing is restarted. Only when the rest of the change is handled here
         #     too (else the recreate below runs the installer at its start).
-        #     pi's referee counts as a referee change (below).
+        #     pi's referee counts as a referee change, pi's editor as an
+        #     editor change (below).
         changed = set(model_changes) - set(HELPER_MODEL_TYPES)
         if pi_referee_asked:
             changed.add("referee")
-        if helpers_asked and (changed in (set(), {"worker"}, {"referee"})
-                              or changed - {"referee"} == {"role"}):
+        if pi_editor_asked:
+            changed.add(EDITOR_MODEL_TYPE)
+        # The types read from the record at each run (the referee by
+        # `rs-memory referee` or the tracking service, the editor by the
+        # tracking service): written above, nothing else to do.
+        record_only = {"referee", EDITOR_MODEL_TYPE}
+        if helpers_asked and (changed in (set(), {"worker"})
+                              or (changed and changed <= record_only)
+                              or changed - record_only == {"role"}):
             progress.step("models", "applying the helpers' models")
             _report_warnings(_stage_harness(container, _read_dind_agent_sets(workspace_path)[1],
                                             workspace_path), progress)
@@ -7565,16 +7687,20 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
             _raise_old_instructions(found)
             return UpdateResult(project=project, rebuilt=False,
                                 effort_dropped=effort_dropped)
-        #   * referee (Claude's or pi's) → nothing at all, like worker:
-        #     `rs-memory referee` reads the record at each run.
-        if changed == {"referee"}:
-            progress.step("models", "applying the referee model")
-            print("referee model updated; the next referee run uses it "
-                  "(no container touched).")
+        #   * referee and editor (Claude's or pi's) → nothing at all, like
+        #     worker: `rs-memory referee` or the tracking service reads the
+        #     record at each run.
+        if changed and changed <= record_only:
+            names = [t for t in ("referee", EDITOR_MODEL_TYPE) if t in changed]
+            progress.step("models", f"applying the {' and '.join(names)} model"
+                                    f"{'s' if len(names) > 1 else ''}")
+            for t in names:
+                print(f"{t} model updated; the next {t} run uses it "
+                      "(no container touched).")
             _raise_old_instructions(found)
             return UpdateResult(project=project, rebuilt=False,
                                 effort_dropped=effort_dropped)
-        if changed - {"referee"} == {"role"}:
+        if changed - record_only == {"role"}:
             progress.step("models", "applying the role model")
             _restart_role_mcps_for_models(project, cfg, workspace_path)
             _raise_old_instructions(found)
@@ -18892,7 +19018,7 @@ AGENT_MODEL_SETTINGS_JQ = ('del(.hooks, .model, .effortLevel, .modelSettings, .s
                            ' else . end')
 # The fields an update can set back to the default (UpdateRequest.reset).
 UPDATE_RESETTABLE = ("supervisor_model", "supervisor_effort", "pi_model", "pi_thinking",
-                     "pi_referee_model", "pi_referee_thinking",
+                     "pi_referee_model", "pi_referee_thinking", *PI_EDITOR_FIELDS,
                      "pi_analyst_model", "pi_analyst_thinking", *PI_ROLE_FIELDS,
                      *HARNESS_PROJECT_FIELDS)
 # Images built with this label carry the settings-file delivery (the research
@@ -23496,6 +23622,23 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
             out[f"pi_{role}"] = {
                 k: pairs.get(f"RS_HARNESS_PI_{role.upper()}_{k.upper()}", "")
                 for k in ("model", "thinking")}
+    if data.get(TRACKING_RECORD_KEY) is True:
+        # A lab project: the editor's recorded pairs (what the next editor run
+        # uses: Claude's under Claude, "" = none recorded, a project made
+        # before the editor had a row; pi's under pi, where an unset model
+        # means pi's Agent model).
+        rec = (models.get(EDITOR_MODEL_TYPE)
+               if isinstance(models.get(EDITOR_MODEL_TYPE), dict) else {})
+        out[EDITOR_MODEL_TYPE] = {k: rec[k] if isinstance(rec.get(k), str)
+                                  and model_catalog.ALIAS_RE.match(rec[k]) else ""
+                                  for k in ("model", "effort")}
+        pi_blk = data.get("pi_models") if isinstance(data.get("pi_models"), dict) else {}
+        pi_ed = (pi_blk.get(EDITOR_MODEL_TYPE)
+                 if isinstance(pi_blk.get(EDITOR_MODEL_TYPE), dict) else {})
+        pem, pet = pi_ed.get("model"), pi_ed.get("thinking")
+        out["pi_editor"] = {
+            "model": pem if isinstance(pem, str) and PI_MODEL_RE.match(pem) else "",
+            "thinking": pet if isinstance(pet, str) and pet in PI_THINKING_LEVELS else ""}
     if research:
         out["research_models"] = {t: {"model": (models.get(t) or {}).get("model", ""),
                                       "effort": (models.get(t) or {}).get("effort", "")}
@@ -23899,6 +24042,31 @@ def _apply_pi_referee_change(workspace_path: "Path", req: "UpdateRequest") -> No
         else:
             d.pop("pi_models", None)
     _marker_rmw(workspace_path, mutate, "change the referee's model")
+
+
+def _apply_pi_editor_change(workspace_path: "Path", req: "UpdateRequest") -> None:
+    """Merge the request's pi editor pair into the record's
+    `pi_models.editor`, the shape of `pi_models.referee`: a reset half goes
+    back to "", and a pair with neither half is removed (the tracking service
+    then runs the editor on pi's Agent model, pi_models.agent)."""
+    reset = set(req.reset)
+
+    def mutate(d: dict) -> None:
+        blk = dict(d.get("pi_models")) if isinstance(d.get("pi_models"), dict) else {}
+        old = (dict(blk.get(EDITOR_MODEL_TYPE))
+               if isinstance(blk.get(EDITOR_MODEL_TYPE), dict) else {})
+        m = req.pi_editor_model or ("" if "pi_editor_model" in reset else old.get("model", ""))
+        t = req.pi_editor_thinking or ("" if "pi_editor_thinking" in reset
+                                       else old.get("thinking", ""))
+        if m or t:
+            blk[EDITOR_MODEL_TYPE] = {"model": m, "thinking": t}
+        else:
+            blk.pop(EDITOR_MODEL_TYPE, None)
+        if blk:
+            d["pi_models"] = blk
+        else:
+            d.pop("pi_models", None)
+    _marker_rmw(workspace_path, mutate, "change the editor's model")
 
 
 def _apply_pi_role_changes(workspace_path: "Path", req: "UpdateRequest") -> None:
