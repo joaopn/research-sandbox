@@ -3102,7 +3102,7 @@ def cmd_dev_repo_fetch(args: argparse.Namespace) -> None:
 
 def cmd_dev_reviews(_args: argparse.Namespace) -> None:
     """Every recorded review, newest first — the terminal twin of the webui's
-    Reviews tab. Reads the ledger only, so it works with gitea stopped."""
+    Security review page. Reads the ledger only, so it works with gitea stopped."""
     res = _call(rscore.dev_reviews, _build(rscore.DevReviewsRequest))
     if not res.reviews:
         print("no reviews recorded")

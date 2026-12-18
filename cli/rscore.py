@@ -4960,15 +4960,51 @@ class DevCommitsRequest:
 
 
 @dataclass(frozen=True)
+class DevReviewCommitsRequest:
+    """One page of every commit for the review page: of one project (``repo``
+    and ``user``, its fork's owner) or, with both unset, of all of them. ""
+    and absent are the same unset. ``page`` is 1-based and uncapped, as in
+    DevCommitsRequest."""
+    repo: str
+    user: str
+    page: int
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "DevReviewCommitsRequest":
+        repo = kw.get("repo")
+        user = kw.get("user")
+        if repo in (None, "") and user in (None, ""):
+            repo = user = ""
+        else:
+            if not _valid_dev_repo_name(repo):
+                raise ValidationError(f"invalid dev repo name: {repo!r}")
+            if not (isinstance(user, str) and _GITEA_USERNAME_RE.match(user)):
+                raise ValidationError(f"invalid fork user: {user!r}")
+        page = kw.get("page")
+        if page in (None, ""):
+            page = 1
+        else:
+            # int() refuses some isdigit() characters and over-long numbers.
+            if isinstance(page, str) and page.isascii() and page.isdigit():
+                with contextlib.suppress(ValueError):
+                    page = int(page)
+            if not isinstance(page, int) or isinstance(page, bool) or page <= 0:
+                raise ValidationError(
+                    f"page must be a positive integer, got {page!r}")
+        return cls(repo=repo, user=user, page=page)
+
+
+@dataclass(frozen=True)
 class ReviewRequest:
     """One review in the ephemeral sandboxed reviewer: a whole PR (``pr``) or
     a single commit (``commit``, full sha) — exactly one locator. Both read
-    the repo's ACTIVE consumer fork. Shape-validation only — repo existence /
-    gitea state are checked in the verb (the detached child), never on the
-    broker's accept thread."""
+    the fork of ``user``, or the repo's ACTIVE consumer fork when it is unset.
+    Shape-validation only — repo existence / gitea state are checked in the
+    verb (the detached child), never on the broker's accept thread."""
     repo: str
     pr: int | None = None
     commit: str = ""
+    user: str = ""
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "ReviewRequest":
@@ -4994,7 +5030,12 @@ class ReviewRequest:
                 f"commit must be a full lowercase sha, got {commit!r}")
         if (pr is None) == (commit == ""):
             raise ValidationError("exactly one of pr and commit is required")
-        return cls(repo=repo, pr=pr, commit=commit)
+        user = kw.get("user")
+        if user in (None, ""):
+            user = ""
+        elif not (isinstance(user, str) and _GITEA_USERNAME_RE.match(user)):
+            raise ValidationError(f"invalid fork user: {user!r}")
+        return cls(repo=repo, pr=pr, commit=commit, user=user)
 
 
 @dataclass(frozen=True)
@@ -5445,6 +5486,21 @@ class DevCommitsResult:
     # are head-not-in-base, so the mirror head can never be among them), or an
     # unverifiable probe. A decoration: never a gate, never a fetch input.
     mirror_head: str = ""
+
+
+@dataclass
+class DevReviewCommitsResult:
+    running: bool                    # gitea up? False -> everything else empty
+    page: int
+    has_more: bool
+    projects: list[dict]             # every live fork, sorted by label:
+                                     # [{repo, user, project, box, label}]
+    commits: list[dict]              # NEWEST-first: [{repo, user, label, sha,
+                                     # subject, date, github: {state: yes|no|
+                                     # unknown, sha, url}, review: ledger
+                                     # entry | None}]
+    errors: list[dict]               # [{repo, label, error}] — what could not
+                                     # be read; the rest still lists
 
 
 @dataclass
@@ -35683,6 +35739,23 @@ def dev_commits(req: "DevCommitsRequest", _progress=None) -> DevCommitsResult:  
                             mirror_head=mirror_head)
 
 
+def dev_review_commits(req: "DevReviewCommitsRequest", _progress=None) -> DevReviewCommitsResult:  # type: ignore[name-defined]
+    """One page of every commit of every project (or of one), newest first,
+    with its GitHub id and its review. A READ — the dev_status posture: never
+    starts gitea, and reports running:false while an upgrade or a restore
+    holds it."""
+    if not _dev_gitea_state()["running"]:
+        return DevReviewCommitsResult(running=False, page=req.page,
+                                      has_more=False, projects=[], commits=[],
+                                      errors=[])
+    try:
+        found = gitea.review_commits(_gitea_host_port(), req.repo, req.user,
+                                     req.page)
+    except gitea.GiteaError as e:
+        raise ValidationError(str(e))
+    return DevReviewCommitsResult(running=True, page=req.page, **found)
+
+
 def dev_board_export(req: "DevBoardExportRequest", progress=None, *,
                      dest: Path | None = None) -> DevBoardExportResult:  # type: ignore[name-defined]
     """Write an encrypted export of the WHOLE dev Gitea instance to ``dest``.
@@ -37382,7 +37455,7 @@ def _write_failed_verdict(repo: str, pr: int, head_sha: str, reason: str,
     """Failed ledger entry (COARSE reason token only — a review error can carry
     host paths; raw detail belongs to the host-only full log / CLI terminal).
     `stamp` carries the same what-was-reviewed fields an ok entry gets (fork,
-    fork_id, title, head): a failure is history too, and the Reviews tab has to
+    fork_id, title, head): a failure is history too, and the Security review page has to
     name what the attempt was about once the PR row is gone."""
     gitea.save_verdict(repo, pr, {
         "repo": repo, "pr": pr, "head_sha": head_sha,
@@ -37439,9 +37512,19 @@ def review_pr(req: "ReviewRequest", progress=None) -> dict:  # type: ignore[name
     router_ip = _ensure_reviewer_network()
     _resume_gitea(require=True)         # tracks dev_sync: resume, never create
     host_port = _gitea_host_port()
-    # Per-consumer forks: the review targets the repo's ACTIVE fork (the
-    # Management-steered global selector; no cross-fork aggregation).
-    owner = gitea.active_fork_for(host_port, repo)
+    # Per-consumer forks: the review targets the fork the request names, else
+    # the repo's ACTIVE fork (the Management-steered global selector; no
+    # cross-fork aggregation).
+    if req.user:
+        try:
+            forks = gitea.consumer_forks(host_port, repo)
+        except gitea.GiteaError:
+            die("could not check the project's repository in Gitea; try again")
+        if not any(f["user"] == req.user and not f["archived"] for f in forks):
+            die("this project no longer has a live repository in Gitea")
+        owner = req.user
+    else:
+        owner = gitea.active_fork_for(host_port, repo)
     if not owner:
         die(f"repo {repo!r} has no live consumer fork to review "
             f"(create a dev project or dev box on it first)")
@@ -37477,6 +37560,13 @@ def review_pr(req: "ReviewRequest", progress=None) -> dict:  # type: ignore[name
         except gitea.GiteaError as e:
             die(str(e))                 # pre-diff: no ledger write (PR parity)
         stamp = {"fork": owner, "subject": cinfo["subject"]}
+        # Lets the review follow the same content to another commit id once
+        # this one is gone; a review without it is still a review.
+        content_id = gitea.content_ids(
+            owner, repo, [req.commit],
+            time.monotonic() + gitea.REPO_STATUS_BUDGET_S).get(req.commit)
+        if content_id:
+            stamp["content_id"] = content_id
         progress.step("fetch-diff", "fetching the diff")
         try:
             diff = client.commit_diff(owner, repo, req.commit,

@@ -842,7 +842,7 @@ async def broker_models_handler(request: web.Request) -> web.Response:
 async def broker_models_default_handler(request: web.Request) -> web.Response:
     """POST /broker/models/default {type, model, effort} | {type, clear:true} —
     set or clear one container type's default pair in the operator's untracked
-    override file (the reviewer's control on Services → Reviews; the
+    override file (the reviewer's control on Services → Security review; the
     broker verb accepts any catalog type). Origin-checked because it POSTs and
     writes host state. Args are HAND-PICKED — this handler is the fourth leg of
     the request-field ↔ MODEL_DEFAULT_WEBUI_FIELDS ↔ app.js payload lockstep,
@@ -3235,6 +3235,18 @@ async def broker_dev_commits_handler(request: web.Request) -> web.Response:
     return web.json_response(reply, status=status)
 
 
+async def broker_dev_review_commits_handler(request: web.Request) -> web.Response:
+    """GET /broker/dev/review-commits?[repo=<r>&user=<u>][&page=<n>] — one page
+    of every commit of every project (or of one), relayed to the token-gated
+    dev_review_commits verb. A READ (no origin check; the session gate is
+    _relay's). The keys here are a link of the field lockstep
+    (DEV_REVIEW_COMMITS_WEBUI_FIELDS): one missing here is dropped silently."""
+    args = {k: request.query[k] for k in ("repo", "user", "page")
+            if request.query.get(k)}
+    status, reply = await _relay(request, "dev_review_commits", args)
+    return web.json_response(reply, status=status)
+
+
 async def broker_dev_repo_status_handler(request: web.Request) -> web.Response:
     """GET /broker/dev/repo-status?repo=<name> — ONE repo's Development status
     for the per-project Fetch tab, relayed to the token-gated dev_repo_status
@@ -3253,7 +3265,7 @@ async def broker_dev_reviews_handler(request: web.Request) -> web.Response:
     origin check — GETs mutate nothing; the session gate is _relay's) and a
     field-less one, so there is no lockstep to keep: nothing from the query
     reaches the verb. Unlike /broker/dev it answers with gitea stopped, which
-    is what lets the Reviews tab outlive the rows its verdicts were run
+    is what lets the Security review page outlive the rows its verdicts were run
     against."""
     status, reply = await _relay(request, "dev_reviews", {})
     return web.json_response(reply, status=status)
@@ -3465,7 +3477,8 @@ async def broker_dev_board_discard_handler(request: web.Request) -> web.Response
 
 
 async def broker_dev_review_handler(request: web.Request) -> web.Response:
-    """POST /broker/dev/review {repo, pr} | {repo, commit} — kick one review
+    """POST /broker/dev/review {repo, pr} | {repo, commit}, each with an
+    optional `user` (the fork to read; default the active one) — kick one review
     (a whole PR, or a single commit by full sha) on the broker's PARALLEL
     detached review lane (gated, origin-checked). The broker_build_handler
     shape: mint an op_id, synchronous relay-with-op_id (the broker spawns the
@@ -3489,7 +3502,7 @@ async def broker_dev_review_handler(request: web.Request) -> web.Response:
     # Build args from the body's locator keys only (the hand-picked-args
     # fourth link of the field lockstep): absent keys stay absent so
     # from_kwargs' exactly-one-of gate sees the true shape.
-    args = {k: body.get(k) for k in ("repo", "pr", "commit")
+    args = {k: body.get(k) for k in ("repo", "pr", "commit", "user")
             if body.get(k) is not None}
     op_id = _mint_op_id("dev-review", "commit" if body.get("commit") else "pr")
     try:
@@ -6562,6 +6575,8 @@ def main() -> None:
                         broker_origin_dropped_dismiss_handler)
     app.router.add_get("/broker/dev", broker_dev_handler)
     app.router.add_get("/broker/dev/commits", broker_dev_commits_handler)
+    app.router.add_get("/broker/dev/review-commits",
+                       broker_dev_review_commits_handler)
     app.router.add_get("/broker/dev/repo-status", broker_dev_repo_status_handler)
     app.router.add_get("/broker/dev/reviews", broker_dev_reviews_handler)
     app.router.add_post("/broker/dev/sync", broker_dev_sync_handler)

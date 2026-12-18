@@ -902,7 +902,7 @@ def _verb_search_kb_clear(_args: dict, _progress=None) -> dict:
 def _verb_model_default_set(args: dict, _progress=None) -> dict:
     """Write (or clear) one container type's default (model, effort) pair in
     the operator's untracked model-defaults override — the write half of
-    `models` (the reviewer's control on Services → Reviews and the Referee, Analyst
+    `models` (the reviewer's control on Services → Security review and the Referee, Analyst
     and Surveyor controls on Host → Defaults). Token-gated
     (NOT in OPEN_VERBS); inline is fine — a sub-ms validated file write, no
     docker, no network. The request layer + verb map every catalog/OS error
@@ -1653,8 +1653,9 @@ def _verb_port_list(args: dict, _progress=None) -> dict:
 # The review lane's input boundary (S4). Consumed by the dispatch review
 # branch + _verb_review_pr, NOT by any VERBS entry — review_pr lives in
 # REVIEW_DISPATCH only (see the review-lane section). `commit` is the
-# single-commit locator (exactly one of pr/commit, enforced in from_kwargs).
-REVIEW_WEBUI_FIELDS = frozenset({"repo", "pr", "commit"})
+# single-commit locator (exactly one of pr/commit, enforced in from_kwargs);
+# `user` names the fork to read, re-gated against the LIVE forks in the verb.
+REVIEW_WEBUI_FIELDS = frozenset({"repo", "pr", "commit", "user"})
 # klass is GONE (STAGE_DEV_GITEA S3): attachments are agent-class only — the
 # fetch surface went universal and the former "control" class was retired.
 DEV_ATTACH_WEBUI_FIELDS = frozenset({"project", "repo"})
@@ -1682,6 +1683,10 @@ DEV_FETCH_ENABLED_WEBUI_FIELDS = frozenset({"repo", "enabled"})
 # branch name is URL-quoted at the gitea client, and `page` reaches only a
 # gitea query string as a from_kwargs-validated positive int.
 DEV_COMMITS_WEBUI_FIELDS = frozenset({"repo", "pr", "branch", "page"})
+# The review page's list of every commit: one project (a repo name + a gitea
+# agent username, matched against the LIVE forks in the verb) or all, and the
+# 1-based `page`. None is host-shaped.
+DEV_REVIEW_COMMITS_WEBUI_FIELDS = frozenset({"repo", "user", "page"})
 # The dev lane's input boundaries (webui-first B; the lane keeps its dev-box
 # mechanism names while carrying BOTH dev provision verbs — see
 # _DEV_LANE_VERBS). Consumed by the dispatch dev-lane branch + the _verb_*
@@ -1771,7 +1776,7 @@ DEV_PASSWD_WEBUI_FIELDS = frozenset({"password"})
 # can steer where the artifact is written.
 DEV_BOARD_EXPORT_WEBUI_FIELDS = frozenset({"passphrase"})
 # Set/clear one container type's model+effort default in the operator's
-# untracked override file (the reviewer's control on Services → Reviews and
+# untracked override file (the reviewer's control on Services → Security review and
 # the Referee, Analyst and Surveyor controls on Host → Defaults). Name-shaped catalog tokens + a bool only — nothing host-shaped;
 # the contract is full-pair-or-clear (no partial writes).
 MODEL_DEFAULT_WEBUI_FIELDS = frozenset({"type", "model", "effort", "clear"})
@@ -2013,6 +2018,14 @@ def _verb_dev_commits(args: dict, _progress=None) -> dict:
     return dataclasses.asdict(rscore.dev_commits(req))
 
 
+def _verb_dev_review_commits(args: dict, _progress=None) -> dict:
+    # The review page's list. A READ on the accept thread inside one time
+    # budget below the webui's 30s relay window; never starts gitea.
+    safe = {k: v for k, v in args.items() if k in DEV_REVIEW_COMMITS_WEBUI_FIELDS}
+    req = rscore.DevReviewCommitsRequest.from_kwargs(**safe)  # may raise ValidationError
+    return dataclasses.asdict(rscore.dev_review_commits(req))
+
+
 def _verb_dev_status(_args: dict, _progress=None) -> dict:
     # The Services-page read: no fields; NEVER starts gitea (a stopped one
     # reports running:false immediately — dev_gitea_start is the explicit verb).
@@ -2216,6 +2229,7 @@ VERBS = {
     "dev_set_fetch_enabled": _verb_dev_set_fetch_enabled,
     "dev_purge_consumer": _verb_dev_purge_consumer,
     "dev_commits": _verb_dev_commits,
+    "dev_review_commits": _verb_dev_review_commits,
     "dev_board_export": _verb_dev_board_export,
     "dev_board_status": _verb_dev_board_status,
     "dev_board_discard": _verb_dev_board_discard,

@@ -34,8 +34,10 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+import heapq
 import http.client
 import json
+import math
 import os
 import re
 import subprocess
@@ -208,6 +210,12 @@ FORK_WAIT_TRIES = 30
 # server-side, which would make a full page look short and under-report the
 # has-more flag below (which keys on len(rows) >= limit).
 COMMITS_PAGE_SIZE = 5
+
+# Rows per page of the review page's list of every commit (review_commits): one
+# screenful or two to scan and tick. Every page re-reads each project's newest
+# commits, so at half this size walking back costs twice the reads; at ten
+# times it, comparing one page's contents would not fit the read's time budget.
+REVIEW_COMMITS_PAGE_SIZE = 50
 
 # Repo FEATURES (gitea "units") on the two dev-lane repo kinds. Gitea's built-in
 # DefaultForkRepoUnits is code+pulls ONLY, so a fresh fork ships with NO issue
@@ -2489,7 +2497,7 @@ def remove_repo(host_port: str, repo: str) -> list[str]:
     return purged
 
 
-def list_repos(host_port: str) -> list[dict]:
+def list_repos(host_port: str, timeout: "float | None" = None) -> list[dict]:
     """The mirrors: every repo sandbox-admin owns, read from that account's own
     repo list and paged to the end (one request below LIST_PAGE_SIZE mirrors),
     no per-repo fan-out.
@@ -2501,13 +2509,15 @@ def list_repos(host_port: str) -> list[dict]:
 
     Every page is a read that RAISES on failure, so a failing page never yields
     a partial list: the callers keep their enumeration page-fatal. An
-    ABSENT admin account owns nothing and maps to [] (as user_repos does)."""
+    ABSENT admin account owns nothing and maps to [] (as user_repos does).
+    `timeout` bounds each page read (None: API_TIMEOUT_S). `source` is the
+    GitHub 'owner/repo' (repo_source), None when it is not one."""
     client = GiteaClient(api_base(host_port), read_admin_token())
     # Keyed on id, which is unique across owners (a name is unique only per
     # owner), so the pager's de-dup stays sound even for a misrouted reply.
     pager = _ListPager(client, f"/users/{ADMIN_USER}/repos", "id")
     try:
-        pager.all()
+        pager.all(timeout)
     except GiteaError as e:
         if e.status == 404:
             return []
@@ -2519,7 +2529,8 @@ def list_repos(host_port: str) -> list[dict]:
         owner = (r.get("owner") or {}).get("login")
         if owner == ADMIN_USER:
             out.append({"repo": r.get("name"), "mirror": bool(r.get("mirror")),
-                        "private": bool(r.get("private"))})
+                        "private": bool(r.get("private")),
+                        "source": repo_source(r.get("original_url"))})
     return out
 
 
@@ -2529,7 +2540,8 @@ def sync_repo(host_port: str, repo: str) -> None:
 
 # --- consumer forks + the active-fork map ------------------------------------
 
-def consumer_forks(host_port: str, repo: str) -> list[dict]:
+def consumer_forks(host_port: str, repo: str,
+                   timeout: float = STATUS_TIMEOUT_S) -> list[dict]:
     """The mirror's consumer forks: [{user, archived, created_at}] — the STRICT
     enumeration: a GiteaError PROPAGATES. Only agent-prefixed owners count (a
     manual human fork is not a consumer).
@@ -2543,11 +2555,12 @@ def consumer_forks(host_port: str, repo: str) -> list[dict]:
       * The delete CASCADE warns and continues (remove_repo).
 
     Every page is read, each RAISING on failure (never a partial list): a live
-    fork beyond gitea's first page must not read as "no live forks".
+    fork beyond gitea's first page must not read as "no live forks". `timeout`
+    bounds each page read.
     """
     client = GiteaClient(api_base(host_port), read_admin_token())
     pager = _ListPager(client, f"/repos/{ADMIN_USER}/{repo}/forks", "id")
-    pager.all(STATUS_TIMEOUT_S)
+    pager.all(timeout)
     out = []
     for f in pager.rows:
         if not isinstance(f, dict):
@@ -3656,7 +3669,7 @@ def attached_projects(repo: str) -> list[str]:
 # fork (gitea gives the new repo a NEW id) each land on their own file. That is
 # what makes this a HISTORY rather than a set of current-state markers — a
 # landed PR's review stays readable long after its row is gone, which is the
-# whole point of the Services page's Reviews tab. Commit entries stay
+# whole point of the Security review page. Commit entries stay
 # one-per-sha: the same sha is the same bytes, so a re-review supersedes.
 #
 # Schema — fields picked by name, coarse failure reasons only (a review error
@@ -3866,3 +3879,405 @@ def load_repo_commit_verdicts(repo: str) -> dict[str, dict]:
         if data is not None:
             out[sha] = data
     return out
+
+
+# --- every commit, its review and its GitHub id -------------------------------
+#
+# The review page's list reads the bare repositories with git inside the gitea
+# container: the API has no "every branch, newest first" read. Git's output is
+# never quoted in an error (a mirror's config can carry an access token).
+
+class _OutOfTime(GiteaError):
+    """The caller's wall-time budget is spent."""
+
+
+def _time_left(deadline_at: float) -> float:
+    left = deadline_at - _monotonic()
+    if left <= 0:
+        raise _OutOfTime("the time budget is spent")
+    return left
+
+
+# Configuration that would change what git prints, fixed here.
+# --no-replace-objects is a security pin: an agent can push refs/replace/<id>,
+# and git would then print another commit's content under <id>.
+_GIT_PINS = ("--no-replace-objects",
+             "-c", "log.showSignature=false",
+             "-c", "log.showRoot=true",
+             "-c", "i18n.logOutputEncoding=UTF-8")
+
+# git's own bound on --max-count (a C int); a larger number is an error to it.
+_GIT_COUNT_MAX = 2**31 - 1
+
+
+def _store_git_argv(owner: str, repo: str, seconds: float, args: "list[str]",
+                    script: str = "") -> list[str]:
+    """git on <owner>/<repo>'s bare repository in the gitea container, or a
+    fixed shell `script` that runs that git as "$@". `timeout` ends it there
+    too: killing the docker client does not (the one git a killed script was
+    waiting for finishes by itself)."""
+    path = f"{REPO_ROOT_IN_CONTAINER}/{owner.lower()}/{repo.lower()}.git"
+    return ["docker", "exec", "-i", "-u", "git", "-e", "GIT_TERMINAL_PROMPT=0",
+            GITEA_CONTAINER, "timeout", "-s", "KILL", str(math.ceil(seconds)),
+            *(["sh", "-c", script, "sh"] if script else []),
+            "git", *_GIT_PINS, "-C", path, *args]
+
+
+def _store_git(owner: str, repo: str, args: "list[str]", deadline_at: float,
+               stdin: bytes = b"", script: str = "") -> bytes:
+    left = _time_left(deadline_at)
+    try:
+        r = subprocess.run(_store_git_argv(owner, repo, left, args, script),
+                           input=stdin, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=left)
+    except subprocess.TimeoutExpired:
+        raise _OutOfTime("the time budget is spent") from None
+    except OSError as e:
+        raise GiteaError(f"could not run git ({type(e).__name__})") from None
+    if r.returncode != 0:
+        raise GiteaError("a repository could not be read")
+    return r.stdout
+
+
+def _sha_lines(shas: Any) -> bytes:
+    return "".join(f"{s}\n" for s in shas if valid_sha(s)).encode()
+
+
+# Content ids by (repo, commit id). A commit id fixes its content, so an entry
+# never goes stale.
+_CONTENT_IDS: "dict[tuple[str, str], str | None]" = {}
+
+
+def content_ids(owner: str, repo: str, shas: Any,
+                deadline_at: float) -> "dict[str, str | None]":
+    """{commit id: content id}. Two commits have the same content id only when
+    they touch the same files and every one of them has the same mode and blob
+    id before and after. None for a merge and for a commit that touches no
+    file: they have no content id and equal nothing. A commit that is missing
+    from the store, or that could not be read (git failed, the time ran out),
+    is ABSENT. Never raises.
+
+    A review's verdict is carried between commits on this value and the content
+    comes from an untrusted agent, so whole files are compared, not the change:
+    a diff without its line numbers is the same for a line added in two
+    different places. The accepted cost is that a commit whose file differs
+    elsewhere on GitHub does not match its copy there and needs a new review."""
+    shas = list(dict.fromkeys(s for s in shas if valid_sha(s)))
+    todo = [s for s in shas if (repo, s) not in _CONTENT_IDS]
+    # With no commit on stdin git would read HEAD.
+    if todo:
+        try:
+            # --ignore-missing only covers ids read after it, so it comes before
+            # --stdin. -O/dev/null: no configured file order.
+            # --ignore-submodules=none: a .gitmodules `ignore` would hide a
+            # submodule change.
+            out = _store_git(owner, repo, [
+                "log", "--ignore-missing", "--no-walk=unsorted", "--stdin",
+                "--format=%H %P", "--raw", "-z", "--no-abbrev", "--no-renames",
+                "-O/dev/null", "--ignore-submodules=none"],
+                deadline_at, _sha_lines(todo))
+            for sha, cid in _parse_raw_log(out).items():
+                _CONTENT_IDS[repo, sha] = cid
+        except GiteaError:
+            pass
+    return {s: _CONTENT_IDS[repo, s] for s in shas if (repo, s) in _CONTENT_IDS}
+
+
+def _parse_raw_log(out: bytes) -> "dict[str, str | None]":
+    """Content ids from `git log --raw -z --format='%H %P'`. The output is a
+    run of NUL-ended fields: a commit's line, then for each file it touches a
+    ":<modes> <blob ids> <status>" field (the first with a newline before it)
+    and a name field. The agent writes the names, and a name can hold any byte
+    but NUL, so fields are told apart by position only: the field after a
+    record is its name, whatever it looks like."""
+    ids: "dict[str, str | None]" = {}
+    sha, merge, digest = "", False, None
+    fields = iter(out.split(b"\0"))
+    for field in fields:
+        record = field.removeprefix(b"\n") if digest is None else field
+        if sha and record.startswith(b":"):
+            if digest is None:
+                digest = hashlib.sha256()
+            digest.update(record + b"\0" + next(fields, b"") + b"\0")
+            ids[sha] = None if merge else digest.hexdigest()
+        elif field:
+            sha, *parents = field.decode("ascii", "replace").split()
+            if not valid_sha(sha):
+                raise GiteaError("git's answer was not readable")
+            merge, digest = len(parents) > 1, None
+            ids[sha] = None
+    return ids
+
+
+# Reads "<commit> <commit>" lines and answers "<commit> <commit> yes|no": is the
+# first an ancestor of the second? One the repository does not hold (cat-file
+# -e: 1) is nobody's ancestor. No answer for a pair git failed on.
+_ANCESTOR_SCRIPT = """while read -r a b; do
+  "$@" cat-file -e "$a" </dev/null; s=$?
+  if [ $s = 0 ]; then
+    "$@" merge-base --is-ancestor "$a" "$b" </dev/null; s=$?
+    [ $s = 0 ] && echo "$a $b yes"
+  fi
+  [ $s = 1 ] && echo "$a $b no"
+done
+exit 0"""
+
+
+def _ancestors(owner: str, repo: str, pairs: "list[tuple[str, str]]",
+               deadline_at: float) -> "dict[tuple[str, str], bool]":
+    """{(a, b): is commit a an ancestor of commit b}, asked of git itself: the
+    agent writes the dates. A pair that could not be decided is ABSENT."""
+    if not pairs:
+        return {}
+    try:
+        out = _store_git(owner, repo, [], deadline_at,
+                         "".join(f"{a} {b}\n" for a, b in pairs
+                                 if valid_sha(a) and valid_sha(b)).encode(),
+                         _ANCESTOR_SCRIPT)
+    except GiteaError:
+        return {}
+    return {(f[0], f[1]): f[2] == "yes"
+            for f in (line.split() for line in out.decode().splitlines())
+            if len(f) == 3}
+
+
+def _store_log(owner: str, repo: str, args: "list[str]",
+               deadline_at: float) -> list[dict]:
+    """Commits reachable from any branch, in git's order (newest first)."""
+    out = _store_git(owner, repo, [
+        "log", "--branches",
+        "--format=%H%x00%P%x00%at%x00%ct%x00%cI%x00%s", *args], deadline_at)
+    rows = []
+    for line in out.decode("utf-8", "replace").split("\n"):
+        f = line.split("\0", 5)
+        if len(f) != 6:
+            continue
+        rows.append({"sha": f[0], "merge": " " in f[1],
+                     "authored": int(f[2]) if f[2].isdigit() else 0,
+                     "committed": int(f[3]) if f[3].isdigit() else 0,
+                     "date": f[4], "subject": f[5]})
+    return rows
+
+
+def _github_matches(repo: str, rows: list[dict],
+                    deadline_at: float) -> "tuple[set[str], dict[str, list[dict]] | None]":
+    """For one repo's rows: the ids GitHub has as they are, and {row id: the
+    mirror commits that MAY hold the same content} (same author time or same
+    subject) for the others — None when that second read failed. Raises when
+    the first one does."""
+    out = _store_git(ADMIN_USER, repo, ["cat-file", "--batch-check"],
+                     deadline_at, _sha_lines(r["sha"] for r in rows))
+    present = {f[0] for f in (line.split() for line in out.decode().splitlines())
+               if len(f) == 3 and f[1] == "commit"}
+    # A merge has no content id, so nothing can match it.
+    rest = [r for r in rows if r["sha"] not in present and not r["merge"]]
+    if not rest:
+        return present, {}
+    # A copy is committed no earlier than the original was written.
+    since = min(min(r["authored"] for r in rest), int(time.time()))
+    try:
+        mirrored = _store_log(ADMIN_USER, repo,
+                              ["--no-merges", f"--max-age={since}"], deadline_at)
+    except GiteaError:
+        return present, None
+    return present, {
+        r["sha"]: [m for m in mirrored if m["authored"] == r["authored"]
+                   or m["subject"] == r["subject"]] for r in rest}
+
+
+def _may_be_review_of(entry: dict, row: dict) -> bool:
+    """The cheap test before contents are compared: the entry carries its
+    content id, or its subject is the row's. An entry holds the message's first
+    line, git joins the lines of the first paragraph; an entry without a subject
+    may be anyone's."""
+    if entry.get("content_id"):
+        return True
+    subject = str(entry.get("subject") or "").strip()
+    return (not subject or row["subject"] == subject
+            or row["subject"].startswith(subject + " "))
+
+
+def _decorate_commits(repo: str, source: "str | None", rows: list[dict],
+                      deadline_at: float) -> list[dict]:
+    """One repo's rows of a page with `github` and `review` filled in, less the
+    rows whose commit the fork also holds under its GitHub id."""
+    checked = True
+    present: set = set()
+    matches: "dict[str, list[dict]] | None" = None
+    try:
+        present, matches = _github_matches(repo, rows, deadline_at)
+    except GiteaError:
+        checked = False
+    candidates = matches or {}
+    ledger = load_repo_commit_verdicts(repo)
+    maybe = {r["sha"]: [s for s, e in ledger.items()
+                        if s != r["sha"] and not r["merge"]
+                        and _may_be_review_of(e, r)] for r in rows}
+
+    # One content read per store: the rows first, then what they may equal.
+    ids: "dict[str, str | None]" = {}
+    for user in dict.fromkeys(r["user"] for r in rows):
+        mine = [r["sha"] for r in rows if r["user"] == user
+                and (candidates.get(r["sha"]) or maybe[r["sha"]])]
+        ids.update(content_ids(user, repo, mine + [
+            s for sha in mine for s in maybe[sha]
+            if not ledger[s].get("content_id")], deadline_at))
+    ids.update(content_ids(ADMIN_USER, repo, [
+        m["sha"] for found in candidates.values() for m in found], deadline_at))
+
+    same: dict = {}
+    for r in rows:
+        cid = ids.get(r["sha"])
+        same[r["sha"]] = [m for m in candidates.get(r["sha"], [])
+                          if cid and ids.get(m["sha"]) == cid]
+    # A GitHub commit the row is built on is not its copy: the row adds again
+    # what was undone in between. Undecided pairs leave the row unknown.
+    undecided = set()
+    for user in dict.fromkeys(r["user"] for r in rows if same[r["sha"]]):
+        mine = [r["sha"] for r in rows if r["user"] == user]
+        below = _ancestors(user, repo, [(m["sha"], s) for s in mine
+                                        for m in same[s]], deadline_at)
+        for s in mine:
+            if any((m["sha"], s) not in below for m in same[s]):
+                undecided.add(s)
+                same[s] = []
+            same[s] = [m for m in same[s] if not below[m["sha"], s]]
+    # Which of those GitHub commits each fork also holds on a branch.
+    held: "dict[str, set[str]]" = {}
+    for user in dict.fromkeys(r["user"] for r in rows if same[r["sha"]]):
+        oldest = min(m["committed"] for r in rows if r["user"] == user
+                     for m in same[r["sha"]])
+        try:
+            held[user] = {m["sha"] for m in _store_log(
+                user, repo, [f"--max-age={oldest}"], deadline_at)}
+        except GiteaError:
+            held[user] = set()          # the row stays, marked as on GitHub
+
+    out = []
+    for r in rows:
+        sha, cid, found = r["sha"], ids.get(r["sha"]), same[r["sha"]]
+        on_github = ""
+        if sha in present:
+            state, on_github = "yes", sha
+        elif found:
+            if any(m["sha"] in held[r["user"]] for m in found):
+                continue
+            state = "yes"
+            on_github = max(found, key=lambda m: (m["subject"] == r["subject"],
+                                                  m["committed"]))["sha"]
+        elif not checked or sha in undecided or (not r["merge"] and (
+                matches is None
+                or candidates[sha] and (sha not in ids or cid and any(
+                    m["sha"] not in ids for m in candidates[sha])))):
+            state = "unknown"
+        else:
+            state = "no"
+        reviews = [s for s in maybe[sha]
+                   if cid and (ledger[s].get("content_id") or ids.get(s)) == cid]
+        if sha in ledger:
+            reviews.append(sha)
+        review = None
+        if reviews:
+            filed = max(reviews, key=lambda s: str(ledger[s].get("reviewed_at") or ""))
+            review = {"commit": filed, **ledger[filed]}
+        out.append({
+            "repo": repo, "user": r["user"], "label": r["label"], "sha": sha,
+            "subject": r["subject"], "date": r["date"],
+            "github": {"state": state, "sha": on_github,
+                       "url": (f"{_GITHUB_PREFIX}{source}/commit/{on_github}"
+                               if source and on_github else "")},
+            "review": review})
+    return out
+
+
+# Shown in the browser as they are.
+_REVIEW_UNREADABLE = "Its commits could not be read."
+_REVIEW_NO_TIME = "There was not enough time to read its commits. Try again."
+_REVIEW_NO_LIST = "The list of projects could not be read from Gitea. Try again."
+_REVIEW_FORK_GONE = "This project no longer has a live repository in Gitea."
+
+
+def _review_error(e: GiteaError) -> str:
+    return _REVIEW_NO_TIME if isinstance(e, _OutOfTime) else _REVIEW_UNREADABLE
+
+
+def review_commits(host_port: str, repo: str, user: str, page: int) -> dict:
+    """One page of every commit on any branch of every live fork, newest first
+    — or of the one fork <user>/<repo> when they are set: {has_more, projects,
+    commits, errors}. Everything runs inside one REPO_STATUS_BUDGET_S, which
+    leaves one last API read (STATUS_TIMEOUT_S) inside the webui's relay
+    window. Raises GiteaError only when the mirrors cannot be listed; a repo or
+    a fork that cannot be read becomes an `errors` row."""
+    deadline_at = _monotonic() + REPO_STATUS_BUDGET_S
+
+    def api_timeout() -> float:
+        return min(STATUS_TIMEOUT_S, _time_left(deadline_at))
+
+    errors: list[dict] = []
+    try:
+        sources = {m["repo"]: m["source"]
+                   for m in list_repos(host_port, api_timeout()) if m["repo"]}
+    except GiteaError:
+        raise GiteaError(_REVIEW_NO_LIST) from None
+    owners: dict = {}
+    for e in load_attachments():
+        if isinstance(e, dict) and e.get("class") != HISTORY_CLASS:
+            owners[e.get("repo"), e.get("user")] = (e.get("project") or "",
+                                                    e.get("box") or "")
+    projects = []
+    unlisted = set()
+    for name in sources:
+        try:
+            forks = consumer_forks(host_port, name, api_timeout())
+        except GiteaError as e:
+            unlisted.add(name)
+            errors.append({"repo": name, "label": name, "error": _review_error(e)})
+            continue
+        for f in forks:
+            if f["archived"]:
+                continue
+            project, box = owners.get((name, f["user"]), ("", ""))
+            projects.append({
+                "repo": name, "user": f["user"], "project": project, "box": box,
+                "label": (f"{project} / {box}" if project and box
+                          else project or f["user"])})
+    projects.sort(key=lambda p: (p["label"], p["repo"], p["user"]))
+
+    wanted = [p for p in projects
+              if not repo or (p["repo"], p["user"]) == (repo, user)]
+    if repo and not wanted and repo not in unlisted:
+        errors.append({"repo": repo, "label": user, "error": _REVIEW_FORK_GONE})
+    # One more than the page's end tells whether another page exists. It is
+    # also enough from each fork: a commit of a fork is passed over in the merge
+    # only when it is listed already.
+    end = page * REVIEW_COMMITS_PAGE_SIZE
+    lists = []
+    for p in wanted:
+        try:
+            rows = _store_log(p["user"], p["repo"], [
+                f"--max-count={min(end + 1, _GIT_COUNT_MAX)}"], deadline_at)
+        except GiteaError as e:
+            errors.append({"repo": p["repo"], "label": p["label"],
+                           "error": _review_error(e)})
+            continue
+        lists.append([{**r, "repo": p["repo"], "user": p["user"],
+                       "label": p["label"]} for r in rows])
+    # Equal dates come out in list order, so shared history names the first
+    # project by label, on every page.
+    seen: set = set()
+    merged = []
+    for r in heapq.merge(*lists, key=lambda r: -r["committed"]):
+        if (r["repo"], r["sha"]) not in seen:
+            seen.add((r["repo"], r["sha"]))
+            merged.append(r)
+    rows = merged[end - REVIEW_COMMITS_PAGE_SIZE:end]
+    done: dict = {}
+    for name in dict.fromkeys(r["repo"] for r in rows):
+        for c in _decorate_commits(name, sources[name],
+                                   [r for r in rows if r["repo"] == name],
+                                   deadline_at):
+            done[name, c["sha"]] = c
+    return {"has_more": len(merged) > end, "projects": projects,
+            "commits": [done[r["repo"], r["sha"]] for r in rows
+                        if (r["repo"], r["sha"]) in done],
+            "errors": errors}
