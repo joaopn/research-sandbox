@@ -63,6 +63,7 @@ Each page ends with its full list of design decisions and their costs; these are
 - What a person supplies for an RS tool inside a container (a settings file, a token) lives under `/workspace`, the only folder that survives a recreate; RS's own staged files may stay in home because RS writes them again at every start.
 - A container's search path holds only the RS commands a person types there; RS's helpers live in a private folder, and a container from before that layout refuses helper actions until it is stopped and started.
 - Claude's links to the operator's Anthropic account (claude.ai connectors, Remote Control, Claude in Chrome, claude.ai artifacts) are blocked by default in every project and Claude box, by one switch; it is a default the agent can undo inside its own container, not a wall.
+- The agents' session logs are kept in the workspace for as long as the project exists; nothing deletes them by age.
 
 ### [Research](Research.md)
 
@@ -157,6 +158,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 - The broker is the only path to the host, over a closed list of checked verbs.
 - One master password, never sent: the vault key and the login proof are derived separately.
 - Agent activity is counted inside each container and only read by the webui; alerts are per browser and opt-in.
+- The tokens and dollars of a project's agents are added up inside the project while they work; the browser only reads the sums.
 
 ### [MCP servers](MCP-servers.md)
 
