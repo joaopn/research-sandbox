@@ -170,7 +170,6 @@ fi
 if ! grep -q '\.local/bin' ~/.bashrc 2>/dev/null; then
     echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 fi
-echo minimal > ~/.rs-role
 
 # --- Workspace: only the orchestrator dir (project.json marker). No dind,
 #     no plan/logbook/workers tree, no supervisor agent. ---
@@ -178,6 +177,14 @@ if [[ "$(stat -c %U /workspace)" != "research" ]]; then
     sudo chown research:research /workspace 2>/dev/null || true
 fi
 mkdir -p /workspace/.orchestrator/logs
+
+# --- The agents' session logs → /workspace/.rs/logs (agent/rs-logs-link), after
+#     the saved home is back and before an agent can start. It prints its own
+#     warning and never stops the boot.
+/usr/local/lib/rs/rs-logs-link || :
+
+# Written only now: the host waits for it before it writes into the home.
+echo minimal > ~/.rs-role
 
 # --- SSH ---
 if [[ -n "${SSH_PASSWORD:-}" ]]; then

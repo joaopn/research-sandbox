@@ -165,6 +165,11 @@ done
 # they are the user's (RS's files go into the agent's home).
 mkdir -p /workspace/shared/agent
 
+# --- The agents' session logs → /workspace/.rs/logs (agent/rs-logs-link), after
+#     the saved home is back and before an agent can start. It prints its own
+#     warning and never stops the boot.
+/usr/local/lib/rs/rs-logs-link || :
+
 # --- RS's research instructions → ~/.claude/rules/rs-instructions.md, at every
 #     boot, after the saved home is back and before dockerd. Claude Code (and
 #     RS's pi extension) load every rule file in that folder in every session

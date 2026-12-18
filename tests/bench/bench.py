@@ -479,7 +479,8 @@ class Bench:
         root = f"{PI_DIR}/sessions" if ARMS[arm]["agent"] == "pi" else f"{RH}/.claude/projects"
         if ARMS[arm]["workflow"] == "research":
             root += " /workspace/workers"          # the research flow's workers do the analysis
-        find = f"find {root} -name '*.jsonl' -printf '%T@ %s %p\\n' 2>/dev/null"
+        # -H: the agent's folder is a link into the workspace's logs
+        find = f"find -H {root} -name '*.jsonl' -printf '%T@ %s %p\\n' 2>/dev/null"
         if refereed(arm):
             find += f"; find {CHECKS_DIR} -name {VERDICT_NAME} -printf '%T@ %s %p\\n' 2>/dev/null"
         r = self.ex(c, find)

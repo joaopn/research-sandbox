@@ -556,7 +556,7 @@ issue by its number only.
   never through the runtime's question-popup tool. The maintainer reads this tab
   intermittently; a popup times out unanswered and the work stalls.
 - **Never write the runtime's memory files** (Claude Code's `~/.claude/projects/<…>/memory/`, any `MEMORY.md`).
-  On a dev box that directory is discarded at every re-run; on a supervisor it survives, but
+  That directory survives a re-run, on a dev box and on a supervisor alike, but
   nobody reads it. Durable notes go into the project memory under `/workspace` (see "Project
   memory"), never into the repo.
 

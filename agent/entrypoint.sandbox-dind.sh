@@ -121,6 +121,11 @@ for d in /workspace/mnt /workspace/shared; do
 done
 mkdir -p /workspace/shared/agent
 
+# --- The agents' session logs → /workspace/.rs/logs (agent/rs-logs-link), after
+#     the saved home is back and before an agent can start. It prints its own
+#     warning and never stops the boot.
+/usr/local/lib/rs/rs-logs-link || :
+
 # --- The inner daemon's resolvers: the project's own, handed over by the host
 #     as RS_SANDBOX_DNS (comma-separated, validated public IPv4 literals). Every
 #     inner container — the default bridge included, which would otherwise fall

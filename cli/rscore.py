@@ -20684,9 +20684,19 @@ ACTIVITY_CLAUDE_STATE_JQ = (
     ' [($evs | split(" ")[]) as $e | ((if (.hooks | type) == "object" then .hooks[$e]'
     ' else null end) // []) | if type == "array" then (has_cmd($cmd) or ($e == "Stop"'
     ' and has_cmd($wrap))) else false end] | if all then "on" else "off" end')
+# How long Claude Code keeps a session's log, in days: it deletes older ones
+# when it starts, after 30 days unless its settings say otherwise
+# (cleanupPeriodDays). RS keeps the logs in the workspace for as long as the
+# project exists. Claude Code has no value for "never" (its minimum is 1), so
+# this is 100 years, longer than any project (accepted by Claude Code 2.1.352).
+# Written only where the settings have no value: one the user set stays. pi
+# deletes no session, so nothing is written for it.
+CLAUDE_CLEANUP_PERIOD_DAYS = 36500
 # One script for both agents, run as the agent user with HOME set: $1 "on"
 # (write into the agents listed) or "refresh" (pi's file rewritten where it is
-# there; Claude's state only read), then the agents. Prints `<agent>=<state>`:
+# there; Claude's hooks only read), then the agents. Both write Claude's
+# cleanupPeriodDays where it is absent: a project whose hooks are already
+# written only ever gets "refresh". Prints `<agent>=<state>`:
 # on, off, absent or failed. Then rewrites the container's summary (records
 # of processes that are gone dropped). MIRRORED byte for byte by
 # cli/rs_sandbox.py (BOX_ACTIVITY_SCRIPT, pinned).
@@ -20704,6 +20714,11 @@ ACTIVITY_SCRIPT = (
     f"'{ACTIVITY_CLAUDE_JQ}' \"$cs\" > \"$cs.rs-tmp\" && [ -s \"$cs.rs-tmp\" ] "
     '&& mv "$cs.rs-tmp" "$cs"; then :; else rm -f "$cs.rs-tmp"; echo claude=failed; continue; fi\n'
     '  fi\n'
+    f'  if [ "$(wc -c < "$cs")" -le {AGENT_SETTINGS_MAX_BYTES} ] '
+    '&& k=$(jq \'has("cleanupPeriodDays")\' "$cs") && { [ "$k" = true ] '
+    f"|| {{ jq '.cleanupPeriodDays = {CLAUDE_CLEANUP_PERIOD_DAYS}' \"$cs\" > \"$cs.rs-tmp\" "
+    '&& [ -s "$cs.rs-tmp" ] && mv "$cs.rs-tmp" "$cs"; }; }; '
+    'then :; else rm -f "$cs.rs-tmp"; echo claude=failed; continue; fi\n'
     f'  s=$(head -c {AGENT_SETTINGS_MAX_BYTES} "$cs" | jq -r {_ACTIVITY_JQ_ARGS} '
     f"'{ACTIVITY_CLAUDE_STATE_JQ}' 2>/dev/null) || s=failed\n"
     '  echo "claude=${s:-failed}"\n'
@@ -21426,9 +21441,15 @@ IMPORT_REQUEST_DIR_SCRIPT = (
 # two folders are ever read out of the source: never ~/.claude whole, never a
 # sign-in file. LOCKSTEP with container/track/chats.py (ARCHIVES for the
 # names, TOPS and HOMES for the folders), which rscore cannot import.
+# The slash at the end matters: each folder is a link into the workspace
+# (/workspace/.rs/logs, agent/rs-logs-link) once the project has started on an
+# image that moves the logs there, and only with the slash does `docker cp`
+# follow it (through the stopped container's workspace mount); without it the
+# archive holds the link alone, which would read as no chats. A real folder
+# copies the same either way, and the entries keep the folder's own name.
 IMPORT_CHAT_FOLDERS = {
-    "claude": f"{_AGENT_HOME}/.claude/projects",
-    "pi": f"{_AGENT_HOME}/.local/share/pi-agent/agent/sessions"}
+    "claude": f"{_AGENT_HOME}/.claude/projects/",
+    "pi": f"{_AGENT_HOME}/.local/share/pi-agent/agent/sessions/"}
 IMPORT_CHAT_ARCHIVES = {"claude": "chats-claude.tar", "pi": "chats-pi.tar"}
 # Each folder as the sentences name it (the researcher project's agent home).
 IMPORT_CHAT_SHOWN = {"claude": "~/.claude/projects",

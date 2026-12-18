@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# rs-logs-link: the agents' session logs live in the workspace, not in the home.
+#
+# A container's home is thrown away when the container is re-created; the
+# workspace is kept for as long as the project (or the box) exists. So each
+# agent's folder of session logs is a link into /workspace/.rs/logs/<agent>,
+# and logs an older RS left in the home are moved there once. Run by the
+# entrypoints at every boot, as the agent user, before an agent can start.
+#
+# Safe to run again, also after an interrupted run: a file is removed from the
+# home only once its copy is complete, so one cut short is written again from
+# the home. A link the user pointed elsewhere is left alone. On a failure the
+# logs stay where they are, with a warning, and the next boot tries again.
+set -euo pipefail
+umask 002
+
+LOGS=/workspace/.rs/logs
+
+# $1 = the agent's own folder (a real one), $2 = its folder in the workspace.
+move_logs() {
+    ( cd "$1" \
+        && find . -mindepth 1 -type d -exec sh -c 'cd "$0" && mkdir -p "$@"' "$2" {} + \
+        && find . ! -type d -exec sh -c 'for f; do mv -fT "$f" "$0/$f" || exit 1; done' "$2" {} + ) \
+        && find "$1" -depth -type d -exec rmdir {} +
+}
+
+# $1 = the agent's own folder, $2 = its folder in the workspace.
+link_logs() {
+    if [[ -L "$1" ]]; then
+        [[ "$(readlink "$1")" != "$2" ]] || mkdir -p "$2"
+        return
+    fi
+    mkdir -p "$(dirname "$1")" "$2" \
+        && { [[ ! -d "$1" ]] || move_logs "$1" "$2"; } \
+        && ln -sT "$2" "$1"
+}
+
+rc=0
+for pair in "$HOME/.claude/projects:$LOGS/claude" \
+            "$HOME/.local/share/pi-agent/agent/sessions:$LOGS/pi"; do
+    link_logs "${pair%%:*}" "${pair#*:}" || {
+        echo "warning: the session logs in ${pair%%:*} could not all be moved to ${pair#*:}; the rest stay there, and the next start tries again" >&2
+        rc=1
+    }
+done
+exit "$rc"

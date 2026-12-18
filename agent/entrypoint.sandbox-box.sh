@@ -78,6 +78,12 @@ if [[ -n "$RS_PI_AGENT_DIR" && -f /opt/agent-dist/pi/settings.json && ! -e "$RS_
     { mkdir -p "$RS_PI_AGENT_DIR" && cp /opt/agent-dist/pi/settings.json "$RS_PI_AGENT_DIR/settings.json"; } \
         || echo "warning: could not install pi's settings into $RS_PI_AGENT_DIR" >&2
 fi
+# The agents' session logs → /workspace/.rs/logs (agent/rs-logs-link), before an
+# agent or the editor can start: a box's home is thrown away at every re-run, its
+# workspace is not. It prints its own warning and never stops the boot.
+if [[ "${RS_BOX_AGENT:-none}" != "none" ]]; then
+    /usr/local/lib/rs/rs-logs-link || :
+fi
 # Login shells (byobu tabs, the agent, its MCP servers) inherit the preset
 # field values too — the agent expands ${FIELD} references in .mcp.json from
 # its own environment, which these lines populate. TWO homes, deliberately:

@@ -33,8 +33,10 @@ SKILL_PREFIX = 'earned-'
 SKILL_FILE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')    # another file of a skill: a plain name
 SKILL_MD = 'SKILL.md'
 # The agents' own folders, under the agents' home: a skill is copied into `<folder>/skills/<name>/` only where the
-# agent's folder is there.
+# agent's folder is there. pi's counts only with pi's settings in it: the folder itself is in every project, for the
+# link to the session logs (agent/rs-logs-link).
 AGENT_FOLDERS = (('Claude Code', ('.claude',)), ('pi', ('.local', 'share', 'pi-agent', 'agent')))
+PI_SETTINGS = 'settings.json'
 # The log's events.
 PROPOSED, USED_OK, USED_FAILED, PROMOTED, RETIRED = 'proposed', 'used-ok', 'used-failed', 'promoted', 'retired'
 
@@ -81,7 +83,7 @@ def agent_folders():
     out = []
     for who, parts in AGENT_FOLDERS:
         folder = home.joinpath(*parts)
-        if folder.is_dir():
+        if folder.is_dir() and (who != 'pi' or (folder / PI_SETTINGS).is_file()):
             out.append((who, folder / SKILLS_DIR))
     return out
 

@@ -47,6 +47,8 @@ Each container's command search path holds only the RS commands a person types t
 
 RS gives each agent its instructions in one read-only file in the agent's home, `~/.claude/rules/rs-instructions.md`, which both agents load. RS rewrites it at every start, so edits to it are lost. The workspace's `.claude/` and `.pi/` folders are the user's; RS writes nothing there. Its skills (`/ok`, `/ok-ingest`), the research `/log` command and pi's MCP servers live in the agents' home folders.
 
+The agents' session logs (every conversation, as Claude Code or pi wrote it) are in the workspace too, in `/workspace/.rs/logs/claude` and `/workspace/.rs/logs/pi`; the agents' own folders for them, `~/.claude/projects` and `~/.local/share/pi-agent/agent/sessions`, are links there. The container makes the links at every boot, before an agent can start, and moves logs it still finds in the home, once. RS also sets Claude Code's `cleanupPeriodDays` to 36500 where the settings have no value, at create and at every start, so that Claude Code does not delete logs after its default 30 days; pi deletes none. A box with an agent does the same in its own workspace folder. See [What you get on disk](../user-guide/on-disk.md#the-agents-session-logs).
+
 A project or box that still holds a file an older RS wrote there (`/workspace/CLAUDE.md`, a `.claude/settings.json`, a skill, `/log`, pi's `.pi/mcp.json` link) finishes its operation and then fails with an error listing the files. The user removes them from the project's terminal or editor and starts again; RS never moves them. Once a project or box is clean, files the user adds later are theirs.
 
 ## Lifecycle
@@ -56,7 +58,7 @@ Stop and Start are on each project's row in the sidebar; Update (for a project w
 | Action | Inner-Docker project | Single-container project |
 |---|---|---|
 | Stop | Stopped; everything kept | Stopped; everything kept |
-| Start | Re-created; workspace, logins, folders and limits kept; installs outside `/workspace` lost | Started again as it was; re-created, with logins and settings kept, when folders were changed in ⚙, its app's version changed, or it predates RS's current command layout |
+| Start | Re-created; workspace (the session logs in it), logins, folders and limits kept; installs outside `/workspace` lost | Started again as it was; re-created, with logins and settings kept, when folders were changed in ⚙, its app's version changed, or it predates RS's current command layout |
 | Update | Re-created with the latest instruction templates; running work interrupted | No Update button; switching the editor on or off re-creates the container, keeping logins and settings |
 | Destroy | Container, workspace, inner Docker data, network and router rules deleted | The same |
 
@@ -69,6 +71,8 @@ Destroy asks for the project name and the master password, and cannot be undone.
 **No host credentials enter a project.** A project starts empty and its agent is signed in once inside it; a research project's workers get a copy of that login at spawn. The cost is one sign-in per project.
 
 **RS's files live outside the workspace, and an old file is an error.** The agent's home holds RS's instructions, skills, `/log` and pi's MCP servers; the workspace's `.claude/` and `.pi/` are the user's alone. A file left by an older RS is never moved or ignored: the operation fails and lists it. The cost is one manual removal per old project or box.
+
+**Session logs are kept for as long as the project exists.** They are the record of what was asked and done, and a home folder is thrown away with its container, so they live in the workspace and the home only links to them. Claude Code has no setting for "never delete", so RS sets 100 years, once, and a value the user set wins. The cost is that the logs grow with the project and nothing trims them, and that they hold everything said in the sessions, in the project's own folder. A single-container project from before this keeps its logs in its container until it is next re-created.
 
 **Only typed commands are on the search path, and an old container is refused.** RS's helpers sit in a private folder, so tab completion shows only what a person uses in that container. A container or image from before this layout carries no layout label; an action that would call a helper there stops before changing anything, with "stop the project and start it again" or "Rebuild all". A start always finishes and reports the problem at the end. The cost is one stop and start per old project, and a one-time re-create of an old single-container project, which drops installs outside `/workspace`.
 

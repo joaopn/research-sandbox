@@ -115,5 +115,10 @@ RUN printf '\n%s\n' '[ -r /etc/rs-bash-tmux-keys.sh ] && . /etc/rs-bash-tmux-key
 COPY agent/claude-launch-env.sh /etc/rs-claude-launch-env.sh
 RUN printf '\n%s\n' '[ -r /etc/rs-claude-launch-env.sh ] && . /etc/rs-claude-launch-env.sh' >> /etc/bash.bashrc
 
+# Keeps the agents' session logs in the workspace (agent/rs-logs-link); run by
+# every leaf's entrypoint at boot.
+COPY agent/rs-logs-link /usr/local/lib/rs/rs-logs-link
+RUN chmod +x /usr/local/lib/rs/rs-logs-link
+
 # No skel snapshot, no USER switch, no ENTRYPOINT here — the leaf images add
 # their flavor layer, snapshot the home, and set the entrypoint.

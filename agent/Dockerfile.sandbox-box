@@ -52,6 +52,11 @@ COPY container/dev/rs-docs /usr/local/lib/rs/
 COPY container/dev/docs-site /usr/local/lib/rs/docs-site/
 RUN chmod +x /usr/local/lib/rs/rs-docs
 
+# Keeps the agents' session logs in the box's workspace (agent/rs-logs-link); run
+# by the entrypoint in a box with an agent.
+COPY agent/rs-logs-link /usr/local/lib/rs/rs-logs-link
+RUN chmod +x /usr/local/lib/rs/rs-logs-link
+
 # F3 loopback forwarder (STAGE loopback-bridge): republishes a 127.0.0.1-bound
 # in-box service onto the box's bridge IP so the -p <pub_super>:<app_port> publish
 # (rs-sandbox expose) reaches it. Launched by rs-sandbox via docker exec -d.
