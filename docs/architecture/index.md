@@ -123,6 +123,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 
 - One fork per agent; agents never share a fork, a token or a history.
 - The maintainer carries the work to GitHub; RS holds no GitHub write credentials.
+- A review follows a commit to GitHub only when every file it touches is identical there.
 - Rebase, never merge: the fork's base is a straight line on top of the mirror.
 - Working modes are catalog entries built from shared rules; a new mode touches no code.
 - The test policy is its own switch beside the working mode: Light by default, Full on a flip for a mature project.

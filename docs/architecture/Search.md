@@ -214,7 +214,7 @@ The store (the inbox, the rules and the starts) lives on the service's own disk 
 
 ## Search in the sidebar
 
-A **Search** entry joins the sidebar's service entries, between New Project and Services, when it is ticked in the web UI's Settings → Sidebar, among the other service entries (Gitea, Aldine, Research), in the order dragged there. Opening it shows Quick Search, Activity, Agent KB and Settings as the main strip's tabs, the way Services and Host show theirs; Services → Search stays where it is, and both share the last tab used. The entry carries no count, so nothing reads in the background for it. The tick saves at once and is kept in that browser, like the rest of Settings.
+A **Search** entry joins the sidebar's service entries, between New Project and Services, when it is ticked in the web UI's Settings → Sidebar, among the other service entries (Gitea, Aldine, Research, Security review), in the order dragged there. Opening it shows Quick Search, Activity, Agent KB and Settings as the main strip's tabs, the way Services and Host show theirs; Services → Search stays where it is, and both share the last tab used. The entry carries no count, so nothing reads in the background for it. The tick saves at once and is kept in that browser, like the rest of Settings.
 
 ## Design decisions
 

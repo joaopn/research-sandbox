@@ -65,7 +65,31 @@ The agent's next base sync rebases its fork's `dev` onto the mirror. Collected c
 
 ## Reviews
 
-An optional reviewer reads a pull request's diff in a locked-down container with no Gitea access and no tools beyond reading files. Its verdict is stored on the host and shown on the Services page next to the pull request. It never writes to Gitea.
+An optional reviewer reads the diff of a pull request or a commit in a locked-down container with no Gitea access and no tools beyond reading files. Its verdict is stored on the host and never written to Gitea. It shows next to the pull request or commit on the Services page's Fetch tab, and on Security review.
+
+**Security review**, a Services tab that can also have its own sidebar entry, lists every commit on any branch of every live fork, newest first. Each row shows the commit's id on GitHub and its review. A review started there reads that project's own fork; one started on the Fetch tab reads the repository's active fork, the one its card there shows. Every recorded review, pull requests included, stays under Past reviews after its row or its fork is gone.
+
+A commit gets a new id when the maintainer collects it. RS looks for its copy in the mirror and compares the two: they are the same commit when both touch the same files and each file has the same mode and content before and after. The row then shows GitHub's id and keeps the review made under the old id. A commit without such a copy shows "not on GitHub yet".
+
+```mermaid
+flowchart TD
+    A[A commit in a fork] --> B{Same id in the mirror?}
+    B -->|yes| G[Shows its GitHub id]
+    B -->|no| C{A copy there with identical files before and after?}
+    C -->|yes| G
+    C -->|no| N[Not on GitHub yet]
+```
+
+A match that is missed costs a new review; a review is never carried to different content. These cases are missed:
+
+| Case | Result |
+|---|---|
+| Several commits collected as one squashed commit | None of them matches |
+| A file of the commit also changed on GitHub in between | No match |
+| A merge commit | Matches by id only |
+| Collected since the mirror's last sync (every 10 minutes) | "Not on GitHub yet" until the next sync |
+
+Two projects on one repository share its history. A shared commit shows under each of them in the dropdown, and once under All projects.
 
 ## Working modes
 
@@ -156,6 +180,8 @@ The commands are on [Container commands](Container-commands.md).
 **One fork per agent.** Agents never share a fork, a token or a history, so parallel agents cannot overwrite each other's branches. The cost is several forks of one repository when several agents work it.
 
 **The maintainer carries the work to GitHub.** RS holds no GitHub write credentials, and nothing reaches GitHub without the maintainer pushing it. Collection erases agent authorship and neutralises issue references, so a fork's `#12` cannot close the real repository's issue 12. The fork's issues, merged PRs, wiki and boards reach GitHub only through [rs-sync](GitHub-mirror.md), run by hand with the maintainer's own token.
+
+**A review follows a commit to GitHub only on identical files.** The code comes from an untrusted agent, so a review must never land on content the reviewer did not read. Comparing only the changes can be fooled: the same lines added in another place of a file make the same change and can do something else. RS therefore compares every touched file whole, before and after. The cost is a second review whenever a file also changed on GitHub in between, or several commits were squashed into one.
 
 **Rebase, never merge.** Merging the mirror into the fork's `dev` would leave merge commits that break per-commit collection. Rebasing keeps the fork a straight line on the mirror; the agent may rewrite its own fork history, never the mirror.
 
