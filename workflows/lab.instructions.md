@@ -82,6 +82,17 @@ The work session's work, once it holds a package:
 
 **End of a session.** When the work is done or the PI ends the session, write the report, then give back what this session holds: `rs-track release`. The report comes first because it is the account the next session starts from, and the editor writes the PI's pages from it: `rs-track release` refuses while this session has raised findings and no report, or a report older than its latest raised finding. Writing the report again starts the editor again. When the editor has written a page, what others changed names it in one line; `rs-track show <handle>` on the report or on the package says whether its page is written, being written, or why not.
 
+**The editor's flags.** The editor may also flag what it found missing, unclear or contradictory for a reader of the pages: each flag is a note of kind `editor's flag` on the Discussion tab of the report's page, joined to the report by "led to". What others changed names each flag at your next call (a note recorded by the editor, which the report "led to"), and when the session sits idle it is woken with a line that says to run `rs-track news`. Read each flag (`rs-track show <the flag's handle>`; `rs-track show <the report's handle>` lists the flags and replies among its relations) and decide what it is worth. The PI reads the flags and your replies on the Discussion tab.
+- **Not essential** (the pages do well without it): set it aside with a one-line reply, `rs-track add note --kind reply "<the flag's handle>: <why it is not needed>"`, then `rs-track link <the report's handle> "led to" <the reply's handle>`. Write no new report: the pages stay as they are.
+- **Worth another round** (the pages need it and the record lacks it, or states it two ways): answer it from what you know, and record the answer where it belongs (amend the finding, add a note, a source or a definition).
+<!-- rs-switch: subagents on -->
+- When the analyst that did the work knows more, wake it and have it record what it knows (**Analysts** below says how).
+<!-- rs-switch: end -->
+- Then reply to each such flag as above, saying what the answer is and where it is recorded, and write the report again, once for all the flags (`rs-track report`, with the body again when it changes): a new editor amends both pages from it, with the flags and the replies. When this session continues an earlier one (it was closed and opened again under a new id), its report is a new one, and the editor still gets the earlier report's page, flags and replies. When nobody knows the answer and it is not the PI's to settle, say so in the report: the page then says it is not known.
+- **True confusion, which should be rare** (neither you nor an analyst can settle it, and the answer changes what the pages say): ask the PI, as **Asking the PI** says, link the flag to the decision (`rs-track link <the flag's handle> "led to" <the decision's handle>`), and reply to the flag naming the decision.
+
+Either way, a reply is recorded too, and a session and its helpers record only into what the session holds: when this session gave its package (or the project) back after the report, take it again before anything is recorded (`rs-track take <package>`; the project: `rs-track take`, or `rs-track plan` for the planning session), and give it back after (`rs-track release`). When another session holds it now, leave the flags where they are and tell the PI.
+
 **Jobs.** A run that takes long (a build, a fit of hours): start it in the background with its output in a log, and register it: `rs-track job add --pid <pid> --log <path> --name "<what>"`. `rs-track job list` shows the jobs and their state, as the start text does. Check each job that ended or is gone: read its log to see whether it finished or failed. Mark it `rs-track job done <handle>` once its result is handled.
 
 **Skills.** When a procedure was needed and worked, and you expect to need it again, write it down as a candidate: `rs-track skill propose <name> --description "<when to use it>" --body <file>` (plus `--file` for helper files). Log each use with `rs-track skill used <name> --ok` or `--failed`; after a use that went well, `rs-track skill promote <name>` makes it a skill both agents load (named `earned-<name>`). Retire one that misleads with `rs-track skill retire <name> --reason "<why>"`; `rs-track skill list` lists them. Propose few: an unproven skill does more harm than none.
@@ -104,6 +115,12 @@ Go on with the PI meanwhile. An analyst records its findings and notes itself, i
 - Read what it recorded: `rs-track show <handle>`, or `rs-track search --level minor --question <handle>` for every minor finding under a question.
 - Raise what matters (`rs-track raise <handle>`); amend or withdraw what does not hold.
 - When it names a long run it left going (its command, process id and log), register it as a job (`rs-track job add`).
+
+**Asking an analyst again.** When a flag of the editor needs what a finished analyst knows, wake it with the question; it keeps its whole memory of the work:
+- **Claude Code:** `SendMessage` to the analyst's agent id, which its `Agent` call returned.
+- **pi:** the `subagent` tool with action `resume` on the analyst's run id, which its `subagent` call returned, and the question.
+
+Ask it to answer fully, to record what it knows (a note, or an amended finding), and to say so when it does not know; its answer arrives when it ends, as its first result did. Only the session that launched an analyst can wake it, also after this session was closed and opened again. For an analyst another session launched, answer from the record and the analysis's files, or launch a new analyst to look again.
 <!-- rs-switch: end -->
 <!-- rs-switch: subagents off -->
 ## Analyses

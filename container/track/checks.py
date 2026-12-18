@@ -369,7 +369,9 @@ def rerun_reason(outcome, body, status):
 #
 # After a session records its report (`rs-track report`), the editor, another agent that only reads, writes two pages
 # for the user from it: the report's own page, and the page of the package (or of the project) the session worked in,
-# amended. It is no check of a finding, but its run is built as a check's run is: the same wrapper, environment and
+# amended; and it may flag, on the report's Discussion, what it found missing, unclear or contradictory for a reader of
+# the pages (each flag a note, recorded by the service). It is no check of a finding, but its run is built as a
+# check's run is: the same wrapper, environment and
 # process group, a folder of its own under the data folder with what it is given, its output, its exit status, and
 # the same reading of the runtime's answer. The service (service.py, `Editor`) starts it, keeps its pages and runs
 # it a second time when its pages fail the check below; this part knows no store.
@@ -381,6 +383,9 @@ EDITOR_TASK = 'editor.md'               # the task text: this folder's template,
 REPORT_FILE = 'report.md'               # the report: headline, context, what is not settled, bullets, the full body
 PIECES_FILE = 'pieces.md'               # the pieces of the package (or project) and those the report names elsewhere
 PAGE_FILE = 'page.md'                   # the package's (or project's) page as it stands; absent when it has none
+REPORT_PAGE_FILE = 'report-page.md'     # the report's own page as it stands; absent when it has none yet
+DISCUSSION_FILE = 'discussion.md'       # the editor's earlier flags on the report and the notes in reply; absent when
+                                        # nothing was flagged on it yet
 STYLE_FILE = 'style.md'                 # the project's standing writing style; absent when the style is none
 FIGURE_FILE = 'figure-%s%s'             # a figure's file: its handle and the ending of the file it was read from
 ANSWER_FILE = 'answer.md'               # the first run's answer as it gave it, for the second run
@@ -389,9 +394,14 @@ AGAIN_DIR = 'again'                     # inside the run's folder: the second ru
 EDITOR_SYSTEM = ("You are the editor of a research project's wiki. Use only the file-reading tools you are given, "
                  'and answer in plain text.')
 EDITOR_AGAIN_PROMPT = ('Read the files %s and %s and do exactly what they say. They are the whole task.')
-# The two parts of the editor's answer: the report's page, then the page of the package or of the project.
+# The parts of the editor's answer: the report's page, then the page of the package or of the project, then, only when
+# it flags something, its Discussion: one flag per section, a line `## <the flag in one line>` and its text.
 REPORT_PART = '=== REPORT PAGE ==='
 SCOPE_PARTS = {'package': '=== PACKAGE PAGE ===', 'project': '=== PROJECT PAGE ==='}
+DISCUSSION_PART = '=== DISCUSSION ==='
+FLAG_LINE = re.compile(r'^## +(\S.*?) *$')
+# The kind of note a flag is recorded as, by the editor's run, joined to the report by "led to" (schema.sql's seed).
+FLAG_KIND = "editor's flag"
 
 # The form of the pages, one text per kind of piece the session held (EDITOR_FORM % 'package' or 'project'), put in
 # the task at its {form}; and the task's other words that differ between the two (EDITOR_WORDS, at their {<key>}).
@@ -465,17 +475,36 @@ def editor_argv(runtime, prompt, record):
 
 
 def split_pages(answer, scope_kind):
-    """The editor's answer as its two pages: (the report's page, the package's or project's page, the text before
-    the first part, which is no page), or NoResult when it does not have the two parts: each part's line once, the
-    report's first, the part of a project for a project (`scope_kind`) and of a package for a package."""
+    """The editor's answer as its two pages and its Discussion: (the report's page, the package's or project's page,
+    the text before the first part, which is no page, the Discussion's text: '' when the answer has none), or NoResult
+    when it does not have the two parts: each part's line once, the report's first, the part of a project for a
+    project (`scope_kind`) and of a package for a package; and the Discussion's line at most once, after them."""
     want = (REPORT_PART, SCOPE_PARTS[scope_kind])
     lines = answer.split('\n')
-    at = {w: [n for n, line in enumerate(lines) if line.strip() == w] for w in want}
-    if any(len(at[w]) != 1 for w in want) or at[want[0]][0] > at[want[1]][0]:
-        raise NoResult('its answer does not have the two parts, a line %s and then a line %s, each once'
-                       % want)
+    at = {w: [n for n, line in enumerate(lines) if line.strip() == w] for w in want + (DISCUSSION_PART,)}
+    if (any(len(at[w]) != 1 for w in want) or at[want[0]][0] > at[want[1]][0] or len(at[DISCUSSION_PART]) > 1
+            or any(d < at[want[1]][0] for d in at[DISCUSSION_PART])):
+        raise NoResult('its answer does not have the two parts, a line %s and then a line %s, each once, and after '
+                       'them at most once a line %s' % (want + (DISCUSSION_PART,)))
     r, p = at[want[0]][0], at[want[1]][0]
-    return ('\n'.join(lines[r + 1:p]).strip(), '\n'.join(lines[p + 1:]).strip(), '\n'.join(lines[:r]).strip())
+    d = at[DISCUSSION_PART][0] if at[DISCUSSION_PART] else len(lines)
+    return ('\n'.join(lines[r + 1:p]).strip(), '\n'.join(lines[p + 1:d]).strip(), '\n'.join(lines[:r]).strip(),
+            '\n'.join(lines[d + 1:]).strip())
+
+
+def split_flags(discussion):
+    """The editor's Discussion as its flags: ([(the flag's line, its text)], the text before the first flag's line,
+    which is in no flag). An empty Discussion has no flag."""
+    flags, lead = [], []
+    for line in discussion.split('\n'):
+        m = FLAG_LINE.match(line)
+        if m:
+            flags.append((m.group(1), []))
+        elif flags:
+            flags[-1][1].append(line)
+        else:
+            lead.append(line)
+    return [(title, '\n'.join(body).strip()) for title, body in flags], '\n'.join(lead).strip()
 
 
 def _title_key(title):

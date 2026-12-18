@@ -9,6 +9,8 @@ The folder `{folder}` holds:
 - `report.md`: the session's full report. It is complete and was not written to be read. Take its facts; its form, its order and its wording are not a model for yours. It ends with the report's bullets: the findings the report's page must mark.
 - `pieces.md`: the pieces of the record that the report names, and the rest of its {scope}: questions, findings with their standing, figures, decisions with their options, notes, sources, definitions. Each has a handle such as `w12`. The pieces are the authority: where the report and a piece disagree on a number or a wording, the piece is right. Write nothing that neither the pieces nor the report support.
 - `page.md`: the {scope}'s page as it stands now. It is absent when the {scope} has no page yet.
+- `report-page.md`: the report's page as it stands now, written by an earlier run of the editor before the session wrote its report again, or, when this report has no page yet, the page of the same session's earlier report in this {scope}. It is absent when neither has a page yet.
+- `discussion.md`: what earlier runs of the editor flagged on this report and on the earlier reports of the same session, and the notes written in reply (see "What you flag" below). It is absent when nothing was flagged on them yet.
 - `style.md`: the project's writing style, when it has one. Follow it wherever it does not conflict with the rules for links, marks and figures below.
 - The figures' files, each named after its figure's handle (`figure-w30.png`).
 
@@ -16,9 +18,9 @@ Use only the reading tools. Do not run anything.
 
 ## What you write
 
-Two pages, in one answer.
+Two pages, in one answer, and what you flag, when there is something to flag.
 
-1. **The report's page.** What this session set out to do, what it found, what it left undone, and what it asks of the reader.
+1. **The report's page.** What this session set out to do, what it found, what it left undone, and what it asks of the reader. When `report-page.md` is there, start from it as from `page.md` below: keep what still holds, change what the new report changes.
 2. **The {scope}'s page, amended.** What is known about the {scope}'s subject now. Start from `page.md`. Keep what still holds, in its words where you can. Change what the new report changes, add what is new, remove what is no longer true. This page is about the subject, not about sessions: it never says "this session" or "the latest session".
 
 ## Rules for both pages
@@ -51,13 +53,24 @@ The system checks the first five mechanically and sends a page that breaks them 
 
 {form}
 
+## What you flag
+
+Write the pages from what you have. What you found missing, unclear or contradictory for a reader of the pages, you flag: the system puts each flag on the Discussion tab of the report's page and tells the session that wrote the report, which decides what it is worth. It may set it aside, or answer it and write its report again, and then the editor amends both pages.
+
+- Look in `report.md` and `pieces.md` first: what they answer is no flag. Flag what a reader of the pages needs and the record does not give, or gives two ways: a number or a unit that is missing, a method named and not described, a report and a finding that disagree, a result the report states and no finding or figure holds.
+- Do not flag wording, style or taste.
+- Each flag is a section of its own: a line `## <what is missing, unclear or contradictory, in one line>`, then one to three sentences on what it is and what it means for which page. Unlike a page, a flag may name pieces by their bare handles (`w12`).
+- The pages never mention a flag. Where something is not known, a page says what is known, by the rules above.
+- When `discussion.md` is there, earlier runs flagged points on this report and the session replied. A flag that was settled, answered or set aside by the session, is not raised again unless something new in the report or the pieces bears on it. Use what an answer says on both pages.
+- When there is nothing to flag, leave the Discussion out.
+
 ## Before you answer
 
 Read both pages once as the reader would, cold. For each sentence ask: does it say something about the research, or about the page (rule 15)? Would they know what every noun refers to? Does each figure have its paragraph before it? Could a stranger to the project follow the page without a link (rule 6)? Is there a paragraph that should be a list (rule 17)? Is there a number without its unit, or a result without its mark? Is anything said twice? Is either page over its length? Then fix what you found.
 
 ## Your answer
 
-Exactly this shape, with nothing before, between or after:
+Exactly this shape, with nothing before, between or after; the last part, from `=== DISCUSSION ===` on, only when you flag something:
 
 ```
 === REPORT PAGE ===
@@ -66,4 +79,7 @@ Exactly this shape, with nothing before, between or after:
 === {SCOPE} PAGE ===
 # <title>
 <the page>
+=== DISCUSSION ===
+## <a flag, in one line>
+<what it is and what it means for which page>
 ```

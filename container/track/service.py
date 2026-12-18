@@ -1372,7 +1372,14 @@ def asker_chain(store, decision_id):
     recorded = store.events('recorded', work_id=decision_id)
     if not recorded or recorded[0]['session_id'] is None:
         return []
-    chain, sessions = [recorded[0]['session_id']], [w for w in store.tracked_workers() if w['mode'] == 'session']
+    return session_chain(store, recorded[0]['session_id'])
+
+
+def session_chain(store, session_id):
+    """A session and the sessions that continue it, oldest first: each later row names the one before as the session
+    it continues (`continues_id`, the same agent process under a new session id), the latest started when several
+    do. What is done for a session is done for the last of them: it is the one that is told and woken."""
+    chain, sessions = [session_id], [w for w in store.tracked_workers() if w['mode'] == 'session']
     while True:
         later = [w['id'] for w in sessions if w['continues_id'] == chain[-1] and w['id'] not in chain]
         if not later:
@@ -3347,7 +3354,11 @@ class Checker:
 # is for (`report`), its package (`scope`), its runtime, its folder, which run of it this is (`attempt`: 1, or 2
 # when its first pages failed the check and it was asked again), and once it ended its `outcome`
 # (EDITOR_KEPT, EDITOR_KEPT_LACKING, or checks.NO_RESULT) with the `reason` of a run with no result, or what the kept
-# pages still lack (`problems`: {report, scope}).
+# pages still lack (`problems`: {report, scope}). A run may also flag what it found missing, unclear or contradictory:
+# each flag is a note of kind checks.FLAG_KIND by the run, joined to the report by "led to" (the report's Discussion),
+# and the session that reported is told and woken; its notes in reply, joined to the report the same way, and the
+# report's page as it stood are given to the report's next run, with those of the earlier reports of the sessions the
+# reporting session continues (`earlier_reports`).
 
 PAGE = 'page'                       # a report's and a scope's field: the editor's page (Markdown), with its versions
 PAGE_PROBLEMS = 'page_problems'     # beside it: what the page lacks when it was kept although it failed the check
@@ -3447,9 +3458,76 @@ def _span(w):
     return _date(w['started_at']) + (' to %s' % _date(w['ended_at']) if w['ended_at'] else '')
 
 
+def _number(handle):
+    return int(handle[1:])
+
+
+def earlier_reports(store, report_id):
+    """The reports the sessions that the report's session continues wrote before in the same package (or the project):
+    a session continued under a new id (closed and opened again) writes a report of its own, and those reports are
+    this one's earlier versions for the editor. Each as (id, handle), oldest first; none for a session that continues
+    no other."""
+    recorded = store.events('recorded', work_id=report_id)
+    sid = recorded[0]['session_id'] if recorded else None
+    scope = store.piece(report_id)['scope_id']
+    found, seen = {}, set()
+    while sid is not None and sid not in seen:
+        seen.add(sid)
+        w = store.worker(sid)
+        sid = w['continues_id'] if w else None
+        if sid is not None:
+            for e in store.events('recorded', session_id=sid, scope_id=scope, type='report'):
+                found[e['work_id']] = e['handle']
+    found.pop(report_id, None)
+    return sorted(found.items(), key=lambda x: _number(x[1]))
+
+
+def discussion_notes(store, report_id):
+    """The notes on a report's Discussion: those joined with it by "led to" either way (the editor's flags, and the
+    notes in reply), in the order they were recorded."""
+    found = {r['other']['id']: r['other'] for r in store.relations(report_id)
+             if r['relation'] == 'led to' and r['other']['type'] == 'note'}
+    return sorted(found.values(), key=lambda o: _number(o['handle']))
+
+
+def discussion_text(store, report_id):
+    """discussion.md: the Discussion so far of the report and of its session's earlier reports (`earlier_reports`),
+    each note with what it is, which report it is on, who wrote it and when, and its text, in the order they were
+    recorded; or None when the editor flagged nothing on any of them yet."""
+    talk = [(o, h, rid == report_id) for rid, h in earlier_reports(store, report_id) + [(report_id, store.handle(report_id))]
+            for o in discussion_notes(store, rid)]
+    if not any(o['kind'] == checks.FLAG_KIND for o, _, _ in talk):
+        return None
+    lines = ["# The Discussion of this report so far", '',
+             "What earlier runs of the editor flagged on this report, and on the earlier reports of the same session "
+             "in this %s, and the notes written in reply, in the order they were recorded. A reply names the flag it "
+             "answers by its handle." % _scope_kind(store.piece(store.piece(report_id)['scope_id']))]
+    for o, h, this in sorted(talk, key=lambda x: _number(x[0]['handle'])):
+        n = store.piece(o['id'])
+        what = 'the editor\'s flag' if o['kind'] == checks.FLAG_KIND else 'a note of kind %s' % o['kind']
+        on = 'this report, %s' % h if this else 'the earlier report %s' % h
+        lines += ['', '## %s: %s on %s, by %s, %s' % (o['handle'], what, on, actor_words(store, n['made_by'], ids=False),
+                                                     _date(n['made_at'])), '',
+                  _quoted(n['data'].get('body') or n['name'])]
+    return '\n'.join(lines) + '\n'
+
+
+def report_page_text(store, report_id):
+    """report-page.md: the report's own page, or, when it has none yet, the page of the newest of its session's earlier
+    reports that has one (`earlier_reports`); None when there is none."""
+    page = store.piece(report_id)['data'].get(PAGE)
+    for rid, _ in reversed(earlier_reports(store, report_id) if not page else []):
+        page = store.piece(rid)['data'].get(PAGE)
+        if page:
+            break
+    return page or None
+
+
 def editor_inputs(store, report_id, scope_id):
     """What the editor of a report is given, read inside the caller's transaction: {scope_kind, report (the text of
-    report.md), pieces (pieces.md), page (page.md, or None), files [(hash, name)], the figures' files}.
+    report.md), pieces (pieces.md), page (page.md, or None), report_page (report-page.md: the report's own page as it
+    stands, else its session's earlier report's, or None), discussion (discussion.md, or None), files [(hash, name)],
+    the figures' files}.
 
     pieces.md: the project (its name and charter); the package with its state, its sessions so far and its charter
     (for the project's own report, the project so, with its packages); its questions with their state; its findings
@@ -3589,8 +3667,8 @@ def editor_inputs(store, report_id, scope_id):
             lines.append('  - %s "%s", %s, %s' % (h['kind'], h['name'], _date(h['started_at']), h['state']))
     if not sessions:
         lines.append('None recorded.')
-    page = scope['data'].get(PAGE)
-    texts = [str(d.get(f) or '') for f in REPORT_FIELDS + (REPORT_BODY,)] + [page or '']
+    page, report_page = scope['data'].get(PAGE), report_page_text(s, report_id)
+    texts = [str(d.get(f) or '') for f in REPORT_FIELDS + (REPORT_BODY,)] + [page or '', report_page or '']
     named = checks.PAGE_BARE.findall('\n'.join(texts))
     other = []
     for h in dict.fromkeys(named):
@@ -3609,7 +3687,7 @@ def editor_inputs(store, report_id, scope_id):
     if other:
         lines += ['', '## Other pieces the report names', ''] + other
     return {'scope_kind': kind, 'report': '\n'.join(report) + '\n', 'pieces': '\n'.join(lines) + '\n',
-            'page': page, 'files': files}
+            'page': page, 'report_page': report_page, 'discussion': discussion_text(s, report_id), 'files': files}
 
 
 def style_text():
@@ -3712,6 +3790,20 @@ def keep_page(store, actor_id, work_id, text, problems, from_report=None):
     return store.edit(actor_id, work_id, PAGE, text, verb=EDITED, note=note, other_id=from_report)
 
 
+def keep_flags(store, run, job, flags):
+    """The editor's flags, inside the caller's transaction: each a note of kind checks.FLAG_KIND by the run's own row,
+    in the report's package, joined to the report by "led to" ([(its line, its text)] as `checks.split_flags` gives
+    them). Both events are done for the session that reported, or the latest that continues it (`session_chain`), as an
+    answer to a decision is: they show in what others changed at its next call, wherever it works then. Returns (that
+    session's row, the latest event), for waking it once the transaction is kept."""
+    session = store.worker(session_chain(store, run['parent_id'])[-1])
+    for title, text in flags:
+        nid, _ = store.record(run['id'], 'note', checks.FLAG_KIND, title, state=KEPT, scope_id=job['scope'],
+                              data={'body': title + ('\n\n' + text if text else '')}, session_id=session['id'])
+        store.link(run['id'], job['report'], 'led to', nid, session_id=session['id'])
+    return session, store.latest_event()
+
+
 def editor_runs(store, report_id=None, scope_id=None):
     """The editor's runs of one report or of one package (or the project), in the order they were added."""
     return [r for r in store.runs((checks.EDITOR_KIND,))
@@ -3775,7 +3867,9 @@ class Editor(Checker):
     (checks.ANSWER_FILE) and what was wrong (checks.AGAIN_FILE), its second run's output in checks.AGAIN_DIR; what the
     second answer still lacks is kept beside its pages. An answer with no two pages, a run that fails, a missing model
     is no result, with its reason, and nothing is kept. A run that ends starts the next one waiting in its package.
-    The session is not woken: its next call tells it, in one line per page.
+    The session is not woken for a page: its next call tells it, in one line per page. What the editor flags on the
+    report's Discussion (the answer's optional third part) is kept with the pages, each flag a note joined to the
+    report, done for the session that reported, which is woken when there is at least one (`keep_flags`).
     """
 
     def __init__(self, service):
@@ -3849,6 +3943,10 @@ class Editor(Checker):
             self._new_file(folder / checks.PIECES_FILE, inputs['pieces'].encode())
             if inputs['page']:
                 self._new_file(folder / checks.PAGE_FILE, inputs['page'].encode())
+            if inputs['report_page']:
+                self._new_file(folder / checks.REPORT_PAGE_FILE, inputs['report_page'].encode())
+            if inputs['discussion']:
+                self._new_file(folder / checks.DISCUSSION_FILE, inputs['discussion'].encode())
             if style is not None:
                 self._new_file(folder / checks.STYLE_FILE, style.encode())
             for digest, name in inputs['files']:
@@ -3891,16 +3989,21 @@ class Editor(Checker):
             kind = self._write(lambda: _scope_kind(self.store.piece(job['scope'])))
             if kind is None:
                 return
-            report_page, scope_page, lead = checks.split_pages(answer, kind)
+            report_page, scope_page, lead, discussion = checks.split_pages(answer, kind)
+            # The flags are not checked as the pages are: only the Discussion's shape (no text outside a flag).
+            flags, stray = checks.split_flags(discussion)
             found = self._write(lambda: check_pages(self.store, job['report'], job['scope'], report_page, scope_page))
             if found is None:
                 return
             rp, sp = found
             if lead:
                 rp = ['the answer has text before its line %s, which is in neither page' % checks.REPORT_PART] + rp
+            if stray:
+                rp = rp + ['the answer has text after its line %s and before its first flag (a line "## <the flag>"), '
+                           'which is in no flag' % checks.DISCUSSION_PART]
             if (rp or sp) and job.get('attempt', 1) == 1:
                 return self._again(job, answer, kind, rp, sp, status)
-            result = (report_page, scope_page, rp, sp)
+            result = (report_page, scope_page, rp, sp, flags)
         except checks.NoResult as e:
             result = e
         except Exception as e:
@@ -3934,8 +4037,9 @@ class Editor(Checker):
                                               % failure_words(e)))
 
     def _record(self, job, result, status=None):
-        """The end of a run, in one transaction: its pages kept as new versions by the run's own row (or nothing, for
-        no result), the row `done` with its outcome; then the next run waiting in its package is started."""
+        """The end of a run, in one transaction: its pages kept as new versions by the run's own row, and its flags
+        recorded (or nothing, for no result), the row `done` with its outcome; then the session that reported is woken
+        when there is a flag, and the next run waiting in its package is started."""
         s = self.store
 
         def write():
@@ -3943,18 +4047,26 @@ class Editor(Checker):
             if run is None or run['state'] != RUNNING:
                 return None
             d = {'status': status} if status is not None else {}
+            told = None
             if isinstance(result, checks.NoResult):
                 d.update(outcome=checks.NO_RESULT, reason=result.reason)
             else:
-                report_page, scope_page, rp, sp = result
+                report_page, scope_page, rp, sp, flags = result
                 keep_page(s, run['id'], job['report'], report_page, rp)
                 keep_page(s, run['id'], job['scope'], scope_page, sp, from_report=job['report'])
                 d.update(outcome=EDITOR_KEPT_LACKING if rp or sp else EDITOR_KEPT)
                 if rp or sp:
                     d['problems'] = {'report': rp, 'scope': sp}
+                if flags:
+                    told = keep_flags(s, run, job, flags)
             s.update_worker(run['id'], state=DONE, ended=True, data=d)
-            return self._next(job['scope'])
-        nxt = self._write(write)
+            return told, self._next(job['scope'])
+        done = self._write(write)
+        if done is None:
+            return
+        told, nxt = done
+        if told is not None:
+            self.service.wake(*told)
         if nxt is not None:
             self._queue.put(((), [nxt]))
 

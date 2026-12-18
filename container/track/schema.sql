@@ -250,6 +250,8 @@ INSERT INTO vocabulary (word, type, description) VALUES
  ('referee reading', 'check', 'a referee read the finding and its evidence'),
  ('re-run', 'check', 'the finding''s command was run again'),
  ('note', 'note', ''),
+ ('editor''s flag', 'note', 'what the editor found missing, unclear or contradictory for a reader of the pages, on the Discussion of the report it wrote them from'),
+ ('reply', 'note', 'a session''s reply to an editor''s flag, on the report''s Discussion'),
  ('source', 'reference', 'where something comes from'),
  ('definition', 'reference', 'what a word means here'),
  ('figure', 'file', 'an image'),

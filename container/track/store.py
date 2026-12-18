@@ -318,7 +318,8 @@ class Store:
              other_id, field, before, after, note))
         return cur.lastrowid
 
-    def _insert_work(self, actor_id, type, kind, name, state, data, scope_id, parent_id, question_id, blob_hash, note):
+    def _insert_work(self, actor_id, type, kind, name, state, data, scope_id, parent_id, question_id, blob_hash, note,
+                     session_id=None):
         data = dict(data or {})
         self.type_row(type)
         self._check_kind(type, kind)
@@ -327,13 +328,16 @@ class Store:
         self._con.execute(
             'INSERT INTO work(id, type, kind, name, state, parent_id, scope_id, question_id, made_at, blob_hash, data) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
             (wid, type, kind, name, state, parent_id, scope_id, question_id, self._stamp(), blob_hash, json.dumps(data)))
-        n = self._event(actor_id, 'recorded', wid, note=note)
+        n = self._event(actor_id, 'recorded', wid, note=note, session_id=session_id)
         return wid, 'w%d' % n
 
-    def record(self, actor_id, type, kind, name, *, state, data=None, scope_id=None, parent_id=None, question_id=None, note=''):
-        """Record a piece of work, checked against its type's row, with its `recorded` event. Returns (id, handle)."""
+    def record(self, actor_id, type, kind, name, *, state, data=None, scope_id=None, parent_id=None, question_id=None, note='',
+               session_id=None):
+        """Record a piece of work, checked against its type's row, with its `recorded` event. Returns (id, handle).
+        `session_id`: the session it is recorded for, when it is not the actor's own (as `edit` takes it)."""
         with self.transaction():
-            return self._insert_work(actor_id, type, kind, name, state, data, scope_id, parent_id, question_id, None, note)
+            return self._insert_work(actor_id, type, kind, name, state, data, scope_id, parent_id, question_id, None, note,
+                                     session_id)
 
     def add_figure(self, actor_id, content, *, name, state, scope_id, data=None, note='', kind='figure'):
         """Store a file's bytes (once per content, zlib-packed) and record its `file` row of kind `kind` (a figure, or
@@ -402,13 +406,14 @@ class Store:
                                before=self._encode(type, field, before), after=self._encode(type, field, value), note=note,
                                session_id=session_id)
 
-    def link(self, actor_id, from_id, relation, to_id, *, position=None, note='', verb='linked'):
-        """Join two pieces of work by a relation, with its event (the far end as `other`). Returns the link's id."""
+    def link(self, actor_id, from_id, relation, to_id, *, position=None, note='', verb='linked', session_id=None):
+        """Join two pieces of work by a relation, with its event (the far end as `other`; `session_id` as `edit` takes
+        it). Returns the link's id."""
         with self.transaction():
             lid = new_id()
             self._con.execute('INSERT INTO link(id, from_id, to_id, relation, position, note, made_at) VALUES (?,?,?,?,?,?,?)',
                               (lid, from_id, to_id, relation, position, note, self._stamp()))
-            self._event(actor_id, verb, from_id, other_id=to_id, field=relation, note=note)
+            self._event(actor_id, verb, from_id, other_id=to_id, field=relation, note=note, session_id=session_id)
             return lid
 
     def tag(self, actor_id, work_id, tag_name):
