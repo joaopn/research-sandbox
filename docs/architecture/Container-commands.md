@@ -55,6 +55,7 @@ flowchart TD
 | `/rs-mode` | Dev agent's session (pi: `/skill:rs-mode`) | Docker sandbox projects and their boxes |
 | `/rs-test` | Dev agent's session (pi: `/skill:rs-test`) | Same as `/rs-mode` |
 | `/rs-style` | The agent's session (pi: `/skill:rs-style`) | Every project with its own inner Docker (all but `research`) and its boxes, whatever the workflow |
+| `rs-role` | A Claude Code session, or pi's subagent launch | Dev projects where the Doer or the Checker has a chosen agent |
 | `rs-fetch` | Maintainer | Projects and boxes created with the rs-fetch option |
 | `rs-sync` | Maintainer | Same as rs-fetch |
 | `rs-publish` | Maintainer | Same as rs-fetch |
@@ -129,6 +130,10 @@ reconcile never changes the order the maintainer set in Now, Next or Backlog.
 ### /rs-mode — the working mode
 
 `/rs-mode <mode>` changes how the current session works (plan checks, doers, reviews). The project's setting picks the mode a new session starts in. The modes are listed on the [Dev lane](Dev-lane.md) page.
+
+### rs-role — a role on the chosen agent
+
+`rs-role <doer|checker> <brief file>` runs the role on the agent chosen for it in the project's settings and prints its report. When the role cannot run, it prints the reason and what to do, and exits with an error; it never uses another agent. The session runs it by itself. How it works is on the [Dev lane](Dev-lane.md) page.
 
 ### /rs-test — the test policy
 

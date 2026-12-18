@@ -1268,6 +1268,9 @@ CREATE_WEBUI_FIELDS = frozenset({
     # files inside the container; tiers, pi ids and levels are shape-checked.
     "harness_mode", "doer_model", "checker_model", "pi_doer_model", "pi_doer_thinking",
     "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
+    # The agent the doer and the checker run on (the same class; a project
+    # only, never a box).
+    "doer_agent", "checker_agent",
     # Opt-in rs-fetch (any non-dev workflow): an IN-BOX capability toggle —
     # stages the read-only fetch tool + operator token + wiring INSIDE the
     # container (the supervisor, on dind); no path, no host port, no mount.
@@ -1342,6 +1345,9 @@ UPDATE_WEBUI_FIELDS = frozenset({
     "pi_model", "pi_thinking", "reset",
     "harness_mode", "doer_model", "checker_model", "pi_doer_model", "pi_doer_thinking",
     "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
+    # The agent the doer and the checker run on (the same class; a project
+    # only, never a box).
+    "doer_agent", "checker_agent",
     # The ⚙ Extensions status-bar switch (#524): IN-BOX, a plain bool, live on
     # a running project only (update refuses it otherwise).
     "status_bar",
@@ -1749,6 +1755,7 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       "pi_doer_model", "pi_doer_thinking",
                                       "pi_checker_model", "pi_checker_thinking",
                                       "test_policy", "style",
+                                      "doer_agent", "checker_agent",
                                       # The project's agent SET (an enum list,
                                       # in-box): absent ⇒ the workflow preset;
                                       # validated pre-spawn by the create

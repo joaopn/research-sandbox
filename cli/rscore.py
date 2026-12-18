@@ -1584,6 +1584,10 @@ class CreateRequest:
     pi_doer_thinking: str = ""
     pi_checker_model: str = ""
     pi_checker_thinking: str = ""
+    # The agent the doer and the checker run on (HARNESS_ROLE_AGENT_ENV, "" =
+    # the session's own). Dev projects that carry both agents only.
+    doer_agent: str = ""
+    checker_agent: str = ""
     test_policy: str = ""
     # The writing style (HARNESS_FIELDS, "" = none): unlike the fields above,
     # for every project that receives RS's working-mode files, not only dev.
@@ -1951,7 +1955,8 @@ class CreateRequest:
                                                  tracking=research_tracking)
         # The working-mode files reach a project exactly where create() stages
         # them: the Docker-in-Docker substrate with the sandbox-dind type.
-        harness = _validated_harness(_harness_shape(kw), dev=bool(manifest.get("dev")),
+        harness = _validated_harness(_harness_shape(kw, HARNESS_PROJECT_FIELDS),
+                                     dev=bool(manifest.get("dev")),
                                      suite=(project_type is ProjectType.SANDBOX_DIND
                                             and substrate is Substrate.DIND_SYSBOX),
                                      agents=agents)
@@ -2121,7 +2126,21 @@ HARNESS_ENV = {
     "test_policy": "RS_HARNESS_TEST_POLICY",
     "style": "RS_HARNESS_STYLE",
 }
+# What a project AND a box take (rs_sandbox mirrors HARNESS_ENV for the boxes).
 HARNESS_FIELDS = tuple(HARNESS_ENV)
+# The agent each role runs on, whichever one the session runs on: a PROJECT's
+# settings only, since a box carries one agent. They stay out of HARNESS_FIELDS,
+# so everything about a box is without them; a project's own code names
+# HARNESS_PROJECT_FIELDS.
+HARNESS_ROLE_AGENT_ENV = {
+    "doer_agent": "RS_HARNESS_DOER_AGENT",
+    "checker_agent": "RS_HARNESS_CHECKER_AGENT",
+}
+HARNESS_PROJECT_ENV = {**HARNESS_ENV, **HARNESS_ROLE_AGENT_ENV}
+HARNESS_PROJECT_FIELDS = tuple(HARNESS_PROJECT_ENV)
+# The two agents such a role can run on, by the names the windows show (the
+# installer takes the ids: role_agent in install.sh).
+_ROLE_AGENT_NAMES = {"claude": "Claude Code", "pi": "pi"}
 _HARNESS_CLAUDE = ("doer_model", "checker_model")
 _HARNESS_PI = ("pi_doer_model", "pi_doer_thinking", "pi_checker_model", "pi_checker_thinking")
 # The dialog's words for each field (the texts below reach the browser verbatim).
@@ -2132,7 +2151,10 @@ _HARNESS_LABELS = {
     "pi_checker_thinking": "pi Checker thinking level",
     "test_policy": "test policy",
     "style": "writing style",
+    "doer_agent": "agent the Doer runs on", "checker_agent": "agent the Checker runs on",
 }
+_ROLE_AGENT_DEV_ONLY_MSG = ("choosing the agent the Doer or the Checker runs on is for dev "
+                            "projects")
 
 
 def harness_catalog() -> list[dict]:
@@ -2644,22 +2666,25 @@ def _recorded_harness_ok(field: str, value: str) -> bool:
     if field in ("harness_mode", "test_policy", "style"):
         return bool(HARNESS_MODE_ID_RE.fullmatch(value))
     try:
-        _harness_shape({field: value})
+        _harness_shape({field: value}, HARNESS_PROJECT_FIELDS)
     except Exception:       # incl. an unreadable model catalog: read as unset
         return False
     return True
 
 
-def _harness_shape(kw: "dict") -> dict[str, str]:
-    """The harness fields from `kw`, stripped, each shape-checked on its own:
+def _harness_shape(kw: "dict",
+                   fields: "Sequence[str]" = HARNESS_FIELDS) -> dict[str, str]:
+    """The harness `fields` (a project's request passes HARNESS_PROJECT_FIELDS)
+    from `kw`, stripped, each shape-checked on its own:
     the mode is one of the catalog's (harness_catalog, read only when a mode is
     set), the test policy one of its catalog's (read only when one other than
     the default is set), the writing style likewise one of its catalog's, a
     Claude model is a catalog tier, a pi
-    model matches PI_MODEL_RE, a thinking level is one of pi's. Context-free
+    model matches PI_MODEL_RE, a thinking level is one of pi's, a role's agent
+    is claude or pi. Context-free
     (which workflow, which agents) is the caller's: _validated_harness."""
     out: dict[str, str] = {}
-    for f in HARNESS_FIELDS:
+    for f in fields:
         v = kw.get(f)
         if v is not None and not isinstance(v, str):
             raise ValidationError(f"the {_HARNESS_LABELS[f]} must be a string")
@@ -2704,6 +2729,10 @@ def _harness_shape(kw: "dict") -> dict[str, str]:
         if out[f] and out[f] not in PI_THINKING_LEVELS:
             raise ValidationError(f"{_HARNESS_LABELS[f]} {out[f]!r} is not one of "
                                   f"{', '.join(PI_THINKING_LEVELS)}")
+    for f in HARNESS_ROLE_AGENT_ENV:
+        if out.get(f) and out[f] not in _ROLE_AGENT_NAMES:
+            raise ValidationError(f"the {_HARNESS_LABELS[f]}, {out[f]!r}, is not one of "
+                                  f"{', '.join(_ROLE_AGENT_NAMES)}")
     return out
 
 
@@ -2713,10 +2742,17 @@ def _validated_harness(values: dict[str, str], *, dev: bool, suite: bool,
     only a dev workflow (or a dev box) takes them, except the writing style,
     which any place that receives RS's working-mode files takes (`suite`: a
     Docker-in-Docker project other than research, or an agent's box in one);
-    Claude's pair needs Claude among `agents`, pi's pair needs pi. Returns
-    `values` unchanged."""
+    Claude's pair needs Claude among `agents`, pi's pair needs pi, and a role's
+    agent needs both. Returns `values` unchanged."""
     if not any(values.values()):
         return values
+    if any(values.get(f) for f in HARNESS_ROLE_AGENT_ENV):
+        if not dev:
+            raise ValidationError(_ROLE_AGENT_DEV_ONLY_MSG)
+        if any(a not in agents for a in _ROLE_AGENT_NAMES):
+            raise ValidationError("choosing the agent the Doer or the Checker runs on needs "
+                                  f"both {' and '.join(_ROLE_AGENT_NAMES.values())} in the "
+                                  "project")
     if not dev and any(v for f, v in values.items() if f != "style"):
         raise ValidationError(
             "the working mode, the test policy and the Doer and Checker models are for dev "
@@ -2730,10 +2766,10 @@ def _validated_harness(values: dict[str, str], *, dev: bool, suite: bool,
     return values
 
 
-def _harness_set(obj: object) -> dict[str, str]:
-    """The non-empty harness fields of a request (or a dict)."""
+def _harness_set(obj: object, fields: "Sequence[str]" = HARNESS_FIELDS) -> dict[str, str]:
+    """The non-empty harness `fields` of a request (or a dict)."""
     get = obj.get if isinstance(obj, dict) else (lambda f: getattr(obj, f, ""))
-    return {f: get(f) for f in HARNESS_FIELDS if get(f)}
+    return {f: get(f) for f in fields if get(f)}
 
 
 def _read_harness(workspace_path: "Path") -> dict[str, str]:
@@ -2744,7 +2780,7 @@ def _read_harness(workspace_path: "Path") -> dict[str, str]:
     if not isinstance(blk, dict):
         return {}
     out: dict[str, str] = {}
-    for f in HARNESS_FIELDS:
+    for f in HARNESS_PROJECT_FIELDS:
         v = blk.get(f)
         if isinstance(v, str) and v and _recorded_harness_ok(f, v):
             out[f] = v
@@ -2752,11 +2788,12 @@ def _read_harness(workspace_path: "Path") -> dict[str, str]:
 
 
 def _harness_settings_env(values: dict[str, str]) -> list[str]:
-    """`-e` args for the installer from harness settings (set values only)."""
+    """`-e` args for the installer from a project's harness settings (set
+    values only)."""
     args: list[str] = []
     for f, v in values.items():
-        if v and f in HARNESS_ENV:
-            args += ["-e", f"{HARNESS_ENV[f]}={v}"]
+        if v and f in HARNESS_PROJECT_ENV:
+            args += ["-e", f"{HARNESS_PROJECT_ENV[f]}={v}"]
     return args
 
 
@@ -2908,6 +2945,8 @@ class UpdateRequest:
     pi_doer_thinking: str = ""
     pi_checker_model: str = ""
     pi_checker_thinking: str = ""
+    doer_agent: str = ""
+    checker_agent: str = ""
     test_policy: str = ""
     style: str = ""
     reset: tuple[str, ...] = ()
@@ -3073,7 +3112,7 @@ class UpdateRequest:
         raw_mode = kw.get("harness_mode")
         raw_policy = kw.get("test_policy")
         raw_style = kw.get("style")
-        harness = _harness_shape(kw)
+        harness = _harness_shape(kw, HARNESS_PROJECT_FIELDS)
         # On UPDATE an explicit "none" is a request to go back to no mode, not
         # "unchanged" (_harness_shape maps it to "" for create): carry it as a
         # reset so it is never a silent no-op. The default test policy and the
@@ -5217,6 +5256,8 @@ class DevProjectProvisionRequest:
     pi_doer_thinking: str = ""
     pi_checker_model: str = ""
     pi_checker_thinking: str = ""
+    doer_agent: str = ""
+    checker_agent: str = ""
     test_policy: str = ""
     style: str = ""
     # The project's agent SET. None ⇒ the workflow's preset (a body without the
@@ -5273,7 +5314,7 @@ class DevProjectProvisionRequest:
             supervisor_effort=kw.get("supervisor_effort"),
             pi_model=kw.get("pi_model"),
             pi_thinking=kw.get("pi_thinking"),
-            **{f: kw.get(f) for f in HARNESS_FIELDS},
+            **{f: kw.get(f) for f in HARNESS_PROJECT_FIELDS},
             agents=raw_agents, status_bar=kw.get("status_bar"),
             block_account_links=kw.get("block_account_links"),
             dev_repo_preflight=False)
@@ -5283,7 +5324,7 @@ class DevProjectProvisionRequest:
                    supervisor_model=cr.supervisor_model,
                    supervisor_effort=cr.supervisor_effort,
                    pi_model=cr.pi_model, pi_thinking=cr.pi_thinking,
-                   **{f: getattr(cr, f) for f in HARNESS_FIELDS},
+                   **{f: getattr(cr, f) for f in HARNESS_PROJECT_FIELDS},
                    agents=None if raw_agents is None else cr.agents,
                    mount=mount, status_bar=cr.status_bar,
                    block_account_links=cr.block_account_links)
@@ -6004,8 +6045,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # (from_kwargs refused them outside a dev workflow, the writing style where
     # the working-mode files never land). _stage_harness reads
     # them back at every deploy (_read_harness).
-    if _harness_set(req):
-        marker["harness"] = _harness_set(req)
+    if _harness_set(req, HARNESS_PROJECT_FIELDS):
+        marker["harness"] = _harness_set(req, HARNESS_PROJECT_FIELDS)
     # RS's status bar (#524): the choice, owed by every agent until its first
     # write lands (an agent added later picks the choice up the same way).
     marker["status_bar"] = _status_bar_block(req.status_bar, STATUS_BAR_AGENTS)
@@ -18853,7 +18894,7 @@ AGENT_MODEL_SETTINGS_JQ = ('del(.hooks, .model, .effortLevel, .modelSettings, .s
 UPDATE_RESETTABLE = ("supervisor_model", "supervisor_effort", "pi_model", "pi_thinking",
                      "pi_referee_model", "pi_referee_thinking",
                      "pi_analyst_model", "pi_analyst_thinking", *PI_ROLE_FIELDS,
-                     *HARNESS_FIELDS)
+                     *HARNESS_PROJECT_FIELDS)
 # Images built with this label carry the settings-file delivery (the research
 # worker/role settings copy strips the model keys; the docker entrypoint merges
 # the create-time choice). A project on an older image keeps the container
@@ -23084,7 +23125,7 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
     claude_asked = bool(req.supervisor_model or req.supervisor_effort
                         or reset & {"supervisor_model", "supervisor_effort"})
     pi_asked = bool(req.pi_model or req.pi_thinking or reset & {"pi_model", "pi_thinking"})
-    harness_asked = any(getattr(req, f) for f in HARNESS_FIELDS) or bool(reset & set(HARNESS_FIELDS))
+    harness_asked = any(getattr(req, f) or f in reset for f in HARNESS_PROJECT_FIELDS)
     if not (claude_asked or pi_asked or harness_asked or req.agents is not None):
         return plan
     data = _read_marker_dict(workspace_path)
@@ -23178,7 +23219,7 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
     if harness_asked or removed:
         old_h = _read_harness(workspace_path)
         new_h = dict(old_h)
-        for f in HARNESS_FIELDS:
+        for f in HARNESS_PROJECT_FIELDS:
             v = getattr(req, f)
             if v:
                 new_h[f] = v
@@ -23191,8 +23232,22 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
         if "pi" in removed:
             for f in _HARNESS_PI:
                 new_h.pop(f, None)
+        # A removed agent that a role runs on is refused, never replaced by
+        # the other one. A role on the agent that stays loses its choice: with
+        # one agent left, every session runs on that one.
+        if removed:
+            for f, role in (("doer_agent", "Doer"), ("checker_agent", "Checker")):
+                if new_h.get(f) in removed:
+                    agent = _ROLE_AGENT_NAMES[new_h[f]]
+                    raise ValidationError(
+                        f"{agent} cannot be removed while the {role} runs on it: set the "
+                        f"{role}'s \"Runs on\" to \"same as the session\" and apply that, then "
+                        f"remove {agent}")
+                new_h.pop(f, None)
         if harness_asked:
             if is_research:
+                if any(getattr(req, f) or f in reset for f in HARNESS_ROLE_AGENT_ENV):
+                    raise ValidationError(_ROLE_AGENT_DEV_ONLY_MSG)
                 # The writing style alone (set or reset) gets its own text:
                 # research never receives the working-mode files.
                 if (any(getattr(req, f) for f in HARNESS_FIELDS if f != "style")
@@ -23200,7 +23255,7 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
                     raise ValidationError("the working mode, the test policy and the Doer and "
                                           "Checker models are for dev projects and dev boxes")
                 raise ValidationError(_STYLE_NO_SUITE_MSG)
-            set_now = {f: getattr(req, f) for f in HARNESS_FIELDS}
+            set_now = {f: getattr(req, f) for f in HARNESS_PROJECT_FIELDS}
             # The working-mode files reach a Docker-in-Docker project other
             # than research (_stage_harness's callers).
             _validated_harness(set_now, dev=dev, suite=not docker, agents=local)
@@ -37181,7 +37236,7 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
         supervisor_model=req.supervisor_model,
         supervisor_effort=req.supervisor_effort,
         pi_model=req.pi_model, pi_thinking=req.pi_thinking,
-        **{f: getattr(req, f) for f in HARNESS_FIELDS},
+        **{f: getattr(req, f) for f in HARNESS_PROJECT_FIELDS},
         agents=req.agents, mount=req.mount, status_bar=req.status_bar,
         block_account_links=req.block_account_links)
     create(cr, progress=progress)

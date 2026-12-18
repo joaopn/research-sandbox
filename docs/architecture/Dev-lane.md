@@ -117,6 +117,18 @@ RS's `doer` and `checker` do not start with the session's instruction files. Eac
 
 The go, project memory, the wiki, the Gitea API, delivery and the boards stay with the session. A doer's role text says it works under the go its parent quotes. Other box types' texts are unmarked. This needs Claude Code 2.1.322 or RS's pi rules 0.8.0; with an older agent the roles start as before and the project shows a warning.
 
+### The agent that runs a role
+
+In a dev project with both Claude Code and pi, the doer and the checker each run on the session's own agent, on Claude Code or on pi. The choice is the project's, made at create or in the ⚙ panel, and holds for every session whichever agent it runs. A change reaches new sessions without a restart.
+
+```mermaid
+flowchart LR
+  session["session<br/>(Claude Code or pi)"] -->|"same agent"| own["its own subagent"]
+  session -->|"other agent"| cmd["rs-role"] --> other["a subagent of<br/>the chosen agent"]
+```
+
+A role on the session's own agent is launched as always. For a role on the other agent, the session runs the command `rs-role` in the project's container with the brief; the command starts the chosen agent, has it launch the role as its subagent, and returns the role's report. In pi the command sits behind the usual subagent launch. In Claude Code the role is missing from the subagents, and the working mode tells the session to run the command in the background. Either way the role gets its usual text, tools and instructions, and the model set for it on that agent's tab. Each launch starts fresh and takes no follow-up message.
+
 ## Test policy
 
 A second switch, beside the working mode, sets how much testing RS asks of a dev agent. It is chosen at create and changed in the ⚙ panel, per project and per dev box. Inside a session, `/rs-test <policy>` (pi: `/skill:rs-test <policy>`) switches it for that session only.
@@ -196,6 +208,12 @@ The commands are on [Container commands](Container-commands.md).
 **The test policy is its own switch, and Light is the unset state.** How much testing a project has earned depends on its age, not on who does the work and who reviews it, so the policy is not tied to the working mode. Light records nothing and installs no rule; Full adds one rule file. Projects that existed before the switch are therefore on Light from their next start, and the maintainer turns Full on for the mature ones.
 
 **A subagent's instructions are handed to it at launch, never fetched by it.** The runtime starts each role with the texts it needs; no role is told in prose to go and read a file, which it could skip. RS's instructions stay one text with marked sections, so the session and its roles cannot drift apart.
+
+**A role on the other agent is a real subagent of that agent.** The role gets the same definition, tools and instructions as when a session of that agent launches it, so a doer or checker behaves the same whoever asked for it. The cost is a small extra session of the chosen agent around each launch.
+
+**A role never moves to another agent by itself.** When the chosen agent cannot run the role, the launch fails with the reason and the remedy, and the session passes both on to the user. A silent replacement would hide that the review did not come from the agent the user chose. For the same reason an agent cannot be removed from a project while a role runs on it.
+
+**The choice is a project's, not a box's.** A box carries one agent, so there is nothing to choose there.
 
 **The dev instructions defer to the working mode.** They serve every mode, so they state no timing of their own for steps a mode decides, such as when to commit. Otherwise the two texts would contradict each other in the reviewing modes.
 

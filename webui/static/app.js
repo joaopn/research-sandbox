@@ -16399,6 +16399,57 @@ function harnessRolesHint(roles) {
     return "RS's checker reviews the plan and the change, read-only.";
 }
 
+// The agent each role runs on, under the working mode: it belongs to the role,
+// not to one agent's tab. A dev project's only (a box carries one agent). The
+// caller passes setRoles the roles to show (the mode's; none unless the project
+// carries both agents), so a choice that is not shown is never sent.
+const HARNESS_ROLE_NAMES = { doer: "Doer", checker: "Checker" };
+const HARNESS_ROLE_AGENTS = { "": "same as the session", claude: "Claude Code", pi: "pi" };
+function harnessRoleAgents(initial) {
+    const init = initial || {};
+    const cells = Object.keys(HARNESS_ROLE_NAMES).map((role) => {
+        const field = role + "_agent";
+        const sel = el("select", { "aria-label": HARNESS_ROLE_NAMES[role] + " runs on" },
+                       Object.keys(HARNESS_ROLE_AGENTS).map((a) =>
+                           el("option", { value: a }, [HARNESS_ROLE_AGENTS[a]])));
+        sel.value = init[field] || "";
+        const node = el("div", { class: "model-cell" }, [
+            el("span", { class: "model-cap" }, [HARNESS_ROLE_NAMES[role]]), sel]);
+        return { role, field, sel, node };
+    });
+    let roles = [];
+    const shown = () => cells.filter((c) => roles.includes(c.role));
+    const node = el("div", { class: "field" }, [
+        el("label", {}, ["Runs on"]),
+        el("div", { class: "model-row" }, cells.map((c) => c.node)),
+        el("div", { class: "hint" }, [
+            "A role uses the model set for it on that agent's tab, and that agent must be signed in.",
+        ]),
+    ]);
+    const setRoles = (r) => {
+        roles = r || [];
+        node.style.display = roles.length ? "" : "none";
+        cells.forEach((c) => { c.node.style.display = roles.includes(c.role) ? "" : "none"; });
+    };
+    setRoles([]);
+    return {
+        node,
+        setRoles,
+        value: () => {
+            const out = {};
+            shown().forEach((c) => { if (c.sel.value) out[c.field] = c.sel.value; });
+            return out;
+        },
+        // Every field of the shown roles, "same as the session" included — the
+        // ⚙ Agents box compares them with the recorded values.
+        fields: () => {
+            const out = {};
+            shown().forEach((c) => { out[c.field] = c.sel.value; });
+            return out;
+        },
+    };
+}
+
 // Claude's Doer and Checker rows: a tier each, "same as the session" first.
 // No effort control: Claude Code runs every subagent at the effort the agent's
 // own row sets (the container-wide setting wins over a per-subagent one).
@@ -16953,6 +17004,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // only matter where the loop launches them).
     const harnessClaude = isDev ? harnessClaudeRows(cat) : null;
     const harnessPi = isDev ? harnessPiRows() : null;
+    const roleAgents = isDev ? harnessRoleAgents() : null;
     const syncHarnessRows = (mode) => {
         const roles = harnessModeRoles(mode);
         const on = roles.length > 0;
@@ -16964,6 +17016,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             harnessPi.setRoles(roles);
             harnessPi.node.style.display = on ? "" : "none";
         }
+        if (roleAgents) roleAgents.setRoles(agentOn("claude") && agentOn("pi") ? roles : []);
     };
     const harnessSwitch = isDev ? harnessModeSwitch(syncHarnessRows) : null;
     // The test policy sits directly under the working mode, on the same
@@ -17057,6 +17110,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         agentsHint.style.display = agentsHint.textContent ? "" : "none";
         statusBarCard.style.display = on.length ? "" : "none";
         if (switchBox) switchBox.setAgents(AGENTS_BOX_ORDER.filter((n) => agentOn(n)));
+        if (harnessSwitch) syncHarnessRows(harnessSwitch.value());
     };
     agentChecks.forEach((c) => {
         c.card.onclick = () => {
@@ -17111,6 +17165,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (agentOn("claude") && harnessClaude) Object.assign(out, harnessClaude.value());
             if (agentOn("pi") && harnessPi) Object.assign(out, harnessPi.value());
         }
+        // The agent each shown role runs on (DEV_PROJECT_WEBUI_FIELDS).
+        if (roleAgents) Object.assign(out, roleAgents.value());
         // The test policy: sent only when it is not Light (DEV_PROJECT_WEBUI_FIELDS).
         testPolicyCreateField(out, policySwitch);
         // The writing style: sent only when it is not None (CREATE_WEBUI_FIELDS
@@ -17395,7 +17451,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         heroContent = el("div", { class: "create-dev-hero" }, [
             devGroup,
             el("div", { class: "create-dev-switches" },
-               [harnessSwitch.node, policySwitch.node, styleSw ? styleSw.node : null]),
+               [harnessSwitch.node, roleAgents.node, policySwitch.node,
+                styleSw ? styleSw.node : null]),
         ]);
     }
 
@@ -21906,6 +21963,7 @@ function agentsBoxContent(name, d, cat, staged) {
     // `sw` is assigned after `sync` exists: the switch calls its onChange while
     // it is being built, and a `const sync` read before its line throws.
     let sw = null;
+    const roleAgents = d.dev ? harnessRoleAgents(harness) : null;
     const sync = () => {
         const tabs = AGENTS_BOX_ORDER.filter((a) => on.has(a) && panels[a]);
         if (!tabs.includes(active)) active = tabs[0] || null;
@@ -21923,6 +21981,13 @@ function agentsBoxContent(name, d, cat, staged) {
         piRows.setRoles(roles);
         claudeRows.node.style.display = pdc && claudeRows.available ? "" : "none";
         piRows.node.style.display = pdc ? "" : "none";
+        // A role with a recorded choice shows in every mode, so it can always be
+        // set back (an agent a role runs on cannot be removed).
+        if (roleAgents) {
+            roleAgents.setRoles(on.has("claude") && on.has("pi")
+                ? Object.keys(HARNESS_ROLE_NAMES).filter((r) => roles.includes(r) || harness[r + "_agent"])
+                : []);
+        }
     };
     sw = d.dev ? harnessModeSwitch(() => sync(), harness.harness_mode || "none") : null;
     sync();
@@ -21935,7 +22000,7 @@ function agentsBoxContent(name, d, cat, staged) {
     const apply = el("button", { class: "btn btn-secondary" }, ["Apply"]);
     const applyMsg = el("div", { class: "config-empty" });
     apply.onclick = () => { applyMsg.textContent = agentsBoxApply(name, d, {
-        on, local, isDind, isResearch, harness, sw, tp, st, claudeRows, piRows, researchPickers,
+        on, local, isDind, isResearch, harness, sw, roleAgents, tp, st, claudeRows, piRows, researchPickers,
         refereePicker, helperPickers,
         piReferee: piRefereeNode ? { model: () => piRefereeModelI.value.trim(),
                                      thinking: () => piRefereeThinkS.value,
@@ -21966,6 +22031,7 @@ function agentsBoxContent(name, d, cat, staged) {
             ? el("div", { class: "hint" }, ["This project's agents are fixed when it is created."])
             : null,
         sw ? sw.node : null,
+        roleAgents ? roleAgents.node : null,
         tp ? tp.node : null,
         st ? st.node : null,
         tabsRow,
@@ -22479,6 +22545,12 @@ function agentsBoxApply(name, d, f) {
                 lines.push(`${names.join(" and ")} model${names.length > 1 ? "s" : ""} updated.`);
             }
         }
+    }
+    // The agent each shown role runs on; back to "same as the session" is a reset.
+    if (f.roleAgents) {
+        const now = f.roleAgents.fields();
+        Object.keys(now).forEach((k) => setOrReset(k, now[k], f.harness[k] || "",
+            `${HARNESS_ROLE_NAMES[k.replace("_agent", "")]} runs on: ${HARNESS_ROLE_AGENTS[now[k]]}.`));
     }
     // The test policy, like the mode: the chosen id when it changed, a change
     // back to Light as a reset. Without the catalog the switch keeps the

@@ -21,6 +21,20 @@ In every mode but None, the agent builds what you asked. Its plan opens with you
 
 In the modes with a review, a review ends on a fixed budget. Each finding is either blocking, something you would hit (wrong behaviour, a broken promise, a missed caller, a security or data-loss risk, a test that passes without proving what it says, work the plan you approved did not show you, which is removed before commit), or minor, everything else. Blocking findings are fixed and the fixes are checked once more. Where the mode checks the plan, it is checked once, and again only for parts the first check did not see; a change is reviewed once, plus one check of its fixes, for each unit, and a change built in several units gets one more review of the whole, with its fixes checked the same way. Whatever is still blocking after that comes to you with the plan or the change, and the change waits uncommitted for your answer; minor findings are fixed when the fix is trivial, or listed for you.
 
+**Runs on** — which agent runs the Doer and the Checker. In a dev project that carries both Claude Code and pi, each of the two roles has its own choice under the working mode, in the New Project window and in the project's ⚙ window (Agents):
+
+| Choice | Who runs the role |
+|---|---|
+| same as the session (default) | The agent you are talking to |
+| Claude Code | Claude Code, also when you talk to pi |
+| pi | pi, also when you talk to Claude Code |
+
+The two choices are independent, and only the roles your working mode uses are shown; the ⚙ window also shows a role that already has a choice, so that you can set it back. A role uses the model set for it on the tab of the agent that runs it. That agent must be signed in, so sign in to both. If the role cannot start, for example because its agent is not signed in, the session tells you the error and what to do; the other agent never takes the role over.
+
+A role on the other agent starts fresh each time: the session cannot send it a follow-up message, so a fix goes to a new launch.
+
+Pi or Claude Code cannot be removed from the project while a role runs on it; set that role back to "same as the session" first. Boxes have no such choice, because a box carries one agent.
+
 **Test policy** — how much testing RS asks for:
 
 | Policy | What the agent does | Meant for |
@@ -57,6 +71,6 @@ The setting is what every new session starts with. Inside a running session, swi
 
 `/rs-mode` also takes the mode's code (`/rs-mode 2b`). A project's change in the ⚙ panel needs no restart and reaches new sessions; a box restarts when its working mode, test policy or writing style changes.
 
-From the command line too, `project create` and `project update` take `--harness-mode <mode>`, `--test-policy <policy>` and `--style <style>`; a box takes its writing style in its settings the same way as its test policy.
+From the command line too, `project create` and `project update` take `--harness-mode <mode>`, `--test-policy <policy>` and `--style <style>`, and for a dev project with both agents `--doer-agent <agent>` and `--checker-agent <agent>` (`claude` or `pi`); a box takes its writing style in its settings the same way as its test policy.
 
 An analyst launched after a `/rs-style` switch still writes in the project's style: the switch changes the session you talk to, not the helpers it launches.

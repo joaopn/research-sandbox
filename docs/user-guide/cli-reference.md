@@ -52,6 +52,9 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --git-user-name / --git-user-email   git commit identity configured in the box at create
 --role-mcp-upstream ROLE=CSV   Pin an explicit upstream list for a --enable'd role-mcp (repeatable)
 --harness-mode <mode>      Working mode a dev project's agent starts in (none, direct, doer-checker, checker-doer, planner-doer-checker)
+--doer-agent / --checker-agent <agent>   The agent that runs the doer / the checker of a dev project with both agents:
+                           claude or pi (default: the session's own). `project update` takes them too, and
+                           `project update --reset doer_agent` goes back to the default
 --test-policy <policy>     Test policy a dev project starts on: light (default) or full
 --style <style>            Writing style the project's agent starts on: none (default), academic, direct, terse, stop-slop, humanizer or one of your own (`style list`)
 --import-from PROJECT      (lab workflow) Start from a stopped researcher project's research: its workspace copied

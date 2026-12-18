@@ -2743,6 +2743,8 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       "pi_doer_model", "pi_doer_thinking",
                       "pi_checker_model", "pi_checker_thinking", "test_policy",
                       "style",
+                      # the agent the doer and the checker run on
+                      "doer_agent", "checker_agent",
                       # the ⚙ Extensions status-bar switch (#524)
                       "status_bar",
                       # the ⚙ Agents switch for Claude's links to the
@@ -3796,7 +3798,8 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
             **{f: body.get(f) for f in ("harness_mode", "doer_model", "checker_model",
                                        "pi_doer_model", "pi_doer_thinking",
                                        "pi_checker_model", "pi_checker_thinking",
-                                       "test_policy", "style")},
+                                       "test_policy", "style",
+                                       "doer_agent", "checker_agent")},
             # The agent set; an absent key relays as None ⇒ the workflow preset.
             "agents": body.get("agents"),
             # Read-only folders, relative to RS's data folder (the broker gates).
