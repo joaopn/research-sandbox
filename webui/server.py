@@ -4029,6 +4029,173 @@ async def broker_activity_handler(request: web.Request) -> web.Response:
                               "result": {n: _project_activity(n) for n in names}})
 
 
+# ---- /broker/usage — Host → Usage ------------------------------------------
+# The tokens and dollars of each project's agents. They are added up inside each
+# container (rs-usage.py, when an agent's turn or session ends); this only
+# reads the files: the project's own, one per box folder (a kept folder of a
+# removed box included) and the sums of the boxes removed with their folder.
+# Every byte is written by a project's agents, so each file is read like the
+# activity summaries above and checked field by field; a file that fails is
+# left out whole and the project is marked `unreadable`.
+#
+# A model takes about 4 KB in a file (30 days of sums), so 1 MiB holds some 250
+# models; a larger file is not one RS wrote.
+USAGE_MAX_BYTES = 1024 * 1024
+# What is read for one project in all: 200 boxes of five models each come to
+# 4 MiB. It bounds the memory and the reply a hostile project can cost.
+USAGE_PROJECT_MAX_BYTES = 4 * 1024 * 1024
+# The entries looked at in `boxes/`. A project runs at most twelve boxes at a
+# time (ACTIVITY_MAX_BOXES); kept folders of removed ones add up, and 256 is
+# twenty full sets of them.
+USAGE_MAX_BOX_FOLDERS = 256
+USAGE_VERSION = 1                      # rs-usage.py SUMMARY_VERSION
+USAGE_AGENTS = ("claude", "pi")
+USAGE_COUNTS = ("input", "output", "cache_write", "cache_read", "unpriced")
+USAGE_MAX_NUMBER = 2 ** 53             # rs-usage.py MAX_COUNT: exact in the browser
+USAGE_DAYS = 30                        # the page's window, today included
+USAGE_DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _usage_day(v: object) -> str:
+    if not isinstance(v, str) or not USAGE_DAY_RE.fullmatch(v):
+        raise ValueError("not a day")
+    datetime.strptime(v, "%Y-%m-%d")
+    return v
+
+
+def _usage_add(to: dict, c: object) -> None:
+    """Add one set of sums from a file to `to`, every number checked first (a
+    NaN fails the range test)."""
+    if not isinstance(c, dict):
+        raise ValueError("not sums")
+    for k in (*USAGE_COUNTS, "usd"):
+        v = c.get(k)
+        if not (type(v) is int or (k == "usd" and type(v) is float)) \
+                or not 0 <= v <= USAGE_MAX_NUMBER:
+            raise ValueError("not a sum")
+        to[k] += v
+
+
+def _usage_zero() -> dict:
+    return {**dict.fromkeys(USAGE_COUNTS, 0), "usd": 0.0}
+
+
+def _parse_usage(data: bytes, first: str, last: str) -> dict:
+    """One file: {"since": day | None, "agents": {agent: {model: {"total":
+    sums, "recent": the sums of the days first..last}}}}. ValueError when any
+    field is not what rs-usage.py writes."""
+    d = _parse_bounded_json(data)
+    if not isinstance(d, dict) or type(d.get("version")) is not int \
+            or d["version"] != USAGE_VERSION or not isinstance(d.get("agents"), dict):
+        raise ValueError("not a usage file")
+    since = d.get("since")
+    out: dict = {"since": None if since is None else _usage_day(since), "agents": {}}
+    for agent in USAGE_AGENTS:
+        models = d["agents"].get(agent, {})
+        if not isinstance(models, dict):
+            raise ValueError("not models")
+        out["agents"][agent] = {}
+        for model, m in models.items():
+            if not model or not model.isprintable() or not isinstance(m, dict) \
+                    or not isinstance(m.get("days"), dict):
+                raise ValueError("not a model")
+            sums = {"total": _usage_zero(), "recent": _usage_zero()}
+            _usage_add(sums["total"], m.get("total"))
+            for day, c in m["days"].items():
+                _usage_add(sums["recent"] if first <= _usage_day(day) <= last
+                           else _usage_zero(), c)
+            out["agents"][agent][model] = sums
+    return out
+
+
+def _usage_box_folders(name: str) -> "tuple[list[str], bool]":
+    """The names in `<project>/workspace/boxes/` that can be a box's, no link
+    followed at any step, and whether all of it could be listed. A link named
+    like a box is returned: reading through it then fails."""
+    fds: list[int] = []
+    names: list[str] = []
+    try:
+        fds.append(os.open(PROJECTS_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC))
+        for comp in (name, "workspace", "boxes"):
+            fds.append(os.open(comp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                               | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fds[-1]))
+        with os.scandir(fds[-1]) as entries:     # the agent's folder: any number of entries
+            for i, e in enumerate(entries):
+                if i == USAGE_MAX_BOX_FOLDERS:
+                    return sorted(names), False
+                if ACTIVITY_BOX_NAME_RE.match(e.name) and not e.is_file(follow_symlinks=False):
+                    names.append(e.name)
+        return sorted(names), True
+    except FileNotFoundError:
+        return [], True
+    except OSError:
+        return sorted(names), False
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def _project_usage(name: str, first: str, last: str) -> dict:
+    """One project's row: {name, since, unreadable, agents} (_parse_usage)."""
+    boxes, complete = _usage_box_folders(name)
+    row: dict = {"name": name, "since": None, "unreadable": not complete,
+                 "agents": {a: {} for a in USAGE_AGENTS}}
+    left = USAGE_PROJECT_MAX_BYTES
+    for parts in ([".rs", "usage.json"], [".rs", "usage-removed.json"],
+                  *(["boxes", b, ".rs", "usage.json"] for b in boxes)):
+        how, data = _read_project_bounded([name, "workspace", *parts],
+                                          min(USAGE_MAX_BYTES, left))
+        if how == "absent":
+            continue
+        try:
+            if how != "ok":
+                raise ValueError("not readable")
+            left -= len(data)
+            got = _parse_usage(data, first, last)
+        except ValueError:
+            row["unreadable"] = True
+            continue
+        row["since"] = min(filter(None, (row["since"], got["since"])), default=None)
+        for agent, models in got["agents"].items():
+            for model, sums in models.items():
+                to = row["agents"][agent].setdefault(
+                    model, {"total": _usage_zero(), "recent": _usage_zero()})
+                for span, c in sums.items():
+                    for k, v in c.items():
+                        to[span][k] += v
+    return row
+
+
+def _projects_usage() -> "list[dict]":
+    """Every project with a workspace folder, stopped ones included. OSError
+    when the projects folder itself cannot be listed."""
+    today = datetime.now(timezone.utc).date()
+    first = (today - timedelta(days=USAGE_DAYS - 1)).isoformat()
+    names = sorted(
+        d.name for d in PROJECTS_ROOT.iterdir()
+        if PROJECT_NAME_RE.match(d.name) and not d.is_symlink()
+        and os.path.isdir(d / "workspace"))   # never raises: one folder fails alone
+    return [_project_usage(n, first, today.isoformat()) for n in names]
+
+
+async def broker_usage_handler(request: web.Request) -> web.Response:
+    """GET /broker/usage — Host → Usage: what each project's agents used. Gated
+    on the management session like the activity read. It opens every project's
+    folder, so the page asks only when its tab opens and on Refresh, never on a
+    timer, and the work runs in a thread, off the loop every terminal shares."""
+    if _broker_session(request) is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
+    try:
+        projects = await asyncio.to_thread(_projects_usage)
+    except OSError:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "io_error",
+                                    "message": "the projects folder could not be read"}},
+            status=500)
+    return web.json_response({"ok": True, "result": {"projects": projects}})
+
+
 async def broker_host_stats_handler(request: web.Request) -> web.Response:
     """GET /broker/host-stats — the rail's CPU/RAM bars. Gated on the
     management session like the op-log reads (no broker round-trip: the
@@ -6449,6 +6616,7 @@ def main() -> None:
     app.router.add_get("/broker/projects", broker_projects_handler)
     app.router.add_get("/broker/host-stats", broker_host_stats_handler)
     app.router.add_get("/broker/activity", broker_activity_handler)
+    app.router.add_get("/broker/usage", broker_usage_handler)
     app.router.add_get("/broker/lifecycle", broker_lifecycle_handler)
     app.router.add_get("/broker/software/active", broker_software_active_handler)
     app.router.add_get("/broker/workflows", broker_workflows_handler)

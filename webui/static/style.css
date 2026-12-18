@@ -1684,21 +1684,26 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     margin: 0 auto;
     overflow-x: auto;
 }
-.mgmt-ptable {
+.mgmt-ptable,
+.usage-table {
     border-collapse: separate;
     border-spacing: 0 1px;
     font-size: 13px;
 }
 .mgmt-ptable th,
-.mgmt-ptable td {
+.mgmt-ptable td,
+.usage-table th,
+.usage-table td {
     display: table-cell;
     padding: 8px 12px;
     text-align: left;
     white-space: nowrap;
     vertical-align: middle;
 }
-.mgmt-ptable td { background: var(--bg-card); }
-.mgmt-ptable th {
+.mgmt-ptable td,
+.usage-table td { background: var(--bg-card); }
+.mgmt-ptable th,
+.usage-table th {
     color: var(--fg-faint);
     font-size: 11px;
     font-weight: 600;
@@ -1723,6 +1728,52 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .mgmt-ptable-hint { text-align: center; margin-top: 10px; }
 /* The phone layout's sort control (no column headers there). */
 .mgmt-sortbar { display: none; }
+
+/* Host → Usage: the Projects table's look, under two header rows. A phone keeps
+   it a table, scrolled sideways inside its frame (.mgmt-ptable-wrap). */
+.usage-toolbar { align-items: center; }
+.usage-columns { position: relative; }
+.usage-columns-list {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    white-space: nowrap;
+}
+.usage-columns-list[hidden] { display: none; }
+.usage-table th:not(:first-child),
+.usage-table thead tr + tr th,
+.usage-table td:not(:first-child) { text-align: right; }
+.usage-table th[scope="colgroup"] { text-align: center; color: var(--fg-base); }
+.usage-table .usage-half { border-left: 1px solid var(--border); }
+.usage-table td:not(:first-child) { font-variant-numeric: tabular-nums; }
+/* A name wraps at this width, so a long one never pushes the numbers away. */
+.usage-name { width: max-content; max-width: 320px; white-space: normal; overflow-wrap: anywhere; }
+html.mobile .usage-name { max-width: 150px; }
+.usage-project {
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    color: var(--fg-base);
+    background: none;
+    border: none;
+}
+.usage-openable,
+.usage-openable .usage-project { cursor: pointer; }
+.usage-project[aria-expanded]::before { content: "▸ "; color: var(--fg-muted); }
+.usage-project[aria-expanded="true"]::before { content: "▾ "; }
+.usage-small { color: var(--fg-faint); font-size: 11px; }
+.usage-unreadable,
+.usage-mark { color: var(--warn-fg); }
+.usage-model td { background: var(--bg-base); color: var(--fg-muted); }
+.usage-model td:first-child { padding-left: 28px; }
 
 .mgmt-row {
     display: grid;

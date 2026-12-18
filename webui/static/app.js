@@ -2623,7 +2623,7 @@ const HOST_PAGES = {
     host: {
         title: "Host",
         landing: "projects",
-        tabs: [["projects", "Projects"], ["software", "Software"],
+        tabs: [["projects", "Projects"], ["usage", "Usage"], ["software", "Software"],
                ["styles", "Writing styles"], ["ports", "Ports"], ["defaults", "Defaults"]],
         get: () => hostActiveTab,
         set: (k) => { hostActiveTab = k; },
@@ -3010,7 +3010,8 @@ function leaveHostView() {
     }
 }
 
-// Host: the projects table (Projects), the software fleet (Software: dists,
+// Host: the projects table (Projects), the tokens and dollars of each
+// project's agents (Usage), the software fleet (Software: dists,
 // images, pins), the library of writing styles (Writing styles), the
 // pass-through ports (Ports) and the installation-wide
 // defaults new projects start with (Defaults). The Projects table's read also
@@ -3020,6 +3021,12 @@ function leaveHostView() {
 function renderHostInto(view) {
     if (state.hostPage === "host") mountHostStrip();
     const tab = hostActiveTab;
+    if (tab === "usage") {
+        syncSidebarFromBroker();
+        seedLifecycleFromBroker();
+        seedSoftwareFromBroker();
+        return renderUsageInto(view);
+    }
     if (tab === "software") {
         syncSidebarFromBroker();
         seedLifecycleFromBroker();   // Software seeds its own builds
@@ -5857,6 +5864,249 @@ async function mgmtMeasureSizes(fill, btn, onData) {
         if (onData) onData("size", got);
         btn.disabled = false;
     }
+}
+
+// ---- Host → Usage: the tokens and dollars of each project's agents ----------
+// One row per project, stopped ones included, with its boxes counted in; a
+// click on it opens one line per model. The numbers are added up inside each
+// project; GET /broker/usage only reads them. It opens every project's folder,
+// so it is asked when the tab opens and on Refresh, never on a timer.
+const USAGE_AGENTS = [["claude", "Claude"], ["pi", "pi"]];
+// The columns under each agent, in order: `span` and `fig` name the number
+// (usageSums), `label` heads the column and names it in the Columns list.
+const USAGE_COLUMNS = [["recent", "30 days"], ["total", "Total"]].flatMap(([span, when]) =>
+    [["tokens", "tokens"], ["usd", "$"], ["input", "input"], ["output", "output"],
+     ["cache_write", "cache writes"], ["cache_read", "cache reads"]].map(([fig, what]) =>
+        ({ key: span + "." + fig, span, fig, label: when + ": " + what })));
+const USAGE_COLUMNS_DEFAULT = ["recent.tokens", "recent.usd", "total.tokens", "total.usd"];
+// Which agents and columns show, kept in this browser.
+const USAGE_VIEW_STORE = "rs-webui-usage-view";
+// The projects opened to their models: they stay open over a Refresh.
+const usageOpen = new Set();
+
+// A stored choice, validated: {claude, pi, columns: [key]}. What is not a
+// choice this page wrote reads as the default.
+function decodeUsageView(raw) {
+    let v = null;
+    try { v = JSON.parse(raw); } catch (_) { v = null; }
+    if (!v || typeof v !== "object") v = {};
+    const known = Array.isArray(v.columns)
+        && v.columns.every((k) => USAGE_COLUMNS.some((c) => c.key === k));
+    return { claude: v.claude !== false, pi: v.pi !== false,
+             columns: [...(known ? v.columns : USAGE_COLUMNS_DEFAULT)] };
+}
+
+// The sums of some models over one span. Tokens leave the cache reads out.
+function usageSums(models, span) {
+    const sum = { input: 0, output: 0, cache_write: 0, cache_read: 0, usd: 0, unpriced: 0 };
+    for (const m of models) {
+        for (const k of Object.keys(sum)) sum[k] += m[span][k];
+    }
+    sum.tokens = sum.input + sum.output + sum.cache_write;
+    return sum;
+}
+
+// 950, 4.5k, 12.3M. A number that would round to 1000.0 of a unit takes the next.
+function usageShort(n) {
+    for (const [size, unit] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "k"]]) {
+        if (n >= size * 0.99995) return (n / size).toFixed(1) + unit;
+    }
+    return String(n);
+}
+
+function usageDollars(usd) {
+    if (usd > 0 && usd < 0.01) return "<$0.01";
+    return "$" + usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function usageCell(models, column) {
+    if (!models.length) return el("td", {}, ["—"]);
+    const sums = usageSums(models, column.span);
+    if (column.fig !== "usd") {
+        const n = sums[column.fig];
+        return el("td", { title: n.toLocaleString("en-US") }, [usageShort(n)]);
+    }
+    if (!sums.unpriced) return el("td", {}, [usageDollars(sums.usd)]);
+    const why = sums.unpriced === 1
+        ? "1 call has no price (yet), so its dollars are missing here."
+        : sums.unpriced.toLocaleString("en-US")
+            + " calls have no price (yet), so their dollars are missing here.";
+    return el("td", { title: why }, [
+        sums.usd > 0 ? usageDollars(sums.usd) : "—",
+        el("span", { class: "usage-mark", role: "img", "aria-label": why, title: why }, ["*"]),
+    ]);
+}
+
+async function renderUsageInto(view) {
+    view.innerHTML = "";
+    view.appendChild(el("div", { class: "mgmt-loading" }, ["Loading…"]));
+    let status = 0;
+    let body = null;
+    try {
+        const res = await fetch("/broker/usage");
+        status = res.status;
+        body = await res.json();
+    } catch (e) { body = null; }
+    if (!view.isConnected) return undefined;   // the operator moved on
+    if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderUsageInto);
+    if (body && body.ok && body.result && Array.isArray(body.result.projects)) {
+        return renderUsageTable(view, body.result.projects);
+    }
+    // Read by the webui itself, not by the broker: the broker cards
+    // (renderMgmtUnavailable, renderMgmtVerbError) would name the wrong part.
+    const again = el("button", { class: "btn btn-secondary" }, ["Retry"]);
+    again.onclick = () => rerenderView(view);
+    return mgmtCard(view, [
+        el("h2", {}, ["Couldn’t load the usage"]),
+        el("p", { class: "error" }, [body && body.error
+            ? "RS answered: " + mgmtErrText(body) + "."
+            : "No usable answer came back from RS."]),
+        el("div", { class: "btn-row" }, [again]),
+    ]);
+}
+
+// The Columns button and its list, which opens under it and closes on a press
+// outside it or Escape.
+function usageColumnsMenu(shown, changed) {
+    const btn = el("button", { type: "button", class: "btn-small", "aria-expanded": "false" },
+                   ["Columns"]);
+    const list = el("div", { class: "usage-columns-list", role: "group", "aria-label": "Columns" },
+        USAGE_COLUMNS.map((c) => {
+            const box = el("input", { type: "checkbox" });
+            box.checked = shown.columns.includes(c.key);
+            box.onchange = () => {
+                shown.columns = shown.columns.filter((k) => k !== c.key);
+                if (box.checked) shown.columns.push(c.key);
+                changed();
+            };
+            return el("label", { class: "mgmt-check" }, [box, c.label]);
+        }));
+    const menu = el("div", { class: "usage-columns" }, [btn, list]);
+    const onDown = (ev) => { if (!menu.contains(ev.target)) show(false); };
+    const onKey = (ev) => {
+        if (ev.key !== "Escape") return;
+        show(false);
+        btn.focus();
+    };
+    function show(open) {
+        list.hidden = !open;
+        btn.setAttribute("aria-expanded", String(open));
+        const listen = open ? "addEventListener" : "removeEventListener";
+        document[listen]("pointerdown", onDown, true);
+        document[listen]("keydown", onKey, true);
+    }
+    list.hidden = true;
+    btn.onclick = () => show(list.hidden);
+    return menu;
+}
+
+function renderUsageTable(view, projects) {
+    const shown = decodeUsageView(readLocal(USAGE_VIEW_STORE));
+    // Highest dollars of the last 30 days first, both agents together.
+    const byDollars = (a, b) => b.usd - a.usd || a.name.localeCompare(b.name);
+    const rows = projects.map((p) => {
+        const models = USAGE_AGENTS.flatMap(([agent]) =>
+            Object.entries(p.agents[agent]).map(([name, sums]) =>
+                ({ agent, name, usd: sums.recent.usd, ...sums }))).sort(byDollars);
+        return { name: p.name, since: p.since, unreadable: p.unreadable, models,
+                 usd: usageSums(models, "recent").usd };
+    }).sort(byDollars);
+    const wrap = el("div", { class: "mgmt-ptable-wrap" });
+    const redraw = () => wrap.replaceChildren(usageTable(rows, shown));
+    const changed = () => {
+        writeLocal(USAGE_VIEW_STORE, JSON.stringify(shown));
+        redraw();
+    };
+    const ticks = USAGE_AGENTS.map(([agent, label]) => {
+        const box = el("input", { type: "checkbox" });
+        box.checked = shown[agent];
+        box.onchange = () => {
+            shown[agent] = box.checked;
+            changed();
+        };
+        return el("label", { class: "mgmt-check" }, [box, label]);
+    });
+    const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
+    refresh.onclick = () => rerenderView(view);
+    view.replaceChildren(el("div", { class: "mgmt-header" }, [
+        el("div", { class: "mgmt-toolbar usage-toolbar" },
+           [...ticks, usageColumnsMenu(shown, changed), refresh]),
+    ]));
+    if (!rows.length) {
+        view.appendChild(el("div", { class: "mgmt-empty" }, ["No projects on this host."]));
+        return;
+    }
+    redraw();
+    view.appendChild(wrap);
+    view.appendChild(el("div", { class: "hint mgmt-ptable-hint" }, [
+        "Tokens are input, output and cache writes; cache reads are left out, but the dollars "
+        + "include them. Claude's dollars are list prices, not a subscription's bill; pi's are "
+        + "the costs pi reports. Counts are updated when an agent's turn or session ends.",
+    ]));
+}
+
+function usageTable(rows, shown) {
+    const agents = USAGE_AGENTS.filter(([agent]) => shown[agent]);
+    const columns = USAGE_COLUMNS.filter((c) => shown.columns.includes(c.key));
+    if (!agents.length || !columns.length) {
+        return el("div", { class: "mgmt-empty" },
+                  ["Nothing to show: tick Claude or pi, and at least one column."]);
+    }
+    // Every row's cells, one half per shown agent; the first of each half
+    // carries the rule between the halves.
+    const halves = (cell) => agents.flatMap(([agent]) => columns.map((c, i) => {
+        const td = cell(agent, c);
+        if (i === 0) td.classList.add("usage-half");
+        return td;
+    }));
+    const body = [];
+    for (const row of rows) {
+        const models = row.models.filter((m) => shown[m.agent]);
+        const lines = models.map((m) => el("tr", { class: "usage-model" }, [
+            el("td", {}, [el("div", { class: "usage-name" }, [m.name])]),
+            ...halves((agent, c) => (agent === m.agent ? usageCell([m], c) : el("td"))),
+        ]));
+        const name = el(lines.length ? "button" : "div", { class: "usage-name usage-project" },
+                        [row.name]);
+        const tr = el("tr", {}, [
+            el("td", {}, [
+                name,
+                row.since ? el("div", { class: "usage-small" }, ["counted since " + row.since]) : null,
+                row.unreadable ? el("div", { class: "usage-small usage-unreadable" },
+                                    ["⚠ some of its counts could not be read"]) : null,
+            ]),
+            ...halves((agent, c) => usageCell(models.filter((m) => m.agent === agent), c)),
+        ]);
+        if (lines.length) {
+            name.setAttribute("type", "button");
+            const paint = () => {
+                const open = usageOpen.has(row.name);
+                name.setAttribute("aria-expanded", String(open));
+                for (const line of lines) line.hidden = !open;
+            };
+            // The whole row is the target; the name's own click, and Enter or
+            // Space on it, reach it here.
+            tr.classList.add("usage-openable");
+            tr.onclick = () => {
+                if (!usageOpen.delete(row.name)) usageOpen.add(row.name);
+                paint();
+            };
+            paint();
+        }
+        body.push(tr, ...lines);
+    }
+    return el("table", { class: "usage-table" }, [
+        el("thead", {}, [
+            el("tr", {}, [
+                el("th", { scope: "col", rowspan: "2" }, ["Project"]),
+                ...agents.map(([, label]) => el("th", {
+                    scope: "colgroup", colspan: String(columns.length), class: "usage-half",
+                }, [label])),
+            ]),
+            el("tr", {}, halves((agent, c) => el("th", { scope: "col" }, [c.label]))),
+        ]),
+        el("tbody", {}, body),
+    ]);
 }
 
 // Paint a project badge: the WORKFLOW the user picked (sandbox/research/sandbox-dind/
