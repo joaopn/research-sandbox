@@ -1,4 +1,5 @@
-"""The checks a raised finding gets: the list of them, how each is started and read, and the mark's rule.
+"""The checks a raised finding gets: the list of them, how each is started and read, and the mark's rule; and the
+editor's run, which is built as a check's run is, and the check of the pages it writes.
 
 Raising a finding starts every check of `CHECKS` on it. A check is one entry of the list: the kind of its row in the
 record (a word of the vocabulary under the type `check`), the kind and name of the worker row of its run, the task
@@ -199,25 +200,31 @@ VERDICT_RE = re.compile(r'\AVERDICT: (supported|overreaches|unsupported)\Z')
 NARROWER_MARK = 'Narrower claim:'
 
 
-def referee_argv(runtime, prompt, model_flags):
+def referee_argv(runtime, prompt, model_flags, system=REFEREE_SYSTEM):
+    """The command line of a reading run under `runtime` (the referee's, and the editor's with its own `system`)."""
     if runtime == 'claude':
         return ['claude', '-p', prompt, '--restricted', '--tools', CLAUDE_REFEREE_TOOLS, '--system-prompt',
-                REFEREE_SYSTEM, '--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands',
+                system, '--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands',
                 '--output-format', 'json', *model_flags]
     return ['pi', '-p', prompt, '-ne', '-ns', '-nc', '-np', '--no-mcp', '--offline', '--no-session', '--tools',
-            PI_REFEREE_TOOLS, '--system-prompt', REFEREE_SYSTEM, '--mode', 'json', *model_flags]
+            PI_REFEREE_TOOLS, '--system-prompt', system, '--mode', 'json', *model_flags]
+
+
+def _record_data(record, whose):
+    """The project's record (`record`, its path) as a dict, or NoResult naming `whose` model is then not known."""
+    try:
+        data = json.loads(Path(record).read_bytes())
+    except (OSError, ValueError, RecursionError) as e:
+        raise NoResult("the project's record %s cannot be read (%s), so %s model is not known"
+                       % (record, e.strerror if isinstance(e, OSError) else e, whose)) from None
+    return data if isinstance(data, dict) else {}
 
 
 def referee_model(record, runtime):
     """The model flags of the referee under `runtime`, from the project's record (`record`, its path): under Claude
     Code `models.referee` (model, and effort when set); under pi `pi_models.referee`, else pi's agent model
     `pi_models.agent` (model, and thinking when set). No model recorded is no result, never the runtime's default."""
-    try:
-        data = json.loads(Path(record).read_bytes())
-    except (OSError, ValueError, RecursionError) as e:
-        raise NoResult("the project's record %s cannot be read (%s), so the referee's model is not known"
-                       % (record, e.strerror if isinstance(e, OSError) else e)) from None
-    data = data if isinstance(data, dict) else {}
+    data = _record_data(record, "the referee's")
     if runtime == 'claude':
         models = data.get('models') if isinstance(data.get('models'), dict) else {}
         pair = models.get('referee')
@@ -305,20 +312,27 @@ def start_referee(job):
     return referee_argv(job['runtime'], prompt, referee_model(job['record'], job['runtime'])), False
 
 
-def read_referee(job, status):
-    """(verdict, the referee's answer as it gave it) from the run's folder, or NoResult."""
-    text = _read_text(Path(job['folder']) / OUT_FILE)
-    run = parse_claude_output(text) if job['runtime'] == 'claude' else parse_pi_output(text)
+def read_answer(runtime, folder, status, who):
+    """The answer a reading run (the referee's, the editor's) gave, from its output in `folder` under `runtime`, or
+    NoResult; `who` names the run in the reason ("the referee's run")."""
+    text = _read_text(Path(folder) / OUT_FILE)
+    run = parse_claude_output(text) if runtime == 'claude' else parse_pi_output(text)
     if status != 0:
         # What it said on standard error is in the folder (ERR_FILE); the reason names the exit and what the output
         # says, as the referee of the researcher's memory tool does.
-        raise NoResult("the referee's run exited %d%s" % (status, ': ' + run['error'] if 'error' in run else ''))
+        raise NoResult("%s exited %d%s" % (who, status, ': ' + run['error'] if 'error' in run else ''))
     if 'error' in run:
         raise NoResult(run['error'])
-    result = parse_verdict(run['answer'])
+    return run['answer']
+
+
+def read_referee(job, status):
+    """(verdict, the referee's answer as it gave it) from the run's folder, or NoResult."""
+    answer = read_answer(job['runtime'], job['folder'], status, "the referee's run")
+    result = parse_verdict(answer)
     if 'error' in result:
         raise NoResult(result['error'])
-    return result['verdict'], run['answer']
+    return result['verdict'], answer
 
 
 def referee_reason(outcome, body, status):
@@ -350,6 +364,135 @@ def read_rerun(job, status):
 
 def rerun_reason(outcome, body, status):
     return 'the re-run ended with an error (exit %s)' % status
+
+# ------------------------------------------------------------------ the editor
+#
+# After a session records its report (`rs-track report`), the editor, another agent that only reads, writes two pages
+# for the user from it: the report's own page, and the page of the package (or of the project) the session worked in,
+# amended. It is no check of a finding, but its run is built as a check's run is: the same wrapper, environment and
+# process group, a folder of its own under the data folder with what it is given, its output, its exit status, and
+# the same reading of the runtime's answer. The service (service.py, `Editor`) starts it, keeps its pages and runs
+# it a second time when its pages fail the check below; this part knows no store.
+
+EDITOR_KIND = 'editor'                  # the worker kind of an editor's run
+EDITOR_NAME = 'the editor'              # its worker row's name, as "what others changed" names who wrote a page
+EDITOR_DIR = 'editor'                   # under the data folder: one folder per run, named by its worker row's id
+EDITOR_TASK = 'editor.md'               # the task text: this folder's template, filled per run, under the same name
+REPORT_FILE = 'report.md'               # the report: headline, context, what is not settled, bullets, the full body
+PIECES_FILE = 'pieces.md'               # the pieces of the package (or project) and those the report names elsewhere
+PAGE_FILE = 'page.md'                   # the package's (or project's) page as it stands; absent when it has none
+STYLE_FILE = 'style.md'                 # the project's standing writing style; absent when the style is none
+FIGURE_FILE = 'figure-%s%s'             # a figure's file: its handle and the ending of the file it was read from
+ANSWER_FILE = 'answer.md'               # the first run's answer as it gave it, for the second run
+AGAIN_FILE = 'again.md'                 # the second run's task: what the first answer's pages lacked
+AGAIN_DIR = 'again'                     # inside the run's folder: the second run's output and exit status
+EDITOR_SYSTEM = ("You are the editor of a research project's wiki. Use only the file-reading tools you are given, "
+                 'and answer in plain text.')
+EDITOR_AGAIN_PROMPT = ('Read the files %s and %s and do exactly what they say. They are the whole task.')
+# The two parts of the editor's answer: the report's page, then the page of the package or of the project.
+REPORT_PART = '=== REPORT PAGE ==='
+SCOPE_PARTS = {'package': '=== PACKAGE PAGE ===', 'project': '=== PROJECT PAGE ==='}
+
+# The handles a page may use: a link, a mark (a finding), a figure; any other w<number> left in the text is bare.
+PAGE_FIGURE = re.compile(r'!\[([^\]]*)\]\((w[0-9]+)\)')
+PAGE_LINK = re.compile(r'(?<!!)\[([^\]]+)\]\((w[0-9]+)\)')
+PAGE_MARK = re.compile(r'(?<![!\]])\[(w[0-9]+)\](?!\()')
+PAGE_BARE = re.compile(r'\bw[0-9]+\b')
+PAGE_PATH = re.compile(r'/workspace\S*')
+
+
+def editor_task(template, folder, scope_kind):
+    """The editor's task text: `template` (EDITOR_TASK of this folder) with its folder, and with the words of a
+    package's page or of the project's page (`scope_kind`: package or project)."""
+    return (template.replace('{folder}', str(folder)).replace('{scope}', scope_kind)
+            .replace('{SCOPE}', scope_kind.upper()))
+
+
+def editor_model(record, runtime):
+    """The model flags of the editor under `runtime`, from the project's record (`record`, its path): under Claude
+    Code `models.editor` (model, and effort when set), and none when the record has none (Claude Code's own default);
+    under pi `pi_models.editor`, else pi's agent model `pi_models.agent` (model, and thinking when set), and no result
+    when neither is recorded."""
+    data = _record_data(record, "the editor's")
+    if runtime == 'claude':
+        models = data.get('models') if isinstance(data.get('models'), dict) else {}
+        pair = models.get('editor')
+        m = pair.get('model') if isinstance(pair, dict) else None
+        if not isinstance(m, str) or not m.strip():
+            return []
+        e = pair.get('effort') or ''
+        return ['--model', m.strip()] + (['--effort', e.strip()] if isinstance(e, str) and e.strip() else [])
+    blk = data.get('pi_models') if isinstance(data.get('pi_models'), dict) else {}
+    pair = blk.get('editor')
+    m = pair.get('model') if isinstance(pair, dict) else None
+    if not isinstance(m, str) or not m.strip():
+        pair = blk.get('agent')
+        m = pair.get('model') if isinstance(pair, dict) else None
+    if not isinstance(m, str) or not m.strip():
+        raise NoResult("no editor model is recorded for pi in the project's record (pi_models.editor, or pi's own "
+                       "model pi_models.agent); the user sets it in the project's settings")
+    t = pair.get('thinking') or ''
+    return ['--model', m.strip()] + (['--thinking', t.strip()] if isinstance(t, str) and t.strip() else [])
+
+
+def editor_argv(runtime, prompt, record):
+    """The editor's command line under `runtime`, or NoResult: no session's runtime, no model for pi."""
+    if runtime not in ('claude', 'pi'):
+        raise NoResult("no session's runtime to run it under")
+    return referee_argv(runtime, prompt, editor_model(record, runtime), system=EDITOR_SYSTEM)
+
+
+def split_pages(answer, scope_kind):
+    """The editor's answer as its two pages: (the report's page, the package's or project's page, the text before
+    the first part, which is no page), or NoResult when it does not have the two parts: each part's line once, the
+    report's first, the part of a project for a project (`scope_kind`) and of a package for a package."""
+    want = (REPORT_PART, SCOPE_PARTS[scope_kind])
+    lines = answer.split('\n')
+    at = {w: [n for n, line in enumerate(lines) if line.strip() == w] for w in want}
+    if any(len(at[w]) != 1 for w in want) or at[want[0]][0] > at[want[1]][0]:
+        raise NoResult('its answer does not have the two parts, a line %s and then a line %s, each once'
+                       % want)
+    r, p = at[want[0]][0], at[want[1]][0]
+    return ('\n'.join(lines[r + 1:p]).strip(), '\n'.join(lines[p + 1:]).strip(), '\n'.join(lines[:r]).strip())
+
+
+def page_problems(text, kind_of, must, must_words):
+    """What a page breaks of the rules the service checks before it keeps it, each in one sentence (an empty list
+    when it breaks none). `kind_of(handle)`: None when no piece of the record has that handle, else 'finding', 'figure'
+    (a figure's file that some piece shows) or another type's word. `must`: [(handle, name)], the findings the page
+    must mark; `must_words` names them ("a bullet of the report")."""
+    out = []
+    first = next((line for line in text.split('\n') if line.strip()), '')
+    if not first.startswith('# '):
+        out.append('the page does not start with its title, one line "# <title>"')
+    figures = PAGE_FIGURE.findall(text)
+    links = PAGE_LINK.findall(text)
+    marks = PAGE_MARK.findall(text)
+    for h in dict.fromkeys([h for _, h in figures] + [h for _, h in links] + marks):
+        if kind_of(h) is None:
+            out.append('the handle %s names no piece of this record' % h)
+    for h in dict.fromkeys(marks):
+        kind = kind_of(h)
+        if kind is not None and kind != 'finding':
+            out.append('the mark [%s] is on a piece that is not a finding (a %s): a mark rests a sentence on a '
+                       'finding; link other pieces as [words](%s)' % (h, kind, h))
+    for _, h in figures:
+        kind = kind_of(h)
+        if kind is not None and kind != 'figure':
+            out.append('![...](%s) is not a figure among the pieces (it is a %s)' % (h, kind))
+    rest = PAGE_MARK.sub('', PAGE_LINK.sub('', PAGE_FIGURE.sub('', text)))
+    for h in dict.fromkeys(PAGE_BARE.findall(rest)):
+        out.append('the handle %s stands bare in the text: a handle appears only in a link [words](%s), a mark [%s] '
+                   'or a figure ![caption](%s)' % (h, h, h, h))
+    for path in dict.fromkeys(PAGE_PATH.findall(text)):
+        out.append('a file path is in the text: %s' % path)
+    marked = set(marks)
+    for h, name in must:
+        if h not in marked:
+            out.append('%s, %s "%s", is not marked: a sentence that states its result ends with [%s]'
+                       % (must_words, h, name, h))
+    return out
+
 
 # ------------------------------------------------------------------ the list
 

@@ -21059,7 +21059,9 @@ TRACK_KIT_LABEL = "research.track-kit"
 # Version 10: the agents' instructions rely on --figure/--caption on `add note`,
 # `add question`, `add source` and `report`, on `add source --file` and
 # `amend --file`, and on `report --body`, `--add` and `--drop`.
-TRACK_KIT_VERSION = "10"
+# Version 11: the agents' instructions rely on the editor, which writes the
+# report's page and its package's (or project's) page after `rs-track report`.
+TRACK_KIT_VERSION = "11"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,

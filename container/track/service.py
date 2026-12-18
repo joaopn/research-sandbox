@@ -94,7 +94,9 @@ API_PREFIX = '/api/'
 # service from before it says nothing, which the page reads as 0). 1: the reads say `api` and `live`; `open` is a verb.
 # 2: the reads say `import` while an import of a researcher project's research is not finished (`ImportRunner.status`).
 # 3: that `import` also says `reports`, how many past sessions still wait for their report.
-READ_API_VERSION = 3
+# 4: a report and a scope carry the editor's `page` (and `page_problems` when it was kept although it failed the
+# check), and the editor's runs are worker rows of kind `editor` whose data says their report, state and outcome.
+READ_API_VERSION = 4
 # A point: the number of the latest event and the id of the latest saved session record when a read was taken,
 # as one text. The page only hands it back; `api/changes` reads what came after it.
 POINT = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
@@ -196,6 +198,9 @@ OWN_VERB = {
     'chosen': 'a choice is recorded with `rs-track answer`',
     'options': "an option's text or cost is corrected with `rs-track amend <decision> --option <n>`",
     'mark': "the check mark is set by the finding's checks",
+    'page': "a page is written by the editor after rs-track report, and an earlier version put back with rs-track "
+            "restore",
+    'page_problems': 'what a page lacks is written with the page by the editor',
 }
 
 # ------------------------------------------------------------------ who is calling
@@ -740,7 +745,7 @@ def _piece(ctx, handle, want=None, verb=None):
 AMEND_ALSO = {'finding': ('rerun',)}
 # What `restore` puts back besides those: what the options of `amend` change (a finding's question, a decision's
 # options).
-RESTORE_ALSO = {'finding': ('question',), 'decision': ('options',)}
+RESTORE_ALSO = {'finding': ('question',), 'decision': ('options',), 'report': ('page',), 'scope': ('page',)}
 
 
 def _amendable(ctx, type):
@@ -1440,6 +1445,7 @@ def v_show(ctx, a):
         mark, reason = finding_mark(s, p['id'])
         lines.append('%s: %s' % (MARK_FIELDS[0], mark))
         lines.append('%s: %s' % (MARK_FIELDS[1], reason))
+    lines += page_lines(s, p)
     relations = s.relations(p['id'])
     if relations:
         lines.append('relations:')
@@ -1453,6 +1459,12 @@ def v_show(ctx, a):
             line += ': ' + _link_words(e)
         elif e['field'] == 'question':
             line += ': question from %s to %s' % tuple(s.handle(q) if q else 'none' for q in (e['before'], e['after']))
+        elif e['field'] == PAGE:
+            # A page is long: its version is named here, its text is `page` above (the current one).
+            line += ': a new version of its page' + (' from report %s' % e['other_handle'] if e['other_handle'] else '')
+        elif e['field'] == PAGE_PROBLEMS:
+            line += ': what its page lacks, %s' % ('%d point%s' % (len(e['after']), '' if len(e['after']) == 1 else 's')
+                                                   if e['after'] else 'nothing')
         elif e['field']:
             line += ': %s from %s to %s' % (e['field'], _version(e['before']), _version(e['after']))
         if e['note']:
@@ -1484,6 +1496,12 @@ def v_restore(ctx, a):
     if not targets:
         return 'Nothing of %s was changed since version %d: nothing to put back.' % (a['handle'], n), None
     _refuse_scope_fields(p, targets, 'restore')
+    if 'page' in targets:
+        # A page goes back with what it lacked then (written just before each version of the page, when it changed).
+        lacked = [e for e in history if e['field'] == 'page_problems' and e['number'] <= n]
+        then = lacked[-1]['after'] if lacked else None
+        if p['data'].get('page_problems') != then:
+            targets = dict({'page_problems': then}, **targets)
     for field, value in targets.items():
         last = s.edit(ctx.me, p['id'], field, value, verb=RESTORED, note='back to version %d' % n)
     if p['type'] == 'finding' and s.type_row('finding')['main'] in targets:
@@ -1818,6 +1836,10 @@ def v_report(ctx, a):
         dropped.append(f['handle'])
     figure = show_figure(ctx, rid, handle, a, scope)
     s.add_event(ctx.me, REPORTED, rid)
+    # The editor's run for it, started once this transaction is kept (or waiting for the one that runs there).
+    start, editing = ctx.service.editor.reported(ctx, rid)
+    if start is not None:
+        ctx.after.append(start)
     count = len(linked)
     bullets = ('It has no bullets.' if not count else
                'It has %d bullet%s%s.' % (count, '' if count == 1 else 's',
@@ -1827,8 +1849,8 @@ def v_report(ctx, a):
         ' Put in: %s.' % ', '.join(added) if added else '',
         ' Taken off: %s (kept in the report\'s history).' % ', '.join(dropped) if dropped else '',
         ' Major, so a bullet by itself already: %s.' % ', '.join(already) if already else ''])
-    return ('%s %s: this session\'s report in %s. %s%s It is now the current report of %s.%s'
-            % (handle, done, where, bullets, chosen, where, '\n' + figure if figure else '')), handle
+    return ('%s %s: this session\'s report in %s. %s%s It is now the current report of %s. %s%s'
+            % (handle, done, where, bullets, chosen, where, editing, '\n' + figure if figure else '')), handle
 
 
 def v_plan(ctx, a):
@@ -2514,9 +2536,9 @@ VERBS = [
                                 'current report to carry it over from)', meta='text'),
         Arg('context', OPTION, 'what was asked and how it was looked at (carried over as the headline is)', meta='text'),
         Arg('unsure', OPTION, 'what is not settled (carried over as the headline is)', meta='text'),
-        Arg('body', OPTION, 'a Markdown file with the written analysis, kept as the report\'s body (never carried '
-                            'over; a relative path is read from your folder; ![caption](w12) places a figure of its '
-                            'findings)', meta='path'),
+        Arg('body', OPTION, 'a Markdown file with the session\'s full report, kept as the report\'s body (never '
+                            'carried over; a relative path is read from your folder; ![caption](w12) places a figure '
+                            'of its findings)', meta='path'),
         Arg('add', OPTION, 'a minor finding of what the session holds, put in as a bullet; may be given more than once',
             repeat=True, meta='handle'),
         Arg('drop', OPTION, 'a bullet taken off (kept in the report\'s history); a major finding is lowered first; may '
@@ -2821,6 +2843,8 @@ class StartText:
         lines, used = [], utf16_len(head)
         events = self.s.changes_one_by_one(since, not_by=self.session['id'], scope=scope_id)
         for e in events:
+            if e['field'] in TAIL_QUIET_FIELDS:
+                continue
             line = _change_line(self.s, e)
             if used + 1 + utf16_len(line) > room:
                 break
@@ -2865,6 +2889,15 @@ CHECKED_VALUE_FIELDS = ('mark', 'mark_reason', 'outcome')
 
 
 def _change_line(store, e):
+    if e['field'] == PAGE:
+        # One line per page: who wrote it, from which report, and whether it was kept although it failed the check;
+        # never its text (rs-track show prints it).
+        return '  %s %s "%s": its page was %s by %s%s%s' % (
+            e['handle'], e['type'], e['name'], 'written' if e['verb'] == EDITED else e['verb'],
+            actor_words(store, e['actor_id']),
+            ' from report %s' % e['other_handle'] if e['other_handle'] else '',
+            ' (kept although the check found what it lacks: rs-track show %s lists it)' % e['handle']
+            if e['note'] else '')
     line = '  %s %s "%s": %s' % (e['handle'] or '-', e['type'] or '', e['name'] or '', e['verb'])
     if e['verb'] in LINK_VERBS:
         line += ' %s' % _link_words(e)
@@ -3299,6 +3332,575 @@ class Checker:
             self.ending = True
         self._queue.put(None)
         self._thread.join()
+
+
+# ------------------------------------------------------------------ the editor
+#
+# After a session records its report with `rs-track report`, the editor writes two pages from it for the user: the
+# report's own page and the page of the package (or the project) the session worked in, amended (checks.py has its
+# command line, the reading of its answer and the check of its pages). Its run is a worker row of mode job and kind
+# `editor`, launched by the session that reported, in that package: it is recorded in the report's transaction and
+# started once that transaction is kept, as a check's run is. One editor runs at a time in a package (both amend
+# the same page): a report recorded while the package's editor runs gets a run row in the state `waiting`, started
+# when that one ends; a report recorded again while its own run still waits adds none (the waiting run reads the
+# report as it is when it starts). Reports recorded at an import get no editor. Its row's data says which report it
+# is for (`report`), its package (`scope`), its runtime, its folder, which run of it this is (`attempt`: 1, or 2
+# when its first pages failed the check and it was asked again), and once it ended its `outcome`
+# (EDITOR_KEPT, EDITOR_KEPT_LACKING, or checks.NO_RESULT) with the `reason` of a run with no result, or what the kept
+# pages still lack (`problems`: {report, scope}).
+
+PAGE = 'page'                       # a report's and a scope's field: the editor's page (Markdown), with its versions
+PAGE_PROBLEMS = 'page_problems'     # beside it: what the page lacks when it was kept although it failed the check
+EDITED = 'edited'                   # the verb of a page's version the editor wrote
+# An editor run's outcomes: its pages kept as they passed the check; kept with what the second answer still lacks
+# (PAGE_PROBLEMS); or no result, with its reason, and nothing kept.
+EDITOR_KEPT, EDITOR_KEPT_LACKING = 'kept', 'kept with problems'
+# The fields whose version is told on the line of the version it goes with (a page's), never on its own line in what
+# others changed: a page's problems are written just before its page, in the same transaction.
+TAIL_QUIET_FIELDS = (PAGE_PROBLEMS,)
+# The project's standing writing style, as RS's harness writes it for Claude Code and for pi alike, under the home of
+# the agents' user (container/harness/install.sh: `~/.claude/rules/rs-style.md`, absent for the style none). The file
+# opens with the harness's three paragraphs (its title line, what it sets, how the user switches it), each followed
+# by one empty line, then the style's own text: the editor gets the style's own text.
+STYLE_RULE = ('.claude', 'rules', 'rs-style.md')
+STYLE_RULE_TITLE = '# Writing style:'
+STYLE_RULE_HEAD_PARAGRAPHS = 3
+
+
+def _date(stamp):
+    return (stamp or '')[:10]
+
+
+def _scope_kind(p):
+    return 'project' if p['kind'] == PROJECT_KIND else 'package'
+
+
+def _figure_lines(store, p, files, listed):
+    """The lines of the figures piece `p` shows, each with its file in the editor's folder (added to `files`)."""
+    out = []
+    for r in store.relations(p['id']):
+        if r['direction'] == 'out' and r['relation'] == FIGURE_RELATION:
+            f = store.piece(r['other']['id'])
+            name = checks.FIGURE_FILE % (f['handle'], Path(f['data'].get('path', '')).suffix)
+            if f['blob_hash'] and (f['blob_hash'], name) not in files:
+                files.append((f['blob_hash'], name))
+            listed.add(f['handle'])
+            out.append('- Figure %s (its file %s): %s' % (f['handle'], name, f['data'].get('caption') or f['name']))
+    return out
+
+
+def _link_lines(store, p):
+    """The lines of the links `link` writes from piece `p` (rests on, contradicts, led to)."""
+    out = []
+    for r in store.relations(p['id']):
+        if r['direction'] == 'out' and r['relation'] in LINK_RELATIONS:
+            o = r['other']
+            out.append('- %s: %s (%s)' % (r['relation'][0].upper() + r['relation'][1:], o['handle'], o['name']))
+    return out
+
+
+def _standing(store, f):
+    """A finding's standing in words, for the editor: withdrawn with its reason, minor, or its mark with its reason."""
+    if f['state'] == FINDING_WITHDRAWN:
+        why = [e['note'] for e in store.events(WITHDRAWN, work_id=f['id']) if e['note']]
+        return 'withdrawn' + (': %s' % why[-1] if why else '')
+    if f['data'].get('level') != MAJOR:
+        return 'minor: not raised, so not checked'
+    mark, reason = finding_mark(store, f['id'])
+    if mark == checks.OBJECTED:
+        return 'objected: %s' % reason
+    if mark == checks.NOT_CHECKED:
+        return 'not checked (%s)' % reason
+    return mark
+
+
+def _piece_words(store, p):
+    """What a piece is, in a few words, for the editor's list of pieces that lie elsewhere."""
+    if p['type'] == 'finding':
+        return '%s finding, in %s' % (p['data'].get('level'), _scope_words(store, p['scope_id']))
+    if p['type'] == 'scope':
+        return p['kind']
+    if p['type'] in ('reference', 'file', 'note'):
+        what = p['kind']
+    else:
+        what = p['type']
+    return '%s, in %s' % (what, _scope_words(store, p['scope_id'])) if p['scope_id'] else what
+
+
+def editor_inputs(store, report_id, scope_id):
+    """What the editor of a report is given, read inside the caller's transaction: {scope_kind, report (the text of
+    report.md), pieces (pieces.md), page (page.md, or None), files [(hash, name)], the figures' files}."""
+    s = store
+    rp, scope = s.piece(report_id), s.piece(scope_id)
+    kind = _scope_kind(scope)
+    d = rp['data']
+    bullets = [r['other'] for r in s.relations(report_id) if r['direction'] == 'out' and r['relation'] == 'includes']
+    report = ['# The report', '',
+              'Headline: %s' % d.get('headline', ''), '',
+              'Context: %s' % d.get('context', ''), '',
+              'What is not settled: %s' % (d.get('unsure') or 'nothing written'), '',
+              '## The full report', '',
+              (d.get(REPORT_BODY) or 'The session wrote no full report: only the headline, the context and what is '
+                                     'not settled above.').strip(), '',
+              "## The report's bullets", '',
+              'The findings the report\'s page must mark:']
+    report += ['- %s (%s finding) %s' % (b['handle'], b['level'], b['name']) for b in bullets] or ['None.']
+    files, listed = [], {rp['handle'], scope['handle']}
+    where = 'the project' if kind == 'project' else 'the package'
+    charter = '\n'.join('> ' + x for x in scope['data']['charter'].strip().split('\n')) \
+        if scope['data'].get('charter') else ''
+    lines = ["# The pieces of the record this report names, and the rest of its %s" % kind, '',
+             'Each piece has a handle (w<number>). Use the handle to link to a piece or to mark a sentence with a '
+             'finding; never show a handle to the reader.', '',
+             '## The %s' % kind, '',
+             '%s **%s** (state: %s).%s' % (scope['handle'], scope['name'], scope['state'],
+                                           ' Its charter:\n\n%s' % charter if charter else ''), '']
+    lines += ['## Questions of %s' % where, '']
+    for q in s.search(type='question', scope=scope_id):
+        qd = s.piece(q['id'])
+        listed.add(q['handle'])
+        lines.append('- %s (%s) %s%s' % (q['handle'], q['state'], qd['data'].get('text', q['name']),
+                                         ' Expected before looking: %s' % qd['data']['expect']
+                                         if qd['data'].get('expect') else ''))
+        lines += ['  ' + x for x in _figure_lines(s, qd, files, listed)]
+    if not lines[-1].startswith(('- ', '  - ')):
+        lines.append('None.')
+    lines += ['', '## Findings of %s' % where]
+    findings = s.search(type='finding', scope=scope_id)
+    if not findings:
+        lines += ['', 'None.']
+    for f in findings:
+        fd = s.piece(f['id'])
+        listed.add(f['handle'])
+        q = s.piece(fd['question_id'])
+        lines += ['', '### %s — %s finding: %s' % (f['handle'], fd['data'].get('level'), f['name']), '',
+                  '- Statement: %s' % fd['data'].get('statement', ''),
+                  '- Answers the question: %s (%s)' % (q['handle'], q['data'].get('text', q['name'])),
+                  '- Standing: %s' % _standing(s, fd)]
+        if any(b['id'] == f['id'] for b in bullets):
+            lines.append('- A bullet of this report')
+        lines.append('- Recorded by: %s, %s' % (actor_words(s, fd['made_by'], ids=False), _date(fd['made_at'])))
+        if fd['data'].get('covers'):
+            lines.append('- Covers: %s' % fd['data']['covers'])
+        if fd['data'].get('hedge'):
+            lines.append('- What may limit it: %s' % fd['data']['hedge'])
+        lines += _figure_lines(s, fd, files, listed) + _link_lines(s, fd)
+    lines += ['', '## Decisions of %s' % where]
+    decisions = s.search(type='decision', scope=scope_id)
+    if not decisions:
+        lines += ['', 'None.']
+    for c in decisions:
+        cd = s.piece(c['id'])
+        listed.add(c['handle'])
+        lines += ['', '### %s — decision (%s): %s' % (c['handle'], c['state'], cd['data'].get('ask', c['name'])), '',
+                  '- Asked by: %s, %s' % (actor_words(s, cd['made_by'], ids=False), _date(cd['made_at']))]
+        rec, chosen = cd['data'].get('recommended'), cd['data'].get('chosen') or []
+        for n, o in enumerate(cd['data'].get('options', []), 1):
+            tags = [w for w, on in (('recommended', n == rec), ('chosen', n in chosen)) if on]
+            lines.append('- Option %d%s: %s Cost: %s' % (n, ' (%s)' % ', '.join(tags) if tags else '', o['text'],
+                                                          o['cost']))
+        lines += _link_lines(s, cd)
+    lines += ['', '## Notes of %s' % where, '']
+    for n in s.search(type='note', scope=scope_id):
+        nd = s.piece(n['id'])
+        listed.add(n['handle'])
+        lines.append('- %s (%s, by %s, %s) %s' % (n['handle'], n['kind'], actor_words(s, nd['made_by'], ids=False),
+                                                   _date(nd['made_at']), nd['data'].get('body', n['name'])))
+        lines += ['  ' + x for x in _figure_lines(s, nd, files, listed)]
+    if lines[-1] == '':
+        lines.append('None.')
+    lines += ['', '## Sources and definitions', '']
+    for r in s.search(type='reference', scope=scope_id):
+        rd = s.piece(r['id'])
+        listed.add(r['handle'])
+        body = rd['data'].get('body', '')
+        lines.append('- %s (%s) %s%s' % (r['handle'], r['kind'], body if r['name'] == body.split('\n')[0]
+                                         else '%s: %s' % (r['name'], body),
+                                         ' (%s)' % rd['data']['locator'] if rd['data'].get('locator') else ''))
+        lines += ['  ' + x for x in _figure_lines(s, rd, files, listed)]
+    if lines[-1] == '':
+        lines.append('None.')
+    shown = _figure_lines(s, rp, files, listed)
+    if shown:
+        lines += ['', "## The report's own figures", ''] + shown
+    lines += ['', '## Sessions and their helpers', '']
+    seen = []
+    for e in s.events(TOOK, work_id=scope_id):
+        if e['session_id'] and e['session_id'] not in seen:
+            seen.append(e['session_id'])
+    for sid in seen:
+        w = s.worker(sid)
+        span = _date(w['started_at']) + (' to %s' % _date(w['ended_at']) if w['ended_at'] else '')
+        lines.append('- %s "%s", %s, %s' % (w['kind'], w['name'], span, w['state']))
+        for h in s.helpers_of(sid):
+            lines.append('  - %s "%s", %s, %s' % (h['kind'], h['name'], _date(h['started_at']), h['state']))
+    if not seen:
+        lines.append('None recorded.')
+    page = scope['data'].get(PAGE)
+    texts = [str(d.get(f) or '') for f in REPORT_FIELDS + (REPORT_BODY,)] + [page or '']
+    named = checks.PAGE_BARE.findall('\n'.join(texts))
+    other = []
+    for h in dict.fromkeys(named):
+        if h in listed:
+            continue
+        try:
+            o = s.piece(s.resolve(h))
+        except Refused:
+            continue            # no piece: the check names it if a page uses it
+        listed.add(h)
+        other.append('- %s (%s) %s' % (h, _piece_words(s, o), o['data'].get('caption') or o['name']))
+        if o['type'] == 'file' and o['kind'] == 'figure' and o['blob_hash']:
+            name = checks.FIGURE_FILE % (h, Path(o['data'].get('path', '')).suffix)
+            files.append((o['blob_hash'], name))
+            other[-1] += ' (its file %s)' % name
+    if other:
+        lines += ['', '## Other pieces the report names', ''] + other
+    return {'scope_kind': kind, 'report': '\n'.join(report) + '\n', 'pieces': '\n'.join(lines) + '\n',
+            'page': page, 'files': files}
+
+
+def style_text():
+    """The project's standing writing style's own text, or None when it has none (the style none). A file that is
+    there and cannot be read is no result for the editor, never a run without the style."""
+    path = Path(os.path.expanduser('~')).joinpath(*STYLE_RULE)
+    try:
+        text = read_regular(path).decode('utf-8')
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise checks.NoResult("the project's writing style %s cannot be read (%s)"
+                              % (path, e.strerror if isinstance(e, OSError) else e)) from None
+    if text.startswith(STYLE_RULE_TITLE):
+        parts = text.split('\n\n', STYLE_RULE_HEAD_PARAGRAPHS)
+        text = parts[STYLE_RULE_HEAD_PARAGRAPHS] if len(parts) > STYLE_RULE_HEAD_PARAGRAPHS else ''
+    return text if text.strip() else None
+
+
+def _kind_of(store):
+    """For the check of a page, inside the caller's transaction: what a handle names, as `checks.page_problems` takes
+    it (None: no piece; 'figure': a figure's file some piece shows; else the piece's type, or kind for a reference or
+    a scope)."""
+    def kind_of(h):
+        try:
+            p = store.piece(store.resolve(h))
+        except Refused:
+            return None
+        if p['type'] == 'file':
+            shown = any(r['direction'] == 'in' and r['relation'] == FIGURE_RELATION for r in store.relations(p['id']))
+            return 'figure' if p['kind'] == 'figure' and shown else '%s file' % p['kind']
+        return p['kind'] if p['type'] in ('scope', 'reference') else p['type']
+    return kind_of
+
+
+def check_pages(store, report_id, scope_id, report_page, scope_page):
+    """What the report's page and the package's (or project's) page lack, each a list of sentences, by the record as
+    it is now (inside the caller's transaction)."""
+    kind_of = _kind_of(store)
+    bullets = [(r['other']['handle'], r['other']['name']) for r in store.relations(report_id)
+               if r['direction'] == 'out' and r['relation'] == 'includes']
+    majors = [(f['handle'], f['name']) for f in store.search(type='finding', level=MAJOR, scope=scope_id)
+              if f['state'] != FINDING_WITHDRAWN]
+    where = _scope_words(store, scope_id)
+    return (checks.page_problems(report_page, kind_of, bullets, 'a bullet of the report'),
+            checks.page_problems(scope_page, kind_of, majors, 'a major finding of %s' % where))
+
+
+def again_text(folder, scope_kind, report_problems, scope_problems):
+    """The second run's task (checks.AGAIN_FILE): its first answer's pages, what each lacks, and to answer again."""
+    lines = ['# The pages again', '',
+             'Your answer to the task in `%s` is in `%s`. The system checked its two pages before keeping them, and '
+             'found what follows. Give the whole answer again, both pages, in the shape that task asks for: keep what '
+             'was right, and fix every point below.' % (Path(folder) / checks.EDITOR_TASK,
+                                                        Path(folder) / checks.ANSWER_FILE)]
+    for title, found in (("The report's page", report_problems), ("The %s's page" % scope_kind, scope_problems)):
+        lines += ['', '## ' + title, ''] + (['- %s' % p for p in found] or ['Nothing: it passed.'])
+    return '\n'.join(lines) + '\n'
+
+
+def keep_page(store, actor_id, work_id, text, problems, from_report=None):
+    """A new version of a piece's page by the editor's run, inside the caller's transaction: what it lacks first (set,
+    or removed when it lacks nothing, written only when it changes), then the page itself, which names the report it
+    was written from when that is another piece (a package's or the project's page)."""
+    want = list(problems) or None
+    if store.piece(work_id)['data'].get(PAGE_PROBLEMS) != want:
+        store.edit(actor_id, work_id, PAGE_PROBLEMS, want, verb=EDITED)
+    note = 'kept although the check found: %s' % '; '.join(problems) if problems else ''
+    return store.edit(actor_id, work_id, PAGE, text, verb=EDITED, note=note, other_id=from_report)
+
+
+def editor_runs(store, report_id=None, scope_id=None):
+    """The editor's runs of one report or of one package (or the project), in the order they were added."""
+    return [r for r in store.runs((checks.EDITOR_KIND,))
+            if (report_id is None or r['data'].get('report') == report_id)
+            and (scope_id is None or r['scope_id'] == scope_id)]
+
+
+def editor_run_words(store, run):
+    """An editor's run in words, for `rs-track show`."""
+    d = run['data']
+    of = 'for report %s' % store.handle(d['report'])
+    if run['state'] == WAITING:
+        return ("the editor's run %s waits until the run before it in %s has ended"
+                % (of, _scope_words(store, run['scope_id'])))
+    if run['state'] == RUNNING:
+        return "the editor is writing the pages %s (since %s UTC%s)" % (
+            of, _minute(d.get('started') or run['started_at']), ', asked again after its first pages failed the check'
+            if d.get('attempt') == 2 else '')
+    if d.get('outcome') == checks.NO_RESULT:
+        return "the editor's run %s ended at %s UTC with no result: %s" % (of, _minute(run['ended_at']),
+                                                                            d.get('reason'))
+    return "the editor's run %s ended at %s UTC: pages %s" % (of, _minute(run['ended_at']), d.get('outcome'))
+
+
+def page_lines(store, p):
+    """What `rs-track show` says of a report's or a scope's page: its version and the report it was written from,
+    and the editor's latest run for it (or why there is none)."""
+    if p['type'] not in ('report', 'scope'):
+        return []
+    written = [e for e in store.history(p['id']) if e['field'] == PAGE]
+    if written:
+        e = written[-1]
+        line = "editor's page: version %d, %s by %s at %s UTC" % (
+            e['number'], 'written' if e['verb'] == EDITED else e['verb'], actor_words(store, e['actor_id']),
+            _minute(e['at']))
+        if e['other_handle']:
+            line += ', from report %s' % e['other_handle']
+        if p['data'].get(PAGE_PROBLEMS):
+            line += '; kept although the check found what page_problems lists'
+    else:
+        line = "editor's page: none yet"
+    runs = editor_runs(store, report_id=p['id']) if p['type'] == 'report' else editor_runs(store, scope_id=p['id'])
+    if runs:
+        return [line, 'editor: ' + editor_run_words(store, runs[-1])]
+    if p['type'] == 'report':
+        why = ("no editor's run: a report gets one when a session records it with rs-track report; one recorded "
+               "before the editor existed, or at an import, has none")
+    else:
+        why = "no editor's run: no report has been recorded here with rs-track report since the editor existed"
+    return [line, 'editor: ' + why]
+
+
+class Editor(Checker):
+    """Runs the editor after reports, one run at a time in each package (or the project), and keeps its pages.
+
+    Built on the checks' machinery (`Checker`): the same starting thread and queue, the same transactions of its own
+    (`_write`), the same wrapper and process group, waiting thread and ending at the service's end. A run's inputs are
+    read when it starts, so a run that waited reads the report as it is then. Its answer is read outside the store's
+    lock; its pages are checked against the record (`check_pages`) and, when they pass, kept in one transaction by
+    the run's own worker row. Pages that fail are given back once: the same folder, its first answer
+    (checks.ANSWER_FILE) and what was wrong (checks.AGAIN_FILE), its second run's output in checks.AGAIN_DIR; what the
+    second answer still lacks is kept beside its pages. An answer with no two pages, a run that fails, a missing model
+    is no result, with its reason, and nothing is kept. A run that ends starts the next one waiting in its package.
+    The session is not woken: its next call tells it, in one line per page.
+    """
+
+    def __init__(self, service):
+        super().__init__(service)
+        self.folder = Path(self.store.data_dir) / checks.EDITOR_DIR
+
+    # ---------------------------------------------------------- inside a report's transaction
+
+    def reported(self, ctx, report_id):
+        """Record the editor's run for a report a session recorded, inside the report's transaction: a new run row,
+        running when no run of its package runs or waits, else waiting; none when a run for this report waits
+        already. Returns (what starts it once the transaction is kept, or None; the sentence for the session)."""
+        s = self.store
+        scope = s.piece(report_id)['scope_id']
+        where = _scope_words(s, scope)
+        busy = [r for r in editor_runs(s, scope_id=scope) if r['state'] != DONE]
+        if any(r['state'] == WAITING and r['data'].get('report') == report_id for r in busy):
+            return None, ("The editor's run for this report waits already, and writes its pages from the report as it "
+                          "is when it starts.")
+        rid = s.add_run(ctx.me, scope, checks.EDITOR_KIND, checks.EDITOR_NAME, {})
+        data = {'report': report_id, 'scope': scope, 'runtime': ctx.session['runtime'], 'attempt': 1,
+                'folder': str(self.folder / rid)}
+        s.update_worker(rid, data=data, state=WAITING if busy else None)
+        if busy:
+            return None, ("The editor writes this report's page and the page of %s from it once the editor's run there "
+                          "that is going now has ended; rs-track show %s says how far it is."
+                          % (where, s.handle(report_id)))
+        job = dict(data, run=rid)
+        return ((lambda: self._queue.put(((), [job]))),
+                "The editor writes this report's page and the page of %s from it in a few minutes; rs-track show %s "
+                "says how far it is." % (where, s.handle(report_id)))
+
+    def _next(self, scope_id):
+        """The run that waits longest in a package, made running, as its job; or None. Inside a transaction."""
+        waiting = [r for r in editor_runs(self.store, scope_id=scope_id) if r['state'] == WAITING]
+        if not waiting:
+            return None
+        self.store.update_worker(waiting[0]['id'], state=RUNNING)
+        return dict(waiting[0]['data'], run=waiting[0]['id'])
+
+    # ---------------------------------------------------------- the starting thread
+
+    @staticmethod
+    def _out(job):
+        """The folder of the run's output and exit status: its own folder, the second run's inside it."""
+        folder = Path(job['folder'])
+        return folder / checks.AGAIN_DIR if job.get('attempt') == 2 else folder
+
+    def _begin(self, job, started):
+        def read():
+            row = self.store.worker(job['run'])
+            if row is None or row['state'] != RUNNING:
+                return None
+            return editor_inputs(self.store, job['report'], job['scope'])
+        inputs = self._write(read)
+        if inputs is None:
+            return
+        folder = Path(job['folder'])
+        try:
+            style = style_text()
+        except checks.NoResult as e:
+            return self._record(job, e)
+        try:
+            self.folder.mkdir(exist_ok=True)
+            folder.mkdir()
+            template = Path(__file__).with_name(checks.EDITOR_TASK).read_text()
+            self._new_file(folder / checks.EDITOR_TASK,
+                           checks.editor_task(template, folder, inputs['scope_kind']).encode())
+            self._new_file(folder / checks.REPORT_FILE, inputs['report'].encode())
+            self._new_file(folder / checks.PIECES_FILE, inputs['pieces'].encode())
+            if inputs['page']:
+                self._new_file(folder / checks.PAGE_FILE, inputs['page'].encode())
+            if style is not None:
+                self._new_file(folder / checks.STYLE_FILE, style.encode())
+            for digest, name in inputs['files']:
+                found = self._write(lambda: self.store.figure(digest))
+                if found is not None:
+                    packing, content, _media = found
+                    self._new_file(folder / name, zlib.decompress(content) if packing == 'zlib' else content)
+        except OSError as e:
+            return self._record(job, checks.NoResult('its folder %s could not be written (%s)' % (folder, e.strerror)))
+        self._spawn(job, checks.REFEREE_PROMPT % (folder / checks.EDITOR_TASK), started)
+
+    def _spawn(self, job, prompt, started):
+        """Start one run of the editor (its first or its second) with its output in `_out(job)`, keep its process on
+        its row, and wait for it in a thread of its own."""
+        try:
+            argv = checks.editor_argv(job['runtime'], prompt, job['record'])
+        except checks.NoResult as e:
+            return self._record(job, e)
+        try:
+            proc = checks.spawn(argv, self._out(job), job['workspace'], checks.check_env(os.environ, job['run']), False)
+        except OSError as e:
+            return self._record(job, checks.NoResult('%s could not be started: %s' % (argv[0], e.strerror)))
+        started.append(proc)
+        begun = process_start(proc.pid)
+        kept = self._write(lambda: self.store.update_worker(
+            job['run'], data={'pid': proc.pid, 'pid_start': begun, 'attempt': job['attempt'], 'started': now()}))
+        if kept is None:
+            return self._end_own(proc)       # the service is ending, and no pid was recorded: end it here
+        threading.Thread(target=self._wait, args=(proc, job), daemon=True).start()
+
+    def _result(self, job):
+        """Read a run's answer (outside the store's lock), check its pages, and keep them, give them back once, or
+        record the run as having no result."""
+        status = None
+        try:
+            status = checks.read_exit(self._out(job))
+            if status is None:
+                raise checks.NoResult('it ended without an exit status: its process group was ended')
+            answer = checks.read_answer(job['runtime'], self._out(job), status, "the editor's run")
+            kind = self._write(lambda: _scope_kind(self.store.piece(job['scope'])))
+            if kind is None:
+                return
+            report_page, scope_page, lead = checks.split_pages(answer, kind)
+            found = self._write(lambda: check_pages(self.store, job['report'], job['scope'], report_page, scope_page))
+            if found is None:
+                return
+            rp, sp = found
+            if lead:
+                rp = ['the answer has text before its line %s, which is in neither page' % checks.REPORT_PART] + rp
+            if (rp or sp) and job.get('attempt', 1) == 1:
+                return self._again(job, answer, kind, rp, sp, status)
+            result = (report_page, scope_page, rp, sp)
+        except checks.NoResult as e:
+            result = e
+        except Exception as e:
+            traceback.print_exc()
+            result = checks.NoResult('the tracking service failed while reading its result (%s)' % failure_words(e))
+        self._record(job, result, status)
+
+    def _again(self, job, answer, kind, rp, sp, status):
+        """Ask the editor once more, in the same folder, with its first answer and what its pages lacked."""
+        folder = Path(job['folder'])
+        try:
+            self._new_file(folder / checks.ANSWER_FILE, answer.encode())
+            self._new_file(folder / checks.AGAIN_FILE, again_text(folder, kind, rp, sp).encode())
+            (folder / checks.AGAIN_DIR).mkdir()
+        except OSError as e:
+            return self._record(job, checks.NoResult('its folder %s could not be written for its second run (%s)'
+                                                     % (folder, e.strerror)), status)
+        if self._write(lambda: self.store.update_worker(job['run'], data={
+                'first_status': status, 'first_problems': {'report': rp, 'scope': sp}})) is None:
+            return
+        job = dict(job, attempt=2)
+        started = []
+        try:
+            self._spawn(job, checks.EDITOR_AGAIN_PROMPT % (folder / checks.EDITOR_TASK, folder / checks.AGAIN_FILE),
+                        started)
+        except Exception as e:
+            traceback.print_exc()
+            if started:
+                self._end_own(started[0])
+            self._record(job, checks.NoResult('the tracking service failed while starting its second run (%s)'
+                                              % failure_words(e)))
+
+    def _record(self, job, result, status=None):
+        """The end of a run, in one transaction: its pages kept as new versions by the run's own row (or nothing, for
+        no result), the row `done` with its outcome; then the next run waiting in its package is started."""
+        s = self.store
+
+        def write():
+            run = s.worker(job['run'])
+            if run is None or run['state'] != RUNNING:
+                return None
+            d = {'status': status} if status is not None else {}
+            if isinstance(result, checks.NoResult):
+                d.update(outcome=checks.NO_RESULT, reason=result.reason)
+            else:
+                report_page, scope_page, rp, sp = result
+                keep_page(s, run['id'], job['report'], report_page, rp)
+                keep_page(s, run['id'], job['scope'], scope_page, sp, from_report=job['report'])
+                d.update(outcome=EDITOR_KEPT_LACKING if rp or sp else EDITOR_KEPT)
+                if rp or sp:
+                    d['problems'] = {'report': rp, 'scope': sp}
+            s.update_worker(run['id'], state=DONE, ended=True, data=d)
+            return self._next(job['scope'])
+        nxt = self._write(write)
+        if nxt is not None:
+            self._queue.put(((), [nxt]))
+
+    # ---------------------------------------------------------- the service's start
+
+    def look(self):
+        """The runs a previous service left, at the start, before any call: a run whose group still lives is ended
+        and has no result (restarted); one that was recorded and never started is started; one whose exit status is
+        in its folder is read as usual; any other has no result. Then each package whose editor no longer runs starts
+        its run that waits longest."""
+        for run in self._write(lambda: self.store.runs((checks.EDITOR_KIND,), state=RUNNING)) or []:
+            d = run['data']
+            job = self._job(dict(d, run=run['id']))
+            pid, start = d.get('pid'), d.get('pid_start')
+            if isinstance(pid, int) and start is not None and checks.run_identity(pid, start, run['id']) == 'ours':
+                checks.end_run(pid, start, run['id'])
+                self._record(job, checks.NoResult(RESTARTED))
+            elif pid is None and not Path(d['folder']).exists():
+                self._queue.put(((), [dict(d, run=run['id'])]))
+            elif checks.read_exit(self._out(job)) is not None:
+                self._result(job)
+            else:
+                self._record(job, checks.NoResult(RESTARTED))
+
+        def nexts():
+            rows = self.store.runs((checks.EDITOR_KIND,))
+            busy = {r['scope_id'] for r in rows if r['state'] == RUNNING}
+            return [self._next(scope) for scope in dict.fromkeys(r['scope_id'] for r in rows if r['state'] == WAITING)
+                    if scope not in busy]
+        for job in self._write(nexts) or []:
+            self._queue.put(((), [job]))
 
 
 # ------------------------------------------------------------------ the import of a researcher project's research
@@ -4532,6 +5134,7 @@ class Service:
         self.saver = Saver(store)
         self.wakes = Wakes(store.data_dir)
         self.checker = Checker(self)
+        self.editor = Editor(self)
         self.importer = ImportRunner(self)
 
     def check_ended(self, raiser, event_number):
@@ -4793,7 +5396,7 @@ class Service:
                 shown = self.store.latest_event()
                 if not ctx.quiet:
                     self.store.set_seen(ctx.me, shown)
-                lines = [_change_line(self.store, e) for e in changes]
+                lines = [_change_line(self.store, e) for e in changes if e['field'] not in TAIL_QUIET_FIELDS]
             for then in ctx.after:
                 then()
             if ctx.outside is not None:
@@ -4805,9 +5408,9 @@ class Service:
             if verb.fn is v_news and marked:
                 text = 'A call from a check of a finding is not told what others changed.'
             elif verb.fn is v_news:
-                text = ('What others changed since your last call:\n' + '\n'.join(lines) if changes
+                text = ('What others changed since your last call:\n' + '\n'.join(lines) if lines
                         else 'Nothing was changed by others since your last call.')
-            elif changes:
+            elif lines:
                 text += '\n\nWhat others changed since your last call:\n' + '\n'.join(lines)
             return _answer(EXIT_DONE, text, handle, changes)
         except WrongWords as e:
@@ -5332,6 +5935,7 @@ class Service:
             if path and os.path.lexists(path) and (saved is None or saved < (w['ended_at'] or '')):
                 self.saver.put(w['id'], w['runtime'], path)
         self.checker.look()
+        self.editor.look()
 
 
 # ------------------------------------------------------------------ the read-only reader of a stopped project's record
@@ -5745,6 +6349,7 @@ def main(argv=None):
         _serve(server, stop)
         server.service.saver.stop()     # finishes the save in progress; the look saves the others at the next start
         server.service.checker.stop()   # records nothing more; a running check keeps running, the next start looks
+        server.service.editor.stop()    # the same for the editor's runs
     finally:
         store.close()
     return EXIT_DONE

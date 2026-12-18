@@ -187,8 +187,10 @@ CREATE VIEW made AS SELECT work_id, actor_id, session_id, at FROM event WHERE ve
 INSERT INTO vocabulary (word, type, fields, description) VALUES
  ('scope', 'type', '{"main": "charter", "fields": {
      "charter": {"json": "text", "amend": true},
-     "switches": {"json": "object"}}}',
-  'the project and its packages'),
+     "switches": {"json": "object"},
+     "page": {"json": "text"},
+     "page_problems": {"json": "array"}}}',
+  'the project and its packages; its page (Markdown), which the editor amends after each report, and what that page still lacks when it was kept although it failed the check'),
  ('question', 'type', '{"main": "text", "fields": {
      "text": {"json": "text", "required": true, "amend": true},
      "expect": {"json": "text", "amend": true}}}',
@@ -207,8 +209,10 @@ INSERT INTO vocabulary (word, type, fields, description) VALUES
      "context": {"json": "text", "required": true, "amend": true},
      "unsure": {"json": "text", "amend": true},
      "body": {"json": "text", "amend": true},
-     "updates": {"json": "array"}}}',
-  'a session''s headline, context, what is unsure and its written analysis (body, Markdown); its bullets are the findings it includes'),
+     "updates": {"json": "array"},
+     "page": {"json": "text"},
+     "page_problems": {"json": "array"}}}',
+  'a session''s headline, context, what is unsure and its full report (body, Markdown); its bullets are the findings it includes; its page (Markdown), which the editor writes from it, and what that page still lacks when it was kept although it failed the check'),
  ('decision', 'type', '{"main": "ask", "fields": {
      "ask": {"json": "text", "required": true, "amend": true},
      "options": {"json": "array", "required": true},
@@ -254,7 +258,8 @@ INSERT INTO vocabulary (word, type, description) VALUES
  ('researcher', 'worker', 'the user'),
  ('planning session', 'worker', 'a session that plans the packages'),
  ('work session', 'worker', 'a session that works a package'),
- ('helper', 'worker', 'a subagent of a session');
+ ('helper', 'worker', 'a subagent of a session'),
+ ('editor', 'worker', 'a run that writes the pages of a report and of its package (or the project) after the report');
 
 -- The relations: what each may join (NULL = anything) and how it reads back from the other end.
 -- `shows` starts from any type here; the service lets only a finding, a note, a question, a source and a report
