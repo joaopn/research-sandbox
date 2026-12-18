@@ -35,6 +35,14 @@ A role on the other agent starts fresh each time: the session cannot send it a f
 
 Pi or Claude Code cannot be removed from the project while a role runs on it; set that role back to "same as the session" first. Boxes have no such choice, because a box carries one agent.
 
+**Which model a subagent runs on.** A model you pick inside a session (`/model`) changes that session only. The subagents it launches, RS's own, the agent's built-in ones and yours, run on the first of these that is set:
+
+1. the model named in the launch, or in the subagent's own file (`inherit` there means the session's);
+2. the Doer's model in the project's ⚙ window (Agents), or the box's;
+3. the Agent's model there. It is the saved one: a model picked in a session does not change it.
+
+Claude Code and pi each have their own Doer and Agent models. With neither set, a subagent runs on the model of the session that launches it; a pi box has no Agent model to set, so there the Doer's model decides alone. A change reaches new sessions and needs no restart, except that a box restarts when its Doer's model changes. This holds for every project with its own inner Docker (all but the legacy `research` workflow) and its boxes.
+
 **Test policy** — how much testing RS asks for:
 
 | Policy | What the agent does | Meant for |

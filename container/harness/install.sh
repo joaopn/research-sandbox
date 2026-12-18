@@ -19,6 +19,13 @@
 #       WebFetch: those RS added are named in ~/.claude/rs/web-deny.json, and
 #       only those are removed again (with the record) once the project is no
 #       longer wired
+#     ~/.claude/settings.json's env.CLAUDE_CODE_SUBAGENT_MODEL — the model of
+#       every subagent whose launch and definition name none, so that a model
+#       picked in a session stays that session's — and one PreToolUse hook on
+#       `Agent` that names it for Explore and Plan, which ignore the variable.
+#       The model is the Doer's, else the Agent's recorded one; with neither,
+#       only what RS wrote is removed (~/.claude/rs/subagent-model is the
+#       record: the value RS wrote, empty when it was there before)
 #     ~/.claude/agents/source-checker.md and
 #       ~/.claude/skills/paper-check/{SKILL.md,bibpass.py} — only when
 #       RS_HARNESS_PAPER_CHECK is 1 (the role is never lean: its text is
@@ -63,6 +70,8 @@
 #     skills/rs-plan/SKILL.md, skills/rs-work/SKILL.md (pi's skills take no
 #     model) and ~/.local/bin/pi-plan, ~/.local/bin/pi-work (they carry pi's
 #     model and thinking level of the role) only when RS_HARNESS_SUBAGENTS is 1
+#     settings.json's subagents.defaultModel — pi's model for every subagent
+#       without one, as for Claude (its record: rs-subagent-model beside it)
 #     and beside RS's rules extension, ~/.local/share/pi-agent/rs/roles/<role>.md
 #       — a link to the role's part, which the extension reads for that child
 #   A doer or checker with a chosen agent (RS_HARNESS_DOER_AGENT /
@@ -92,7 +101,8 @@
 #     rs-harness.md, the light test policy removes rs-tests.md, the style none
 #     rs-style.md and an agent wired to neither search server rs-search.md,
 #     each that one file, by name; beside them only the surveyor, a role file
-#     and rs-role, and RS's own deny entries above are ever removed.
+#     and rs-role, RS's own deny entries above and the subagents' model RS
+#     wrote are ever removed.
 #
 # Inputs (environment; each re-checked here against the charset the host
 # validated — a value that fails is dropped with a warning, never used):
@@ -109,9 +119,17 @@
 #   RS_HARNESS_STYLE                  none, or a writing style this staged suite
 #                                     carries (styles/<style>.md, from RS's
 #                                     catalog, styles.json) — else none
-#   RS_HARNESS_DOER_MODEL             Claude tier for doer (empty: the session's)
-#   RS_HARNESS_CHECKER_MODEL          Claude tier for checker
-#   RS_HARNESS_PI_DOER_MODEL          pi provider/model for doer (empty: pi's default)
+#   RS_HARNESS_AGENT_MODEL            the Agent's recorded Claude model (empty:
+#                                     none recorded; UNSET: the caller cannot
+#                                     say, so without a Doer model the subagents'
+#                                     model is left as it is)
+#   RS_HARNESS_PI_AGENT_MODEL         the same for pi: provider/model
+#   RS_HARNESS_DOER_MODEL             Claude tier for doer, and for every subagent
+#                                     without a model (empty: the Agent's)
+#   RS_HARNESS_CHECKER_MODEL          Claude tier for checker (empty: the
+#                                     subagents' model)
+#   RS_HARNESS_PI_DOER_MODEL          pi provider/model for doer, and for every
+#                                     subagent without a model (empty: the Agent's)
 #   RS_HARNESS_PI_DOER_THINKING       pi thinking level for doer
 #   RS_HARNESS_PI_CHECKER_MODEL       pi provider/model for checker
 #   RS_HARNESS_PI_CHECKER_THINKING    pi thinking level for checker
@@ -131,13 +149,15 @@
 #                                     source-checker helper role (a researcher
 #                                     project's agent, a zotero box's agent);
 #                                     anything else: neither
-#   RS_HARNESS_ANALYST_MODEL          Claude tier for the analyst (empty: the session's)
+#   RS_HARNESS_ANALYST_MODEL          Claude tier for the analyst (empty: the
+#                                     subagents' model)
 #   RS_HARNESS_ANALYST_EFFORT         Claude effort level for the analyst (empty: none)
 #   RS_HARNESS_SURVEYOR_MODEL         Claude tier for the surveyor (and the
 #                                     source-checker)
 #   RS_HARNESS_SURVEYOR_EFFORT        Claude effort level for the surveyor (and
 #                                     the source-checker)
-#   RS_HARNESS_PI_ANALYST_MODEL       pi provider/model for pi's analyst (empty: pi's default)
+#   RS_HARNESS_PI_ANALYST_MODEL       pi provider/model for pi's analyst (empty:
+#                                     the subagents' model)
 #   RS_HARNESS_PI_ANALYST_THINKING    pi thinking level for pi's analyst
 #                                     (these six: the project's record, read
 #                                     with RS_HARNESS_SUBAGENTS only)
@@ -267,6 +287,12 @@ claude_tier_ok() {
     case "$1" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
     return 0
 }
+# MIRROR of rscore.CLAUDE_MODEL_RE: the Agent's model may also be a full id or
+# carry a suffix (`opus[1m]`).
+claude_model_ok() {
+    case "$1" in [!A-Za-z0-9]*|*[!][A-Za-z0-9._-]*) return 1 ;; esac
+    return 0
+}
 pi_model_ok() {
     case "$1" in */*) ;; *) return 1 ;; esac
     case "${1%%/*}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
@@ -343,6 +369,12 @@ PI_DOER_THINKING=$(checked RS_HARNESS_PI_DOER_THINKING "${RS_HARNESS_PI_DOER_THI
 PI_CHECKER_MODEL=$(checked RS_HARNESS_PI_CHECKER_MODEL "${RS_HARNESS_PI_CHECKER_MODEL:-}" pi_model_ok)
 PI_CHECKER_THINKING=$(checked RS_HARNESS_PI_CHECKER_THINKING "${RS_HARNESS_PI_CHECKER_THINKING:-}" pi_thinking_ok)
 
+# The subagents' model per agent: the Doer's, else the Agent's recorded one.
+AGENT_MODEL=$(checked RS_HARNESS_AGENT_MODEL "${RS_HARNESS_AGENT_MODEL:-}" claude_model_ok)
+PI_AGENT_MODEL=$(checked RS_HARNESS_PI_AGENT_MODEL "${RS_HARNESS_PI_AGENT_MODEL:-}" pi_model_ok)
+SUBAGENT_MODEL=${DOER_MODEL:-$AGENT_MODEL}
+PI_SUBAGENT_MODEL=${PI_DOER_MODEL:-$PI_AGENT_MODEL}
+
 # The helper roles: only when the host says the project's record asks for
 # them (a box, and every other project, never gets them).
 SUBAGENTS=0
@@ -355,8 +387,7 @@ SEARCH=0
 # helper roles (a lab project's record carries both).
 TRACKING=0
 [ "$SUBAGENTS" = 1 ] && [ "${RS_HARNESS_TRACKING:-}" = 1 ] && TRACKING=1
-# Their models (the project's record; unset: the analyst and surveyor keep the
-# session's model, pi's analyst pi's default).
+# Their models (the project's record; unset: the subagents' model above).
 ANALYST_MODEL=$(checked RS_HARNESS_ANALYST_MODEL "${RS_HARNESS_ANALYST_MODEL:-}" claude_tier_ok)
 ANALYST_EFFORT=$(checked RS_HARNESS_ANALYST_EFFORT "${RS_HARNESS_ANALYST_EFFORT:-}" claude_effort_ok)
 SURVEYOR_MODEL=$(checked RS_HARNESS_SURVEYOR_MODEL "${RS_HARNESS_SURVEYOR_MODEL:-}" claude_tier_ok)
@@ -603,6 +634,76 @@ web_deny() {
     rm -f "$WEB_DENY_RECORD" || { warn "could not remove $WEB_DENY_RECORD"; return 1; }
 }
 
+# The hook on Claude's Agent tool: the model for Explore and Plan, which ignore
+# CLAUDE_CODE_SUBAGENT_MODEL, when the launch names none. The text is constant
+# (the model comes from that variable, which a hook sees), so RS finds its hook
+# by its exact command. The tool takes a tier's name only and refuses the launch
+# for anything else, so a full id or `opus[1m]` gives its tier, and a model of
+# no known tier gives nothing. An agent file of the user's that defines the name
+# replaces the built-in one and keeps its own model (without one, the variable
+# gives it), so there the hook does nothing: $own lists the names defined where
+# Claude Code reads agents (measured on 2.1.325: the home's folder, each folder
+# from the session's start up to the repository's root, and the main clone's for
+# a worktree without one; a file counts with a name and a description in its
+# header). It prints nothing and succeeds on any failure.
+SUBAGENT_HOOK=$(cat <<'EOF'
+{ d=$CLAUDE_PROJECT_DIR
+set -- "$HOME/.claude/agents"
+while [ "${d#/}" != "$d" ]; do set -- "$@" "$d/.claude/agents"; [ -e "$d/.git" ] && break; d=${d%/*}; done
+[ -d "$d/.claude/agents" ] || set -- "$@" "$(git -C "$d" rev-parse --path-format=absolute --git-common-dir)/../.claude/agents"
+own=$(find -L "$@" -type f -name '*.md' -exec awk '
+  FNR == 1 { head = /^---/; name = said = ""; next }
+  head && /^---/ { if (said) print name; head = 0 }
+  head && /^description:/ { said = 1 }
+  head && sub(/^name:[ \t]*/, "") { gsub(/["\047]|[ \t\r]+$/, ""); name = $0 }' {} +)
+jq -c --arg m "$CLAUDE_CODE_SUBAGENT_MODEL" --arg own "$own" 'first(("opus", "sonnet", "haiku", "fable") as $t | select($m | contains($t)) | $t) as $t | .tool_input as $i | select(($i.subagent_type | IN("Explore", "Plan")) and ($i.model // "") == "" and ($own | split("\n") | index($i.subagent_type) | not)) | {hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: ($i + {model: $t})}}'
+} 2>/dev/null || :
+EOF
+)
+SUBAGENT_HOOK_ADD='if any(.hooks.PreToolUse[]?; .matcher == "Agent" and any(.hooks[]?; .command == $c)) then .
+    else .hooks.PreToolUse += [{matcher: "Agent", hooks: [{type: "command", command: $c}]}] end'
+SUBAGENT_HOOK_DROP='if any(.hooks.PreToolUse[]?.hooks[]?; .command == $c) then
+    .hooks.PreToolUse |= map(if any(.hooks[]?; .command == $c)
+        then .hooks |= map(select(.command != $c)) | select(.hooks != []) else . end)
+    | if .hooks.PreToolUse == [] then del(.hooks.PreToolUse) else . end
+    | if .hooks == {} then del(.hooks) else . end else . end'
+
+# subagent_model AGENT FILE RECORD KEY MODEL ADD DROP — MODEL at KEY (a jq path)
+# in the agent's settings FILE, with the jq programs ADD and DROP for what goes
+# with it. The value RS writes is recorded first (empty when it was there
+# before). No MODEL: only a value that is still the recorded one is removed,
+# then the record. No settings file: as web_deny. A file jq cannot read or
+# change fails and is left as it was; one that already says it is not written.
+subagent_model() {
+    if [ ! -f "$2" ]; then
+        if [ -n "$5" ] && { [ -L "$HOME/.local/bin/$1" ] || [ -e "$HOME/.local/bin/$1" ]; }; then
+            warn "no $2 to write the subagents' model in"
+            return 1
+        fi
+        return 0
+    fi
+    if [ -n "$5" ]; then
+        SM_OLD=$(jq -r --argjson k "$4" 'getpath($k) // ""' "$2") || return 1
+        if [ "$SM_OLD" != "$5" ]; then
+            printf '%s\n' "$5" | put "$3" || return 1
+        elif [ ! -f "$3" ]; then
+            printf '\n' | put "$3" || return 1
+        fi
+        SM_PROG="setpath(\$k; \$m) | $6"
+    else
+        [ -f "$3" ] || return 0
+        SM_OLD=$(cat "$3") || return 1
+        SM_PROG="(if \$m != \"\" and getpath(\$k) == \$m then delpaths([\$k])
+            | if getpath(\$k[:1]) == {} then delpaths([\$k[:1]]) else . end else . end) | $7"
+    fi
+    SM_NOW=$(jq . "$2") || return 1
+    SM_NEW=$(jq --argjson k "$4" --arg m "${5:-$SM_OLD}" --arg c "$SUBAGENT_HOOK" "$SM_PROG" "$2") || return 1
+    if [ "$SM_NEW" != "$SM_NOW" ]; then
+        printf '%s\n' "$SM_NEW" | put "$2" || return 1
+    fi
+    [ -n "$5" ] || rm -f "$3" || { warn "could not remove $3"; return 1; }
+}
+
 PLAN_DESC="Make this session the project's planning session - define the task with the user and split it into work packages with charters. Use when the user asks for the planning role, or after a compaction to reload this session's planning role."
 WORK_DESC="Make this session a work session on one work package - take the package and work only inside its charter. Use when the user asks to work in a package, or after a compaction to reload this session's work role."
 
@@ -711,11 +812,17 @@ if [ "$HAS_CLAUDE" = 1 ]; then
             FAILED=1
         fi
     fi
+    if [ -n "$SUBAGENT_MODEL" ] || [ -n "${RS_HARNESS_AGENT_MODEL+said}" ]; then
+        subagent_model claude "$HOME/.claude/settings.json" "$HOME/.claude/rs/subagent-model" \
+            '["env","CLAUDE_CODE_SUBAGENT_MODEL"]' "$SUBAGENT_MODEL" \
+            "$SUBAGENT_HOOK_ADD" "$SUBAGENT_HOOK_DROP" || FAILED=1
+    fi
     if [ "$DOER_AGENT" = pi ]; then
         remove "$HOME/.claude/agents/doer.md"
     else
         {
-            printf '%s\n' '---' 'name: doer' "description: $DOER_DESC" "model: \"${DOER_MODEL:-inherit}\""
+            printf '%s\n' '---' 'name: doer' "description: $DOER_DESC"
+            [ -z "$DOER_MODEL" ] || printf '%s\n' "model: \"$DOER_MODEL\""
             lean_lines doer
             printf '%s\n' '---' ''
             cat "$SRC/agents/doer.md"
@@ -725,8 +832,9 @@ if [ "$HAS_CLAUDE" = 1 ]; then
         remove "$HOME/.claude/agents/checker.md"
     else
         {
-            printf '%s\n' '---' 'name: checker' "description: $CHECKER_DESC" "model: \"${CHECKER_MODEL:-inherit}\"" \
-                'tools: Read, Grep, Glob'
+            printf '%s\n' '---' 'name: checker' "description: $CHECKER_DESC"
+            [ -z "$CHECKER_MODEL" ] || printf '%s\n' "model: \"$CHECKER_MODEL\""
+            printf '%s\n' 'tools: Read, Grep, Glob'
             lean_lines checker
             printf '%s\n' '---' ''
             cat "$SRC/agents/checker.md"
@@ -741,7 +849,8 @@ if [ "$HAS_CLAUDE" = 1 ]; then
         ANALYST_DENY=Agent
         [ "$SEARCH" != 1 ] || ANALYST_DENY="Agent, WebSearch, WebFetch"
         {
-            printf '%s\n' '---' 'name: analyst' "description: $ANALYST_DESC" "model: \"${ANALYST_MODEL:-inherit}\""
+            printf '%s\n' '---' 'name: analyst' "description: $ANALYST_DESC"
+            [ -z "$ANALYST_MODEL" ] || printf '%s\n' "model: \"$ANALYST_MODEL\""
             [ -z "$ANALYST_EFFORT" ] || printf '%s\n' "effort: \"$ANALYST_EFFORT\""
             printf '%s\n' "disallowedTools: $ANALYST_DENY"
             lean_lines analyst
@@ -760,7 +869,8 @@ if [ "$HAS_CLAUDE" = 1 ]; then
             # nothing else (no shell, no files), and always runs in the
             # background.
             {
-                printf '%s\n' '---' 'name: surveyor' "description: $SURVEYOR_DESC" "model: \"${SURVEYOR_MODEL:-inherit}\""
+                printf '%s\n' '---' 'name: surveyor' "description: $SURVEYOR_DESC"
+                [ -z "$SURVEYOR_MODEL" ] || printf '%s\n' "model: \"$SURVEYOR_MODEL\""
                 [ -z "$SURVEYOR_EFFORT" ] || printf '%s\n' "effort: \"$SURVEYOR_EFFORT\""
                 printf '%s\n' 'tools: WebSearch, WebFetch' 'background: true'
                 lean_lines surveyor
@@ -780,8 +890,8 @@ if [ "$HAS_CLAUDE" = 1 ]; then
         SC_WEB="WebSearch, WebFetch"
         [ "$SEARCH" != 1 ] || SC_WEB=$SEARCH_TOOLS
         {
-            printf '%s\n' '---' 'name: source-checker' "description: $SOURCE_CHECKER_DESC" \
-                "model: \"${SURVEYOR_MODEL:-inherit}\""
+            printf '%s\n' '---' 'name: source-checker' "description: $SOURCE_CHECKER_DESC"
+            [ -z "$SURVEYOR_MODEL" ] || printf '%s\n' "model: \"$SURVEYOR_MODEL\""
             [ -z "$SURVEYOR_EFFORT" ] || printf '%s\n' "effort: \"$SURVEYOR_EFFORT\""
             printf '%s\n' "tools: $SC_WEB, Bash, Read" 'background: true'
             [ "$CLAUDE_LEAN" != 1 ] || printf '%s\n' 'omitClaudeMd: true'
@@ -808,6 +918,10 @@ if [ "$HAS_PI" = 1 ]; then
         "~") PI_DIR=$HOME ;;
         "~/"*) PI_DIR=$HOME/${PI_DIR#\~/} ;;
     esac
+    if [ -n "$PI_SUBAGENT_MODEL" ] || [ -n "${RS_HARNESS_PI_AGENT_MODEL+said}" ]; then
+        subagent_model pi "$PI_DIR/settings.json" "$PI_DIR/rs-subagent-model" \
+            '["subagents","defaultModel"]' "$PI_SUBAGENT_MODEL" . . || FAILED=1
+    fi
     if [ "$DOER_AGENT" = claude ]; then
         pi_external doer "$DOER_DESC"
     else

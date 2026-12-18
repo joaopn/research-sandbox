@@ -3324,16 +3324,20 @@ def _add_harness_args(p: argparse.ArgumentParser, what: str) -> None:
                    help=f"the working mode this {what}'s agent starts in, one of "
                         f"RS's working modes, e.g. direct (default none)")
     g.add_argument("--doer-model", dest="doer_model", default="", metavar="TIER",
-                   help="Claude tier for the doer subagent (default: the session's)")
+                   help="Claude tier for the doer subagent, and for every subagent without a "
+                        "model of its own (default: the project's agent model)")
     g.add_argument("--checker-model", dest="checker_model", default="", metavar="TIER",
-                   help="Claude tier for the checker subagent (default: the session's)")
+                   help="Claude tier for the checker subagent (default: the doer's)")
     g.add_argument("--pi-doer-model", dest="pi_doer_model", default="",
-                   metavar="PROVIDER/MODEL", help="pi model for the doer subagent")
+                   metavar="PROVIDER/MODEL",
+                   help="pi model for the doer subagent, and for every pi subagent without a "
+                        "model of its own (default: the project's pi agent model)")
     g.add_argument("--pi-doer-thinking", dest="pi_doer_thinking", default="",
                    choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
                    help="pi thinking level for the doer subagent")
     g.add_argument("--pi-checker-model", dest="pi_checker_model", default="",
-                   metavar="PROVIDER/MODEL", help="pi model for the checker subagent")
+                   metavar="PROVIDER/MODEL",
+                   help="pi model for the checker subagent (default: the doer's)")
     g.add_argument("--pi-checker-thinking", dest="pi_checker_thinking", default="",
                    choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
                    help="pi thinking level for the checker subagent")
@@ -3597,7 +3601,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--pi-analyst-model", dest="pi_analyst_model", default="",
                    metavar="PROVIDER/MODEL",
                    help="model of pi's analyst helper, in a researcher or lab project "
-                        "(unset = pi's default). Needs pi among the agents.")
+                        "(unset = the Agent model). Needs pi among the agents.")
     c.add_argument("--pi-analyst-thinking", dest="pi_analyst_thinking", default="",
                    choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
                    help="thinking level of pi's analyst helper (unset = pi's default)")
@@ -3801,7 +3805,8 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--pi-analyst-model", dest="pi_analyst_model", default="",
                    metavar="PROVIDER/MODEL",
                    help="model of pi's analyst helper, in a researcher or lab project "
-                        "(unset = leave unchanged; --reset pi_analyst_model = pi's default)")
+                        "(unset = leave unchanged; --reset pi_analyst_model = "
+                        "the Agent model)")
     u.add_argument("--pi-analyst-thinking", dest="pi_analyst_thinking", default="",
                    choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
                    help="thinking level of pi's analyst helper (unset = leave unchanged)")

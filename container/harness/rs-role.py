@@ -4,7 +4,7 @@
 # agent, as a shebang, the two lines setting
 #   ROLE_AGENTS         {"doer": "claude", "pi" or "", "checker": ...}
 #   ROLE_CLAUDE_MODELS  the Claude model each role names ("" = none: the
-#                       session's own)
+#                       subagents' model in Claude's settings)
 # and then this text.
 #
 #   rs-role <doer|checker> <brief file>     ("-": the brief on stdin)
@@ -31,8 +31,8 @@ AGENT_NAMES = {"claude": "Claude Code", "pi": "pi"}
 PI_HOME = "~/.local/share/pi-agent/agent"      # unless PI_CODING_AGENT_DIR
 # Claude Code starts a subagent only from a session, so a small session does
 # nothing but the launch. It runs on this model, unless the role names no model
-# of its own: the role then inherits the session's, so the session keeps
-# Claude Code's default.
+# of its own: where Claude's settings carry no subagents' model either, the role
+# runs on the session's, so the session keeps Claude Code's default.
 CLAUDE_LAUNCHER_MODEL = "haiku"
 # How long a stopped agent may take to end by itself before it is killed. When
 # pi runs this command it kills it 2 seconds after asking it to stop, and the

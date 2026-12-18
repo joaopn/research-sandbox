@@ -64,6 +64,7 @@ Each page ends with its full list of design decisions and their costs; these are
 - A container's search path holds only the RS commands a person types there; RS's helpers live in a private folder, and a container from before that layout refuses helper actions until it is stopped and started.
 - Claude's links to the operator's Anthropic account (claude.ai connectors, Remote Control, Claude in Chrome, claude.ai artifacts) are blocked by default in every project and Claude box, by one switch; it is a default the agent can undo inside its own container, not a wall.
 - The agents' session logs are kept in the workspace for as long as the project exists; nothing deletes them by age.
+- A model picked in a session stays in that session; subagents run on the model configured for the project or box.
 
 ### [Research](Research.md)
 

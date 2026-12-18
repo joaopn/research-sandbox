@@ -1547,8 +1547,8 @@ class CreateRequest:
     # Project window's rows beside Agent): Claude's pairs resolved here like
     # worker_*, frozen into models.referee/analyst/surveyor instead of the
     # installation defaults; pi's referee and analyst into pi_models.referee /
-    # pi_models.analyst. "" = the installation default (pi's default for pi's
-    # analyst; pi's Agent model for pi's referee). Refused on any other
+    # pi_models.analyst. "" = the installation default (pi's Agent model for
+    # pi's analyst and referee). Refused on any other
     # workflow; Claude's need Claude among the agents, pi's need pi.
     referee_model: str = ""
     referee_effort: str = ""
@@ -6120,7 +6120,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     pi_models = {"agent": pi_pair} if pi_pair else {}
     # pi's referee and analyst likewise (a researcher create only,
     # gated in from_kwargs), in the shape the ⚙ Agents box writes; unset = pi's
-    # Agent model for the referee (rs-memory), pi's default for the analyst.
+    # Agent model (the referee's through rs-memory).
     if req.pi_referee_model or req.pi_referee_thinking:
         pi_models["referee"] = {"model": req.pi_referee_model,
                                 "thinking": req.pi_referee_thinking}
@@ -7511,6 +7511,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
                 found += _write_project_instructions(project, container, workspace_path,
                                                      progress=progress, has_file=True)
                 wrote_instructions = True
+            if not is_research_p and (plan.harness is not None or "model" in plan.claude_fields
+                                      or "model" in plan.pi_fields):
+                # The Agent's model too: the subagents without one run on it.
                 _report_warnings(_stage_harness(container, now_local, workspace_path), progress)
         if not (touched or req.rebuild or enable_workers or disable_workers
                 or req.role_mcp_upstream or model_changes or agents_added or plan.removed
@@ -12513,7 +12516,8 @@ def _harness_helper_pairs(marker: dict) -> dict[str, str]:
     Tolerant, like _read_harness: the record is container-writable, so a
     value that fails its character set reads as unset (the installer
     re-checks every value it is given). A record from before the pairs has
-    none: each helper keeps the session's model, each role names none."""
+    none: each helper runs on the subagents' model (_harness_agent_models_env),
+    each role names none."""
     out: dict[str, str] = {}
     models = marker.get("models") if isinstance(marker.get("models"), dict) else {}
     for ctype in HELPER_MODEL_TYPES:
@@ -12568,14 +12572,29 @@ def _harness_paper_check_env(marker: dict) -> list[str]:
     return ["-e", "RS_HARNESS_PAPER_CHECK=1"]
 
 
+def _harness_agent_models_env(marker: dict) -> list[str]:
+    """`-e` args naming the Agent's recorded model for Claude and for pi: what
+    a subagent without a model runs on when no Doer model is set. Always both,
+    empty when none is recorded: the installer reads a missing one as "not
+    known" and leaves what is there. Tolerant, like _harness_helper_pairs."""
+    args: list[str] = []
+    for var, key, role, rx in (
+            ("RS_HARNESS_AGENT_MODEL", "models", "supervisor", CLAUDE_MODEL_RE),
+            ("RS_HARNESS_PI_AGENT_MODEL", "pi_models", "agent", PI_MODEL_RE)):
+        blk = marker.get(key) if isinstance(marker.get(key), dict) else {}
+        m = blk[role].get("model") if isinstance(blk.get(role), dict) else ""
+        args += ["-e", f"{var}={m if isinstance(m, str) and rx.match(m) else ''}"]
+    return args
+
+
 def _run_harness_installer(container: str, local: "Sequence[str]",
                            workspace_path: "Path | None",
                            timeout: "float | None" = None) -> list[str]:
     """Run the staged installer in the project container as the agent user,
-    with the project's working mode, doer/checker models, helper roles and
-    paper check from its marker (`workspace_path`; none ⇒ mode none, no
-    helper roles, no paper check), and the search servers its own agents are
-    wired to (the search rule). Returns
+    with the project's working mode, Agent and doer/checker models, helper
+    roles and paper check from its marker (`workspace_path`; none ⇒ mode none,
+    no models, no helper roles, no paper check), and the search servers its own
+    agents are wired to (the search rule). Returns
     the operator-facing warnings; never raises (a timeout is the warning)."""
     marker = _read_marker_dict(workspace_path) if workspace_path is not None else {}
     settings = _read_harness(workspace_path) if workspace_path is not None else {}
@@ -12583,6 +12602,7 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
     try:
         r = run(["docker", "exec", "-u", "1000", "-e", "HOME=/home/research",
                  *_harness_env(local), *_harness_settings_env(settings),
+                 *_harness_agent_models_env(marker),
                  *_harness_subagents_env(marker, servers),
                  *_harness_search_env(servers),
                  *_harness_paper_check_env(marker),
@@ -12614,7 +12634,7 @@ def _stage_harness(container: str, local: "Sequence[str]",
         box finds the installer even when the project container runs no agent;
       • the installer, as the agent user, when the container runs any agent
         (`local`, the project's own set), with the project's working mode,
-        doer/checker models and helper roles from its marker (`workspace_path`;
+        Agent and doer/checker models and helper roles from its marker (`workspace_path`;
         none ⇒ mode none) — _run_harness_installer.
     Returns the operator-facing warnings; NEVER dies — it runs in the middle of
     a start, where a refusal would leave the project half up."""
@@ -12812,7 +12832,10 @@ def _box_harness_cmd(supervisor: str, box: str, agents: "Sequence[str]") -> list
     (`box` is its container name, rs-box-<name>), as the box user: the box's
     mode and pairs come from its own container environment, the agent set it
     carries and the search servers it is wired to (the box's consumer in the
-    wiring table) are given here. Nothing where the shared copy has no
+    wiring table) are given here. The box's Agent model, on its
+    entry, is not known here and not given: without a Doer model the installer
+    then leaves the subagents' model as the box's last run or start wrote it.
+    Nothing where the shared copy has no
     installer (a research project)."""
     prefix = extension.container_name("")
     servers = (_harness_wired_servers(supervisor, mcp_servers.consumer_key(box[len(prefix):]))
@@ -23612,7 +23635,7 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
             k: {"values": list(v), "per_session": RESEARCH_SWITCH_KINDS[tracking][k]}
             for k, v in research_kind_switches(tracking).items()}
         # The helper roles' recorded pairs (what the next helper launched
-        # runs; "" = the session's model, pi's default for pi's analyst).
+        # runs; "" = the subagents' model, _harness_agent_models_env).
         pairs = _harness_helper_pairs(data)
         for ctype in HELPER_MODEL_TYPES:
             out[ctype] = {k: pairs.get(f"RS_HARNESS_{ctype.upper()}_{k.upper()}", "")
@@ -24001,8 +24024,8 @@ def _apply_model_changes(workspace_path: "Path",
 def _apply_pi_analyst_change(workspace_path: "Path", req: "UpdateRequest") -> None:
     """Merge the request's pi analyst pair into the record's
     `pi_models.analyst`, the shape of `pi_models.agent`: a reset half goes
-    back to pi's default, and a pair with neither half is removed (the
-    analyst then runs pi's default model, with no `model:` line)."""
+    back to its default, and a pair with neither half is removed (the analyst
+    then runs the subagents' model, with no `model:` line)."""
     reset = set(req.reset)
 
     def mutate(d: dict) -> None:

@@ -16407,6 +16407,16 @@ function harnessRolesHint(roles) {
     return "RS's checker reviews the plan and the change, read-only.";
 }
 
+// What a role without a model runs on. The Doer's model is the one of every
+// subagent without its own, the Checker included; `agentModel` names what is
+// used when the Doer has none either.
+function harnessEmptyHint(roles, agentModel) {
+    return roles.includes("doer")
+        ? " Every other subagent without a model of its own runs on the Doer's model too. " +
+          `With no Doer model, they all run on ${agentModel}.`
+        : ` With no model here, it runs on the Doer's model when one is set, else on ${agentModel}.`;
+}
+
 // The agent each role runs on, under the working mode: it belongs to the role,
 // not to one agent's tab. A dev project's only (a box carries one agent). The
 // caller passes setRoles the roles to show (the mode's; none unless the project
@@ -16458,14 +16468,15 @@ function harnessRoleAgents(initial) {
     };
 }
 
-// Claude's Doer and Checker rows: a tier each, "same as the session" first.
+// Claude's Doer and Checker rows: a tier each, after the empty choice: the
+// Agent's model for the Doer, the Doer's for the Checker.
 // No effort control: Claude Code runs every subagent at the effort the agent's
 // own row sets (the container-wide setting wins over a per-subagent one).
 function harnessClaudeRows(cat, initial) {
     const init = initial || {};
-    const mk = (v) => {
+    const mk = (v, none) => {
         const sel = el("select", {}, [
-            el("option", { value: "" }, ["same as the session"]),
+            el("option", { value: "" }, [none]),
             ...((cat && cat.models) || []).map((m) =>
                 el("option", { value: m.alias }, [m.label || m.alias])),
         ]);
@@ -16479,8 +16490,8 @@ function harnessClaudeRows(cat, initial) {
         }
         return sel;
     };
-    const doerS = mk(init.doer_model);
-    const checkerS = mk(init.checker_model);
+    const doerS = mk(init.doer_model, "same as the Agent");
+    const checkerS = mk(init.checker_model, "same as the Doer");
     const row = (title, sel) => el("div", { class: "field" }, [
         el("label", {}, [title]),
         el("div", { class: "model-row" }, [
@@ -16493,14 +16504,14 @@ function harnessClaudeRows(cat, initial) {
     // their fields are read.
     let roles = ["doer", "checker"];
     const hintN = el("div", { class: "hint" });
-    const hintText = () => harnessRolesHint(roles) + (roles.length > 1
+    const hintText = () => harnessRolesHint(roles) + harnessEmptyHint(roles, "the Agent model") + (roles.length > 1
         ? " Both run at the effort set for the agent." : " It runs at the effort set for the agent.");
     hintN.textContent = hintText();
     const node = el("div", { class: "harness-rows" }, [doerRow, checkerRow, hintN]);
     return {
         node,
-        // Without a model catalog the selects would hold only "same as the
-        // session": callers keep the rows hidden then.
+        // Without a model catalog the selects would hold only their empty
+        // choice: callers keep the rows hidden then.
         available: !!(cat && cat.models && cat.models.length),
         setRoles: (r) => {
             roles = r || [];
@@ -16527,11 +16538,14 @@ function harnessClaudeRows(cat, initial) {
 
 // pi's Doer and Checker rows: the free-text model id + thinking level each,
 // like the Agent row of pi's tab (pi lists models only after a provider login).
-function harnessPiRows(initial) {
+// `inBox`: a pi box has no Agent model of its own in RS, so there a role
+// without one runs on the session's.
+function harnessPiRows(initial, inBox) {
     const init = initial || {};
-    const mk = (title, model, think) => {
+    const agentModel = inBox ? "the session's model" : "the Agent model";
+    const mk = (title, model, think, none) => {
         const modelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                                     placeholder: "provider/model (empty: pi's default)" });
+                                     placeholder: `provider/model (empty: ${none})` });
         const thinkS = el("select", {}, [
             el("option", { value: "" }, ["pi's default"]),
             ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
@@ -16551,15 +16565,15 @@ function harnessPiRows(initial) {
         ]);
         return { node, modelI, thinkS };
     };
-    const doer = mk("Doer", init.pi_doer_model, init.pi_doer_thinking);
-    const checker = mk("Checker", init.pi_checker_model, init.pi_checker_thinking);
+    const doer = mk("Doer", init.pi_doer_model, init.pi_doer_thinking, agentModel);
+    const checker = mk("Checker", init.pi_checker_model, init.pi_checker_thinking, "the Doer's model");
     // The roles the chosen mode uses (setRoles): only their rows show, and only
     // their fields are read and checked.
     let roles = ["doer", "checker"];
     const shown = () => [["Doer", "doer", doer], ["Checker", "checker", checker]]
         .filter((r) => roles.includes(r[1]));
     const hintN = el("div", { class: "hint" });
-    const hintText = () => harnessRolesHint(roles) + " Empty: pi's default model and thinking level.";
+    const hintText = () => harnessRolesHint(roles) + harnessEmptyHint(roles, agentModel);
     hintN.textContent = hintText();
     const node = el("div", { class: "harness-rows" }, [doer.node, checker.node, hintN]);
     return {
@@ -16928,7 +16942,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // pi's referee and analyst (a researcher workflow; pi has no
     // surveyor): each its own model and thinking level. The referee's empty
     // model = the Agent model above (create refuses when both are empty); the
-    // analyst's empty = pi's default. Changed later in the project's ⚙ Agents box.
+    // analyst's empty = the Agent model too. Changed later in the project's ⚙
+    // Agents box.
     const piRefereeModelI = el("input", {
         type: "text", autocomplete: "off", spellcheck: "false",
         placeholder: "provider/model (empty: the Agent model)",
@@ -16963,7 +16978,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     ]) : null;
     const piAnalystModelI = el("input", {
         type: "text", autocomplete: "off", spellcheck: "false",
-        placeholder: "provider/model (empty: pi's default)",
+        placeholder: "provider/model (empty: the Agent model)",
     });
     const piAnalystThinkingS = el("select", {}, [
         el("option", { value: "" }, ["pi's default"]),
@@ -17027,7 +17042,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             ]),
             el("div", { class: "hint" }, [
                 "Carries out one analysis for the agent, in parallel with others. " +
-                "Empty: pi's default model and thinking level.",
+                "Empty: the Agent model above.",
             ]),
         ]));
         piRoleRows.forEach((r) => piPanel.appendChild(r.node));
@@ -18337,7 +18352,7 @@ async function mgmtBoxAddDialog(project) {
     // thinking); the box's other agent, if the project carries two, runs RS's
     // subagents on the session's model.
     const boxHarnessClaude = harnessClaudeRows(boxCat);
-    const boxHarnessPi = harnessPiRows();
+    const boxHarnessPi = harnessPiRows(null, true);
     const boxHarnessOtherHint = el("div", { class: "hint" }, [
         "The box's other agent, if the project has two, runs RS's subagents " +
         "on the session's model.",
@@ -21846,7 +21861,7 @@ function agentsBoxContent(name, d, cat, staged) {
         : null;
     // Its helper roles under Claude: the analyst and the surveyor. A change
     // rewrites their definitions, so the next one launched uses it; nothing
-    // is restarted. "" = the session's own model (a project from before).
+    // is restarted. "" = the Agent model (a project from before).
     const pairText = (p, none) => (p && p.model)
         ? p.model + (p.effort ? ", " + p.effort : "") : none;
     const helperPickers = referee && cat
@@ -21861,7 +21876,8 @@ function agentsBoxContent(name, d, cat, staged) {
            ["work", "Work session", "Works in one work package.",
             "The next /rs-work or claude-work uses a change."]].map(([ct, title, what, next]) =>
             [ct, modelPicker(cat, ct, title,
-                what + " Now: " + pairText(d[ct], "the agent's own model") +
+                what + " Now: " + pairText(d[ct], ct === "analyst" || ct === "surveyor"
+                    ? "the Agent model" : "the agent's own model") +
                 ". " + next, { unchanged: true })])
         : [];
     const claudeNotes = [];
@@ -21926,10 +21942,10 @@ function agentsBoxContent(name, d, cat, staged) {
     piThinkS.addEventListener("change", () => { piTouched = true; });
     const piRows = harnessPiRows(harness);
     // pi's analyst (a researcher project; pi has no surveyor): its
-    // own model and thinking level, empty = pi's default.
+    // own model and thinking level, empty model = the Agent model above.
     const piAnalystInit = d.pi_analyst || { model: "", thinking: "" };
     const piAnalystModelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                                          placeholder: "provider/model (empty: pi's default)" });
+                                          placeholder: "provider/model (empty: the Agent model)" });
     piAnalystModelI.value = piAnalystInit.model || "";
     const piAnalystThinkS = el("select", {}, [
         el("option", { value: "" }, ["pi's default"]),
@@ -21996,8 +22012,8 @@ function agentsBoxContent(name, d, cat, staged) {
                 el("span", { class: "model-cap" }, ["thinking"]), piAnalystThinkS]),
         ]),
         el("div", { class: "hint" }, [
-            "Carries out one analysis, in parallel with others. Empty: pi's default model " +
-            "and thinking level. The next one launched uses a change."]),
+            "Carries out one analysis, in parallel with others. Empty: the Agent model " +
+            "above. The next one launched uses a change."]),
     ]) : null;
     // pi's session roles (the same project, planner on): each its own model
     // and thinking level, empty = the Agent model above. A change rewrites the
@@ -22444,7 +22460,7 @@ function boxAgentsRows(b, cat, onChange, styleOn) {
     if (b.mode_editable) {
         const h = b.harness || {};
         claudeRows = b.agent === "claude" ? harnessClaudeRows(cat, h) : null;
-        piRows = b.agent === "pi" ? harnessPiRows(h) : null;
+        piRows = b.agent === "pi" ? harnessPiRows(h, true) : null;
         const rows = claudeRows || piRows;
         const syncRows = () => {
             const roles = sw ? harnessModeRoles(sw.value()) : [];
@@ -22750,7 +22766,7 @@ function agentsBoxApply(name, d, f) {
         if (am !== wasM || at !== wasT) {
             setOrReset("pi_analyst_model", am, wasM, null);
             setOrReset("pi_analyst_thinking", at, wasT, null);
-            lines.push(`pi's Analyst: ${am || "pi's default model"}, thinking ` +
+            lines.push(`pi's Analyst: ${am || "the Agent model"}, thinking ` +
                        `${at || "pi's default"}; the next one launched uses it, nothing is restarted.`);
         }
     }

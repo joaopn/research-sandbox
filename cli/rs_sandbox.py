@@ -2682,7 +2682,8 @@ def _box_model_ops(new: dict, old: "dict | None" = None,
 
 
 def _write_box_model_detached(cname: str, ops: list[str], status_bar: bool = False,
-                              activity: bool = False, account_links: bool = False) -> None:
+                              activity: bool = False, account_links: bool = False,
+                              harness_env: "list[str] | None" = None) -> None:
     """After the box's boot (its role marker AND its settings file — the
     entrypoint's fallback settings write comes after the marker), merge the pair
     (`ops`; none: no model write) into the box agent's settings and, with
@@ -2690,9 +2691,15 @@ def _write_box_model_detached(cname: str, ops: list[str], status_bar: bool = Fal
     ONE exec, so the two never merge into Claude's file at once; with
     `activity`, the activity recorder's hooks too (#560), and with
     `account_links`, the block on Claude's links to the Anthropic account, in
-    the same exec. Detached like
-    the working-mode installer (the boot copies files while this waits); a
-    pending exec dies with the box. Never fatal."""
+    the same exec; with `harness_env` (_harness_installer_env), last, the
+    working-mode installer, which merges the subagents' model into the same
+    files. DETACHED, after the box's own boot: the entrypoint copies the agents
+    into ~/.local while it boots, and pi's agent dir lives under ~/.local, so a
+    write running alongside that copy makes the copy fail (measured: the
+    entrypoint died on `cannot create directory … File exists` and the box
+    restarted). No time bound is needed: a pending exec dies with the box's
+    process when it stops or restarts. Never fatal; what did not land is
+    written at the next refresh or re-run."""
     model = f"( {BOX_AGENT_SETTINGS_SCRIPT} ); " if ops else ""
     bar = (f"( set -- on {' '.join(BOX_STATUS_BAR_AGENTS)}; {BOX_STATUS_BAR_SCRIPT}"
            f" ) >/dev/null; " if status_bar else "")
@@ -2700,15 +2707,18 @@ def _write_box_model_detached(cname: str, ops: list[str], status_bar: bool = Fal
            f" ) >/dev/null 2>&1; " if activity else "")
     links = (f"( set -- on claude; {BOX_ACCOUNT_LINKS_SCRIPT} ) >/dev/null 2>&1; "
              if account_links else "")
-    r = _docker("exec", "-d", "-u", "1000", "-e", "HOME=/home/worker", cname, "sh", "-c",
+    suite = f"sh {HARNESS_INSTALLER}; " if harness_env else ""
+    r = _docker("exec", "-d", "-u", "1000", "-e", "HOME=/home/worker", *(harness_env or ()),
+                cname, "sh", "-c",
                 f"touch {BOX_MODEL_PENDING}; "
-                # one-second poll, as the installer's
+                # one-second poll: the boot copy takes seconds; finer buys nothing
                 "until [ -e /home/worker/.rs-role ] && [ -f \"$1\" ]; do sleep 1; done; "
-                f"{model}{bar}{act}{links}rm -f {BOX_MODEL_PENDING}",
+                f"{model}{bar}{act}{links}{suite}rm -f {BOX_MODEL_PENDING}",
                 "sh", BOX_CLAUDE_SETTINGS, *ops)
     if r.returncode != 0:
-        print(f"warning: the agent settings could not be written into box {cname!r}; "
-              f"its agents run on their own defaults", file=sys.stderr)
+        print(f"warning: the agent settings{' and the working-mode files' if suite else ''} "
+              f"could not be written into box {cname!r}; its agents run on their own "
+              f"defaults", file=sys.stderr)
 
 
 def _write_box_model_now(cname: str, ops: list[str]) -> str:
@@ -3132,33 +3142,40 @@ def _box_search_servers(name: str) -> list[str]:
     return [n for n in HARNESS_SEARCH_SERVERS if n in servers]
 
 
-def _install_harness(name: str, cname: str, agents: list[str]) -> None:
-    """Lay the working-mode suite (RS's doer/checker subagents, the rs-mode
-    skill, the standing-mode rules file) into a freshly run agent box, as the
-    box user. Run from here rather than from the box image so it reaches boxes
-    whose project has not been restarted since a rebuild, and at every run, because a re-run
-    box starts from a fresh home. `agents` is what the box carries (the shared
-    copy deploys the project's whole set); the box's mode and pairs come from
-    its own environment (set at `docker run` from its entry); the search
-    servers it is wired to (its search rule) from the staged wiring, which can
-    change while the box runs (the host then runs the installer again).
-    DETACHED, after the box's own boot: the entrypoint copies the agents into
-    ~/.local while it boots, and pi's agent dir lives under ~/.local, so an
-    installer running alongside that copy makes the copy fail (measured: the
-    entrypoint died on `cannot create directory … File exists` and the box
-    restarted). The exec waits for ~/.rs-role, which the entrypoint writes after
-    its agent deploy. No time bound is needed: a pending exec dies with the
-    box's process when it stops or restarts. Never fatal; a failed install
-    leaves the box without the suite until the next refresh or re-run."""
+def _harness_installer_env(name: str, agent: str, model: str) -> list[str]:
+    """`docker exec -e` args for the working-mode installer (RS's doer/checker
+    subagents, the rs-mode skill, the standing-mode rules file, the subagents'
+    model) in box `name`; its mode and pairs come from the box's own
+    environment (set at `docker run` from its entry). Given here: the agents
+    the box carries (the shared copy deploys the project's whole set); the
+    search servers it is wired to (its search rule), from the staged wiring,
+    which can change while the box runs (the host then runs the installer
+    again); and the box's Agent model, which can change while it runs too and
+    so is never in the container's environment, where a difference re-runs the
+    box (_harness_env_pairs). RS records no Agent model for a pi box."""
     search = _box_search_servers(name)
-    search_env = ["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(search)}"] if search else []
-    r = _docker("exec", "-d", "-u", "1000", "-e", "HOME=/home/worker",
-                "-e", f"RS_HARNESS_AGENTS={' '.join(agents)}", *search_env, cname, "sh", "-c",
-                # one-second poll: the boot copy takes seconds; finer buys nothing
-                f"until [ -e /home/worker/.rs-role ]; do sleep 1; done; sh {HARNESS_INSTALLER}")
-    if r.returncode != 0:
-        print(f"warning: the working-mode files could not be installed into box "
-              f"{cname!r}; it runs without them", file=sys.stderr)
+    return ["-e", f"RS_HARNESS_AGENTS={' '.join(_box_carried_agents())}",
+            "-e", f"RS_HARNESS_AGENT_MODEL={model if agent == 'claude' else ''}",
+            "-e", "RS_HARNESS_PI_AGENT_MODEL=",
+            *(["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(search)}"] if search else [])]
+
+
+def _install_harness_now(name: str, cname: str, entry: dict) -> str:
+    """The working-mode installer in a running box whose boot is done: "ok",
+    "booting" (as _write_box_model_now) or "failed". "ok" too where the project
+    has no installer (research)."""
+    if not os.path.isfile(HARNESS_INSTALLER):
+        return "ok"
+    r = _docker("exec", "-u", "1000", "-e", "HOME=/home/worker",
+                *_harness_installer_env(name, entry.get("agent", "none"),
+                                        entry.get("model") or ""),
+                cname, "sh", "-c",
+                '[ -e /home/worker/.rs-role ] || { echo RS_BOX_BOOTING; exit 0; }\n'
+                f'[ ! -e {BOX_MODEL_PENDING} ] || {{ echo RS_BOX_BOOTING; exit 0; }}\n'
+                f"sh {HARNESS_INSTALLER}")
+    if "RS_BOX_BOOTING" in (r.stdout or ""):
+        return "booting"
+    return "failed" if r.returncode != 0 or HARNESS_FAILED_SENTINEL in (r.stdout or "") else "ok"
 
 
 # Per-agent env for a BOX (home /home/worker) — MIRROR of rscore._agent_env
@@ -3564,9 +3581,12 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
                         else _link_box_commands(cname, BOX_LINKS["web"]) if web else [])
     # The working-mode suite, wherever the box mounts the shared agent copy and
     # the project staged an installer into it (never research). Checked in this
-    # container's own filesystem, where the shared copy is a real directory.
-    if agent_mount and os.path.isfile(HARNESS_INSTALLER):
-        _install_harness(name, cname, _box_carried_agents())
+    # container's own filesystem, where the shared copy is a real directory. At
+    # every run, because a re-run box starts from a fresh home; from here rather
+    # than from the box image, so it reaches boxes whose project has not been
+    # restarted since a rebuild.
+    harness_env = (_harness_installer_env(name, agent, model)
+                   if agent_mount and os.path.isfile(HARNESS_INSTALLER) else None)
     # RS's status bar (#524): the files into every agent box at every run (a
     # later Enable needs them), so a fix reaches boxes at their next run.
     bar_warnings: list[dict] = []
@@ -3576,7 +3596,9 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
         status_bar = False      # never a setting naming a script that is not there
     # A Claude box's model + effort into its own settings file, and the status
     # bar into its agents, after the boot — in every project, research included
-    # (no installer gate). The home is fresh: "off" has nothing to remove.
+    # (no installer gate) — then the working-mode suite, in one exec: they all
+    # merge into the same settings files. The home is fresh: "off" has nothing
+    # to remove.
     model_ops = (_box_model_ops({"model": model, "effort": effort})
                  if agent == "claude" and (model or effort) else [])
     # The block on Claude's links to the Anthropic account, at every run, into
@@ -3586,9 +3608,9 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     links = bool(agent_mount) and _box_claude_blocked(agent, account_links_blocked)
     # The activity recorder's hooks (#560) into every agent box whose files are
     # staged, at every run (the home is fresh).
-    if agent_mount and (model_ops or status_bar or staged or links):
+    if agent_mount and (model_ops or status_bar or staged or links or harness_env):
         _write_box_model_detached(cname, model_ops, status_bar=status_bar, activity=staged,
-                                  account_links=links)
+                                  account_links=links, harness_env=harness_env)
     # F3 Slice 2b: launch the in-box loopback forwarders for the freshly-run box.
     _launch_box_forwarders(cname, lp_list)
     # The box's home is fresh: give its agents their wired MCP servers back.
@@ -4374,6 +4396,12 @@ def cmd_start(args: argparse.Namespace) -> None:
             else:
                 print(f"warning: box {args.name!r}: its new model could not be written "
                       f"yet; it is written at its next start", file=sys.stderr)
+        # The working-mode suite again: the home was kept, but the installer may
+        # be newer than the box's last run, and the subagents' model follows a
+        # model changed while parked.
+        if box_agent != "none" and _install_harness_now(args.name, cname, entry) != "ok":
+            print(f"warning: box {args.name!r}: its working-mode files could not all be "
+                  f"installed; they are written at its next start", file=sys.stderr)
         # A plain `docker start` keeps the -p publishes but the exec'd forwarder
         # processes died with the stop — relaunch them (F3 Slice 2b). The
         # _rerun_box branches above/below relaunch via _run_box.
@@ -4735,6 +4763,9 @@ def cmd_settings(args: argparse.Namespace) -> None:
         owed = sorted(set(prev) | set(halves))        # an older pending half rides along
         if running:
             res = _write_box_model_now(cname, _box_model_ops(entry, entry, owed))
+            if res == "ok" and "model" in owed:
+                # Its subagents without a model follow it.
+                res = _install_harness_now(args.name, cname, entry)
             if res != "ok":
                 warnings.append({"kind": "model", "reason": res})
         else:
