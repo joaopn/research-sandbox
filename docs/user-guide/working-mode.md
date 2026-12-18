@@ -49,7 +49,7 @@ The two are independent: the test policy holds in every working mode, `none` inc
 | Style | What the agent's writing does | Where it comes from |
 |---|---|---|
 | `none` (default) | The model's own voice | |
-| `academic` | Opens with the context you need, gives the evidence in connected prose and ends on the conclusion, stated once, like a research paper | RS |
+| `academic` | Every sentence is about the work at hand: it names the thing, the number and the data, makes one claim, and reasons only where one statement follows from another, like the results of a careful paper | RS |
 | `direct` | The next action first, numbered steps, no opener or closer | The i-have-adhd skill (MIT licence) |
 | `terse` | The fewest words that keep every fact | The caveman skill (Apache-2.0 licence) |
 | `stop-slop` | Rules and checks against AI writing patterns | The stop-slop skill (MIT licence) |

@@ -8,7 +8,7 @@
     {
       "id": "academic",
       "label": "Academic",
-      "description": "What the agent writes for you opens with the context you need, gives the evidence in connected prose and ends on the conclusion, stated once. Like a research paper."
+      "description": "Every sentence is about this work: it names the thing, the number and the data, makes one claim, and reasons only where one statement follows from another. Like the results of a careful paper."
     },
     {
       "id": "direct",
