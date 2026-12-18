@@ -1731,12 +1731,15 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 
 /* Host → Usage: the Projects table's look, under two header rows. A phone keeps
    it a table, scrolled sideways inside its frame (.mgmt-ptable-wrap). */
+.usage-box { width: fit-content; max-width: 100%; margin: 0 auto; }
+/* With few columns the toolbar is the wider one: the table fills its width. */
+.usage-box .mgmt-ptable-wrap { width: auto; }
+.usage-table { min-width: 100%; }
 .usage-toolbar { align-items: center; }
-.usage-columns { position: relative; }
+/* Placed under its button when it opens (usageColumnsMenu). */
 .usage-columns-list {
-    position: absolute;
-    top: calc(100% + 4px);
-    left: 0;
+    position: fixed;
+    margin-top: 4px;
     z-index: 5;
     display: flex;
     flex-direction: column;

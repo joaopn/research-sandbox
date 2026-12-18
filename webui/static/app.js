@@ -5966,7 +5966,9 @@ async function renderUsageInto(view) {
 }
 
 // The Columns button and its list, which opens under it and closes on a press
-// outside it or Escape.
+// outside it or Escape. An open list stays where it opened: a ticked column
+// widens the table, which moves the button, and the list must not slide away
+// from under the pointer.
 function usageColumnsMenu(shown, changed) {
     const btn = el("button", { type: "button", class: "btn-small", "aria-expanded": "false" },
                    ["Columns"]);
@@ -5989,6 +5991,11 @@ function usageColumnsMenu(shown, changed) {
         btn.focus();
     };
     function show(open) {
+        if (open) {
+            const at = btn.getBoundingClientRect();
+            list.style.top = at.bottom + "px";
+            list.style.right = document.documentElement.clientWidth - at.right + "px";
+        }
         list.hidden = !open;
         btn.setAttribute("aria-expanded", String(open));
         const listen = open ? "addEventListener" : "removeEventListener";
@@ -6028,16 +6035,22 @@ function renderUsageTable(view, projects) {
     });
     const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
     refresh.onclick = () => rerenderView(view);
-    view.replaceChildren(el("div", { class: "mgmt-header" }, [
-        el("div", { class: "mgmt-toolbar usage-toolbar" },
-           [...ticks, usageColumnsMenu(shown, changed), refresh]),
-    ]));
+    // One box, as wide as the table: the ticks start at its left edge, the
+    // buttons end at its right one.
+    const box = el("div", { class: "usage-box" }, [
+        el("div", { class: "mgmt-header" }, [
+            el("div", { class: "mgmt-toolbar usage-toolbar" }, ticks),
+            el("div", { class: "mgmt-toolbar usage-toolbar" },
+               [usageColumnsMenu(shown, changed), refresh]),
+        ]),
+    ]);
+    view.replaceChildren(box);
     if (!rows.length) {
-        view.appendChild(el("div", { class: "mgmt-empty" }, ["No projects on this host."]));
+        box.appendChild(el("div", { class: "mgmt-empty" }, ["No projects on this host."]));
         return;
     }
     redraw();
-    view.appendChild(wrap);
+    box.appendChild(wrap);
     view.appendChild(el("div", { class: "hint mgmt-ptable-hint" }, [
         "Tokens are input, output and cache writes; cache reads are left out, but the dollars "
         + "include them. Claude's dollars are list prices, not a subscription's bill; pi's are "
