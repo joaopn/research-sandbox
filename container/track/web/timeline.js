@@ -1,7 +1,8 @@
 /* timeline.js: the Timeline tab of the Research page. Everything the record holds, newest first, under a header per
    day, but what an empty session did (DB.empty: a sign-in, whose start took the project or a package by itself, is
    shown nowhere on the page, its take here neither): one line per action (lines(), below), saying who did what to which piece, in words (CONTENT.actionHTML); a line
-   opens in place to its piece's card (CONTENT.card). Above the lines a chart of how much happened on each day (from
+   opens its piece where it lives (CONTENT.placeOf: its article in the Wiki, a check's or a figure's finding), and
+   pointing at it shows the piece's card (peek.js). Above the lines a chart of how much happened on each day (from
    the first event's day to the record's now) and in each hour of the focus day, stacked by group, with its legend; a
    day's bar makes it the focus and picks it in the filter's dates (the range grows to it, or is dropped when it
    holds it), an hour's bar picks the focus day alone. The chart and every count count events.
@@ -10,12 +11,11 @@
    are stepped by the calendar, so a day of 23 or 25 hours is one column. The days and the hours are two drawings,
    each drawn at its own size and scaled down to fit a narrower column: side by side on a wide page, one above the
    other on a narrow one (timeline.css). The left column is the one the views share (PARTS: Find, the project tree,
-   the filter's panel, whose counts count events here); the filter's chips stand above the chart. A name in an opened
-   line's card goes to the piece's article in the Wiki (#wiki/<id>), or a worker's place on the Graph (#graph/<id>):
-   CONTENT.go.
+   the filter's panel, whose counts count events here); the filter's chips stand above the chart. keep() and restore()
+   hand the focus day, the lines shown, the filter and the left column's folds to the page's history.
 
-   Address: #timeline. Actions: tl-row <line>, tl-more, tl-day <yyyy-mm-dd>, tl-hour <0-23>, tog <fold key>, the left
-   column's (p-...) and the filter's (f-...). A line is keyed by its first event's number. */
+   Address: #timeline. Actions: tl-row <piece> (the line's piece, where it lives), tl-more, tl-day <yyyy-mm-dd>,
+   tl-hour <0-23>, the left column's (p-...) and the filter's (f-...). */
 (function () {
   'use strict';
   var esc = CONTENT.esc;
@@ -52,7 +52,7 @@
      filter (the filter keeps or drops events; a line shows those of its events it keeps). */
   var lines = CONTENT.actions;
 
-  var UI = { focus: '', open: {}, folds: {}, win: WIN, stamp: -1 };
+  var UI = { focus: '', win: WIN, stamp: -1 };
 
   /* ---------- the events of the empty sessions, left out ----------
      Which sessions are empty can change with a worker's row alone (a last message kept after its end, a session
@@ -175,11 +175,9 @@
     return out;
   }
   function lineHTML(l) {
-    var e = l[0], key = String(e.id), open = !!UI.open[key];
-    var h = '<div class="tl-rw"><div class="tl-row' + (open ? ' tl-open' : '') + '" data-a="tl-row" data-x="' + esc(key) + '" role="button" tabindex="0" aria-expanded="' + open + '">' +
-      '<span class="tl-tw" aria-hidden="true">' + (open ? '▾' : '▸') + '</span><span class="tl-tm">' + esc(CONTENT.hm(e.at)) + '</span><i class="tl-swt tl-g-' + base().group[e.id] + '"></i><span class="tl-tt">' + CONTENT.actionHTML(l) + '</span></div>';
-    if (open && e.work_id && DB.row(e.work_id)) h += '<div class="tl-det">' + CONTENT.card(e.work_id, { open: UI.folds, key: 'tl:' + key }) + '</div>';
-    return h + '</div>';
+    var e = l[0], id = e.work_id && DB.row(e.work_id) ? e.work_id : '', to = id ? CONTENT.placeOf(id) : '';
+    return '<div class="tl-rw"><div class="tl-row' + (to ? ' tl-go' : '') + '"' + (to ? ' data-a="tl-row" data-x="' + esc(id) + '" data-peek="' + esc(id) + '" role="button" tabindex="0"' : '') + '>' +
+      '<span class="tl-tm">' + esc(CONTENT.hm(e.at)) + '</span><i class="tl-swt tl-g-' + base().group[e.id] + '"></i><span class="tl-tt">' + CONTENT.actionHTML(l) + '</span></div></div>';
   }
   function streamHTML() {
     var ls = shownLines(), n = kept().length, win = UI.win;
@@ -205,6 +203,12 @@
     label: 'Timeline',
     style: 'timeline.css',
     lines: shownLines,   // the lines this view shows (newest first, each its events oldest first), for a reader of the view
+    keep: function () { return { ui: { focus: UI.focus, win: UI.win, stamp: UI.stamp }, filter: FILTER.get(), parts: PARTS.keep() }; },
+    restore: function (k) {
+      if (!FILTER.same(FILTER.get(), k.filter)) FILTER.set(k.filter);
+      UI.focus = k.ui.focus; UI.win = k.ui.win; UI.stamp = FILTER.stamp();   // the lines shown as they were, the filter put back
+      PARTS.restore(k.parts);
+    },
     draw: function () {
       return { main: '<div class="tview">' + FILTER.chipsHTML() + html() + '</div>', side: PARTS.side('timeline', ''), steps: [{ label: 'Timeline', href: '#timeline' }] };
     },
@@ -212,11 +216,10 @@
     act: function (a, x) {
       if (a.slice(0, 2) === 'f-') return FILTER.act(a, x);
       if (a.slice(0, 2) === 'p-') return PARTS.act(a, x);
-      if (a === 'tl-row') { if (UI.open[x]) delete UI.open[x]; else UI.open[x] = true; return true; }
+      if (a === 'tl-row') { var to = DB.row(x) ? CONTENT.placeOf(x) : ''; if (to) location.hash = '#' + to; return false; }   // the line's piece, where it lives
       if (a === 'tl-more') { UI.win += WIN; return true; }
       if (a === 'tl-day') { if (base().at[x] === undefined && !days().some(function (d) { return d.key === x; })) return false; UI.focus = x; FILTER.pickDay(x); return true; }
       if (a === 'tl-hour') { var fk = focus(); FILTER.setDays(fk, fk); return true; }
-      if (a === 'tog') { UI.folds[x] = !UI.folds[x]; return true; }
       return false;
     }
   });

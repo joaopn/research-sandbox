@@ -1,14 +1,15 @@
 /* table.js: the Table tab of the Research page. The pieces of one type at a time (findings, questions, decisions,
    reports, sessions and helpers, checks, notes, references, files, then any other type of the record, the runs of
-   checks and the registered jobs among them as "runs"), as rows with sortable columns; a row opens in place to the
-   piece's card (CONTENT.card), whose names go to their pieces' articles in the Wiki (#wiki/<id>) and a worker's to
-   its place on the Graph (#graph/<id>): CONTENT.go. The left column
+   checks and the registered jobs among them as "runs"), as rows with sortable columns; a row opens its piece where it
+   lives (CONTENT.placeOf: its article in the Wiki, a session's or a helper's record in Sessions, a check's or a
+   figure's or a run's finding), and pointing at it shows its card (peek.js). The left column
    is the one the views share (PARTS: Find, the project tree, the filter's panel); the filter's chips stand above the
    table; the strip's counts and the rows are what the filter keeps. Packages and tags are not types of the strip.
 
    A click on a column's header sorts by it, a second click reverses; the record's own order is the first. A window of
-   rows is drawn, with "N more". Address: #table. Actions: t-kind <type>, t-sort <column>, t-row <id>, t-more, tog
-   <fold key> (a long text of an opened card), the left column's (p-...) and the filter's (f-...). */
+   rows is drawn, with "N more". keep() and restore() hand the table's type, its sort, the rows shown, the filter and
+   the left column's folds to the page's history. Address: #table. Actions: t-kind <type>, t-sort <column>, t-row <id>
+   (where it lives), t-more, the left column's (p-...) and the filter's (f-...). */
 (function () {
   'use strict';
   var esc = CONTENT.esc, cap = CONTENT.cap, plain = CONTENT.plain;
@@ -16,7 +17,7 @@
      thousands of rows (the files of a large record) from formatting them all at every draw. */
   var WIN = 100;
   var ORDER = ['finding', 'question', 'decision', 'report', 'worker', 'check', 'note', 'reference', 'file'];
-  var UI = { kind: 'finding', sort: { key: '', dir: 1 }, open: {}, folds: {}, win: WIN, stamp: -1 };
+  var UI = { kind: 'finding', sort: { key: '', dir: 1 }, win: WIN, stamp: -1 };
 
   function kinds() {
     var ks = FILTER.values('kind').slice();
@@ -79,15 +80,14 @@
     h += '</tr></thead><tbody>';
     if (!rows.length) h += '<tr><td colspan="' + cols.length + '" class="tb-empty">Nothing here matches the filter.</td></tr>';
     rows.slice(0, win).forEach(function (id) {
-      var open = !!UI.open[id];
-      h += '<tr class="tb-row' + (open ? ' tb-open' : '') + '" data-a="t-row" data-x="' + esc(id) + '" role="button" tabindex="0" aria-expanded="' + open + '">';
+      var to = CONTENT.placeOf(id);
+      h += '<tr class="tb-row' + (to ? '' : ' tb-none') + '"' + (to ? ' data-a="t-row" data-x="' + esc(id) + '" data-peek="' + esc(id) + '" role="button" tabindex="0"' : '') + '>';
       cols.forEach(function (c) {
-        if (c.key === 'name') { h += '<td class="tb-ct" title="' + esc(plain(DB.name(id))) + '"><span class="tb-tw" aria-hidden="true">' + (open ? '▾' : '▸') + '</span>' + c.show(id) + '</td>'; return; }
+        if (c.key === 'name') { h += '<td class="tb-ct"' + (to ? '' : ' title="' + esc(plain(DB.name(id))) + '"') + '>' + c.show(id) + '</td>'; return; }
         var t = c.num ? '' : c.key === 'when' ? CONTENT.day(DB.when(id)) + ', ' + CONTENT.hm(DB.when(id)) : String(c.get(id));
         h += '<td class="tb-c-' + c.key + (c.num ? ' n' : '') + '"' + (t ? ' title="' + esc(t) + '"' : '') + '>' + c.show(id) + '</td>';
       });
       h += '</tr>';
-      if (open) h += '<tr class="tb-optr"><td colspan="' + cols.length + '"><div class="rw-op">' + CONTENT.card(id, { open: UI.folds, key: 'tb:' + id }) + '</div></td></tr>';
     });
     h += '</tbody></table>';
     if (rows.length > win) h += '<button type="button" class="tb-more" data-a="t-more">' + Math.min(WIN, rows.length - win) + ' more</button>';
@@ -102,6 +102,12 @@
       return { main: '<div class="tview">' + FILTER.chipsHTML() + html() + '</div>', side: PARTS.side('table', ''), steps: [{ label: 'Table', href: '#table' }] };
     },
     after: PARTS.after,   // the Find box keeps the focus across a draw
+    keep: function () { return { ui: { kind: UI.kind, sort: { key: UI.sort.key, dir: UI.sort.dir }, win: UI.win }, filter: FILTER.get(), parts: PARTS.keep() }; },
+    restore: function (k) {
+      if (!FILTER.same(FILTER.get(), k.filter)) FILTER.set(k.filter);
+      UI.kind = k.ui.kind; UI.sort = { key: k.ui.sort.key, dir: k.ui.sort.dir }; UI.win = k.ui.win; UI.stamp = FILTER.stamp();   // the rows shown as they were, the filter put back
+      PARTS.restore(k.parts);
+    },
     act: function (a, x) {
       if (a.slice(0, 2) === 'f-') return FILTER.act(a, x);
       if (a.slice(0, 2) === 'p-') return PARTS.act(a, x);
@@ -111,9 +117,8 @@
         return true;
       }
       if (a === 't-sort') { if (UI.sort.key === x) UI.sort.dir = -UI.sort.dir; else UI.sort = { key: x, dir: 1 }; return true; }
-      if (a === 't-row') { if (UI.open[x]) delete UI.open[x]; else UI.open[x] = true; return true; }
+      if (a === 't-row') { var to = DB.row(x) ? CONTENT.placeOf(x) : ''; if (to) location.hash = '#' + to; return false; }   // the row's piece, where it lives
       if (a === 't-more') { UI.win += WIN; return true; }
-      if (a === 'tog') { UI.folds[x] = !UI.folds[x]; return true; }
       return false;
     }
   });

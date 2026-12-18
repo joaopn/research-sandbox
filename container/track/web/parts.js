@@ -8,9 +8,9 @@
    ArrowUp move the highlight, Enter chooses the highlighted line, Escape clears the box while it has the focus.
    The tree: the project and its packages; an opened one lists its sessions with their state marks (the package of
    what is selected is open until folded). A session that asked an open decision carries the dot of what needs the
-   user, and so does a folded package that lists such a session. A click on a hit or a tree entry on the Graph selects that
-   thing there (the action sel <id>, CONTENT.go with ui.sel); on another tab it opens a piece's article in the Wiki
-   (#wiki/<id>) and a session's place on the Graph (#graph/<id>). On a narrow page (the
+   user, and so does a folded package that lists such a session. A hit or a tree entry opens its thing where it lives,
+   as every name does (CONTENT.go: a piece's article in the Wiki, a session's record in Sessions), with its card on
+   pointing. On a narrow page (the
    page's phone breakpoint, parts.css) the tree is folded behind a "Project" button, as the filters are behind theirs,
    so that the view is on the first screen.
 
@@ -21,6 +21,8 @@
                                  true: draw again
      PARTS.after()               from the view's after hook: the Find box that had the focus when the column was drawn
                                  again gets it back, with its caret
+     PARTS.keep(), restore(k)    which packages of the tree are folded or unfolded and whether the tree is shown on a
+                                 narrow page, for the page's history (a view's keep and restore hand them on)
    What a module adds under the filters (needs.js: Take a backup) it registers with PARTS.under({html(), act(a, x)}):
    html() is drawn there, and act is asked for the column's actions this file does not know (true: draw again).
    What is typed is answered here, without drawing the page: the box's own listeners (registered once, on the document)
@@ -32,7 +34,7 @@ var PARTS = (function () {
      high with the tree's first packages still in view; a name not among them is narrowed by another word, or listed
      whole by the filter line. */
   var FIND_HITS = 8;
-  var Q = '', HI = 0, VIEW = '', CUR = '', TREE = {}, SHOWTREE = false, REFOCUS = null;
+  var Q = '', HI = 0, CUR = '', TREE = {}, SHOWTREE = false, REFOCUS = null;
   /* what goes under the filters, from the module that offers it (needs.js: Take a backup): {html(), act(a, x)}, or null */
   var UNDER = null;
 
@@ -50,7 +52,7 @@ var PARTS = (function () {
   function kindOf(id) { return DB.isWorker(id) || DB.type(id) === 'scope' ? DB.kind(id) : DB.type(id); }
   /* how many things the filter keeps with these words added */
   function filtered(text) { var f = FILTER.get(); f.text = text; return DB.universe().filter(function (id) { return FILTER.matches(id, f); }).length; }
-  function place() { return VIEW === 'graph' ? { sel: true } : {}; }   // on the Graph a name selects; elsewhere it opens its article or its place on the Graph (CONTENT.go)
+  function place() { return {}; }   // a name opens its thing where it lives (CONTENT.go)
   function resultsHTML() {
     if (!words(Q).length) return '';
     var hs = hits(Q), ui = place();
@@ -77,7 +79,7 @@ var PARTS = (function () {
 
   /* ---------- the column ---------- */
   function side(view, current) {
-    VIEW = view; CUR = current || '';
+    CUR = current || '';
     var a = typeof document !== 'undefined' ? document.activeElement : null;
     REFOCUS = a && a.id === 'qsin' ? { s: a.selectionStart, e: a.selectionEnd } : null;   // the column is drawn again: the box keeps the focus (after)
     return '<div class="find"><input id="qsin" type="text" placeholder="Find" autocomplete="off" spellcheck="false" aria-label="Find a thing by its name" value="' + esc(Q) + '">' +
@@ -119,6 +121,9 @@ var PARTS = (function () {
   }
   if (typeof document !== 'undefined' && document.addEventListener && document.querySelector) listen();
 
-  return { FIND_HITS: FIND_HITS, side: side, act: act, after: after, hits: hits, filtered: filtered, under: function (spec) { UNDER = spec; },
+  function keep() { return { tree: JSON.parse(JSON.stringify(TREE)), show: SHOWTREE }; }
+  function restore(k) { if (!k) return; TREE = JSON.parse(JSON.stringify(k.tree || {})); SHOWTREE = !!k.show; }
+
+  return { FIND_HITS: FIND_HITS, side: side, act: act, after: after, hits: hits, filtered: filtered, under: function (spec) { UNDER = spec; }, keep: keep, restore: restore,
     set: function (text, hi) { Q = String(text || ''); HI = hi || 0; } };   // set: what the box holds, for a reader of the column with no document
 })();

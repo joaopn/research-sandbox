@@ -29,29 +29,23 @@
                                      given, the HTML of the piece's name ('' leaves it out: a line on its own page)
      fieldWord(field), VALUED        how a line names a field; the fields named with their value (state, level, ...)
      optionsHTML(id, ui)             a decision's options: each its text, cost and what it would change, the
-                                     recommended and the chosen marked (as its card draws them)
-     card(id, ui)                    everything about one piece or worker, read-only: what an opened line or row shows.
-                                     ui = {open: {key: true}, key, sel, page, more}: key is the place (tl:<event>,
-                                     tb:<piece>, pane:<id>); every fold of the card has a key that starts with it, so
-                                     that opening a text in one place does not open it in another. more(id, ui), when
-                                     given, is asked for what the card shows of the piece beyond its own (the Graph's
-                                     pane: a question's findings, a package's sessions), put before its relations.
-                                     acts(id, ui), when given, is asked for what goes under the piece's text (the
-                                     Graph's pane: a finding's Raise or Lower, a question's Close and Drop).
-     go(id, ui, inner, cls)          a name that carries what it names: the one place a name gets its link. With
-                                     ui.sel (the Graph's pane, its lists and the decision's drawing) it selects the
-                                     thing on the Graph in place: the action "sel <id>", with the address #graph/<id>.
-                                     Otherwise a piece of the record goes to its article in the Wiki (#wiki/<id>), and
-                                     a session, a helper or a run (a worker: no page of its own) to the Graph, which
-                                     selects it (#graph/<id>). With ui.page (a page saved to a file) or no ui, a name is
-                                     plain text: no link and no action.
-     text(t, ui, k, cls, opt), key(ui, k)  a long text of a card, folded in its place, its handles as names (opt as
-                                     para's); a fold's key
+                                     recommended and the chosen marked; with ui.needs (the Wiki), each option's Choose
+                                     button under it, as ui.needs.choose(id, i) draws it (needs.js)
+     go(id, ui, inner, cls)          a name that carries what it names: the one place a name gets its link, to the
+                                     place the thing lives (placeOf), with data-peek (its card on pointing, peek.js).
+                                     With ui.page (a page saved to a file) or no ui, a name is plain text: no link.
+     placeOf(id)                     where a thing lives, as an address without its #, or '' (the user; a thing gone):
+                                     a question, finding, decision, note, reference, report, tag, the project or a
+                                     package its article in the Wiki (wiki/<id>); a check the article of the finding it
+                                     checks; a file the article of the piece that shows it as a figure (or keeps it, a
+                                     source's document), its own article when none does; a session its record in
+                                     Sessions (sessions/<id>), a helper its record under its session
+                                     (sessions/<session>/<helper>, or its session's when it was started by another
+                                     helper); a check's run, which has no chat, the article of the finding it checked;
+                                     a registered job, which has none either, its session's record
+     text(t, ui, k, cls, opt), key(ui, k)  a long text, folded in its place, its handles as names (opt as para's); a
+                                     fold's key
      updateHTML(event)               a report's update line, drawn from its event
-     figureHTML(fileRow, ui, cap), figuresHTML(id, ui)
-                                     a figure as a card draws it (its address from SHELL.figureSrc), its name and caption
-                                     under it, or cap (a caption a text wrote for it); every figure a piece shows, in the
-                                     order they were added
      reportBody(rid, ui, k, cls, draw)  a report's body (data.body, markdown), folded in its place, an image line
                                      ![caption](w12) drawn as draw(fileRow, caption) when w12 is a figure the report shows
                                      or one of its bullets shows (bodyFigures); any other image stays text; '' with no body
@@ -278,7 +272,7 @@ var CONTENT = (function () {
   /* names(html, keep, ui): html is escaped text, with tags of the page's own; the handles in its text (never inside a
      tag) become their pieces' names, or, keep on, stay and have the name after them. Escaping turns only & < > " '
      into entities, and a handle may stand beside each of them alike, so reading the escaped text finds the same
-     handles as reading the text. In a card's place (ui given, not a saved page) a name is a link to its piece (go),
+     handles as reading the text. With ui given (not a saved page) a name is a link to where its piece lives (go),
      the handles in the name itself read as names too. */
   function names(html, keep, ui) {
     return html.split(/(<[^>]*>)/).map(function (part, i) {
@@ -293,12 +287,31 @@ var CONTENT = (function () {
   }
   /* ---------- a name that carries what it names ---------- */
   function linking(ui) { return !!ui && !ui.page; }
-  /* inner: the name's HTML (escaped); tip: a title (a kind, a full name), never an id */
+  /* inner: the name's HTML (escaped); tip: a title (a kind, a full name), never an id, kept where the name is no link
+     (a link's card on pointing says more) */
   function go(id, ui, inner, cls, tip) {
-    var t = tip ? ' title="' + esc(tip) + '"' : '';
-    if (!linking(ui) || !id) return '<span' + (cls ? ' class="' + cls + '"' : '') + t + '>' + inner + '</span>';
-    var to = ui.sel || !DB.work(id) ? 'graph' : 'wiki';   // on the Graph it selects; elsewhere a piece has its article, a worker its place on the Graph
-    return '<a' + (cls ? ' class="' + cls + '"' : '') + ' href="#' + to + '/' + esc(id) + '"' + (ui.sel ? ' data-a="sel" data-x="' + esc(id) + '"' : '') + t + '>' + inner + '</a>';
+    var to = linking(ui) && id ? placeOf(id) : '';
+    if (!to) return '<span' + (cls ? ' class="' + cls + '"' : '') + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + inner + '</span>';
+    return '<a' + (cls ? ' class="' + cls + '"' : '') + ' href="#' + esc(to) + '" data-peek="' + esc(id) + '">' + inner + '</a>';
+  }
+  /* where a thing lives (the rule at the top of this file): an address without its #, or '' */
+  function placeOf(id) {
+    var w = DB.worker(id);
+    if (w) {
+      if (w.mode === 'session') return 'sessions/' + id;
+      if (w.mode === 'subagent') return sessionAddress(id) || (DB.worker(DB.sessionOf(id)) && DB.worker(DB.sessionOf(id)).mode === 'session' ? 'sessions/' + DB.sessionOf(id) : '');
+      if (w.mode === 'job') {
+        var d = w.data || {}, f = d.finding && DB.work(d.finding) ? d.finding : d.check && DB.work(d.check) ? DB.targets(d.check, 'checks').filter(function (x) { return DB.work(x); })[0] || '' : '';
+        if (d.check) return f ? 'wiki/' + f : '';   // a check's run has no chat: the finding it checked
+        var s = DB.sessionOf(id);   // a registered job has none either: the session that registered it
+        return s !== id && DB.worker(s) && DB.worker(s).mode === 'session' ? 'sessions/' + s : '';
+      }
+      return '';   // the user, and a worker of a mode this page does not know
+    }
+    var p = DB.work(id); if (!p) return '';
+    if (p.type === 'check') { var t = DB.targets(id, 'checks').filter(function (x) { return DB.work(x); })[0]; return 'wiki/' + (t || id); }
+    if (p.type === 'file') { var o = DB.sources(id, 'shows').concat(DB.sources(id, 'keeps')).filter(function (x) { return DB.work(x); })[0]; return 'wiki/' + (o || id); }
+    return 'wiki/' + id;
   }
   /* plain(text): the same replacement as text, no markup: each handle that names a piece becomes the piece's name. For
      what cannot hold a chip: a title, the record's heading, a step of the path, the link to a helper's session. */
@@ -342,7 +355,7 @@ var CONTENT = (function () {
     var p = w.mode === 'subagent' ? DB.worker(w.parent_id) : null;
     return p && p.mode === 'session' ? 'sessions/' + p.id + '/' + id : '';
   }
-  /* a worker named in a card: its name, cut, going to it on the Graph (go); the user is not a link */
+  /* a worker named on a page: its name, cut, going to where it lives (go: its record in Sessions); the user is not a link */
   function whoHTML(id, ui) {
     var nm = esc(whoName(id)), full = plain(DB.name(id)), w = DB.worker(id);
     if (!w || w.mode === 'researcher') return nm;
@@ -526,52 +539,11 @@ var CONTENT = (function () {
     return h;
   }
 
-  /* ---------- the card of a piece or a worker ---------- */
+  /* ---------- the parts the Wiki and a saved report draw ---------- */
   function key(ui, k) { return (ui && ui.key ? ui.key + '|' : '') + k; }
   function text(t, ui, k, cls, opt) { return names(foldText(t, ui, key(ui, k), cls, opt), false, ui); }   // a long text, folded in this place, with its handles as names
   function line(t, ui) { return names(esc(t), false, ui); }
-  function rn(id, ui) { return go(id, ui, mark(markOf(id)) + esc(plain(DB.name(id))), 'rn'); }   // a piece named on a line of its own
   function when(ts) { return ts ? day(ts) + ', ' + hm(ts) : ''; }
-  /* fields a card shows in a place of their own: the level (in the card's quiet line), the mark and its reason, a
-     check's outcome, the re-run command and a file's path (as code), a figure's caption (under the figure) */
-  var NOT_TEXTS = { level: 1, mark: 1, mark_reason: 1, outcome: 1, rerun: 1, path: 1 };
-  function otherTexts(id, info, d, ui) {
-    var h = '', rep = DB.type(id) === 'report';
-    Object.keys(info.fields).forEach(function (f) {
-      if (f === info.main || NOT_TEXTS[f] || (rep && f === 'body') || info.fields[f].json !== 'text' || typeof d[f] !== 'string' || !d[f]) return;   // a report's body: under its headline (reportHTML)
-      h += '<h3>' + esc(cap(FIELDWORD[f] || f.replace(/_/g, ' '))) + '</h3>' + text(d[f], ui, f);
-    });
-    if (typeof d.rerun === 'string' && d.rerun) h += '<h3>To run it again</h3><p><code>' + line(d.rerun, ui) + '</code></p>';
-    if (typeof d.path === 'string' && d.path) h += '<h3>File</h3><p><code>' + line(d.path, ui) + '</code></p>';
-    return h;
-  }
-  var SKIP = { shows: 1, tagged: 1, checks: 1, includes: 1, keeps: 1 };   // relations a card shows in a place of their own
-  function relationsHTML(id, ui) {
-    var groups = [], at = {};
-    function add(k, word, other) { if (!DB.row(other)) return; var g = at[k]; if (!g) { g = at[k] = { word: word, ids: [] }; groups.push(g); } if (g.ids.indexOf(other) < 0) g.ids.push(other); }
-    DB.links(id).forEach(function (l) { if (!SKIP[l.relation]) add('o:' + l.relation, l.relation, l.to_id); });
-    DB.linksTo(id).forEach(function (l) { if (!SKIP[l.relation]) add('i:' + l.relation, DB.readsBack(l.relation), l.from_id); });
-    return groups.map(function (g) {
-      return '<div class="rel"><span class="lb">' + esc(cap(g.word)) + '</span><span>' + g.ids.map(function (x) { return rn(x, ui); }).join('') + '</span></div>';
-    }).join('');
-  }
-  function tagsHTML(id) {
-    var ts = DB.tags(id); if (!ts.length) return '';
-    return '<div class="tgs">' + ts.map(function (t) { return '<button type="button" class="tg" data-a="f-tag" data-x="' + esc(t) + '" title="Show only what carries this tag">' + esc(plain(DB.name(t))) + '</button>'; }).join('') + '</div>';
-  }
-  function ctxHTML(id) {
-    var s = DB.scopeOf(id), q = DB.questionOf(id), bits = [];
-    if (s && s !== id) bits.push(esc(plain(DB.name(s))));
-    if (q && q !== id) bits.push(esc(plain(DB.name(q))));
-    return bits.length ? '<div class="ctx">' + bits.join(' <span class="sep">›</span> ') + '</div>' : '';
-  }
-  function decisionHTML(id, d, ui) {
-    var os = Array.isArray(d.options) ? d.options : [], h = '';
-    if (!os.length) return '';
-    var ans = DB.eventsOf(id).filter(function (e) { return e.verb === 'answered'; }).pop();
-    if (DB.state(id) !== 'open' && ans) h += '<p class="rec">' + mark('checked') + esc(whoName(ans.actor_id)) + ' answered, ' + esc(when(ans.at)) + '.' + (ans.note ? ' ' + line(ans.note, ui) : '') + '</p>';
-    return h + '<h3>Options</h3>' + optionsHTML(id, ui);
-  }
   function optionsHTML(id, ui) {
     var d = DB.data(id), os = Array.isArray(d.options) ? d.options : [], chosen = Array.isArray(d.chosen) ? d.chosen : [];
     return os.map(function (o, i) {
@@ -580,17 +552,11 @@ var CONTENT = (function () {
       return '<section class="od' + (isChosen ? ' chosen' : '') + '"><div class="odh"><span class="onum">' + n + '.</span> <b>' + line(o.text, ui) + '</b>' +
         (isChosen ? '<span class="rtag chosen">' + mark('checked') + 'chosen</span>' : '') + (isRec ? '<span class="rtag">recommended</span>' : '') + '</div>' +
         (o.cost ? '<div class="ol"><span class="lb">Costs</span><span>' + line(o.cost, ui) + '</span></div>' : '') +
-        (ch.length ? '<div class="ol"><span class="lb">Changes</span><span>' + ch.map(function (x) { return go(x, ui, esc(plain(DB.name(x))), 'rn'); }).join('') + '</span></div>' : '') + '</section>';
+        (ch.length ? '<div class="ol"><span class="lb">Changes</span><span>' + ch.map(function (x) { return go(x, ui, esc(plain(DB.name(x))), 'rn'); }).join('') + '</span></div>' : '') +
+        (ui && ui.needs && ui.needs.choose ? ui.needs.choose(id, i) : '') + '</section>';
     }).join('');
   }
-  /* a figure: its image, its name and caption under it; cap, a caption a text wrote for it in its place (escaped
-     here; the handles in it are named by the text's names) */
-  function figureHTML(fr, ui, cap) {
-    return '<figure class="fig"><img src="' + SHELL.figureSrc(fr.blob_hash) + '" alt="' + esc(plain(fr.name)) + '" loading="lazy">' +
-      '<figcaption>' + (cap ? esc(cap) : esc(plain(fr.name)) + (fr.data && fr.data.caption && plain(fr.data.caption) !== plain(fr.name) ? ' · ' + line(fr.data.caption, ui) : '')) + '</figcaption></figure>';
-  }
   function figureRows(id) { return DB.figures(id).map(function (fg) { return DB.work(fg); }).filter(function (fr) { return fr && fr.blob_hash; }); }
-  function figuresHTML(id, ui) { return figureRows(id).map(function (fr) { return figureHTML(fr, ui); }).join(''); }   // every figure, in the order they were added
   /* the figures a report's body may place: the report's own and its bullets', {file id: its row} */
   function bodyFigures(rid) {
     var ok = Object.create(null);
@@ -617,32 +583,6 @@ var CONTENT = (function () {
     if (SHELL.offline()) return esc(name) + what + ' <span class="quiet">' + esc(SHELL.OFFLINE_NO_READ) + '</span>';
     return '<a class="kf" href="' + SHELL.figureSrc(fr.blob_hash) + '" download="' + esc(base || name) + '">' + esc(name) + '</a>' + what;
   }
-  function fileRow(fr) { return '<div class="rel"><span class="lb">File</span><span>' + fileLink(fr) + '</span></div>'; }
-  function findingHTML(id, d, ui) {
-    var h = figuresHTML(id, ui), cs = DB.checks(id);
-    if (d.mark_reason && DB.standing(id) !== 'withdrawn' && DB.level(id) === 'major') h += '<p class="rec">' + esc(cap(d.mark || 'mark')) + ': ' + line(d.mark_reason, ui) + '</p>';
-    if (cs.length) {
-      h += '<h3>Checks</h3>' + cs.map(function (c) {
-        var cd = DB.data(c), by = DB.actor(c), runs = DB.rows('worker').filter(function (w) { return w.mode === 'job' && w.data && w.data.check === c; });
-        return '<div class="ckr"><div class="ckh">' + mark(markOf(c)) + '<b>' + esc(DB.kind(c)) + '</b> <span>' + esc(cd.outcome || DB.state(c)) +   // one item of the line: the spaces beside a name stay
-          (cd.outcome && DB.state(c) !== 'done' ? ' · ' + esc(DB.state(c)) : '') + (runs.length ? ' · ' + whoHTML(runs[0].id, ui) : by ? ' · ' + whoHTML(by, ui) : '') + ' · ' + esc(when(DB.when(c))) + '</span></div>' +
-          (cd.body ? text(cd.body, ui, 'ck:' + c) : '') + '</div>';
-      }).join('');
-    }
-    return h;
-  }
-  function reportHTML(id, ui) {
-    var fs = DB.targets(id, 'includes').filter(function (f) { return DB.work(f); }), order = [], by = {}, put = Object.create(null);
-    var h = reportBody(id, ui, 'body', '', function (fr, cap) { put[fr.id] = 1; return figureHTML(fr, ui, cap); });   // its body, then its own figures it does not place
-    h += figureRows(id).filter(function (fr) { return !put[fr.id]; }).map(function (fr) { return figureHTML(fr, ui); }).join('');
-    fs.forEach(function (f) { var q = DB.questionOf(f); if (!by[q]) { by[q] = []; order.push(q); } by[q].push(f); });
-    if (fs.length) h += '<h3>Findings</h3>' + order.map(function (q) {
-      return (q ? '<div class="lq">' + go(q, ui, esc(plain(DB.name(q)))) + '</div>' : '') + '<ul class="bl">' + by[q].map(function (f) { return '<li>' + go(f, ui, esc(plain(DB.name(f)))) + ' ' + standingHTML(f) + '</li>'; }).join('') + '</ul>';
-    }).join('');
-    var ups = DB.eventsOf(id).filter(function (e) { return e.verb === 'updated'; });
-    if (ups.length) h += '<h3>Updates</h3><ul class="upd">' + ups.map(function (e) { return '<li>' + updateHTML(e, ui) + '</li>'; }).join('') + '</ul>';
-    return h;
-  }
   /* A report's update line, drawn from its event: the day and time from the event's time (where the browser is), who
      from the event's actor (as the page names a worker), and what from the service's sentence, the text between the
      finding's name and " by " (with the finding's status after the actor, "Now major, kept, mark checked."). The
@@ -653,56 +593,14 @@ var CONTENT = (function () {
     var t = String(e.note || '').replace(/^\d{4}-\d\d-\d\d \d\d:\d\d UTC: /, ''), m = UPDATE.exec(t), h = '<span class="ut">' + esc(when(e.at)) + '</span> ';
     if (!m) { var by = t.indexOf(' by '); return h + line(by < 0 ? t : t.slice(0, by), ui); }
     var now = m[3].lastIndexOf('. Now '), who = whoName(e.actor_id);
-    var name = e.other_id && DB.row(e.other_id) ? go(e.other_id, ui, '"' + esc(plain(DB.name(e.other_id))) + '"') : '"' + line(m[1], ui) + '"';   // the finding by its name now, as the rest of the card
+    var name = e.other_id && DB.row(e.other_id) ? go(e.other_id, ui, '"' + esc(plain(DB.name(e.other_id))) + '"') : '"' + line(m[1], ui) + '"';   // the finding by its name now, as the rest of the report
     return h + name + ' ' + line(m[2], ui) + (who ? ' by ' + esc(who) + (/…$/.test(who) ? '' : '.') : '.') + (now < 0 ? '' : ' ' + line(m[3].slice(now + 2), ui));
   }
-  function checkHTML(id, d, ui) {
-    var t = DB.targets(id, 'checks')[0];
-    return '<div class="stl">' + mark(markOf(id)) + esc(d.outcome || DB.state(id)) + '</div>' + (t && DB.row(t) ? '<div class="rel"><span class="lb">Checks</span><span>' + rn(t, ui) + '</span></div>' : '');
-  }
-  function workerCard(id, ui) {
-    var w = DB.worker(id), a = sessionAddress(id), bits = [esc(w.kind)], h = '<article class="card c-worker">';
-    if (DB.runtimeName(id)) bits.push(esc(DB.runtimeName(id)));
-    bits.push(mark(markOf(id)) + esc(w.state));
-    bits.push(esc(when(w.started_at)) + (w.ended_at ? ' – ' + esc(day(w.ended_at) === day(w.started_at) ? hm(w.ended_at) : when(w.ended_at)) : ''));
-    if (w.scope_id && DB.row(w.scope_id)) h += '<div class="ctx">' + esc(plain(DB.name(w.scope_id))) + '</div>';
-    h += '<h2>' + esc(plain(DB.name(id))) + '</h2><div class="quiet">' + bits.join(' · ') + '</div>';
-    if (w.parent_id && DB.worker(w.parent_id) && w.mode !== 'session') h += '<div class="rel"><span class="lb">Launched by</span><span>' + whoHTML(w.parent_id, ui) + '</span></div>';
-    var chk = w.data && w.data.check && DB.work(w.data.check) ? w.data.check : '';
-    if (chk) h += '<div class="rel"><span class="lb">Ran</span><span>' + rn(chk, ui) + '</span></div>';
-    if (w.last_message) h += '<h3>Its last message</h3>' + text(w.last_message, ui, 'last');
-    if (a) h += '<div class="doors"><a class="door" href="#' + esc(a) + '">Open its record</a></div>';
-    return h + '</article>';
-  }
-  function card(id, ui) {
-    if (DB.worker(id)) return workerCard(id, ui);
-    var p = DB.work(id); if (!p) return '';
-    var d = p.data || {}, info = DB.typeInfo(p.type), bits = [esc(p.type) + (p.kind && p.kind !== p.type ? ' · ' + esc(p.kind) : ''), esc(p.state)];
-    if (DB.level(id)) bits.push(esc(DB.level(id)));
-    if (p.type === 'finding') bits.push(standingHTML(id));
-    var h = '<article class="card c-' + esc(p.type) + '">' + ctxHTML(id) + '<h2>' + esc(plain(p.name)) + '</h2><div class="quiet">' + bits.join(' · ') + '</div>';
-    if (info.main && typeof d[info.main] === 'string' && d[info.main] && plain(d[info.main]) !== plain(p.name)) h += text(d[info.main], ui, 'main', 'stmt');
-    if (ui && ui.acts) h += ui.acts(id, ui);
-    if (p.type !== 'finding' && p.type !== 'report' && p.type !== 'file') h += figuresHTML(id, ui);   // a finding's and a report's: in their own parts
-    var kf = keptFile(id); if (kf) h += fileRow(kf);
-    if (p.type === 'decision') h += decisionHTML(id, d, ui);
-    if (p.type === 'finding') h += findingHTML(id, d, ui);
-    if (p.type === 'check') h += checkHTML(id, d, ui);
-    if (p.type === 'report') h += reportHTML(id, ui);
-    if (p.type === 'file' && p.blob_hash) h += p.kind === 'document' ? fileRow(p) : '<figure class="fig"><img src="' + SHELL.figureSrc(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';   // a source's document: named, to download
-    h += otherTexts(id, info, d, ui);
-    if (ui && ui.more) h += ui.more(id, ui);
-    h += relationsHTML(id, ui);
-    var by = DB.actor(id);
-    h += '<div class="quiet by">' + (by ? 'Recorded by ' + whoHTML(by, ui) + ', ' : 'Recorded ') + esc(when(p.made_at)) + '</div>';
-    return h + tagsHTML(id) + '</article>';
-  }
-
   return { esc: esc, cut: cut, day: day, hm: hm, isOpen: isOpen, para: para, foldText: foldText, FOLD_AT: FOLD_AT,
     names: names, plain: plain, unhandle: unhandle, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
-    sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS, card: card,
-    go: go, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML, tagsHTML: tagsHTML,
-    figureHTML: figureHTML, figuresHTML: figuresHTML, bodyFigures: bodyFigures, reportBody: reportBody, keptFile: keptFile, fileLink: fileLink,
+    sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS,
+    go: go, placeOf: placeOf, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML,
+    bodyFigures: bodyFigures, reportBody: reportBody, keptFile: keptFile, fileLink: fileLink,
     HANDLE: HANDLE, actions: actions, fieldWord: function (f) { return FIELDWORD[f] || String(f || '').replace(/_/g, ' '); }, VALUED: VALUED,
     optionsHTML: optionsHTML };
 })();

@@ -1,63 +1,44 @@
-/* graph.js: the Graph tab of the Research page, its first tab. The project drawn as a tree, top-down (or left to
-   right), at one of three levels: Agents (you, the sessions, the helpers and runs each started, what each found),
-   Ontology (the project, its packages, their questions, the findings under each with their figures, their checks and
-   what they rest on), Workflow (each package's work by kind of worker, in the order the kinds first ran). The trees are
-   DB.treeFor's; this file lays them out, draws them as SVG and moves the drawing.
+/* graph.js: the Graph tab of the Research page. The project drawn as a tree, top-down (or left to right), at one of
+   three levels: Agents (you, the sessions, the helpers and runs each started, what each found), Ontology (the project,
+   its packages, their questions, the findings under each with their figures, their checks and what they rest on),
+   Workflow (each package's work by kind of worker, in the order the kinds first ran). The trees are DB.treeFor's; this
+   file lays them out, draws them as SVG and moves the drawing. It is a map: nothing is read here.
 
-   A box opens and closes (a click; it keeps its place on the screen); a badge per kind of box switches that kind off
-   or on (off removes its boxes and what hangs only from them; the Agents level starts with findings off); Depth opens
-   to a depth, Collapse closes all; the drawing is dragged, zoomed with the wheel (about the pointer), the "−" and "+"
-   buttons and the keys (+ − 0 and the arrows while it has the focus), and put back by "Reset view" (all of it, never
-   above 100 %). The pane at the right reads what is selected (PANE.html; nothing selected: the project's current
-   report); a name in it selects that thing (the action sel <id>, CONTENT.go), opening the way to its box; a thing on
-   no tree (a note, a decision) reads in the pane with no box selected. The left column is the one the three views
-   share (PARTS: Find, the project tree, the filters); a hit or a tree entry selects too. The filter (FILTER) dims a
-   box when neither it nor anything under it matches. Address: #graph; #graph/<id> selects that thing, at the level
-   where it sits, and is then replaced by #graph. A piece selected has "Open as page" above the pane's content, a link
-   to its article in the Wiki. One current piece with the Wiki (the shell's hooks): the Graph says which piece is
+   A box opens what it stands for where that lives (CONTENT.placeOf: a piece's article in the Wiki, a session's or a
+   helper's record in Sessions, a check's or a figure's finding); a box that stands for nothing that lives elsewhere (a
+   step of the Workflow level, you) opens and closes instead. Opening and closing a box is its "+N" / "–" mark (gtoggle;
+   the box keeps its place on the screen). Pointing at a box shows its card (peek.js). A badge per kind of box switches
+   that kind off or on (off removes its boxes and what hangs only from them; the Agents level starts with findings
+   off); Depth opens to a depth, Collapse closes all; the drawing is dragged, zoomed with the wheel (about the pointer),
+   the "−" and "+" buttons and the keys (+ − 0 and the arrows while it has the focus), and put back by "Reset view" (all
+   of it, never above 100 %). The left column is the one the three views share (PARTS: Find, the project tree, the
+   filters); its names open where their things live, as every name does. The filter (FILTER) dims a box when neither
+   it nor anything under it matches.
+
+   Address: #graph; #graph/<id> (the Wiki's "Show on the graph", the Graph's tab from an article) selects that thing:
+   its box outlined, the way to it opened, at the level where it sits, and is then replaced by #graph (SHELL.replace: no
+   entry of the page's history). One current piece with the Wiki (the shell's hooks): the Graph says which piece is
    selected (piece), and its tab, from an article, selects that article's piece (tab); canShow(id) says whether the
-   Graph can show a piece (the Wiki's "Show on the graph"). The level, the direction, the open boxes, the badges, the selection
-   and the view are kept in memory here, not in the address.
+   Graph can show a piece (the Wiki's "Show on the graph"). The level, the direction, the open boxes, the badges, the
+   selection and the view are kept in memory here, not in the address; keep() and restore() hand them, with the
+   filter and the left column's folds, to the page's history, so that Back finds the Graph as it was left.
 
    While agents work the record changes every few seconds: the drawing's text is made again only when what it shows
    changed (its memo is keyed on the signature below, which leaves out a session's mark of what it has seen and the
    events the trees do not read: a note, a report's update line, a tag, while no filter is set); the
    shell then leaves the region as it is. The pan and zoom are not in the text: the after-draw hook puts the view back
-   (the live one while a drag or a wheel turn is under way), restores the focus, and keeps the selected box at its place
-   on the screen when the layout moved it. The pointer, wheel and focus listeners are on the document, registered once
-   (the drawing's element is replaced at a redraw, and a listener on it would be lost with a drag under way).
+   (the live one while a drag or a wheel turn is under way), restores the focus, and keeps a box opened or closed at its
+   place on the screen when the layout moved it. The pointer, wheel and focus listeners are on the document, registered
+   once (the drawing's element is replaced at a redraw, and a listener on it would be lost with a drag under way).
 
    What needs the user, on the tree: the box that itself holds an open decision (the session that asked it; in the
    Ontology level, where decisions have no box, the package it was asked in) is outlined; a box with such a box below
    it that is not drawn (the box is closed, or that kind is switched off) carries a dot. The Key has both. #graph/needs
-   and #graph/waiting (the bar's doors) select those two lists, read in the pane, and show the pane if it was hidden.
-
-   A second drawing (the seam for drawing decisions on the graph): a module registers itself with GRAPH.second(spec),
-   spec = {view(id, area) -> null, or {key, label, html, w, h} (its drawing for the thing selected, laid out for the
-   area {w, h}); pane(id, ui) -> the pane's html for id, or '' (PANE asks it first: ui.needs is spec); inReport(session,
-   ui), inScope(package, ui) -> what a session's report and a package's card add; act(a, x) for its actions (n-...);
-   after() (may be left out), called after each draw of the Graph}.
-   While view gives a drawing, it takes the drawing area in place of the tree, under one row with "Back to the tree",
-   its label and the zoom; it is moved and zoomed as the tree is, with a view of its own (the tree's is kept, so the
-   tree comes back as it was left). Back (gback) shows the tree again with the thing still selected, until it is
-   selected again; selecting anything shows that thing's second drawing, if it has one. The pane's ui then carries
-   drawn: true. What the second drawing is drawn with is the tree's own, exported by name on GRAPH: boxFor (a box for
-   a row, as a level draws it), boxSVG (its drawing), outline (its shape), estWidth, fitText and wrap2 (its text) and GL
-   (its sizes).
-   Actions: glevel, gclick, galso, gdepth, gcollapse, gdir, gzoom, gview, gpan, gkind, gkey, gback, esc, tog (a fold of
-   the pane), sel <id> (select a thing), save <report> (the report saved as a page), open <session> (its Open session,
-   shell.js), chat <helper> and closebox (below),
-   the left column's (p-...), the filter's (f-...) and the second drawing's (n-...).
-
-   A helper's full chat: the pane's door "Open the full chat" (chat <helper>) opens one centred box over the dimmed page
-   (the shell's box region): a header with the helper's name, as the page names it, its kind and the ×, and under it its
-   record, as the Sessions tab draws one (RECORD, in the box's own place: its checkboxes and folds are not the tab's),
-   in a scroller of its own. Only a helper has one: a session's record is a page of the Sessions tab (the pane's door to
-   it is a link), and a check's run or a registered job has none. The box closes by the dimmed page, its × or Escape
-   (act closebox, esc), and when the selection changes; when its helper's row is gone it closes and the pane says so.
-   While it is open the record is read again when the helper's row changes (RECORD.read, at each draw); the shell
-   rewrites the box only when its text changed, and the after-draw hook puts the scroller back where it was read and
-   the focus where it was. */
+   and #graph/waiting (the bar's doors) list those two in the pane (NEEDS.list), the Graph's only pane, and show the
+   pane if it was hidden when the address is entered.
+   Actions: glevel, gclick (a box: where it lives, or open and close), gtoggle (its mark), galso, gdepth, gcollapse,
+   gdir, gzoom, gview, gpan, gkind, gkey, esc, tog (a fold of a list in the pane), the left column's (p-...), the
+   filter's (f-...) and the lists' (n-...: needs.js). */
 var GRAPH = (function () {
   'use strict';
   var esc = CONTENT.esc, plain = CONTENT.plain, cap = CONTENT.cap;
@@ -90,7 +71,7 @@ var GRAPH = (function () {
   /* ---------- the view's state, in memory ---------- */
   var S = null;
   function st() {
-    if (!S) S = { level: 'agents', dir: 'td', open: {}, off: {}, sel: {}, selId: '', missing: false, said: '', key: false, gv: null, keep: null, scrollTo: '', folds: {}, box: null, back: '', nv: null };
+    if (!S) S = { level: 'agents', dir: 'td', open: {}, off: {}, sel: {}, selId: '', missing: false, said: '', key: false, gv: null, keep: null, scrollTo: '', folds: {} };
     if (!S.open[S.level]) { S.open[S.level] = DB.defaultOpen(S.level); S.off[S.level] = defaultOff(S.level); S.sel[S.level] = ''; }
     return S;
   }
@@ -305,7 +286,9 @@ var GRAPH = (function () {
   /* a state mark, about 11 px across, centred on (cx, cy): the cards' own drawing of it */
   function markAt(m, cx, cy) { return '<g class="gm" transform="translate(' + (cx - 5.5) + ',' + (cy - 5.5) + ')">' + CONTENT.mark(m) + '</g>'; }
   /* one box. b: {x, y, w, h, name, shape, look, kind, mark, need, hint, dim, n, open, path, node: {xref, ref}};
-     o: {dir, sel (this box is the selection), a, x (its click target; default gclick <path>)} */
+     o: {dir, sel (this box is the selection)}. The box is a button (gclick <path>): it opens what it stands for where
+     that lives, its card shown on pointing (data-peek); its "+N" / "–" mark is a button of its own (gtoggle <path>)
+     that opens or closes it. A box that stands for nothing living elsewhere keeps its name as its title. */
   function boxSVG(b, o) {
     o = o || {};
     var nd = b.node || {}, x = b.x, y = b.y, w = b.w, hh = b.h, td = o.dir === 'td', badge = !!b.n, gl = hasGlyph(b.shape), mk = b.mark && MARKWORD[b.mark] ? b.mark : '';
@@ -313,8 +296,9 @@ var GRAPH = (function () {
     var cls = 'gb s-' + b.shape + ' k-' + (b.look || 'plain') + (o.sel ? ' sel' : '') + (b.need ? ' need' : '') + (b.mark === 'objected' ? ' obj' : '') + (b.mark === 'withdrawn' || b.mark === 'dropped' ? ' gone' : '') + (b.dim ? ' dim' : '');
     var xr = nd.xref && nd.ref ? 15 : 0, band = b.shape === 'session' ? 1.5 : 0, tx = x + (td ? 7 : 9) + (gl ? 13 : 0);
     var room = w - (td ? 7 : 9) - (gl ? 13 : 0) - (mk ? 15 : 0) - xr - (badge && !td ? bw / 2 + 3 : 0) - (td ? 5 : 7), bold = b.shape === 'you' || b.shape === 'scope';
-    var tip = b.name + (b.kind ? ' · ' + b.kind : '');
-    var h = '<g class="' + cls + '" data-a="' + (o.a || 'gclick') + '" data-x="' + esc(o.x === undefined ? b.path : o.x) + '" tabindex="0" role="button" aria-label="' + esc(b.name + (mk ? ', ' + MARKWORD[mk] : '')) + '"' + (badge ? ' aria-expanded="' + !!b.open + '"' : '') + '><title>' + esc(tip) + '</title>';
+    var tip = b.name + (b.kind ? ' · ' + b.kind : ''), to = nd.ref ? CONTENT.placeOf(nd.ref) : '';
+    var h = '<g class="' + cls + (to ? ' gto' : '') + '" data-a="gclick" data-x="' + esc(b.path) + '" tabindex="0" role="button" aria-label="' + esc(b.name + (mk ? ', ' + MARKWORD[mk] : '')) + '"' +
+      (badge && !to ? ' aria-expanded="' + !!b.open + '"' : '') + (to ? ' data-peek="' + esc(nd.ref) + '">' : '><title>' + esc(tip) + '</title>');
     h += outline(b.shape, x, y, w, hh);
     if (td) {
       var ls = wrap2(b.name, bold ? room / 1.12 : room, 11);
@@ -323,14 +307,8 @@ var GRAPH = (function () {
     if (mk) h += markAt(mk, x + w - (badge && !td ? bw / 2 + 12 : 12) - xr, y + hh / 2 + band);
     if (xr) h += '<g class="ga" data-a="galso" data-x="' + esc(b.path) + '" role="button" aria-label="Go to its own place"><title>Go to its own place</title><rect x="' + (x + w - 17) + '" y="' + (y + hh / 2 - 8) + '" width="15" height="16" rx="2"></rect><text x="' + (x + w - 9.5) + '" y="' + (y + hh / 2) + '" text-anchor="middle" dominant-baseline="central">↗</text></g>';
     if (b.hint) h += '<circle class="hint" cx="' + (x + w - HINT_IN) + '" cy="' + y + '" r="' + HINT_R + '"><title>Needs you, inside</title></circle>';
-    if (badge) { var bx = td ? x + w / 2 : x + w, by = td ? y + hh + 5 : y + hh / 2; h += '<g class="bdg"><rect x="' + (bx - bw / 2) + '" y="' + (by - br) + '" width="' + bw + '" height="' + 2 * br + '" rx="' + br + '"></rect><text x="' + bx + '" y="' + by + '" text-anchor="middle" dominant-baseline="central">' + bl + '</text></g>'; }
+    if (badge) { var bx = td ? x + w / 2 : x + w, by = td ? y + hh + 5 : y + hh / 2, bw2 = b.open ? 'Close' : 'Open'; h += '<g class="bdg" data-a="gtoggle" data-x="' + esc(b.path) + '" role="button"' + (to ? ' tabindex="0"' : '') + ' aria-expanded="' + !!b.open + '" aria-label="' + esc(bw2 + ' ' + b.name) + '"><title>' + esc(bw2) + '</title><rect x="' + (bx - bw / 2) + '" y="' + (by - br) + '" width="' + bw + '" height="' + 2 * br + '" rx="' + br + '"></rect><text x="' + bx + '" y="' + by + '" text-anchor="middle" dominant-baseline="central">' + bl + '</text></g>'; }
     return h + '</g>';
-  }
-  /* a box for a row outside any tree, looking as it does in a level's tree (its outline if it holds an open decision):
-     set its x, y (and w, h) and hand it to boxSVG */
-  function boxFor(ref, level, dir) {
-    var nd = { key: ref, ref: ref, nk: 'row', level: level || 'ontology' }, k = kindOf(nd), G = GL[dir === 'lr' ? 'lr' : 'td'];
-    return { node: nd, path: '', x: 0, y: 0, w: G.BW, h: G.BH, n: 0, open: false, kids: [], kind: k, look: lookOf(k), shape: shapeOf(nd), mark: DB.markOf(ref), name: boxName(nd), need: holds(nd), hint: false, dim: false };
   }
   function dimOf(a, b) { return a.dim && b.dim ? ' dim' : ''; }
   /* the links: a bus below a box (top-down), curves from a box's right edge (left to right); and the thick stroke
@@ -450,12 +428,10 @@ var GRAPH = (function () {
   var PAN = 60;        // px: what an arrow key moves the drawing, about one row of boxes top-down (the mock's value)
   var GBOX_PAD = 22;   // px the drawing area is narrower than the view area: the padding around it (10 + 10) and its border (1 + 1), graph.css
   var AREA = { w: AREA0.w, h: AREA0.h }, LAST = null, MEMO = { sig: null, html: '' }, LIVE = null, G = null, NOCLICK = false, FOCUS = '', READ = null;
-  /* the second drawing: the module that draws one (GRAPH.second), and the one shown at the last draw ({key, w, h, area:
-     the area it was laid out for}), null while the tree is shown */
-  var SECOND = null, OWN = null;
-  function second(spec) { SECOND = spec; }
-  /* the bar's two doors: what #graph/<door> selects, read in the pane (SECOND.pane), and the word of its step in the path */
-  var DOORS = { needs: 'Needs you', waiting: 'Waiting' };
+  /* the bar's two doors: what #graph/<door> lists in the pane (NEEDS.list), and the word of its step in the path;
+     DOOR: the one the address names now ('' none); ENTERED: the address last drawn, so that entering a door's address
+     shows a hidden pane once, and a draw while it stays (the record read again) leaves a pane hidden there hidden */
+  var DOORS = { needs: 'Needs you', waiting: 'Waiting' }, DOOR = '', ENTERED = '';
   function isDoor(id) { return Object.prototype.hasOwnProperty.call(DOORS, id); }
   function hasDom() { return typeof document !== 'undefined' && !!document.querySelector; }
   function $(id) { return hasDom() ? document.getElementById(id) : null; }
@@ -495,69 +471,44 @@ var GRAPH = (function () {
     h += '<span class="dens gdir" role="group" aria-label="Direction of the tree">' + seg('gdir', 'td', S.dir === 'td', '↓', 'Top-down') + seg('gdir', 'lr', S.dir === 'lr', '→', 'Left to right') + '</span>';
     return h + zoomHTML() + '</div>';
   }
-  function zoomHTML() {   // the same for the tree and the second drawing
+  function zoomHTML() {
     return '<span class="gzm"><span class="dens" role="group" aria-label="Zoom"><button type="button" data-a="gzoom" data-x="out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" data-a="gzoom" data-x="in" title="Zoom in" aria-label="Zoom in">+</button></span>' +
       '<button type="button" data-a="gview" title="Show the whole drawing">Reset view</button></span>';
   }
-
-  /* ---------- the pane: what is selected, read (PANE); a name in it selects that thing (the action sel) ---------- */
-  function paneHTML() {
-    if (S.missing) return '<div class="read"><p class="empty">There is nothing at this address in the record. Pick a box in the drawing.</p></div>';
-    var id = S.selId && (DB.row(S.selId) || isDoor(S.selId)) ? S.selId : '', ui = { open: S.folds, key: 'pane:' + id, sel: true };
-    if (SECOND) { ui.needs = SECOND; ui.drawn = !!OWN; }
-    var h = PANE.html(id, ui);
-    var page = id && DB.work(id) ? '<div class="opage"><a href="#wiki/' + esc(id) + '">Open as page</a></div>' : '';   // a piece has an article in the Wiki; a worker or a list has none
-    return '<div class="read">' + (S.said ? '<p class="say">' + esc(S.said) + '</p>' : '') + page + (h || '<p class="empty">Nothing is recorded yet.</p>') + '</div>';
+  /* what the Graph says above its drawing about the address it was given: nothing there, or no box for it */
+  function saidHTML() {
+    if (S.missing) return '<p class="gcut">There is nothing at this address in the record.</p>';
+    return S.said ? '<p class="gcut">' + esc(S.said) + '</p>' : '';
   }
+
+  /* ---------- the pane: the list of the door the address names (NEEDS.list), and nothing else ---------- */
+  function paneHTML() { return DOOR ? '<div class="read">' + NEEDS.list(DOOR, { open: S.folds, key: 'pane:' + DOOR }) + '</div>' : ''; }
   /* ---------- one current piece across the Graph and the Wiki (the shell's piece and tab hooks) ---------- */
   function selectedPiece() { return S && S.selId && DB.work(S.selId) ? S.selId : ''; }
-  /* the Graph's tab, from the Wiki's article of a piece: that piece selected (a piece already selected stays as it is) */
-  function tabFrom(left) { return left.view === 'wiki' && left.piece && DB.work(left.piece) && left.piece !== selectedPiece() ? 'graph/' + left.piece : ''; }
-  /* whether the Graph can show a piece: a decision in its own drawing, or a box in some level with the kinds switched
-     on there now (a level not yet shown, with its kinds as it starts). Each piece's answer is kept while what the
-     trees read (treeSig) and the kinds switched off are the same: the Wiki asks it at every draw of an article, and a
-     walk of the three trees of a large record takes some milliseconds. */
+  /* the Graph's tab, from the Wiki's article of a piece that has a box: that piece selected (a piece already selected
+     stays as it is) */
+  function tabFrom(left) { return left.view === 'wiki' && left.piece && DB.work(left.piece) && left.piece !== selectedPiece() && canShow(left.piece) ? 'graph/' + left.piece : ''; }
+  /* whether the Graph can show a piece: a box in some level with the kinds switched on there now (a level not yet
+     shown, with its kinds as it starts). Each piece's answer is kept while what the trees read (treeSig) and the kinds
+     switched off are the same: the Wiki asks it at every draw of an article, and a walk of the three trees of a large
+     record takes some milliseconds. */
   var SHOWN = { key: null, by: null };
   function canShow(id) {
     if (!DB.work(id)) return false;
-    if (SECOND && SECOND.view && DB.type(id) === 'decision') return true;
     st();
     var key = treeSig() + '\u0004' + JSON.stringify(S.off);
     if (SHOWN.key !== key) SHOWN = { key: key, by: Object.create(null) };
     if (SHOWN.by[id] === undefined) SHOWN.by[id] = DB.levels().some(function (l) { var lv = l[0]; return !!find(lv, id, S.off[lv] || defaultOff(lv)); });
     return SHOWN.by[id];
   }
-  /* ---------- a helper's full chat, in the centred box ---------- */
-  function inChat(el) { for (; el && el !== document; el = el.parentNode) if (el.id === 'box') return true; return false; }
-  function boxHTML() {
-    var b = S.box; if (!b) return '';
-    if (!DB.worker(b.id)) { S.box = null; S.said = 'The full chat was closed: its helper is no longer in the record.'; return ''; }
-    if (hasDom() && !b.opened) {   // before the shell may rewrite the box: where its scroller is read, and what has the focus in it
-      var sc = document.querySelector('#box .cbb'), ae = document.activeElement;
-      if (sc) b.top = sc.scrollTop;
-      b.focus = ae && inChat(ae) ? (ae.getAttribute && ae.getAttribute('data-a') ? ae.getAttribute('data-a') + '\u0001' + (ae.getAttribute('data-x') || '') : 'scroller') : '';
-    }
-    RECORD.read(b.id, b.opened); b.opened = false;
-    var name = plain(RECORD.label(b.id));
-    return '<div class="cbox cb-chat" role="dialog" aria-modal="true" aria-label="' + esc('Chat of ' + name) + '"><div class="cbh"><b title="' + esc(name) + '">' + esc(name) + '</b><span class="quiet">' + esc(DB.kind(b.id)) + '</span>' +
-      '<button type="button" class="fx" data-a="closebox" aria-label="Close">×</button></div>' + RECORD.html('box', b.id, DB.sessionOf(b.id)) + '</div>';
-  }
-  function afterBox() {   // the box drawn again: its scroller where it was read, the focus where it was (on opening: the scroller)
-    var bx = S.box && $('box'), sc = bx && bx.querySelector('.cbb'); if (!sc) return;
-    if (sc.scrollTop !== S.box.top) sc.scrollTop = S.box.top;
-    var f = S.box.focus, fe = sc;
-    if (!f || inChat(document.activeElement)) return;
-    if (f !== 'scroller') { var els = bx.querySelectorAll('[data-a]'); for (var i = 0; i < els.length; i++) if (els[i].getAttribute('data-a') + '\u0001' + (els[i].getAttribute('data-x') || '') === f) { fe = els[i]; break; } }
-    fe.focus({ preventScroll: true });
-  }
 
-  /* the path: what holds the selection, top first, and the selection; each step selects its thing */
+  /* the path: a door's list; or what holds the selection, top first, and the selection, each step selecting its thing */
   function steps() {
-    if (isDoor(S.selId)) return [{ label: 'Graph', href: '#graph' }, { label: DOORS[S.selId], href: '#graph/' + S.selId }];
+    if (DOOR) return [{ label: 'Graph', href: '#graph' }, { label: DOORS[DOOR], href: '#graph/' + DOOR }];
     return [{ label: 'Graph', href: '#graph' }].concat(PANE.chainOf(S.selId).map(function (id) { return { label: plain(DB.name(id)), href: '#graph/' + id }; }));
   }
 
-  /* ---------- selection ---------- */
+  /* ---------- selection (#graph/<id>) ---------- */
   function reveal(id) {   // select a thing's box in the current level, opening the way to it; false when it has none there
     var lv = S.level, hit = id && DB.row(id) ? find(lv, id, S.off[lv]) : null;
     if (!hit) { S.sel[lv] = ''; return false; }
@@ -567,61 +518,54 @@ var GRAPH = (function () {
   }
   /* select a thing: in the current level when it has a box there, else at the first level that has one */
   function select(id) {
-    S.missing = false; S.said = ''; S.box = null; FOUND.cut = false; S.back = '';
+    S.missing = false; S.said = ''; FOUND.cut = false;
     S.selId = id === DB.researcher() ? '' : id;
     if (!S.selId) { S.sel[S.level] = ''; return; }
     if (reveal(S.selId)) return;
     var here = S.level, cut = FOUND.cut, lv = DB.levels().map(function (l) { return l[0]; }).filter(function (l) { return l !== here; });
     for (var i = 0; i < lv.length; i++) { S.level = lv[i]; st(); if (reveal(S.selId)) { S.gv = null; return; } cut = cut || FOUND.cut; }
     S.level = here;
-    /* no level drew it, and a search stopped at the box limit: the drawing was cut before it (or it has no box) */
-    if (cut) S.said = 'The drawing stops at ' + SPEC.BOX_LIMIT.toLocaleString('en') + ' boxes and this is not among them, so it reads here without a box.';
+    /* no level drew it: the drawing was cut before it (a search stopped at the box limit), or it has no box */
+    S.said = cut ? 'The drawing stops at ' + SPEC.BOX_LIMIT.toLocaleString('en') + ' boxes and this is not among them.' : 'This has no box on the graph.';
   }
 
   /* ---------- actions ---------- */
   function lastBox(path) { return LAST && LAST.level === S.level ? LAST.byPath[path] || null : null; }
-  function size() { return OWN ? { w: OWN.w, h: OWN.h } : LAST ? { w: LAST.w, h: LAST.h } : null; }
-  function view() { return LIVE || (OWN ? S.nv : S.gv); }
-  function setView(v) { if (OWN) S.nv = { key: OWN.key, w: OWN.w, h: OWN.h, k: v.k, x: v.x, y: v.y }; else { S.gv = { k: v.k, x: v.x, y: v.y }; S.whole = null; } }   // moved by the user: kept as it is when the area changes
+  function size() { return LAST ? { w: LAST.w, h: LAST.h } : null; }
+  function view() { return LIVE || S.gv; }
+  function setView(v) { S.gv = { k: v.k, x: v.x, y: v.y }; S.whole = null; }   // moved by the user: kept as it is when the area changes
+  /* a box opened or closed: it keeps its place on the screen */
+  function toggle(b) {
+    var lv = S.level;
+    if (S.open[lv][b.path]) delete S.open[lv][b.path]; else S.open[lv][b.path] = 1;
+    S.keep = { path: b.path, at: { x: b.x, y: b.y } };
+    S.missing = false; S.said = '';   // what the drawing said about an address is read
+  }
   var ACT = {
     glevel: function (l) { if (!LEVELWORD[l]) return false; S.level = l; st(); S.gv = null; if (S.selId) reveal(S.selId); return true; },
-    gclick: function (path) {   // a box: it opens or closes, keeps its place, and is selected; what it stands for reads in the pane
+    gclick: function (path) {   // a box: what it stands for, where that lives; a box that stands for nothing living elsewhere opens or closes
       var b = lastBox(path); if (!b) return false;
-      var lv = S.level;
-      if (b.n) { if (S.open[lv][path]) delete S.open[lv][path]; else S.open[lv][path] = 1; }
-      S.keep = { path: path, at: { x: b.x, y: b.y } }; S.sel[lv] = path; S.missing = false; S.said = ''; S.box = null;
-      if (b.node.ref) S.selId = b.node.ref === DB.researcher() ? '' : b.node.ref;
-      return true;
+      var to = b.node.ref ? CONTENT.placeOf(b.node.ref) : '';
+      if (to) { location.hash = '#' + to; return false; }
+      if (!b.n) return false;
+      toggle(b); return true;
     },
-    galso: function (path) { var b = lastBox(path); if (!b || !b.node.ref) return false; S.selId = b.node.ref; S.missing = false; S.said = ''; S.box = null; reveal(b.node.ref); return true; },
+    gtoggle: function (path) { var b = lastBox(path); if (!b || !b.n) return false; toggle(b); return true; },   // the box's "+N" / "–" mark
+    galso: function (path) { var b = lastBox(path); if (!b || !b.node.ref) return false; S.selId = b.node.ref; S.missing = false; S.said = ''; reveal(b.node.ref); return true; },
     gdepth: function (n) { S.open[S.level] = openDepth(S.level, +n, S.off[S.level]); S.gv = null; return true; },
     gcollapse: function () { S.open[S.level] = {}; S.gv = null; return true; },
     gdir: function (x) { S.dir = x === 'lr' ? 'lr' : 'td'; S.gv = null; return true; },
     gzoom: function (x) { var v = view(); if (v) setView(zoomBy(v, x === 'out' ? 1 / ZSTEP : ZSTEP, AREA.w / 2, AREA.h / 2, size(), AREA)); return true; },   // about the area's centre
-    gview: function () { if (OWN) setView(resetView(size(), AREA, OWN_DIR)); else if (LAST) S.gv = resetView(size(), AREA, LAST.dir); return true; },
+    gview: function () { if (LAST) S.gv = resetView(size(), AREA, LAST.dir); return true; },
     gpan: function (x) { var v = view(), p = String(x).split(','); if (v) setView(panBy(v, +p[0] || 0, +p[1] || 0)); return true; },
-    gback: function () { if (!OWN) return false; S.back = S.selId; S.nv = null; return true; },   // the tree again; the thing stays selected
     gkind: function (k) { var o = S.off[S.level]; if (o[k]) delete o[k]; else o[k] = true; return true; },   // the view is kept
     gkey: function () { S.key = !S.key; return true; },
-    esc: function () { if (S.box) { S.box = null; return true; } if (!S.key) return false; S.key = false; return true; },   // the box first, else the Key
-    chat: function (id) { var w = DB.worker(id); if (!w || w.mode !== 'subagent') return false; S.said = ''; S.box = { id: id, opened: true, top: 0, focus: 'scroller' }; return true; },   // a helper only
-    closebox: function () { if (!S.box) return false; S.box = null; return true; },
-    tog: function (k) { S.folds[k] = !S.folds[k]; return true; },
-    sel: function (id) { if (!DB.row(id)) return false; select(id); return true; },   // a name in the pane, a hit of Find, an entry of the tree
-    save: function (rid) { PANE.save(rid); return false; },   // the page is handed to the download when its figures are read
-    open: function (id) { return SHELL.openSession(id); }   // a session's Open session, in the pane (shell.js)
+    esc: function () { if (!S.key) return false; S.key = false; return true; },   // the Key closes
+    tog: function (k) { S.folds[k] = !S.folds[k]; return true; }
   };
 
   /* ---------- the hook: after the regions are in the page ---------- */
-  /* the second drawing starts at its reset view, laid out left to right (at the left, centred down), whenever it is
-     entered, changes size or is another one */
-  var OWN_DIR = 'lr';
   function settleView() {
-    if (OWN) {
-      var n = S.nv;
-      if (!n || n.key !== OWN.key || n.w !== OWN.w || n.h !== OWN.h) setView(resetView(size(), AREA, OWN_DIR));
-      return;
-    }
     if (!LAST || LAST.level !== S.level) return;
     var d = size(), resized = !!S.whole && (S.whole.w !== AREA.w || S.whole.h !== AREA.h);
     /* the whole drawing was in view and the area changed size (the page or a column resized, a column hidden or
@@ -640,22 +584,20 @@ var GRAPH = (function () {
   function after() {
     if (!hasDom()) return;
     PARTS.after();   // the Find box had the focus: it keeps it
-    if (SECOND && SECOND.after) SECOND.after();   // the second drawing's module: what of the pane had the focus keeps it
-    afterBox();
     var g = $('gbox'); if (!g) return;
     if (g.clientWidth > 0) AREA = { w: g.clientWidth, h: g.clientHeight };
     /* the first drawing was laid out for an area that is not the one it got (the pane appeared with it): no view is
        made from it; it is drawn again for this area, and the view made then */
-    if (OWN ? AREA.w !== OWN.area.w || AREA.h !== OWN.area.h : !S.gv && AREA.w !== MEMO.w) { window.setTimeout(function () { SHELL.draw(); }, 0); return; }
+    if (!S.gv && AREA.w !== MEMO.w) { window.setTimeout(function () { SHELL.draw(); }, 0); return; }
     settleView(); applyView();
     if (G && G.on) g.classList.add('drag');   // a drag under way, on a drawing drawn again: it goes on
     if (FOCUS && !inBox(document.activeElement)) {   // the drawing had the focus: it keeps it
       var fe = g;
-      if (FOCUS !== 'gbox') { var bs = g.querySelectorAll('g.gb'); for (var i = 0; i < bs.length; i++) if (bs[i].getAttribute('data-x') === FOCUS) { fe = bs[i]; break; } }
+      if (FOCUS !== 'gbox') { var bs = g.querySelectorAll('[data-a="gclick"],[data-a="gtoggle"]'); for (var i = 0; i < bs.length; i++) if (bs[i].getAttribute('data-a') + '\u0001' + bs[i].getAttribute('data-x') === FOCUS) { fe = bs[i]; break; } }
       if (fe.focus) fe.focus({ preventScroll: true });
     }
     FOCUS = '';
-    var pn = $('pane'); if (pn && READ !== S.selId) { pn.scrollTop = 0; READ = S.selId; }   // another selection reads from its top
+    var pn = $('pane'); if (pn && READ !== DOOR) { pn.scrollTop = 0; READ = DOOR; }   // another list reads from its top
   }
 
   /* ---------- gestures: on the document, once ---------- */
@@ -718,6 +660,20 @@ var GRAPH = (function () {
     });
   }
 
+  /* ---------- the page's history: the Graph as it was left (shell.js keep, restore) ---------- */
+  function copy(o) { return JSON.parse(JSON.stringify(o)); }
+  function keepState() {
+    st();
+    var s = copy(S); s.keep = null; s.scrollTo = '';
+    return { s: s, filter: FILTER.get(), parts: PARTS.keep() };
+  }
+  function restoreState(k) {
+    if (!k || !k.s) return;
+    S = copy(k.s); LAST = null; MEMO = { sig: null, html: '' };   // laid out again from the state as it was, not moved to follow the layout last drawn
+    if (!FILTER.same(FILTER.get(), k.filter)) FILTER.set(k.filter);
+    PARTS.restore(k.parts);
+  }
+
   var SPEC = {
     name: 'graph',
     label: 'Graph',
@@ -725,45 +681,37 @@ var GRAPH = (function () {
     BOX_LIMIT: BOX_LIMIT,
     draw: function (route) {
       st();
-      if (route.parts.length) {   // #graph/<id>: that thing (or a door's list) selected, then the address is #graph again
-        var id = route.parts.length === 1 ? route.parts[0] : '';
-        if (isDoor(id)) { select(''); S.selId = id; SHELL.showPane(); }   // a door's list is read in the pane: a hidden pane shows again (nothing else shows it)
-        else if (id && DB.row(id)) select(id); else { S.missing = true; S.said = ''; S.selId = ''; S.sel[S.level] = ''; }
-        if (typeof location !== 'undefined' && location.replace) location.replace('#graph');
+      var id = route.parts.length === 1 ? route.parts[0] : '', entered = route.address !== ENTERED;
+      ENTERED = route.address;
+      DOOR = isDoor(id) ? id : '';
+      if (DOOR) { if (entered) SHELL.showPane(); }   // a door's list is read in the pane: entering its address shows a hidden pane (nothing else shows it)
+      else if (route.parts.length) {   // #graph/<id>: that thing selected, then the address is #graph again
+        if (id && DB.row(id)) select(id); else { S.missing = true; S.said = ''; S.selId = ''; S.sel[S.level] = ''; }
+        SHELL.replace('graph');
       }
       st();
       measureArea();
-      var a = hasDom() ? document.activeElement : null;
-      FOCUS = a && inBox(a) ? (a.getAttribute && a.getAttribute('data-a') === 'gclick' ? a.getAttribute('data-x') : 'gbox') : '';
-      var own = SECOND && S.selId && DB.row(S.selId) && S.back !== S.selId ? SECOND.view(S.selId, { w: AREA.w, h: AREA.h }) : null, main;
-      if (own) {   // the second drawing, in place of the tree's controls, badges and drawing
-        OWN = { key: own.key, w: own.w, h: own.h, area: { w: AREA.w, h: AREA.h } };
-        main = '<div class="gpane">' + FILTER.chipsHTML() + '<div class="glvl gownr"><button type="button" data-a="gback">‹ Back to the tree</button><span class="gown">' + esc(own.label) + '</span>' + zoomHTML() + '</div>' +
-          '<div class="gbox gbown" id="gbox" tabindex="0" aria-label="The drawing: drag to move it, turn the wheel to zoom"><div class="gcv" id="gcv">' + own.html + '</div></div></div>';
-      } else {
-        OWN = null;
-        main = '<div class="gpane">' + FILTER.chipsHTML() + controlsHTML() + badgesHTML(S.level, S.off[S.level]) + drawing() + '</div>';
-      }
-      var box = boxHTML();   // before the pane: a box whose helper is gone is said there
-      return { main: main, side: PARTS.side('graph', S.selId), pane: paneHTML(), box: box, steps: steps(), door: isDoor(S.selId) ? S.selId : '' };
+      var a = hasDom() ? document.activeElement : null, fa = a && a.getAttribute ? a.getAttribute('data-a') : '';
+      FOCUS = a && inBox(a) ? (fa === 'gclick' || fa === 'gtoggle' ? fa + '\u0001' + a.getAttribute('data-x') : 'gbox') : '';
+      var main = '<div class="gpane">' + FILTER.chipsHTML() + controlsHTML() + badgesHTML(S.level, S.off[S.level]) + saidHTML() + drawing() + '</div>';
+      return { main: main, side: PARTS.side('graph', S.selId), pane: paneHTML(), steps: steps(), door: DOOR };
     },
     act: function (a, x) {
       st(); commit();   // a gesture still under way ends here
       if (a.slice(0, 2) === 'f-') { S.key = false; return FILTER.act(a, x); }
       if (a.slice(0, 2) === 'p-') return PARTS.act(a, x);
-      if (a.slice(0, 2) === 'n-') return !!(SECOND && SECOND.act && SECOND.act(a, x));
-      if (S.box && (a === 'tog' || a === 's-show' || a === 's-retry') && RECORD.act('box', a, x)) return true;   // the chat's own (its keys start with its place's)
+      if (a.slice(0, 2) === 'n-') return NEEDS.act(a, x);   // the lists' Open session
       var f = ACT[a]; if (!f) return false;
       var r = f(x);
       if (r && a !== 'gkey' && a !== 'esc') S.key = false;
       return !!r;
     },
     after: after,
+    keep: keepState,
+    restore: restoreState,
     piece: function () { return selectedPiece(); },
     tab: tabFrom,
-    canShow: canShow,
-    /* the seam for drawing decisions on the graph: the hook, and what such a drawing is drawn with */
-    second: second, boxFor: boxFor, boxSVG: boxSVG, outline: outline, estWidth: estWidth, fitText: fitText, wrap2: wrap2, GL: GL
+    canShow: canShow
   };
   if (hasDom() && typeof window !== 'undefined' && window.addEventListener) listen();
   SHELL.view(SPEC);

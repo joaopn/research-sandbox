@@ -5,8 +5,22 @@
 
    Addresses: #<view>/<part>/<part>..., such as #sessions, #sessions/<session>, #sessions/<session>/<helper>. The
    first part names the view; the rest is the view's. Links between places are plain links (href="#<address>"), so
-   the browser's Back and Forward and a reload follow them. The empty address is the first tab's. An address whose
-   first part names no view says there is nothing there.
+   a reload follows them. The empty address is the Wiki's main page (HOME_VIEW: the page opens there, on a phone too).
+   An address whose first part names no view says there is nothing there.
+
+   The page's own history (the tab sits in a frame of another page, where the browser's Back is not the page's): the
+   addresses visited in this page load, in a list with a position (HIST, POS), kept in memory only. Each change of
+   the address the page did not make itself is a visit: the entries after the position are dropped and the new one is
+   added. Back and Forward (two buttons at the left of the bar, before the tabs, disabled when there is nothing to go
+   to; and on the line under the bar, before the path, a link "← Back to <where Back leads>") move the position and
+   replace the address without adding an entry, and the place comes back as it was left: before an entry is left,
+   its view's own state is taken (the view's keep(), when it gives one) with where each scrolling region was (the
+   view area, the left column, the pane, the columns' area on a narrow page); going back or forward to it hands the
+   state to the view's restore(state) before its draw, and puts the regions' scroll back after it, again at each draw
+   and each figure that loads until the user scrolls, clicks or types, or SCROLL_SETTLE_MS passed (a figure or a
+   session's chat that arrives after the draw makes the region tall enough). A view that turns one address into
+   another in place (the Graph's #graph/<id>) calls SHELL.replace(address): the entry takes the new address and no
+   entry is added. An entry's name in the "Back to" link is the last step of the path its draw gave.
 
    A view registers itself with one call, from its own script, loaded after this one in index.html:
      SHELL.view({
@@ -21,7 +35,10 @@
        act: function (a, x, el) { ...; return true; },  // (may be left out) true: draw again
        after: function (route) { ... },                  // (may be left out) called after each of its draws
        piece: function (route) { ... },                  // (may be left out) the piece of the record it shows now, or ''
-       tab: function (left) { ... }                      // (may be left out) where its tab's link goes, or '' (below)
+       tab: function (left) { ... },                     // (may be left out) where its tab's link goes, or '' (below)
+       keep: function () { ... },                        // (may be left out) its own state as it is now (open folds, filters,
+                                                         // what is selected), a copy the page's history holds
+       restore: function (state) { ... }                 // (may be left out) that state put back, before a draw
      });
    draw may also give pane: '<html>' (a column at the right of the view area, present only while a draw gives one; under
    the view area on a narrow page) and box: '<html>' (one box over the dimmed page, present only while a draw gives
@@ -50,7 +67,7 @@
 
    At the right of the bar, once the record is read, two doors: "Needs you" with the number of open decisions and
    "Waiting" with the number of sessions that wait, each a link to the Graph (#graph/needs, #graph/waiting), whose pane
-   lists them. A view's draw may give door: 'needs' or 'waiting', the door marked as the one open. Before them, once the
+   lists them (the only pane the Graph has). A view's draw may give door: 'needs' or 'waiting', the door marked as the one open. Before them, once the
    record is read, the project's state: "Running" or "Stopped", with its mark, drawn as the doors are but plain text,
    not a button.
 
@@ -160,6 +177,22 @@ var SHELL = (function () {
   var STEP_CUT = 48;   // characters of a step's name in the path: four steps still fit the bar at 1366 px
   var SIDE_LABEL = 'Filters';   // the left column's name when its view gives none
   var VIEWS = {}, ORDER = [], LASTADDR = {}, SHOWN = {}, DRAWN = '', STATUS = '', NOTICES = [], CONFIRM = '';
+  /* the view of the empty address, and of the logo and the path's Home: the Wiki's main page, where what waits for the
+     user is read (the first tab's when no Wiki is registered) */
+  var HOME_VIEW = 'wiki';
+  /* the page's own history (see the top of this file) */
+  var HIST = [], POS = -1, GOING = '', REPLACING = '', SETTLE = null;
+  /* Characters of a place's name in the "Back to" link: with its words it takes about a third of the path's line at
+     1280 px, so the path itself keeps the rest. */
+  var BACK_CUT = 40;
+  /* How long after Back or Forward the page keeps putting a region's scroll back, while what fills it arrives (the
+     Wiki's figures, read one by one from the service; a session's chat, read once the record is drawn): a figure of
+     a few hundred kilobytes comes in well under a second from the project's own service, a long chat in about one;
+     at half (1.5 s) a slow record could land under its place; at ten times (30 s) a late figure would move a page the
+     user already reads (a scroll, a click or a key ends it earlier anyway). */
+  var SCROLL_SETTLE_MS = 3000;
+  /* the regions that scroll on their own, whose place an entry of the history keeps */
+  var SCROLLERS = ['view', 'side', 'pane', 'cols'];
 
   /* what the page says when a read fails: one quiet line under the bar, never a dialog */
   var SAID = {
@@ -286,7 +319,7 @@ var SHELL = (function () {
       var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = spec.style; document.head.appendChild(l);
     }
   }
-  function home() { return ORDER[0] || ''; }
+  function home() { return VIEWS[HOME_VIEW] ? HOME_VIEW : ORDER[0] || ''; }
 
   /* ---------- the address ---------- */
   function address() { return location.hash.replace(/^#/, ''); }
@@ -302,6 +335,8 @@ var SHELL = (function () {
      terminal's frame is never moved (a moved frame loads again). */
   function skeleton() {
     return '<header class="bar" id="bar"><a class="logo" href="#' + esc(home()) + '" title="Home" aria-label="Home"><img src="' + esc(logoSrc()) + '" alt="" width="36" height="36"></a>' +
+      '<span class="bnav" role="group" aria-label="This page\u2019s history"><button type="button" class="bnv" id="navback" data-sa="back" title="Back" aria-label="Back" disabled>\u2190</button>' +
+      '<button type="button" class="bnv" id="navfwd" data-sa="fwd" title="Forward" aria-label="Forward" disabled>\u2192</button></span>' +
       '<nav class="tabs" id="tabs" aria-label="Views"></nav><div class="bdoors" id="doors"><span class="bsub" id="bpick"></span><span class="bsub" id="bright"></span></div><nav class="path" id="path" aria-label="Where you are"></nav></header>' +
       '<div class="status" id="status" role="status"></div>' +
       '<div class="crow" id="crow"><div class="carea" id="carea">' +
@@ -330,9 +365,16 @@ var SHELL = (function () {
       return '<a class="cdoor' + (d[0] === 'needs' ? ' need' : '') + (cur ? ' on' : '') + '" href="#' + DOORS_VIEW + '/' + d[0] + '"' + (cur ? ' aria-current="true"' : '') + '>' + esc(d[1]) + ' <b>' + n[d[0]] + '</b></a>';
     }).join('');
   }
+  /* the path: where Back leads ("← Back to <its name>", while there is an entry before this one), then Home and the
+     view's steps */
+  function backHTML() {
+    if (POS < 1) return '';
+    var e = HIST[POS - 1], nm = e.label || e.addr, sh = CONTENT.cut(nm, BACK_CUT);
+    return '<a class="pback" href="#' + esc(e.addr) + '" data-sa="back"' + (sh !== nm ? ' title="' + esc('Back to ' + nm) + '"' : '') + '>\u2190 Back to ' + esc(sh) + '</a>';
+  }
   function pathHTML(steps) {
     var st = [{ label: 'Home', href: '#' + home() }].concat(steps || []);
-    return st.map(function (s, i) {
+    return backHTML() + st.map(function (s, i) {
       var nm = CONTENT.cut(s.label, STEP_CUT), last = i === st.length - 1;
       return '<a class="ps' + (last ? ' cur' : '') + '" href="' + esc(s.href) + '"' + (last ? ' aria-current="location"' : '') + (nm !== s.label ? ' title="' + esc(s.label) + '"' : '') + '>' + esc(nm) + '</a>';
     }).join('<span class="sep" aria-hidden="true">→</span>');
@@ -365,6 +407,9 @@ var SHELL = (function () {
     var sd = $('side'); if (sd && sd.setAttribute) sd.setAttribute('aria-label', (v && v.side) || SIDE_LABEL);
     set('pane', out.pane || '');
     set('box', out.box ? '<div class="ovl" data-a="closebox" data-self="1">' + out.box + '</div>' : '');
+    var cur = HIST[POS], ls = out.steps && out.steps.length ? out.steps[out.steps.length - 1].label : v ? v.label : '';
+    if (cur && cur.addr === r.address && ls) cur.label = ls;   // the name "Back to" gives this place, as its path names it now
+    navSync();
     set('path', pathHTML(out.steps)); fitPath();
     if (DRAWN !== r.address) { if (area) area.scrollTop = 0; DRAWN = r.address; }   // another place reads from its top
     var was = SIZE; SIZE = viewSize();
@@ -372,6 +417,65 @@ var SHELL = (function () {
       v.after(r);
       if (((out.pane && !hadPane) || moved) && SIZE !== was) draw(null);   // the pane appeared, or the columns changed (the doors show a hidden pane), and the view area changed: drawn for the area it has now
     }
+    settle();   // after Back or Forward: the regions' scroll put back as the place was left
+  }
+
+  /* ---------- the page's own history (see the top of this file) ---------- */
+  function navSync() {
+    var b = $('navback'), f = $('navfwd');
+    if (b) b.disabled = POS < 1;
+    if (f) f.disabled = POS < 0 || POS >= HIST.length - 1;
+  }
+  function scrolls() { var o = {}; SCROLLERS.forEach(function (id) { var e = $(id); o[id] = e ? e.scrollTop : 0; }); return o; }
+  /* the entry being left keeps its view's state and the regions' scroll */
+  function leave() {
+    var e = HIST[POS]; if (!e) return;
+    var v = VIEWS[DRAWN.split('/')[0]];
+    e.state = v && v.keep && DB.loaded() && DRAWN === e.addr ? v.keep() : null;
+    e.scroll = scrolls();
+  }
+  /* the address changed (hashchange): a visit, unless the page made the change itself (Back, Forward, a replace) */
+  function moved() {
+    var a = address() || home();
+    if (GOING && a === GOING) { GOING = ''; arrive(); return; }
+    GOING = '';
+    if (REPLACING && a === REPLACING) { REPLACING = ''; if (HIST[POS]) HIST[POS].addr = a; draw(null); return; }
+    REPLACING = '';
+    if (!HIST[POS] || HIST[POS].addr !== a) {
+      leave();
+      HIST = HIST.slice(0, POS + 1); HIST.push({ addr: a, label: '', state: null, scroll: null }); POS = HIST.length - 1;
+    }
+    SETTLE = null;
+    draw(null);
+  }
+  /* Back (-1) or Forward (+1): the position moves, the entry's address replaces the current one (no entry added) */
+  function step(by) {
+    var to = POS + by; if (to < 0 || to >= HIST.length || GOING) return;   // a press while the last one's address is still changing waits for it
+    leave(); POS = to;
+    var a = HIST[POS].addr;
+    if ((address() || home()) === a) { arrive(); return; }   // the same address (an entry a replace made equal to the one beside it): no change of the address to wait for
+    GOING = a; location.replace('#' + a);
+  }
+  /* an entry arrived at by Back or Forward: its view's state handed back, drawn, and its scroll put back */
+  function arrive() {
+    var e = HIST[POS], v = VIEWS[e.addr.split('/')[0]];
+    CONFIRM = '';
+    if (e.state && v && v.restore && DB.loaded()) v.restore(e.state);
+    SETTLE = e.scroll ? { scroll: e.scroll, until: Date.now() + SCROLL_SETTLE_MS } : null;
+    DRAWN = '';   // the regions start from the top before the scroll is put back
+    draw(null);
+  }
+  function settle() {
+    if (!SETTLE) return;
+    if (Date.now() > SETTLE.until) { SETTLE = null; return; }
+    SCROLLERS.forEach(function (id) { var e = $(id), t = SETTLE.scroll[id]; if (e && typeof t === 'number' && e.scrollTop !== t) e.scrollTop = t; });
+  }
+  function unsettle() { SETTLE = null; }
+  /* a view turns its address into another in place: the entry takes it, none is added */
+  function replace(addr) {
+    if ((address() || home()) === addr) return;
+    REPLACING = addr;
+    if (typeof location !== 'undefined' && location.replace) location.replace('#' + addr);
   }
 
   /* ---------- the columns: widths, borders, hiding (see the top of this file) ---------- */
@@ -712,6 +816,8 @@ var SHELL = (function () {
   function shellAct(a, x) {
     if (a === 'hide') toggle(x);
     else if (a === 'terminal') termToggle();
+    else if (a === 'back') step(-1);
+    else if (a === 'fwd') step(1);
   }
   /* the dropdown's choice: another of the offered projects is asked of the web UI, which shows its view */
   function pick(name) {
@@ -911,8 +1017,11 @@ var SHELL = (function () {
   }
   function boot() {
     $('app').innerHTML = skeleton();
-    if (!address() && home()) location.replace('#' + home());   // the page opens on the first tab; the replaced address leaves no history entry
-    window.addEventListener('hashchange', function () { CONFIRM = ''; draw(null); });
+    if (!address() && home()) location.replace('#' + home());   // the page opens on the Wiki's main page; the replaced address leaves no history entry
+    HIST = [{ addr: address() || home(), label: '', state: null, scroll: null }]; POS = 0;   // the page's own history starts here
+    window.addEventListener('hashchange', function () { CONFIRM = ''; moved(); });
+    ['wheel', 'touchstart', 'keydown', 'pointerdown'].forEach(function (t) { document.addEventListener(t, unsettle, { capture: true, passive: true }); });   // the user reads on: the scroll is theirs
+    document.addEventListener('load', function (ev) { if (SETTLE && ev.target && ev.target.tagName === 'IMG') settle(); }, true);   // a figure came in: the place put back again
     window.addEventListener('resize', function () {   // the terminal sized for the row's new width (or closed under a phone's window), then the page laid out for the areas it has now
       termSync(); drawRight(); relaid();
     });
@@ -945,7 +1054,7 @@ var SHELL = (function () {
 
   function askFor(addr) { return ask(addr, true).then(function (answer) { say(''); return answer; }, function (e) { say(e.line); throw e; }); }
 
-  return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, LOOK_MS: LOOK_MS,
+  return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, replace: replace, LOOK_MS: LOOK_MS,
     send: send, confirm: confirm, stored: stored, store: store, showPane: showPane, openButton: openButton, openSession: openSession,
     live: live, offline: offline, figureSrc: figureSrc, figureData: figureData, OFFLINE_NO_READ: OFFLINE_NO_READ };
 })();

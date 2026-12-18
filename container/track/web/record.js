@@ -1,5 +1,5 @@
-/* record.js: a session's or a helper's record, read and drawn (RECORD), for the two places that show one: the Sessions
-   tab (a record is a page of its own there) and the centred box the Graph opens for a helper's full chat.
+/* record.js: a session's or a helper's record, read and drawn (RECORD), for the Sessions tab (a record is a page of its
+   own there), the one place a chat is read.
 
    Reading: a record is asked for from the tracking service (api/session/<id>) when it is opened (once its worker is
    done, and its row is as it was when the record was read, the answer read before is shown again), and again while it
@@ -26,7 +26,8 @@
    The line carries the run's first and last entry (data-i, data-last). While "Bash commands" is on, every entry is
    drawn as above.
 
-   A place is the tab ('sessions') or the box ('box'). Each place has its own checkboxes, its own open folds and its own
+   A place is the tab ('sessions') or a box ('box'; the Graph's box of a helper's full chat was its only user, and is
+   gone: the Sessions tab is where every chat is read). Each place has its own checkboxes, its own open folds and its own
    entry kept in place: the same record open in the tab and in the box share none of them. A place's fold keys and the
    values of its actions start with its key ('' for the tab, 'box|' for the box), so that a view tells its actions apart:
    'tog' <key> (a fold), 's-show' <key>out|think|run|bash (a checkbox), 's-retry' <key><id> (read it again). When a checkbox
@@ -35,9 +36,11 @@
    its run's line.
 
    Every text that comes from a record (what was said, a tool's input and output, the runtime's entries) is put in the
-   page through CONTENT.esc, as text: a link in it is not made a link, markup in it is not markup. A handle in an entry
-   is shown as its piece's name in a quiet chip (CONTENT.names); in a call's input, opened, and in the runtime's entries
-   the handle stays and the name follows it.
+   page through CONTENT.esc, as text: a link in it is not made a link, markup in it is not markup. A handle in what the
+   user, the session or the agent said, or in its thinking, is shown as its piece's name, a link to where the piece
+   lives with its card on pointing (CONTENT.names with a ui: what the session recorded opens on its page); in a tool's
+   call, its input, its output and the runtime's entries it is a quiet chip, and in a call's input, opened, and in the
+   runtime's entries the handle stays and the name follows it.
 
      RECORD.read(id, opened)          ask for the record when the rule above says so (opened: the place just opened it)
      RECORD.html(place, id, session)  the record drawn for a place (session: the session the record is under)
@@ -52,6 +55,7 @@ var RECORD = (function () {
   var esc = CONTENT.esc, cut = CONTENT.cut, day = CONTENT.day, hm = CONTENT.hm, names = CONTENT.names, plain = CONTENT.plain;
   var BOXES = [['out', 'Tool output'], ['think', 'Thinking'], ['run', 'Runtime entries'], ['bash', 'Bash commands']];
   var QUIET = { result: 'out', think: 'think', runtime: 'run' };   // the entry kinds a checkbox shows, and its key
+  var LINKS = {};   // the ui of a text's names that are links (CONTENT.names): the place a name leads, with its card
   function isShell(e) { return e.kind === 'call' && String(e.tool || '').toLowerCase() === 'bash'; }   // pi's bash, Claude Code's Bash
 
   /* what a record says in an offline copy of the page, where it would be read: the copy holds the record of the
@@ -117,14 +121,14 @@ var RECORD = (function () {
   function entryHTML(P, id, sid, e, i) {
     var helper = !isSession(id), li = function (cls, who, body) { return '<li class="e ' + cls + '" data-i="' + i + '"><div class="who">' + esc(who) + '</div><div class="eb">' + body + '</div></li>'; };
     var k = e.kind, key = id + ':' + i, ek = P.key + 'e' + key, ck = P.key + 'c' + key;   // a long text's fold, a call's
-    if (k === 'user') return li('e-user', helper ? 'Session' : 'You', names(CONTENT.foldText(e.text, P.ui, ek)));
-    if (k === 'agent') return li('e-agent', helper ? 'Helper' : 'Agent', names(CONTENT.foldText(e.text, P.ui, ek)));
+    if (k === 'user') return li('e-user', helper ? 'Session' : 'You', names(CONTENT.foldText(e.text, P.ui, ek), false, LINKS));
+    if (k === 'agent') return li('e-agent', helper ? 'Helper' : 'Agent', names(CONTENT.foldText(e.text, P.ui, ek), false, LINKS));
     if (k === 'call') {
       var open = CONTENT.isOpen(P.ui, ck);
       return li('e-call', e.tool || 'Tool', '<button type="button" class="cl" data-a="tog" data-x="' + esc(ck) + '" aria-expanded="' + open + '"><span class="tw" aria-hidden="true">' + (open ? '▾' : '▸') + '</span><code>' + names(esc(oneLine(e.short))) + '</code></button>' + (open ? '<pre class="cin">' + names(esc(inputText(e.input)), true) + '</pre>' : ''));
     }
     if (k === 'result') return li('e-out' + (e.failed ? ' failed' : ''), e.failed ? 'Output, failed' : 'Output', '<pre class="cout">' + (e.text ? names(esc(e.text)) : '<span class="none">nothing</span>') + '</pre>');
-    if (k === 'think') return li('e-think', 'Thinking', e.text ? '<p>' + names(esc(e.text)) + '</p>' : '<p class="none">The runtime kept none of its words.</p>');
+    if (k === 'think') return li('e-think', 'Thinking', e.text ? '<p>' + names(esc(e.text), false, LINKS) + '</p>' : '<p class="none">The runtime kept none of its words.</p>');
     if (k === 'runtime') return li('e-run', 'Runtime', '<div class="rw">' + esc(e.what) + '</div><pre class="rout">' + names(esc(e.text), true) + '</pre>');
     if (k === 'helper') {
       var hw = DB.worker(e.worker);

@@ -32,8 +32,8 @@
    article, and on a piece's page "What links here"), not the column the other views share (Find, the tree, the filters,
    Take a backup). The main column: the search box at its top right; on a piece's page the page tabs (at the left Article
    and Discussion with its count, at the right Read, History and What links here with their counts); the title (the
-   piece's name, its handles as names), at its right a link to the piece on the Graph where the Graph can show it ("Decide
-   on the graph" for an open decision, "Show on the graph" otherwise: a plain address, #graph/<id>); the page; on an
+   piece's name, its handles as names), at its right a link to the piece on the Graph where the Graph can show it ("Show
+   on the graph": a plain address, #graph/<id>, which outlines its box); the page; on an
    article its categories at the bottom (each a link to its page); on a piece's page a foot line with when
    the piece last changed (its newest event). The path reads Wiki, the page, the view.
 
@@ -44,9 +44,11 @@
    A line of changes (Recent changes, the main page) is the mock's: the time, the piece (its name, a link to its
    article, and what it is), then who and what was done (CONTENT.actionHTML, the name not said again).
 
-   It only reads: no button but the search box's and the windows' ("Show more", "Show earlier changes", "Show more
-   results"); its actions are its own (wk-more <window>, wk-sec <section>); the search box is a form whose submission
-   writes the search's address. The box's words are kept here (Q), not in the page: what is typed is kept as it is
+   It is where a piece is read and where the buttons that act on it are (WPAGES: Raise, Lower, Choose, Close, Drop,
+   Save as a page); besides those, the search box's and the windows' ("Show more", "Show earlier changes", "Show more
+   results"). Its actions: wk-more <window>, wk-sec <section>, wk-save <report> (PANE.save) and the buttons' n-...
+   (NEEDS.act); after a draw the line of why of Close or Drop keeps the focus (NEEDS.after). The search box is a form
+   whose submission writes the search's address. The box's words are kept here (Q), not in the page: what is typed is kept as it is
    typed, and arriving at a search page makes them that page's words; a draw (the record changed, the tab left and
    opened again) puts them back, and the focus and the selection the box had (after), as Find does. */
 var WIKI = (function () {
@@ -285,7 +287,7 @@ var WIKI = (function () {
   function plainTabs(href, label) { return '<ul class="tabs-l">' + tab(href, label, true) + '</ul><ul class="tabs-r">' + tab(href, 'Read', true) + '</ul>'; }
   function tool(id) {
     if (!WPAGES.canShow(id)) return '';
-    return '<div class="tool"><a href="#graph/' + esc(id) + '">' + (DB.type(id) === 'decision' && DB.state(id) === 'open' ? 'Decide on the graph' : 'Show on the graph') + '</a></div>';
+    return '<div class="tool"><a href="#graph/' + esc(id) + '">Show on the graph</a></div>';
   }
   function page(route) {
     var addr = route.address, r = parse(route.parts, win(addr));
@@ -327,6 +329,8 @@ var WIKI = (function () {
     return { main: frame(p), side: side(p), steps: [{ label: 'Wiki', href: '#wiki' }].concat(p.steps || []) };
   }
   function act(a, x) {
+    if (a.slice(0, 2) === 'n-') return NEEDS.act(a, x);   // a button on a page: Raise, Lower, Choose, Close, Drop
+    if (a === 'wk-save') { PANE.save(x); return false; }   // the page is handed to the download when its figures are read
     if (a === 'wk-more') { var k = ADDR + '|' + x, st = STEPS[k] || WPAGES.LIST_WIN; WINS[k] = (WINS[k] || st) + st; return true; }
     if (a === 'wk-sec') {   // the contents list: the view area scrolls to the section; nothing is drawn again
       var el = /^wks[0-9-]+$/.test(x) && typeof document !== 'undefined' ? document.getElementById(x) : null;
@@ -335,8 +339,9 @@ var WIKI = (function () {
     }
     return false;
   }
-  /* after the Wiki's draw: the search box that had the focus has it again, with its selection */
+  /* after the Wiki's draw: the search box that had the focus has it again, with its selection; so has the line of why */
   function after() {
+    NEEDS.after();
     var r = REFOCUS; REFOCUS = null;
     var el = r && document.getElementById(BOX);
     if (!el || document.activeElement === el) return;

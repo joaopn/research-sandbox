@@ -1,18 +1,23 @@
 /* wikipages.js: the Wiki's pages of a piece of the record (WPAGES), as HTML strings: its article, its Discussion, its
    History and What links here. The frame around them, the addresses and the other pages are wiki.js's.
 
-   Every page only reads. The shared parts it draws (a mark, a name, a decision's options, a report's own parts) get
-   the Wiki's ui, UI = {whole: true}: never the buttons' hook (needs, acts), never the Graph's selecting (sel), never a
-   saved page's plain names (page). So with CONTENT.go a piece's name is a link to its article (#wiki/<id>) and a
-   worker's to its place on the Graph (#graph/<id>); every text is whole (no fold, no "Show all"); a text's handles are
-   its pieces' names, as links (CONTENT.names). No text, title or label holds an id or a handle: ids are only in
-   addresses. Its only actions are its own: wk-more <window> (a long list shows more) and wk-sec <section> (the
-   contents list scrolls to a section).
+   The Wiki is the one place a piece is read, and the buttons that act on a piece are on its page. The shared parts it
+   draws (a mark, a name, a decision's options, a report's own parts) get the Wiki's ui, UI = {whole: true, needs:
+   NEEDS}: never a saved page's plain names (page). So with CONTENT.go a name is a link to where its thing lives (a
+   piece's article, a session's record in Sessions, a check's or a figure's finding), with its card on pointing; every
+   text is whole (no fold, no "Show all"); a text's handles are its pieces' names, as links (CONTENT.names). No text,
+   title or label holds an id or a handle: ids are only in addresses. The buttons (needs.js, each hidden while
+   SHELL.live() is false: the project stopped, an offline copy): a finding's Raise or Lower and a question's Close and
+   Drop under its opening text (NEEDS.acts); Raise on a question's minor findings and Lower on a report's major
+   bullets (NEEDS.level); Choose under each option of an open decision, on its page and in its package's (or the
+   project's) "Needs you" (CONTENT.optionsHTML with ui.needs). A report's page has "Save as a page" (wk-save <report>,
+   PANE.save; an offline copy saves one too). Its actions: wk-more <window> (a long list shows more), wk-sec <section>
+   (the contents list scrolls to a section), wk-save, and the buttons' n-... (NEEDS.act).
 
      article(id)          the title's text (the piece's main text, whole), a box of facts at the right, a contents
                           list when there are TOC_AT sections or more, the sections that have something, per type:
                           finding, question, decision, report, scope (the project, a package), check, note, reference,
-                          file, tag (any other type: as a note); a piece's figures (its `shows` links) wherever it has
+                          file, tag (any other type: as a note), with the buttons above; a piece's figures (its `shows` links) wherever it has
                           them, a source's kept file (its `keeps` link) as a download (CONTENT.fileLink), a report's
                           markdown body and own figures as the pane draws them (PANE.reportParts)
      discussion(id)       a finding's checks, then the notes linked with the piece by "led to" (either way) and the
@@ -42,7 +47,7 @@
 var WPAGES = (function () {
   'use strict';
   var C = CONTENT, esc = C.esc, plain = C.plain, cap = C.cap;
-  var UI = { whole: true };
+  var UI = { whole: true, needs: NEEDS };
   /* A contents list when an article has three sections or more: the mock's value. With two, the sections are on the
      first screen; with three, the last starts below it. */
   var TOC_AT = 3;
@@ -214,7 +219,7 @@ var WPAGES = (function () {
     secs.push(sec(cap(DB.readsBack('includes')), inr.length ? list(win, 'reports', byTime(inr)) : ''));
     var sib = qid ? DB.findingsOf(qid).filter(function (x) { return x !== id; }) : [];
     secs.push(sec('See also', sib.length ? list(win, 'sib', sib, function (x) { return ' · ' + standing(x); }) : ''));
-    return assemble(id, opening(d.statement), box, secs);
+    return assemble(id, opening(d.statement) + NEEDS.acts(id, UI), box, secs);
   }
 
   /* a piece's figures, as the pane draws them, in the order they were added */
@@ -227,12 +232,12 @@ var WPAGES = (function () {
       ['Major findings', ma.length + (ma.length ? ' (' + standings(ma) + ')' : '')], ['Minor findings', String(mi.length)], tagsRow(id)]);
     var secs = [sec(cap(C.fieldWord('expect')), d.expect ? txt(d.expect) : ''), figSec(id)];
     if (ma.length || mi.length) secs.push(sec('Findings', ma.length ? windowed(win, 'major', ma, inPlace, '', '') : lack('No major findings.'),
-      mi.length ? [{ title: 'Minor findings', html: list(win, 'minor', mi) }] : []));
+      mi.length ? [{ title: 'Minor findings', html: list(win, 'minor', mi, function (x) { return NEEDS.level(x, 'raise', true); }) }] : []));
     secs = secs.concat(both(win, id, 'led to'));
-    return assemble(id, opening(d.text), box, secs);
+    return assemble(id, opening(d.text) + NEEDS.acts(id, UI), box, secs);
   }
 
-  /* ---------- a decision ---------- */
+  /* ---------- a decision: its options with their Choose (CONTENT.optionsHTML with UI.needs) ---------- */
   function answerOf(id) { return DB.eventsOf(id).filter(function (e) { return e.verb === 'answered'; }).pop() || null; }
   function decision(id, win) {
     var p = DB.work(id), d = p.data || {}, ans = p.state !== 'open' ? answerOf(id) : null, lines = str(d.ask).split('\n');
@@ -249,12 +254,13 @@ var WPAGES = (function () {
     return assemble(id, plain(first).trim() && plain(first).trim() !== plain(p.name).trim() ? opening(first) : '', box, secs);
   }
 
-  /* ---------- a report: its own parts as the pane draws them ---------- */
+  /* ---------- a report: its own parts (PANE.reportParts), Lower on its major bullets, Save as a page ---------- */
   function report(id) {
     var sid = PANE.sessionOfReport(id), rep = DB.eventsOf(id).filter(function (e) { return e.verb === 'reported'; }).pop();
     var box = infobox('Report', [pkgRow(id), sid && DB.row(sid) ? ['Written by', who(sid)] : null, ['Last reported', rep ? esc(C.when(rep.at)) : 'not yet'], tagsRow(id)]);
     var own = PANE.reportParts(id, UI), same = plain(str(DB.data(id).headline) || DB.name(id)).trim() === plain(DB.name(id)).trim();
-    return { html: box + '<div class="card wrep">' + (same ? '' : own.headline) + own.context + own.text + own.figures + own.body + own.updates + '</div>', sections: 0 };   // its headline is its title
+    var save = sid && DB.worker(sid) ? '<div class="acts wsave"><button type="button" class="act" data-a="wk-save" data-x="' + esc(id) + '">Save as a page</button></div>' + PANE.saveNote(id) : '';   // a session's report, as one file
+    return { html: box + '<div class="card wrep">' + (same ? '' : own.headline) + own.context + own.text + own.figures + own.body + own.updates + save + '</div>', sections: 0 };   // its headline is its title
   }
 
   /* ---------- the project, a package ---------- */
@@ -276,7 +282,9 @@ var WPAGES = (function () {
       return '<div class="wq"><h3>' + link(x) + ' ' + q(esc(DB.state(x))) + '</h3>' + (qma.length ? qma.map(inPlace).join('') : lack('No major findings.')) +
         (qmi.length ? '<p class="q">' + esc(qmi.length + (qmi.length === 1 ? ' minor finding' : ' minor findings')) + '</p>' : '') + '</div>';
     }, '', '') : ''));
-    secs.push(sec('Needs you', open.length ? list(win, 'open', open) : ''));
+    secs.push(sec('Needs you', open.length ? windowed(win, 'open', open, function (x) {
+      return '<div class="inplace wdec"><div class="iph">' + link(x) + '</div><div class="card wopts">' + C.optionsHTML(x, UI) + '</div></div>';
+    }, '', '') : ''));
     secs.push(sec('Decisions made', done.length ? windowed(win, 'done', done, function (x) {
       var dd = DB.data(x), os = Array.isArray(dd.options) ? dd.options : [], c = (Array.isArray(dd.chosen) ? dd.chosen : []).map(function (n) { return os[n - 1]; }).filter(Boolean);
       return '<li>' + link(x) + '<div class="dmade"><span class="lbl">Chosen:</span> ' + (c.length ? c.map(function (o) { return C.names(esc(str(o.text)), false, UI); }).join('; ') : '<span class="lack">not recorded</span>') + '</div></li>';

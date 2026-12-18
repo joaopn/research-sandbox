@@ -1,6 +1,7 @@
 /* graph.css: the Graph tab (graph.js): its controls, the badges of the kinds, the Key, the drawing area (a canvas:
    dragged and zoomed, it never scrolls) and the drawing (boxes by shape and kind, their marks, the links, the outline
-   and the dot of what needs the user), the row over a second drawing, and the pane's reading column. The kinds'
+   and the dot of what needs the user, the "+N" / "–" mark that opens and closes a box), and the pane's column (the
+   doors' lists). The kinds'
    colours are the mock's: each look a fill, a stroke and an edge, light and dark. */
 .gpane{display:flex;flex-direction:column;height:100%;padding:7px 10px 6px;min-height:0}
 .glvl{display:flex;flex-wrap:wrap;gap:5px 8px;align-items:center;flex:none;margin-bottom:5px;position:relative}
@@ -11,10 +12,6 @@
 .glvl .gzm .dens button{padding:1px 8px}
 /* narrower gaps and buttons than elsewhere: the controls hold one row at 1280 px */
 .glvl{column-gap:5px}.glvl button,.glvl .gdir button,.glvl .gzm .dens button{padding:1px 4px}
-/* the second drawing's row: "Back to the tree", its label (cut to the room left), the zoom */
-.glvl.gownr{flex-wrap:nowrap}
-.glvl .gown{flex:1 1 auto;min-width:0;color:var(--mute);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.glvl.gownr>button{flex:none}
 .dens{display:inline-flex}
 .dens button{border-radius:0;margin-left:-1px}
 .dens button:first-child{border-radius:4px 0 0 4px;margin-left:0}
@@ -100,10 +97,13 @@
 .gr .gn2{font-size:11px}
 .gr .bdg rect{fill:var(--card);stroke:var(--line2)}
 .gr .bdg text{fill:var(--mute);font-size:10px}
+.gr .bdg:hover rect,.gr .bdg:focus-visible rect{stroke:var(--acc);fill:var(--accbg)}
+.gr .bdg:hover text,.gr .bdg:focus-visible text{fill:var(--acc)}
+.gr .bdg:focus{outline:none}
 .gr .ga rect{fill:var(--kf,var(--card));stroke:none}
 .gr .ga text{fill:var(--faint);font-size:11px}
 .gr .ga:hover text{fill:var(--acc)}
-/* the pane's reading column (the mock's padding; wider type from 1700 px, where the pane is 620 px) */
+/* the pane's column, where the doors' lists are read (the mock's padding; wider type from 1700 px, where the pane is
+   620 px) */
 .pane .read{padding:16px 22px 60px}
-.pane a.rn{display:block}
 @container page (min-width:1700px){ .pane .read{padding:22px 34px 60px} .pane .card{font-size:15px} }

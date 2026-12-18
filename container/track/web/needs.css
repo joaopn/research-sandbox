@@ -1,36 +1,11 @@
-/* needs.css: "Needs you" (needs.js): a decision drawn in the Graph's area (drawn with the tree's own boxes and links,
-   graph.css), the decision in the pane beside it, the lists of the bar's doors, a decision as one line in a report
-   or a package's card, and the buttons that change the record (Raise, Lower, Close and Drop with their line of why,
-   Take a backup in the left column). The mock's styles, but for the option under the pointer, marked in the pane where every option
-   is written out. */
-/* ---------- the drawing ---------- */
-.gr.fv .fcap{font-size:10.5px;fill:var(--mute);letter-spacing:.02em}
-.gr.fv .frec{font-size:10px;fill:var(--mute);font-style:italic}
-.gr.fv .fbr{cursor:pointer}
-.gr.fv .fbr .hit{fill:var(--acc);fill-opacity:0;stroke:none}
-.gr.fv .fbr:hover .hit{fill-opacity:.05}
-.gr.fv .fbr.on .hit{fill-opacity:.09}
-.gr.fv .fbr:hover .ge,.gr.fv .fbr.on .ge{stroke:var(--acc);stroke-width:1.5}
-.gr.fv .fbr.dim .frec{opacity:.45}
-.gr.fv .fbr.dim .gb{opacity:.5}
-.gr.fv .fbr.dim:hover .gb{opacity:1}
-/* ---------- a decision in the pane ---------- */
-.dec .chz{color:var(--ink);font-size:14px;margin:2px 0 10px}
-.dec .chz .mk{color:var(--acc)}
-.dec>.doors{margin:8px 0 12px}
-.card.dec .od{border-left-color:var(--line2);background:none;padding:2px 0 2px 12px;margin:10px 0 14px}
-.card.dec .od.chosen{border-left-color:var(--acc)}
-.card.dec .od.on{border-left-color:var(--acc);background:var(--panel);border-radius:0 6px 6px 0;padding:7px 12px 9px}
+/* needs.css: "Needs you" and "Waiting" (needs.js): the lists of the bar's doors, read in the Graph's pane, and the
+   buttons that change the record (Choose under a decision's options, Raise, Lower, Close and Drop with their line of
+   why, on the Wiki's pages; Take a backup in the left column). The mock's styles. */
+/* ---------- Choose, under an option of an open decision ---------- */
 .card .od .pick{display:block;max-width:100%;margin:8px 0 0;border-color:var(--need);color:var(--need);font-weight:600;font-size:13px;padding:2px 12px;text-align:left;white-space:normal;background:var(--card)}
 .card .od .pick:hover{background:var(--needbg)}
 .card .od .pick:disabled{opacity:.5;cursor:default}
 .card .od .rtag .mk{color:var(--acc)}
-.fback{display:block;font-size:12.5px;margin:-4px 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* ---------- a decision as one line (a report's section, a package's card) ---------- */
-.rep .needs h3,.card .needs h3{color:var(--need)}
-.dln{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;padding:2px 0}
-.dln .dn{font-weight:650;color:var(--ink)}
-.dln .door{font-size:13px}
 /* ---------- the doors' lists ---------- */
 .nds h2,.wts h2{margin-bottom:10px}
 .nds .ndw{margin:0 -12px;border-top:1px solid var(--line)}

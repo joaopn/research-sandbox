@@ -1,7 +1,7 @@
 /* base.css: the house style of the Research page: its colours (light and dark), its type, links, buttons and
    code, the fold of a long text (CONTENT.foldText) and a text's markdown (CONTENT.para: its headings, lists, code and
    tables, a figure a report's body places, each of class md; a text with no markdown draws nothing of it); what every view shares: the marks, the filter's chips,
-   facets and calendar of days, and the card of a piece (CONTENT.card). The page's layout is in shell.css; a view brings its own
+   facets and calendar of days, and a card (the Wiki's report and options, the doors' lists). The page's layout is in shell.css; a view brings its own
    style sheet. */
 :root{
   --bg:#fbfbfa; --panel:#f3f3f1; --line:#deded9; --line2:#c9c9c3; --ink:#1d1f22; --mute:#6a6d72; --faint:#9a9da2;
@@ -85,7 +85,7 @@ table.md .ar{text-align:right}
 .views .vw{border:1px solid var(--line2);border-radius:10px;padding:0 8px;font-size:12px;color:var(--ink);background:var(--card)}
 .views .vw:hover{border-color:var(--acc)}
 .views .vw.on{background:var(--accbg);border-color:var(--acc);color:var(--acc)}
-/* ---------- the card of a piece or a worker (CONTENT.card): what an opened line or row reads ---------- */
+/* ---------- a card: the Wiki's report and a decision's options, the doors' lists ---------- */
 .card{font-size:14px;line-height:1.55;overflow-wrap:break-word;color:var(--ink)}
 .card p{margin:0 0 9px;white-space:pre-wrap}
 .card>.quiet{margin-bottom:8px}

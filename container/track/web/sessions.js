@@ -23,7 +23,9 @@
    call on its own line: while it is off, each run of shell calls (with their outputs) is one quiet "bash (n)" line.
    Turning one on or off keeps the entry being read where it was on the screen.
 
-   Addresses: #sessions (the list), #sessions/<session> (its record), #sessions/<session>/<helper> (a helper's).
+   Addresses: #sessions (the list), #sessions/<session> (its record), #sessions/<session>/<helper> (a helper's): where
+   a session's and a helper's name leads from every other view (CONTENT.placeOf). keep() and restore() hand the list's
+   filter and its unfolded last messages to the page's history.
    A record is read and drawn by RECORD (record.js), in this tab's place ('sessions'): its checkboxes and folds are
    this tab's own, and the answers it reads are shared with the Graph's box of a helper's full chat. It is asked for
    when it is opened and again while it is open when its worker's row changed (RECORD.read); what is shown is redrawn
@@ -112,6 +114,8 @@
       RECORD.read(id, opened);
       return { main: RECORD.html('sessions', id, s), side: side(), steps: steps };
     },
+    keep: function () { return { states: UI.states.slice(), lm: JSON.parse(JSON.stringify(UI.lm)) }; },
+    restore: function (k) { UI.states = k.states.slice(); UI.lm = JSON.parse(JSON.stringify(k.lm)); },
     act: function (a, x, el) {
       if (a === 's-go') { location.hash = '#sessions/' + x; return false; }
       // the filter, changed while a record is open, shows the list it filters
