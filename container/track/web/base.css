@@ -5,7 +5,7 @@
    style sheet. */
 :root{
   --bg:#fbfbfa; --panel:#f3f3f1; --line:#deded9; --line2:#c9c9c3; --ink:#1d1f22; --mute:#6a6d72; --faint:#9a9da2;
-  --acc:#2f62c9; --accbg:#e8effc; --need:#b65c00; --needbg:#fdf0e1; --obj:#7d3cb5; --objbg:#f2eafa;
+  --acc:#2f62c9; --accbg:#e8effc; --need:#b65c00; --needbg:#fdf0e1; --obj:#7d3cb5; --objbg:#f2eafa; --ok:#14866d; --okbg:#e3f4ee;
   --card:#ffffff; --shadow:0 6px 24px rgba(0,0,0,.14);
   /* the Timeline's groups: findings and their checks, decisions, questions, recorded, links and tags, the rest */
   --g-find:#6f8fb0; --g-dec:#c19a9e; --g-qst:#a18cc6; --g-rec:#a2a6ab; --g-lnk:#c4b08a; --g-oth:#d3d6da;
@@ -13,7 +13,7 @@
 }
 @media (prefers-color-scheme: dark){
   :root{ --bg:#17181a; --panel:#1e2023; --line:#2f3236; --line2:#3c4045; --ink:#e4e5e7; --mute:#a0a4aa; --faint:#71757b;
-    --acc:#7ea6f2; --accbg:#1f2b42; --need:#f0a54a; --needbg:#3a2a16; --obj:#c79af0; --objbg:#30223f; --card:#222428; --shadow:0 6px 24px rgba(0,0,0,.5);
+    --acc:#7ea6f2; --accbg:#1f2b42; --need:#f0a54a; --needbg:#3a2a16; --obj:#c79af0; --objbg:#30223f; --ok:#4fc39c; --okbg:#173a30; --card:#222428; --shadow:0 6px 24px rgba(0,0,0,.5);
     --g-find:#5d7ea0; --g-dec:#9d7b80; --g-qst:#8571aa; --g-rec:#7d8288; --g-lnk:#a08f6d; --g-oth:#4a5058; }
 }
 *{box-sizing:border-box}
@@ -50,6 +50,20 @@ table.md th{background:var(--panel);font-weight:650}
 table.md .ac{text-align:center}
 table.md .ar{text-align:right}
 .mdfig{margin:6px 0 10px}
+.md.tcap{font-size:12px;color:var(--mute);margin:-4px 0 10px}
+.fnum,.tnum{color:var(--ink)}
+/* a figure a text places (CONTENT.figure): at the width of the text it stands in, its caption under it */
+.mdfig .fig{margin:0;max-width:46em}
+.mdfig .fig img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:4px;background:#ffffff}
+.mdfig .fig figcaption{font-size:12px;color:var(--mute);margin-top:4px}
+.mdfig a.figl{display:block}
+/* a badge (CONTENT.badge): a mark after a sentence, a small pill coloured by what it says */
+.bdg{display:inline-block;font-size:11px;line-height:16px;white-space:nowrap;border-radius:8px;padding:0 6px;margin:0 1px;vertical-align:1px;color:var(--mute);background:var(--panel);text-decoration:none!important}
+.bdg .mk{margin-right:3px;color:inherit}
+.b-ok{color:var(--ok);background:var(--okbg)}
+.b-obj{color:var(--obj);background:var(--objbg);font-weight:600}
+.b-open{color:var(--need);background:var(--needbg)}
+.b-unk{background:none;border:1px dashed var(--line2);line-height:14px}
 /* ---------- the marks: one drawing per state, in a line of text (CONTENT.mark) ---------- */
 .m-fill{fill:currentColor;stroke:none}
 .m-ring{fill:none;stroke:currentColor;stroke-width:1.4}

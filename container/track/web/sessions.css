@@ -24,6 +24,9 @@
 .sl .lm.open .lmt{display:block;-webkit-line-clamp:none}
 .sl .lm .act{margin-left:0;padding-left:0;font-size:12px}
 .sl .sop .act{margin-left:0;white-space:nowrap}
+/* a session's report, beside its Open session */
+.srep{white-space:nowrap;font-size:12.5px}
+.sl .sop .srep{margin-right:10px}
 .sl.running .snm a::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--acc);margin-right:6px;vertical-align:1px}
 /* the left column's filter */
 .sside .sfacet{margin:2px 0 12px}

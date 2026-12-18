@@ -1,12 +1,11 @@
-/* pane.js: a report's own parts as the Wiki draws them, and a session's report saved as one page (PANE). Until the
-   Wiki became the only place a piece is read, this file also drew the Graph's pane; what is left is what the Wiki's
-   article of a report and of a finding, and the saved page, draw.
+/* pane.js: a session's report saved as one page, and a piece's figures as the Wiki draws them (PANE). Until the Wiki
+   became the only place a piece is read, this file also drew the Graph's pane; the Wiki's pages are wikipages.js's.
 
    A session's report, as the saved page draws it: the quiet line (package, kind, state, day); "Waiting in the
-   terminal" with its last message while it waits; the headline; the context; the report's body (its markdown, a figure
-   placed where an image line names one the report or a bullet shows: CONTENT.reportBody); the report's own figures
-   the body does not place; a planning session's packages, each with its current report's headline; the bullets under
-   their questions (statement, standing, figures); "Not settled"; the questions it raised; the report's update lines
+   terminal" with its last message while it waits; the headline; the context; the report's body (its markdown and the
+   page's syntax, its headings the page's, a figure placed where an image line names one: CONTENT.reportBody); the
+   report's own figures the body does not place; a planning session's packages, each with its current report's
+   headline; the bullets under their questions (statement, badge, figures); "Not settled"; the questions it raised; the report's update lines
    (CONTENT.updateHTML, from their events); "Left with the session" (its minor findings) and its helpers.
 
    The reads: a session's reports are the reports whose `recorded` event is of that session; of them, "its report" is
@@ -19,16 +18,15 @@
    the report as drawn with every fold open and no action or link of the page in it, its own small stylesheet, no
    script; each figure an image element whose address is a data address of its bytes (figs: {<hash>: {media, b64}},
    read beforehand through the figure read), a figure whose media type is not an image named in words. Every text is
-   escaped, its markdown drawn as on the Wiki (headings, bold, italic, code, lists, tables; not links, images but
-   those the report's body places, or HTML: CONTENT.para). PANE.fileName(rid) names the file. PANE.save(rid) reads the
-   figures (the report's own and its bullets', which hold every figure its body can place; not those the record says are no
-   image), makes the page and hands it to the browser's download; a figure that cannot be read saves nothing, and
+   escaped, its markdown and the page's syntax drawn as on the Wiki (CONTENT.para: a link to a piece is its words, a
+   mark its badge, a link to a section a plain link to that heading of the file), figures and tables numbered
+   (CONTENT.finishPage). PANE.fileName(rid) names the file. PANE.save(rid) finds the figures the page draws (figuresOf:
+   the page drawn once with nothing read; not those the record says are no image), reads them, makes the page and
+   hands it to the browser's download; a figure that cannot be read saves nothing, and
    PANE.saveNote(rid) says so under the button; a report no longer in the record is said in the status line.
    chainOf(id) is the Graph's path line's chain: what holds a thing, top first, and the thing.
-   For the Wiki's article of a report and of a finding: reportParts(rid, ui), a report's own parts ({headline, context,
-   text, figures, body, updates}: text is its markdown body, figures its own figures that text does not place, body
-   its bullets and what is not settled; no part of the session's), with ui.needs (the Wiki's) each major bullet's
-   Lower (needs.js level); figure(f, ui), a piece's figures, in the order they were added; figureCount(f), how many. */
+   For the Wiki: figure(f, ui), a piece's figures at reading width, in the order they were added (CONTENT.figure);
+   figureRows(f), their rows. */
 var PANE = (function () {
   'use strict';
   var esc = CONTENT.esc, plain = CONTENT.plain, cap = CONTENT.cap, mark = CONTENT.mark, markOf = CONTENT.markOf;
@@ -70,31 +68,20 @@ var PANE = (function () {
   function planned(sid) { return DB.madeBy(sid, 'scope').filter(function (p) { return DB.work(p).kind === 'package'; }); }
 
   /* ---------- the output: on the Wiki (links, texts whole) or on a saved page (plain, all open) ---------- */
-  /* o = {ui, page, figs}: ui is the place; page: a saved page (ui.page is set: CONTENT draws folds open, names plain) */
+  /* o = {ui, page}: ui is the place; page: a saved page (ui.page is set: CONTENT draws folds open, names plain; ui.figs
+     the figures' bytes, or ui.want while the saving finds which it must read) */
   function nm(id, o, cls, text) { return CONTENT.go(id, o.ui, esc(text === undefined ? plain(DB.name(id)) : text), cls); }
   function ln(id, o, extra) { return '<div class="ln">' + mark(markOf(id)) + nm(id, o) + (extra || '') + '</div>'; }
   function txt(t, o, k, cls) { return CONTENT.text(t, o.ui, k, cls); }
   function fold(o, k, label, n, body) {   // a list with its title, open (a saved page has no script to open one)
     return '<section class="fd on"><h3 class="fdt">' + esc(label) + (n === null ? '' : ' · ' + n) + '</h3><div class="fdb">' + body() + '</div></section>';
   }
-  var IMAGE = /^image\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;   // a media type of an image (type/subtype, as the service sends one)
-  function notImage(name, cp, media) { return '<p class="nofig">Figure: ' + esc(name) + cp + ' (a file of type ' + esc(media) + ', not an image: it is not shown here)</p>'; }
   /* a piece's figures that hold bytes, in the order they were added */
   function figureRows(f) { return DB.figures(f).map(function (fg) { return DB.work(fg); }).filter(function (fr) { return fr && fr.blob_hash; }); }
   function figureHTML(f, o) { return figureRows(f).map(function (fr) { return oneFigure(fr, o); }).join(''); }   // every figure of a piece, in order
-  /* a figure: an image element, its address the figure read (a data address on a saved page); cap, a caption a
-     report's body wrote for it where it places it, said instead of its own name and caption */
-  function oneFigure(fr, o, cap) {
-    var name = plain(fr.name), cp = fr.data && fr.data.caption && plain(fr.data.caption) !== name ? ' · ' + esc(plain(fr.data.caption)) : '';
-    var said = cap ? esc(cap) : esc(name) + cp;   // what its caption says
-    var mt = fr.data && typeof fr.data.media_type === 'string' ? fr.data.media_type : '';
-    if (mt && !IMAGE.test(mt)) return notImage(name, cp, mt);   // a file the record says is no image: named, on the Wiki and on a saved page (it is not read)
-    if (!o.page) return '<figure class="fig fig-s"><img src="' + SHELL.figureSrc(fr.blob_hash) + '" alt="' + esc(name) + '" loading="lazy"><figcaption>' + said + '</figcaption></figure>';
-    var b = o.figs[fr.blob_hash];
-    if (!b) throw new Error('the figure "' + name + '" was not read');
-    if (!IMAGE.test(b.media)) return notImage(name, cp, b.media);
-    return '<figure class="fig"><img src="' + esc('data:' + b.media + ';base64,' + b.b64) + '" alt="' + esc(name) + '"><figcaption>' + said + '</figcaption></figure>';
-  }
+  /* a figure at reading width, numbered on its page (CONTENT.figure: on a saved page its bytes from o.ui.figs); cap, a
+     caption a text wrote for it where it places it, said instead of its own name and caption */
+  function oneFigure(fr, o, cap) { return CONTENT.figure(fr, o.ui, cap); }
   function byQuestion(fs) { var order = [], by = {}; fs.forEach(function (f) { var q = DB.questionOf(f) || ''; if (!by[q]) { by[q] = []; order.push(q); } by[q].push(f); }); return { order: order, by: by }; }
   function quietLine(sid, scope, o) {
     var w = DB.worker(sid), bits = [];
@@ -110,7 +97,7 @@ var PANE = (function () {
   }
   var SAVE = {};   // a report whose saving failed: what to say under its button
   function bulletHTML(f, o) {
-    return '<li><div class="stm">' + txt(DB.data(f).statement || DB.name(f), o, 'stm:' + f) + '</div> <span class="bm">' + CONTENT.go(f, o.ui, CONTENT.standingHTML(f), 'sd') + level(f, o, 'lower') + '</span>' + figureHTML(f, o) + '</li>';
+    return '<li><div class="stm">' + txt(DB.data(f).statement || DB.name(f), o, 'stm:' + f) + '</div> <span class="bm">' + CONTENT.badge(f, o.ui) + level(f, o, 'lower') + '</span>' + figureHTML(f, o) + '</li>';
   }
   /* a finding's Raise or Lower (which: the one this place offers), with the Wiki's ui.needs only (needs.js) */
   function level(f, o, which) { return o.ui && o.ui.needs && !o.page ? o.ui.needs.level(f, which, true) : ''; }
@@ -187,7 +174,7 @@ var PANE = (function () {
     'h1{font-size:23px;line-height:1.3;margin:10px 0 12px}h2{font-size:19px;margin:6px 0}' +
     'h3{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#5e6166;margin:20px 0 6px}' +
     '.rq h3{font-size:15px;text-transform:none;letter-spacing:0;color:#1d1f22}' +
-    'p{margin:0 0 10px;white-space:pre-wrap}.lead{font-size:16px}' +
+    'p{margin:0 0 10px;white-space:pre-wrap}.lead{font-size:16px}.bm .bdg{margin-left:4px}' +
     'ul{margin:2px 0 6px;padding-left:20px}li{margin:0 0 12px}.bm{font-size:13px;color:#5e6166;white-space:nowrap}' +
     '.stm,.stm p{display:inline;margin:0}.stm p+p{display:block;margin-top:6px}' +
     '.st-objected{color:#7d3cb5}.mk{vertical-align:-1px;margin-right:4px}' +
@@ -204,13 +191,18 @@ var PANE = (function () {
     'pre.md{margin:0 0 10px;padding:8px 11px;background:#f3f3f1;border:1px solid #deded9;border-radius:5px;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}pre.md code{font:inherit}' +
     '.md.tbl{overflow-x:auto;margin:0 0 10px}table.md{border-collapse:collapse;font-size:14px}table.md th,table.md td{border:1px solid #c9c9c3;padding:3px 9px;text-align:left;vertical-align:top}table.md th{background:#f3f3f1;font-weight:650}table.md .ac{text-align:center}table.md .ar{text-align:right}' +
     '.mdfig{margin:8px 0 12px}' +
+    'h2.md{font-size:19px;margin:18px 0 6px}h3.md{font-size:16px;text-transform:none;letter-spacing:0;color:#1d1f22;margin:14px 0 4px}' +
+    '.fig img{width:100%;max-height:none;height:auto}.fnum,.tnum{color:#1d1f22}.md.tcap{font-size:13px;color:#5e6166;margin:-4px 0 12px}' +
+    '.bdg{display:inline-block;font-size:11.5px;line-height:17px;white-space:nowrap;border-radius:9px;padding:0 7px;margin:0 1px;vertical-align:1px;color:#5e6166;background:#eeeeeb}' +
+    '.bdg .mk{margin-right:3px}.b-ok{color:#14866d;background:#e3f4ee}.b-obj{color:#b32424;background:#fbe7e7;font-weight:600}.b-unk{background:none;border:1px dashed #c9c9c3;line-height:15px}' +
+    '.b-open{color:#a35200;background:#fdf0e1}' +
     '@media print{main{max-width:none;padding:0}a{color:inherit}}';
   function page(rid, figs) {
     var sid = sessionOfReport(rid);
     if (!DB.work(rid) || !DB.worker(sid)) throw new Error('no report of a session to save');
-    var o = { ui: { page: true, key: 'page:' + rid }, page: true, figs: figs || {} }, title = plain(DB.data(rid).headline || DB.name(rid));
+    var o = { ui: { page: true, key: 'page:' + rid, figs: figs || {} }, page: true }, title = plain(DB.data(rid).headline || DB.name(rid));
     return '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
-      '<title>' + esc(title) + '</title>\n<style>' + PAGE_CSS + '</style>\n</head>\n<body>\n<main>\n' + reportHTML(sid, rid, o) +
+      '<title>' + esc(title) + '</title>\n<style>' + PAGE_CSS + '</style>\n</head>\n<body>\n<main>\n' + CONTENT.finishPage(reportHTML(sid, rid, o), null) +
       '\n<p class="saved">Saved from the Research tab, ' + esc(CONTENT.dayLong(new Date())) + '.</p>\n</main>\n</body>\n</html>\n';
   }
   /* the file's name: the package's (or the project's) name and the day of the report's latest `reported` event,
@@ -221,16 +213,12 @@ var PANE = (function () {
     var stem = (nmx + ' ' + CONTENT.dayKey(ev ? ev.at : DB.when(rid))).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
     return stem + '.html';
   }
-  /* the figures of a report and of its bullets (every figure its body can place, CONTENT.bodyFigures): {hash: name} */
+  /* the figures the saved page draws: the page drawn once with nothing read, each figure noting its hash (a file the
+     record says is no image is named in words, not read): {hash: name} */
   function figuresOf(rid) {
-    var out = {};
-    [rid].concat(bullets(rid)).forEach(function (f) {
-      figureRows(f).forEach(function (fr) {
-        var mt = fr.data && typeof fr.data.media_type === 'string' ? fr.data.media_type : '';
-        if (!(mt && !IMAGE.test(mt))) out[fr.blob_hash] = plain(fr.name);   // a file the record says is no image is named in words, not read
-      });
-    });
-    return out;
+    var sid = sessionOfReport(rid), want = {};
+    if (DB.work(rid) && DB.worker(sid)) reportHTML(sid, rid, { ui: { page: true, key: 'page:' + rid, want: want }, page: true });
+    return want;
   }
   /* bytes as base64, in slices: String.fromCharCode.apply passes every byte of a slice as one argument of one call,
      and the engine limits the number of arguments of a call (about 65,000 in some, a stack overflow past it), so a
@@ -273,8 +261,7 @@ var PANE = (function () {
   function saveNote(rid) { return SAVE[rid] ? '<p class="say">' + esc(SAVE[rid]) + '</p>' : ''; }
 
   return { chainOf: chainOf, page: page, fileName: fileName, save: save, saveNote: saveNote,
-    reportParts: function (rid, ui) { return ownParts(rid, { ui: ui }); }, figure: function (f, ui) { return figureHTML(f, { ui: ui }); },
-    figureCount: function (f) { return figureRows(f).length; },
+    figure: function (f, ui) { return figureHTML(f, { ui: ui }); }, figureRows: figureRows,
     reportsOf: reportsOf, reportOf: reportOf, currentReport: currentReport, sessionOfReport: sessionOfReport, bullets: bullets,
     raisedQuestions: raisedQuestions, leftWith: leftWith };
 })();

@@ -7,14 +7,15 @@
    The list: one line per session: what it was asked (the first line of its brief; a session that was asked nothing
    yet is named by its runtime and when it started, one the import rebuilt from a journal by its kind and its dates,
    saying so: RECORD.label), its runtime, when it ran, its state, its last message (two
-   lines at most; a longer one unfolds in place) and its Open session button (SHELL.openButton, its press
+   lines at most; a longer one unfolds in place), the link to the page of the report it wrote last (reportLink; also
+   while the project is stopped) and its Open session button (SHELL.openButton, its press
    SHELL.openSession: the session shown in the project's terminal). The left column filters it by state; none ticked is
    all.
    The filter stays in the left column while a record is open; changing it there shows the list.
 
    A record: a head that stays in view while the record scrolls (what it was asked; for a helper, the session that
    started it; the runtime; when it ran; its state; for a session the button that copies the command resuming it in
-   the project's terminal, or the sentence why there is none, and its Open session button; the four checkboxes), then
+   the project's terminal, or the sentence why there is none, the link to its report's page and its Open session button; the four checkboxes), then
    the entries in order:
    what the user (for a helper: its session) said, what the agent said, each tool call on one line that opens to its
    input, and a helper where the session started it, which leads to the helper's own record. The checkboxes "Tool
@@ -80,8 +81,16 @@
         '<span class="q">' + esc(DB.runtimeName(s)) + '</span><span class="q">' + esc(ran(w)) + '</span>' + stateHTML(w) +
         '<span class="lm' + (open ? ' open' : '') + '">' + (lm ? '<span class="lmt">' + names(esc(lm)) + '</span>' : '<span class="none">nothing yet</span>') +
         (long ? '<button type="button" class="act quiet" data-a="s-lm" data-x="' + esc(s) + '" aria-expanded="' + open + '">' + (open ? 'Show less' : 'Show all') + '</button>' : '') + '</span>' +
-        '<span class="sop">' + SHELL.openButton(s, 's-open') + '</span></div>';
+        '<span class="sop">' + reportLink(s) + SHELL.openButton(s, 's-open') + '</span></div>';
     }).join('') + '</div>';
+  }
+
+  /* A session's report, beside its Open session: a link to the page of the report it wrote last (PANE.reportOf), with
+     its card on pointing; '' when it wrote none. In a row of the list (which opens the session on a click) the link
+     acts itself (s-rep <report>). Not a button that changes anything: shown while the project is stopped too. */
+  function reportLink(s) {
+    var r = PANE.reportOf(s), to = r ? CONTENT.placeOf(r) : '';
+    return to ? '<a class="srep" href="#' + esc(to) + '" data-a="s-rep" data-x="' + esc(to) + '" data-peek="' + esc(r) + '">Read its report</a>' : '';
   }
 
   /* ---------- copying the resume command ---------- */
@@ -118,6 +127,7 @@
     restore: function (k) { UI.states = k.states.slice(); UI.lm = JSON.parse(JSON.stringify(k.lm)); },
     act: function (a, x, el) {
       if (a === 's-go') { location.hash = '#sessions/' + x; return false; }
+      if (a === 's-rep') { location.hash = '#' + x; return false; }   // a session's report, from its row
       // the filter, changed while a record is open, shows the list it filters
       if (a === 's-state') { var i = UI.states.indexOf(x); if (i >= 0) UI.states.splice(i, 1); else UI.states.push(x); return toList(); }
       if (a === 's-clear') { UI.states = []; return toList(); }

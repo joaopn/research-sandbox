@@ -36,7 +36,8 @@
    its run's line.
 
    Every text that comes from a record (what was said, a tool's input and output, the runtime's entries) is put in the
-   page through CONTENT.esc, as text: a link in it is not made a link, markup in it is not markup. A handle in what the
+   page through CONTENT.esc, as text, its markdown and the page's own syntax drawn where a person or an agent wrote
+   (CONTENT.foldText: a link to a piece or a section, a mark, a placed figure; no other link). A handle in what the
    user, the session or the agent said, or in its thinking, is shown as its piece's name, a link to where the piece
    lives with its card on pointing (CONTENT.names with a ui: what the session recorded opens on its page); in a tool's
    call, its input, its output and the runtime's entries it is a quiet chip, and in a call's input, opened, and in the
@@ -121,8 +122,8 @@ var RECORD = (function () {
   function entryHTML(P, id, sid, e, i) {
     var helper = !isSession(id), li = function (cls, who, body) { return '<li class="e ' + cls + '" data-i="' + i + '"><div class="who">' + esc(who) + '</div><div class="eb">' + body + '</div></li>'; };
     var k = e.kind, key = id + ':' + i, ek = P.key + 'e' + key, ck = P.key + 'c' + key;   // a long text's fold, a call's
-    if (k === 'user') return li('e-user', helper ? 'Session' : 'You', names(CONTENT.foldText(e.text, P.ui, ek), false, LINKS));
-    if (k === 'agent') return li('e-agent', helper ? 'Helper' : 'Agent', names(CONTENT.foldText(e.text, P.ui, ek), false, LINKS));
+    if (k === 'user') return li('e-user', helper ? 'Session' : 'You', names(CONTENT.foldText(e.text, P.ui, ek, '', { ui: LINKS }), false, LINKS));
+    if (k === 'agent') return li('e-agent', helper ? 'Helper' : 'Agent', names(CONTENT.foldText(e.text, P.ui, ek, '', { ui: LINKS }), false, LINKS));
     if (k === 'call') {
       var open = CONTENT.isOpen(P.ui, ck);
       return li('e-call', e.tool || 'Tool', '<button type="button" class="cl" data-a="tog" data-x="' + esc(ck) + '" aria-expanded="' + open + '"><span class="tw" aria-hidden="true">' + (open ? '▾' : '▸') + '</span><code>' + names(esc(oneLine(e.short))) + '</code></button>' + (open ? '<pre class="cin">' + names(esc(inputText(e.input)), true) + '</pre>' : ''));
@@ -155,8 +156,10 @@ var RECORD = (function () {
     else bits.push('session');
     bits.push(esc(DB.runtimeName(id)), esc(ran(w)), stateHTML(w));
     h += '<div class="sq">' + bits.join(' · ') + '</div>';
+    var rep = helper ? '' : reportLink(id);   // the report it wrote, beside its Open session (shown while the record is read too)
+    if (!helper && !a && rep) h += '<div class="sres">' + rep + '</div>';
     if (!helper && a) {
-      var open = SHELL.openButton(id, 's-open');
+      var open = rep + SHELL.openButton(id, 's-open');
       if (a.resume) {
         var done = P.copied === id, failed = P.uncopied === id;
         h += '<div class="sres">' + open + '<button type="button" class="act cpy' + (done ? ' done' : '') + '" data-a="s-copy" data-x="' + esc(id) + '" aria-live="polite">' + (done ? 'Copied' : failed ? 'Could not copy: select the command by hand' : 'Copy resume command') + '</button><code class="cmd">' + esc(a.resume) + '</code></div>' +
@@ -169,6 +172,8 @@ var RECORD = (function () {
     if (a && a.entries.length) h += boxesHTML(P, a);
     return h + '</div>';
   }
+  /* a session's report: a link to the page of the report it wrote last, with its card on pointing ('' when none) */
+  function reportLink(id) { var r = PANE.reportOf(id), to = r ? CONTENT.placeOf(r) : ''; return to ? '<a class="srep" href="#' + esc(to) + '" data-peek="' + esc(r) + '">Read its report</a>' : ''; }
   /* the entries as the place's checkboxes show them: each shown entry, and, while "Bash commands" is off, each run of
      shell calls as one "bash (n)" line holding its first and last entry */
   function entriesHTML(P, id, sid, es) {

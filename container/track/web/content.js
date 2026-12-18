@@ -4,10 +4,29 @@
      day(time), hm(time)             a time of the record (UTC, as the service writes it) as the day ("8 Dec") and the
                                      hour ("14:03") where the browser is
      para(text, cls, opt)            text as paragraphs (a blank line parts two), its markdown drawn: headings, bold,
-                                     italic, code, code blocks, lists, tables; not links, images or HTML (below, "a
-                                     text's markdown"); cls is the paragraphs' class. opt.image(handle, caption), when
-                                     given (a report's body only: reportBody), places a figure where a line of its own
-                                     is the image ![caption](w12): the HTML it gives, or '' to leave the line as text
+                                     italic, code, code blocks, lists, tables with their captions, and the page's own
+                                     syntax: a link to a piece, a link to a section, a mark, a placed figure; not other
+                                     links or images, nor HTML (below, "a text's markdown"); cls is the paragraphs'
+                                     class. opt, all optional: ui, the place the text is drawn in (go's: a link leads
+                                     somewhere only with one, not on a saved page); heads 'page', a text whose own
+                                     headings are the page's (# and ## as h2, ### as h3, deeper as h4: a report's body);
+                                     image(handle, caption), asked first for a figure line (a report's body: reportBody),
+                                     the HTML it gives or '' for the drawing every text gets
+     figure(fileRow, ui, caption)    a figure at reading width with its caption (the one a text placing it wrote, else its
+                                     name and its own caption) and the mark the page numbers it by (finishPage); a click
+                                     opens the piece it belongs to. A file the record says is no image is named in one
+                                     quiet line (on the live page with its download). On a saved page (ui.page) its
+                                     image is a data address of the bytes in ui.figs ({<hash>: {media, b64}}); with
+                                     ui.want instead (the saving's first pass) it notes the hash it needs and draws nothing
+     badge(id, ui)                   the small badge a mark draws: a finding's standing (checked, objected, being checked,
+                                     not checked; minor for one not raised; withdrawn), a question's, a decision's or a
+                                     package's state, a check's outcome, any other piece's kind; a link to its piece
+                                     (go), with its card on pointing, wherever names are links
+     finishPage(html, at)            a whole page's last pass: its figures and its tables numbered in order ("Figure 1.",
+                                     "Table 1."), each heading given an id, and each link to a section made a link to the
+                                     heading of that title on the page (case and punctuation aside), or left as its
+                                     words when the page has none. at: the page's address (the Wiki: the link scrolls,
+                                     wk-sec <heading id>), or null (a saved page: a plain link to the heading's id)
      foldText(text, ui, key, cls, opt)  a long text: its first whole blocks and "Show all"; ui = {open: {key: true}} says which
                                      folds of a place are open. The button is data-a="tog" data-x="<key>": the view's
                                      act() turns ui.open[key] on or off and draws again. With ui.whole (the Wiki) or
@@ -46,9 +65,10 @@
      text(t, ui, k, cls, opt), key(ui, k)  a long text, folded in its place, its handles as names (opt as para's); a
                                      fold's key
      updateHTML(event)               a report's update line, drawn from its event
-     reportBody(rid, ui, k, cls, draw)  a report's body (data.body, markdown), folded in its place, an image line
-                                     ![caption](w12) drawn as draw(fileRow, caption) when w12 is a figure the report shows
-                                     or one of its bullets shows (bodyFigures); any other image stays text; '' with no body
+     reportBody(rid, ui, k, cls, draw)  a report's body (data.body, markdown), folded in its place, its own headings the
+                                     page's, without a first heading that only repeats its headline; an image line
+                                     ![caption](w12) naming a file that holds bytes drawn as draw(fileRow, caption) (the
+                                     caller notes which figures the body placed); '' with no body
      keptFile(id), fileLink(fileRow) the file a source keeps (its `keeps` link: a paper's PDF, a table), and the line that
                                      names a file: its name as a download of its bytes (api/figure/<hash>), its type and
                                      size; in an offline copy, which holds only image figures, its name and that it is
@@ -64,16 +84,20 @@ var CONTENT = (function () {
   function day(ts) { if (!ts) return ''; var d = new Date(ts); return d.getDate() + ' ' + MON[d.getMonth()]; }
   function hm(ts) { if (!ts) return ''; var d = new Date(ts); return two(d.getHours()) + ':' + two(d.getMinutes()); }
   function isOpen(ui, k) { return !!(ui && (ui.page || (ui.open && ui.open[k]))); }
-  function para(text, cls, opt) { return withImages(opt, function () { return blocksOf(String(text || '')).map(function (b) { return drawBlock(b, cls); }).join(''); }); }
-  /* fn() with opt.image as the resolver of an image line (IMG), put back after: no other text places a figure */
-  var IMG = null;
-  function withImages(opt, fn) { var was = IMG; IMG = opt && typeof opt.image === 'function' ? opt.image : null; try { return fn(); } finally { IMG = was; } }
+  function para(text, cls, opt) { return withCtx(opt, function () { return blocksOf(String(text || '')).map(function (b) { return drawBlock(b, cls); }).join(''); }); }
+  /* fn() with the text's place (CTX: opt.ui, opt.heads, opt.image) set for the drawing of its blocks, put back after */
+  var CTX = {};
+  function withCtx(opt, fn) {
+    var was = CTX; opt = opt || {};
+    CTX = { ui: opt.ui || null, heads: opt.heads || '', image: typeof opt.image === 'function' ? opt.image : null };
+    try { return fn(); } finally { CTX = was; }
+  }
   /* a long text: longer than about a screen it shows its first blocks (a single long paragraph: up to the end of a
      sentence) and "Show all"; the text itself is unchanged. A block is cut whole: a list with its nested items and its
      inner paragraphs, a code block, a table, a placed figure, a heading, a paragraph. */
   var FOLD_AT = 1500;   // characters: about a screen of a reading column at 1366 x 768 (some 30 lines of 50 characters)
   var KEEP = 600;       // characters shown while folded: the first blocks, about a third of a screen
-  function foldText(text, ui, key, cls, opt) { return withImages(opt, function () { return folded(String(text || ''), ui, key, cls, opt); }); }
+  function foldText(text, ui, key, cls, opt) { return withCtx(opt, function () { return folded(String(text || ''), ui, key, cls, opt); }); }
   function folded(text, ui, key, cls, opt) {
     if (text.length <= FOLD_AT || (ui && (ui.page || ui.whole))) return para(text, cls, opt);
     var open = isOpen(ui, key), btn = '<div class="tfold"><button type="button" class="act quiet" data-a="tog" data-x="' + esc(key) + '" aria-expanded="' + open + '">' + (open ? 'Show less' : 'Show all') + '</button></div>';
@@ -94,13 +118,23 @@ var CONTENT = (function () {
      *italic*, `code`, fenced code blocks (``` or ~~~), bullet (- or *) and numbered (1., 0., ...) lists nested by
      indentation, a list item holding further paragraphs, lists or code blocks indented under it, tables as GitHub
      writes them (a header row, a separator row of --- cells, :--: centred and --: at the right, then the body's rows
-     up to a blank line; a cell's \| is a | in it; a row short of cells is filled, a longer one cut to the header's).
-     In a report's body only (an image resolver given, IMG), a line that is nothing but ![caption](w12) is the figure
-     the resolver draws, when it draws one. Not drawn: links, images (anywhere else, or that the resolver does not
-     draw), rules, quotes, raw HTML: they stay as written (HTML escaped like all text). Every character is
-     escaped; the only tags are the drawing's own, each with the class md. Markup that does not close (a lone **, a
-     lone backtick, a fence without its closing fence) stays as written; inside code nothing else is drawn. A text with
-     no block of markdown keeps its paragraphs exactly as before markdown was drawn (split at blank lines, as written). */
+     up to a blank line; a cell's \| is a | in it; a row short of cells is filled, a longer one cut to the header's),
+     and its caption: the first line after it that is not blank, when it reads "Table: <caption>" (drawn under it,
+     numbered by finishPage).
+     The page's own syntax, for agents' texts, which name pieces by their handles (w12); no handle is ever shown:
+       [words](w12)   the words as a link to where the piece lives (go), with its card on pointing; plain words on a
+                      saved page, and where w12 names no piece
+       [words](#Title) the words as a link to the section of that title on the same page (finishPage: case and
+                      punctuation aside); plain words where the page has none, or nothing resolves it
+       [w12]          (not followed by a "(") the piece's badge (badge); dropped, with the spaces before it, where w12
+                      names no piece. Several in a row sit side by side.
+       ![caption](w12) on a line of its own: the figure (figure) when w12 is a file that holds bytes, else one quiet line
+                      with the caption; inside a line it reads as [caption](w12)
+     Not drawn: other links and images, rules, quotes, raw HTML: they stay as written (HTML escaped like all text).
+     Every character is escaped; the only tags are the drawing's own, each with the class md. Markup that does not
+     close (a lone **, a lone backtick, a fence without its closing fence) stays as written; inside code nothing else
+     is drawn. A text with no block of markdown keeps its paragraphs exactly as before markdown was drawn (split at
+     blank lines, as written). */
   var BLANK = /^[ \t]*$/;
   var HEAD = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
   var FENCE = /^( {0,3})(`{3,}(?=[^`]*$)|~{3,})/;
@@ -142,26 +176,33 @@ var CONTENT = (function () {
     if (head.length !== seps.length) return null;
     for (var k = 0; k < seps.length; k++) { var m = SEP_CELL.exec(seps[k]); if (!m) return null; align.push(m[1] && m[2] ? 'c' : m[2] ? 'r' : ''); }
     var rows = [], j = i + 2;
-    for (; j < ls.length && !BLANK.test(ls[j]) && !headOf(ls[j]) && !fenceAt(ls, j) && !ITEM.test(ls[j]) && !imageAt(ls[j]); j++) {
+    for (; j < ls.length && !BLANK.test(ls[j]) && !headOf(ls[j]) && !fenceAt(ls, j) && !ITEM.test(ls[j]) && !IMAGE_LINE.test(ls[j]) && !TABLE_CAP.test(ls[j]); j++) {
       var cs = cellsOf(ls[j]);
       rows.push(head.map(function (x, n) { return n < cs.length ? cs[n] : ''; }));
     }
-    return { end: j, head: head, align: align, rows: rows };
+    var k = j; while (k < ls.length && BLANK.test(ls[k])) k++;   // its caption: the next line that is not blank
+    var cap = k < ls.length ? TABLE_CAP.exec(ls[k]) : null;
+    return { end: cap ? k + 1 : j, head: head, align: align, rows: rows, cap: cap ? cap[1] : '' };
   }
-  /* a line that is a figure placed in a report's body: {html} when the resolver draws it, else null */
+  var TABLE_CAP = /^ {0,3}Table:[ \t]+(\S.*?)[ \t]*$/;
+  /* a line that is a placed figure: ![caption](w12) and nothing else */
   var IMAGE_LINE = /^ {0,3}!\[([^\]\n]*)\]\((w[0-9]+)\)[ \t]*$/;
-  function imageAt(l) {
-    if (!IMG) return null;
-    var m = IMAGE_LINE.exec(l), h = m ? IMG(m[2], m[1]) : '';
-    return h ? { html: h } : null;
+  /* what a figure line draws: what the text's own resolver gives (a report's body), else the figure the handle names,
+     else one quiet line with its caption */
+  function figureLine(h, cap) {
+    var own = CTX.image ? CTX.image(h, cap) : '';
+    if (own) return own;
+    var p = DB.byHandle(h);
+    if (p && p.type === 'file' && p.blob_hash) return figure(p, CTX.ui, cap);
+    return '<p class="nofig">A figure that cannot be shown here' + (cap.trim() ? ': ' + inline(cap) : '.') + '</p>';
   }
   /* a line that ends a paragraph without a blank line: a heading, a fence that closes, a bullet, a list numbered from
      1, a table's header row, a placed figure */
-  function interrupts(ls, i) { var m = ITEM.exec(ls[i]); return !!(headOf(ls[i]) || fenceAt(ls, i) || (m && (!m[3] || +m[3] === 1)) || tableAt(ls, i) || imageAt(ls[i])); }
+  function interrupts(ls, i) { var m = ITEM.exec(ls[i]); return !!(headOf(ls[i]) || fenceAt(ls, i) || (m && (!m[3] || +m[3] === 1)) || tableAt(ls, i) || IMAGE_LINE.test(ls[i])); }
   function span(ls, s, e) { var n = Math.max(0, e - s - 1); for (var k = s; k < e; k++) n += ls[k].length; return n; }
   function indentOf(l) { return /^ */.exec(l)[0].length; }
   /* the blocks of lines: {t: 'p', text} | {t: 'h', level, text} | {t: 'code', text} | {t: 'list', num, start, items:
-     [blocks]} | {t: 'table', head, align, rows} | {t: 'img', html}; n, each block's length in the text (the fold
+     [blocks]} | {t: 'table', head, align, rows, cap} | {t: 'img', html}; n, each block's length in the text (the fold
      counts it) */
   function blocks(ls) {
     var out = [], i = 0;
@@ -170,8 +211,8 @@ var CONTENT = (function () {
       if (BLANK.test(l)) { i++; continue; }
       if ((f = fenceAt(ls, i))) { out.push({ t: 'code', text: f.text, n: span(ls, i, f.end) }); i = f.end; continue; }
       if ((h = headOf(l))) { out.push({ t: 'h', level: h[1].length, text: h[2], n: l.length }); i++; continue; }
-      if ((tb = tableAt(ls, i))) { out.push({ t: 'table', head: tb.head, align: tb.align, rows: tb.rows, n: span(ls, i, tb.end) }); i = tb.end; continue; }
-      if ((im = imageAt(l))) { out.push({ t: 'img', html: im.html, n: l.length }); i++; continue; }
+      if ((tb = tableAt(ls, i))) { out.push({ t: 'table', head: tb.head, align: tb.align, rows: tb.rows, cap: tb.cap, n: span(ls, i, tb.end) }); i = tb.end; continue; }
+      if ((im = IMAGE_LINE.exec(l))) { out.push({ t: 'img', html: figureLine(im[2], im[1]), n: l.length }); i++; continue; }
       if (ITEM.test(l)) { var r = list(ls, i); out.push(r.b); i = r.end; continue; }
       for (i++; i < ls.length && !BLANK.test(ls[i]) && !interrupts(ls, i); i++) {}
       out.push({ t: 'p', text: ls.slice(s, i).map(function (x) { return x.replace(/^[ \t]+/, ''); }).join('\n'), n: span(ls, s, i) });
@@ -206,39 +247,62 @@ var CONTENT = (function () {
     if (bs.every(function (b) { return b.t === 'p'; })) return text.split(/\n{2,}/).filter(function (p) { return p.trim(); }).map(function (p) { return { t: 'p', text: p, n: p.length }; });
     return bs;
   }
+  /* a heading's element: smaller than the titles around a text (# as h4), or, in a text whose headings are the page's
+     (CTX.heads 'page': a report's body), the page's own sections (# and ## as h2, ### as h3, deeper as h4) */
+  function headLevel(n) { return CTX.heads === 'page' ? (n <= 2 ? 2 : n === 3 ? 3 : 4) : Math.min(6, n + 3); }
   function drawBlock(b, cls) {
     if (b.t === 'p') return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + inline(b.text) + '</p>';
-    if (b.t === 'h') { var hl = 'h' + Math.min(6, b.level + 3); return '<' + hl + ' class="md">' + inline(b.text, true) + '</' + hl + '>'; }
+    if (b.t === 'h') { var hl = 'h' + headLevel(b.level); return '<' + hl + ' class="md">' + inline(b.text, true) + '</' + hl + '>'; }
     if (b.t === 'code') return '<pre class="md"><code>' + esc(b.text) + '</code></pre>';
     if (b.t === 'img') return '<div class="md mdfig">' + b.html + '</div>';
     if (b.t === 'table') {
       var cell = function (tag, row) { return '<tr>' + row.map(function (c, k) { return '<' + tag + (b.align[k] ? ' class="a' + b.align[k] + '"' : '') + '>' + inline(c) + '</' + tag + '>'; }).join('') + '</tr>'; };
       return '<div class="md tbl"><table class="md"><thead>' + cell('th', b.head) + '</thead>' +
-        (b.rows.length ? '<tbody>' + b.rows.map(function (r) { return cell('td', r); }).join('') + '</tbody>' : '') + '</table></div>';
+        (b.rows.length ? '<tbody>' + b.rows.map(function (r) { return cell('td', r); }).join('') + '</tbody>' : '') + '</table></div>' +
+        (b.cap ? '<div class="md tcap">' + TNUM + inline(b.cap) + '</div>' : '');
     }
     var tag = b.num ? 'ol' : 'ul';
     return '<' + tag + ' class="md"' + (b.num && b.start !== 1 ? ' start="' + b.start + '"' : '') + '>' + b.items.map(function (bs) {
       return '<li>' + bs.map(function (x, k) { return k === 0 && x.t === 'p' ? inline(x.text, true) : drawBlock(x, cls); }).join('') + '</li>';
     }).join('') + '</' + tag + '>';
   }
-  /* a line's or a paragraph's own markup: code spans first (a run of backticks closed by a run as long), then **bold**
-     and *italic* over the rest, the code spans standing in them as plain characters; br: a newline as <br> (in a list
-     item or a heading, which are not pre-wrap) */
+  /* a line's or a paragraph's own markup: code spans first (a run of backticks closed by a run as long), then the
+     page's links and marks outside them (TOKEN), then **bold** and *italic* over the rest, the code spans, links and
+     marks standing in them as plain characters; br: a newline as <br> (in a list item or a heading, which are not
+     pre-wrap) */
   var BOLD = /\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g;
   var ITAL = /\*([^\s*\u0001](?:[^*\u0001]*[^\s*\u0001])?)\*/g;   // never across a bold's stars (\u0001 in the mask)
+  /* a link to a piece or to a section ([words](w12), [words](#Title), an inline ![caption](w12)), or a mark [w12]; the
+     code spans are \u0002 in what it reads, so it never starts, ends or reaches inside one */
+  var TOKEN = /(!?)\[([^\[\]\n\u0002]+)\]\((w[0-9]+|#[^()\n\u0002]+)\)|\[(w[0-9]+)\](?!\()/g;
+  function token(m) {
+    if (m[4]) { var p = DB.byHandle(m[4]); return p ? badge(p.id, CTX.ui) : ''; }
+    var words = esc(plain(m[2]));   // its handles as names, as plain text: a link holds no other link
+    if (m[3].charAt(0) === '#') return '<span class="md-sec" data-sec="' + esc(secKey(m[3].slice(1))) + '">' + words + '</span>';
+    var q = DB.byHandle(m[3]);
+    return q && linking(CTX.ui) ? go(q.id, CTX.ui, words, 'md-pl') : words;
+  }
   function inline(s, br) {
     function txt(x) { x = esc(x); return br ? x.replace(/\n/g, '<br>') : x; }
-    if (!/[*`]/.test(s)) return txt(s);
+    if (!/[*`\[]/.test(s)) return txt(s);
     var at = [], codes = [], mask = '', i = 0, k = 0;   // at[p]: the tags before character p
     while (i < s.length) {
       var t = /`+/g; t.lastIndex = i; var m = t.exec(s);
       if (!m) break;
       var close = new RegExp('(?<!`)' + m[0] + '(?!`)', 'g'); close.lastIndex = m.index + m[0].length; var e = close.exec(s);
       if (!e) { i = m.index + m[0].length; continue; }   // a run never closed: as written
-      codes.push([m.index, e.index + e[0].length, s.slice(m.index + m[0].length, e.index)]);
+      codes.push([m.index, e.index + e[0].length, '<code class="md">' + esc(s.slice(m.index + m[0].length, e.index)) + '</code>']);
       i = e.index + e[0].length;
     }
-    codes.forEach(function (c) { mask += s.slice(k, c[0]) + 'x'.repeat(c[1] - c[0]); k = c[1]; });   // a code span: plain characters to the emphasis
+    var bare = s; codes.forEach(function (c) { bare = bare.slice(0, c[0]) + '\u0002'.repeat(c[1] - c[0]) + bare.slice(c[1]); });
+    TOKEN.lastIndex = 0;
+    while ((m = TOKEN.exec(bare))) {
+      var a = m.index, h = token(m);
+      if (!h) while (a > 0 && (bare.charAt(a - 1) === ' ' || bare.charAt(a - 1) === '\t')) a--;   // a mark that names nothing: gone, with the spaces before it
+      codes.push([a, m.index + m[0].length, h]);
+    }
+    codes.sort(function (x, y) { return x[0] - y[0]; });
+    codes.forEach(function (c) { mask += s.slice(k, c[0]) + 'x'.repeat(c[1] - c[0]); k = c[1]; });   // a code span, a link, a mark: plain characters to the emphasis
     mask += s.slice(k);
     function put(p, tag) { (at[p] = at[p] || []).push(tag); }
     function emph(from, to, re, open, shut, inner) {
@@ -256,7 +320,7 @@ var CONTENT = (function () {
       if (at[p]) { out += txt(run) + at[p].join(''); run = ''; }
       if (p === s.length) break;
       if (mask.charAt(p) === '\u0001') continue;   // a star of bold or italic
-      if (ci < codes.length && codes[ci][0] === p) { out += txt(run) + '<code class="md">' + esc(codes[ci][2]) + '</code>'; run = ''; p = codes[ci][1] - 1; ci++; continue; }
+      if (ci < codes.length && codes[ci][0] === p) { out += txt(run) + codes[ci][2]; run = ''; p = codes[ci][1] - 1; ci++; continue; }
       run += s.charAt(p);
     }
     return out + txt(run);
@@ -541,7 +605,10 @@ var CONTENT = (function () {
 
   /* ---------- the parts the Wiki and a saved report draw ---------- */
   function key(ui, k) { return (ui && ui.key ? ui.key + '|' : '') + k; }
-  function text(t, ui, k, cls, opt) { return names(foldText(t, ui, key(ui, k), cls, opt), false, ui); }   // a long text, folded in this place, with its handles as names
+  function text(t, ui, k, cls, opt) {   // a long text, folded in this place, with its handles as names; its links and marks lead from this place
+    var o = { ui: ui }; if (opt) { o.heads = opt.heads; o.image = opt.image; }
+    return names(foldText(t, ui, key(ui, k), cls, o), false, ui);
+  }
   function line(t, ui) { return names(esc(t), false, ui); }
   function when(ts) { return ts ? day(ts) + ', ' + hm(ts) : ''; }
   function optionsHTML(id, ui) {
@@ -556,18 +623,69 @@ var CONTENT = (function () {
         (ui && ui.needs && ui.needs.choose ? ui.needs.choose(id, i) : '') + '</section>';
     }).join('');
   }
-  function figureRows(id) { return DB.figures(id).map(function (fg) { return DB.work(fg); }).filter(function (fr) { return fr && fr.blob_hash; }); }
-  /* the figures a report's body may place: the report's own and its bullets', {file id: its row} */
-  function bodyFigures(rid) {
-    var ok = Object.create(null);
-    [rid].concat(DB.targets(rid, 'includes')).forEach(function (x) { figureRows(x).forEach(function (fr) { ok[fr.id] = fr; }); });
-    return ok;
-  }
+  /* a report's body: its first line left out when it is a level-one heading that says the headline again (the page's
+     title says it), its headings the page's, a figure line naming a file with bytes drawn by draw */
   function reportBody(rid, ui, k, cls, draw) {
-    var t = DB.data(rid).body;
+    var d = DB.data(rid), t = d.body;
     if (typeof t !== 'string' || !t.trim()) return '';
-    var ok = bodyFigures(rid);
-    return text(t, ui, k, cls, { image: function (h, cap) { var p = DB.byHandle(h); return p && ok[p.id] ? draw(ok[p.id], cap) : ''; } });
+    var ls = t.replace(/^\s*\n/, '').split('\n'), h = /^ {0,3}#[ \t]+(.*?)[ \t#]*$/.exec(ls[0]);
+    if (h && plain(h[1]).trim() === plain(String(d.headline || DB.name(rid))).trim()) t = ls.slice(1).join('\n');
+    return text(t, ui, k, cls, { heads: 'page', image: function (hd, cap) { var p = DB.byHandle(hd); return p && p.type === 'file' && p.blob_hash ? draw(p, cap) : ''; } });
+  }
+
+  /* ---------- the page's syntax: a figure, a badge, a page's last pass ---------- */
+  var IMAGE_TYPE = /^image\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;   // a media type of an image (type/subtype, as the service sends one)
+  var FNUM = '<b class="fnum"></b>', TNUM = '<b class="tnum"></b>';   // where finishPage writes "Figure n." and "Table n."
+  function notImage(name, said, media) { return '<p class="nofig">Figure: ' + esc(name) + (said ? ' · ' + said : '') + ' (a file of type ' + esc(media) + ', not an image: it is not shown here)</p>'; }
+  function figure(fr, ui, cap) {
+    var d = fr.data || {}, name = plain(fr.name), own = typeof d.caption === 'string' && d.caption.trim() && plain(d.caption) !== name ? plain(d.caption) : '';
+    var said = cap && cap.trim() ? inline(cap) : esc(name) + (own ? ' · ' + esc(own) : '');   // what its caption says
+    var mt = typeof d.media_type === 'string' ? d.media_type : '', page = !!(ui && ui.page), src;
+    if (mt && !IMAGE_TYPE.test(mt)) {   // a file the record says is no image: named, with its download on the live page (it is never read for a saved one)
+      var lead = cap && cap.trim() ? said : own ? esc(own) : '';
+      return page || SHELL.offline() ? notImage(name, cap && cap.trim() ? said : '', mt) : '<p class="nofig">' + (lead ? lead + ': ' : '') + fileLink(fr) + '</p>';
+    }
+    if (page) {
+      if (ui.want) { ui.want[fr.blob_hash] = name; return ''; }   // the saving's first pass: the figures it must read
+      var b = ui.figs && ui.figs[fr.blob_hash];
+      if (!b) throw new Error('the figure "' + name + '" was not read');
+      if (!IMAGE_TYPE.test(b.media)) return notImage(name, cap && cap.trim() ? said : '', b.media);
+      src = esc('data:' + b.media + ';base64,' + b.b64);
+    } else src = SHELL.figureSrc(fr.blob_hash);
+    var img = '<img src="' + src + '" alt="' + esc(name) + '"' + (page ? '' : ' loading="lazy"') + '>';
+    return '<figure class="fig">' + (page ? img : go(fr.id, ui, img, 'figl')) + '<figcaption>' + FNUM + said + '</figcaption></figure>';
+  }
+  /* a badge: [word, class, mark] by a finding's standing, a check's outcome, a state; any other piece's kind */
+  var STANDING_BADGE = { checked: ['checked', 'ok', 'checked'], objected: ['objected', 'obj', 'objected'], 'being checked': ['being checked', 'run', 'checking'],
+    'not checked': ['not checked', 'unk', ''], 'not raised': ['minor', 'minor', ''], withdrawn: ['withdrawn', 'gone', 'withdrawn'] };
+  function badgeOf(id) {
+    var p = DB.work(id); if (!p) return null;
+    if (p.type === 'finding') return STANDING_BADGE[DB.standing(id)] || null;
+    if (p.type === 'check') { var o = (p.data || {}).outcome; return p.state === 'running' ? ['running', 'run', 'checking'] : !o ? ['no result', 'gone', ''] : OBJECTS[o] ? [o, 'obj', 'objected'] : [o, 'ok', 'checked']; }
+    if (p.type === 'question' || p.type === 'decision' || p.type === 'scope') return [p.state, p.state === 'open' ? 'open' : 'done', ''];
+    return [p.kind || p.type, 'done', ''];
+  }
+  function badge(id, ui) {
+    var b = badgeOf(id); if (!b || !b[0]) return '';
+    return go(id, ui, mark(b[2]) + esc(b[0]), 'bdg b-' + b[1], plain(DB.name(id)));
+  }
+  /* a section's title as a link names it: lower case, every run of what is not a letter or a digit one space */
+  function secKey(t) { return String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(); }
+  var HEADING = /<h([1-6])([^>]*)>([\s\S]*?)<\/h\1>/g, BADGE_EL = /<(a|span) class="bdg [^"]*"[^>]*>[\s\S]*?<\/\1>/g, SECLINK = /<span class="md-sec" data-sec="([^"]*)">([^<]*)<\/span>/g;
+  function finishPage(html, at) {
+    var f = 0, t = 0, k = 0, ids = Object.create(null);
+    html = html.split(FNUM).map(function (x, i) { return i ? '<b class="fnum">Figure ' + (++f) + '.</b> ' + x : x; }).join('');
+    html = html.split(TNUM).map(function (x, i) { return i ? '<b class="tnum">Table ' + (++t) + '.</b> ' + x : x; }).join('');
+    html = html.replace(HEADING, function (all, n, attrs, inner) {
+      var m = /\sid="([^"]*)"/.exec(attrs), id = m ? m[1] : 'wkh' + (++k);
+      var key = esc(secKey(inner.replace(BADGE_EL, '').replace(/<[^>]*>/g, '').replace(/&[#a-z0-9]+;/gi, ' ')));
+      if (key && !(key in ids)) ids[key] = id;
+      return m ? all : '<h' + n + attrs + ' id="' + id + '">' + inner + '</h' + n + '>';
+    });
+    return html.replace(SECLINK, function (all, key, words) {
+      var id = ids[key]; if (!id) return words;
+      return at === null ? '<a class="md-sec" href="#' + id + '">' + words + '</a>' : '<a class="md-sec" href="#' + esc(at) + '" data-a="wk-sec" data-x="' + id + '">' + words + '</a>';
+    });
   }
   /* the file a source keeps: the first `keeps` link's file that holds bytes, or null */
   function keptFile(id) { return DB.targets(id, 'keeps').map(function (x) { return DB.work(x); }).filter(function (fr) { return fr && fr.blob_hash; })[0] || null; }
@@ -600,7 +718,7 @@ var CONTENT = (function () {
     names: names, plain: plain, unhandle: unhandle, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
     sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS,
     go: go, placeOf: placeOf, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML,
-    bodyFigures: bodyFigures, reportBody: reportBody, keptFile: keptFile, fileLink: fileLink,
+    reportBody: reportBody, keptFile: keptFile, fileLink: fileLink, figure: figure, badge: badge, finishPage: finishPage, IMAGE_TYPE: IMAGE_TYPE,
     HANDLE: HANDLE, actions: actions, fieldWord: function (f) { return FIELDWORD[f] || String(f || '').replace(/_/g, ' '); }, VALUED: VALUED,
     optionsHTML: optionsHTML };
 })();
