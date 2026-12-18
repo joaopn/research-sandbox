@@ -15,6 +15,6 @@
   "planner": { "model": "opus", "effort": "high" },
   "_work": "A work session on one work package of such a project (the /rs-work skill and the claude-work shortcut, Claude): it does the package's research with the user and runs its analysts. A session the user talks to, like the planning session: Opus at high effort. Frozen into those projects' record at create; set here from Host → Defaults → Work session, and per project in its ⚙ Agents box.",
   "work": { "model": "opus", "effort": "high" },
-  "_editor": "The editor of a lab project: a read-only run its tracking service starts after each session report, which writes the report's page and amends its package's (or the project's) page (Claude). It starts on the referee's shipped default, Sonnet at high effort, another read-only run over the record. Frozen into those projects' record at create; set here from Host → Defaults → Editor, and per project in its ⚙ Agents box (pi's editor is set there only, falling back to pi's Agent model).",
-  "editor": { "model": "sonnet", "effort": "high" }
+  "_editor": "The editor of a lab project: a read-only run its tracking service starts after each session report, which writes the report's page and amends its package's (or the project's) page (Claude). Its text is what the user reads, so it starts where the sessions the user talks to start, on Opus at high effort. Frozen into those projects' record at create; set here from Host → Defaults → Editor, and per project in its ⚙ Agents box (pi's editor is set there only, falling back to pi's Agent model).",
+  "editor": { "model": "opus", "effort": "high" }
 }
