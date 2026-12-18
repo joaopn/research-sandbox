@@ -3236,9 +3236,9 @@ async def broker_dev_commits_handler(request: web.Request) -> web.Response:
 
 
 async def broker_dev_review_commits_handler(request: web.Request) -> web.Response:
-    """GET /broker/dev/review-commits?[repo=<r>&user=<u>][&page=<n>] — one page
-    of every commit of every project (or of one), relayed to the token-gated
-    dev_review_commits verb. A READ (no origin check; the session gate is
+    """GET /broker/dev/review-commits[?repo=<r>&user=<u>[&page=<n>]] — the
+    projects, or one page of every commit of one of them, relayed to the
+    token-gated dev_review_commits verb. A READ (no origin check; the session gate is
     _relay's). The keys here are a link of the field lockstep
     (DEV_REVIEW_COMMITS_WEBUI_FIELDS): one missing here is dropped silently."""
     args = {k: request.query[k] for k in ("repo", "user", "page")

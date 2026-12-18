@@ -2641,10 +2641,9 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
 /* Security review: the line saying Gitea is off, above the review model. */
 .dev-reviews-gitea-off { margin-bottom: 12px; }
 .dev-reviewer-default > .mgmt-infra-sub:first-child { margin-top: 0; }
-/* Security review: the commit list. Its toolbar is the project dropdown and the
-   review button; every row is one grid of the same columns (tick, day, project,
-   subject, GitHub, review), so they line up down the list. */
-.dev-review-commits > :empty { display: none; }
+/* Security review: the toolbar over the project cards (the project dropdown and
+   the review button), the rows' ticks, always shown, and the link to GitHub. */
+.dev-review-page > :empty { display: none; }
 .dev-review-tools { flex-wrap: wrap; }
 .dev-review-pick {
     display: flex;
@@ -2656,16 +2655,7 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
 }
 .dev-review-selected { margin-left: auto; }
 .dev-review-tick { margin: 0; width: 14px; height: 14px; }
-.dev-review-all { display: flex; align-items: center; gap: 8px; width: fit-content; cursor: pointer; }
-.dev-review-row {
-    display: grid;
-    grid-template-columns: 14px 74px minmax(60px, 140px) minmax(80px, 1fr) minmax(90px, 190px) minmax(100px, 190px);
-}
-.dev-review-row > * { min-width: 0; }
-.dev-review-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dev-review-row > .dev-review-cell { flex-wrap: wrap; overflow-wrap: anywhere; }
 .dev-github-link { color: var(--fg-accent); }
-.dev-reviews-past { margin-top: 16px; }
 .mgmt-infra { margin-top: 24px; }
 .mgmt-infra-title { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 /* Sub-group headers inside the .mgmt-infra sections ("Reviewer", "Referee", …). */
@@ -3461,18 +3451,13 @@ html.mobile .management-view { padding: 12px; }
 html.mobile .workflows-screen,
 html.mobile .sw-section { max-width: none; }
 html.mobile .workflows-grid { grid-template-columns: 1fr; }
-/* Security review on a phone: a commit's day and project on the first line, then
-   its subject in full, GitHub and the review under it; the past reviews' rows
-   wrap. */
-html.mobile .dev-review-commits .dev-commits-rows { gap: 12px; }
-html.mobile .dev-review-row { grid-template-columns: 20px auto minmax(0, 1fr); gap: 4px 8px; }
-html.mobile .dev-review-row > :nth-child(n + 4) { grid-column: 2 / -1; }
-html.mobile .dev-review-row > .dev-pr-title { white-space: normal; overflow-wrap: anywhere; }
+/* Security review on a phone: its rows wrap, the title on a line of its own. */
+html.mobile .dev-review-page .dev-commit-row,
+html.mobile .dev-review-page .dev-pr-row { flex-wrap: wrap; }
+html.mobile .dev-review-page .dev-pr-title { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
+html.mobile .dev-review-page .dev-review-cell { flex-wrap: wrap; overflow-wrap: anywhere; }
+html.mobile .dev-review-page .dev-verdict-panel { margin-left: 0; overflow-wrap: anywhere; }
 html.mobile .dev-review-tick { width: 20px; height: 20px; }
-html.mobile .dev-reviews-past .dev-pr-row { flex-wrap: wrap; }
-html.mobile .dev-reviews-past .dev-pr-title { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
-html.mobile .dev-review-commits .dev-verdict-panel,
-html.mobile .dev-reviews-past .dev-verdict-panel { margin-left: 0; overflow-wrap: anywhere; }
 html.mobile .box-preset-cards { grid-template-columns: 1fr; }
 
 /* Management table: the 5-column desktop grid is wider than any phone. Each

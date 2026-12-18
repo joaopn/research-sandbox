@@ -67,7 +67,7 @@ The agent's next base sync rebases its fork's `dev` onto the mirror. Collected c
 
 An optional reviewer reads the diff of a pull request or a commit in a locked-down container with no Gitea access and no tools beyond reading files. Its verdict is stored on the host and never written to Gitea. It shows next to the pull request or commit on the Services page's Fetch tab, and on Security review.
 
-**Security review**, a Services tab that can also have its own sidebar entry, lists every commit on any branch of every live fork, newest first. Each row shows the commit's id on GitHub and its review. A review started there reads that project's own fork; one started on the Fetch tab reads the repository's active fork, the one its card there shows. Every recorded review, pull requests included, stays under Past reviews after its row or its fork is gone.
+**Security review**, a Services tab that can also have its own sidebar entry, has a card for each live fork with every commit on any of its branches, newest first. Each row shows the commit's id on GitHub and its review. A review started there reads that project's own fork; one started on the Fetch tab reads the repository's active fork, the one its card there shows. Every recorded review, pull requests included, stays under Past reviews after its row or its fork is gone.
 
 A commit gets a new id when the maintainer collects it. RS looks for its copy in the mirror and compares the two: they are the same commit when both touch the same files and each file has the same mode and content before and after. The row then shows GitHub's id and keeps the review made under the old id. A commit without such a copy shows "not on GitHub yet".
 
@@ -89,7 +89,7 @@ A match that is missed costs a new review; a review is never carried to differen
 | A merge commit | Matches by id only |
 | Collected since the mirror's last sync (every 10 minutes) | "Not on GitHub yet" until the next sync |
 
-Two projects on one repository share its history. A shared commit shows under each of them in the dropdown, and once under All projects.
+Two projects on one repository share its history. A shared commit shows in the card of each.
 
 ## Working modes
 

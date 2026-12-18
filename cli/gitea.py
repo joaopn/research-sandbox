@@ -34,7 +34,6 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
-import heapq
 import http.client
 import json
 import math
@@ -211,8 +210,8 @@ FORK_WAIT_TRIES = 30
 # has-more flag below (which keys on len(rows) >= limit).
 COMMITS_PAGE_SIZE = 5
 
-# Rows per page of the review page's list of every commit (review_commits): one
-# screenful or two to scan and tick. Every page re-reads each project's newest
+# Rows per page of a project's commits on the review page (review_commits): one
+# screenful or two to scan and tick. Every page re-reads the project's newest
 # commits, so at half this size walking back costs twice the reads; at ten
 # times it, comparing one page's contents would not fit the read's time budget.
 REVIEW_COMMITS_PAGE_SIZE = 50
@@ -4181,7 +4180,7 @@ def _decorate_commits(repo: str, source: "str | None", rows: list[dict],
             filed = max(reviews, key=lambda s: str(ledger[s].get("reviewed_at") or ""))
             review = {"commit": filed, **ledger[filed]}
         out.append({
-            "repo": repo, "user": r["user"], "label": r["label"], "sha": sha,
+            "repo": repo, "user": r["user"], "sha": sha,
             "subject": r["subject"], "date": r["date"],
             "github": {"state": state, "sha": on_github,
                        "url": (f"{_GITHUB_PREFIX}{source}/commit/{on_github}"
@@ -4202,82 +4201,65 @@ def _review_error(e: GiteaError) -> str:
 
 
 def review_commits(host_port: str, repo: str, user: str, page: int) -> dict:
-    """One page of every commit on any branch of every live fork, newest first
-    — or of the one fork <user>/<repo> when they are set: {has_more, projects,
-    commits, errors}. Everything runs inside one REPO_STATUS_BUDGET_S, which
-    leaves one last API read (STATUS_TIMEOUT_S) inside the webui's relay
-    window. Raises GiteaError only when the mirrors cannot be listed; a repo or
-    a fork that cannot be read becomes an `errors` row."""
+    """The review page's read: {has_more, projects, commits, errors}. With
+    `repo` and `user` unset, the projects: every live fork of every mirror, and
+    no commits. With both set, one page of every commit on any branch of the
+    fork <user>/<repo>, newest first, and no projects. Everything runs inside
+    one REPO_STATUS_BUDGET_S, which leaves one last API read (STATUS_TIMEOUT_S)
+    inside the webui's relay window. Raises GiteaError only when the mirrors
+    cannot be listed; a repo or a fork that cannot be read becomes an `errors`
+    row."""
     deadline_at = _monotonic() + REPO_STATUS_BUDGET_S
 
     def api_timeout() -> float:
         return min(STATUS_TIMEOUT_S, _time_left(deadline_at))
 
-    errors: list[dict] = []
+    found: dict = {"has_more": False, "projects": [], "commits": [], "errors": []}
     try:
         sources = {m["repo"]: m["source"]
                    for m in list_repos(host_port, api_timeout()) if m["repo"]}
     except GiteaError:
         raise GiteaError(_REVIEW_NO_LIST) from None
-    owners: dict = {}
-    for e in load_attachments():
-        if isinstance(e, dict) and e.get("class") != HISTORY_CLASS:
-            owners[e.get("repo"), e.get("user")] = (e.get("project") or "",
-                                                    e.get("box") or "")
-    projects = []
-    unlisted = set()
-    for name in sources:
-        try:
-            forks = consumer_forks(host_port, name, api_timeout())
-        except GiteaError as e:
-            unlisted.add(name)
-            errors.append({"repo": name, "label": name, "error": _review_error(e)})
-            continue
-        for f in forks:
-            if f["archived"]:
-                continue
-            project, box = owners.get((name, f["user"]), ("", ""))
-            projects.append({
-                "repo": name, "user": f["user"], "project": project, "box": box,
-                "label": (f"{project} / {box}" if project and box
-                          else project or f["user"])})
-    projects.sort(key=lambda p: (p["label"], p["repo"], p["user"]))
 
-    wanted = [p for p in projects
-              if not repo or (p["repo"], p["user"]) == (repo, user)]
-    if repo and not wanted and repo not in unlisted:
-        errors.append({"repo": repo, "label": user, "error": _REVIEW_FORK_GONE})
-    # One more than the page's end tells whether another page exists. It is
-    # also enough from each fork: a commit of a fork is passed over in the merge
-    # only when it is listed already.
+    if not repo:
+        owners: dict = {}
+        for e in load_attachments():
+            if isinstance(e, dict) and e.get("class") != HISTORY_CLASS:
+                owners[e.get("repo"), e.get("user")] = (e.get("project") or "",
+                                                        e.get("box") or "")
+        for name in sources:
+            try:
+                forks = consumer_forks(host_port, name, api_timeout())
+            except GiteaError as e:
+                found["errors"].append({"repo": name, "error": _review_error(e)})
+                continue
+            for f in forks:
+                if f["archived"]:
+                    continue
+                project, box = owners.get((name, f["user"]), ("", ""))
+                found["projects"].append({
+                    "repo": name, "user": f["user"], "project": project, "box": box,
+                    "label": (f"{project} / {box}" if project and box
+                              else project or f["user"])})
+        found["projects"].sort(key=lambda p: (p["label"], p["repo"], p["user"]))
+        return found
+
+    # One more than the page's end tells whether another page exists.
     end = page * REVIEW_COMMITS_PAGE_SIZE
-    lists = []
-    for p in wanted:
-        try:
-            rows = _store_log(p["user"], p["repo"], [
-                f"--max-count={min(end + 1, _GIT_COUNT_MAX)}"], deadline_at)
-        except GiteaError as e:
-            errors.append({"repo": p["repo"], "label": p["label"],
-                           "error": _review_error(e)})
-            continue
-        lists.append([{**r, "repo": p["repo"], "user": p["user"],
-                       "label": p["label"]} for r in rows])
-    # Equal dates come out in list order, so shared history names the first
-    # project by label, on every page.
-    seen: set = set()
-    merged = []
-    for r in heapq.merge(*lists, key=lambda r: -r["committed"]):
-        if (r["repo"], r["sha"]) not in seen:
-            seen.add((r["repo"], r["sha"]))
-            merged.append(r)
-    rows = merged[end - REVIEW_COMMITS_PAGE_SIZE:end]
-    done: dict = {}
-    for name in dict.fromkeys(r["repo"] for r in rows):
-        for c in _decorate_commits(name, sources[name],
-                                   [r for r in rows if r["repo"] == name],
-                                   deadline_at):
-            done[name, c["sha"]] = c
-    return {"has_more": len(merged) > end, "projects": projects,
-            "commits": [done[r["repo"], r["sha"]] for r in rows
-                        if (r["repo"], r["sha"]) in done],
-            "errors": errors}
+    try:
+        if repo not in sources or not any(
+                f["user"] == user and not f["archived"]
+                for f in consumer_forks(host_port, repo, api_timeout())):
+            found["errors"].append({"repo": repo, "error": _REVIEW_FORK_GONE})
+            return found
+        rows = _store_log(user, repo, [
+            f"--max-count={min(end + 1, _GIT_COUNT_MAX)}"], deadline_at)
+    except GiteaError as e:
+        found["errors"].append({"repo": repo, "error": _review_error(e)})
+        return found
+    found["has_more"] = len(rows) > end
+    found["commits"] = _decorate_commits(
+        repo, sources[repo],
+        [{**r, "user": user} for r in rows[end - REVIEW_COMMITS_PAGE_SIZE:end]],
+        deadline_at)
+    return found

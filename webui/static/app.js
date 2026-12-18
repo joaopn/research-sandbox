@@ -6280,9 +6280,9 @@ function devBoardDiscardDialog(view, back) {
 }
 
 // Security review, the same on Services and on its own sidebar page: the
-// reviewer's model, every commit of every project with its GitHub id and its
-// review, and the past reviews in a fold. Each part makes its own read, so one
-// that fails leaves the others on screen.
+// reviewer's model, a card per project with its commits, their GitHub standing
+// and their reviews, and the past reviews in a card of their own. Each part
+// makes its own read, so one that fails leaves the others on screen.
 function renderSecurityReviewInto(view) {
     view.innerHTML = "";
     const giteaNote = el("div", { class: "mgmt-empty dev-reviews-gitea-off" });
@@ -6290,24 +6290,45 @@ function renderSecurityReviewInto(view) {
     const reviewerRow = el("div", { class: "mgmt-row mgmt-infra-row" }, [
         el("span", { class: "mgmt-loading" }, ["…"]),
     ]);
-    const list = el("div", { class: "dev-body dev-review-commits" });
-    const pastTitle = el("span", {}, ["Past reviews"]);
-    const pastBody = el("div", { class: "dev-body" });
-    const past = collapsibleBox(pastTitle, [pastBody], "dev-reviews-past");
+    const list = el("div", { class: "dev-body dev-review-page" });
+    const pastBtn = el("button", { class: "btn-small dev-commits-btn", title: "show past reviews" });
+    const pastMeta = el("span", { class: "dev-repo-meta" });
+    const pastBody = el("div", { class: "dev-pr-more" });
+    const foldPast = (folded) => {
+        pastBody.classList.toggle("collapsed", folded);
+        pastBtn.textContent = folded ? "▸" : "▾";
+    };
+    pastBtn.onclick = () => foldPast(!pastBody.classList.contains("collapsed"));
+    foldPast(true);
     for (const part of [
         giteaNote,
         el("div", { class: "dev-reviewer-default" }, [
             el("div", { class: "mgmt-infra-sub" }, ["Reviewer"]),
             reviewerRow,
         ]),
-        list, past,
+        list,
+        el("div", { class: "card dev-repo-card dev-review-page" }, [
+            el("div", { class: "dev-repo-head" }, [
+                pastBtn, el("span", { class: "dev-repo-name" }, ["Past reviews"]), pastMeta]),
+            pastBody,
+        ]),
     ]) view.appendChild(part);
     appendDefaultModelRow(view, reviewerRow, "reviewer", "Review model");
-    renderPastReviews(view, pastTitle, pastBody);
-    return renderReviewCommits(view, list, () => {
-        setCollapsibleOpen(past, true);
+    renderPastReviews(view, pastMeta, pastBody);
+    return renderReviewCards(view, list, () => {
+        foldPast(false);
         fillReviewsGiteaNote(giteaNote);
     });
+}
+
+// One GET: its status (0 = unreachable) and its JSON, or null for none.
+async function devReadJson(url) {
+    let status = 0;
+    try {
+        const res = await fetch(url);
+        status = res.status;
+        return { status, data: await res.json() };
+    } catch (e) { return { status, data: null }; }
 }
 
 // A commit's day, as "17 Dec" (with the year when it is not this one).
@@ -6319,176 +6340,240 @@ function devCommitDay(iso) {
     return d.toLocaleDateString("en-GB", day);
 }
 
-// Where a commit stands on GitHub: its id there, linked when the broker named
-// its page, or that it is not there (yet), or that it could not be checked.
-function devGithubCell(c) {
-    const g = c.github || {};
-    const own = c.sha.slice(0, 7);
-    if (g.state !== "yes") {
-        return el("span", { class: "dev-pr-meta" }, [
-            own + (g.state === "no" ? " · not on GitHub yet"
-                                    : " · could not check GitHub")]);
+// A row's id: GitHub's, linked to its page there, when the commit is on GitHub,
+// else the project's own.
+function devReviewCommitId(c) {
+    const g = c.github;
+    const id = g.state === "yes" ? g.sha : c.sha;
+    const attrs = { class: "dev-pr-id" };
+    if (id !== c.sha) attrs.title = `${c.sha.slice(0, 9)} in the project`;
+    if (!g.url.startsWith("https://github.com/")) {
+        return el("span", attrs, [id.slice(0, 9)]);
     }
-    const text = `GitHub ${String(g.sha).slice(0, 7)} ↗`;
-    const attrs = g.sha === c.sha ? {} : { title: `${own} in the project` };
-    if (!String(g.url).startsWith("https://github.com/")) {
-        return el("span", { class: "dev-pr-meta", ...attrs }, [text]);
-    }
-    return el("a", { class: "dev-pr-meta dev-github-link", href: g.url,
-                     target: "_blank", rel: "noopener noreferrer", ...attrs },
-              [text]);
+    return el("a", { ...attrs, class: "dev-pr-id dev-github-link", href: g.url,
+                     target: "_blank", rel: "noopener noreferrer" }, [id.slice(0, 9) + " ↗"]);
 }
 
-// The commit list of Security review, newest first, one page of
-// /broker/dev/review-commits per click. Rows are only ever appended, and a
-// failed "Show older commits" leaves them alone. Every row is stamped and drawn
-// like the Fetch tab's, so a review resolves in its cell. `onGiteaOff` runs
-// when Gitea is not running: then there is no list at all.
+const DEV_GITHUB_STANDING = { yes: "on GitHub", no: "not on GitHub yet",
+                              unknown: "could not check GitHub" };
+
+// One project's card: its commits newest first, drawn and stamped like the rows
+// of the Fetch tab's commit lists, so a review resolves in its cell. Rows past
+// DEV_PR_ROWS_SHOWN collapse as a whole, as the Fetch card's pull requests do.
+// `load(page, clicked)` reads one page and appends it; it returns "" when the
+// next project can be read, else why none can. Only a clicked read may land on
+// the sign-in. `onTicks` runs after every change of a tick or of the rows,
+// `onRetried` when a Retry of the first page went through.
 // Subjects and labels are AGENT OUTPUT → text nodes only.
-function renderReviewCommits(view, body, onGiteaOff) {
+function buildReviewCard(view, body, p, onTicks, onRetried) {
     const landing = view.__rsRender || renderServicesInto;
-    const select = el("select", { class: "research-select" });
-    const reviewBtn = el("button", { class: "btn-small dev-review-selected" });
-    const tools = el("div", { class: "dev-commits-tools dev-review-tools" }, [
-        el("label", { class: "dev-review-pick" }, ["Project", select]), reviewBtn]);
-    const said = el("div", { class: "dev-pr-meta dev-review-failed" });
-    const errorsEl = el("div", { class: "dev-pr-meta dev-review-failed" });
-    const allTick = el("input", { type: "checkbox", class: "dev-review-tick" });
-    const head = el("label", { class: "dev-review-all dev-pr-meta" },
-                    [allTick, "All shown"]);
+    const tickAll = el("input", { type: "checkbox", class: "dev-review-tick",
+                                  title: "Tick the commits shown here" });
     const rowsEl = el("div", { class: "dev-commits-rows" });
+    const moreBtn = el("button", { class: "btn-small dev-pr-more-btn" });
+    const moreEl = el("div", { class: "dev-commits-rows dev-pr-more" });
     const footEl = el("div", { class: "dev-commits-foot" });
+    const node = el("div", { class: "card dev-repo-card" }, [
+        el("div", { class: "dev-repo-head" }, [
+            tickAll,
+            el("span", { class: "dev-repo-name" }, [p.label]),
+            el("span", { class: "dev-repo-meta" }, [p.repo]),
+        ]),
+        rowsEl, moreBtn, moreEl, footEl,
+    ]);
+    const rows = [];         // [{repo, sha, ctx, tick}], newest first
+    let expanded = false;
+    const card = { p, node, rows, asked: false, load, fail, paint };
 
-    let projects = null;     // the dropdown's entries, once the first page came
-    let rows = [];           // [{repo, sha, ctx, tick}], as on screen
-    let asked = 0;           // the newest request; an older one's answer is dropped
-    let starting = false;    // the selected commits' reviews are being started
-
+    const shown = () => (expanded ? rows : rows.slice(0, DEV_PR_ROWS_SHOWN));
+    const foot = (...nodes) => { footEl.replaceChildren(...nodes); paint(); };
     const meta = (text) => el("div", { class: "dev-pr-meta" }, [text]);
     const button = (label, onclick) => el("button", { class: "btn-small", onclick }, [label]);
-    const foot = (...nodes) => footEl.replaceChildren(...nodes);
-    const ticked = () => rows.filter((r) => r.tick.checked);
+
+    function paint() {
+        const overflow = rows.length > DEV_PR_ROWS_SHOWN;
+        moreBtn.style.display = overflow ? "" : "none";
+        moreBtn.textContent = expanded ? "Show fewer" : `Show more (${rows.length} loaded)`;
+        moreEl.classList.toggle("collapsed", !(overflow && expanded));
+        // The foot continues the list, so it hides with the rows before it.
+        footEl.style.display = footEl.children.length && (expanded || !overflow) ? "" : "none";
+        tickAll.disabled = !rows.length;
+        tickAll.checked = rows.length > 0 && shown().every((r) => r.tick.checked);
+        tickAll.indeterminate = !tickAll.checked && rows.some((r) => r.tick.checked);
+    }
+    moreBtn.onclick = () => { expanded = !expanded; paint(); };
+    tickAll.onchange = () => {
+        const on = tickAll.checked;
+        for (const r of shown()) r.tick.checked = on;
+        onTicks();
+    };
+
+    const addRow = (c) => {
+        if (rows.some((r) => r.sha === c.sha)) return;
+        const ctx = { view, body, sel: { user: p.user, review: c.review },
+                      rerender: () => rerenderView(view), onLogin: landing };
+        const tick = el("input", { type: "checkbox", class: "dev-review-tick",
+                                   "aria-label": "Select " + c.subject });
+        tick.onchange = onTicks;
+        const cell = el("span", { class: "dev-review-cell" });
+        cell.setAttribute("data-rkey", devReviewKey(p.repo, c.sha));
+        (rows.length < DEV_PR_ROWS_SHOWN ? rowsEl : moreEl).appendChild(
+            el("div", { class: "dev-commit-row" }, [
+                tick,
+                devReviewCommitId(c),
+                el("span", { class: "dev-pr-title", title: c.subject }, [c.subject]),
+                el("span", { class: "dev-pr-meta" }, [DEV_GITHUB_STANDING[c.github.state]]),
+                el("span", { class: "dev-pr-meta", title: c.date }, [devCommitDay(c.date)]),
+                cell,
+            ]));
+        rows.push({ repo: p.repo, sha: c.sha, ctx, tick });
+        devRenderCommitReviewCell(cell, p.repo, c.sha, c.review, ctx);
+    };
+
+    // A message in the card, the rows left alone.
+    function fail(text, page) {
+        foot(meta(text), button("Retry", async () => {
+            const stop = await load(page, true);
+            if (!stop && page === 1) onRetried();
+        }));
+    }
+
+    async function load(page, clicked) {
+        card.asked = true;
+        foot(el("div", { class: "mgmt-loading" }, ["Loading commits…"]));
+        const { status, data } = await devReadJson(
+            `/broker/dev/review-commits?repo=${encodeURIComponent(p.repo)}`
+            + `&user=${encodeURIComponent(p.user)}&page=${page}`);
+        if (!node.isConnected) return "gone";
+        if (status === 401 && clicked) {
+            renderMgmtLogin(view, landing);
+            return "signed out";
+        }
+        const stop = status === 401 ? "Signed out."
+            : status === 403 ? "The broker rejected the webui."
+            : status === 503 || !data ? "The broker isn't reachable — is it running?"
+            : data.ok && data.result && !data.result.running ? "Gitea isn't running." : "";
+        if (stop) { fail(stop, page); return stop; }
+        if (!data.ok || !data.result) { fail(mgmtErrText(data), page); return ""; }
+        const result = data.result;
+        if (result.errors.length) { fail(result.errors[0].error, page); return ""; }
+        const before = rows.length;
+        result.commits.forEach(addRow);
+        if (page > 1) expanded = true;
+        const nodes = [];
+        if (result.has_more) {
+            // A page can add nothing while older ones remain: say so, or the
+            // click looks dead.
+            if (rows.length === before) nodes.push(meta("That page had nothing more to show."));
+            nodes.push(button("Show older commits", () => load(page + 1, true)));
+        } else if (!rows.length) {
+            nodes.push(meta("No commits to show."));
+        }
+        foot(...nodes);
+        onTicks();
+        return "";
+    }
+
+    foot(el("div", { class: "mgmt-loading" }, ["Loading commits…"]));
+    return card;
+}
+
+// The cards of Security review under one toolbar: the project dropdown and the
+// button that reviews the ticked commits of every card. `onGiteaOff` runs when
+// Gitea is not running: then there are no cards at all.
+async function renderReviewCards(view, body, onGiteaOff) {
+    body.replaceChildren(el("div", { class: "mgmt-loading" }, ["Loading projects…"]));
+    const { status, data } = await devReadJson("/broker/dev/review-commits");
+    if (!body.isConnected) return undefined;
+    if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
+    if (status === 403) return renderMgmtRejected(body);
+    if (status === 503 || !data) return renderMgmtUnavailable(body);
+    if (!data.ok || !data.result) {
+        const retry = el("button", { class: "btn-small" }, ["Retry"]);
+        retry.onclick = () => renderReviewCards(view, body, onGiteaOff);
+        return body.replaceChildren(el("div", { class: "mgmt-empty" }, [
+            el("span", {}, [mgmtErrText(data) + " "]), retry]));
+    }
+    const { projects, errors, running } = data.result;
+    if (noteServicesGitea(data.result)) return undefined;
+    body.replaceChildren();
+    if (!running) return onGiteaOff();
+    const said = el("div", { class: "dev-pr-meta dev-review-failed" });
+    for (const e of errors) {
+        body.appendChild(el("div", { class: "dev-pr-meta dev-review-failed" },
+                            [`${e.repo}: ${e.error}`]));
+    }
+    if (!projects.length) {
+        if (!errors.length) {
+            body.appendChild(el("div", { class: "mgmt-empty" }, [
+                "Commits show here once a dev project or a dev box works on a repository."]));
+        }
+        return undefined;
+    }
+
+    let starting = false;    // the ticked commits' reviews are being started
+    let filling = false;     // the cards are being read, one at a time
+    const reviewBtn = el("button", { class: "btn-small dev-review-selected" });
+    const ticked = (card) => card.rows.filter((r) => r.tick.checked);
     const updateTools = () => {
-        const n = ticked().length;
+        const n = cards.flatMap(ticked).length;
         reviewBtn.textContent = `Review ${n} selected`;
         reviewBtn.disabled = starting || !n;
-        head.style.display = rows.length ? "" : "none";
-        allTick.checked = n > 0 && n === rows.length;
-        allTick.indeterminate = n > 0 && n < rows.length;
+        for (const card of cards) card.paint();
     };
-    allTick.onchange = () => {
-        for (const r of rows) r.tick.checked = allTick.checked;
-        updateTools();
-    };
-    // Oldest first, as the Fetch tab's Review all.
+    const cards = projects.map((p) => buildReviewCard(view, body, p, updateTools, () => fill()));
+    // Each card's oldest first, as the Fetch tab's Review all.
     reviewBtn.onclick = async () => {
         starting = true;
         said.textContent = "";
         updateTools();
-        await devStartCommitReviews(ticked().reverse(),
+        await devStartCommitReviews(cards.flatMap((card) => ticked(card).reverse()),
                                     (text) => { said.textContent = text; },
                                     (r) => { r.tick.checked = false; updateTools(); });
         starting = false;
         updateTools();
     };
-    const projectKey = (p) => `${p.repo}/${p.user}`;
-    const fillProjects = () => {
-        select.replaceChildren(el("option", { value: "" }, ["All projects"]),
-            ...projects.map((p) => el("option", { value: projectKey(p) }, [
-                p.label + (projects.some((o) => o !== p && o.label === p.label)
-                    ? ` · ${p.repo}` : "")])));
-        tools.style.display = projects.length ? "" : "none";
-    };
-    select.onchange = () => load(1);
 
-    const addRow = (c) => {
-        if (rows.some((r) => r.repo === c.repo && r.sha === c.sha)) return;
-        const ctx = { view, body, sel: { user: c.user, review: c.review },
-                      rerender: () => rerenderView(view), onLogin: landing };
-        const tick = el("input", { type: "checkbox", class: "dev-review-tick",
-                                   "aria-label": "Select " + c.subject });
-        tick.onchange = updateTools;
-        const cell = el("span", { class: "dev-review-cell" });
-        cell.setAttribute("data-rkey", devReviewKey(c.repo, c.sha));
-        rowsEl.appendChild(el("div", { class: "dev-commit-row dev-review-row" }, [
-            tick,
-            el("span", { class: "dev-pr-meta", title: c.date }, [devCommitDay(c.date)]),
-            el("span", { class: "dev-review-label", title: `${c.label} · ${c.repo}` }, [c.label]),
-            el("span", { class: "dev-pr-title", title: c.subject }, [c.subject]),
-            devGithubCell(c),
-            cell,
-        ]));
-        rows.push({ repo: c.repo, sha: c.sha, ctx, tick });
-        devRenderCommitReviewCell(cell, c.repo, c.sha, c.review, ctx);
+    const select = el("select", { class: "research-select" }, [
+        el("option", { value: "" }, ["All projects"]),
+        ...projects.map((p, i) => el("option", { value: String(i) }, [
+            p.label + (projects.some((o) => o !== p && o.label === p.label)
+                ? ` · ${p.repo}` : "")]))]);
+    // The other cards hide in place, as Hide synced hides the Fetch tab's.
+    select.onchange = () => {
+        cards.forEach((card, i) => {
+            card.node.style.display = ["", String(i)].includes(select.value) ? "" : "none";
+            for (const r of card.rows) r.tick.checked = false;
+        });
+        updateTools();
+        fill();
     };
 
-    async function load(page) {
-        const mine = ++asked;
-        if (page === 1) {
-            rows = [];
-            rowsEl.replaceChildren();
-            errorsEl.replaceChildren();
-            said.textContent = "";
-            updateTools();
-        }
-        foot(el("div", { class: "mgmt-loading" }, ["Loading commits…"]));
-        const p = (projects || []).find((x) => projectKey(x) === select.value);
-        let status = 0, data = null;
-        try {
-            const res = await fetch(`/broker/dev/review-commits?page=${page}` + (p
-                ? `&repo=${encodeURIComponent(p.repo)}&user=${encodeURIComponent(p.user)}` : ""));
-            status = res.status;
-            data = await res.json();
-        } catch (e) { /* unreachable, or not JSON */ }
-        if (mine !== asked || !body.isConnected) return undefined;
-        if (status === 401) return renderMgmtLogin(view, landing);
-        // Past page 1 a failure is a line under the rows, with a Retry.
-        const fail = (text) => foot(el("div", { class: "mgmt-empty" }, [text + " "]),
-                                    button("Retry", () => load(page)));
-        if (status === 403) {
-            return page === 1 ? renderMgmtRejected(body)
-                              : fail("The broker rejected the webui.");
-        }
-        if (status === 503 || !data) {
-            return page === 1 ? renderMgmtUnavailable(body)
-                              : fail("The broker isn't reachable — is it running?");
-        }
-        if (!data.ok || !data.result) return fail(mgmtErrText(data));
-        const result = data.result;
-        if (noteServicesGitea(result)) return undefined;
-        if (!result.running) {
-            if (page > 1) return fail("Gitea isn't running.");
-            body.replaceChildren();
-            return onGiteaOff();
-        }
-        if (!projects) {
-            projects = result.projects;
-            fillProjects();
-        }
-        for (const e of result.errors) {
-            const line = `${e.label}: ${e.error}`;
-            if (![...errorsEl.children].some((x) => x.textContent === line)) {
-                errorsEl.appendChild(el("div", {}, [line]));
+    // The first pages, ONE AT A TIME (the broker answers one call at a time, as
+    // for devImageFillAll), the chosen project's before the others. Once the
+    // broker stops answering, the cards not read yet say why and are not asked;
+    // a Retry that goes through, or choosing a project, starts again.
+    async function fill() {
+        if (filling) return;
+        filling = true;
+        for (;;) {
+            const card = [cards[select.value], ...cards].find((c) => c && !c.asked);
+            if (!card) break;
+            const stop = await card.load(1);
+            if (stop) {
+                for (const c of cards) if (!c.asked) c.fail(stop, 1);
+                break;
             }
         }
-        const before = rows.length;
-        result.commits.forEach(addRow);
-        updateTools();
-        if (result.has_more) {
-            // A page can add nothing while older ones remain: say so, or the
-            // click looks dead.
-            return foot(...(rows.length === before ? [meta("That page had nothing more to show.")] : []),
-                        button("Show older commits", () => load(page + 1)));
-        }
-        if (rows.length) return foot();
-        return foot(el("div", { class: "mgmt-empty" }, [
-            result.projects.length || result.errors.length ? "No commits to show."
-                : "Commits show here once a dev project or a dev box works on a repository."]));
+        filling = false;
     }
 
-    tools.style.display = "none";
-    for (const part of [tools, said, errorsEl, head, rowsEl, footEl]) body.appendChild(part);
-    return load(1);
+    body.appendChild(el("div", { class: "dev-commits-tools dev-review-tools" }, [
+        el("label", { class: "dev-review-pick" }, ["Project", select]), reviewBtn]));
+    body.appendChild(said);
+    for (const card of cards) body.appendChild(card.node);
+    updateTools();
+    return fill();
 }
 
 // The PAST REVIEWS: every verdict on the host, newest first, off
@@ -6500,17 +6585,11 @@ function renderReviewCommits(view, body, onGiteaOff) {
 // gone by the time anyone reads this.
 //
 // Rendered from the entry alone — no gitea state is consulted, so a stopped
-// gitea shows the same list. `title` is the fold's title, which carries the
-// count.
-async function renderPastReviews(view, title, body) {
+// gitea shows the same list. `meta` is the card's meta, which carries the count.
+async function renderPastReviews(view, meta, body) {
     body.innerHTML = "";
     body.appendChild(el("div", { class: "mgmt-loading" }, ["Loading reviews…"]));
-    let status = 0, data = null;
-    try {
-        const res = await fetch("/broker/dev/reviews");
-        status = res.status;
-        data = await res.json();
-    } catch (e) { /* unreachable, or not JSON */ }
+    const { status, data } = await devReadJson("/broker/dev/reviews");
     // Gone meanwhile, for one because the commit read landed on the sign-in.
     if (!body.isConnected) return undefined;
     if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
@@ -6522,7 +6601,7 @@ async function renderPastReviews(view, title, body) {
     body.innerHTML = "";
     if (!data.ok || !data.result) {
         const retry = el("button", { class: "btn-small" }, ["Retry"]);
-        retry.onclick = () => renderPastReviews(view, title, body);
+        retry.onclick = () => renderPastReviews(view, meta, body);
         body.appendChild(el("div", { class: "mgmt-empty" }, [
             el("span", {}, [mgmtErrText(data) + " "]),
             retry,
@@ -6530,7 +6609,7 @@ async function renderPastReviews(view, title, body) {
         return undefined;
     }
     const rows = Array.isArray(data.result.reviews) ? data.result.reviews : [];
-    title.textContent = `Past reviews (${rows.length})`;
+    meta.textContent = `${rows.length} recorded`;
     if (!rows.length) {
         body.appendChild(el("div", { class: "mgmt-empty" }, [
             "No reviews yet. Review a commit here, or a pull request or a "

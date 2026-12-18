@@ -4961,10 +4961,10 @@ class DevCommitsRequest:
 
 @dataclass(frozen=True)
 class DevReviewCommitsRequest:
-    """One page of every commit for the review page: of one project (``repo``
-    and ``user``, its fork's owner) or, with both unset, of all of them. ""
-    and absent are the same unset. ``page`` is 1-based and uncapped, as in
-    DevCommitsRequest."""
+    """The review page's read: one page of every commit of one project (``repo``
+    and ``user``, its fork's owner) or, with both unset, the list of projects.
+    "" and absent are the same unset. ``page`` is 1-based and uncapped, as in
+    DevCommitsRequest; the list of projects has no pages."""
     repo: str
     user: str
     page: int
@@ -5493,14 +5493,15 @@ class DevReviewCommitsResult:
     running: bool                    # gitea up? False -> everything else empty
     page: int
     has_more: bool
-    projects: list[dict]             # every live fork, sorted by label:
-                                     # [{repo, user, project, box, label}]
-    commits: list[dict]              # NEWEST-first: [{repo, user, label, sha,
-                                     # subject, date, github: {state: yes|no|
-                                     # unknown, sha, url}, review: ledger
-                                     # entry | None}]
-    errors: list[dict]               # [{repo, label, error}] — what could not
-                                     # be read; the rest still lists
+    projects: list[dict]             # no project asked for: every live fork,
+                                     # sorted by label: [{repo, user, project,
+                                     # box, label}]
+    commits: list[dict]              # the asked project's, NEWEST-first:
+                                     # [{repo, user, sha, subject, date,
+                                     # github: {state: yes|no|unknown, sha,
+                                     # url}, review: ledger entry | None}]
+    errors: list[dict]               # [{repo, error}] — what could not be
+                                     # read; the rest still lists
 
 
 @dataclass
@@ -35740,7 +35741,7 @@ def dev_commits(req: "DevCommitsRequest", _progress=None) -> DevCommitsResult:  
 
 
 def dev_review_commits(req: "DevReviewCommitsRequest", _progress=None) -> DevReviewCommitsResult:  # type: ignore[name-defined]
-    """One page of every commit of every project (or of one), newest first,
+    """The projects, or one page of every commit of one of them, newest first,
     with its GitHub id and its review. A READ — the dev_status posture: never
     starts gitea, and reports running:false while an upgrade or a restore
     holds it."""

@@ -1683,9 +1683,9 @@ DEV_FETCH_ENABLED_WEBUI_FIELDS = frozenset({"repo", "enabled"})
 # branch name is URL-quoted at the gitea client, and `page` reaches only a
 # gitea query string as a from_kwargs-validated positive int.
 DEV_COMMITS_WEBUI_FIELDS = frozenset({"repo", "pr", "branch", "page"})
-# The review page's list of every commit: one project (a repo name + a gitea
-# agent username, matched against the LIVE forks in the verb) or all, and the
-# 1-based `page`. None is host-shaped.
+# The review page's read: one project's commits (a repo name + a gitea agent
+# username, matched against the LIVE forks in the verb) and the 1-based `page`,
+# or neither for the list of projects. None is host-shaped.
 DEV_REVIEW_COMMITS_WEBUI_FIELDS = frozenset({"repo", "user", "page"})
 # The dev lane's input boundaries (webui-first B; the lane keeps its dev-box
 # mechanism names while carrying BOTH dev provision verbs — see
@@ -2019,7 +2019,7 @@ def _verb_dev_commits(args: dict, _progress=None) -> dict:
 
 
 def _verb_dev_review_commits(args: dict, _progress=None) -> dict:
-    # The review page's list. A READ on the accept thread inside one time
+    # The review page's read. A READ on the accept thread inside one time
     # budget below the webui's 30s relay window; never starts gitea.
     safe = {k: v for k, v in args.items() if k in DEV_REVIEW_COMMITS_WEBUI_FIELDS}
     req = rscore.DevReviewCommitsRequest.from_kwargs(**safe)  # may raise ValidationError
