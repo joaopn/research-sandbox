@@ -2302,7 +2302,7 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
 
 /* Services host page (STAGE_DEV_GITEA S3): the Gitea and Aldine tabs (each
    its bar above the iframe) + the Fetch copy list, plus the .mgmt-infra
-   sections (Services → Reviews, Host → Ports and Defaults). Every selector is
+   sections (Security review, Host → Ports and Defaults). Every selector is
    self-scoped under dev-* / aldine-* / mgmt-infra (no bare input/label rules —
    the .field-bleed discipline). */
 .dev-body,
@@ -2610,7 +2610,7 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
     gap: 4px;
     font-size: 13px;
 }
-/* Review history rows (Services -> Reviews): a row and its lazily toggled
+/* Past review rows (Security review): a row and its lazily toggled
    verdict panel travel together in one wrapper, because this list has no live
    gitea row to anchor a panel against (the .dev-branch-wrap column precedent).
    The leading timestamp gets a fixed column so the repo names line up, and the
@@ -2636,11 +2636,36 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
    rides .hint, the warning arm gets the error color. */
 .dev-reviewer-line { margin: 6px 0; }
 .dev-reviewer-warn { color: var(--error-fg); font-size: 13px; }
-/* Services → Reviews: the review model's row above the review history. */
+/* Security review: the review model's row above the commit list. */
 .dev-reviewer-default { margin-bottom: 16px; }
-/* Services → Reviews: the line saying Gitea is off, above the review model. */
+/* Security review: the line saying Gitea is off, above the review model. */
 .dev-reviews-gitea-off { margin-bottom: 12px; }
 .dev-reviewer-default > .mgmt-infra-sub:first-child { margin-top: 0; }
+/* Security review: the commit list. Its toolbar is the project dropdown and the
+   review button; every row is one grid of the same columns (tick, day, project,
+   subject, GitHub, review), so they line up down the list. */
+.dev-review-commits > :empty { display: none; }
+.dev-review-tools { flex-wrap: wrap; }
+.dev-review-pick {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--fg-muted);
+}
+.dev-review-selected { margin-left: auto; }
+.dev-review-tick { margin: 0; width: 14px; height: 14px; }
+.dev-review-all { display: flex; align-items: center; gap: 8px; width: fit-content; cursor: pointer; }
+.dev-review-row {
+    display: grid;
+    grid-template-columns: 14px 74px minmax(60px, 140px) minmax(80px, 1fr) minmax(90px, 190px) minmax(100px, 190px);
+}
+.dev-review-row > * { min-width: 0; }
+.dev-review-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-review-row > .dev-review-cell { flex-wrap: wrap; overflow-wrap: anywhere; }
+.dev-github-link { color: var(--fg-accent); }
+.dev-reviews-past { margin-top: 16px; }
 .mgmt-infra { margin-top: 24px; }
 .mgmt-infra-title { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 /* Sub-group headers inside the .mgmt-infra sections ("Reviewer", "Referee", …). */
@@ -3436,6 +3461,18 @@ html.mobile .management-view { padding: 12px; }
 html.mobile .workflows-screen,
 html.mobile .sw-section { max-width: none; }
 html.mobile .workflows-grid { grid-template-columns: 1fr; }
+/* Security review on a phone: a commit's day and project on the first line, then
+   its subject in full, GitHub and the review under it; the past reviews' rows
+   wrap. */
+html.mobile .dev-review-commits .dev-commits-rows { gap: 12px; }
+html.mobile .dev-review-row { grid-template-columns: 20px auto minmax(0, 1fr); gap: 4px 8px; }
+html.mobile .dev-review-row > :nth-child(n + 4) { grid-column: 2 / -1; }
+html.mobile .dev-review-row > .dev-pr-title { white-space: normal; overflow-wrap: anywhere; }
+html.mobile .dev-review-tick { width: 20px; height: 20px; }
+html.mobile .dev-reviews-past .dev-pr-row { flex-wrap: wrap; }
+html.mobile .dev-reviews-past .dev-pr-title { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
+html.mobile .dev-review-commits .dev-verdict-panel,
+html.mobile .dev-reviews-past .dev-verdict-panel { margin-left: 0; overflow-wrap: anywhere; }
 html.mobile .box-preset-cards { grid-template-columns: 1fr; }
 
 /* Management table: the 5-column desktop grid is wider than any phone. Each

@@ -2082,6 +2082,9 @@ const SIDEBAR_SERVICES = [
      () => openSearchPage()],
     ["research", "Research", "Research — a lab project's record, as on Services → Research",
      () => openHostPage("research")],
+    ["reviews", "Security review",
+     "Security review — every commit, its review and its GitHub id, as on Services → Security review",
+     () => openHostPage("reviews")],
 ];
 
 // The Settings → Sidebar choices, read from this browser's storage once and
@@ -2171,7 +2174,7 @@ function makeBottomNav() {
            "New Project — pick a workflow, or import an existing project", openWorkflows),
         ...services,
         mk("services-entry", "services", "Services",
-           "Services — Gitea, repos, fetch, reviews, MCP, Aldine, Search", () => openServices()),
+           "Services — Gitea, repos, fetch, security review, MCP, Aldine, Search", () => openServices()),
         mk("host-entry", "host", "Host",
            "Host — projects, software, ports, defaults", openHost),
         mk("settings-entry", "settings", "Settings", "Interface settings", openSettings),
@@ -2184,7 +2187,8 @@ function makeBottomNav() {
 // be mistaken for a project row's ⚙.
 //
 // Icon geometry from Lucide (https://lucide.dev): folder-plus, search, layers,
-// server, sliders-horizontal, lock, git-branch, pen-line, flask-conical.
+// server, sliders-horizontal, lock, git-branch, pen-line, flask-conical,
+// shield-check.
 //   ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis
 //   2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are
 //   held by Lucide Contributors 2022.
@@ -2250,6 +2254,9 @@ const NAV_ICON_SVG = (() => {
         research: svg(
             '<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/>' +
             '<path d="M8.5 2h7"/><path d="M7 16h10"/>'),
+        reviews: svg(
+            '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>' +
+            '<path d="m9 12 2 2 4-4"/>'),
     };
 })();
 
@@ -2545,8 +2552,8 @@ function mobileLandingService(name, visible, enabled) {
 //    were. .host-tab is deliberately not .tab: the service-tab code (global
 //    un-highlight, drag, the mobile whitelist) keys on .tab and must never
 //    touch these.
-//  * SINGLE-VIEW pages (HOST_PAGES: Gitea, Aldine, Research — the sidebar
-//    entries ticked in Settings → Sidebar) own the strip the same way, but
+//  * SINGLE-VIEW pages (HOST_PAGES: Gitea, Aldine, Research, Security review —
+//    the sidebar entries ticked in Settings → Sidebar) own the strip the same way, but
 //    their .host-strip holds the chip alone: one view, no tabs.
 //  * LEGACY pages keep the old look: the project's tabs are hidden inline and
 //    the project chip stays (on a phone it is the only drawer opener). No page
@@ -2583,8 +2590,8 @@ const SEARCH_RUNNING_TABS = ["ask", "activity", "kb"];
 const HOST_TAB_DIVIDER = "divider";
 
 // The Services tabs that act on Gitea: the strip hides them while Gitea is not
-// running. Gitea itself (its bar enables it), Reviews (its history needs no
-// Gitea; it says when Gitea is off), MCP, Aldine, Search and Research always
+// running. Gitea itself (its bar enables it), Security review (its past reviews
+// need no Gitea; it says when Gitea is off), MCP, Aldine, Search and Research always
 // show.
 const SERVICES_GITEA_TABS = ["repos", "fetch"];
 // Whether Gitea runs, from the newest /broker/dev answer the Services page
@@ -2597,7 +2604,7 @@ const HOST_PAGES = {
         title: "Services",
         landing: "gitea",
         tabs: [["gitea", "Gitea"], ["repos", "Repos"], ["fetch", "Fetch"],
-               ["reviews", "Reviews"], HOST_TAB_DIVIDER,
+               ["reviews", "Security review"], HOST_TAB_DIVIDER,
                ["mcp", "MCP"], ["aldine", "Aldine"], ["search", "Search"],
                ["research", "Research"]],
         shown: (k) => servicesGiteaRunning !== false || !SERVICES_GITEA_TABS.includes(k),
@@ -2640,6 +2647,7 @@ const HOST_PAGES = {
     gitea: singleViewHostPage("Gitea"),
     aldine: singleViewHostPage("Aldine"),
     research: singleViewHostPage("Research"),
+    reviews: singleViewHostPage("Security review"),
 };
 
 // A host page with one view and no tabs (see HOST_PAGES above).
@@ -2654,6 +2662,7 @@ function hostPageRenderer(page) {
     if (page === "gitea") return renderGiteaPageInto;
     if (page === "aldine") return renderAldinePageInto;
     if (page === "research") return renderResearchInto;
+    if (page === "reviews") return renderSecurityReviewInto;
     return null;
 }
 
@@ -2897,8 +2906,8 @@ function openHostPage(page, tab) {
     setActiveNavEntry(page + "-entry");
     renderHostPage();
     // MCP, Aldine, Search and Research do not read Gitea's state; one read settles which tabs
-    // the strip shows (the other tabs, Reviews included, learn it from their
-    // own read).
+    // the strip shows (the other tabs, Security review included, learn it from
+    // their own read).
     if (page === "services" && !SERVICES_GITEA_TABS.includes(servicesActiveTab)
             && servicesActiveTab !== "gitea" && servicesActiveTab !== "reviews") {
         servicesGiteaProbe();
@@ -5876,21 +5885,21 @@ function setTypeBadge(elm, label) {
 // repos the Fetch list shows, and each repo's built image with its Build /
 // Cancel / Discard), "Fetch" (the RS-rendered open-PR/branch list with
 // click-to-copy rs-fetch commands, fed by one /broker/dev read per open — Q6,
-// no poller; Repos makes the SAME read) and "Reviews" (every verdict ever
-// recorded, off its own ledger read). The Fetch
+// no poller; Repos makes the SAME read) and "Security review" (every commit of
+// every project, and below it every verdict ever recorded). The Fetch
 // tab is the guaranteed copy surface; the agent's final-comment code block
 // inside Gitea (with Gitea's own copy button) is the convenience layer.
 //
-// Reviews is deliberately NOT a section of the Fetch tab's repo cards: a repo
-// card exists only while gitea runs AND its mirror is still listed, so a
-// history living there would vanish exactly when the rows it outlives do. Its
-// read touches no gitea at all, so the tab renders with gitea stopped and after
-// the last mirror is gone. Repos is the opposite case and belongs where it is:
-// it enumerates exactly those live mirrors, so it shares Fetch's read and its
+// The past reviews are deliberately NOT a section of the Fetch tab's repo
+// cards: a repo card exists only while gitea runs AND its mirror is still
+// listed, so a history living there would vanish exactly when the rows it
+// outlives do. Their read touches no gitea at all, so they render with gitea
+// stopped and after the last mirror is gone. Repos is the opposite case and
+// belongs where it is: it enumerates exactly those live mirrors, so it shares Fetch's read and its
 // gitea-running gate. (While Gitea is not running the strip hides Repos and
 // Fetch — SERVICES_GITEA_TABS — so their own stopped cards are only what a
-// first read lands on before the page knows; Reviews stays and says Gitea is
-// off.)
+// first read lands on before the page knows; Security review stays and says
+// Gitea is off.)
 //
 // Past a divider, the shared services that are not Gitea: "MCP" (the MCP
 // gateway), "Aldine" (the shared LaTeX editor) and "Search" (the search
@@ -5908,12 +5917,10 @@ const DEV_TAB_RENDER = {
     gitea: renderDevGiteaTab,
     fetch: renderDevFetchTab,
     repos: renderDevReposTab,
-    reviews: renderDevReviewsTab,
 };
 
-// Services → Reviews: the line that says Gitea is off. Its own /broker/dev
-// read (which also tells the strip whether Gitea runs); a failed read leaves
-// the line hidden — the history below shows what is wrong with the broker.
+// Security review's line that says Gitea is off, filled when the commit read
+// reports it: a /broker/dev read tells stopped from never enabled.
 async function fillReviewsGiteaNote(note) {
     let gitea = null;
     try {
@@ -5927,7 +5934,9 @@ async function fillReviewsGiteaNote(note) {
     noteServicesGitea(gitea);
     if (gitea.running) return;
     const open = el("button", { class: "btn-small" }, ["Open the Gitea tab"]);
-    open.onclick = () => selectHostTab("services", "gitea");
+    // From the sidebar's own page, Services opens on Gitea.
+    open.onclick = () => (state.hostPage === "services"
+        ? selectHostTab("services", "gitea") : openServices("gitea"));
     note.replaceChildren(
         el("span", {}, [(gitea.exists ? "Gitea is stopped" : "Gitea isn't enabled yet")
                         + ", so no new review can run. Enable it on the Gitea tab "
@@ -5957,26 +5966,8 @@ function renderServicesInto(view) {
         return renderSearchInto(view);
     }
     if (tab === "research") return renderResearchInto(view);
+    if (tab === "reviews") return renderSecurityReviewInto(view);
     view.innerHTML = "";
-    if (tab === "reviews") {
-        // The review model above the review history. Its row fills through its
-        // own read and lands its own failures, so the history below never
-        // waits on it.
-        const reviewerRow = el("div", { class: "mgmt-row mgmt-infra-row" }, [
-            el("span", { class: "mgmt-loading" }, ["…"]),
-        ]);
-        // While Gitea is not running no new review can run (the reviewer
-        // reads the PR or commit from Gitea); the history below still shows.
-        const giteaNote = el("div", { class: "mgmt-empty dev-reviews-gitea-off" });
-        giteaNote.hidden = true;
-        view.appendChild(giteaNote);
-        view.appendChild(el("div", { class: "dev-reviewer-default" }, [
-            el("div", { class: "mgmt-infra-sub" }, ["Reviewer"]),
-            reviewerRow,
-        ]));
-        appendDefaultModelRow(view, reviewerRow, "reviewer", "Review model");
-        fillReviewsGiteaNote(giteaNote);
-    }
     const body = el("div", { class: "dev-body" });
     view.appendChild(body);
     const render = DEV_TAB_RENDER[tab] || renderDevGiteaTab;
@@ -6288,8 +6279,220 @@ function devBoardDiscardDialog(view, back) {
     });
 }
 
-// The review HISTORY: every verdict on the host, newest first, off
-// /broker/dev/reviews. A badge on a PR row is a decoration on something live —
+// Security review, the same on Services and on its own sidebar page: the
+// reviewer's model, every commit of every project with its GitHub id and its
+// review, and the past reviews in a fold. Each part makes its own read, so one
+// that fails leaves the others on screen.
+function renderSecurityReviewInto(view) {
+    view.innerHTML = "";
+    const giteaNote = el("div", { class: "mgmt-empty dev-reviews-gitea-off" });
+    giteaNote.hidden = true;
+    const reviewerRow = el("div", { class: "mgmt-row mgmt-infra-row" }, [
+        el("span", { class: "mgmt-loading" }, ["…"]),
+    ]);
+    const list = el("div", { class: "dev-body dev-review-commits" });
+    const pastTitle = el("span", {}, ["Past reviews"]);
+    const pastBody = el("div", { class: "dev-body" });
+    const past = collapsibleBox(pastTitle, [pastBody], "dev-reviews-past");
+    for (const part of [
+        giteaNote,
+        el("div", { class: "dev-reviewer-default" }, [
+            el("div", { class: "mgmt-infra-sub" }, ["Reviewer"]),
+            reviewerRow,
+        ]),
+        list, past,
+    ]) view.appendChild(part);
+    appendDefaultModelRow(view, reviewerRow, "reviewer", "Review model");
+    renderPastReviews(view, pastTitle, pastBody);
+    return renderReviewCommits(view, list, () => {
+        setCollapsibleOpen(past, true);
+        fillReviewsGiteaNote(giteaNote);
+    });
+}
+
+// A commit's day, as "17 Dec" (with the year when it is not this one).
+function devCommitDay(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const day = { day: "numeric", month: "short" };
+    if (d.getFullYear() !== new Date().getFullYear()) day.year = "numeric";
+    return d.toLocaleDateString("en-GB", day);
+}
+
+// Where a commit stands on GitHub: its id there, linked when the broker named
+// its page, or that it is not there (yet), or that it could not be checked.
+function devGithubCell(c) {
+    const g = c.github || {};
+    const own = c.sha.slice(0, 7);
+    if (g.state !== "yes") {
+        return el("span", { class: "dev-pr-meta" }, [
+            own + (g.state === "no" ? " · not on GitHub yet"
+                                    : " · could not check GitHub")]);
+    }
+    const text = `GitHub ${String(g.sha).slice(0, 7)} ↗`;
+    const attrs = g.sha === c.sha ? {} : { title: `${own} in the project` };
+    if (!String(g.url).startsWith("https://github.com/")) {
+        return el("span", { class: "dev-pr-meta", ...attrs }, [text]);
+    }
+    return el("a", { class: "dev-pr-meta dev-github-link", href: g.url,
+                     target: "_blank", rel: "noopener noreferrer", ...attrs },
+              [text]);
+}
+
+// The commit list of Security review, newest first, one page of
+// /broker/dev/review-commits per click. Rows are only ever appended, and a
+// failed "Show older commits" leaves them alone. Every row is stamped and drawn
+// like the Fetch tab's, so a review resolves in its cell. `onGiteaOff` runs
+// when Gitea is not running: then there is no list at all.
+// Subjects and labels are AGENT OUTPUT → text nodes only.
+function renderReviewCommits(view, body, onGiteaOff) {
+    const landing = view.__rsRender || renderServicesInto;
+    const select = el("select", { class: "research-select" });
+    const reviewBtn = el("button", { class: "btn-small dev-review-selected" });
+    const tools = el("div", { class: "dev-commits-tools dev-review-tools" }, [
+        el("label", { class: "dev-review-pick" }, ["Project", select]), reviewBtn]);
+    const said = el("div", { class: "dev-pr-meta dev-review-failed" });
+    const errorsEl = el("div", { class: "dev-pr-meta dev-review-failed" });
+    const allTick = el("input", { type: "checkbox", class: "dev-review-tick" });
+    const head = el("label", { class: "dev-review-all dev-pr-meta" },
+                    [allTick, "All shown"]);
+    const rowsEl = el("div", { class: "dev-commits-rows" });
+    const footEl = el("div", { class: "dev-commits-foot" });
+
+    let projects = null;     // the dropdown's entries, once the first page came
+    let rows = [];           // [{repo, sha, ctx, tick}], as on screen
+    let asked = 0;           // the newest request; an older one's answer is dropped
+    let starting = false;    // the selected commits' reviews are being started
+
+    const meta = (text) => el("div", { class: "dev-pr-meta" }, [text]);
+    const button = (label, onclick) => el("button", { class: "btn-small", onclick }, [label]);
+    const foot = (...nodes) => footEl.replaceChildren(...nodes);
+    const ticked = () => rows.filter((r) => r.tick.checked);
+    const updateTools = () => {
+        const n = ticked().length;
+        reviewBtn.textContent = `Review ${n} selected`;
+        reviewBtn.disabled = starting || !n;
+        head.style.display = rows.length ? "" : "none";
+        allTick.checked = n > 0 && n === rows.length;
+        allTick.indeterminate = n > 0 && n < rows.length;
+    };
+    allTick.onchange = () => {
+        for (const r of rows) r.tick.checked = allTick.checked;
+        updateTools();
+    };
+    // Oldest first, as the Fetch tab's Review all.
+    reviewBtn.onclick = async () => {
+        starting = true;
+        said.textContent = "";
+        updateTools();
+        await devStartCommitReviews(ticked().reverse(),
+                                    (text) => { said.textContent = text; },
+                                    (r) => { r.tick.checked = false; updateTools(); });
+        starting = false;
+        updateTools();
+    };
+    const projectKey = (p) => `${p.repo}/${p.user}`;
+    const fillProjects = () => {
+        select.replaceChildren(el("option", { value: "" }, ["All projects"]),
+            ...projects.map((p) => el("option", { value: projectKey(p) }, [
+                p.label + (projects.some((o) => o !== p && o.label === p.label)
+                    ? ` · ${p.repo}` : "")])));
+        tools.style.display = projects.length ? "" : "none";
+    };
+    select.onchange = () => load(1);
+
+    const addRow = (c) => {
+        if (rows.some((r) => r.repo === c.repo && r.sha === c.sha)) return;
+        const ctx = { view, body, sel: { user: c.user, review: c.review },
+                      rerender: () => rerenderView(view), onLogin: landing };
+        const tick = el("input", { type: "checkbox", class: "dev-review-tick",
+                                   "aria-label": "Select " + c.subject });
+        tick.onchange = updateTools;
+        const cell = el("span", { class: "dev-review-cell" });
+        cell.setAttribute("data-rkey", devReviewKey(c.repo, c.sha));
+        rowsEl.appendChild(el("div", { class: "dev-commit-row dev-review-row" }, [
+            tick,
+            el("span", { class: "dev-pr-meta", title: c.date }, [devCommitDay(c.date)]),
+            el("span", { class: "dev-review-label", title: `${c.label} · ${c.repo}` }, [c.label]),
+            el("span", { class: "dev-pr-title", title: c.subject }, [c.subject]),
+            devGithubCell(c),
+            cell,
+        ]));
+        rows.push({ repo: c.repo, sha: c.sha, ctx, tick });
+        devRenderCommitReviewCell(cell, c.repo, c.sha, c.review, ctx);
+    };
+
+    async function load(page) {
+        const mine = ++asked;
+        if (page === 1) {
+            rows = [];
+            rowsEl.replaceChildren();
+            errorsEl.replaceChildren();
+            said.textContent = "";
+            updateTools();
+        }
+        foot(el("div", { class: "mgmt-loading" }, ["Loading commits…"]));
+        const p = (projects || []).find((x) => projectKey(x) === select.value);
+        let status = 0, data = null;
+        try {
+            const res = await fetch(`/broker/dev/review-commits?page=${page}` + (p
+                ? `&repo=${encodeURIComponent(p.repo)}&user=${encodeURIComponent(p.user)}` : ""));
+            status = res.status;
+            data = await res.json();
+        } catch (e) { /* unreachable, or not JSON */ }
+        if (mine !== asked || !body.isConnected) return undefined;
+        if (status === 401) return renderMgmtLogin(view, landing);
+        // Past page 1 a failure is a line under the rows, with a Retry.
+        const fail = (text) => foot(el("div", { class: "mgmt-empty" }, [text + " "]),
+                                    button("Retry", () => load(page)));
+        if (status === 403) {
+            return page === 1 ? renderMgmtRejected(body)
+                              : fail("The broker rejected the webui.");
+        }
+        if (status === 503 || !data) {
+            return page === 1 ? renderMgmtUnavailable(body)
+                              : fail("The broker isn't reachable — is it running?");
+        }
+        if (!data.ok || !data.result) return fail(mgmtErrText(data));
+        const result = data.result;
+        if (noteServicesGitea(result)) return undefined;
+        if (!result.running) {
+            if (page > 1) return fail("Gitea isn't running.");
+            body.replaceChildren();
+            return onGiteaOff();
+        }
+        if (!projects) {
+            projects = result.projects;
+            fillProjects();
+        }
+        for (const e of result.errors) {
+            const line = `${e.label}: ${e.error}`;
+            if (![...errorsEl.children].some((x) => x.textContent === line)) {
+                errorsEl.appendChild(el("div", {}, [line]));
+            }
+        }
+        const before = rows.length;
+        result.commits.forEach(addRow);
+        updateTools();
+        if (result.has_more) {
+            // A page can add nothing while older ones remain: say so, or the
+            // click looks dead.
+            return foot(...(rows.length === before ? [meta("That page had nothing more to show.")] : []),
+                        button("Show older commits", () => load(page + 1)));
+        }
+        if (rows.length) return foot();
+        return foot(el("div", { class: "mgmt-empty" }, [
+            result.projects.length || result.errors.length ? "No commits to show."
+                : "Commits show here once a dev project or a dev box works on a repository."]));
+    }
+
+    tools.style.display = "none";
+    for (const part of [tools, said, errorsEl, head, rowsEl, footEl]) body.appendChild(part);
+    return load(1);
+}
+
+// The PAST REVIEWS: every verdict on the host, newest first, off
+// /broker/dev/reviews. A badge on a row is a decoration on something live —
 // it dies with the row when the PR lands, the fork is purged or a collection
 // rewrites the shas. These rows are the durable record, which is why each one
 // names what was reviewed (title / branch / commit subject / fork) rather than
@@ -6297,52 +6500,44 @@ function devBoardDiscardDialog(view, back) {
 // gone by the time anyone reads this.
 //
 // Rendered from the entry alone — no gitea state is consulted, so a stopped
-// gitea shows the same list rather than the enable card the other two tabs owe
-// their read to.
-async function renderDevReviewsTab(view, body) {
+// gitea shows the same list. `title` is the fold's title, which carries the
+// count.
+async function renderPastReviews(view, title, body) {
     body.innerHTML = "";
     body.appendChild(el("div", { class: "mgmt-loading" }, ["Loading reviews…"]));
-    let res;
+    let status = 0, data = null;
     try {
-        res = await fetch("/broker/dev/reviews");
-    } catch (e) { return renderMgmtUnavailable(body); }
-    if (res.status === 401) return renderMgmtLogin(view, renderServicesInto);
-    if (res.status === 403) return renderMgmtRejected(body);
+        const res = await fetch("/broker/dev/reviews");
+        status = res.status;
+        data = await res.json();
+    } catch (e) { /* unreachable, or not JSON */ }
+    // Gone meanwhile, for one because the commit read landed on the sign-in.
+    if (!body.isConnected) return undefined;
+    if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
+    if (status === 403) return renderMgmtRejected(body);
     // _relay's 503 body is PARSEABLE JSON ({ok:false, broker_unavailable}) and
-    // carries no message — peel it explicitly or the error card below renders
+    // carries no message — peel it explicitly or the error line below renders
     // the bare token at the operator.
-    if (res.status === 503) return renderMgmtUnavailable(body);
-    let data;
-    try { data = await res.json(); } catch (e) { data = {}; }
-    if (!res.ok || !data.ok || !data.result) {
-        body.innerHTML = "";
+    if (status === 503 || !data) return renderMgmtUnavailable(body);
+    body.innerHTML = "";
+    if (!data.ok || !data.result) {
         const retry = el("button", { class: "btn-small" }, ["Retry"]);
-        retry.onclick = () => renderDevReviewsTab(view, body);
+        retry.onclick = () => renderPastReviews(view, title, body);
         body.appendChild(el("div", { class: "mgmt-empty" }, [
-            el("span", {}, [(mgmtErrText(data)
-                             || "Could not read the reviews.") + " "]),
+            el("span", {}, [mgmtErrText(data) + " "]),
             retry,
         ]));
-        return;
+        return undefined;
     }
     const rows = Array.isArray(data.result.reviews) ? data.result.reviews : [];
-    body.innerHTML = "";
+    title.textContent = `Past reviews (${rows.length})`;
     if (!rows.length) {
         body.appendChild(el("div", { class: "mgmt-empty" }, [
-            el("span", {}, ["No reviews yet. Review a pull request or a "
-                            + "commit from the Fetch tab and it is kept here."]),
-        ]));
-        return;
+            "No reviews yet. Review a commit here, or a pull request or a "
+            + "commit from the Fetch tab, and it is kept here."]));
     }
-    const card = el("div", { class: "card dev-repo-card" }, [
-        el("div", { class: "dev-repo-head" }, [
-            el("span", { class: "dev-repo-name" }, ["Reviews"]),
-            el("span", { class: "dev-repo-meta" },
-               [`${rows.length} recorded`]),
-        ]),
-    ]);
-    for (const v of rows) card.appendChild(devReviewHistoryRow(v));
-    body.appendChild(card);
+    for (const v of rows) body.appendChild(devReviewHistoryRow(v));
+    return undefined;
 }
 
 // ONE history row + its lazily-toggled verdict panel, in a wrapper so the panel
@@ -6607,12 +6802,12 @@ function devReviewingNodes(key, ctx) {
 function devMarkReviewingCells(key, ctx) {
     devUpdateReviewCells(key, (cellEl) => {
         cellEl.innerHTML = "";
-        for (const n of devReviewingNodes(key, ctx)) cellEl.appendChild(n);
+        for (const n of devReviewingNodes(key, cellEl.__rsCtx || ctx)) cellEl.appendChild(n);
     });
 }
 
 // The verdict BODY — the meta line, the summary and the findings — shared by
-// the PR badge panel, the commit badge panel and the Reviews tab. Only the
+// the PR badge panel, the commit badge panel and the past reviews. Only the
 // body is shared: each caller keeps its own panel element, its own anchoring
 // (the PR panel re-anchors past an open commits panel) and its own buttons,
 // because those differ and quietly regressing the ordering is the trap here.
@@ -6922,8 +7117,15 @@ async function devReviewTailBox(key, entry, backdrop, card, title, resolveCells)
 // All verdict strings are MODEL OUTPUT → text nodes only. ctx threads the
 // locator + landing closures for the buttons ({view, body, sel, rerender,
 // onLogin}); ANY of the repo's locators is valid for the terminal refresh —
-// the ledger map read is repo-wide, locator-independent.
+// the ledger map read is repo-wide, locator-independent. A cell keeps the ctx
+// of its first render: the same commit can be on screen on the Fetch tab and
+// on the Security review page, and a repaint started by one must not hand the
+// other its locator. The Security review page's sel is {user, review}: the fork
+// to read, and the review its row came with, which still holds when a new one
+// left no entry.
 function devRenderCommitReviewCell(cell, repo, sha, v, ctx) {
+    ctx = cell.__rsCtx || (cell.__rsCtx = ctx);
+    v = v || ctx.sel.review;
     const key = devReviewKey(repo, sha);
     const row = cell.closest(".dev-commit-row");
     const sib = row ? row.nextElementSibling : null;
@@ -6943,8 +7145,7 @@ function devRenderCommitReviewCell(cell, repo, sha, v, ctx) {
         rbtn.onclick = () => {
             rbtn.disabled = true;
             devReviewDialog(ctx.view, ctx.body, repo,
-                            { commit: sha, pr: ctx.sel.pr,
-                              branch: ctx.sel.branch },
+                            { ...ctx.sel, commit: sha },
                             ctx.rerender, ctx.onLogin,
                             () => { rbtn.disabled = false; });
         };
@@ -6962,7 +7163,10 @@ function devRenderCommitReviewCell(cell, repo, sha, v, ctx) {
         }, ["reviewed ✓" + (v.risk ? ` · ${v.risk}` : "")]);
         const vpanel = el("div", { class: "dev-verdict-panel" });
         vpanel.style.display = "none";
-        for (const n of devVerdictBody(v, "")) vpanel.appendChild(n);
+        // Made on an earlier id of the same content.
+        const as = v.commit && v.commit !== sha
+            ? ` · reviewed as ${v.commit.slice(0, 7)}` : "";
+        for (const n of devVerdictBody(v, as)) vpanel.appendChild(n);
         vpanel.appendChild(reviewBtn("Re-review"));
         badge.onclick = () => {
             vpanel.style.display =
@@ -6979,25 +7183,30 @@ function devRenderCommitReviewCell(cell, repo, sha, v, ctx) {
 
 // Terminal refresh for a commit review: ONE commits-page read purely for its
 // repo-wide sha-keyed ledger map (dev_commits returns the FULL map with any
-// page), then re-render every stamped cell. On a failed read: a small
-// "refresh" retry button — never leave "reviewing…" behind once the registry
-// entry is gone. Read-ok-but-absent (a hard-killed child that never wrote a
+// page), then re-render every stamped cell. The Security review page has no
+// pr/branch to ask by and reads the recorded reviews instead. On a failed
+// read: a small "refresh" retry button — never leave "reviewing…" behind once
+// the registry entry is gone. Read-ok-but-absent (a hard-killed child that never wrote a
 // ledger entry) renders the plain Review button — honest: no verdict exists.
 async function devRefreshCommitCells(repo, sha, ctx) {
     const key = devReviewKey(repo, sha);
     let v = null, got = false;
+    const byUser = !!ctx.sel.user;
     const locator = ctx.sel.pr != null
         ? `pr=${encodeURIComponent(ctx.sel.pr)}`
         : `branch=${encodeURIComponent(ctx.sel.branch)}`;
     try {
-        const res = await fetch(
-            `/broker/dev/commits?repo=${encodeURIComponent(repo)}`
-            + `&${locator}&page=1`);
+        const res = await fetch(byUser ? "/broker/dev/reviews"
+            : `/broker/dev/commits?repo=${encodeURIComponent(repo)}`
+              + `&${locator}&page=1`);
         const data = await res.json();
         if (res.ok && data.ok && data.result
                 && data.result.reviews
                 && typeof data.result.reviews === "object") {
-            v = data.result.reviews[sha] || null;
+            const reviews = data.result.reviews;
+            v = (byUser ? reviews.find((e) => e.kind === "commit"
+                                       && e.repo === repo && e.commit === sha)
+                        : reviews[sha]) || null;
             got = true;
         }
     } catch (e) { /* fall through to the retry button */ }
@@ -7008,6 +7217,59 @@ async function devRefreshCommitCells(repo, sha, ctx) {
         retry.onclick = () => devRefreshCommitCells(repo, sha, ctx);
         cellEl.appendChild(retry);
     });
+}
+
+// Start one detached review per item ({repo, sha, ctx}): the Fetch tab's Review
+// all and the Security review page's button. One POST per commit, awaited
+// sequentially (each returns in ms — the broker only spawns the detached
+// child; the review lane runs them in parallel, N-at-a-time by design, no
+// client cap). 401 routes through the ctx's onLogin landing; 403/503/transport
+// stop the loop with a message (`say`; the transport-vs-verb split); a
+// per-commit verb refusal marks THAT cell failed (view-side; a re-render
+// restores ledger truth) and keeps going. No modal: the cells resolve via the
+// background watcher. `onStarted(item)` (optional) runs for every commit whose
+// review is running, one that already was included.
+async function devStartCommitReviews(items, say, onStarted) {
+    for (const item of items) {
+        const { repo, sha, ctx } = item;
+        const key = devReviewKey(repo, sha);
+        if (devReviewsInFlight.has(key)) {   // already running
+            if (onStarted) onStarted(item);
+            continue;
+        }
+        let res;
+        try {
+            res = await fetch("/broker/dev/review", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ repo: repo, commit: sha,
+                                       user: ctx.sel.user }),
+            });
+        } catch (e) {
+            return say("The broker isn't reachable — is it running?");
+        }
+        if (res.status === 401) {
+            return mgmtStatusRedirect(ctx.view, res.status, ctx.onLogin)();
+        }
+        if (res.status === 403 || res.status === 503) {
+            return say(res.status === 403
+                ? "Origin rejected — reload the page."
+                : "The broker isn't reachable — is it running?");
+        }
+        let b; try { b = await res.json(); } catch (e) { b = {}; }
+        if (!b.ok || !b.op_id) {
+            devUpdateReviewCells(key, (cellEl) =>
+                devRenderCommitReviewCell(cellEl, repo, sha,
+                    { status: "failed", reason: mgmtErrText(b) }, ctx));
+            continue;
+        }
+        devReviewsInFlight.set(key, { opId: b.op_id, watching: false,
+                                      stalled: false, modal: false });
+        devMarkReviewingCells(key, ctx);
+        if (onStarted) onStarted(item);
+        devWatchReview(key, b.op_id,
+                       () => devRefreshCommitCells(repo, sha, ctx));
+    }
 }
 
 // Lazy per-row commit dropdown (the unified commit page): ▸ expands one PAGE
@@ -7261,54 +7523,12 @@ function devCommitsExpander(view, body, repo, sel, rerender, onLogin,
         copyAllBtn.textContent = `✓ ${shas.length} copied`;
         setTimeout(updateTools, 1200);
     };
-    // One POST per selected commit, awaited sequentially (each returns in ms
-    // — the broker only spawns the detached child; the review lane runs them
-    // in parallel, N-at-a-time by design, no client cap). 401 routes through
-    // the threaded onLogin landing; 403/503/transport stop the loop with a
-    // foot message (the transport-vs-verb split); a per-commit verb refusal
-    // marks THAT cell failed (view-side; a re-render restores ledger truth)
-    // and keeps going.
     reviewAllBtn.onclick = async () => {
         const shas = selectedOldestFirst();
         if (!shas.length) return;
         reviewAllBtn.disabled = true;
-        for (const sha of shas) {
-            const key = devReviewKey(repo, sha);
-            if (devReviewsInFlight.has(key)) continue;   // already running
-            let res;
-            try {
-                res = await fetch("/broker/dev/review", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ repo: repo, commit: sha }),
-                });
-            } catch (e) {
-                foot([meta("The broker isn't reachable — is it running?")]);
-                break;
-            }
-            if (res.status === 401) {
-                const redirect = mgmtStatusRedirect(view, res.status, onLogin);
-                if (redirect) return redirect();
-            }
-            if (res.status === 403 || res.status === 503) {
-                foot([meta(res.status === 403
-                    ? "Origin rejected — reload the page."
-                    : "The broker isn't reachable — is it running?")]);
-                break;
-            }
-            let b; try { b = await res.json(); } catch (e) { b = {}; }
-            if (!b.ok || !b.op_id) {
-                devUpdateReviewCells(key, (cellEl) =>
-                    devRenderCommitReviewCell(cellEl, repo, sha,
-                        { status: "failed", reason: mgmtErrText(b) }, ctx));
-                continue;
-            }
-            devReviewsInFlight.set(key, { opId: b.op_id, watching: false,
-                                          stalled: false, modal: false });
-            devMarkReviewingCells(key, ctx);
-            devWatchReview(key, b.op_id,
-                           () => devRefreshCommitCells(repo, sha, ctx));
-        }
+        await devStartCommitReviews(shas.map((sha) => ({ repo, sha, ctx })),
+                                    (text) => foot([meta(text)]));
         updateTools();
     };
     updateTools();
@@ -7505,7 +7725,8 @@ function devCommitsExpander(view, body, repo, sel, rerender, onLogin,
 // (build_alive covers review ops). `sel` is the locator: {commit} reviews a
 // single commit (full sha; sel may ALSO carry the pr/branch it was listed
 // under — threaded so a dismissal's watcher can read the ledger map back
-// through /broker/dev/commits), {pr} alone reviews the whole PR. The POST
+// through /broker/dev/commits, or the Security review page's {user, review}),
+// {pr} alone reviews the whole PR. The POST
 // body carries exactly ONE locator (commit wins — it is only ever set for a
 // commit review). Advisory — the verdict lands in the host ledger.
 // The box is DISMISSABLE: a backdrop click closes it while the review keeps
@@ -7608,7 +7829,8 @@ async function devReviewDialog(view, body, repo, sel, rerender, onLogin,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 repo: repo,
-                ...(sel.commit ? { commit: sel.commit } : { pr: sel.pr }),
+                ...(sel.commit ? { commit: sel.commit, user: sel.user }
+                               : { pr: sel.pr }),
             }),
         });
     } catch (e) {
@@ -13086,7 +13308,7 @@ function fillSettingsRow(view, rows, key, settings, notice) {
     row.replaceChildren(...children);
 }
 
-// One installation-wide model/effort DEFAULT row (Services → Reviews,
+// One installation-wide model/effort DEFAULT row (Security review,
 // Host → Defaults), for a type no project dialog sets: `reviewer` (review_pr resolves
 // it live at each run, so Apply takes effect on the very next review) and
 // `referee` (a finding's referee in researcher projects: the next
