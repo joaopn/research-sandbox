@@ -276,6 +276,9 @@ CHARTER_SECTIONS = ('Questions', 'Data', 'Out of scope')
 DESCRIBE_LINE = ('No description of the project is recorded yet: after talking with the user, write in a file a few '
                  'sentences on what the project studies, the data it works on and what is outside it, and record it '
                  'with rs-track project describe --description <path>; the Wiki\'s front page shows it.')
+# The same for a session that cannot record it (%s: who does, StartText.keeper).
+NO_DESCRIPTION_LINE = ('No description of the project is recorded yet, so the Wiki\'s front page does not say what the '
+                       'project is about. Tell the user so: %s records it with them.')
 PLANNING_KIND = 'planning session'      # SESSION_KIND ('work session') is the other kind of session
 
 # The verbs of the events the package verbs and the takes write.
@@ -2834,8 +2837,9 @@ class StartText:
     description, the charter, the current report, the open decisions, the jobs not marked done, what changed since the
     report. The planning session: what it is, the project's description, the project's current report, the packages,
     the open questions and decisions of the whole project, what changed since the project's report. A session that
-    holds nothing: what to take, the project's description, and the packages. A session that holds the project is
-    told in one line when the project has no description yet.
+    holds nothing: what to take, the project's description, and the packages. Every session is told in one line when
+    the project has no description yet, and in one line, after the description, when packages have newer reports than
+    the project: a session that holds the project to record what is missing, any other to tell the user.
     """
 
     def __init__(self, service, session, planner, role, note, limit=None):
@@ -2849,22 +2853,23 @@ class StartText:
                  % switch_words(session_switches(self.service.record, self.session))]
         if held is None:
             line, head = self.unheld()
-            parts += [head, self.note, self.description(False)]
+            parts += [head, self.note, self.description(False), self.behind(False)]
             if self.planner:
                 parts.append(self.packages())
         elif is_planning(s, self.session):
             line = 'Planning session.'
             report_text, since = self.report(held)
-            parts += [self.planning_head(), self.description(True), report_text, self.packages(),
+            parts += [self.planning_head(), self.description(True), self.behind(True), report_text, self.packages(),
                       self.open_pieces('question', QUESTION_OPEN, None), self.open_pieces('decision', DECISION_OPEN, None)]
             parts.append(self.changes(None, since, self.room(parts)))
         else:
             piece = s.piece(held)
             what = 'the project' if piece['kind'] == PROJECT_KIND else 'package %s' % piece['name']
             line = 'Work session on %s.' % what
+            holds_project = piece['kind'] == PROJECT_KIND
             report_text, since = self.report(held)
-            parts += [self.work_head(piece, what), self.note, self.description(piece['kind'] == PROJECT_KIND),
-                      self.charter(piece), report_text,
+            parts += [self.work_head(piece, what), self.note, self.description(holds_project),
+                      self.behind(holds_project), self.charter(piece), report_text,
                       self.unreported(held, piece, since), self.open_pieces('decision', DECISION_OPEN, held), self.jobs(held)]
             parts.append(self.changes(held, since, self.room(parts)))
         return line, '\n\n'.join(p for p in parts if p) + '\n'
@@ -2919,12 +2924,44 @@ class StartText:
                 % (what, what))
 
     def description(self, holds_project):
-        """The project's description, for every session; when it has none, one line that says so to a session that
-        holds the project (which records it), and nothing to another."""
+        """The project's description, for every session; when it has none, one line that says so: a session that holds
+        the project is told to record it, any other to tell the user, and who records it."""
         text = project_description(self.s)
         if text:
             return "## The project's description\n%s" % text
-        return DESCRIBE_LINE if holds_project else None
+        return DESCRIBE_LINE if holds_project else NO_DESCRIPTION_LINE % self.keeper()
+
+    def keeper(self):
+        """Who records the project's description and its report, in words."""
+        return 'the planning session' if self.planner else 'the session that holds the project'
+
+    def behind(self, holds_project):
+        """One line when packages (in any state) have newer reports than the project, or reports while it has none,
+        with their names; None when none has. Newer is by the number of the `reported` event, never by its date: an
+        imported report carries a past one."""
+        own = current_report(self.s, self.s.project())
+        since = own[1] if own else 0
+        names = []
+        for p in self.s.scopes(PACKAGE_KIND):
+            found = current_report(self.s, p['id'])
+            if found and found[1] > since:
+                names.append(p['name'])
+        if not names:
+            return None
+        one = len(names) == 1
+        packages = '%d package%s' % (len(names), '' if one else 's')
+        if own:
+            text = 'The project\'s report (%s) is older than the latest report%s of %s: %s.' % (
+                own[0]['handle'], '' if one else 's', packages, ', '.join(names))
+        else:
+            text = 'The project has no report yet, while %s %s one: %s.' % (
+                packages, 'has' if one else 'have', ', '.join(names))
+        again = ' again' if own else ''
+        if holds_project:
+            todo = 'After talking with the user, write it%s with rs-track report.' % again
+        else:
+            todo = 'Tell the user so: %s writes it%s with them.' % (self.keeper(), again)
+        return "## The project's report\n%s %s" % (text, todo)
 
     def charter(self, piece):
         """A package's charter (the project's description is a part of its own, `description`)."""

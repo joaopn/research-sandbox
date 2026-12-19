@@ -252,7 +252,7 @@ Only the project's own pages can press these buttons: the Research tab, and a pa
 
 ## When a session starts
 
-At its start, and again after its context is compacted, a session is told where the work stands: what it holds (the project or one package), the project's description (or, for a session that holds the project, one line saying that none is recorded yet), the package's charter, the current report, the open decisions, the long runs not yet marked done, and what changed since that report. It also hears which switches it works under. A line in its terminal tells you what kind of session it is (a work session on the project or on a package, or the planning session).
+At its start, and again after its context is compacted, a session is told where the work stands: what it holds (the project or one package), the project's description (or one line saying that none is recorded yet), which packages have newer reports than the project, when there are any, the package's charter, the current report, the open decisions, the long runs not yet marked done, and what changed since that report. When the description is missing or the project's report is behind, the session that holds the project is asked to write it with you, and any other session to tell you. It also hears which switches it works under. A line in its terminal tells you what kind of session it is (a work session on the project or on a package, or the planning session).
 
 So a new session picks up where the last one stopped, without you carrying anything over.
 
