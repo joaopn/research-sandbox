@@ -60,6 +60,8 @@ var PANE = (function () {
   }
   function reportOf(sid) { var rs = reportsOf(sid); return rs.length ? rs[rs.length - 1] : ''; }
   function currentReport(scope) { return idx().current[scope] || ''; }
+  /* the number of a report's latest `reported` event (0 when none): which of two reports is the newer, whatever their dates */
+  function lastReported(rid) { return idx().last[rid] || 0; }
   function sessionOfReport(rid) { var e = DB.rec(rid); return e ? e.session_id || e.actor_id : ''; }
   function bullets(rid) { return DB.targets(rid, 'includes').filter(function (f) { return DB.work(f); }); }
   function raisedQuestions(sid) { return byTime(madeUnder(sid, 'question').filter(function (q) { return DB.actor(q) !== DB.researcher(); })); }
@@ -261,6 +263,6 @@ var PANE = (function () {
 
   return { page: page, fileName: fileName, save: save, saveNote: saveNote,
     figure: function (f, ui) { return figureHTML(f, { ui: ui }); }, figureRows: figureRows,
-    reportsOf: reportsOf, reportOf: reportOf, currentReport: currentReport, sessionOfReport: sessionOfReport, bullets: bullets,
+    reportsOf: reportsOf, reportOf: reportOf, currentReport: currentReport, lastReported: lastReported, sessionOfReport: sessionOfReport, bullets: bullets,
     raisedQuestions: raisedQuestions, leftWith: leftWith };
 })();

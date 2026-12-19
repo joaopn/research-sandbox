@@ -17,9 +17,11 @@
 
    The special pages: the main page (the project's name and, when the record holds one, its own text: the editor's page
    of the project, its title as the project's name and its text whole with its sections, the page's syntax drawn
-   (WPAGES.edText); else its description or charter whole, its markdown drawn (WPAGES.txt); nothing in its place when it
-   holds neither; its packages, or with none the project itself (left out when the project's page opens the main page:
-   it says the same), each with its name and its state's badge, what it asks as one plain line (WPAGES.asks), where it
+   (WPAGES.edText), under its description when that text has no section "About this project"; else its description or
+   charter whole, its markdown drawn (WPAGES.txt); with no description, a note that says so, with the editor's page too;
+   a note that names the packages with newer reports than the project's, when there are any; its packages, or with none
+   the project itself (left out when the project's page opens the main page: it says the same), each with its name and
+   its state's badge, what it asks as one plain line (WPAGES.asks), a package's current report as a link, where it
    stands: the section "Where it stands" of its editor's page when it has one, else its major findings not withdrawn as
    bullets, each with its badge (MAIN_STANDS of them, then a link to the rest), and a line of counts; "Needs you" with
    every open decision; the latest MAIN_CHANGES changes); #wiki/reports, Session reports (every report, newest first by its latest report: its day, its
@@ -137,25 +139,44 @@ var WIKI = (function () {
     return [esc(count(DB.questionsOf(p).length, 'question')), esc(count(ma.length, 'major finding')) + (ma.length ? ' (' + WPAGES.standings(ma) + ')' : ''),
       esc(count(mi, 'minor finding')), esc(count(od, 'open decision'))].join(' · ');
   }
-  /* a package (or the project, with none): its name and its state's badge, what it asks (its line, plain), where it
+  /* a package (or the project, with none): its name and its state's badge, what it asks (its line, plain), a package's
+     current report (PANE.currentReport; its title a link to it, as on Session reports; no line without one), where it
      stands: the section of that title of its editor's page when it has one, else its major findings as bullets, each
      with its badge (MAIN_STANDS of them), and its counts */
   var STANDS = 'Where it stands';   // the section of a package's editor's page the main page shows (the editor's form)
   function scopeBlock(p) {
     var ma = WPAGES.alive(WPAGES.inScope(p, 'finding').filter(function (f) { return DB.level(f) === 'major'; })), a = WPAGES.asks(p), ep = C.editorPage(p);
+    var cr = p === DB.root() ? '' : PANE.currentReport(p);
     var ws = ep ? WPAGES.editorSection(ep.body, STANDS) : '';
     return '<div class="pkg"><h3>' + link(p) + ' ' + WPAGES.badge(p) + '</h3>' + (a ? '<div class="pkq">' + C.names(esc(a), false, WPAGES.UI) + '</div>' : '') +
+      (cr ? '<div class="pkr">Latest report: ' + link(cr, esc(WPAGES.title(cr))) + '</div>' : '') +
       (ws.trim() ? '<div class="pkws">' + WPAGES.edText(ws) + '</div>' : ma.length ? '<ul class="pkws">' + ma.slice(0, MAIN_STANDS).map(function (f) { return '<li>' + WPAGES.named(f) + ' ' + WPAGES.badge(f) + '</li>'; }).join('') + '</ul>' +
         (ma.length > MAIN_STANDS ? '<p class="more">' + link(p, esc('and ' + count(ma.length - MAIN_STANDS, 'more major finding') + ' on its page')) + '</p>' : '') : '') +
       '<div class="pkc">' + countsLine(p) + '</div></div>';
   }
   /* the project's own text, when the record holds one: its charter, or a description */
   function about(r) { var d = r ? DB.data(r) : {}; return str(d.charter).trim() ? d.charter : str(d.description).trim() ? d.description : ''; }
+  /* under the project's name: its description, left out when the editor's page (ep) says it in its own section; with
+     none recorded, a note that says so and who records one */
+  var ABOUT = 'About this project';   // the section of the project's editor's page written from the description (the editor's form)
+  function aboutHTML(r, ep, ps) {
+    if (!about(r)) return lack('No description of the project is recorded yet. ' + (ps.length ? 'The planning session' : 'The session that holds the project') + ' records one with you.');
+    return ep && WPAGES.editorSection(ep.body, ABOUT).trim() ? '' : '<div class="mp-charter">' + WPAGES.txt(about(r)) + '</div>';
+  }
+  /* the note that packages have newer reports than the project, each a link; '' when none has. Newer is by the number of
+     the report's `reported` event (PANE.lastReported), never by its date: an imported report carries a past one */
+  function behindHTML(r, ps) {
+    var own = PANE.currentReport(r), at = own ? PANE.lastReported(own) : 0;
+    var xs = ps.filter(function (p) { var c = PANE.currentReport(p); return c && PANE.lastReported(c) > at; }), n = count(xs.length, 'package');
+    if (!xs.length) return '';
+    return '<div class="wnote">' + esc(own ? 'The project’s report of ' + C.day(WPAGES.reportedAt(own)) + ' is older than the latest ' + (xs.length === 1 ? 'report' : 'reports') + ' of ' + n + ': ' :
+      'The project has no report yet, while ' + n + (xs.length === 1 ? ' has' : ' have') + ' one: ') + xs.map(function (p) { return link(p); }).join(', ') + '.</div>';
+  }
   function mainPage() {
     var r = DB.root(), ps = DB.packages().filter(function (p) { return DB.work(p); }), ds = DB.openDecisions().filter(function (d) { return DB.work(d); });
     var ep = r ? C.editorPage(r) : null, h;
-    if (ep) h = '<div class="mp-top"><div class="mp-name">' + link(r, esc(ep.title || plain(DB.name(r)))) + '</div><div class="mp-page">' + WPAGES.edText(ep.body) + '</div></div>';   // the project's page opens it
-    else h = '<div class="mp-top"><div class="mp-name">' + (r ? link(r) : '') + '</div>' + (about(r) ? '<div class="mp-charter">' + WPAGES.txt(about(r)) + '</div>' : '') + '</div>';
+    if (ep) h = '<div class="mp-top"><div class="mp-name">' + link(r, esc(ep.title || plain(DB.name(r)))) + '</div>' + aboutHTML(r, ep, ps) + behindHTML(r, ps) + '<div class="mp-page">' + WPAGES.edText(ep.body) + '</div></div>';   // the project's page opens it
+    else h = '<div class="mp-top"><div class="mp-name">' + (r ? link(r) : '') + '</div>' + (r ? aboutHTML(r, null, ps) + behindHTML(r, ps) : '') + '</div>';
     h += '<div class="mp-cols"><div class="mp-main">' + (ps.length || !ep ? '<h2 class="mph">' + (ps.length ? 'Packages' : 'The project') + '</h2>' : '') +
       (ps.length ? ps.map(scopeBlock).join('') : ep ? '' : r ? scopeBlock(r) : lack('The record holds no project.')) + '</div><div class="mp-side">';
     h += '<div class="mp-box mp-needs"><h2 class="mph">Needs you <span class="n">(' + ds.length + ')</span></h2>' + (ds.length ? '<ul class="needs">' + ds.map(function (d) {

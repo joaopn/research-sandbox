@@ -163,7 +163,8 @@
 .wiki .mp-top { border: 1px solid var(--wk-rule); background: var(--wk-box); padding: 14px 20px 6px; margin-bottom: 18px; }
 .wiki .mp-name { font: 400 28px/1.25 var(--wk-serif); margin-bottom: 8px; }
 .wiki .mp-name a { color: var(--wk-ink); }
-.wiki .mp-charter p { max-width: none; }
+.wiki .mp-charter p, .wiki .mp-top .lack { max-width: none; }
+.wiki .mp-top .wnote { max-width: none; margin-top: 0; }
 .wiki .mp-cols { display: flex; gap: 22px; align-items: flex-start; }
 .wiki .mp-main { flex: 1 1 60%; min-width: 0; }
 .wiki .mp-side { flex: 1 1 38%; min-width: 0; }
@@ -174,6 +175,7 @@
 .wiki .pkg { margin: 0 0 16px; padding-bottom: 12px; border-bottom: 1px solid var(--wk-rule2); }
 .wiki .pkg h3 { font: 400 18px/1.35 var(--wk-serif) !important; margin: 0 0 1px !important; }
 .wiki .pkq { color: var(--wk-faint); font-size: 13px; margin-bottom: 4px; }
+.wiki .pkr { color: var(--wk-quiet); font-size: 13.5px; margin-bottom: 4px; }
 .wiki .pkg p { margin-bottom: 6px; }
 .wiki .pkc { color: var(--wk-quiet); font-size: 13px; }
 .wiki ul.needs { list-style: none; padding: 0; margin: 0; }
