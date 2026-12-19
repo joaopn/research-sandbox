@@ -127,7 +127,8 @@ var CONTENT = (function () {
        [words](#Title) the words as a link to the section of that title on the same page (finishPage: case and
                       punctuation aside); plain words where the page has none, or nothing resolves it
        [w12]          (not followed by a "(") the piece's badge (badge); dropped, with the spaces before it, where w12
-                      names no piece. Several in a row sit side by side.
+                      names no piece. Several in a row sit side by side. Punctuation right after it (. , ; : ) ? !)
+                      is drawn with it as one piece (class bdgp), with no gap and no line break between them.
        ![caption](w12) on a line of its own: the figure (figure) when w12 is a file that holds bytes, else one quiet line
                       with the caption; inside a line it reads as [caption](w12)
      Not drawn: other links and images, rules, quotes, raw HTML: they stay as written (HTML escaped like all text).
@@ -275,6 +276,7 @@ var CONTENT = (function () {
   /* a link to a piece or to a section ([words](w12), [words](#Title), an inline ![caption](w12)), or a mark [w12]; the
      code spans are \u0002 in what it reads, so it never starts, ends or reaches inside one */
   var TOKEN = /(!?)\[([^\[\]\n\u0002]+)\]\((w[0-9]+|#[^()\n\u0002]+)\)|\[(w[0-9]+)\](?!\()/g;
+  var MARK_PUNCT = /^[.,;:)?!]+/;   // what ends a sentence or a clause right after a mark: it stays with the badge
   function token(m) {
     if (m[4]) { var p = DB.byHandle(m[4]); return p ? badge(p.id, CTX.ui) : ''; }
     var words = esc(plain(m[2]));   // its handles as names, as plain text: a link holds no other link
@@ -297,9 +299,10 @@ var CONTENT = (function () {
     var bare = s; codes.forEach(function (c) { bare = bare.slice(0, c[0]) + '\u0002'.repeat(c[1] - c[0]) + bare.slice(c[1]); });
     TOKEN.lastIndex = 0;
     while ((m = TOKEN.exec(bare))) {
-      var a = m.index, h = token(m);
+      var a = m.index, z = m.index + m[0].length, h = token(m), pu;
       if (!h) while (a > 0 && (bare.charAt(a - 1) === ' ' || bare.charAt(a - 1) === '\t')) a--;   // a mark that names nothing: gone, with the spaces before it
-      codes.push([a, m.index + m[0].length, h]);
+      else if (m[4] && (pu = MARK_PUNCT.exec(bare.slice(z)))) { h = '<span class="bdgp">' + h + esc(pu[0]) + '</span>'; z += pu[0].length; TOKEN.lastIndex = z; }   // a badge and the punctuation right after it: one piece, never parted at a line's end
+      codes.push([a, z, h]);
     }
     codes.sort(function (x, y) { return x[0] - y[0]; });
     codes.forEach(function (c) { mask += s.slice(k, c[0]) + 'x'.repeat(c[1] - c[0]); k = c[1]; });   // a code span, a link, a mark: plain characters to the emphasis

@@ -195,7 +195,7 @@ var PANE = (function () {
     '.fig img{width:100%;max-height:none;height:auto}.fnum,.tnum{color:#1d1f22}.md.tcap{font-size:13px;color:#5e6166;margin:-4px 0 12px}' +
     '.bdg{display:inline-block;font-size:11.5px;line-height:17px;white-space:nowrap;border-radius:9px;padding:0 7px;margin:0 1px;vertical-align:1px;color:#5e6166;background:#eeeeeb}' +
     '.bdg .mk{margin-right:3px}.b-ok{color:#14866d;background:#e3f4ee}.b-obj{color:#b32424;background:#fbe7e7;font-weight:600}.b-unk{background:none;border:1px dashed #c9c9c3;line-height:15px}' +
-    '.b-open{color:#a35200;background:#fdf0e1}' +
+    '.b-open{color:#a35200;background:#fdf0e1}.bdgp{white-space:nowrap}.bdgp .bdg{margin-right:0}' +
     '@media print{main{max-width:none;padding:0}a{color:inherit}}';
   function page(rid, figs) {
     var sid = sessionOfReport(rid);

@@ -64,6 +64,8 @@ table.md .ar{text-align:right}
 .b-obj{color:var(--obj);background:var(--objbg);font-weight:600}
 .b-open{color:var(--need);background:var(--needbg)}
 .b-unk{background:none;border:1px dashed var(--line2);line-height:14px}
+.bdgp{white-space:nowrap}
+.bdgp .bdg{margin-right:0}
 /* ---------- the marks: one drawing per state, in a line of text (CONTENT.mark) ---------- */
 .m-fill{fill:currentColor;stroke:none}
 .m-ring{fill:none;stroke:currentColor;stroke-width:1.4}

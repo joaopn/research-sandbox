@@ -229,6 +229,8 @@
 .wiki .b-open { color: var(--wk-open); background: var(--wk-openbg); }
 .wiki .b-unk { background: none; border: 1px dashed var(--wk-rule); line-height: 15px; }
 .wiki a.bdg:hover { filter: brightness(.95); }
+.wiki .bdgp { white-space: nowrap; }   /* a badge and the punctuation right after it: one piece, never parted at a line's end */
+.wiki .bdgp .bdg { margin-right: 0; }
 /* a page's parts: the line under its title, a field with its label, a finding's checks, a question's answers */
 .wiki .wsub { color: var(--wk-quiet); font-size: 13.5px; margin: -6px 0 14px; }
 .wiki .wfield { max-width: 46em; margin: 0 0 10px; }

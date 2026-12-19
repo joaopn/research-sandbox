@@ -131,7 +131,7 @@ var WIKI = (function () {
     h += '<div class="mp-cols"><div class="mp-main"><h2 class="mph">' + (ps.length ? 'Packages' : 'The project') + '</h2>' +
       (ps.length ? ps.map(scopeBlock).join('') : r ? scopeBlock(r) : lack('The record holds no project.')) + '</div><div class="mp-side">';
     h += '<div class="mp-box mp-needs"><h2 class="mph">Needs you <span class="n">(' + ds.length + ')</span></h2>' + (ds.length ? '<ul class="needs">' + ds.map(function (d) {
-      var s = DB.scopeOf(d), t = plain(firstSentence(DB.data(d).ask)).trim() || plain(DB.name(d));
+      var s = DB.scopeOf(d), t = plain(firstSentence(str(DB.data(d).ask).split('\n')[0])).trim() || plain(DB.name(d));   // its ask's first line is the question
       return '<li>' + link(d, esc(t)) + '<div class="q">' + (s && DB.work(s) ? link(s) + ' · ' : '') + esc(C.day(DB.when(d))) + '</div></li>';
     }).join('') + '</ul>' : lack('Nothing is waiting for a decision.')) + '</div>';
     var cs = lines().slice(0, MAIN_CHANGES);

@@ -68,8 +68,9 @@
      line(t)              a line drawn plain: a one-line text shows its markdown as written
      title(id), badge(id) a page's title; a piece's badge, a link to it
      firstSentence(t), asks(id), named(f), alive(ids)
-                          a text's first sentence; what a package asks, as one line (its charter's first line that is
-                          not a heading, else its first question); a finding in a list (its name, and its first
+                          a text's first sentence (of its first paragraph, its lines joined); what a package asks, as
+                          one line (the first sentence of its charter's first paragraph that is not a heading or a
+                          list, else its first line that is not a heading, else its first question); a finding in a list (its name, and its first
                           sentence when that says more); the findings of a list that are not withdrawn
      reportsNewest(scope), reportedAt(r)
                           the reports of a scope (every report with ''), newest first by their latest report; the time
@@ -193,20 +194,31 @@ var WPAGES = (function () {
     if (qid && qid !== id && DB.work(qid)) return ' under “' + link(qid) + '”';
     return s && s !== id && DB.work(s) ? ' in ' + (s === DB.root() ? 'the project' : 'the package ' + link(s)) : '';
   }
-  /* A text's first sentence: its first paragraph's first line, up to a ".", "?" or "!" before a space and a capital at
+  /* A text's first sentence: its first paragraph, its lines joined, up to a ".", "?" or "!" before a space and a capital at
      least MINCUT characters in (the mock's value: an initial, "e.g." or a numbered line's "1." nearer the start is no end) */
   var MINCUT = 25;
-  function firstSentence(t) {
-    var p = (str(t).split(/\n[ \t]*\n/).filter(function (x) { return x.trim(); })[0] || '').replace(/^\n+/, '').split('\n')[0], re = /[.?!](?=\s+["'“(\[A-Z])/g, m;
+  function firstSentence(t) { return sentenceOf(joined((str(t).split(/\n[ \t]*\n/).filter(function (x) { return x.trim(); })[0] || '').split('\n'))); }
+  /* a paragraph's lines as one line: each trimmed, joined by single spaces (an agent's text is often wrapped at 80
+     columns, and a line of it ends in the middle of a sentence) */
+  function joined(ls) { return ls.map(function (l) { return l.trim(); }).filter(Boolean).join(' '); }
+  function sentenceOf(p) {
+    var re = /[.?!](?=\s+["'“(\[A-Z])/g, m;
     while ((m = re.exec(p))) if (m.index + 1 >= MINCUT) return p.slice(0, m.index + 1);
     return p;
   }
-  /* what a package (or the project) asks, as one line: its charter's first line that is not a heading, else its first
-     question's text; the line without the marks of a list item or a heading */
+  /* What a package (or the project) asks, as one line: the first sentence of its charter's first paragraph that is not
+     a heading (its lines joined; a heading line ends a paragraph as a blank line does). When that paragraph is a list,
+     or the charter has none: its first line that is not a heading, without a list item's mark; else its first
+     question's text. */
+  var LIST_LINE = /^([-*]|\d+\.)[ \t]+/;
   function asks(id) {
-    var l = str(DB.data(id).charter).split('\n').map(function (x) { return x.trim(); }).filter(function (x) { return x && !/^#/.test(x); })[0] || '';
+    var ls = str(DB.data(id).charter).split('\n').map(function (x) { return x.trim(); }), para = [], i = 0;
+    while (i < ls.length && (!ls[i] || /^#/.test(ls[i]))) i++;
+    for (; i < ls.length && ls[i] && !/^#/.test(ls[i]); i++) para.push(ls[i]);
+    if (para.length && !LIST_LINE.test(para[0])) return sentenceOf(joined(para));
+    var l = ls.filter(function (x) { return x && !/^#/.test(x); })[0] || '';
     if (!l) { var qs = DB.questionsOf(id).filter(function (x) { return DB.work(x); }); l = qs.length ? plain(DB.name(qs[0])) : ''; }
-    return l.replace(/^([-*]|\d+\.)[ \t]+/, '');
+    return l.replace(LIST_LINE, '');
   }
   /* a finding that counts: not withdrawn */
   function alive(ids) { return ids.filter(function (f) { return DB.state(f) !== 'withdrawn'; }); }
