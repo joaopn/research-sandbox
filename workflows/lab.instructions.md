@@ -59,6 +59,7 @@ The work session's work, once it holds a package:
 - **An idea outside the charter is a suggestion to the PI**, never work done here: say what it is and which package it would belong to. The PI may take it to the planning session, which changes the charters.
 - **A charter change** made by the planning session shows in what changed: run `rs-track start` to read the charter again, and work under the new one.
 - **Never mark the package done on your own judgement.** When its questions are answered, tell the PI what is answered and what is not; the PI says when the package is done. Then write the report, run `rs-track package done <package>`, then `rs-track release`.
+- **A done or closed package is reopened only when the PI says so.** The planning session runs `rs-track reopen <package> --reason "<why>"` (the PI can run it too, in the project's terminal); then a work session can take it with `rs-track take <package>`.
 <!-- rs-switch: end -->
 
 **Helpers** and **checks** are switches of this session, `subagents` (on or off) and `checks` (on or off): the part **Analysts** or **Analyses** below follows the first, and the passage on checks below follows the second. `rs-track switch` prints their values, and the PI changes them for this session with `/rs-mode` (pi: `/skill:rs-mode`).

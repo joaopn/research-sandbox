@@ -21212,7 +21212,9 @@ TRACK_KIT_LABEL = "research.track-kit"
 # report's page and its package's (or project's) page after `rs-track report`,
 # and on `rs-track project describe` (the project's description). Both came in
 # one change that no image had shipped yet, so one version covers them.
-TRACK_KIT_VERSION = "11"
+# Version 12: the agents' instructions rely on `rs-track reopen <package>`, which
+# sets a done or closed package to open again.
+TRACK_KIT_VERSION = "12"
 # The tracking service's port inside the project container (the default of
 # container/track/service.py, pinned equal by a unit test). The create waits
 # for it, and it is reserved like the Reader's port (_EXPORT_RESERVED_PORTS,

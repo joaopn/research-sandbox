@@ -540,7 +540,8 @@ class Verb:
     """One entry of the verb list: its name (one or two words), its arguments, who may call it, its function.
 
     `holds`: the verb records or changes, so a session that holds nothing, and its helpers, are refused it (the user
-    never is). The verbs that only read, and those that take or give back, say False.
+    never is). The verbs that only read, and those that take or give back, say False; so does `reopen`, which tells a
+    session that holds nothing who reopens a package, and makes this refusal itself for any other piece.
     `reads`: the verb only reads the record, so a call from a check of a finding (which records nothing and changes
     nothing) is served; every other verb is refused to a check.
     `button`: a button of the Research tab sends the verb, so a browser may send it; no other verb is served to a
@@ -1312,18 +1313,55 @@ def v_withdraw(ctx, a):
 
 
 def v_reopen(ctx, a):
-    p = _piece(ctx, a['handle'])
+    p = _piece_or_package(ctx, a['handle'])
+    if p['type'] == 'scope' and p['kind'] == PACKAGE_KIND:
+        return _reopen_package(ctx, p, a['reason'])
+    ctx.service._check_hold(ctx)
     if p['type'] == 'finding' and p['state'] == FINDING_WITHDRAWN:
         state = FINDING_KEPT
     elif p['type'] == 'question' and p['state'] in (QUESTION_CLOSED, QUESTION_DROPPED):
         state = QUESTION_OPEN
     else:
         raise Refused('%s is a %s that is %s: `rs-track reopen` puts back a withdrawn finding, or reopens a closed or '
-                      'dropped question.' % (a['handle'], p['type'], p['state']))
+                      'dropped question, or a done or closed package.' % (a['handle'], p['type'], p['state']))
     n = ctx.store.edit(ctx.me, p['id'], 'state', state, verb=REOPENED, note=a['reason'])
     if p['type'] == 'finding':
         append_report_lines(ctx, p['id'], 'was put back')
     return '%s reopened: %s (version %d).' % (a['handle'], state, n), None
+
+
+def _piece_or_package(ctx, word):
+    """The piece `reopen` names: by its handle, or a package by its name (a word that is both is the handle)."""
+    s = ctx.store
+    try:
+        return s.piece(s.resolve(word))
+    except Refused:
+        for p in s.scopes(PACKAGE_KIND):
+            if p['name'] == word:
+                return p
+    raise Refused('%r is neither the handle of a piece of work in this record (a handle looks like w12) nor the name of '
+                  'a package: rs-track search finds the pieces, and rs-track package list lists the packages.' % word)
+
+
+def _reopen_package(ctx, p, reason):
+    """A done or closed package is open again, to be taken: by the planning session itself or by the user."""
+    _need_planner(ctx, 'reopen <package>')
+    if ctx.role == HELPER:
+        raise Refused('Only the planning session itself, or the user in the project\'s terminal, reopens a package, and '
+                      'this call comes from a helper. Put it in your last message to your session.')
+    if ctx.role == SESSION:
+        _require_planning(ctx, "(or the user, in the project's terminal) reopens a package")
+    if p['state'] == PACKAGE_OPEN:
+        raise Refused('Package %s is open already: rs-track package list shows each package\'s state.' % p['name'])
+    n = ctx.store.edit(ctx.me, p['id'], 'state', PACKAGE_OPEN, verb=REOPENED, note=reason)
+    return ('Package %s is reopened: open (version %d). A session works in it after rs-track take %s.'
+            % (p['name'], n, p['name'])), None
+
+
+def _until_reopened(name):
+    """How a done or closed package is worked in again, for the sentences that say it is not taken meanwhile."""
+    return ('until it is reopened, when the user says so, with rs-track reopen %s --reason <why> (the planning session '
+            'runs it, or the user in the project\'s terminal)' % name)
 
 
 def v_close(ctx, a):
@@ -1896,8 +1934,8 @@ def v_take(ctx, a):
             _need_planner(ctx, 'take <package>')
         p = _package(ctx, a['package'])
         if p['state'] != PACKAGE_OPEN:
-            raise Refused('Package %s is %s: it is kept as history and is not taken again. rs-track package list lists '
-                          'the open ones.' % (p['name'], p['state']))
+            raise Refused('Package %s is %s: it is kept as history and is not taken again %s. rs-track package list '
+                          'lists the open ones.' % (p['name'], p['state'], _until_reopened(p['name'])))
         take(s, ctx.session, p['id'], SESSION_KIND, ctx.agent, ctx.no_agent)
         return ('This session works in package %s: what it and its helpers record goes into it. Work only inside its '
                 'charter, and bring an idea outside it to the user as a suggestion. rs-track start prints what it works '
@@ -2041,8 +2079,8 @@ def v_package_charter(ctx, a):
     _require_planning(ctx, 'changes a charter')
     p = _package(ctx, a['name'])
     if p['state'] == PACKAGE_CLOSED:
-        raise Refused('Package %s is closed: its charter is kept as it was. rs-track package add <name> --charter <path> '
-                      'adds a new package.' % p['name'])
+        raise Refused('Package %s is closed: its charter is kept as it was %s. rs-track package add <name> --charter '
+                      '<path> adds a new package.' % (p['name'], _until_reopened(p['name'])))
     text, new = _charter_draft(ctx, a['charter'])
     old = charter_sections(p['data'].get('charter', ''), 'The charter of package %s' % p['name']) \
         if p['data'].get('charter') else {}
@@ -2063,7 +2101,8 @@ def v_package_done(ctx, a):
     if p['state'] != PACKAGE_OPEN:
         raise Refused('Package %s is %s already: rs-track package list shows each package\'s state.' % (p['name'], p['state']))
     n = ctx.store.edit(ctx.me, p['id'], 'state', PACKAGE_DONE, verb=MARKED_DONE)
-    return 'Package %s is done (version %d): it is kept as history and is not taken again.' % (p['name'], n), None
+    return ('Package %s is done (version %d): it is kept as history and is not taken again %s.'
+            % (p['name'], n, _until_reopened(p['name']))), None
 
 
 def v_package_close(ctx, a):
@@ -2077,7 +2116,8 @@ def v_package_close(ctx, a):
         raise Refused('Package %s is held by a live session, %s; it can be closed once that session gives it back '
                       '(rs-track release) or ends.' % (p['name'], _session_words(h)))
     n = ctx.store.edit(ctx.me, p['id'], 'state', PACKAGE_CLOSED, verb=CLOSED)
-    return 'Package %s is closed (version %d): it is kept as history.' % (p['name'], n), None
+    return ('Package %s is closed (version %d): it is kept as history and is not taken again %s.'
+            % (p['name'], n, _until_reopened(p['name']))), None
 
 
 def package_rows(store):
@@ -2563,8 +2603,11 @@ VERBS = [
     ], ANYONE, v_amend, "Correct a piece: its text, its figures, a finding's question, a source's file, a decision's "
                         'option; each change is kept as a version.'),
     Verb('withdraw', [HANDLE, REASON], ANYONE, v_withdraw, 'Withdraw a finding.'),
-    Verb('reopen', [HANDLE, REASON], ANYONE, v_reopen, 'Put back a withdrawn finding, or reopen a closed or dropped '
-                                                       'question.'),
+    Verb('reopen', [
+        Arg('handle', WORD, "the handle of the piece (w12), or a package's name", required=True, meta='handle|package'),
+        REASON,
+    ], ANYONE, v_reopen, 'Put back a withdrawn finding, reopen a closed or dropped question, or reopen a done or closed '
+                         'package (a package: the planning session or the user).', holds=False),
     Verb('close', [
         HANDLE,
         REASON,
@@ -5611,10 +5654,10 @@ class Service:
                 free.append(p)
         return free, counts
 
-    def _check_hold(self, ctx, verb):
+    def _check_hold(self, ctx):
         """The refusal of a recording or changing verb for a session that holds nothing (and for its helpers), and
         for one whose package is closed. The user is never refused here."""
-        if not verb.holds or ctx.session is None:
+        if ctx.session is None:
             return
         who = 'This session' if ctx.role == SESSION else 'This helper\'s session'
         if ctx.scope is None:
@@ -5623,8 +5666,9 @@ class Service:
                              '' if ctx.role == SESSION else ' ' + INSTEAD[HELPER]))
         p = self.store.piece(ctx.scope)
         if p['kind'] == PACKAGE_KIND and p['state'] == PACKAGE_CLOSED:
-            raise Refused('Package %s is closed: it takes no more records. %s' % (
-                p['name'], 'Give it back with rs-track release, and ask the user what to take next.'
+            raise Refused('Package %s is closed: it takes no more records %s. %s' % (
+                p['name'], _until_reopened(p['name']),
+                'Give it back with rs-track release, and ask the user what to take next.'
                 if ctx.role == SESSION else INSTEAD[HELPER]))
 
     def _what_to_take(self, session, agent):
@@ -5682,7 +5726,8 @@ class Service:
                         self.start(session, agent, no_agent, (env or {}).get(ROLE_VARIABLE))
                 ctx = Ctx(self.store, self.store.worker(worker['id']), cwd, self.restart, service=self, agent=agent,
                           no_agent=no_agent, env=env)
-                self._check_hold(ctx, verb)
+                if verb.holds:
+                    self._check_hold(ctx)
                 # A check's call reads for the check: it moves nobody's "what others changed" mark. A button's call
                 # is the user's but not their terminal's: the page shows what changed itself, so the mark the user's
                 # terminal calls share stays where it was and the answer has no tail.
