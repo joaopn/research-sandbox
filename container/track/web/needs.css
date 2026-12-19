@@ -1,6 +1,6 @@
-/* needs.css: "Needs you" and "Waiting" (needs.js): the lists of the bar's doors, read in the Graph's pane, and the
+/* needs.css: "Needs you" and "Waiting" (needs.js): the lists of the bar's doors, read in Explore's pane, and the
    buttons that change the record (Choose under a decision's options, Raise, Lower, Close and Drop with their line of
-   why, on the Wiki's pages; Take a backup in the left column). The mock's styles. */
+   why, on the Wiki's pages; Take a backup under Explore's filters). The mock's styles. */
 /* ---------- Choose, under an option of an open decision ---------- */
 .card .od .pick{display:block;max-width:100%;margin:8px 0 0;border-color:var(--need);color:var(--need);font-weight:600;font-size:13px;padding:2px 12px;text-align:left;white-space:normal;background:var(--card)}
 .card .od .pick:hover{background:var(--needbg)}

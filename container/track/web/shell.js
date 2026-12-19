@@ -6,7 +6,10 @@
    Addresses: #<view>/<part>/<part>..., such as #sessions, #sessions/<session>, #sessions/<session>/<helper>. The
    first part names the view; the rest is the view's. Links between places are plain links (href="#<address>"), so
    a reload follows them. The empty address is the Wiki's main page (HOME_VIEW: the page opens there, on a phone too).
-   An address whose first part names no view says there is nothing there.
+   An address whose first part names no view says there is nothing there, unless it names an alias: a view that is
+   gone, whose addresses still lead somewhere. SHELL.alias(name, to) registers one; to(parts) gives the address it
+   leads to now (without the #), which replaces it in place (SHELL.replace: no entry of the page's history), so that
+   an old link or bookmark (#graph, #timeline, #table) never opens an empty page.
 
    The page's own history (the tab sits in a frame of another page, where the browser's Back is not the page's): the
    addresses visited in this page load, in a list with a position (HIST, POS), kept in memory only. Each change of
@@ -19,14 +22,14 @@
    state to the view's restore(state) before its draw, and puts the regions' scroll back after it, again at each draw
    and each figure that loads until the user scrolls, clicks or types, or SCROLL_SETTLE_MS passed (a figure or a
    session's chat that arrives after the draw makes the region tall enough). A view that turns one address into
-   another in place (the Graph's #graph/<id>) calls SHELL.replace(address): the entry takes the new address and no
+   another in place (Explore's #explore/<id>) calls SHELL.replace(address): the entry takes the new address and no
    entry is added. An entry's name in the "Back to" link is the last step of the path its draw gave.
 
    A view registers itself with one call, from its own script, loaded after this one in index.html:
      SHELL.view({
        name: 'sessions',          // the first part of its addresses, and its tab's key
        label: 'Sessions',         // its tab's word
-       style: 'sessions.css',     // (may be left out) a style sheet of this folder the view needs
+       style: 'sessions.css',     // (may be left out) a style sheet of this folder the view needs (SHELL.styleSheet)
        side: 'Filters',           // (may be left out) the name of its left column, read by a screen reader (SIDE_LABEL)
        draw: function (route, changed) {
          return { main: '<html of the view area>', side: '<html of the left column, or empty>',
@@ -62,12 +65,12 @@
    The tabs are in the order the views registered. A view registered under a name already taken replaces the
    earlier one in its place. A tab's link goes to its view's last address; a view that gives tab(left) may name
    another one, given the view being left: left = {view: its name, piece: what its piece(route) says it shows ('' when
-   it says nothing)}. tab answers an address (without the #) or '' for the last one. This is how one current piece is
-   carried between the Graph and the Wiki: each says which piece it shows, and each sends its tab to that piece.
+   it says nothing)}. tab answers an address (without the #) or '' for the last one. This is how the Wiki's tab, from
+   a piece Explore shows from its page, goes to that piece's page.
 
    At the right of the bar, once the record is read, two doors: "Needs you" with the number of open decisions and
-   "Waiting" with the number of sessions that wait, each a link to the Graph (#graph/needs, #graph/waiting), whose pane
-   lists them (the only pane the Graph has). A view's draw may give door: 'needs' or 'waiting', the door marked as the one open. Before them, once the
+   "Waiting" with the number of sessions that wait, each a link to Explore (#explore/needs, #explore/waiting), whose
+   pane lists them (the only pane Explore has). A view's draw may give door: 'needs' or 'waiting', the door marked as the one open. Before them, once the
    record is read, the project's state: "Running" or "Stopped", with its mark, drawn as the doors are but plain text,
    not a button.
 
@@ -176,7 +179,7 @@ var SHELL = (function () {
   var LOOK_MS = 2000;
   var STEP_CUT = 48;   // characters of a step's name in the path: four steps still fit the bar at 1366 px
   var SIDE_LABEL = 'Filters';   // the left column's name when its view gives none
-  var VIEWS = {}, ORDER = [], LASTADDR = {}, SHOWN = {}, DRAWN = '', STATUS = '', NOTICES = [], CONFIRM = '';
+  var VIEWS = {}, ALIASES = {}, ORDER = [], LASTADDR = {}, SHOWN = {}, DRAWN = '', STATUS = '', NOTICES = [], CONFIRM = '';
   /* the view of the empty address, and of the logo and the path's Home: the Wiki's main page, where what waits for the
      user is read (the first tab's when no Wiki is registered) */
   var HOME_VIEW = 'wiki';
@@ -208,7 +211,7 @@ var SHELL = (function () {
     noAnswerSend: 'The tracking service does not answer, or is restarting, so this was not done.'
   };
   /* the doors in the bar: the view whose pane lists what they count, and the two places there */
-  var DOORS_VIEW = 'graph', DOORS = [['needs', 'Needs you'], ['waiting', 'Waiting']];
+  var DOORS_VIEW = 'explore', DOORS = [['needs', 'Needs you'], ['waiting', 'Waiting']];
   /* the project's state in the bar: its word, its mark (a dot while it runs, a square once it stopped) and its title */
   var STATE_RUNNING = { cls: 'run', word: 'Running', title: 'The project runs: what you press here is done by its tracking service.',
     svg: '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><circle cx="6" cy="6" r="3.5" fill="currentColor"/></svg>' };
@@ -223,14 +226,15 @@ var SHELL = (function () {
      kept applies (the bar takes its phone look from the page's own width). A window at most this wide offers no
      terminal. */
   var PHONE_PAGE = 640;
-  /* The least width the view area is given beside the pane: a row of three top-down boxes of the Graph (3 x 116 and two
-     gaps of 8), with the trunk of wrapped rows (14) and the drawing's margins. The pane goes under the view area when
+  /* The least width the view area is given beside the pane: set for a row of three top-down boxes of the Graph that
+     Explore replaced (3 x 116 and two gaps of 8, a trunk of 14 and margins), and kept: an Outline row with its kind,
+     a few words of its name and its badge still fits it, and the columns lay out as before at every width. The pane goes under the view area when
      the view area would get this or less beside it: with the default widths, on a page of at most 208 + 460 + 400 =
      1068 px, as the page did before the widths could be set. */
   var VIEW_MIN = 400;
-  /* The smallest width of the left column: its narrowest content, the filters' calendar of days (seven columns of
-     two-digit days at 12 px, about 18 px each with their gaps) inside the column's padding (8 + 8), with a little
-     room for the Find box's hint. The smallest width of the pane: a card's row of facts (its 120 px label column, the
+  /* The smallest width of the left column: set for the old filters' calendar of days (seven columns of two-digit days
+     at 12 px, about 18 px each with their gaps) inside the column's padding (8 + 8), and kept: Explore's widest badge
+     word ("being checked" with its count) fits it. The smallest width of the pane: a card's row of facts (its 120 px label column, the
      8 px gap and a few words of value beside it) inside the pane's padding. */
   var LEFT_MIN = 160, PANE_MIN = 320;
   /* The largest widths: on a page of 1280 px (the laptop's width the page is drawn for) with the other column at its
@@ -241,7 +245,7 @@ var SHELL = (function () {
   /* The view area's width at or under which a view lays its content out as for a narrow window (the class slim): the
      Wiki's narrow window of 920 px less the left column's 208 px. */
   var VIEW_SLIM = 712;
-  /* px: a press on a border that moves less than this is not a drag (the Graph's value for its pan) */
+  /* px: a press on a border that moves less than this is not a drag (the value the Graph's pan had) */
   var BORDER_DRAG = 4;
   /* Where this browser keeps the columns' widths and what is hidden ({left, pane: px or null, hideLeft, hidePane}),
      per record: the key ends with the project scope's id (DB.root()), as the "new" mark's does. */
@@ -313,12 +317,20 @@ var SHELL = (function () {
   function view(spec) {
     if (!VIEWS[spec.name]) ORDER.push(spec.name);
     VIEWS[spec.name] = spec;
-    /* A copy holds the view's style sheet already: the web UI finds it in the view's script, written as style: '<x>.css'
-       (LOCKSTEP with webui/server.py OFFLINE_VIEW_STYLE), and puts it in the copy's head. */
-    if (spec.style && typeof document !== 'undefined' && !OFFLINE) {
-      var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = spec.style; document.head.appendChild(l);
-    }
+    if (spec.style) styleSheet(spec.style);
   }
+  /* A style sheet of this folder into the page's head, once. A copy holds it already: the web UI finds it in the
+     script that asks for it, written as style: '<x>.css' (LOCKSTEP with webui/server.py OFFLINE_VIEW_STYLE), and puts
+     it in the copy's head. A view's sheet comes through view(); a part of a view that brings its own (an entry of
+     Explore's "Show as") asks here with the same spelling. */
+  var SHEETS = {};
+  function styleSheet(file) {
+    if (!file || SHEETS[file] || typeof document === 'undefined' || OFFLINE) return;
+    SHEETS[file] = 1;
+    var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = file; document.head.appendChild(l);
+  }
+  /* an address of a view that is gone, leading to the one that took its place (see the top of this file) */
+  function alias(name, to) { ALIASES[name] = to; }
   function home() { return VIEWS[HOME_VIEW] ? HOME_VIEW : ORDER[0] || ''; }
 
   /* ---------- the address ---------- */
@@ -392,6 +404,7 @@ var SHELL = (function () {
   }
   function draw(changed) {
     var r = route(), v = VIEWS[r.view], out;
+    if (!v && ALIASES[r.view]) { var to = ALIASES[r.view](r.parts) || home(); if (to !== r.address) { replace(to); return; } }   // drawn once the address is the new one
     if (!DB.loaded()) out = { main: '<p class="empty">Reading the record…</p>', side: '', steps: [] };
     else if (!v) out = { main: '<p class="empty">There is nothing at this address. <a href="#' + esc(home()) + '">Home</a></p>', side: '', steps: [] };
     else { LASTADDR[r.view] = r.address; out = v.draw(r, changed || null); }
@@ -1054,7 +1067,7 @@ var SHELL = (function () {
 
   function askFor(addr) { return ask(addr, true).then(function (answer) { say(''); return answer; }, function (e) { say(e.line); throw e; }); }
 
-  return { view: view, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, replace: replace, LOOK_MS: LOOK_MS,
+  return { view: view, alias: alias, styleSheet: styleSheet, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, replace: replace, LOOK_MS: LOOK_MS,
     send: send, confirm: confirm, stored: stored, store: store, showPane: showPane, openButton: openButton, openSession: openSession,
     live: live, offline: offline, figureSrc: figureSrc, figureData: figureData, OFFLINE_NO_READ: OFFLINE_NO_READ };
 })();

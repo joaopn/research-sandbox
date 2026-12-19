@@ -6,9 +6,8 @@
    Wiki keeps the page's colours (base.css) and nothing outside the Wiki changes. The first block undoes, inside the
    Wiki, what base.css sets on the same elements and classes (a piece a text names is a plain link here, not a
    chip). Then what the Wiki adds to the mock's look for the record's own parts (a report's parts, a decision's
-   options, a figure, the History's changes), the narrow page, and the two links between the Wiki and the Graph:
-   "Open as page" in the Graph's pane (.opage) and "Show on the graph" at the right of an article's title
-   (.wiki .tool). */
+   options, a figure, the History's changes), the narrow page, and the link from a piece's page to Explore: "Show in
+   Explore" at the right of an article's title (.wiki .tool). */
 .wiki, .wside { --wk-bg: #f4f5f6; --wk-paper: #ffffff; --wk-ink: #202122; --wk-quiet: #54595d; --wk-faint: #72777d; --wk-rule: #c8ccd1; --wk-rule2: #eaecf0;
   --wk-box: #f8f9fa; --wk-link: #3366cc; --wk-link-v: #3366cc; --wk-tab: #eef1f5; --wk-open: #a35200; --wk-mark: #14866d; --wk-obj: #b32424;
   --wk-was: #fef6e7; --wk-was-b: #f0c98a; --wk-now: #eaf3ff; --wk-now-b: #a3c4f0; --wk-hl: #fff3c4; --wk-del: #fbd1a8; --wk-ins: #b8d6fb;
@@ -270,10 +269,6 @@
 .wiki .tool { float: right; margin: 12px 0 0 16px; font-size: 13px; line-height: 1.4; }
 .wiki .tool a { color: var(--wk-quiet); text-decoration: underline; text-decoration-color: var(--wk-rule); }
 .wiki .tool a:hover { color: var(--wk-link); }
-/* "Open as page" in the Graph's pane, quiet, above its content (the page's colours: it is drawn outside the Wiki) */
-.opage { float: right; margin: 0 0 4px 12px; font-size: 12px; line-height: 1.4; position: relative; z-index: 1; }
-.opage a { color: var(--mute); text-decoration: underline; text-decoration-color: var(--line2); }
-.opage a:hover { color: var(--acc); }
 /* a phone: the Wiki's left column goes above the page (shell.css); its lists run on as lines, and the page tabs wrap */
 @container page (max-width:640px) {
   .wside { padding: 0 2px; }

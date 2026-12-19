@@ -1,7 +1,0 @@
-/* filter.css: the filter's panel in the left column of the Timeline and the Table: a quiet "Filters" button (in the
-   accent's colour while anything is set) that opens the saved views and the facets. The chips, the facets' values and
-   the calendar of days are in base.css, shared with every view that shows the filter. */
-.fpanel{margin:2px 0 0}
-.fbtn{border:0;padding:2px 0;color:var(--mute);font-size:13px;border-radius:0}
-.fbtn.set{color:var(--acc)}
-.fbtn:hover{color:var(--ink)}

@@ -1,5 +1,5 @@
 /* peek.js: the card on pointing (PEEK). Pointing at a name that leads to a piece or a worker (any element with
-   data-peek="<id>": every name CONTENT.go links, the Graph's boxes, the Timeline's lines, the Table's rows) shows,
+   data-peek="<id>": every name CONTENT.go links, Explore's rows, the Timeline's lines, the Table's rows) shows,
    after PEEK_MS, a small card floating beside it: what kind of thing it is, its standing or its state, its name, the
    first lines of its text (a finding's statement, a decision's ask, a report's headline and context, a session's last
    message), and who recorded it and when (who asked, for a decision; when it started, for a session or a helper),

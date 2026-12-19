@@ -1,0 +1,110 @@
+/* explore.css: the Explore tab (explore.js). The filter column (the search box, the views, the badges in their groups),
+   the toolbar above the drawing (Arrange by, Show as, Open to: segmented buttons; the chips; the count) and the
+   Outline (one row per piece: its open/close control, its kind, its name and whole text, its badge, counts and marks,
+   "+N not matching", who and when; a row there as context only is quieter). The sizes and colours are the mock's. */
+:root{
+  /* a kind's colour: its tag in a row and its swatch on its badge */
+  --k-question:#7a5bbf; --k-major:#2f62c9; --k-minor:#7d9fd6; --k-decision:#b65c00; --k-note:#7b7e83; --k-figure:#97773a;
+  --k-source:#7a7a2e; --k-check:#14866d; --k-session:#4a5a73; --k-helper:#237a84; --k-report:#6a6d72; --k-pkg:#3d4044;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --k-question:#b39be8; --k-major:#7ea6f2; --k-minor:#a8bfe8; --k-decision:#f0a54a; --k-note:#a0a4aa; --k-figure:#d2b273;
+    --k-source:#c3c37a; --k-check:#4fc39c; --k-session:#9fb2cf; --k-helper:#6cc6cf; --k-report:#a0a4aa; --k-pkg:#d0d2d5; }
+}
+.k-question{--k:var(--k-question)}.k-major-finding{--k:var(--k-major)}.k-minor-finding{--k:var(--k-minor)}.k-decision{--k:var(--k-decision)}
+.k-note{--k:var(--k-note)}.k-figure,.k-file{--k:var(--k-figure)}.k-source,.k-definition{--k:var(--k-source)}.k-check{--k:var(--k-check)}
+.k-session{--k:var(--k-session)}.k-helper{--k:var(--k-helper)}.k-report{--k:var(--k-report)}.k-pkg,.k-you,.k-other{--k:var(--k-pkg)}
+
+/* ---------- the filter column ---------- */
+.xf-top{display:flex;gap:6px;align-items:center;margin:0 0 4px}
+.xf-top input{flex:1;min-width:0;padding:5px 7px;border:1px solid var(--line2);border-radius:5px;background:var(--card);color:var(--ink);font:inherit}
+.xf-top input:focus{outline:2px solid var(--accbg);border-color:var(--acc)}
+.xclr{flex:none;font-size:12px;border-color:transparent;color:var(--acc);padding:1px 4px}
+.xclr:disabled{color:var(--faint);cursor:default}
+.xh{margin:12px 0 5px;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);font-weight:600}
+.xvs{display:flex;flex-direction:column;gap:4px}
+.xv{display:flex;justify-content:space-between;align-items:baseline;gap:8px;width:100%;text-align:left;border:1px solid var(--line2);background:var(--card);border-radius:5px;padding:4px 8px;font-weight:600;font-size:12.5px}
+.xv .n{font-weight:700;font-variant-numeric:tabular-nums}
+.xv.need{color:var(--need)}
+.xv.zero{font-weight:500;color:var(--mute)}
+.xv.on{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.xv.need.on{background:var(--need);border-color:var(--need);color:var(--card)}
+.xbs{display:flex;flex-wrap:wrap;gap:4px}
+.xbd{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);background:var(--card);border-radius:12px;padding:1px 8px 1px 7px;font-size:12px;max-width:100%}
+.xbd .bl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.xbd .n{color:var(--mute);font-size:11px;font-variant-numeric:tabular-nums}
+.xbd.on{background:var(--acc);border-color:var(--acc);color:var(--card)}
+.xbd.on .n{color:var(--card)}
+.xbd.zero{opacity:.45}
+.xbd.zero.on{opacity:1}
+.xsw{width:9px;height:9px;border-radius:2px;display:inline-block;background:var(--k);flex:none}
+.xbd.on .xsw{background:var(--card)}
+.xv:focus-visible,.xbd:focus-visible,.xt:focus-visible,.xmore:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.xfold{display:none;border:0;padding:6px 0 0;color:var(--mute);font-size:13px;border-radius:0}
+
+/* ---------- the toolbar ---------- */
+.xtools{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:3;background:var(--bg)}
+.xgr{display:inline-flex;align-items:center;white-space:nowrap}
+.xgr .lbl{color:var(--mute);margin-right:6px}
+.dens{display:inline-flex}
+.dens button{border-radius:0;margin-left:-1px;padding:1px 8px}
+.dens button:first-child{border-radius:4px 0 0 4px;margin-left:0}
+.dens button:last-child{border-radius:0 4px 4px 0}
+.dens button.on{background:var(--accbg);border-color:var(--acc);color:var(--acc);position:relative;font-weight:600}
+.xtools .chips{margin:0}
+.xcount{color:var(--mute);margin-left:auto;white-space:nowrap}
+.xsaid{color:var(--mute);font-size:12.5px;margin:8px 14px 0}
+.xbody{padding:10px 14px 40px}
+.xbody .tview{padding:0}
+
+/* ---------- the Outline ---------- */
+/* a level's indent: the open/close control's width and a little more, so a child's kind starts under its parent's name */
+.xo{--indent:22px;border-top:1px solid var(--line)}
+.xr{display:flex;align-items:flex-start;gap:8px;padding:5px 8px 5px calc(4px + var(--d) * var(--indent));border-bottom:1px solid var(--line)}
+.xr:hover{background:var(--panel)}
+.xr.d1{background:var(--panel);border-bottom-color:var(--line2)}
+.xr.d1 .xna{font-size:14px}
+.xt{flex:none;width:16px;border:0;padding:0;color:var(--faint);line-height:20px;text-align:center;background:none}
+.xt:hover{color:var(--acc)}
+span.xt{display:inline-block}
+.xk{flex:none;font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;border-radius:3px;padding:0 5px;line-height:16px;margin-top:2px;white-space:nowrap;color:var(--k);background:var(--panel);border:1px solid var(--line)}
+.xb{flex:1;min-width:0;overflow-wrap:anywhere}
+.xn{line-height:1.4}
+.xna{font-weight:600;color:var(--ink)}
+.xna:hover{color:var(--acc)}
+.xtx{margin:2px 0 0;white-space:pre-wrap;color:var(--ink);opacity:.86}
+.xb .xtx:last-child{margin-bottom:0}
+.xm{flex:none;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 6px;align-items:center;max-width:46%;padding-top:1px}
+.xs{color:var(--mute);font-size:11.5px;white-space:nowrap}
+.xw{color:var(--mute);font-size:11.5px;white-space:nowrap}
+.xnew{font-size:11px;line-height:16px;border-radius:8px;padding:0 6px;color:var(--card);background:var(--acc)}
+.xmore{font-size:11.5px;border:1px solid var(--line2);border-radius:9px;padding:0 7px;background:var(--card);color:var(--mute);white-space:nowrap}
+.xmore:hover{border-color:var(--acc);color:var(--acc)}
+/* a row there as context only: quieter */
+.xr.ctx .xna{color:var(--mute);font-weight:500}
+.xr.ctx .xk{opacity:.7}
+/* the piece shown from its page */
+.xr.sel{box-shadow:inset 3px 0 0 var(--acc);background:var(--accbg)}
+
+/* a narrow area for the columns: a row's marks go under its text */
+@container page (max-width:900px){
+  .xr{flex-wrap:wrap}
+  .xm{max-width:none;flex-basis:100%;justify-content:flex-start;padding-left:24px}
+  .xtools{padding:6px 8px}
+  .xbody{padding:8px 8px 30px}
+}
+/* a phone (shell.css): the badges fold behind their button, so the drawing is on the first screen */
+@container page (max-width:640px){
+  .xgr,.dens{flex-wrap:wrap;white-space:normal}
+  .xfold{display:block}
+  .xgs:not(.shown){display:none}
+  .xtools{position:static}
+}
+/* the pane, where the bar's doors' lists are read (the mock's padding; wider type from 1700 px, where the pane is
+   wider) */
+.pane .read{padding:16px 22px 60px}
+@container page (min-width:1700px){ .pane .read{padding:22px 34px 60px} .pane .card{font-size:15px} }
+/* the Table's header row stays in its place: the toolbar is what stays in view above the drawing */
+.xbody table.tb-items th{position:static}
+/* a chip in the toolbar holds its name whole: the name is cut where the chip is made */
+.xtools .chip{max-width:none}

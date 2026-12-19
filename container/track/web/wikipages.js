@@ -60,7 +60,7 @@
                           ("notekind:a reading"): the category pages' addresses encode it.
      whatIs(id)           what a piece is, in words ("major finding", "check, re-run")
      last(id)             the time of its newest event ('' when none)
-     canShow(id)          whether the Graph can show it (GRAPH.canShow)
+     canShow(id)          whether Explore can show it (EXPLORE.canShow)
      wdiff(before, after) the word diff of two texts: [before, after] as HTML, the words only one side has marked
                           (del, ins); each word escaped, its handles as names, after the diff
      txt(t)               a text of the record whole, its markdown and the page's syntax drawn (CONTENT.para with the
@@ -625,7 +625,7 @@ var WPAGES = (function () {
   }
 
   return { article: article, discussion: discussion, history: history, links: links, counts: counts, categories: categories, whatIs: whatIs,
-    last: last, canShow: function (id) { return GRAPH.canShow(id); }, wdiff: wdiff, typeWords: typeWords, inScope: inScope, namedIn: namedIn,
+    last: last, canShow: function (id) { return EXPLORE.canShow(id); }, wdiff: wdiff, typeWords: typeWords, inScope: inScope, namedIn: namedIn,
     kept: kept, more: more, who: who, link: link, txt: txt, line: line, lack: lack, standings: standings, badge: badge, title: title,
     firstSentence: firstSentence, asks: asks, alive: alive, named: named, reportsNewest: reportsNewest, reportedAt: reportedAt,
     UI: UI, LIST_WIN: LIST_WIN, CHANGES_WIN: CHANGES_WIN, TOC_AT: TOC_AT, DIFF_MAX_CELLS: DIFF_MAX_CELLS };

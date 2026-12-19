@@ -1,35 +1,6 @@
-/* parts.css: what the Graph, the Timeline and the Table share beyond the card: the left column (parts.js: the Find box
-   and its hits, the project tree; the filters are filter.css's) and the pane's reading of a session's report, a helper
-   and a run (pane.js). The sizes and colours are the mock's. */
-/* ---------- the Find box and its hits ---------- */
-.find{margin:0 0 8px}
-.find input{width:100%;padding:5px 7px;border:1px solid var(--line2);border-radius:5px;background:var(--card);color:var(--ink);font:inherit}
-.find input:focus{outline:2px solid var(--accbg);border-color:var(--acc)}
-.qsr{margin-top:2px}
-.qsr .r{display:block;width:100%;text-align:left;border:0;border-radius:3px;padding:2px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink);font-size:12.5px;line-height:1.5}
-.qsr .r.hi,.qsr .r:hover{background:var(--accbg);text-decoration:none}
-.qsr .r .kw{color:var(--mute);font-size:11px;margin-right:5px}
-/* ---------- the project tree: the project and its packages, an opened one with its sessions ---------- */
-.ptree{margin:0 0 8px}
-.pbtn{display:none;border:0;padding:2px 0;color:var(--mute);font-size:13px;border-radius:0}
-.pbtn:hover{color:var(--ink)}
-.tree a{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink);padding:2px 4px;border-radius:3px}
-.tree a:hover{background:var(--accbg);text-decoration:none}
-.tree a.on{background:var(--accbg);font-weight:600}
-.tree .tr{display:flex;align-items:baseline}
-.tree .tr a{flex:1;min-width:0}
-.tree .tw{display:inline-block;width:12px;flex:none;color:var(--faint);cursor:pointer}
-.tree .tw:focus-visible{outline:2px solid var(--acc)}
-.tree .lv2{padding-left:18px;font-size:12px;color:var(--mute)}
-.tree .lv2.on{color:var(--ink)}
-/* the dot of what needs the user (the mock's), before a name */
-.tree .nd{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--need);margin-right:5px;vertical-align:1px}
-/* a phone (the page's breakpoint, shell.css): the tree is folded behind its button, as the filters are behind theirs */
-@container page (max-width:640px){
-  .pbtn{display:block}
-  .ptree:not(.shown) .tree{display:none}
-}
-/* a name in a card's text that goes to its thing on the Graph */
+/* parts.css: what the views share beyond the card: a session's report as pane.js draws it, the doors' lists in
+   Explore's pane (needs.js) and a piece named in a text. The sizes and colours are the mock's. */
+/* a name in a text that goes to where its thing lives */
 a.ref{cursor:pointer}
 a.ref:hover{border-color:var(--acc);text-decoration:none}
 /* ---------- the pane: a session's report, a session without one, a helper, a run ---------- */

@@ -1,21 +1,21 @@
-/* timeline.js: the Timeline tab of the Research page. Everything the record holds, newest first, under a header per
-   day, but what an empty session did (DB.empty: a sign-in, whose start took the project or a package by itself, is
+/* timeline.js: the Timeline, an entry of Explore's "Show as" (EXPLORE.drawing): what happened to the selection,
+   newest first, under a header per day (with nothing selected, everything the record holds), but what an empty session did (DB.empty: a sign-in, whose start took the project or a package by itself, is
    shown nowhere on the page, its take here neither): one line per action (lines(), below), saying who did what to which piece, in words (CONTENT.actionHTML); a line
    opens its piece where it lives (CONTENT.placeOf: its article in the Wiki, a check's or a figure's finding), and
    pointing at it shows the piece's card (peek.js). Above the lines a chart of how much happened on each day (from
    the first event's day to the record's now) and in each hour of the focus day, stacked by group, with its legend; a
    day's bar makes it the focus and picks it in the filter's dates (the range grows to it, or is dropped when it
-   holds it), an hour's bar picks the focus day alone. The chart and every count count events.
+   holds it), an hour's bar picks the focus day alone. The chart and every count count events. An event is the
+   selection's when its piece is selected or it was done by a selected session or helper, and, with a range of days
+   set, when it happened on one of them; the chart leaves the range out, so the other days keep their bars.
 
    Every day is the reader's local day: a line's time, a day's header, the chart's days and hours. The chart's days
    are stepped by the calendar, so a day of 23 or 25 hours is one column. The days and the hours are two drawings,
    each drawn at its own size and scaled down to fit a narrower column: side by side on a wide page, one above the
-   other on a narrow one (timeline.css). The left column is the one the views share (PARTS: Find, the project tree,
-   the filter's panel, whose counts count events here); the filter's chips stand above the chart. keep() and restore()
-   hand the focus day, the lines shown, the filter and the left column's folds to the page's history.
+   other on a narrow one (timeline.css). The range a bar picks is one of the selection's chips. keep() and restore()
+   hand the focus day and the lines shown to the page's history (Explore's).
 
-   Address: #timeline. Actions: tl-row <piece> (the line's piece, where it lives), tl-more, tl-day <yyyy-mm-dd>,
-   tl-hour <0-23>, the left column's (p-...) and the filter's (f-...). */
+   Actions: tl-row <piece> (the line's piece, where it lives), tl-more, tl-day <yyyy-mm-dd>, tl-hour <0-23>. */
 (function () {
   'use strict';
   var esc = CONTENT.esc;
@@ -68,14 +68,28 @@
     return HID;
   }
   function shown(e) { return !hidden().set[e.actor_id]; }
-  /* FILTER.events(skip) without the empty sessions' events, kept while those and the hidden sessions are the same */
+  /* The selection's events, in time order (range: with the range of days applied; the chart leaves it out), without
+     the empty sessions' events: kept while the record's events, the selection and the hidden sessions are the same. */
   var KE = {};
-  function kept(skip) {
-    var src = FILTER.events(skip), sig = hidden().sig, k = KE[skip || ''];
-    if (!sig) return src;
-    if (k && k.src === src && k.sig === sig) return k.v;
-    KE[skip || ''] = k = { src: src, sig: sig, v: src.filter(shown) };
-    return k.v;
+  function kept(range) {
+    var b = base(), f = FILTER.get(), at = b.evs.length + '|' + b.sig + '|' + FILTER.stamp() + '|' + (FILTER.active(f, 'range') ? DB.version() : ''), k = KE[range ? 'r' : ''];
+    if (k && k.at === at) return k.v;
+    var v = b.evs;
+    if (FILTER.active(f, 'range')) {
+      var set = Object.create(null);
+      FILTER.pieces('range').forEach(function (id) { set[id] = 1; });
+      v = v.filter(function (e) { return set[e.work_id] || set[e.actor_id]; });
+    }
+    if (range && f.d0) v = v.filter(function (e) { var d = dayOf(e); return d >= f.d0 && d <= f.d1; });
+    KE[range ? 'r' : ''] = { at: at, v: v };
+    return v;
+  }
+  /* each event's local day, kept while the events stay the same */
+  var DAYS = { evs: null, by: null };
+  function dayOf(e) {
+    var evs = DB.events();
+    if (DAYS.evs !== evs) { DAYS = { evs: evs, by: Object.create(null) }; evs.forEach(function (x) { DAYS.by[x.id] = CONTENT.dayKey(x.at); }); }
+    return DAYS.by[e.id] || '';
   }
 
   /* ---------- what depends on the events alone: kept while they and the hidden sessions are the same ---------- */
@@ -106,13 +120,13 @@
   var CC = { key: '', v: null };
   function counts() {   // per day and per hour of the focus day, by group: the filter's events without its dates
     // with a filter set, which events pass can change with a worker's row alone (its kind, for "Who"): the record's version is in the key then
-    var fk = focus(), k = FILTER.stamp() + '|' + fk + '|' + base().evs.length + '|' + base().sig + '|' + days().length + '|' + (FILTER.isEmpty() ? '' : DB.version());
+    var fk = focus(), k = FILTER.stamp() + '|' + fk + '|' + base().evs.length + '|' + base().sig + '|' + days().length + '|' + (FILTER.active(null, 'range') ? DB.version() : '');
     if (CC.key === k) return CC.v;
     var ds = days(), b = base(), dc = [], hc = [], i;
     for (i = 0; i < ds.length; i++) dc.push({});
     for (i = 0; i < HOURS; i++) hc.push({});
-    kept('date').forEach(function (e) {
-      var d = FILTER.dayOf(e), di = b.at[d], g = b.group[e.id];
+    kept(false).forEach(function (e) {
+      var d = dayOf(e), di = b.at[d], g = b.group[e.id];
       if (di !== undefined) dc[di][g] = (dc[di][g] || 0) + 1;
       if (d === fk) { var hh = new Date(e.at).getHours(); hc[hh][g] = (hc[hh][g] || 0) + 1; }
     });
@@ -162,11 +176,11 @@
   /* ---------- the lines ---------- */
   var LC = { key: '', v: null };
   function shownLines() {   // the lines with the events the filter keeps, newest first; a line with none of them is not shown
-    var b = base(), k = b.evs.length + '|' + b.sig + '|' + FILTER.stamp() + '|' + (FILTER.isEmpty() ? '' : DB.version());   // as for the chart's counts
+    var b = base(), k = b.evs.length + '|' + b.sig + '|' + FILTER.stamp() + '|' + (FILTER.active() ? DB.version() : '');   // as for the chart's counts
     if (LC.key === k) return LC.v;
     if (!b.lines) b.lines = lines(b.evs);
     var out = [], keep = null, i;
-    if (!FILTER.isEmpty()) { keep = Object.create(null); kept().forEach(function (e) { keep[e.id] = 1; }); }
+    if (FILTER.active()) { keep = Object.create(null); kept(true).forEach(function (e) { keep[e.id] = 1; }); }
     for (i = b.lines.length - 1; i >= 0; i--) {
       var l = keep ? b.lines[i].filter(function (e) { return keep[e.id]; }) : b.lines[i];
       if (l.length) out.push(l);
@@ -180,12 +194,12 @@
       '<span class="tl-tm">' + esc(CONTENT.hm(e.at)) + '</span><i class="tl-swt tl-g-' + base().group[e.id] + '"></i><span class="tl-tt">' + CONTENT.actionHTML(l) + '</span></div></div>';
   }
   function streamHTML() {
-    var ls = shownLines(), n = kept().length, win = UI.win;
+    var ls = shownLines(), n = kept(true).length, win = UI.win;
     var h = '<div class="tl-count">' + n + (n === 1 ? ' event' : ' events') + (ls.length !== n ? ' in ' + ls.length + (ls.length === 1 ? ' line' : ' lines') : '') + ', newest first</div><div class="tl-stream" data-count="' + ls.length + '">';
-    if (!ls.length) return h + '<div class="empty">Nothing in this range matches the filter.</div></div>';
+    if (!ls.length) return h + '<div class="empty">Nothing that happened matches the selection.</div></div>';
     var lastDay = '';
     ls.slice(0, win).forEach(function (l) {
-      var d = FILTER.dayOf(l[0]);
+      var d = dayOf(l[0]);
       if (d !== lastDay) { lastDay = d; h += '<div class="tl-dh">' + esc(CONTENT.dayLong(l[0].at)) + '</div>'; }
       h += lineHTML(l);
     });
@@ -198,24 +212,15 @@
     return '<div class="tl">' + chartHTML() + streamHTML() + '</div>';
   }
 
-  SHELL.view({
+  EXPLORE.drawing({
     name: 'timeline',
     label: 'Timeline',
     style: 'timeline.css',
-    lines: shownLines,   // the lines this view shows (newest first, each its events oldest first), for a reader of the view
-    keep: function () { return { ui: { focus: UI.focus, win: UI.win, stamp: UI.stamp }, filter: FILTER.get(), parts: PARTS.keep() }; },
-    restore: function (k) {
-      if (!FILTER.same(FILTER.get(), k.filter)) FILTER.set(k.filter);
-      UI.focus = k.ui.focus; UI.win = k.ui.win; UI.stamp = FILTER.stamp();   // the lines shown as they were, the filter put back
-      PARTS.restore(k.parts);
-    },
-    draw: function () {
-      return { main: '<div class="tview">' + FILTER.chipsHTML() + html() + '</div>', side: PARTS.side('timeline', ''), steps: [{ label: 'Timeline', href: '#timeline' }] };
-    },
-    after: PARTS.after,   // the Find box keeps the focus across a draw
+    lines: shownLines,   // the lines this entry shows (newest first, each its events oldest first), for a reader of it
+    keep: function () { return { focus: UI.focus, win: UI.win }; },
+    restore: function (k) { UI.focus = k.focus; UI.win = k.win; UI.stamp = FILTER.stamp(); },   // the lines shown as they were, with the selection put back
+    draw: function () { return '<div class="tview">' + html() + '</div>'; },
     act: function (a, x) {
-      if (a.slice(0, 2) === 'f-') return FILTER.act(a, x);
-      if (a.slice(0, 2) === 'p-') return PARTS.act(a, x);
       if (a === 'tl-row') { var to = DB.row(x) ? CONTENT.placeOf(x) : ''; if (to) location.hash = '#' + to; return false; }   // the line's piece, where it lives
       if (a === 'tl-more') { UI.win += WIN; return true; }
       if (a === 'tl-day') { if (base().at[x] === undefined && !days().some(function (d) { return d.key === x; })) return false; UI.focus = x; FILTER.pickDay(x); return true; }

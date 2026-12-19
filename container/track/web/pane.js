@@ -24,7 +24,6 @@
    the page drawn once with nothing read; not those the record says are no image), reads them, makes the page and
    hands it to the browser's download; a figure that cannot be read saves nothing, and
    PANE.saveNote(rid) says so under the button; a report no longer in the record is said in the status line.
-   chainOf(id) is the Graph's path line's chain: what holds a thing, top first, and the thing.
    For the Wiki: figure(f, ui), a piece's figures at reading width, in the order they were added (CONTENT.figure);
    figureRows(f), their rows. */
 var PANE = (function () {
@@ -148,22 +147,6 @@ var PANE = (function () {
     return { headline: '<h1>' + esc(plain(d.headline || DB.name(rid))) + '</h1>', context: txt(d.context, o, 'ctx', 'lead'), text: text, figures: figs, body: body,
       updates: ups.length ? '<section class="rs"><h3>Updates</h3><ul class="upd">' + ups.map(function (e) { return '<li>' + CONTENT.updateHTML(e, o.ui) + '</li>'; }).join('') + '</ul></section>' : '' };
   }
-  /* ---------- the path line: what holds a thing, top first, and the thing ---------- */
-  function scopeChain(sc) { var out = [], n = {}; while (sc && sc !== DB.root() && DB.work(sc) && !n[sc]) { n[sc] = 1; out.unshift(sc); sc = DB.work(sc).scope_id; } return out; }
-  function chainOf(id) {
-    if (!id || !DB.row(id)) return [];
-    if (DB.isWorker(id)) {
-      var ws = [id], p = DB.worker(id).parent_id, n = {};
-      while (p && p !== DB.researcher() && DB.worker(p) && !n[p]) { n[p] = 1; ws.unshift(p); p = DB.worker(p).parent_id; }
-      return scopeChain(DB.worker(ws[0]).scope_id).concat(ws);
-    }
-    var w = DB.work(id);
-    if (w.type === 'scope') return id === DB.root() ? [id] : scopeChain(id);
-    var f = w.type === 'check' ? DB.targets(id, 'checks').filter(function (t) { return DB.work(t); })[0] || '' : '';
-    var holder = f ? DB.work(f) : w, q = holder.question_id && holder.question_id !== id ? holder.question_id : '';
-    return scopeChain(q ? DB.work(q).scope_id : holder.scope_id).concat(q ? [q] : [], f ? [f] : [], [id]);
-  }
-
   /* ---------- the report saved as a page ---------- */
   /* its own stylesheet: light, plain, readable printed; it loads nothing. A text's markdown (CONTENT.para: headings,
      lists, code, tables, a figure its body places, each of class md) is drawn here as on the Wiki, its headings below
@@ -260,7 +243,7 @@ var PANE = (function () {
   /* what a failed save says under its button ('' when nothing failed) */
   function saveNote(rid) { return SAVE[rid] ? '<p class="say">' + esc(SAVE[rid]) + '</p>' : ''; }
 
-  return { chainOf: chainOf, page: page, fileName: fileName, save: save, saveNote: saveNote,
+  return { page: page, fileName: fileName, save: save, saveNote: saveNote,
     figure: function (f, ui) { return figureHTML(f, { ui: ui }); }, figureRows: figureRows,
     reportsOf: reportsOf, reportOf: reportOf, currentReport: currentReport, sessionOfReport: sessionOfReport, bullets: bullets,
     raisedQuestions: raisedQuestions, leftWith: leftWith };

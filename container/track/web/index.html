@@ -7,7 +7,6 @@
 <link rel="icon" href="logo.svg">
 <link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="shell.css">
-<link rel="stylesheet" href="filter.css">
 <link rel="stylesheet" href="parts.css">
 <link rel="stylesheet" href="needs.css">
 </head>
@@ -19,21 +18,22 @@
 <script src="shell.js"></script>
 <!-- a session's or a helper's record, read and drawn: the Sessions tab's -->
 <script src="record.js"></script>
-<!-- after shell.js: the filter, the left column and the pane the views share, then the views, one script each, in the
-     order of their tabs; each registers itself with SHELL.view({...}) -->
+<!-- after shell.js: Explore's selection, a session's report as a page, then the views, one script each, in the order of
+     their tabs; each registers itself with SHELL.view({...}) -->
 <script src="filter.js"></script>
-<script src="parts.js"></script>
 <script src="pane.js"></script>
-<script src="graph.js"></script>
-<!-- after graph.js: "Needs you" and "Waiting" (the Graph's pane) and the buttons the Wiki's pages draw -->
+<!-- Explore, first among the tabs, then the entries of its "Show as" after the Outline (each registers itself with
+     EXPLORE.drawing({...}), in the order of the switch) -->
+<script src="explore.js"></script>
+<script src="table.js"></script>
+<script src="timeline.js"></script>
+<!-- after explore.js: "Needs you" and "Waiting" (Explore's pane), Take a backup and the buttons the Wiki's pages draw -->
 <script src="needs.js"></script>
 <!-- the Wiki, second among the tabs: its pages of a piece, then its frame and addresses (it registers itself) -->
 <script src="wikipages.js"></script>
 <script src="wiki.js"></script>
 <!-- Sessions third among the tabs, after the Wiki -->
 <script src="sessions.js"></script>
-<script src="timeline.js"></script>
-<script src="table.js"></script>
 <!-- last: the card on pointing at a name, over every view -->
 <script src="peek.js"></script>
 </body>

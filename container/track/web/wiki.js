@@ -37,17 +37,17 @@
    left keeps its scroll, as every page does).
 
    The frame: the left column is the Wiki's own (Main page, Session reports, Recent changes, All pages, the packages, each a link to its
-   article, and on a piece's page "What links here"), not the column the other views share (Find, the tree, the filters,
-   Take a backup). The main column: the search box at its top right; on a piece's page the page tabs (at the left Article
+   article, and on a piece's page "What links here"), not Explore's filter column. The main column: the search box at its top right; on a piece's page the page tabs (at the left Article
    and Discussion with its count, at the right Read, History and What links here with their counts); the title (the
-   piece's name, its handles as names), at its right a link to the piece on the Graph where the Graph can show it ("Show
-   on the graph": a plain address, #graph/<id>, which outlines its box); the page; on an
+   piece's name, its handles as names), at its right a link to the piece in Explore where Explore lists it ("Show in
+   Explore": a plain address, #explore/<id>, which selects it there with its chain; Back returns to the page); the
+   page; on an
    article its categories at the bottom (each a link to its page); on a piece's page a foot line with when
    the piece last changed (its newest event). The path reads Wiki, the page, the view.
 
-   One current piece with the Graph, through the shell's hooks: piece(route) says the piece whose page is shown; tab(left)
-   sends the Wiki's tab, from the Graph with a piece selected, to that piece's article (unless the Wiki's last page is
-   already one of that piece's, which it keeps); otherwise the tab goes where it went before.
+   Through the shell's hooks: piece(route) says the piece whose page is shown; tab(left) sends the Wiki's tab, from
+   Explore showing a piece from its page, to that piece's article (unless the Wiki's last page is already one of that
+   piece's, which it keeps); otherwise the tab goes where it went before.
 
    A line of changes (Recent changes, the main page) is the mock's: the time, the piece (its name, a link to its
    article, and what it is), then who and what was done (CONTENT.actionHTML, the name not said again).
@@ -312,7 +312,7 @@ var WIKI = (function () {
   function plainTabs(href, label) { return '<ul class="tabs-l">' + tab(href, label, true) + '</ul><ul class="tabs-r">' + tab(href, 'Read', true) + '</ul>'; }
   function tool(id) {
     if (!WPAGES.canShow(id)) return '';
-    return '<div class="tool"><a href="#graph/' + esc(id) + '">Show on the graph</a></div>';
+    return '<div class="tool"><a href="#explore/' + esc(id) + '">Show in Explore</a></div>';
   }
   function page(route) {
     var addr = route.address, r = parse(route.parts, win(addr));
@@ -399,7 +399,7 @@ var WIKI = (function () {
       if (has(SPECIAL, route.parts.length ? route.parts[0] : '')) return '';
       var r = parse(route.parts, win(route.address)); return r && r.kind === 'piece' ? r.id : '';
     },
-    tab: function (left) { return left.view === 'graph' && left.piece && DB.work(left.piece) && left.piece !== PIECE ? 'wiki/' + left.piece : ''; }
+    tab: function (left) { return left.view === 'explore' && left.piece && DB.work(left.piece) && left.piece !== PIECE ? 'wiki/' + left.piece : ''; }
   });
 
   return { special: special, parse: parse, page: page, VIEWS: VIEWS, MAIN_CHANGES: MAIN_CHANGES, SWIN: SWIN };

@@ -1,7 +1,7 @@
 /* base.css: the house style of the Research page: its colours (light and dark), its type, links, buttons and
    code, the fold of a long text (CONTENT.foldText) and a text's markdown (CONTENT.para: its headings, lists, code and
-   tables, a figure a report's body places, each of class md; a text with no markdown draws nothing of it); what every view shares: the marks, the filter's chips,
-   facets and calendar of days, and a card (the Wiki's report and options, the doors' lists). The page's layout is in shell.css; a view brings its own
+   tables, a figure a report's body places, each of class md; a text with no markdown draws nothing of it); what every view shares: the marks, the selection's chips,
+   and a card (the Wiki's report and options, the doors' lists). The page's layout is in shell.css; a view brings its own
    style sheet. */
 :root{
   --bg:#fbfbfa; --panel:#f3f3f1; --line:#deded9; --line2:#c9c9c3; --ink:#1d1f22; --mute:#6a6d72; --faint:#9a9da2;
@@ -77,30 +77,11 @@ table.md .ar{text-align:right}
 .mk-objected{color:var(--obj)}
 /* a piece a text names by its handle: its name in a quiet chip (not a link) */
 .ref{color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:0 3px;-webkit-box-decoration-break:clone;box-decoration-break:clone;cursor:default}
-/* ---------- the filter's chips above a view, its facets and saved views in the left column (filter.js) ---------- */
+/* ---------- the chips of what Explore's selection holds, above the drawing (explore.js) ---------- */
 .chips{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:0 0 6px}
 .chip{background:var(--accbg);color:var(--acc);border-radius:10px;padding:1px 4px 1px 8px;font-size:12px;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis}
 .chip button{border:0;padding:0 4px;color:var(--acc)}
 .chips .clr{border:0;color:var(--mute);font-size:12px;text-decoration:underline}
-.facet{border-top:1px solid var(--line);padding:2px 0}
-.facet .fh{display:flex;gap:6px;align-items:baseline;width:100%;border:0;padding:2px 0;text-align:left;border-radius:0}
-.facet .fh .fn{white-space:nowrap}
-.facet .fh .fv{color:var(--acc);font-size:12px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
-.tags{display:flex;flex-wrap:wrap;gap:3px;padding:3px 0 5px}
-.tag{border:1px solid var(--line2);border-radius:10px;padding:0 7px;font-size:12px;background:var(--card);cursor:pointer;white-space:nowrap;max-width:100%;display:inline-flex;gap:4px}
-.tag .tl{overflow:hidden;text-overflow:ellipsis}
-.tag .c{color:var(--faint);font-size:11px}
-.tag.on{background:var(--accbg);border-color:var(--acc);color:var(--acc)}
-.tag.zero{opacity:.45}
-.tag:focus-visible,.facet .fh:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
-/* the date facet: a calendar of the record's days, weeks from Monday */
-.days{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;padding:3px 0 5px}
-.days .tag{padding:1px 0;border-radius:4px;display:block;text-align:center;min-width:0}
-.days .tag .c{display:block;margin:0}
-.views{display:flex;flex-wrap:wrap;gap:4px;padding:4px 0 6px}
-.views .vw{border:1px solid var(--line2);border-radius:10px;padding:0 8px;font-size:12px;color:var(--ink);background:var(--card)}
-.views .vw:hover{border-color:var(--acc)}
-.views .vw.on{background:var(--accbg);border-color:var(--acc);color:var(--acc)}
 /* ---------- a card: the Wiki's report and a decision's options, the doors' lists ---------- */
 .card{font-size:14px;line-height:1.55;overflow-wrap:break-word;color:var(--ink)}
 .card p{margin:0 0 9px;white-space:pre-wrap}

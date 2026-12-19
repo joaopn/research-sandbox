@@ -1,9 +1,9 @@
 /* needs.js: "Needs you", "Waiting" and the buttons that change the record (NEEDS).
 
-   The bar's door "Needs you" (#graph/needs) lists, in the Graph's pane, the open decisions, oldest first: each its
+   The bar's door "Needs you" (#explore/needs) lists, in Explore's pane, the open decisions, oldest first: each its
    name (and a quiet "new" when it was asked after this browser last opened the list), its package, who asked and when,
    and the first sentence of its ask after the ask's first line (where things stand; nothing when the ask is one
-   line). Each is a link to its decision's page in the Wiki (CONTENT.go). The door "Waiting" (#graph/waiting) lists
+   line). Each is a link to its decision's page in the Wiki (CONTENT.go). The door "Waiting" (#explore/waiting) lists
    the sessions that wait, in DB.waiting()'s order (the order they started, oldest first): each with its waiting mark,
    its name (a link to its record in Sessions), its package, the time of its latest event in the record (the record
    keeps no time of a turn's end), its last message, cut with "more" and "less" (the fold's key in the pane's place),
@@ -26,7 +26,7 @@
        (enabled only while the line holds more than spaces) and Cancel; the confirm sends `close <handle> --reason <the
        line as typed>`, and `--dropped` for Drop. The line is one word of the words, whatever it holds. A question no
        longer open reads who closed or dropped it, when, and why (its `closed` event).
-     Take a backup, under the left column's filters (PARTS.under, on the Graph, the Timeline and the Table): `backup`;
+     Take a backup, at the foot of Explore's filter column (EXPLORE.under): `backup`;
        the line names the copy as the service's answer names it.
      Open session, in the two lists: SHELL.openSession (shell.js), its own press and status line, disabled while it runs.
    The status line then says what was done in the page's own words, or the service's refusal with the handle the page
@@ -92,10 +92,10 @@ var NEEDS = (function () {
     if (isList && !SEEN.open) { SEEN.prev = SHELL.stored(storeKey()); if (DB.now()) SHELL.store(storeKey(), DB.now()); }
     SEEN.open = isList;
   }
-  /* The list's route entered (#graph/needs, the bar's door, the path's step, Back or Forward): an opening, even while
+  /* The list's route entered (#explore/needs, the bar's door, the path's step, Back or Forward): an opening, even while
      the list was the pane's last reading (left for another view, then come back to). Before the shell draws the
      address: a capturing listener of the window's runs first. */
-  function entered() { var r = SHELL.route(); if (r.view === 'graph' && r.parts.length === 1 && r.parts[0] === 'needs') SEEN.open = false; }
+  function entered() { var r = SHELL.route(); if (r.view === 'explore' && r.parts.length === 1 && r.parts[0] === 'needs') SEEN.open = false; }
   if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('hashchange', entered, true);
   function isNew(id) { return !!SEEN.prev && DB.when(id) > SEEN.prev; }
   function newMark(id) { return isNew(id) ? ' <span class="newm" title="' + esc('Asked since you last opened this list, ' + C.when(SEEN.prev)) + '">new</span>' : ''; }
@@ -200,7 +200,7 @@ var NEEDS = (function () {
     if (t === 'question') return questionPart(id, ui);
     return '';
   }
-  /* the left column's button (PARTS.under) */
+  /* the filter column's button (EXPLORE.under) */
   function backupHTML() { return !SHELL.live() ? '' : '<div class="pbk"><button type="button" data-a="p-backup"' + dis() + '>Take a backup</button></div>'; }
 
   /* ---------- a button's words, sent ---------- */
@@ -292,6 +292,6 @@ var NEEDS = (function () {
     try { el.setSelectionRange(r.s, r.e); } catch (e) { /* an input that holds no selection keeps its caret at the end */ }
   }
 
-  PARTS.under({ html: backupHTML, act: function (a) { return a === 'p-backup' && backup(); } });
+  EXPLORE.under({ html: backupHTML, act: function (a) { return a === 'p-backup' && backup(); } });
   return { list: list, act: act, press: press, level: level, acts: acts, choose: choose, after: after, waitingHTML: waitingHTML };
 })();

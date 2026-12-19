@@ -1,261 +1,306 @@
-/* filter.js: the filter the Research page's views share (FILTER): its state, which pieces and which events it keeps,
-   the values of each facet with their counts, the panel of the left column and the chips line above a view.
-   The Timeline and the Table read it; the Graph will too. It is kept in memory: not in the address, empty when the
-   page is loaded.
+/* filter.js: Explore's selection (FILTER): which pieces of the record the filter column selects, the badges' groups
+   with their values and counts, the views (one-click selections), and the chips that name what is set.
 
-   A filter is a plain object: one list of values per facet (kind: the type, pkg: the package, q: the question,
-   level, standing, state, who: the kind of the worker that recorded the piece, tag, fig: with a figure), a range
-   of days (d0, d1: yyyy-mm-dd, the reader's local days) and words (text: "names with these words", set by the Find
-   box's last line). A piece is kept when, for every facet that has values, one of its values is among them, with a
-   range the day it was recorded is in it, and with words every word is in its name (any case). An event is kept
-   when its piece is, and, with a range, the day it happened is in it.
+   What Explore lists (universe()): every piece of DB.universe() with a kind below: the project, its packages and the
+   tags are not pieces of a selection (a package is a badge), nor are the runs of checks and the registered jobs (a
+   check is shown as a check, under what it checked or who raised it; a registered job under its session's record).
 
-   What a view calls:
-     FILTER.pieces()            the ids of DB.universe() the filter keeps
-     FILTER.events(skip)        the events it keeps, in time order (skip: a facet left out, as the chart leaves the date)
-     FILTER.counts(facet, ev)   {value: how many} for a facet, with that facet itself left out: events (ev true) or pieces
-     FILTER.panelHTML(ev)       the left column: the "Filters" button, the saved views, the facets with their counts
-     FILTER.chipsHTML()         the chips of what is set, each with its ×, and "clear"; '' when nothing is set
-     FILTER.act(a, x)           the panel's, the chips' and a card's tag's actions (data-a starting with "f-"); true when
-                                it handled one (the view draws again), false otherwise
-     FILTER.pickDay(d), FILTER.setDays(d0, d1)   choose a day (the range grows to it, or is dropped when it holds it);
-                                set a range
-     FILTER.stamp()             a number that moves at every change of the filter (a view goes back to its first lines)
-     FILTER.get(), FILTER.set(f), FILTER.clear(), FILTER.isEmpty(f), FILTER.same(a, b), FILTER.matches(id, f, skip, at),
-     FILTER.eventMatches(e, f, skip), FILTER.values(facet), FILTER.dayOf(event), FILTER.FACETS, FILTER.VIEWS
-   Actions: f-show (the panel), f-open <facet> (a facet folds or unfolds), f-val <facet|value>, f-day <yyyy-mm-dd>,
-   f-unchip <facet|value> (text|: the words), f-clear, f-view <key> (a saved view; the active one again clears), f-tag
-   <tag> (a card's tag: the filter becomes that tag), f-text <words> (the filter keeps names with these words, the
-   rest of it as it is).
-   The pass over the events and the counts are made once per filter and per version of the record, and the counts
-   only for the facets that are open. */
+   A selection is a plain object: one list of values per group, the groups the filter column draws as badges
+     kind      what a piece is (KINDS: question, major finding, minor finding, decision, note, figure, source, check,
+               session, helper, report; definition and file only while the record holds one)
+     standing  a major finding's standing: checked, objected, being checked, not checked (DB.standing)
+     state     a piece's or a worker's state as the record words it, but "kept" (it says nothing)
+     pkg       its package, or the project itself: a piece's (DB.scopeOf), a session's the packages it took and the one
+               its row names, a helper's the one its row names
+     session   the session it was done in: a piece's, the session of the worker that recorded it (a helper's: the
+               session that started the helper); a session's itself, a helper's its session
+     when      new (recorded since your last visit: below), today, this week (the last WEEK_DAYS days, today in it),
+               older; by the record's own time (DB.now()) and the reader's local days
+   and the lists no badge draws, each shown as a chip while it is set: note (a note's kind: the view "Dead ends and
+   surprises"), id (one piece alone: "Show in Explore" on a Wiki page). Besides the lists: a range of days (d0, d1:
+   yyyy-mm-dd, the reader's local days; the Timeline's chart picks them) and words (text: the search box).
+   A piece is selected when, for every list that has values, one of its values is among them (several badges of one
+   group widen the selection, badges of different groups narrow it), the day it was recorded is in the range, and
+   every word of the text is in its name or in one of its texts (any case).
+
+   "Your last visit": when this browser first showed Explore on this record in the page load before this one (kept in
+   the browser per record, VISIT_KEY: <root>); read and moved once per page load, at Explore's first draw. With none
+   kept, nothing is new.
+
+   The values of each piece, the selection and the counts are worked out once per version of the record and state of
+   the filter (and per day of the record's time and last visit, which the "when" group reads), never per row.
+
+   What Explore calls:
+     FILTER.universe()          the ids Explore lists
+     FILTER.pieces(skip)        the ids the selection holds (skip 'range': without the range of days, for the Timeline)
+     FILTER.counts()            {group: {value: n}}: how many pieces the selection would hold with that badge added or kept
+                                (every other filter as it is, that group's own badges left out)
+     FILTER.groups()            [{key, label, values: [[value, label, title]]}]: the badges, in their order
+     FILTER.views()             [{key, name, n, on}]: the views with their counts and the one the selection is
+     FILTER.chips()             [{label, x}]: what is set, each with its f-unchip value
+     FILTER.name()              the selection in words: its view's name, else its chips' (for the path and "Back to")
+     FILTER.active(f, skip)     whether anything is set (skip 'range': the range left out)
+     FILTER.get(), set(f), clear(), same(a, b), stamp(), matches(id, f, skip), valuesOf(id, group), kindOf(id),
+     kindWord(kind, n), pickDay(d), setDays(d0, d1), visit(), isNew(id)
+   Actions: f-view <key> (the active view again clears), f-val <group|value>, f-unchip <list|value> (text| the words,
+   range| the days), f-clear. */
 var FILTER = (function () {
   'use strict';
-  var esc = CONTENT.esc, cut = CONTENT.cut, plain = CONTENT.plain;
-  var FACETS = [['kind', 'Type'], ['pkg', 'Package'], ['q', 'Question'], ['level', 'Level'], ['standing', 'Standing'],
-    ['state', 'State'], ['who', 'Who'], ['tag', 'Tag'], ['date', 'Date'], ['fig', 'Figure']];
-  var LISTS = ['kind', 'pkg', 'q', 'level', 'standing', 'state', 'who', 'tag', 'fig'];
-  /* the saved views of the mock: what needs the user, the sessions that wait for them, the findings a check objects to */
-  var VIEWS = [{ key: 'needs', name: 'Needs you', f: { kind: ['decision'], state: ['open'] } },
-    { key: 'waiting', name: 'Waiting', f: { kind: ['worker'], state: ['waiting'] } },
-    { key: 'objected', name: 'Objected', f: { standing: ['objected'] } }];
-  /* the words of a type in the facet and the Table's strip */
-  var KINDWORD = { worker: 'sessions and helpers', run: 'runs' };
-  /* a value's name in a facet or a chip: package, question and tag names are cut to what a chip shows whole */
-  var VALUE_CUT = 40;
+  var C = CONTENT, plain = C.plain, cut = C.cut;
+  var GROUPS = [['kind', 'Kind'], ['standing', 'Standing of a finding'], ['state', 'State'], ['pkg', 'Package'], ['session', 'Session'], ['when', 'When']];
+  var HIDDEN = [['note', 'Notes'], ['id', 'Shown from its page']];   // lists no badge draws: their chips only
+  var LISTS = GROUPS.map(function (g) { return g[0]; }).concat(HIDDEN.map(function (g) { return g[0]; }));
+  /* the kinds, in the column's order, with their words (one, many); EXTRA ones are drawn only while the record holds one */
+  var KINDS = [['question', 'question', 'questions'], ['major finding', 'major finding', 'major findings'], ['minor finding', 'minor finding', 'minor findings'],
+    ['decision', 'decision', 'decisions'], ['note', 'note', 'notes'], ['figure', 'figure', 'figures'], ['source', 'source', 'sources'], ['check', 'check', 'checks'],
+    ['session', 'session', 'sessions'], ['helper', 'helper', 'helpers'], ['report', 'report', 'reports'], ['definition', 'definition', 'definitions'], ['file', 'file', 'other files']];
+  var EXTRA = { definition: 1, file: 1 };
+  var KW = {}; KINDS.forEach(function (k) { KW[k[0]] = k; });
+  var STANDINGS = ['checked', 'objected', 'being checked', 'not checked'];   // DB.standing's words for a major finding
+  /* the states in the column's order (what waits for the user first); any other state of the record after them */
+  var STATES = ['open', 'waiting', 'running', 'answered', 'closed', 'dropped', 'withdrawn', 'done', 'no result'];
+  var STATE_WORD = { waiting: 'waits for you' };
+  var NOT_A_STATE = { kept: 1, 'in use': 1 };   // the state every kept piece has: as a badge it would select nearly all
+  var WHEN = [['new', 'new since your last visit'], ['today', 'today'], ['week', 'this week'], ['older', 'older']];
+  /* "this week": the last seven days, today among them */
+  var WEEK_DAYS = 7, DAY_MS = 86400000;
+  /* a session's name on its badge: its first words, cut; the whole name is the badge's title. About two badges of this
+     length fit a row of the column at its default width (208 px). */
+  var SESSION_CUT = 34;
+  /* a package's or a piece's name in a chip: a chip in the toolbar stays on one line beside the other controls */
+  var CHIP_CUT = 40;
+  /* the note kinds of "Dead ends and surprises" (the agents' instructions: rs-track add note --kind dead-end | surprise) */
+  var DEAD_ENDS = ['dead-end', 'surprise'];
+  var VIEWS = [
+    { key: 'needs', name: 'Needs you', f: { kind: ['decision'], state: ['open'] } },
+    { key: 'waiting', name: 'Waiting', f: { kind: ['session'], state: ['waiting'] } },
+    { key: 'objected', name: 'Objected findings', f: { standing: ['objected'] } },
+    { key: 'new', name: 'New since your last visit', f: { when: ['new'] } },
+    { key: 'found', name: 'What was found (major findings)', f: { kind: ['major finding'], standing: STANDINGS.slice() } },   // not withdrawn: a withdrawn one has no standing of these
+    { key: 'openq', name: 'Open questions', f: { kind: ['question'], state: ['open'] } },
+    { key: 'dead', name: 'Dead ends and surprises', f: { kind: ['note'], note: DEAD_ENDS.slice() } }
+  ];
+  var VISIT_KEY = 'research-explore-visit';
 
-  function empty() { return { kind: [], pkg: [], q: [], level: [], standing: [], state: [], who: [], tag: [], fig: [], d0: '', d1: '', text: '' }; }
+  function empty() { var o = { d0: '', d1: '', text: '' }; LISTS.forEach(function (k) { o[k] = []; }); return o; }
   function words(t) { return String(t || '').toLowerCase().split(/\s+/).filter(Boolean); }
   function norm(f) {
     var o = empty(); f = f || {};
-    LISTS.forEach(function (k) { if (f[k] && f[k].length) o[k] = f[k].slice(); });
+    LISTS.forEach(function (k) { if (Array.isArray(f[k]) && f[k].length) o[k] = f[k].map(String); });
     o.d0 = f.d0 || ''; o.d1 = f.d1 || f.d0 || '';
     o.text = words(f.text).join(' ');
     return o;
   }
-  function isEmpty(f) { f = f || F; return LISTS.every(function (k) { return !f[k] || !f[k].length; }) && !f.d0 && !f.text; }
+  function active(f, skip) { f = f || F; return LISTS.some(function (k) { return f[k] && f[k].length; }) || !!f.text || (skip !== 'range' && !!f.d0); }
   function same(a, b) { return JSON.stringify(norm(a)) === JSON.stringify(norm(b)); }
+  var F = empty(), STAMP = 0;
+  function changed(f) { var n = norm(f); if (JSON.stringify(n) !== JSON.stringify(F)) STAMP++; F = n; }
 
-  var F = empty(), UI = { show: false, open: {} }, STAMP = 0, MEMO = {}, MEMOKEY = '';
-  function changed(f) { F = norm(f); STAMP++; }
-  /* what is worked out for one filter and one version of the record */
-  function memo(k, fn) {
-    var at = DB.version() + '|' + JSON.stringify(F);
-    if (at !== MEMOKEY) { MEMO = {}; MEMOKEY = at; }
-    if (MEMO[k] === undefined) MEMO[k] = fn();
-    return MEMO[k];
+  /* ---------- your last visit ---------- */
+  var VISIT = { done: false, prev: '' };
+  function visit() {
+    if (VISIT.done || !DB.loaded()) return;
+    var key = VISIT_KEY + ':' + DB.root();
+    VISIT.prev = SHELL.stored(key); VISIT.done = true;
+    if (DB.now()) SHELL.store(key, DB.now());
   }
+  function isNew(id) { return !!VISIT.prev && DB.when(id) > VISIT.prev; }
 
-  /* ---------- the values of a piece ---------- */
-  function dayOf(e) { return dayIndex()[e.id] || ''; }
-  var DAYS = null, DAYS_OF = null;
-  function dayIndex() {   // each event's local day, kept while the events stay the same
-    var evs = DB.events();
-    if (DAYS_OF !== evs) { DAYS = Object.create(null); evs.forEach(function (e) { DAYS[e.id] = CONTENT.dayKey(e.at); }); DAYS_OF = evs; }
-    return DAYS;
+  /* ---------- what a piece is, and its values ---------- */
+  function kindOf(id) {
+    var w = DB.worker(id);
+    if (w) return w.mode === 'session' ? 'session' : w.mode === 'subagent' ? 'helper' : '';
+    var p = DB.work(id); if (!p) return '';
+    if (p.type === 'finding') return DB.level(id) === 'major' ? 'major finding' : 'minor finding';
+    if (p.type === 'file') return DB.sources(id, 'shows').length || (p.data && C.IMAGE_TYPE.test(String(p.data.media_type || ''))) ? 'figure' : 'file';
+    if (p.type === 'reference') return p.kind === 'definition' ? 'definition' : 'source';
+    if (p.type === 'scope' || p.type === 'tag') return '';
+    return p.type;
   }
-  function valuesOf(id, facet) {
-    var t = DB.type(id), w = DB.worker(id);
-    if (facet === 'kind') return t ? [t] : [];
-    if (facet === 'pkg') { var s = DB.scopeOf(id); return s ? [s] : []; }
-    if (facet === 'q') { var q = DB.questionOf(id); return q ? [q] : []; }
-    if (facet === 'level') return t === 'finding' && DB.level(id) ? [DB.level(id)] : [];
-    if (facet === 'standing') return t === 'finding' ? [DB.standing(id)] : [];
-    if (facet === 'state') { var st = DB.state(id); return st ? [st] : []; }
-    if (facet === 'who') { if (w) return [w.kind]; var a = DB.worker(DB.actor(id)); return a ? [a.kind] : []; }
-    if (facet === 'tag') return DB.tags(id);
-    if (facet === 'fig') return t === 'finding' && DB.figures(id).length ? ['yes'] : [];   // any figure
-    if (facet === 'date') return [CONTENT.dayKey(DB.when(id))];
-    return [];
+  function kindWord(k, n) { var w = KW[k]; return w ? (n === 1 ? w[1] : w[2]) : (n === 1 ? k : C.plural(k)); }
+  /* the time words of one moment: the record's now and the last visit; the day boundaries are the reader's */
+  function clock() {
+    var now = DB.now() || '', t = now ? new Date(now).getTime() : 0;
+    return { key: C.dayKey(now) + '|' + VISIT.prev, today: C.dayKey(now), weekFrom: t ? C.dayKey(new Date(t - (WEEK_DAYS - 1) * DAY_MS)) : '' };
   }
-  /* every word of the filter's text is in the name (as the page shows it), in any case */
-  function nameHas(id, ws) { var t = plain(DB.name(id)).toLowerCase(); return ws.every(function (w) { return t.indexOf(w) >= 0; }); }
-  function listsMatch(id, f, skip) {   // the facets' lists and the words: what does not depend on a day
-    for (var i = 0; i < LISTS.length; i++) {
-      var k = LISTS[i]; if (k === skip || !f[k] || !f[k].length) continue;
-      var vs = valuesOf(id, k), hit = false;
-      for (var j = 0; j < vs.length && !hit; j++) if (f[k].indexOf(vs[j]) >= 0) hit = true;
-      if (!hit) return false;
+  function computeValues(id, ck) {
+    var k = kindOf(id), w = DB.worker(id), v = { kind: k ? [k] : [] };
+    v.standing = k === 'major finding' && STANDINGS.indexOf(DB.standing(id)) >= 0 ? [DB.standing(id)] : [];
+    var st = DB.state(id); v.state = st && !NOT_A_STATE[st] ? [st] : [];
+    var pk = [];
+    if (w) { if (w.scope_id) pk.push(w.scope_id); if (w.mode === 'session') DB.took(id).forEach(function (s) { if (pk.indexOf(s) < 0) pk.push(s); }); }
+    else if (DB.scopeOf(id)) pk.push(DB.scopeOf(id));
+    v.pkg = pk.filter(function (s) { return !!DB.work(s); });
+    var s = w ? DB.sessionOf(id) : DB.sessionOf(DB.actor(id));
+    v.session = s ? [s] : [];
+    var d = C.dayKey(DB.when(id)), wh = [];
+    if (isNew(id)) wh.push('new');
+    if (d && d === ck.today) wh.push('today');
+    if (d && ck.weekFrom && d >= ck.weekFrom && d <= ck.today) wh.push('week');
+    if (d && ck.weekFrom && d < ck.weekFrom) wh.push('older');
+    v.when = wh;
+    var p = DB.work(id);
+    v.note = p && p.type === 'note' ? [p.kind] : [];
+    v.id = [id];
+    v.day = d;
+    return v;
+  }
+  /* every piece's values: once per version of the record and moment (clock) */
+  var VAL = { at: '', by: null, uni: null };
+  function index() {
+    var ck = clock(), at = DB.version() + '|' + ck.key;
+    if (VAL.at === at) return VAL;
+    var uni = DB.universe().filter(function (id) { return !!kindOf(id); }), by = Object.create(null);
+    uni.forEach(function (id) { by[id] = computeValues(id, ck); });
+    VAL = { at: at, by: by, uni: uni, hay: null };
+    return VAL;
+  }
+  function universe() { return index().uni; }
+  function valuesOf(id, g) { var v = index().by[id]; return v ? v[g] || [] : []; }
+  /* a piece's name and texts, lower case, for the search box: built once per version, when a search is set */
+  function hay(id) {
+    var x = index();
+    if (!x.hay) x.hay = Object.create(null);
+    if (x.hay[id] !== undefined) return x.hay[id];
+    var p = DB.work(id), out = [plain(DB.name(id))];
+    if (p) {
+      var f = DB.typeInfo(p.type).fields, d = p.data || {};
+      Object.keys(f).forEach(function (k) { if (f[k].json === 'text' && typeof d[k] === 'string') out.push(plain(d[k])); });
+      if (Array.isArray(d.options)) d.options.forEach(function (o) { if (o && typeof o.text === 'string') out.push(plain(o.text)); });
     }
-    if (f.text && skip !== 'text' && !nameHas(id, words(f.text))) return false;
-    return true;
-  }
-  function inRange(d, f) { return d >= f.d0 && d <= (f.d1 || f.d0); }
-  function matches(id, f, skip, at) {
-    f = f || F;
-    if (!listsMatch(id, f, skip)) return false;
-    if (f.d0 && skip !== 'date' && !inRange(at || CONTENT.dayKey(DB.when(id)), f)) return false;
-    return true;
-  }
-  function eventMatches(e, f, skip) {
-    f = f || F; if (isEmpty(f)) return true;
-    if (!e.work_id) return false;
-    return matches(e.work_id, f, skip, dayOf(e));
+    return (x.hay[id] = out.join('\n').toLowerCase());
   }
 
-  /* ---------- the passes ---------- */
-  function pieces() { return memo('pieces', function () { return DB.universe().filter(function (id) { return matches(id, F); }); }); }
-  function events(skip) {
-    skip = skip || '';
-    return memo('events|' + skip, function () {
-      var evs = DB.events(), lists = LISTS.some(function (k) { return k !== skip && F[k].length; }) || (!!F.text && skip !== 'text'), dates = F.d0 && skip !== 'date';
-      if (!lists && !dates) return evs;
-      var days = dayIndex(), keep = Object.create(null);   // a piece is matched once in a pass, not at each of its events
-      return evs.filter(function (e) {
-        if (!e.work_id) return false;
-        var k = keep[e.work_id];
-        if (k === undefined) k = keep[e.work_id] = !lists || listsMatch(e.work_id, F, skip);
-        return k && (!dates || inRange(days[e.id], F));
-      });
+  /* ---------- matching ---------- */
+  /* the lists of a selection a piece fails (by key), the range and the words counted as 'range' and 'text' */
+  function fails(id, f, stopAt) {
+    var v = index().by[id], out = [];
+    if (!v) return ['kind'];
+    for (var i = 0; i < LISTS.length && out.length < stopAt; i++) {
+      var k = LISTS[i], sel = f[k]; if (!sel.length) continue;
+      var vs = v[k], hit = false;
+      for (var j = 0; j < vs.length && !hit; j++) if (sel.indexOf(vs[j]) >= 0) hit = true;
+      if (!hit) out.push(k);
+    }
+    if (out.length < stopAt && f.d0 && !(v.day >= f.d0 && v.day <= (f.d1 || f.d0))) out.push('range');
+    if (out.length < stopAt && f.text) { var h = hay(id), ws = words(f.text); if (!ws.every(function (x) { return h.indexOf(x) >= 0; })) out.push('text'); }
+    return out;
+  }
+  function ok(id, f, skip) { var fl = fails(id, f, 2); return !fl.length || (fl.length === 1 && fl[0] === skip); }
+  var MEMO = { at: '', v: {} };
+  function memo(k, fn) {
+    var at = index().at + '|' + JSON.stringify(F);
+    if (MEMO.at !== at) MEMO = { at: at, v: {} };
+    if (MEMO.v[k] === undefined) MEMO.v[k] = fn();
+    return MEMO.v[k];
+  }
+  function pieces(skip) {
+    return memo('pieces|' + (skip || ''), function () {
+      if (!active(F, skip)) return universe();
+      return universe().filter(function (id) { return ok(id, F, skip); });
     });
   }
-  function counts(facet, ev) {
-    return memo('counts|' + facet + '|' + !!ev, function () {
+  /* the badges' counts, in one pass: a piece that fails nothing counts for each of its values; one that fails one group
+     only counts for that group's values (with that group's own badges left out it is selected) */
+  function counts() {
+    return memo('counts', function () {
       var c = {};
-      function add(v) { c[v] = (c[v] || 0) + 1; }
-      if (ev) {
-        var per = Object.create(null);   // a piece's values, once per pass
-        events(facet).forEach(function (e) {
-          if (facet === 'date') { add(dayOf(e)); return; }
-          if (!e.work_id) return;
-          var vs = per[e.work_id] || (per[e.work_id] = valuesOf(e.work_id, facet));
-          vs.forEach(add);
+      GROUPS.forEach(function (g) { c[g[0]] = {}; });
+      var by = index().by;
+      universe().forEach(function (id) {
+        var fl = fails(id, F, 2), v = by[id];
+        if (fl.length > 1 || (fl.length === 1 && !c[fl[0]])) return;
+        GROUPS.forEach(function (g) {
+          if (fl.length && fl[0] !== g[0]) return;
+          v[g[0]].forEach(function (x) { c[g[0]][x] = (c[g[0]][x] || 0) + 1; });
         });
-      } else DB.universe().forEach(function (id) { if (matches(id, F, facet)) valuesOf(id, facet).forEach(add); });
+      });
       return c;
     });
   }
-  /* every value the record holds for a facet, in a steady order; the date: every day from the first event's to the
-     record's now, stepped by the calendar */
-  var VMEMO = {}, VMEMO_AT = -1;
-  function values(facet) {
-    if (VMEMO_AT !== DB.version()) { VMEMO = {}; VMEMO_AT = DB.version(); }
-    if (VMEMO[facet]) return VMEMO[facet];
-    var seen = {}, out = [];
-    function add(v) { if (v !== '' && v !== undefined && v !== null && !seen[v]) { seen[v] = 1; out.push(v); } }
-    if (facet === 'pkg') { if (DB.root()) add(DB.root()); DB.packages().forEach(add); }
-    else if (facet === 'q') DB.questions().forEach(add);
-    else if (facet === 'tag') DB.rows('work').forEach(function (p) { if (p.type === 'tag') add(p.id); });
-    else if (facet === 'date') {
-      var evs = DB.events();
-      if (evs.length) {
-        var d = new Date(evs[0].at), end = CONTENT.dayKey(DB.now() && DB.now() > evs[evs.length - 1].at ? DB.now() : evs[evs.length - 1].at);
-        d = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-        for (var k = CONTENT.dayKey(d); k <= end; d.setDate(d.getDate() + 1), k = CONTENT.dayKey(d)) add(k);
-      }
-    } else DB.universe().forEach(function (id) { valuesOf(id, facet).forEach(add); });
-    VMEMO[facet] = out;
+  /* ---------- the groups, their values in order ---------- */
+  var GV = { at: '', v: null };
+  function groups() {
+    var x = index();
+    if (GV.at === x.at) return GV.v;
+    var seen = {}; GROUPS.forEach(function (g) { seen[g[0]] = {}; });
+    x.uni.forEach(function (id) { var v = x.by[id]; GROUPS.forEach(function (g) { v[g[0]].forEach(function (y) { seen[g[0]][y] = 1; }); }); });
+    function names(ids) { return ids.map(function (s) { var n = plain(DB.name(s)); return [s, cut(n, SESSION_CUT), n]; }); }
+    var out = GROUPS.map(function (g) {
+      var k = g[0], vals;
+      if (k === 'kind') vals = KINDS.filter(function (kd) { return !EXTRA[kd[0]] || seen.kind[kd[0]]; }).map(function (kd) { return [kd[0], C.cap(kd[2]), '']; });
+      else if (k === 'standing') vals = STANDINGS.map(function (s) { return [s, s, '']; });
+      else if (k === 'state') {
+        var st = STATES.filter(function (s) { return seen.state[s]; }).concat(Object.keys(seen.state).filter(function (s) { return STATES.indexOf(s) < 0; }).sort());
+        vals = st.map(function (s) { return [s, STATE_WORD[s] || s, '']; });
+      } else if (k === 'pkg') {
+        var ps = DB.packages().slice(); if (DB.root() && seen.pkg[DB.root()]) ps.push(DB.root());
+        vals = names(ps.filter(function (p) { return DB.work(p); }));
+      } else if (k === 'session') vals = names(DB.sessions().filter(function (s) { return seen.session[s]; }));
+      else vals = WHEN.map(function (w) { return [w[0], w[1], '']; });
+      return { key: k, label: g[1], values: vals };
+    });
+    GV = { at: x.at, v: out };
     return out;
   }
-  function kindWord(t) { return KINDWORD[t] || CONTENT.plural(t); }
-  function valueLabel(facet, v) {
-    if (facet === 'kind') return kindWord(v);
-    if (facet === 'pkg' || facet === 'q' || facet === 'tag') return cut(plain(DB.name(v)), VALUE_CUT);
-    if (facet === 'fig') return 'with a figure';
-    if (facet === 'date') return CONTENT.day(v + 'T12:00:00');   // noon of that local day: its date where the reader is
+  function valueLabel(g, v) {
+    if (g === 'kind') return C.cap(kindWord(v, 2));
+    if (g === 'pkg' || g === 'session' || g === 'id') return cut(plain(DB.name(v)), CHIP_CUT);
+    if (g === 'state') return STATE_WORD[v] || v;
+    if (g === 'when') { var w = WHEN.filter(function (x) { return x[0] === v; })[0]; return w ? w[1] : v; }
+    if (g === 'note') return v.replace(/-/g, ' ') + 's';
     return v;
   }
-  function facetText(facet) {
-    if (facet === 'date') return F.d0 ? valueLabel('date', F.d0) + (F.d1 && F.d1 !== F.d0 ? ' to ' + valueLabel('date', F.d1) : '') : '';
-    return F[facet].map(function (x) { return valueLabel(facet, x); }).join(', ');
-  }
 
-  /* ---------- the panel and the chips ---------- */
-  function tagHTML(facet, v, n, on) {
-    var label = valueLabel(facet, v), full = facet === 'pkg' || facet === 'q' || facet === 'tag' ? plain(DB.name(v)) : label;
-    return '<span class="tag' + (on ? ' on' : '') + (n ? '' : ' zero') + '" role="button" tabindex="0" aria-pressed="' + on + '" data-a="f-val" data-x="' + esc(facet + '|' + v) + '" title="' + esc(full) + '">' +
-      '<span class="tl">' + esc(label) + '</span><span class="c">' + (n || 0) + '</span></span>';
+  /* ---------- views, chips, the selection's name ---------- */
+  var VC = { at: '', v: null };
+  function viewCounts() {
+    var x = index();
+    if (VC.at === x.at) return VC.v;
+    var o = {};
+    VIEWS.forEach(function (vw) { var f = norm(vw.f); o[vw.key] = x.uni.filter(function (id) { return !fails(id, f, 1).length; }).length; });
+    VC = { at: x.at, v: o };
+    return o;
   }
-  function facetBody(facet, ev) {
-    var c = counts(facet, ev), sel = F[facet] || [], vals = values(facet), h;
-    if (facet === 'date') {
-      var pad = vals.length ? (new Date(vals[0] + 'T12:00:00').getDay() + 6) % 7 : 0;   // the calendar's weeks start on Monday
-      h = '<div class="days">';
-      for (var i = 0; i < pad; i++) h += '<span></span>';
-      vals.forEach(function (d) {
-        var on = !!F.d0 && inRange(d, F);
-        h += '<span class="tag' + (on ? ' on' : '') + (c[d] ? '' : ' zero') + '" role="button" tabindex="0" aria-pressed="' + on + '" data-a="f-day" data-x="' + esc(d) + '" title="' + esc(CONTENT.dayLong(d + 'T12:00:00')) + '">' + (+d.slice(8)) + '<span class="c">' + (c[d] || 0) + '</span></span>';
-      });
-      return h + '</div>';
-    }
-    h = '<div class="tags">';
-    vals.forEach(function (v) { if (c[v] || sel.indexOf(v) >= 0 || facet === 'kind' || facet === 'pkg' || facet === 'tag') h += tagHTML(facet, v, c[v], sel.indexOf(v) >= 0); });
-    return h + '</div>';
+  function views() { var n = viewCounts(); return VIEWS.map(function (v) { return { key: v.key, name: v.name, n: n[v.key], on: same(v.f, F) }; }); }
+  function chips() {
+    var out = [];
+    LISTS.forEach(function (k) { F[k].forEach(function (v) { out.push({ label: valueLabel(k, v), x: k + '|' + v }); }); });
+    if (F.d0) out.push({ label: C.day(F.d0 + 'T12:00:00') + (F.d1 && F.d1 !== F.d0 ? ' to ' + C.day(F.d1 + 'T12:00:00') : ''), x: 'range|' });   // noon of that local day: its date where the reader is
+    if (F.text) out.push({ label: '“' + F.text + '”', x: 'text|' });
+    return out;
   }
-  function panelHTML(ev) {
-    var set = !isEmpty(F);
-    var h = '<div class="fpanel"><button type="button" class="fbtn' + (set ? ' set' : '') + '" data-a="f-show" aria-expanded="' + UI.show + '">' + (UI.show ? '▾ ' : '▸ ') + 'Filters</button>';
-    if (!UI.show) return h + '</div>';
-    h += '<div class="views">' + VIEWS.map(function (v) { var on = same(v.f, F); return '<button type="button" class="vw' + (on ? ' on' : '') + '" data-a="f-view" data-x="' + v.key + '" aria-pressed="' + on + '">' + esc(v.name) + '</button>'; }).join('') + '</div>';
-    FACETS.forEach(function (fc) {
-      if (!values(fc[0]).length) return;   // a facet the record holds no value for is not offered
-      var k = fc[0], isSet = k === 'date' ? !!F.d0 : F[k].length > 0, open = !!UI.open[k], txt = facetText(k);
-      h += '<div class="facet"><button type="button" class="fh" data-a="f-open" data-x="' + k + '" aria-expanded="' + open + '"><span class="fn">' + (open ? '▾ ' : '▸ ') + esc(fc[1]) + '</span><span class="fv' + (isSet ? ' set' : '') + '"' + (txt ? ' title="' + esc(txt) + '"' : '') + '>' + esc(txt) + '</span></button>';
-      if (open) h += facetBody(k, ev);
-      h += '</div>';
-    });
-    return h + '</div>';
-  }
-  function chip(label, x) { return '<span class="chip" title="' + esc(label) + '">' + esc(label) + '<button type="button" data-a="f-unchip" data-x="' + esc(x) + '" aria-label="' + esc('Remove ' + label) + '">×</button></span>'; }
-  function chipsHTML() {
-    if (isEmpty(F)) return '';
-    var h = '<div class="chips">';
-    FACETS.forEach(function (fc) {
-      var k = fc[0];
-      if (k === 'date') { if (F.d0) h += chip(facetText('date'), 'date|'); return; }
-      F[k].forEach(function (v) { h += chip((k === 'kind' ? '' : fc[1] + ': ') + valueLabel(k, v), k + '|' + v); });
-    });
-    if (F.text) h += chip('Names with “' + F.text + '”', 'text|');
-    return h + '<button type="button" class="clr" data-a="f-clear">clear</button></div>';
+  function name() {
+    var v = VIEWS.filter(function (x) { return same(x.f, F); })[0];
+    if (v) return v.name;
+    return chips().map(function (c) { return c.label; }).join(', ');
   }
 
   /* ---------- changes ---------- */
-  function toggle(facet, v) { var f = norm(F), i = f[facet].indexOf(v); if (i >= 0) f[facet].splice(i, 1); else f[facet].push(v); changed(f); }
+  function toggle(g, v) { var f = norm(F), i = f[g].indexOf(v); if (i >= 0) f[g].splice(i, 1); else f[g].push(v); changed(f); }
   function pickDay(d) {
     var f = norm(F);
-    if (!f.d0) { f.d0 = d; f.d1 = d; } else if (inRange(d, f)) { f.d0 = ''; f.d1 = ''; } else { f.d0 = d < f.d0 ? d : f.d0; f.d1 = d > f.d1 ? d : f.d1; }
+    if (!f.d0) { f.d0 = d; f.d1 = d; } else if (d >= f.d0 && d <= f.d1) { f.d0 = ''; f.d1 = ''; } else { f.d0 = d < f.d0 ? d : f.d0; f.d1 = d > f.d1 ? d : f.d1; }
     changed(f);
   }
   function setDays(d0, d1) { var f = norm(F); f.d0 = d0 || ''; f.d1 = d1 || d0 || ''; changed(f); }
+  function setText(t) { var f = norm(F); f.text = t; changed(f); }
   function unchip(x) {
-    var i = x.indexOf('|'), facet = x.slice(0, i), v = x.slice(i + 1), f = norm(F);
-    if (facet === 'date') { f.d0 = ''; f.d1 = ''; } else if (facet === 'text') f.text = ''; else if (f[facet]) f[facet] = f[facet].filter(function (y) { return y !== v; });
+    var i = x.indexOf('|'), k = x.slice(0, i), v = x.slice(i + 1), f = norm(F);
+    if (k === 'range') { f.d0 = ''; f.d1 = ''; } else if (k === 'text') f.text = ''; else if (f[k]) f[k] = f[k].filter(function (y) { return y !== v; });
     changed(f);
   }
   function act(a, x) {
-    if (a === 'f-show') { UI.show = !UI.show; return true; }
-    if (a === 'f-open') { UI.open[x] = !UI.open[x]; return true; }
-    if (a === 'f-val') { var i = x.indexOf('|'); if (i < 0 || LISTS.indexOf(x.slice(0, i)) < 0) return false; toggle(x.slice(0, i), x.slice(i + 1)); return true; }
-    if (a === 'f-day') { pickDay(x); return true; }
-    if (a === 'f-unchip') { unchip(x); return true; }
+    if (a === 'f-val') { var i = x.indexOf('|'), g = x.slice(0, i); if (i < 0 || !GROUPS.some(function (y) { return y[0] === g; })) return false; toggle(g, x.slice(i + 1)); return true; }
+    if (a === 'f-unchip') { if (x.indexOf('|') < 0) return false; unchip(x); return true; }
     if (a === 'f-clear') { changed(empty()); return true; }
     if (a === 'f-view') { var v = VIEWS.filter(function (y) { return y.key === x; })[0]; if (!v) return false; changed(same(v.f, F) ? empty() : v.f); return true; }
-    if (a === 'f-tag') { changed({ tag: [x] }); return true; }
-    if (a === 'f-text') { var t = norm(F); t.text = x; changed(t); return true; }
     return false;
   }
 
-  return { FACETS: FACETS, VIEWS: VIEWS, get: function () { return norm(F); }, set: changed, clear: function () { changed(empty()); }, isEmpty: isEmpty, same: same,
-    stamp: function () { return STAMP; }, matches: matches, eventMatches: eventMatches, pieces: pieces, events: events, counts: counts, values: values,
-    valuesOf: valuesOf, dayOf: dayOf, kindWord: kindWord, valueLabel: valueLabel, panelHTML: panelHTML, chipsHTML: chipsHTML, act: act, pickDay: pickDay, setDays: setDays };
+  return { universe: universe, pieces: pieces, counts: counts, groups: groups, views: views, chips: chips, name: name, active: active,
+    get: function () { return norm(F); }, set: changed, clear: function () { changed(empty()); }, same: same, stamp: function () { return STAMP; },
+    matches: function (id, f, skip) { return !!index().by[id] && ok(id, f ? norm(f) : F, skip); }, valuesOf: valuesOf, kindOf: kindOf, kindWord: kindWord,
+    pickDay: pickDay, setDays: setDays, setText: setText, text: function () { return F.text; }, visit: visit, isNew: isNew, act: act,
+    dayOf: function (id) { var v = index().by[id]; return v ? v.day : ''; }, KINDS: KINDS, VIEWS: VIEWS };
 })();

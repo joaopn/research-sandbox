@@ -1,15 +1,15 @@
-/* table.js: the Table tab of the Research page. The pieces of one type at a time (findings, questions, decisions,
-   reports, sessions and helpers, checks, notes, references, files, then any other type of the record, the runs of
-   checks and the registered jobs among them as "runs"), as rows with sortable columns; a row opens its piece where it
-   lives (CONTENT.placeOf: its article in the Wiki, a session's or a helper's record in Sessions, a check's or a
-   figure's or a run's finding), and pointing at it shows its card (peek.js). The left column
-   is the one the views share (PARTS: Find, the project tree, the filter's panel); the filter's chips stand above the
-   table; the strip's counts and the rows are what the filter keeps. Packages and tags are not types of the strip.
+/* table.js: the Table, an entry of Explore's "Show as" (EXPLORE.drawing): the selection as rows with sortable
+   columns, one type at a time (findings, questions, decisions, reports, sessions and helpers, checks, notes,
+   references, files, then any other type of the record), with nothing selected everything Explore lists. A strip of
+   the types the selection holds, with their counts, picks the table; a type the selection holds nothing of gives way
+   to the first one it holds. A row opens its piece where it lives (CONTENT.placeOf: its article in the Wiki, a
+   session's or a helper's record in Sessions, a check's or a figure's finding), and pointing at it shows its card
+   (peek.js).
 
    A click on a column's header sorts by it, a second click reverses; the record's own order is the first. A window of
-   rows is drawn, with "N more". keep() and restore() hand the table's type, its sort, the rows shown, the filter and
-   the left column's folds to the page's history. Address: #table. Actions: t-kind <type>, t-sort <column>, t-row <id>
-   (where it lives), t-more, the left column's (p-...) and the filter's (f-...). */
+   rows is drawn, with "N more", started again when the selection changes. keep() and restore() hand the table's type,
+   its sort and the rows shown to the page's history (Explore's). Actions: t-kind <type>, t-sort <column>, t-row <id>
+   (where it lives), t-more. */
 (function () {
   'use strict';
   var esc = CONTENT.esc, cap = CONTENT.cap, plain = CONTENT.plain;
@@ -18,13 +18,15 @@
   var WIN = 100;
   var ORDER = ['finding', 'question', 'decision', 'report', 'worker', 'check', 'note', 'reference', 'file'];
   var UI = { kind: 'finding', sort: { key: '', dir: 1 }, win: WIN, stamp: -1 };
+  var TYPEWORD = { worker: 'sessions and helpers' };
 
-  function kinds() {
-    var ks = FILTER.values('kind').slice();
-    return ks.sort(function (a, b) { var i = ORDER.indexOf(a), j = ORDER.indexOf(b); return (i < 0 ? ORDER.length : i) - (j < 0 ? ORDER.length : j); });
+  /* the types the selection holds, in the strip's order, with how many of each */
+  function typeCounts(ids) { var c = {}; ids.forEach(function (id) { var t = DB.type(id); c[t] = (c[t] || 0) + 1; }); return c; }
+  function kinds(c) {
+    return Object.keys(c).sort(function (a, b) { var i = ORDER.indexOf(a), j = ORDER.indexOf(b); return (i < 0 ? ORDER.length : i) - (j < 0 ? ORDER.length : j) || (a < b ? -1 : a > b ? 1 : 0); });
   }
-  /* the table follows the filter's type: picking a type there shows that table */
-  function effKind() { var fk = FILTER.get().kind; return fk.length && fk.indexOf(UI.kind) < 0 ? fk[0] : UI.kind; }
+  /* the table shown: the one picked, or, when the selection holds none of it, the first type it holds */
+  function effKind(c) { return c[UI.kind] ? UI.kind : kinds(c)[0] || UI.kind; }
 
   /* ---------- columns: {key, label, get(id): what it sorts by, show(id): HTML, num} ---------- */
   function col(key, label, get, show, num) { return { key: key, label: label, get: get, show: show || function (id) { return esc(get(id)); }, num: !!num }; }
@@ -60,16 +62,12 @@
     var vals = {}; ids.forEach(function (id) { var v = c.get(id); vals[id] = v === null || v === undefined ? '' : v; });
     return ids.slice().sort(function (a, b) { var x = vals[a], y = vals[b]; if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir; x = String(x); y = String(y); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
   }
-  function typeCounts() {   // pieces the filter keeps, by type, with the filter's own type left out
-    var c = FILTER.counts('kind', false); return c;
-  }
-
-  function html() {
-    if (UI.stamp !== FILTER.stamp()) { UI.stamp = FILTER.stamp(); UI.win = WIN; }
-    var kind = effKind(), cols = columns(kind), kc = typeCounts();
-    var ids = FILTER.pieces().filter(function (id) { return DB.type(id) === kind; });
+  function html(sel) {
+    if (UI.stamp !== sel.stamp) { UI.stamp = sel.stamp; UI.win = WIN; }
+    var kc = typeCounts(sel.ids), kind = effKind(kc), cols = columns(kind);
+    var ids = sel.ids.filter(function (id) { return DB.type(id) === kind; });
     var h = '<div class="tb"><div class="tb-kinds" role="group" aria-label="Which table">';
-    kinds().forEach(function (k) { var n = kc[k] || 0, on = k === kind; h += '<button type="button" class="tb-k' + (on ? ' tb-on' : '') + (n ? '' : ' tb-zero') + '" data-a="t-kind" data-x="' + esc(k) + '" aria-pressed="' + on + '">' + esc(cap(FILTER.kindWord(k))) + ' <span class="c">' + n + '</span></button>'; });
+    kinds(kc).forEach(function (k) { var n = kc[k] || 0, on = k === kind; h += '<button type="button" class="tb-k' + (on ? ' tb-on' : '') + (n ? '' : ' tb-zero') + '" data-a="t-kind" data-x="' + esc(k) + '" aria-pressed="' + on + '">' + esc(cap(TYPEWORD[k] || CONTENT.plural(k))) + ' <span class="c">' + n + '</span></button>'; });
     h += '</div>';
     var rows = sorted(ids, cols), win = UI.win;
     h += '<table class="tb-items" data-count="' + rows.length + '"><thead><tr>';
@@ -78,7 +76,7 @@
       h += '<th class="tb-c-' + c.key + (c.num ? ' n' : '') + '" data-a="t-sort" data-x="' + esc(c.key) + '" role="button" tabindex="0" aria-sort="' + (on ? (UI.sort.dir > 0 ? 'ascending' : 'descending') : 'none') + '">' + esc(c.label) + (on ? (UI.sort.dir > 0 ? ' ▴' : ' ▾') : '') + '</th>';
     });
     h += '</tr></thead><tbody>';
-    if (!rows.length) h += '<tr><td colspan="' + cols.length + '" class="tb-empty">Nothing here matches the filter.</td></tr>';
+    if (!rows.length) h += '<tr><td colspan="' + cols.length + '" class="tb-empty">' + (sel.active ? 'Nothing matches the selection.' : 'Nothing has been recorded in this project yet.') + '</td></tr>';
     rows.slice(0, win).forEach(function (id) {
       var to = CONTENT.placeOf(id);
       h += '<tr class="tb-row' + (to ? '' : ' tb-none') + '"' + (to ? ' data-a="t-row" data-x="' + esc(id) + '" data-peek="' + esc(id) + '" role="button" tabindex="0"' : '') + '>';
@@ -94,28 +92,15 @@
     return h + '</div>';
   }
 
-  SHELL.view({
+  EXPLORE.drawing({
     name: 'table',
     label: 'Table',
     style: 'table.css',
-    draw: function () {
-      return { main: '<div class="tview">' + FILTER.chipsHTML() + html() + '</div>', side: PARTS.side('table', ''), steps: [{ label: 'Table', href: '#table' }] };
-    },
-    after: PARTS.after,   // the Find box keeps the focus across a draw
-    keep: function () { return { ui: { kind: UI.kind, sort: { key: UI.sort.key, dir: UI.sort.dir }, win: UI.win }, filter: FILTER.get(), parts: PARTS.keep() }; },
-    restore: function (k) {
-      if (!FILTER.same(FILTER.get(), k.filter)) FILTER.set(k.filter);
-      UI.kind = k.ui.kind; UI.sort = { key: k.ui.sort.key, dir: k.ui.sort.dir }; UI.win = k.ui.win; UI.stamp = FILTER.stamp();   // the rows shown as they were, the filter put back
-      PARTS.restore(k.parts);
-    },
+    draw: function (sel) { return '<div class="tview">' + html(sel) + '</div>'; },
+    keep: function () { return { kind: UI.kind, sort: { key: UI.sort.key, dir: UI.sort.dir }, win: UI.win }; },
+    restore: function (k) { UI.kind = k.kind; UI.sort = { key: k.sort.key, dir: k.sort.dir }; UI.win = k.win; UI.stamp = FILTER.stamp(); },   // the rows shown as they were, with the selection put back
     act: function (a, x) {
-      if (a.slice(0, 2) === 'f-') return FILTER.act(a, x);
-      if (a.slice(0, 2) === 'p-') return PARTS.act(a, x);
-      if (a === 't-kind') {
-        UI.kind = x; UI.sort = { key: '', dir: 1 }; UI.win = WIN;
-        var f = FILTER.get(); if (f.kind.length) { f.kind = []; FILTER.set(f); }   // the strip overrides the filter's type
-        return true;
-      }
+      if (a === 't-kind') { UI.kind = x; UI.sort = { key: '', dir: 1 }; UI.win = WIN; return true; }
       if (a === 't-sort') { if (UI.sort.key === x) UI.sort.dir = -UI.sort.dir; else UI.sort = { key: x, dir: 1 }; return true; }
       if (a === 't-row') { var to = DB.row(x) ? CONTENT.placeOf(x) : ''; if (to) location.hash = '#' + to; return false; }   // the row's piece, where it lives
       if (a === 't-more') { UI.win += WIN; return true; }
