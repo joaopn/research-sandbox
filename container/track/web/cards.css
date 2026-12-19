@@ -1,0 +1,35 @@
+/* cards.css: Cards, an entry of Explore's "Show as" (cards.js). A heading per package (Questions), then a grid of cards:
+   each its kind, badge, name and text whole, its rows (indented under each other), counts, who and when; a card or a
+   row there as context only quieter. The sizes and colours are the mock's. */
+/* --cw: a card's least width, the mock's (310 px less its gap): a finding's name of eight to ten words on two lines
+   beside its kind; narrower than that the grid has one column, a card the column's width. --ri: a row's indent under
+   the row it hangs from, the open/close control's width and a little more, as the Outline's. */
+.cdv{--cw:300px;--ri:22px}
+.cd-s{margin:0 0 18px}
+.cd-sh{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin:0 0 2px}
+.cd-sh .xk{margin-top:0}
+.cd-sn .xna{font-size:15px}
+.cd-st{color:var(--mute);margin:0 0 8px 24px}
+.cd-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--cw)),1fr));align-items:start;gap:10px;margin-top:6px}
+.cd-c{background:var(--card);border:1px solid var(--line2);border-top:3px solid var(--k);border-radius:6px;padding:7px 10px 6px;display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.cd-h{display:flex;gap:6px;align-items:center;margin-bottom:3px}
+.cd-h .xk{margin-top:0}
+.cd-sp{flex:1}
+.cd-n{line-height:1.35;font-size:13.5px}
+.cd-c .xtx{font-size:12.5px}
+.cd-rows{margin-top:6px}
+.cd-r{border-top:1px solid var(--line)}
+.cd-rk .cd-r{border-top:0}
+.cd-rl{display:flex;gap:6px;align-items:flex-start;padding:4px 0;font-size:12.5px}
+.cd-rl .xk{font-size:9.5px;line-height:15px;padding:0 4px;margin-top:1px}
+.cd-rl .xt{line-height:18px}
+.cd-rn{flex:1;min-width:0;line-height:1.4}
+.cd-rn .xna{font-weight:500}
+.cd-rk{margin-left:var(--ri)}
+.cd-f{margin-top:auto;padding-top:6px;display:flex;flex-wrap:wrap;gap:2px 8px;align-items:center}
+.cd-f .xw{margin-left:auto}
+.cd-c.sel,.cd-r.sel>.cd-rl{box-shadow:inset 3px 0 0 var(--acc);background:var(--accbg)}
+/* a card or a row there as context only: quieter */
+.cd-c.ctx{background:var(--panel);border-color:var(--line)}
+.cd-c.ctx>.cd-n .xna,.cd-r.ctx>.cd-rl .xna,.cd-s.ctx .cd-sn .xna{color:var(--mute);font-weight:500}
+.cd-c.ctx>.cd-h .xk,.cd-r.ctx>.cd-rl .xk{opacity:.7}

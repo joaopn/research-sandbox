@@ -1,0 +1,44 @@
+/* branches.css: Branches, an entry of Explore's "Show as" (branches.js). The focus line, then the drawing in a box of
+   the view area's height (its height is set in script, EXPLORE.fit) that scrolls both ways: each card with its
+   children in a column at its right, joined by lines. A card: its open/close control, kind, badge, name and text
+   whole, counts, who and when, "focus"; one there as context only quieter. The sizes are the mock's. */
+.xbody.x-branches{padding-bottom:10px}
+/* --bw: a card's width, the mock's: a name of eight to ten words on two lines, a text of about 45 characters a line;
+   the card grows in height with its text, never cut. --bgap: the room between a card and its children's column, where
+   the lines run (half of it on each side of the column's line). --ly: how far down a card the line meets it, at its
+   first line of words. */
+.bbv{--bw:270px;--bgap:34px;--ly:18px}
+.bb-bar{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;margin:0 0 8px;padding:5px 10px;font-size:12.5px;background:var(--needbg);border:1px solid var(--line);border-radius:5px;overflow-wrap:anywhere}
+.bb-bar .lbl{color:var(--mute)}
+.bb-bar .sep{color:var(--faint)}
+.bb-step{border:0;padding:0;color:var(--acc);text-align:left}
+.bb-step:hover{text-decoration:underline}
+.bb-leave{margin-left:auto;font-size:12px;background:var(--card)}
+.bb-box{overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:10px}
+.bb-box:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.bb-t{display:inline-block;min-width:100%}
+.bb-t>.bb{margin-bottom:6px}
+.bb{display:flex;align-items:flex-start}
+.bb-k{display:flex;flex-direction:column;position:relative;margin-left:var(--bgap)}
+.bb-k>.bb{position:relative}
+.bb-k>.bb:before{content:"";position:absolute;left:calc(var(--bgap) / -2);top:0;bottom:0;border-left:1.5px solid var(--line2)}
+.bb-k>.bb:first-child:before{top:var(--ly)}
+.bb-k>.bb:last-child:before{bottom:auto;height:var(--ly)}
+.bb-k>.bb:first-child:last-child:before{display:none}
+.bb-k>.bb:after{content:"";position:absolute;left:calc(var(--bgap) / -2);top:var(--ly);width:calc(var(--bgap) / 2);border-top:1.5px solid var(--line2)}
+.bb-k:before{content:"";position:absolute;left:calc(var(--bgap) * -1);top:var(--ly);width:calc(var(--bgap) / 2);border-top:1.5px solid var(--line2)}
+.bb-card{width:var(--bw);flex:none;margin-bottom:10px;background:var(--card);border:1px solid var(--line2);border-left:4px solid var(--k);border-radius:5px;padding:5px 9px 6px 6px;overflow-wrap:anywhere}
+.bb-h{display:flex;gap:6px;align-items:center;margin-bottom:2px}
+.bb-h .xk{margin-top:0}
+.bb-h .xt{line-height:16px}
+.bb-sp{flex:1}
+.bb-n{line-height:1.4}
+.bb-card .xtx{font-size:12.5px}
+.bb-f{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;margin-top:4px}
+.bb-fo{margin-left:auto;font-size:11px;border-color:transparent;color:var(--mute);padding:0 4px}
+.bb-fo:hover{color:var(--acc);border-color:var(--acc)}
+.bb-card.sel{box-shadow:0 0 0 2px var(--accbg);border-color:var(--acc)}
+/* a card there as context only: quieter */
+.bb-card.ctx{background:var(--panel);border-color:var(--line)}
+.bb-card.ctx .xna{color:var(--mute);font-weight:500}
+.bb-card.ctx .xk{opacity:.7}

@@ -1,0 +1,39 @@
+/* columns.css: Columns, an entry of Explore's "Show as" (columns.js). The path picked, then the row of columns in a box
+   of the view area's height (its height is set in script, EXPLORE.fit): each column its heading and its list, which
+   scrolls on its own; the row scrolls sideways when the columns do not fit. An entry: its kind, badge, name whole,
+   counts, who and when; the picked one marked; one there as context only quieter. */
+.xbody.x-columns{padding-bottom:10px}
+/* A column's least width: an entry's kind and badge on one line and a name of four or five words on each line; four
+   such columns fit the view area of a 1280 px page beside the left column at its default width (1280 - 208 - the
+   drawing's padding is about 1044 px). Narrower, the row scrolls sideways. */
+.ccv{--ccw:256px}
+.cc-path{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;margin:0 0 8px;font-size:12.5px;overflow-wrap:anywhere}
+.cc-path .sep{color:var(--faint)}
+.cc-step{border:0;padding:0;color:var(--acc);text-align:left}
+.cc-step:hover{text-decoration:underline}
+.cc{display:flex;overflow-x:auto;overflow-y:hidden;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+.cc-col{flex:1 0 var(--ccw);min-width:var(--ccw);display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+.cc-col:last-child{border-right:0}
+.cc-t{margin:0;padding:6px 10px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--mute);background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+.cc-list{flex:1 1 auto;min-height:0;overflow-y:auto}
+.cc-hint .empty{padding:14px 12px;color:var(--faint)}
+.cc-e{position:relative;padding:7px 10px 7px 8px;border-bottom:1px solid var(--line);border-left:3px solid transparent}
+.cc-e:hover{background:var(--panel)}
+/* the pick under the whole entry; the words over it let a press through to it, but for their links */
+.cc-pk{position:absolute;inset:0;cursor:pointer}
+.cc-pk:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.cc-h,.cc-n,.cc-f{position:relative;pointer-events:none}
+.cc-e a{pointer-events:auto}
+.cc-e.on{background:var(--accbg);border-left-color:var(--acc)}
+.cc-e.sel{box-shadow:inset 0 0 0 1px var(--acc)}
+.cc-h{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:2px}
+.cc-h .xk{margin-top:0}
+.cc-sp{flex:1}
+.cc-n{line-height:1.4;overflow-wrap:anywhere}
+.cc-f{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;margin-top:3px}
+.cc-go{margin-left:auto;color:var(--faint);font-size:15px;line-height:1}
+.cc-e.on .cc-go{color:var(--acc)}
+.cc-more{margin:8px 10px}
+/* an entry there as context only: quieter */
+.cc-e.ctx .xna{color:var(--mute);font-weight:500}
+.cc-e.ctx .xk{opacity:.7}

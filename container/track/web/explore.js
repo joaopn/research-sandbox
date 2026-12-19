@@ -8,9 +8,10 @@
    phone the badges fold behind a button, so the view is on the first screen. What another module adds there (needs.js:
    Take a backup, behind SHELL.live()) it registers with EXPLORE.under({html(), act(a, x)}).
 
-   The selection is drawn by one of the entries of "Show as" (EXPLORE.drawing, below): Outline (here), Table
-   (table.js), Timeline (timeline.js). Above it, a toolbar: "Arrange by" and "Open to" (for an entry drawn from the
-   arrangement), "Show as", the chips of what is set (each with its ×) and how many pieces match.
+   The selection is drawn by one of the entries of "Show as" (EXPLORE.drawing, below): Outline (here), Columns
+   (columns.js), Branches (branches.js), Cards (cards.js), Table (table.js), Timeline (timeline.js). Above it, a
+   toolbar: "Arrange by" and "Open to" (for an entry drawn from the arrangement), "Show as", the chips of what is set
+   (each with its ×) and how many pieces match.
 
    The arrangements (what the matches hang from), built once per version of the record:
      Questions    a package (and the project, when it holds pieces of its own or has no package) → its questions, each
@@ -55,14 +56,20 @@
      arranged: false,            // (may be left out) true: drawn from the arrangement ("Arrange by" and "Open to" shown)
      draw: function (sel) { return '<html>'; },   // the selection drawn (sel, below)
      act: function (a, x) { ... },                // (may be left out) its own actions; true: draw again
+     after: function () { ... },                  // (may be left out) called after each of its draws (Explore's after)
      keep: function () { ... }, restore: function (k) { ... }   // (may be left out) its state, for the page's history
    });
    sel = {active: anything set, ids: the ids selected (everything Explore lists when nothing is set), set: {id: 1},
-   stamp: FILTER.stamp(), view: the arrangement's view (arranged entries): {top: [node], kids(node): the children
-   drawn, notShown(node): how many are left out, open(node), match(node), context(node), summary(node): its counts and
-   marks as HTML, kind(node): its kind's word, badge(id), sel(node): the piece shown from its page}}. A node is {id,
-   key, depth (1 at the top), kids, ref (a reference: "rests on")}. The entries are offered in the order they
-   register. */
+   stamp: FILTER.stamp(), view: the arrangement's view (arranged entries): {top: [node], kids(node, o): the children
+   drawn, notShown(node, o): how many are left out, open(node, o), match(node), context(node), seen(node): a match or
+   on the way to one (every node with nothing selected), summary(node): its counts and marks as HTML, inside([node]):
+   what the nodes are, by kind, in words, kind(node): its kind's word, cls(node): its kind's class (k-<cls>, its
+   colour), name(node), text(node): its own text ('' for a reference), who(node): who and when, fresh(node): new since
+   the last visit, badge(id), sel(node): the piece shown from its page, tree: {by: {key: node}}, arrange: 'q' or 'w',
+   level: the "Open to" level}}. o (may be left out: the Outline's) is an entry's own rows opened and "+N not matching"
+   pressed, {open: {key: true|false}, all: {key: true}, base: the depth "Open to" counts from}. A node is {id, key,
+   depth (1 at the top), kids, ref (a reference: "rests on")}. The entries are offered in the order they register.
+   EXPLORE.fit(el) gives an entry's box that scrolls on its own the view area's height below its top. */
 var EXPLORE = (function () {
   'use strict';
   var C = CONTENT, esc = C.esc, plain = C.plain;
@@ -212,18 +219,32 @@ var EXPLORE = (function () {
     function match(n) { return !!(vis[n.key] & 1); }
     function seen(n) { return !act || !!(vis[n.key] & 2); }
     function context(n) { return act && !match(n) && seen(n); }
-    function kids(n) {
-      var o = S.open[n.key];
-      if (!n.kids.length || o === false) return [];
-      if (!act) return o === true || n.depth < L ? n.kids : [];
-      if (match(n)) return o === true || S.all[n.key] || n.depth < L ? n.kids : n.kids.filter(seen);   // closed, a match still shows the matches inside it
-      if (seen(n)) return S.all[n.key] ? n.kids : n.kids.filter(seen);
-      return o === true ? n.kids : [];
+    /* o: a drawing's own rows opened and "+N not matching" pressed ({open, all}) and, for a drawing whose root is a row
+       deeper down (Branches' focus), base: the depth "Open to" counts from; without it, the Outline's (S) */
+    function kids(n, o) {
+      var op = o ? o.open : S.open, al = o ? o.all : S.all, d = n.depth - (o && o.base || 0), x = op[n.key];
+      if (!n.kids.length || x === false) return [];
+      if (!act) return x === true || d < L ? n.kids : [];
+      if (match(n)) return x === true || al[n.key] || d < L ? n.kids : n.kids.filter(seen);   // closed, a match still shows the matches inside it
+      if (seen(n)) return al[n.key] ? n.kids : n.kids.filter(seen);
+      return x === true ? n.kids : [];
     }
-    return { top: act ? t.top.filter(seen) : t.top, kids: kids, open: function (n) { return kids(n).length > 0; }, match: match, context: context,
-      notShown: function (n) { var k = kids(n).length; return act && seen(n) && k ? n.kids.length - k : 0; }, summary: summary, kind: kindWord, badge: badgeHTML,
-      sel: function (n) { return !!pick && n.id === pick && !n.ref; }, outside: V.v.outside, tree: t };
+    return { top: act ? t.top.filter(seen) : t.top, kids: kids, open: function (n, o) { return kids(n, o).length > 0; }, match: match, context: context, seen: seen,
+      notShown: function (n, o) { var k = kids(n, o).length; return act && seen(n) && k ? n.kids.length - k : 0; }, summary: summary, kind: kindWord, badge: badgeHTML,
+      sel: function (n) { return !!pick && n.id === pick && !n.ref; }, outside: V.v.outside, tree: t, arrange: S.arrange, level: L,
+      name: rowName, text: function (n) { return n.ref ? '' : textOf(n.id); }, who: function (n) { return whoWhen(n.id); }, cls: function (n) { return kindClass(n.id); },
+      fresh: function (n) { return !n.ref && FILTER.isNew(n.id); }, inside: inside };
   }
+  /* what a list of rows holds, by kind, in words ("10 questions · 1 decision"; "rests on 2" for references): a row's
+     children where its counts say nothing (a finding's figures and checks), a column's heading */
+  function inside(ns) {
+    var by = {}, order = [], refs = 0;
+    ns.forEach(function (k) { if (k.ref) { refs++; return; } var w = kindWord(k); if (!by[w]) { by[w] = 0; order.push(w); } by[w]++; });
+    var out = order.map(function (w) { return w === 'you' ? 'You' : count(by[w], w); });
+    if (refs) out.push('rests on ' + refs);
+    return out.join(' · ');
+  }
+  function rowName(n) { return n.id === DB.researcher() ? 'You' : plain(DB.name(n.id)); }
 
   /* ---------- a row's words: its kind, its badge, its counts and marks ---------- */
   function kindWord(n) {
@@ -296,7 +317,7 @@ var EXPLORE = (function () {
     var v = sel.view, h = '';
     (function rows(list) {
       list.forEach(function (n) {
-        var kids = v.kids(n), ctx = v.context(n), more = v.notShown(n), nm = n.id === DB.researcher() ? 'You' : plain(DB.name(n.id)), tx = ctx || n.ref ? '' : textOf(n.id);
+        var kids = v.kids(n), ctx = v.context(n), more = v.notShown(n), nm = rowName(n), tx = ctx || n.ref ? '' : textOf(n.id);
         var tog = n.kids.length ? '<button type="button" class="xt" data-a="x-tog" data-x="' + esc(n.key) + '" aria-expanded="' + !!kids.length + '" aria-label="' + esc((kids.length ? 'Close ' : 'Open ') + nm) + '">' + (kids.length ? '▾' : '▸') + '</button>' : '<span class="xt"></span>';
         h += '<div class="xr d' + Math.min(n.depth, 4) + (ctx ? ' ctx' : '') + (v.match(n) ? ' hit' : '') + (v.sel(n) ? ' sel' : '') + '" style="--d:' + (n.depth - 1) + '">' + tog +
           '<span class="xk k-' + kindClass(n.id) + '">' + esc(kindWord(n)) + '</span>' +
@@ -361,7 +382,7 @@ var EXPLORE = (function () {
     if (p && p.type === 'scope') { FILTER.set({ pkg: [id] }); S.arrange = 'q'; if (!DRAW_BY[S.show] || !DRAW_BY[S.show].arranged) S.show = 'outline'; followFilter(); return; }
     if (!ix().inU[id]) { SAID = 'Explore does not list this.'; return; }
     FILTER.set({ id: [id] }); followFilter(); PICK = id;
-    if (!DRAW_BY[S.show] || !DRAW_BY[S.show].arranged) S.show = 'outline';
+    S.show = 'outline';   // the Outline opens the piece's row and scrolls to it (the other drawings of the arrangement do neither)
     if (DB.worker(id) || !tree('q').placed[id]) S.arrange = tree('w').placed[id] || DB.worker(id) ? 'w' : S.arrange;
     else S.arrange = 'q';
     var t = tree(S.arrange), n = null;
@@ -404,6 +425,7 @@ var EXPLORE = (function () {
       if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' });
     }
     var pn = document.getElementById('pane'); if (pn && READ !== DOOR) { pn.scrollTop = 0; READ = DOOR; }   // another list reads from its top
+    var sp = DRAW_BY[current()]; if (sp && sp.after) sp.after();   // the entry's own: its regions' size, their scroll put back
   }
   var ACT = {
     'x-arr': function (x) { if (x !== 'q' && x !== 'w') return false; S.arrange = x; savePrefs(); return true; },
@@ -470,5 +492,19 @@ var EXPLORE = (function () {
   SHELL.alias('timeline', function () { return 'explore/as/timeline'; });
   SHELL.alias('table', function () { return 'explore/as/table'; });
 
-  return { drawing: drawing, canShow: canShow, under: function (spec) { UNDER = spec; }, selection: function () { return selection(DRAW_BY[current()]); } };
+  /* ---------- a drawing that scrolls in a box of its own (Columns, Branches) ---------- */
+  /* The least height of such a box: about a dozen of the Outline's rows, so that a short view area (a phone, the pane
+     under the view area) still shows several entries; the view area scrolls past it. At half, a phone's box shows two
+     or three entries; at ten times, the box would always be taller than a laptop's view area. */
+  var STAGE_MIN = 320;
+  /* the box takes the view area's height below its top (the toolbar stays above it), less the drawing's padding below */
+  function fit(el) {
+    var vw = typeof document !== 'undefined' ? document.getElementById('view') : null; if (!el || !vw) return;
+    var top = el.getBoundingClientRect().top - vw.getBoundingClientRect().top + vw.scrollTop;
+    var body = el.closest ? el.closest('.xbody') : null, pad = body && window.getComputedStyle ? parseFloat(window.getComputedStyle(body).paddingBottom) || 0 : 0;
+    var h = Math.max(STAGE_MIN, Math.floor(vw.clientHeight - top - pad)) + 'px';
+    if (el.style.height !== h) el.style.height = h;
+  }
+
+  return { drawing: drawing, canShow: canShow, under: function (spec) { UNDER = spec; }, selection: function () { return selection(DRAW_BY[current()]); }, fit: fit };
 })();
