@@ -861,14 +861,32 @@ def checked_finding(store, check_id):
 def figure_files(store, finding_id):
     """The figures a finding shows, in the order they were joined to it, as its checks get them: [(the figure's hash,
     its file's name in the check's folder)]. One figure is `figure.<ending>`; several are `figure-1.<ending>`,
-    `figure-2.<ending>`, ... (the ending of the file each was read from)."""
+    `figure-2.<ending>`, ... (the ending of the file each was read from). The other files joined to it (not
+    `is_figure`) are left out: `attached_files` gives those the record holds the bytes of."""
     # `relations` gives a piece's own links by relation, then by when each was made.
     shown = [store.piece(r['other']['id']) for r in store.relations(finding_id)
              if r['direction'] == 'out' and r['relation'] == FIGURE_RELATION]
+    shown = [f for f in shown if is_figure(f)]
     out = []
     for n, f in enumerate(shown, 1):
         stem = checks.FIGURE_STEM if len(shown) == 1 else '%s-%d' % (checks.FIGURE_STEM, n)
         out.append((f['blob_hash'], stem + Path(f['data'].get('path', '')).suffix))
+    return out
+
+
+def attached_files(store, finding_id):
+    """The files joined to a finding that are not figures (`is_figure`) and whose bytes the record holds, in the order
+    they were joined to it, as its checks get them: [(the file's hash, its file's name in the check's folder, the file's
+    id)]: `attached-1.<ending>`, `attached-2.<ending>`, ... (the ending of the file each was read from). A file kept by
+    its path alone (an imported finding's evidence) has none."""
+    out = []
+    for r in store.relations(finding_id):
+        if r['direction'] != 'out' or r['relation'] != FIGURE_RELATION:
+            continue
+        f = store.piece(r['other']['id'])
+        if f['blob_hash'] and not is_figure(f):
+            name = '%s-%d%s' % (checks.ATTACHED_STEM, len(out) + 1, Path(f['data'].get('path', '')).suffix)
+            out.append((f['blob_hash'], name, f['id']))
     return out
 
 
@@ -894,22 +912,32 @@ def source_files(store, finding_id):
     return out
 
 
-def finding_text(store, p, figure_names, source_names=None):
+def finding_text(store, p, figure_names, source_names=None, attached_names=None):
     """The finding as recorded, as its checks are given it (FINDING_FILE in each check's folder). `figure_names`: the
-    files of its figures in that folder; `source_names`: {a source's id: the file of that source in that folder}."""
+    files of its figures in that folder; `source_names`: {a source's id: the file of that source in that folder};
+    `attached_names`: {the id of a file joined to it that is no figure: its file in that folder}. A line of their own
+    names the files joined to it that are no figures, each with its file in that folder, or with its path when it has
+    none there."""
     d = p['data']
     q = store.piece(p['question_id'])
     scope = store.piece(p['scope_id'])
     source_names = source_names or {}
-    rests = []
+    attached_names = attached_names or {}
+    rests, attached = [], []
     for r in store.relations(p['id']):
-        if r['direction'] == 'out' and r['relation'] == 'rests on':
+        if r['direction'] == 'out' and r['relation'] == FIGURE_RELATION:
+            f = store.piece(r['other']['id'])
+            if not is_figure(f):
+                name = attached_names.get(f['id'])
+                attached.append('"%s", %s' % (f['name'], 'the file %s in this folder' % name if name else
+                                              'not in this folder, to be read at %s' % f['data'].get('path')))
+        elif r['direction'] == 'out' and r['relation'] == 'rests on':
             o = store.piece(r['other']['id'])
             where = o['data'].get('locator')
             kept = source_names.get(o['id'])
             rests.append('%s "%s"%s%s' % (o['kind'], o['name'], ', at %s' % where if where else '',
                                           ', its file %s in this folder' % kept if kept else ''))
-    return '\n'.join([
+    lines = [
         '# The finding, as recorded', '',
         'Statement: %s' % d['statement'],
         'What it covers: %s' % (d.get('covers') or 'not said'),
@@ -919,7 +947,10 @@ def finding_text(store, p, figure_names, source_names=None):
         'Rests on: %s' % ('; '.join(rests) or 'nothing recorded'),
         'Re-run command: %s' % d.get('rerun'),
         ('Figures: the files %s in this folder' % ', '.join(figure_names) if len(figure_names) > 1 else
-         'Figure: %s' % ('the file %s in this folder' % figure_names[0] if figure_names else 'none')), ''])
+         'Figure: %s' % ('the file %s in this folder' % figure_names[0] if figure_names else 'none'))]
+    if attached:
+        lines.append('Attached files, not figures: %s' % '; '.join(attached))
+    return '\n'.join(lines + [''])
 
 
 # ------------------------------------------------------------------ the verbs
@@ -3280,8 +3311,10 @@ class Checker:
                         ended.append(run['id'])
         p = s.piece(finding_id)
         figures = figure_files(s, finding_id)
+        attached = attached_files(s, finding_id)
         sources = source_files(s, finding_id)
-        text = finding_text(s, p, [name for _, name in figures], {sid: name for _, name, sid in sources})
+        text = finding_text(s, p, [name for _, name in figures], {sid: name for _, name, sid in sources},
+                            {fid: name for _, name, fid in attached})
         if ctx.session is not None:
             runtime = ctx.session['runtime']
         else:
@@ -3299,7 +3332,7 @@ class Checker:
                     'folder': str(self.folder / cid)}
             rid = s.add_run(ctx.me, p['scope_id'], entry.runner, entry.runner_name, data)
             jobs.append(dict(data, run=rid, rerun=p['data']['rerun'], text=text,
-                             files=figures + [(digest, name) for digest, name, _ in sources]))
+                             files=figures + [(digest, name) for digest, name, _ in attached + sources]))
         return lambda: self._queue.put((ended, jobs))
 
     # ---------------------------------------------------------- the starting thread
@@ -3367,7 +3400,7 @@ class Checker:
             if entry.task:
                 task = Path(__file__).with_name(entry.task).read_text().replace('{folder}', str(folder))
                 self._new_file(folder / checks.TASK_FILE, task.encode())
-            for digest, name in job['files']:     # the figures' files and the sources' files
+            for digest, name in job['files']:     # the figures, the attached files, the sources' files
                 found = self._write(lambda: self.store.figure(digest))
                 if found is not None:
                     packing, content, _media = found

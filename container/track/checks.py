@@ -9,8 +9,9 @@ is read from its folder, and which of its conclusions are objections. A new chec
 Each check runs as a process that leads a session and process group of its own, started through `WRAPPER`, in the
 workspace's top folder, with the service's environment minus the variables that name a session plus the marker
 `CHECK_MARKER`. Its folder, `checks/<the check's id>/` under the data folder, holds what it was given (`TASK_FILE`,
-`FINDING_FILE`, the figures' files, the files of the sources it rests on), its output (`OUT_FILE`, `ERR_FILE`) and, once it ended, its exit status
-(`EXIT_FILE`). The service (service.py) starts, waits for, ends and records the checks; this file knows no store.
+`FINDING_FILE`, the figures' files, the other files attached to the finding whose bytes the record holds, the files of
+the sources it rests on), its output (`OUT_FILE`, `ERR_FILE`) and, once it ended, its exit status (`EXIT_FILE`). The
+service (service.py) starts, waits for, ends and records the checks; this file knows no store.
 
 `mark` is the one rule that turns a finding's checks and its amendments into its mark and the line of reason.
 
@@ -33,6 +34,9 @@ FIGURE_STEM = 'figure'                  # a figure's file: this name (one figure
                                         # file each was read from
 SOURCE_STEM = 'source'                  # the file of a source the finding rests on: this name, -1, -2, ... (in the
                                         # order of its `rests on` links), with the ending of the file it was read from
+ATTACHED_STEM = 'attached'              # a file attached to the finding that is no figure, when the record holds its
+                                        # bytes: this name, -1, -2, ... (in the order they were joined to it), with
+                                        # the ending of the file it was read from
 OUT_FILE, ERR_FILE = 'out', 'err'       # the run's standard output and standard error
 EXIT_FILE = 'exit'                      # the run's exit status, written by the wrapper when the run ends
 
