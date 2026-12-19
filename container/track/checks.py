@@ -14,7 +14,8 @@ workspace's top folder, with the service's environment minus the variables that 
 the sources it rests on), its output (`OUT_FILE`, `ERR_FILE`) and, once it ended, its exit status (`EXIT_FILE`). The
 service (service.py) starts, waits for, ends and records the checks; this file knows no store.
 
-`mark` is the one rule that turns a finding's checks and its amendments into its mark and the line of reason.
+`mark` is the one rule that turns a finding's checks, its amendments and the referee's checks the user kept it over
+into its mark and the line of reason.
 
 Python standard library only.
 """
@@ -746,6 +747,11 @@ RUN_KINDS = tuple(c.runner for c in ENTRIES.values())
 
 RUNNING, DONE, NO_RESULT = 'running', 'done', 'no result'           # a check's states
 CHECKED, OBJECTED, BEING_CHECKED, NOT_CHECKED = 'checked', 'objected', 'being checked', 'not checked'
+# A finding the user kept as it reads over a referee's objection (the decision the service asks on a disputed one).
+KEPT_OVER_OBJECTION = 'kept over objection'
+# What the referee found, in the words of a kept objection's line of reason, by its verdict.
+KEPT_VERDICT_WORDS = {'overreaches': 'that it says more than the files show',
+                      'unsupported': 'that the files do not support it'}
 
 # How long a mark's line of reason may be, in characters, with the mark that says it was cut. The line goes into every
 # `rs-track news` line and every bullet of a session's start text; what an agent needs from it to act is the
@@ -780,26 +786,34 @@ def standing_checks(checks, amendments):
     return standing
 
 
-def mark(checks, amendments):
-    """A finding's mark and its one line of reason, from its checks and its amendments.
+def mark(checks, amendments, kept=()):
+    """A finding's mark and its one line of reason, from its checks, its amendments and what the user kept it over.
 
     `checks`: every check of the finding, each a dict with `kind`, `state` (running, done, no result), `outcome`,
     `body` (its text), `status` (its run's exit status), `started` (the number of the event that recorded it) and
     `ended` (the number of the event that gave its result); and, from the record, `id` (the check's id) and `reads`
     (for a second reading, the id of the referee's check it reads). `amendments`: the numbers of the events that
-    changed the finding's statement, what it covers, its hedge or its re-run command.
+    changed the finding's statement, what it covers, its hedge or its re-run command. `kept`: the ids of the referee's
+    checks the user kept the finding over, as it read, against their objection.
 
-    Only the kinds of the list count: a kind's standing conclusion is `standing_checks`'. Objected when any kind's
-    standing conclusion is an objection, also while another check runs; otherwise being checked while a check of the
-    list runs; otherwise checked when every kind of the list has a standing conclusion and none objects; otherwise
-    not checked. A second reading never makes a finding checked, objected or being checked: when the referee's
-    standing objection has one, the line of reason says what the latest of them is or concluded (`second_words`),
-    before the narrower claim or the first finding. The line of reason is cut at MARK_REASON_MAX_CHARS.
+    Only the kinds of the list count: a kind's standing conclusion is `standing_checks`'. A referee's standing
+    objection the user kept the finding over does not object; it holds for that check only, so a later referee check
+    that objects is a new objection. Objected when any other kind's standing conclusion is an objection, also while
+    another check runs; otherwise being checked while a check of the list runs; otherwise, when every kind of the list
+    has a standing conclusion, kept over objection when the referee's is an objection the user kept it over (the line
+    of reason says so, and what the other kinds concluded), else checked; otherwise not checked. A second reading never
+    makes a finding checked, objected or being checked: when the referee's standing objection has one, the line of
+    reason says what the latest of them is or concluded (`second_words`), before the narrower claim or the first
+    finding. The line of reason is cut at MARK_REASON_MAX_CHARS.
     """
     standing = standing_checks(checks, amendments)
+    kept_over = None
     for entry in CHECKS:
         c = standing.get(entry.kind)
         if c is not None and c['outcome'] in entry.objections:
+            if entry.kind == REFEREE_KIND and c.get('id') is not None and c['id'] in kept:
+                kept_over = c
+                continue
             seconds = [s for s in checks if s['kind'] == SECOND_KIND and c.get('id') is not None
                        and s.get('reads') == c['id']]
             second = (second_words(max(seconds, key=lambda s: s['started']), c['outcome'])
@@ -809,6 +823,12 @@ def mark(checks, amendments):
     if running:
         return BEING_CHECKED, 'running: %s' % ', '.join(dict.fromkeys(running))
     if all(e.kind in standing for e in CHECKS):
+        if kept_over is not None:
+            kept_words = ('the referee found %s, and the user kept it as it reads'
+                          % KEPT_VERDICT_WORDS[kept_over['outcome']])
+            return KEPT_OVER_OBJECTION, _bounded(single_line('; '.join(
+                [kept_words] + ['%s: %s' % (e.kind, standing[e.kind]['outcome']) for e in CHECKS
+                                if e.kind != REFEREE_KIND])))
         return CHECKED, '; '.join('%s: %s' % (e.kind, standing[e.kind]['outcome']) for e in CHECKS)
     missing = []
     for e in CHECKS:

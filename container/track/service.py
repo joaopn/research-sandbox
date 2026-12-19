@@ -810,6 +810,7 @@ REPLACED_AGREES = ("A second reading agreed with the referee that the finding sa
 REPLACED_REWORDED = ("A second reading agreed with the referee that the finding said more than the files show, so its "
                      "statement was replaced with the narrower claim in the second reader's wording.")
 MARK_FIELDS = ('mark', 'mark_reason')      # a finding's mark and its line of reason, as update_mark keeps them
+KEPT_OVER = 'kept_over'     # a finding's field: the ids of the referee's checks the user kept it over (`checks.mark`)
 
 
 def finding_checks(store, finding_id):
@@ -846,9 +847,11 @@ def finding_amendments(store, finding_id, found):
 
 
 def finding_mark(store, finding_id):
-    """The finding's mark and its line of reason now (`checks.mark` over its checks and its amendments)."""
+    """The finding's mark and its line of reason now (`checks.mark` over its checks, its amendments and the referee's
+    checks the user kept it over)."""
     found = finding_checks(store, finding_id)
-    return checks.mark(found, finding_amendments(store, finding_id, found))
+    kept = store.piece(finding_id)['data'].get(KEPT_OVER, [])
+    return checks.mark(found, finding_amendments(store, finding_id, found), kept)
 
 
 def update_mark(store, actor_id, finding_id, report=True):
@@ -872,6 +875,139 @@ def update_mark(store, actor_id, finding_id, report=True):
 def checked_finding(store, check_id):
     """The id of the finding a check checks (its `checks` link)."""
     return next(r['other']['id'] for r in store.relations(check_id) if r['direction'] == 'out' and r['relation'] == 'checks')
+
+
+# ------------------------------------------------------------------ a disputed objection: a decision for the user
+#
+# A referee's objection to a major finding that its second reading disagrees with, and a referee's objection to a text
+# the service put in the finding's place (its run marked `replaced`), become a decision for the user (`Checker._decide`):
+# recorded by the run whose outcome caused it, in the finding's package, for the session that raised the finding
+# (`objection_session`), and joined to it by "led to" (finding -> decision). Its data names the finding (`finding`)
+# and the referee's check it is about (`objection`); each option names the finding in its `changes` and says what
+# choosing it does (`does`, one of OBJECTION_DOES, with the `claim` it takes). One such decision is open for a finding
+# at a time. Answering it carries the choice out (`carry_out`) while that objection is still the finding's
+# (`objection_gone`).
+
+KEEP, TAKE, WITHDRAW, LEAVE = 'keep', 'take', 'withdraw', 'leave'
+OBJECTION_DOES = (KEEP, TAKE, WITHDRAW, LEAVE)
+OBJECTION_FIELD, OBJECTION_FINDING = 'objection', 'finding'     # a decision's fields: what it is about
+KEPT_VERB = 'kept over objection'       # the verb of the version that records a finding kept over an objection
+# The decision's texts, for a person: they name the finding by its name and never carry a handle or an id.
+OBJECTION_NAME = 'The referee\'s objection to "%s"'
+REFEREE_FOUND = {'overreaches': 'says more than the files show', 'unsupported': 'is not supported by the files'}
+READING_WORDS = {'supported': 'supported by the files', 'overreaches': 'saying more than the files show',
+                 'unsupported': 'not supported by the files'}
+DISPUTED_ASK = ('The referee found that the finding "%s" %s%s. A second reading disagreed with the referee and read '
+                'the finding as %s%s. Choose what happens to the finding.')
+REPLACED_ASK = ('The statement of the finding "%s" was replaced after an earlier objection of the referee, and the '
+                'referee objected to the new statement too: it found that it %s%s. Choose what happens to the finding.')
+PROPOSED_NARROWER = ', and proposed a narrower claim'
+PROPOSED_OWN = ', and proposed a claim of its own'
+KEEP_OPTION = {'text': 'Keep the finding as it reads.',
+               'cost': "The finding stands as it reads, marked as kept over the referee's objection; the referee's "
+                       'reading stays in the record.'}
+REFEREE_CLAIM = 'Replace its statement with the referee\'s narrower claim: "%s"'
+SECOND_CLAIM = 'Replace its statement with the second reader\'s claim: "%s"'
+CLAIM_COST = 'The statement is replaced with this claim, and the finding is checked again as it then reads.'
+WITHDRAW_OPTION = {'text': 'Withdraw the finding.',
+                   'cost': 'The finding no longer counts as a result; it stays in the record as withdrawn.'}
+LEAVE_OPTION = {'text': 'Leave it objected, to be repaired later.',
+                'cost': 'Nothing changes now: the finding stays objected until it is amended or raised again.'}
+# The notes of the versions that carry a choice out.
+CHOSEN_KEEP = "The user chose to keep the finding as it reads, over the referee's objection."
+CHOSEN_CLAIM = ("The user chose this claim on the decision about the referee's objection, so the statement was "
+                'replaced with it.')
+CHOSEN_WITHDRAW = "The user chose to withdraw the finding on the decision about the referee's objection."
+
+
+def objection_open(p):
+    """Whether a finding is still one whose objection the service reads again or acts on: major, not withdrawn."""
+    return p['data'].get('level') == MAJOR and p['state'] != FINDING_WITHDRAWN
+
+
+def objection_gone(store, p, check_id):
+    """Why the objection of the referee's check `check_id` is no longer one the service acts on for the finding `p`,
+    in words, or None while it is: the finding is major and not withdrawn, the check is one of its checks with a
+    result, the finding was not amended since that result, and the check is the referee's standing conclusion
+    (`checks.standing_checks`), on which the finding's objection rests."""
+    if p['state'] == FINDING_WITHDRAWN:
+        return 'the finding was withdrawn'
+    if p['data'].get('level') != MAJOR:
+        return 'the finding is minor now'
+    found = finding_checks(store, p['id'])
+    amendments = finding_amendments(store, p['id'], found)
+    read = next((c for c in found if c['id'] == check_id), None)
+    if read is None or read['state'] != checks.DONE:
+        return "the referee's reading it is about is not a finished check of the finding"
+    if any(a > read['ended'] for a in amendments):
+        return "the finding was amended after the referee's reading it is about"
+    standing = checks.standing_checks(found, amendments).get(checks.REFEREE_KIND)
+    if standing is None or standing['id'] != check_id:
+        return "a later reading of the referee is the one the finding's standing rests on now"
+    return None
+
+
+def objection_decision_open(store, finding_id):
+    """Whether a decision on a referee's objection to the finding is open."""
+    for r in store.relations(finding_id):
+        if r['direction'] == 'out' and r['relation'] == 'led to' and r['other']['type'] == 'decision':
+            d = store.piece(r['other']['id'])
+            if d['state'] == DECISION_OPEN and OBJECTION_FIELD in d['data']:
+                return True
+    return False
+
+
+def objection_session(store, launcher_id):
+    """The session a decision on an objection is for: the newest session continuing the worker row that launched the
+    finding's checks (`session_chain`; for a helper, its session), or None when the user launched them."""
+    w = store.worker(launcher_id)
+    if w['mode'] == 'subagent':
+        w = store.worker(w['parent_id'])
+    return store.worker(session_chain(store, w['id'])[-1]) if w['mode'] == 'session' else None
+
+
+def objection_decision(store, actor_id, launcher_id, p, referee, review=None):
+    """Record the decision on the objection of the referee's check `referee` (a piece) to the finding `p`, inside the
+    caller's transaction, by `actor_id`, for the session `objection_session` gives for `launcher_id`. `review`: the
+    second reading that disagreed (`checks.parse_review`), or None when the objection is to a text the service put in
+    the finding's place. Its options: keep; the referee's narrower claim (an overreaches objection); the second
+    reader's own claim, when it differs from that one; withdraw; leave. The one recommended follows the second reader's
+    reading (supported: keep; overreaches: its own claim, else the referee's, else leave; unsupported: leave), and with
+    no second reading the referee's narrower claim, else leave. Returns the session's row, or None."""
+    verdict = referee['data']['outcome']
+    narrower = (checks.parse_verdict(referee['data'].get('body', '')).get('narrower', '')
+                if verdict == 'overreaches' else '')
+    own = review['claim'] if review is not None and review['claim'] != narrower else ''
+    options = [dict(KEEP_OPTION, does=KEEP)]
+    keep = len(options)
+    take_referee = take_own = None
+    if narrower:
+        options.append({'text': REFEREE_CLAIM % narrower, 'cost': CLAIM_COST, 'does': TAKE, 'claim': narrower})
+        take_referee = len(options)
+    if own:
+        options.append({'text': SECOND_CLAIM % own, 'cost': CLAIM_COST, 'does': TAKE, 'claim': own})
+        take_own = len(options)
+    options += [dict(WITHDRAW_OPTION, does=WITHDRAW), dict(LEAVE_OPTION, does=LEAVE)]
+    leave = len(options)
+    for o in options:
+        o['changes'] = [p['id']]
+    found = REFEREE_FOUND[verdict]
+    if review is None:
+        ask = REPLACED_ASK % (p['name'], found, PROPOSED_NARROWER if narrower else '')
+        recommended = take_referee or leave
+    else:
+        ask = DISPUTED_ASK % (p['name'], found, PROPOSED_NARROWER if narrower else '', READING_WORDS[review['reading']],
+                              PROPOSED_OWN if own else '')
+        recommended = {'supported': keep, 'overreaches': take_own or take_referee or leave,
+                       'unsupported': leave}[review['reading']]
+    session = objection_session(store, launcher_id)
+    for_session = session['id'] if session is not None else None
+    did, _ = store.record(actor_id, 'decision', 'decision', OBJECTION_NAME % p['name'], state=DECISION_OPEN,
+                          scope_id=p['scope_id'], session_id=for_session,
+                          data={'ask': ask, 'options': options, 'recommended': recommended,
+                                OBJECTION_FINDING: p['id'], OBJECTION_FIELD: referee['id']})
+    store.link(actor_id, p['id'], 'led to', did, session_id=for_session)
+    return session
 
 
 def figure_files(store, finding_id):
@@ -1352,10 +1488,17 @@ def _amend_option(ctx, p, a):
     return '%s amended: the %s of option %d (version %d).' % (handle, what, n, v)
 
 
+def withdraw_finding(store, actor_id, finding_id, reason):
+    """Withdraw a finding, inside the caller's transaction, by `actor_id` with `reason`, with a dated line in every
+    report that includes it. Returns the version's number."""
+    n = store.edit(actor_id, finding_id, 'state', FINDING_WITHDRAWN, verb=WITHDRAWN, note=reason)
+    report_lines(store, actor_id, finding_id, 'was withdrawn')
+    return n
+
+
 def v_withdraw(ctx, a):
     p = _piece(ctx, a['handle'], 'finding', 'withdraw')
-    n = ctx.store.edit(ctx.me, p['id'], 'state', FINDING_WITHDRAWN, verb=WITHDRAWN, note=a['reason'])
-    append_report_lines(ctx, p['id'], 'was withdrawn')
+    n = withdraw_finding(ctx.store, ctx.me, p['id'], a['reason'])
     return '%s withdrawn (version %d).' % (a['handle'], n), None
 
 
@@ -1455,6 +1598,11 @@ def v_answer(ctx, a):
         if not 1 <= n <= count:
             raise Refused('%d names no option of %s: its options are numbered 1 to %d (rs-track show %s lists them).'
                           % (n, a['handle'], count, a['handle']))
+    about = OBJECTION_FIELD in p['data']
+    if about and len(a['options']) != 1:
+        raise Refused('%s asks what to do about a referee\'s objection, and the choice is carried out, so exactly one '
+                      'option is chosen on it, and %d were given: give the number of one option.'
+                      % (a['handle'], len(a['options'])))
     note = a.get('note', '')
     # The session that asked, or the latest that continues it. An answer by anyone else is done for that session: its
     # events name it as their session, so they show in its "what others changed" wherever it works now (as a check's
@@ -1464,9 +1612,50 @@ def v_answer(ctx, a):
     for_session = asker['id'] if asker else None
     s.edit(ctx.me, p['id'], 'chosen', a['options'], verb=ANSWERED, note=note, session_id=for_session)
     n = s.edit(ctx.me, p['id'], 'state', DECISION_ANSWERED, verb=ANSWERED, note=note, session_id=for_session)
+    done = ' ' + carry_out(ctx, p, a['options'][0]) if about else ''
     if asker:
-        ctx.after.append(lambda: ctx.service.wake(asker, n))
-    return '%s answered: option %s (version %d).' % (a['handle'], ', '.join(map(str, a['options'])), n), None
+        latest = s.latest_event()
+        ctx.after.append(lambda: ctx.service.wake(asker, latest))
+    return '%s answered: option %s (version %d).%s' % (a['handle'], ', '.join(map(str, a['options'])), n, done), None
+
+
+def carry_out(ctx, decision, n):
+    """Carry out option `n` of a decision on a referee's objection, inside the answer's transaction, by the caller,
+    while the objection is still the finding's (`objection_gone`; otherwise nothing is done). Keep: the finding is
+    recorded as kept over that referee's check (a version of its `kept_over`), and its mark is worked out again. Take
+    a claim: the statement is replaced with it as a confirmed claim is (`Checker.replace_statement`), the checks
+    recorded again by and launched by the worker row that launched the referee's run, under that run's runtime, and
+    started once the transaction is kept. Withdraw: as `withdraw` does. Leave: nothing more. Returns one sentence
+    that says what was carried out."""
+    s = ctx.store
+    d = decision['data']
+    f = s.piece(d[OBJECTION_FINDING])
+    why = objection_gone(s, f, d[OBJECTION_FIELD])
+    if why is not None:
+        return 'Nothing was changed, because %s.' % why
+    option = d['options'][n - 1]
+    does = option.get('does')
+    if does == KEEP:
+        kept = list(dict.fromkeys(f['data'].get(KEPT_OVER, []) + [d[OBJECTION_FIELD]]))
+        s.edit(ctx.me, f['id'], KEPT_OVER, kept, verb=KEPT_VERB, note=CHOSEN_KEEP)
+        update_mark(s, ctx.me, f['id'])
+        return 'The finding "%s" is kept as it reads: its mark is now %s.' % (f['name'], finding_mark(s, f['id'])[0])
+    if does == TAKE and option.get('claim'):
+        run = next(iter(s.runs(checks.RUN_KINDS, check=d[OBJECTION_FIELD])), None)
+        if run is None:
+            raise Refused("The referee's reading this decision is about has no run in the record, so the checks of the "
+                          'chosen claim cannot be launched as the earlier ones were, and nothing was recorded.')
+        ctx.after.append(ctx.service.checker.replace_statement(ctx.me, f, option['claim'], CHOSEN_CLAIM,
+                                                               run['parent_id'], run['data'].get('runtime')))
+        return ('The statement of the finding "%s" was replaced with the chosen claim, and its checks started again.'
+                % f['name'])
+    if does == WITHDRAW:
+        withdraw_finding(s, ctx.me, f['id'], CHOSEN_WITHDRAW)
+        return 'The finding "%s" was withdrawn.' % f['name']
+    if does == LEAVE:
+        return 'Nothing more was done: the finding "%s" stays objected, to be repaired.' % f['name']
+    raise Refused('Option %d of this decision does not say what choosing it does (%s), so the choice cannot be carried '
+                  'out and nothing was recorded.' % (n, ', '.join(OBJECTION_DOES)))
 
 
 def asker_chain(store, decision_id):
@@ -1515,7 +1704,13 @@ def v_search(ctx, a):
     return '\n'.join(_summary_line(r) for r in rows), None
 
 
+# The fields that hold ids of pieces: shown as their handles.
+PIECE_FIELDS = {('finding', KEPT_OVER), ('decision', OBJECTION_FINDING), ('decision', OBJECTION_FIELD)}
+
+
 def _value(s, p, field, value):
+    if (p['type'], field) in PIECE_FIELDS:
+        return ' '.join(s.handle(w) for w in (value if isinstance(value, list) else [value]))
     if p['type'] == 'decision' and field == 'options':
         out = []
         for n, o in enumerate(value, 1):
@@ -1570,6 +1765,9 @@ def v_show(ctx, a):
             line += ': ' + _link_words(e)
         elif e['field'] == 'question':
             line += ': question from %s to %s' % tuple(s.handle(q) if q else 'none' for q in (e['before'], e['after']))
+        elif (p['type'], e['field']) in PIECE_FIELDS:
+            line += ': %s from %s to %s' % ((e['field'],) + tuple(_value(s, p, e['field'], v) if v else 'none'
+                                                                  for v in (e['before'], e['after'])))
         elif e['field'] == PAGE:
             # A page is long: its version is named here, its text is `page` above (the current one).
             line += ': a new version of its page' + (' from report %s' % e['other_handle'] if e['other_handle'] else '')
@@ -3336,6 +3534,8 @@ class Checker:
     after it as a check is, and waited for and recorded the same way; a narrower claim it confirms replaces the
     finding's statement in the transaction of its outcome, and the finding's checks are recorded again then, marked as
     following the replaced text (their runs' `replaced`), so that a referee's objection to it gets no second reading.
+    A second reading that disagrees, and a referee's objection to a replaced text, are a decision for the user instead
+    (`_decide`), recorded in the transaction of that outcome.
     """
 
     def __init__(self, service):
@@ -3534,9 +3734,11 @@ class Checker:
     def _record(self, job, result, status=None):
         """The outcome of a check or of a second reading, in one transaction: its outcome, text and state (`done`, or
         `no result`), the run's row `done` with its exit status, what follows from it (a referee's objection: its
-        second reading, `_second`; a second reading: the claim it confirmed applied, `_apply`), and the finding's mark,
-        each written by the run's own worker row. What follows is started once the transaction is kept, then the
-        session that raised the finding is told. A check that is no longer running is left as it is."""
+        second reading, `_second`; a second reading: the claim it confirmed applied, `_apply`; a disputed objection: a
+        decision for the user, `_decide`), and the finding's mark, each written by the run's own worker row. What
+        follows is started once the transaction is kept, then the session that raised the finding is told (and the
+        session a decision is for, when it is a later one that continues it). A check that is no longer running is
+        left as it is."""
         s = self.store
 
         def write():
@@ -3554,21 +3756,20 @@ class Checker:
             s.update_worker(run['id'], state=DONE, ended=True, data={'status': status} if status is not None else None)
             follows = (self._apply(job, run, result) if job['kind'] == checks.SECOND_KIND
                        else self._second(job, run, result))
+            decided = self._decide(job, run, result)
             update_mark(s, run['id'], job['finding'])
             raiser = s.worker(run['parent_id'])
             if raiser['mode'] == 'subagent':
                 raiser = s.worker(raiser['parent_id'])     # a helper's raise: its session waits for it
-            return raiser, s.latest_event(), follows
+            return raiser, s.latest_event(), follows, decided
         told = self._write(write)
         if told is not None:
-            raiser, event_number, follows = told
+            raiser, event_number, follows, decided = told
             if follows is not None:
                 follows()
             self.service.check_ended(raiser, event_number)
-
-    def _open(self, p):
-        """Whether a finding is still one whose objection the service reads again or acts on: major, not withdrawn."""
-        return p['data'].get('level') == MAJOR and p['state'] != FINDING_WITHDRAWN
+            if decided is not None and decided['id'] != raiser['id']:
+                self.service.wake(decided, event_number)    # the decision is for a session that continues it
 
     def _second(self, job, run, result):
         """Inside `_record`'s transaction, after a check's outcome: when it is a referee's objection to a finding still
@@ -3582,7 +3783,7 @@ class Checker:
                 or result[0] not in checks.BY_KIND[checks.REFEREE_KIND].objections or job.get('replaced')):
             return None
         p = s.piece(job['finding'])
-        if not self._open(p):
+        if not objection_open(p):
             return None
         s.define_kind(checks.SECOND_RUNNER, 'worker', checks.SECOND_WORDS)
         sid, _ = s.record(run['parent_id'], 'check', checks.SECOND_KIND, '%s of "%s"' % (checks.SECOND_KIND, p['name']),
@@ -3610,15 +3811,7 @@ class Checker:
         if referee['data'].get('outcome') != 'overreaches':
             return None
         p = s.piece(job['finding'])
-        if not self._open(p):
-            return None
-        found = finding_checks(s, p['id'])
-        amendments = finding_amendments(s, p['id'], found)
-        read = next((c for c in found if c['id'] == job['reads']), None)
-        if read is None or any(a > read['ended'] for a in amendments):
-            return None
-        standing = checks.standing_checks(found, amendments).get(checks.REFEREE_KIND)
-        if standing is None or standing['id'] != job['reads']:
+        if objection_gone(s, p, job['reads']) is not None:
             return None
         if result[0] == 'agrees':
             claim, note = checks.parse_verdict(referee['data'].get('body', '')).get('narrower'), REPLACED_AGREES
@@ -3626,13 +3819,43 @@ class Checker:
             claim, note = checks.parse_review(result[1], 'overreaches').get('claim'), REPLACED_REWORDED
         if not claim:
             return None
-        s.edit(run['id'], p['id'], 'statement', claim, verb=AMENDED, note=note)
+        return self.replace_statement(run['id'], p, claim, note, run['parent_id'], job['runtime'])
+
+    def replace_statement(self, actor_id, p, claim, note, launcher_id, runtime):
+        """Replace the finding `p`'s statement with `claim`, inside the caller's transaction: amended by `actor_id`
+        with `note`, as `amend` does, and with it the name of a finding that was named by its statement, with a dated
+        line in every report that includes the finding; then the finding's checks are recorded again as a raise records
+        them, by and launched by `launcher_id`, under `runtime`, marked as following a replaced text. Returns what
+        starts them once the transaction is kept."""
+        s = self.store
+        s.edit(actor_id, p['id'], 'statement', claim, verb=AMENDED, note=note)
         if p['name'] == p['data'].get('statement', '').split('\n')[0]:
             # A finding recorded without a name is named by its statement: its name would go on stating the text that
             # was replaced, on every page and in every line that names the finding. A name that was given stays.
-            s.edit(run['id'], p['id'], 'name', claim.split('\n')[0], verb=AMENDED, note=note)
-        report_lines(s, run['id'], p['id'], 'had its statement amended')
-        return self.record_checks(run['parent_id'], run['parent_id'], p['id'], job['runtime'], replaced=True)
+            s.edit(actor_id, p['id'], 'name', claim.split('\n')[0], verb=AMENDED, note=note)
+        report_lines(s, actor_id, p['id'], 'had its statement amended')
+        return self.record_checks(launcher_id, launcher_id, p['id'], runtime, replaced=True)
+
+    def _decide(self, job, run, result):
+        """Inside `_record`'s transaction, after a check's outcome: a decision for the user on a disputed objection
+        (`objection_decision`), recorded by the run, when a second reading disagrees with the referee's objection it
+        read, or when a referee's check that follows a text the service replaced objects to it; only while that
+        objection is the finding's (`objection_gone`) and while no such decision is open for the finding. Returns the
+        session the decision is for, or None."""
+        s = self.store
+        if isinstance(result, checks.NoResult):
+            return None
+        if job['kind'] == checks.SECOND_KIND and result[0] == 'disagrees':
+            about, review = job['reads'], checks.parse_review(result[1], job['verdict'])
+        elif (job['kind'] == checks.REFEREE_KIND and job.get('replaced')
+              and result[0] in checks.BY_KIND[checks.REFEREE_KIND].objections):
+            about, review = job['check'], None
+        else:
+            return None
+        p = s.piece(job['finding'])
+        if objection_gone(s, p, about) is not None or objection_decision_open(s, p['id']):
+            return None
+        return objection_decision(s, run['id'], run['parent_id'], p, s.piece(about), review)
 
     # ---------------------------------------------------------- the service's start and end
 
@@ -3746,6 +3969,8 @@ def _standing(store, f):
     mark, reason = finding_mark(store, f['id'])
     if mark == checks.OBJECTED:
         return 'objected: %s' % reason
+    if mark == checks.KEPT_OVER_OBJECTION:
+        return 'kept over objection: %s' % reason
     if mark == checks.NOT_CHECKED:
         return 'not checked (%s)' % reason
     return mark
