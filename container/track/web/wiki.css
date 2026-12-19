@@ -265,6 +265,36 @@
 .wiki ul.hist .pn { font-style: italic; }
 .wiki p.more { margin: 4px 0 12px; }
 .wiki .catlinks li { color: var(--wk-ink); }
+/* the editor's page: the lines under the title about it (the editor writing, no page written, what a check found,
+   the findings whose standing changed since), "Source report" and "Show what" (a button that reads as a heading or a
+   link), the session's own report under it, the versions in History, the project's page and a package's "Where it
+   stands" on the main page */
+.wiki .wnote { max-width: 46em; margin: -6px 0 12px; padding: 5px 10px; font-size: 13.5px; line-height: 1.5; color: var(--wk-quiet); background: var(--wk-box); border-left: 3px solid var(--wk-rule); }
+.wiki .wnote .mk { margin-right: 6px; }
+.wiki .wnote.wfail { border-left-color: var(--wk-open); }
+.wiki .wnote.wver { border-left-color: var(--wk-link); }
+.wiki .wnote ul.wprob { margin: 4px 0 2px; padding-left: 1.3em; }
+.wiki .wnote ul.wprob li { margin: 0 0 2px; }
+.wiki p.wsince { max-width: 46em; margin: -6px 0 12px; font-size: 13.5px; color: var(--wk-quiet); }
+.wiki p.wvt { color: var(--wk-quiet); font-style: italic; }
+.wiki button.wtog { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: left; }
+.wiki button.wtog:hover { color: var(--wk-link); border: 0; }
+.wiki button.wtog .tw { display: inline-block; width: 1em; color: var(--wk-faint); font-size: 80%; vertical-align: 2px; }
+.wiki button.wtl { color: var(--wk-link); }
+.wiki button.wtl:hover { text-decoration: underline; }
+.wiki p.wsrcn { max-width: 46em; }
+.wiki .wsrc { border-left: 3px solid var(--wk-rule2); padding-left: 14px; margin: 0 0 10px; }
+.wiki .wsrc h3 { font-size: 15px; }
+.wiki .wsrc h4 { font: 700 14.5px/1.4 var(--wk-sans); margin: 12px 0 4px; }
+.wiki h2.hvh { font: 700 15px/1.4 var(--wk-sans) !important; border: 0 !important; margin: 4px 0 6px !important; }
+.wiki h2.hvh + ul.hist { margin-bottom: 0; }
+.wiki ul.pvers { list-style: none; padding: 0; margin: 0 0 22px; max-width: 56em; }
+.wiki ul.pvers li { padding: 6px 0; border-bottom: 1px solid var(--wk-rule2); }
+.wiki .mp-page h2 { font-size: 20px; margin: 18px 0 6px; }
+.wiki .mp-page p, .wiki .mp-page ul, .wiki .mp-page ol { max-width: none; }
+.wiki div.pkws { margin: 4px 0 6px; font-size: 14px; line-height: 1.5; }
+.wiki div.pkws p { margin: 0 0 4px; }
+.wiki div.pkws ul.md { margin: 0 0 4px; padding-left: 1.3em; }
 /* "Show on the graph" at the right of an article's title, quiet */
 .wiki .tool { float: right; margin: 12px 0 0 16px; font-size: 13px; line-height: 1.4; }
 .wiki .tool a { color: var(--wk-quiet); text-decoration: underline; text-decoration-color: var(--wk-rule); }

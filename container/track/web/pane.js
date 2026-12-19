@@ -15,10 +15,10 @@
    left with it, the minor findings recorded in it that are not withdrawn.
 
    Saved as a page: PANE.page(rid, figs) is the whole file's text, made without the network (a test reads it):
-   the report as drawn with every fold open and no action or link of the page in it, its own small stylesheet, no
-   script; each figure an image element whose address is a data address of its bytes (figs: {<hash>: {media, b64}},
-   read beforehand through the figure read), a figure whose media type is not an image named in words. Every text is
-   escaped, its markdown and the page's syntax drawn as on the Wiki (CONTENT.para: a link to a piece is its words, a
+   the report as drawn with every fold open and no action or link of the page in it (with an editor's page, that page
+   first, then the report under "Source report": savedBody), its own small stylesheet, no script; each figure an image
+   element whose address is a data address of its bytes (figs: {<hash>: {media, b64}}, read beforehand through the
+   figure read), a figure whose media type is not an image named in words. Every text is escaped, its markdown and the page's syntax drawn as on the Wiki (CONTENT.para: a link to a piece is its words, a
    mark its badge, a link to a section a plain link to that heading of the file), figures and tables numbered
    (CONTENT.finishPage). PANE.fileName(rid) names the file. PANE.save(rid) finds the figures the page draws (figuresOf:
    the page drawn once with nothing read; not those the record says are no image), reads them, makes the page and
@@ -102,10 +102,12 @@ var PANE = (function () {
   function level(f, o, which) { return o.ui && o.ui.needs && !o.page ? o.ui.needs.level(f, which, true) : ''; }
 
   /* ---------- a session's report, as the saved page draws it ---------- */
+  /* o.sub: under the editor's page, as its "Source report": no article of its own, no quiet line nor session's name
+     (the page has them), the headline as a line, the body's headings one level down */
   function reportHTML(sid, rid, o) {
     var w = DB.worker(sid), waiting = w.state === 'waiting' && w.last_message;
-    var h = '<article class="rep">' + quietLine(sid, rid ? DB.work(rid).scope_id : w.scope_id, o);
-    if (o.page) h += '<p class="who">' + esc(plain(DB.name(sid))) + '</p>';
+    var h = o.sub ? '' : '<article class="rep">' + quietLine(sid, rid ? DB.work(rid).scope_id : w.scope_id, o);
+    if (o.page && !o.sub) h += '<p class="who">' + esc(plain(DB.name(sid))) + '</p>';
     if (waiting) h += '<div class="wait"><div class="wl">' + mark('waiting') + 'Waiting in the terminal</div>' + txt(w.last_message, o, 'wait') + '</div>';
     if (rid) {
       var own = ownParts(rid, o);
@@ -132,19 +134,32 @@ var PANE = (function () {
       }).join('');
     });
     h += helpersFold(sid, o);
-    return h + '</div></article>';
+    return h + '</div>' + (o.sub ? '' : '</article>');
+  }
+  /* The saved page's body: the session's report as above; with an editor's page (CONTENT.editorPage), the quiet line,
+     the session's name, the editor's title and text, and then the session's report under "Source report", whole: a
+     file has no script to open a fold, and the saved file is the reader's own copy of the session's account, which
+     holds what the editor's text leaves out (its full text, the findings it lists with their figures, its updates,
+     what was left with the session). */
+  var SOURCE = 'Source report', SOURCE_SAYS = 'The session’s own report, as it wrote it for the record. The editor wrote the page above from it.';
+  function savedBody(sid, rid, o) {
+    var ep = CONTENT.editorPage(rid);
+    if (!ep) return reportHTML(sid, rid, o);
+    return '<article class="rep">' + quietLine(sid, DB.work(rid).scope_id, o) + '<p class="who">' + esc(plain(DB.name(sid))) + '</p>' +
+      '<h1>' + esc(ep.title || plain(DB.data(rid).headline || DB.name(rid))) + '</h1>' + CONTENT.names(CONTENT.para(ep.body, '', { ui: o.ui, heads: 'page' }), false, o.ui) +
+      '<section class="srcr"><h2>' + esc(SOURCE) + '</h2><p class="quiet">' + esc(SOURCE_SAYS) + '</p>' + reportHTML(sid, rid, { ui: o.ui, page: true, sub: true }) + '</section></article>';
   }
   /* A report's own parts, as the Wiki and the saved page draw them: headline, context, body (its bullets under their
      questions, what is not settled), updates (its dated update lines). The rest of a session's report (where the
      session waits, a planning session's packages, its questions, what was left with it) is the session's. */
   function ownParts(rid, o) {
     var d = DB.data(rid), body = '', g = byQuestion(bullets(rid)), put = Object.create(null);
-    var text = CONTENT.reportBody(rid, o.ui, 'body', '', function (fr, cap) { put[fr.id] = 1; return oneFigure(fr, o, cap); });
+    var text = CONTENT.reportBody(rid, o.ui, 'body', '', function (fr, cap) { put[fr.id] = 1; return oneFigure(fr, o, cap); }, o.sub ? 'sub' : '');
     var figs = figureRows(rid).filter(function (fr) { return !put[fr.id]; }).map(function (fr) { return oneFigure(fr, o); }).join('');
     g.order.forEach(function (q) { body += '<section class="rq"><h3>' + (q ? nm(q, o) : 'With no question') + '</h3><ul class="bl">' + g.by[q].map(function (f) { return bulletHTML(f, o); }).join('') + '</ul></section>'; });
     if (d.unsure) body += '<section class="rs"><h3>Not settled</h3>' + txt(d.unsure, o, 'unsure') + '</section>';
     var ups = DB.eventsOf(rid).filter(function (e) { return e.verb === 'updated'; });
-    return { headline: '<h1>' + esc(plain(d.headline || DB.name(rid))) + '</h1>', context: txt(d.context, o, 'ctx', 'lead'), text: text, figures: figs, body: body,
+    return { headline: o.sub ? '<p class="headline">' + esc(plain(d.headline || DB.name(rid))) + '</p>' : '<h1>' + esc(plain(d.headline || DB.name(rid))) + '</h1>', context: txt(d.context, o, 'ctx', 'lead'), text: text, figures: figs, body: body,
       updates: ups.length ? '<section class="rs"><h3>Updates</h3><ul class="upd">' + ups.map(function (e) { return '<li>' + CONTENT.updateHTML(e, o.ui) + '</li>'; }).join('') + '</ul></section>' : '' };
   }
   /* ---------- the report saved as a page ---------- */
@@ -174,6 +189,7 @@ var PANE = (function () {
     'pre.md{margin:0 0 10px;padding:8px 11px;background:#f3f3f1;border:1px solid #deded9;border-radius:5px;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}pre.md code{font:inherit}' +
     '.md.tbl{overflow-x:auto;margin:0 0 10px}table.md{border-collapse:collapse;font-size:14px}table.md th,table.md td{border:1px solid #c9c9c3;padding:3px 9px;text-align:left;vertical-align:top}table.md th{background:#f3f3f1;font-weight:650}table.md .ac{text-align:center}table.md .ar{text-align:right}' +
     '.mdfig{margin:8px 0 12px}' +
+    '.srcr{margin-top:30px;border-top:2px solid #c9c9c3;padding-top:2px}.headline{font-weight:650;font-size:16px}' +
     'h2.md{font-size:19px;margin:18px 0 6px}h3.md{font-size:16px;text-transform:none;letter-spacing:0;color:#1d1f22;margin:14px 0 4px}' +
     '.fig img{width:100%;max-height:none;height:auto}.fnum,.tnum{color:#1d1f22}.md.tcap{font-size:13px;color:#5e6166;margin:-4px 0 12px}' +
     '.bdg{display:inline-block;font-size:11.5px;line-height:17px;white-space:nowrap;border-radius:9px;padding:0 7px;margin:0 1px;vertical-align:1px;color:#5e6166;background:#eeeeeb}' +
@@ -183,9 +199,9 @@ var PANE = (function () {
   function page(rid, figs) {
     var sid = sessionOfReport(rid);
     if (!DB.work(rid) || !DB.worker(sid)) throw new Error('no report of a session to save');
-    var o = { ui: { page: true, key: 'page:' + rid, figs: figs || {} }, page: true }, title = plain(DB.data(rid).headline || DB.name(rid));
+    var o = { ui: { page: true, key: 'page:' + rid, figs: figs || {} }, page: true }, ep = CONTENT.editorPage(rid), title = ep && ep.title ? ep.title : plain(DB.data(rid).headline || DB.name(rid));
     return '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
-      '<title>' + esc(title) + '</title>\n<style>' + PAGE_CSS + '</style>\n</head>\n<body>\n<main>\n' + CONTENT.finishPage(reportHTML(sid, rid, o), null) +
+      '<title>' + esc(title) + '</title>\n<style>' + PAGE_CSS + '</style>\n</head>\n<body>\n<main>\n' + CONTENT.finishPage(savedBody(sid, rid, o), null) +
       '\n<p class="saved">Saved from the Research tab, ' + esc(CONTENT.dayLong(new Date())) + '.</p>\n</main>\n</body>\n</html>\n';
   }
   /* the file's name: the package's (or the project's) name and the day of the report's latest `reported` event,
@@ -200,7 +216,7 @@ var PANE = (function () {
      record says is no image is named in words, not read): {hash: name} */
   function figuresOf(rid) {
     var sid = sessionOfReport(rid), want = {};
-    if (DB.work(rid) && DB.worker(sid)) reportHTML(sid, rid, { ui: { page: true, key: 'page:' + rid, want: want }, page: true });
+    if (DB.work(rid) && DB.worker(sid)) savedBody(sid, rid, { ui: { page: true, key: 'page:' + rid, want: want }, page: true });
     return want;
   }
   /* bytes as base64, in slices: String.fromCharCode.apply passes every byte of a slice as one argument of one call,

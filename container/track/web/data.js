@@ -49,7 +49,8 @@
      readsBack(rel)      how a relation reads from its other end ("rests on": "what rests on this")
      root(), packages()  the project's scope row's id; the packages' ids, in the order they were recorded
      questions()         the questions' ids, oldest first; findingsOf(q, level) a question's findings (of a level)
-     standing(id)        a finding's standing: withdrawn, not raised, checked, objected, being checked, not checked
+     standing(id)        a finding's standing: withdrawn, not raised, checked, objected, being checked, not checked;
+                         standingFrom({state, level, mark}) the same rule from those three (as they were at an event)
      universe()          what the views list: every piece but the project, its packages and the tags, and every
                          worker but the user and the empty sessions
    What hangs from what (Explore's arrangements and the Wiki's pages are made of these):
@@ -314,10 +315,13 @@ var DB = (function () {
   var MARKS = { checked: 1, objected: 1, 'being checked': 1 };   // the marks the service writes on a finding that has checks
   function standing(id) {
     var p = work(id); if (!p || p.type !== 'finding') return '';
-    if (p.state === 'withdrawn') return 'withdrawn';
-    if (level(id) !== 'major') return 'not raised';
-    var m = p.data && p.data.mark;
-    return MARKS[m] ? m : 'not checked';   // a finding never checked keeps no mark
+    return standingFrom({ state: p.state, level: level(id), mark: p.data && p.data.mark });
+  }
+  /* the one rule, from a finding's state, level and mark ({state, level, mark}: now, or as they were at an event) */
+  function standingFrom(x) {
+    if (x.state === 'withdrawn') return 'withdrawn';
+    if (x.level !== 'major') return 'not raised';
+    return MARKS[x.mark] ? x.mark : 'not checked';   // a finding never checked keeps no mark
   }
 
   /* ---------- what the views list ---------- */
@@ -385,7 +389,7 @@ var DB = (function () {
     row: row, type: type, state: state, data: data, level: level, when: when, scopeOf: scopeOf, questionOf: questionOf, sessionOf: sessionOf,
     events: events, eventsOf: eventsOf, rec: rec, actor: actor, links: links, linksTo: linksTo, targets: targets, sources: sources, tags: tags,
     figure: figure, figures: figures, checks: checks, typeInfo: typeInfo, readsBack: readsBack, root: root, packages: packages, questions: questions,
-    findingsOf: findingsOf, standing: standing, universe: universe,
+    findingsOf: findingsOf, standing: standing, standingFrom: standingFrom, universe: universe,
     isWorker: isWorker, kids: kids, childScopes: childScopes, questionsOf: questionsOf, madeBy: madeBy, took: took, workersIn: workersIn,
     openDecisions: openDecisions, waiting: waiting, askedBy: askedBy, decisionsOf: decisionsOf, holds: holds, handle: handle };
 })();

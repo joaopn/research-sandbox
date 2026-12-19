@@ -3,8 +3,10 @@
    around them, reads the addresses and registers the view, second among the tabs.
 
    Addresses: #wiki, the main page; #wiki/<piece id>, the piece's article; #wiki/<piece id>/discussion, .../history,
-   .../links, its other views. The pages that are not a piece are rows of one table of special pages (SPECIAL, by the
-   address's first part after wiki; '' is the main page): WIKI.special(name, draw) adds one, where draw(rest, win) gets
+   .../links, its other views; #wiki/<piece id>/history/<event number>, a version of the editor's page of a report or a
+   scope, read from its History (WPAGES.version), an address only for an event that is one of its versions. The pages
+   that are not a piece are rows of one table of special pages (SPECIAL, by the address's first part after wiki; '' is
+   the main page): WIKI.special(name, draw) adds one, where draw(rest, win) gets
    the address's parts after the name (as in the address, not decoded) and the page's windows (win.n(key, step): how
    many items its list of that key shows; "Show more", the action wk-more <key>, adds step, WPAGES.LIST_WIN when none
    was given) and gives {title, body, steps, tab, q} (steps: the path's steps after "Wiki"; tab: the word of its page
@@ -13,12 +15,14 @@
    know; a name of no special page; a category no piece is in; a part that cannot be decoded) says "No such page", with
    a link to the main page.
 
-   The special pages: the main page (the project's name and, when the record holds one, its own text (its charter, or
-   a description) whole, its markdown drawn (WPAGES.txt), nothing in its place when it holds none; its packages, or
-   with none the project itself, each with its name and its state's badge, what it asks as one plain line
-   (WPAGES.asks), its major findings not withdrawn as the bullets of where it stands, each with its badge (MAIN_STANDS
-   of them, then a link to the rest), and a line of counts; "Needs you" with every open decision; the latest
-   MAIN_CHANGES changes); #wiki/reports, Session reports (every report, newest first by its latest report: its day, its
+   The special pages: the main page (the project's name and, when the record holds one, its own text: the editor's page
+   of the project, its title as the project's name and its text whole with its sections, the page's syntax drawn
+   (WPAGES.edText); else its description or charter whole, its markdown drawn (WPAGES.txt); nothing in its place when it
+   holds neither; its packages, or with none the project itself (left out when the project's page opens the main page:
+   it says the same), each with its name and its state's badge, what it asks as one plain line (WPAGES.asks), where it
+   stands: the section "Where it stands" of its editor's page when it has one, else its major findings not withdrawn as
+   bullets, each with its badge (MAIN_STANDS of them, then a link to the rest), and a line of counts; "Needs you" with
+   every open decision; the latest MAIN_CHANGES changes); #wiki/reports, Session reports (every report, newest first by its latest report: its day, its
    package, its headline as a link to its page, its session; LIST_WIN at a time); #wiki/recent, Recent changes (every action
    of the record, newest first, under a heading per day, WPAGES.CHANGES_WIN at a time); #wiki/all, All pages (the
    categories by group, with their counts, then the tags); #wiki/category/<key>, a category (its pieces A to Z by name
@@ -47,15 +51,18 @@
 
    Through the shell's hooks: piece(route) says the piece whose page is shown; tab(left) sends the Wiki's tab, from
    Explore showing a piece from its page, to that piece's article (unless the Wiki's last page is already one of that
-   piece's, which it keeps); otherwise the tab goes where it went before.
+   piece's, which it keeps); otherwise the tab goes where it went before. What the reader opened on a page (OPEN: an
+   editor's page's "Source report", the check's sentences behind "Show what"; win.open(key)) is kept for the address
+   while it is drawn again, starts closed at each new visit, and comes back with Back and Forward (keep, restore).
 
    A line of changes (Recent changes, the main page) is the mock's: the time, the piece (its name, a link to its
    article, and what it is), then who and what was done (CONTENT.actionHTML, the name not said again).
 
    It is where a piece is read and where the buttons that act on it are (WPAGES: Raise, Lower, Choose, Close, Drop,
    Save as a page); besides those, the search box's and the windows' ("Show more", "Show earlier changes", "Show more
-   results"). Its actions: wk-more <window>, wk-sec <section>, wk-save <report> (PANE.save) and the buttons' n-...
-   (NEEDS.act); after a draw the line of why of Close or Drop keeps the focus (NEEDS.after). The search box is a form
+   results") and what opens a part of a page ("Source report", "Show what"). Its actions: wk-more <window>, wk-sec
+   <section>, wk-open <part> (OPEN; the button keeps the focus after the draw), wk-save <report> (PANE.save) and the
+   buttons' n-... (NEEDS.act); after a draw the line of why of Close or Drop keeps the focus (NEEDS.after). The search box is a form
    whose submission writes the search's address. The box's words are kept here (Q), not in the page: what is typed is kept as it is
    typed, and arriving at a search page makes them that page's words; a draw (the record changed, the tab left and
    opened again) puts them back, and the focus and the selection the box had (after), as Find does. */
@@ -64,8 +71,10 @@ var WIKI = (function () {
   var C = CONTENT, esc = C.esc, plain = C.plain;
   var VIEWS = { discussion: 'Discussion', history: 'History', links: 'What links here' };
   var SUB = { discussion: 'Discussion', history: 'History: every version, newest first', links: 'What links here' };
+  var VERSION_SUB = 'History: a version of this page as the editor wrote it';
   var SPECIAL = Object.create(null);
   var WINS = {}, STEPS = {}, ADDR = '', PIECE = '';   // the windows' sizes and steps, by page and list; the address and the piece last drawn
+  var OPEN = {}, BACK = null, OPENED = '';   // what is open on the page drawn ({part: true}); what Back hands back for the next draw; the part whose button was pressed
   var BOX = 'wksin', Q = '', REFOCUS = null;   // the search box's id; its words; its focus and selection when a draw replaces it
   /* The latest changes on the main page: the mock's value, a column beside the packages about one screen high. */
   var MAIN_CHANGES = 8;
@@ -114,12 +123,15 @@ var WIKI = (function () {
     return [esc(count(DB.questionsOf(p).length, 'question')), esc(count(ma.length, 'major finding')) + (ma.length ? ' (' + WPAGES.standings(ma) + ')' : ''),
       esc(count(mi, 'minor finding')), esc(count(od, 'open decision'))].join(' · ');
   }
-  /* a package (or the project, with none): its name and its state's badge, what it asks (its line, plain), its major
-     findings as the bullets of where it stands, each with its badge (MAIN_STANDS of them), and its counts */
+  /* a package (or the project, with none): its name and its state's badge, what it asks (its line, plain), where it
+     stands: the section of that title of its editor's page when it has one, else its major findings as bullets, each
+     with its badge (MAIN_STANDS of them), and its counts */
+  var STANDS = 'Where it stands';   // the section of a package's editor's page the main page shows (the editor's form)
   function scopeBlock(p) {
-    var ma = WPAGES.alive(WPAGES.inScope(p, 'finding').filter(function (f) { return DB.level(f) === 'major'; })), a = WPAGES.asks(p);
+    var ma = WPAGES.alive(WPAGES.inScope(p, 'finding').filter(function (f) { return DB.level(f) === 'major'; })), a = WPAGES.asks(p), ep = C.editorPage(p);
+    var ws = ep ? WPAGES.editorSection(ep.body, STANDS) : '';
     return '<div class="pkg"><h3>' + link(p) + ' ' + WPAGES.badge(p) + '</h3>' + (a ? '<div class="pkq">' + C.names(esc(a), false, WPAGES.UI) + '</div>' : '') +
-      (ma.length ? '<ul class="pkws">' + ma.slice(0, MAIN_STANDS).map(function (f) { return '<li>' + WPAGES.named(f) + ' ' + WPAGES.badge(f) + '</li>'; }).join('') + '</ul>' +
+      (ws.trim() ? '<div class="pkws">' + WPAGES.edText(ws) + '</div>' : ma.length ? '<ul class="pkws">' + ma.slice(0, MAIN_STANDS).map(function (f) { return '<li>' + WPAGES.named(f) + ' ' + WPAGES.badge(f) + '</li>'; }).join('') + '</ul>' +
         (ma.length > MAIN_STANDS ? '<p class="more">' + link(p, esc('and ' + count(ma.length - MAIN_STANDS, 'more major finding') + ' on its page')) + '</p>' : '') : '') +
       '<div class="pkc">' + countsLine(p) + '</div></div>';
   }
@@ -127,9 +139,11 @@ var WIKI = (function () {
   function about(r) { var d = r ? DB.data(r) : {}; return str(d.charter).trim() ? d.charter : str(d.description).trim() ? d.description : ''; }
   function mainPage() {
     var r = DB.root(), ps = DB.packages().filter(function (p) { return DB.work(p); }), ds = DB.openDecisions().filter(function (d) { return DB.work(d); });
-    var h = '<div class="mp-top"><div class="mp-name">' + (r ? link(r) : '') + '</div>' + (about(r) ? '<div class="mp-charter">' + WPAGES.txt(about(r)) + '</div>' : '') + '</div>';
-    h += '<div class="mp-cols"><div class="mp-main"><h2 class="mph">' + (ps.length ? 'Packages' : 'The project') + '</h2>' +
-      (ps.length ? ps.map(scopeBlock).join('') : r ? scopeBlock(r) : lack('The record holds no project.')) + '</div><div class="mp-side">';
+    var ep = r ? C.editorPage(r) : null, h;
+    if (ep) h = '<div class="mp-top"><div class="mp-name">' + link(r, esc(ep.title || plain(DB.name(r)))) + '</div><div class="mp-page">' + WPAGES.edText(ep.body) + '</div></div>';   // the project's page opens it
+    else h = '<div class="mp-top"><div class="mp-name">' + (r ? link(r) : '') + '</div>' + (about(r) ? '<div class="mp-charter">' + WPAGES.txt(about(r)) + '</div>' : '') + '</div>';
+    h += '<div class="mp-cols"><div class="mp-main">' + (ps.length || !ep ? '<h2 class="mph">' + (ps.length ? 'Packages' : 'The project') + '</h2>' : '') +
+      (ps.length ? ps.map(scopeBlock).join('') : ep ? '' : r ? scopeBlock(r) : lack('The record holds no project.')) + '</div><div class="mp-side">';
     h += '<div class="mp-box mp-needs"><h2 class="mph">Needs you <span class="n">(' + ds.length + ')</span></h2>' + (ds.length ? '<ul class="needs">' + ds.map(function (d) {
       var s = DB.scopeOf(d), t = plain(firstSentence(str(DB.data(d).ask).split('\n')[0])).trim() || plain(DB.name(d));   // its ask's first line is the question
       return '<li>' + link(d, esc(t)) + '<div class="q">' + (s && DB.work(s) ? link(s) + ' · ' : '') + esc(C.day(DB.when(d))) + '</div></li>';
@@ -293,13 +307,17 @@ var WIKI = (function () {
   function parse(parts, w) {
     var first = parts.length ? parts[0] : '';
     if (has(SPECIAL, first)) { var sp = SPECIAL[first](parts.slice(1), w); return sp ? { kind: 'special', name: first, page: sp } : null; }
+    if (DB.work(first) && parts.length === 3 && parts[1] === 'history' && /^[0-9]+$/.test(parts[2]) && WPAGES.isVersion(first, +parts[2])) return { kind: 'piece', id: first, view: 'history', version: +parts[2] };
     if (!DB.work(first) || parts.length > 2) return null;
     if (parts.length === 1) return { kind: 'piece', id: first, view: 'article' };
     return has(VIEWS, parts[1]) ? { kind: 'piece', id: first, view: parts[1] } : null;
   }
 
   /* ---------- the page ---------- */
-  function win(addr) { return { n: function (key, step) { var k = addr + '|' + key; if (step) STEPS[k] = step; return WINS[k] || step || WPAGES.LIST_WIN; } }; }
+  function win(addr) {
+    return { n: function (key, step) { var k = addr + '|' + key; if (step) STEPS[k] = step; return WINS[k] || step || WPAGES.LIST_WIN; },
+      open: function (key) { return addr === ADDR && OPEN[key] === true; } };
+  }
   function tab(href, label, on, n, cls) {
     return '<li class="tab' + (on ? ' on' : '') + (cls ? ' ' + cls : '') + '"><a href="' + esc(href) + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(label) + (n !== undefined ? ' <span class="n">(' + n + ')</span>' : '') + '</a></li>';
   }
@@ -322,10 +340,11 @@ var WIKI = (function () {
       return { ok: true, special: r.name, main: r.name === '', title: sp.title, tabs: plainTabs('#' + addr, sp.tab || 'Page'), body: C.finishPage(sp.body, addr), q: sp.q,
         steps: sp.steps || [{ label: sp.title, href: '#' + addr }] };
     }
-    var id = r.id, v = r.view, w = win(addr), got = v === 'article' ? WPAGES.article(id, w) : WPAGES[v](id, w), name = WPAGES.title(id);
+    var id = r.id, v = r.view, w = win(addr), got = r.version ? WPAGES.version(id, r.version, w) : v === 'article' ? WPAGES.article(id, w) : WPAGES[v](id, w), name = WPAGES.title(id);
     var steps = [{ label: name, href: '#wiki/' + id }];
     if (v !== 'article') steps.push({ label: VIEWS[v], href: '#wiki/' + id + '/' + v });
-    return { ok: true, id: id, view: v, title: name, tabs: pieceTabs(id, v), body: C.finishPage(got.html, addr), sub: SUB[v] || '', tool: tool(id),
+    if (r.version) steps.push({ label: 'Version of ' + WPAGES.versionWhen(id, r.version), href: '#' + addr });
+    return { ok: true, id: id, view: v, title: name, tabs: pieceTabs(id, v), body: C.finishPage(got.html, addr), sub: r.version ? VERSION_SUB : SUB[v] || '', tool: tool(id),
       cats: v === 'article' ? WPAGES.categories(id) : null, last: WPAGES.last(id), steps: steps };
   }
   function frame(p) {
@@ -347,15 +366,19 @@ var WIKI = (function () {
 
   /* ---------- the view ---------- */
   function draw(route) {
+    var arrived = route.address !== ADDR;
+    if (arrived || BACK) { OPEN = BACK || {}; BACK = null; }   // a new visit opens nothing; Back hands back what was open
+    ADDR = route.address;   // before the page is put together: what is open on it is this address's
     var p = page(route), a = typeof document !== 'undefined' ? document.activeElement : null;
-    if (route.address !== ADDR && p.special === 'search') Q = p.q;   // arrived at a search page: the box holds its words
+    if (arrived && p.special === 'search') Q = p.q;   // arrived at a search page: the box holds its words
     REFOCUS = a && a.id === BOX ? { s: a.selectionStart, e: a.selectionEnd } : null;   // the box is drawn again: it keeps the focus (after)
-    ADDR = route.address; PIECE = p.id || '';
+    PIECE = p.id || '';
     return { main: frame(p), side: side(p), steps: [{ label: 'Wiki', href: '#wiki' }].concat(p.steps || []) };
   }
   function act(a, x) {
     if (a.slice(0, 2) === 'n-') return NEEDS.act(a, x);   // a button on a page: Raise, Lower, Choose, Close, Drop
     if (a === 'wk-save') { PANE.save(x); return false; }   // the page is handed to the download when its figures are read
+    if (a === 'wk-open') { OPEN[x] = !OPEN[x]; OPENED = x; return true; }   // a part of the page opened or closed: drawn again, in place
     if (a === 'wk-more') { var k = ADDR + '|' + x, st = STEPS[k] || WPAGES.LIST_WIN; WINS[k] = (WINS[k] || st) + st; return true; }
     if (a === 'wk-sec') {   // the contents list: the view area scrolls to the section; nothing is drawn again
       var el = /^wk[sh][0-9-]+$/.test(x) && typeof document !== 'undefined' ? document.getElementById(x) : null;
@@ -367,6 +390,9 @@ var WIKI = (function () {
   /* after the Wiki's draw: the search box that had the focus has it again, with its selection; so has the line of why */
   function after() {
     NEEDS.after();
+    var o = OPENED; OPENED = '';
+    var ob = o && document.querySelector ? document.querySelector('.wiki [data-a="wk-open"][data-x="' + o + '"]') : null;
+    if (ob && document.activeElement !== ob) ob.focus({ preventScroll: true });   // the button pressed, drawn again, keeps the focus
     var r = REFOCUS; REFOCUS = null;
     var el = r && document.getElementById(BOX);
     if (!el || document.activeElement === el) return;
@@ -399,7 +425,9 @@ var WIKI = (function () {
       if (has(SPECIAL, route.parts.length ? route.parts[0] : '')) return '';
       var r = parse(route.parts, win(route.address)); return r && r.kind === 'piece' ? r.id : '';
     },
-    tab: function (left) { return left.view === 'explore' && left.piece && DB.work(left.piece) && left.piece !== PIECE ? 'wiki/' + left.piece : ''; }
+    tab: function (left) { return left.view === 'explore' && left.piece && DB.work(left.piece) && left.piece !== PIECE ? 'wiki/' + left.piece : ''; },
+    keep: function () { var o = {}; Object.keys(OPEN).forEach(function (k) { if (OPEN[k]) o[k] = true; }); return { open: o }; },
+    restore: function (st) { var o = {}; if (st && st.open) Object.keys(st.open).forEach(function (k) { o[k] = true; }); BACK = o; }
   });
 
   return { special: special, parse: parse, page: page, VIEWS: VIEWS, MAIN_CHANGES: MAIN_CHANGES, SWIN: SWIN };

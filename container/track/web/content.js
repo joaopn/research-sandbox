@@ -9,7 +9,9 @@
                                      links or images, nor HTML (below, "a text's markdown"); cls is the paragraphs'
                                      class. opt, all optional: ui, the place the text is drawn in (go's: a link leads
                                      somewhere only with one, not on a saved page); heads 'page', a text whose own
-                                     headings are the page's (# and ## as h2, ### as h3, deeper as h4: a report's body);
+                                     headings are the page's (# and ## as h2, ### as h3, deeper as h4: a report's body,
+                                     the editor's page), or 'sub', one level below them (# and ## as h3, ### as h4,
+                                     deeper as h5: a report's body under a page's own section, "Source report");
                                      image(handle, caption), asked first for a figure line (a report's body: reportBody),
                                      the HTML it gives or '' for the drawing every text gets
      figure(fileRow, ui, caption)    a figure at reading width with its caption (the one a text placing it wrote, else its
@@ -65,10 +67,18 @@
      text(t, ui, k, cls, opt), key(ui, k)  a long text, folded in its place, its handles as names (opt as para's); a
                                      fold's key
      updateHTML(event)               a report's update line, drawn from its event
-     reportBody(rid, ui, k, cls, draw)  a report's body (data.body, markdown), folded in its place, its own headings the
-                                     page's, without a first heading that only repeats its headline; an image line
-                                     ![caption](w12) naming a file that holds bytes drawn as draw(fileRow, caption) (the
-                                     caller notes which figures the body placed); '' with no body
+     reportBody(rid, ui, k, cls, draw, heads)  a report's body (data.body, markdown), folded in its place, its own
+                                     headings the page's (heads 'sub': one level below them), without a first heading
+                                     that only repeats its headline; an image line ![caption](w12) naming a file that
+                                     holds bytes drawn as draw(fileRow, caption) (the caller notes which figures the
+                                     body placed); '' with no body
+     editorPage(id)                  the page the editor wrote for a report or a scope (data.page, Markdown whose first
+                                     line is "# <title>"), as {title: its title, plain (its links as their words, its
+                                     marks and emphasis left out, its handles as names), body: the text after that
+                                     line}; null for any other piece, and for one with no page (a report recorded
+                                     before the editor, at an import, a record of an older lab image)
+     lineWords(t)                    a line of the page's syntax (a page's or a section's title) as plain words, the way
+                                     editorPage gives a title
      keptFile(id), fileLink(fileRow) the file a source keeps (its `keeps` link: a paper's PDF, a table), and the line that
                                      names a file: its name as a download of its bytes (api/figure/<hash>), its type and
                                      size; in an offline copy, which holds only image figures, its name and that it is
@@ -249,8 +259,13 @@ var CONTENT = (function () {
     return bs;
   }
   /* a heading's element: smaller than the titles around a text (# as h4), or, in a text whose headings are the page's
-     (CTX.heads 'page': a report's body), the page's own sections (# and ## as h2, ### as h3, deeper as h4) */
-  function headLevel(n) { return CTX.heads === 'page' ? (n <= 2 ? 2 : n === 3 ? 3 : 4) : Math.min(6, n + 3); }
+     (CTX.heads 'page': a report's body, the editor's page), the page's own sections (# and ## as h2, ### as h3, deeper
+     as h4), or one level below them (CTX.heads 'sub': a report's body inside a section of the page) */
+  function headLevel(n) {
+    if (CTX.heads === 'page') return n <= 2 ? 2 : n === 3 ? 3 : 4;
+    if (CTX.heads === 'sub') return n <= 2 ? 3 : n === 3 ? 4 : 5;
+    return Math.min(6, n + 3);
+  }
   function drawBlock(b, cls) {
     if (b.t === 'p') return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + inline(b.text) + '</p>';
     if (b.t === 'h') { var hl = 'h' + headLevel(b.level); return '<' + hl + ' class="md">' + inline(b.text, true) + '</' + hl + '>'; }
@@ -514,6 +529,7 @@ var CONTENT = (function () {
     restored: { w: 'restored', of: true },
     updated: { w: 'added a line to', own: { updates: '*' }, about: true },
     'rerun given': { w: 'gave the re-run command of', own: { rerun: '*' } },
+    edited: { w: 'wrote a new version of the page of', own: { page: '*', page_problems: '*' } },   // the editor's run: a page and what it lacks
     took: { w: 'took' },
     reported: { w: 'reported' },
     checked: { w: 'checked' },
@@ -524,7 +540,8 @@ var CONTENT = (function () {
   var FIELDWORD = { statement: 'statement', covers: 'what it covers', hedge: 'hedge', rerun: 're-run command', mark: 'mark',
     mark_reason: 'reason', text: 'text', expect: 'what was expected', headline: 'headline', context: 'context', unsure: 'what is unsure',
     updates: 'update lines', ask: 'ask', options: 'options', recommended: 'recommendation', chosen: 'choice', outcome: 'outcome',
-    body: 'text', locator: 'where to find it', caption: 'caption', charter: 'charter', switches: 'switches', name: 'name', state: 'state', level: 'level' };
+    body: 'text', locator: 'where to find it', caption: 'caption', charter: 'charter', switches: 'switches', name: 'name', state: 'state', level: 'level',
+    page: 'page', page_problems: 'what the page lacks' };
   var VALUED = { state: 1, level: 1, outcome: 1, mark: 1 };
   /* a field a type names in its own words ("amended the body of <report>", where a note's body is its text) */
   var TYPE_FIELDWORD = { report: { body: 'body' } };
@@ -628,12 +645,25 @@ var CONTENT = (function () {
   }
   /* a report's body: its first line left out when it is a level-one heading that says the headline again (the page's
      title says it), its headings the page's, a figure line naming a file with bytes drawn by draw */
-  function reportBody(rid, ui, k, cls, draw) {
+  function reportBody(rid, ui, k, cls, draw, heads) {
     var d = DB.data(rid), t = d.body;
     if (typeof t !== 'string' || !t.trim()) return '';
     var ls = t.replace(/^\s*\n/, '').split('\n'), h = /^ {0,3}#[ \t]+(.*?)[ \t#]*$/.exec(ls[0]);
     if (h && plain(h[1]).trim() === plain(String(d.headline || DB.name(rid))).trim()) t = ls.slice(1).join('\n');
-    return text(t, ui, k, cls, { heads: 'page', image: function (hd, cap) { var p = DB.byHandle(hd); return p && p.type === 'file' && p.blob_hash ? draw(p, cap) : ''; } });
+    return text(t, ui, k, cls, { heads: heads || 'page', image: function (hd, cap) { var p = DB.byHandle(hd); return p && p.type === 'file' && p.blob_hash ? draw(p, cap) : ''; } });
+  }
+  /* ---------- the editor's page (service.py PAGE: a report's and a scope's field, written by the editor's run) ---------- */
+  var PAGE_OF = { report: 1, scope: 1 };   // the types whose pieces carry one
+  var TITLE_LINE = /^ {0,3}#[ \t]+(.*?)[ \t#]*$/;
+  function editorPage(id) {
+    var p = DB.work(id), t = p && PAGE_OF[p.type] && p.data ? p.data.page : null;
+    if (typeof t !== 'string' || !t.trim()) return null;
+    var ls = t.replace(/^\s*\n/, '').split('\n'), m = TITLE_LINE.exec(ls[0]);
+    return m && m[1].trim() ? { title: lineWords(m[1]), body: ls.slice(1).join('\n') } : { title: '', body: t };
+  }
+  /* a line of the page's syntax as plain words: a link as its words, a mark and emphasis left out, handles as names */
+  function lineWords(t) {
+    return plain(String(t || '').replace(/!?\[([^\[\]\n]+)\]\((?:w[0-9]+|#[^()\n]+)\)/g, '$1').replace(/[ \t]*\[w[0-9]+\](?!\()/g, '').replace(/\*\*|[*`]/g, '')).trim();
   }
 
   /* ---------- the page's syntax: a figure, a badge, a page's last pass ---------- */
@@ -721,7 +751,7 @@ var CONTENT = (function () {
     names: names, plain: plain, unhandle: unhandle, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
     sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS,
     go: go, placeOf: placeOf, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML,
-    reportBody: reportBody, keptFile: keptFile, fileLink: fileLink, figure: figure, badge: badge, finishPage: finishPage, IMAGE_TYPE: IMAGE_TYPE,
+    reportBody: reportBody, editorPage: editorPage, lineWords: lineWords, keptFile: keptFile, fileLink: fileLink, figure: figure, badge: badge, finishPage: finishPage, IMAGE_TYPE: IMAGE_TYPE,
     HANDLE: HANDLE, actions: actions, fieldWord: function (f) { return FIELDWORD[f] || String(f || '').replace(/_/g, ' '); }, VALUED: VALUED,
     optionsHTML: optionsHTML };
 })();

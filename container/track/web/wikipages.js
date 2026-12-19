@@ -45,11 +45,19 @@
                             none, its context; what is not settled; the findings it lists under their questions, each with
                             its badge and Lower; its own figures its body did not place; its update lines; Save as a page.
                             No contents list.
+                          a report, a package or the project with an editor's page (CONTENT.editorPage): its title, the
+                            line under it and the box as above, the editor's lines (edNotes), the editor's text with its
+                            sections as the page's and a contents list; then a report's own parts under "Source report",
+                            closed until opened (win.open('src')); a package's or the project's open decisions with Choose,
+                            its packages when the text does not link them all, and its lists from sources to files
                           a decision, a check, a note, a reference, a file, a tag (any other type: as a note): their
                             content as before, with the line under the title and badges for states
      discussion(id)       a finding's checks, then the notes linked with the piece by "led to" (either way) and the
                           notes it rests on; "Nothing here." when there is none
-     history(id)          its actions, newest first (CONTENT.actions, the Timeline's lines), CHANGES_WIN at a time:
+     version(id, n)       a version of a piece's editor's page (event n), read from History: what it is, what changed since,
+                          what the check found then, its text with its sections
+     history(id)          a page's versions first when it has an editor's page (each with when, who, its report and a link
+                          to read it); then its actions, newest first (CONTENT.actions, the Timeline's lines), CHANGES_WIN at a time:
                           when, who, what was done (CONTENT.actionHTML, the piece's name left out); a changed text before and after with the changed words marked, a changed
                           state, level, mark or outcome old → new
      links(id)            the pieces that link to it, by relation in the words read from its side (DB.readsBack), then
@@ -78,7 +86,8 @@
      kept(k, fn)          what fn() gives, kept while the number of events is the same (the other pages' indexes)
      more(key, words, note) a window's button (wk-more <key>) with a quiet note beside it
    win: a window's state is given by the frame, {n(key, step) -> how many items it shows; step, when given, is how many
-   it shows first and each press adds (LIST_WIN otherwise)}. */
+   it shows first and each press adds (LIST_WIN otherwise); open(key) -> whether the reader opened that part of the
+   page (wk-open <key>: 'src', "Source report"; 'probs', what the check found)}. */
 var WPAGES = (function () {
   'use strict';
   var C = CONTENT, esc = C.esc, plain = C.plain, cap = C.cap;
@@ -226,8 +235,11 @@ var WPAGES = (function () {
   function levels(fs) { var ma = fs.filter(function (f) { return DB.level(f) === 'major'; }).length; return ma + ' major, ' + (fs.length - ma) + ' minor'; }
   /* a piece's figures, each at reading width, numbered on the page (CONTENT.figure) */
   function figs(id) { return PANE.figure(id, UI); }
-  /* a page's title: a report's headline, any other piece's name */
-  function title(id) { var t = DB.type(id) === 'report' ? str(DB.data(id).headline).split('\n')[0] : ''; return plain(t.trim() ? t : DB.name(id)); }
+  /* a page's title: the title of the editor's page, when it wrote one; else a report's headline, any other piece's name */
+  function title(id) {
+    var ep = C.editorPage(id); if (ep && ep.title) return ep.title;
+    var t = DB.type(id) === 'report' ? str(DB.data(id).headline).split('\n')[0] : ''; return plain(t.trim() ? t : DB.name(id));
+  }
   /* the time of a report's latest `reported` event ('' when none) */
   function reportedAt(rid) { var e = DB.eventsOf(rid).filter(function (x) { return x.verb === 'reported'; }).pop(); return e ? e.at : ''; }
   /* every report of the record (or of a scope), newest first by its latest report (a report never reported by when it was recorded) */
@@ -383,32 +395,207 @@ var WPAGES = (function () {
   }
 
   /* ---------- a report ---------- */
-  /* its headline as the title; who wrote it (its session, a link to its chat), on which package and when; its body
-     (the page's syntax, its headings the page's) or, with none, its context; what is not settled; the findings it
-     lists under their questions, each with its badge (Lower on a major one); its own figures the body did not place;
-     its update lines; Save as a page */
+  /* With no editor's page: its headline as the title; who wrote it (its session, a link to its chat), on which package
+     and when; its own parts (reportOwn); Save as a page. With one (edPage): the editor's title as the title, the same
+     line under it and box of facts, the editor's text with its sections as the page's (a contents list), then the
+     session's own report under "Source report", closed until opened (win.open('src')): its headline and its own parts,
+     one heading level down; Save as a page. Either way the editor's lines (edNotes) under the line under the title. */
   function report(id, win) {
-    var d = DB.data(id), sid = PANE.sessionOfReport(id), at = reportedAt(id), sc = DB.scopeOf(id), put = Object.create(null), bs = PANE.bullets(id);
+    var sid = PANE.sessionOfReport(id), at = reportedAt(id), sc = DB.scopeOf(id), bs = PANE.bullets(id), ep = C.editorPage(id);
     var box = infobox('Report', [sid && DB.row(sid) ? ['Session', who(sid)] : null, pkgRow(id), ['Findings', bs.length ? esc(levels(bs)) : 'none'],
       ['Last reported', at ? esc(C.when(at)) : 'not yet'], tagsRow(id)]);
     var head = subline((sid && DB.row(sid) ? 'Report of the session “' + who(sid) + '”' : 'Report') + (sc && DB.work(sc) ? ' · ' + (sc === DB.root() ? 'the project' : 'package ' + link(sc)) : '') + (at ? ' · ' + esc(C.when(at)) : ''));
-    var body = C.reportBody(id, UI, 'body', '', function (fr, cp) { put[fr.id] = 1; return C.figure(fr, UI, cp); });
-    head += body ? '<div class="wtext wbody">' + body + '</div>' : str(d.context).trim() ? '<div class="wtext">' + md(d.context, 'lead') + '</div>' : '';
+    var save = sid && DB.worker(sid) ? '<div class="acts wsave"><button type="button" class="act" data-a="wk-save" data-x="' + esc(id) + '">Save as a page</button></div>' + PANE.saveNote(id) : '';   // a session's report, as one file (the editor's page with the session's own under it, when there is one)
+    var a;
+    if (!ep) { var own = reportOwn(id, win, false); a = assemble(id, head + edNotes(id, null, win) + own.text, box, own.secs, true); }
+    else {
+      var pg = edSections(ep.body), open = win.open('src'), src = sec(SOURCE, '<p class="q wsrcn">' + esc(SOURCE_SAYS) + '</p>' + (open ? sourceHTML(id, win) : ''));
+      src.head = '<button type="button" class="wtog" data-a="wk-open" data-x="src" aria-expanded="' + open + '"><span class="tw" aria-hidden="true">' + (open ? '▾' : '▸') + '</span>' + esc(SOURCE) + '</button>';
+      a = assemble(id, head + edNotes(id, current(id), win) + pg.lead, box, pg.secs.concat([src]));
+    }
+    return { html: a.html + save, sections: a.sections };
+  }
+  var SOURCE = 'Source report';
+  var SOURCE_SAYS = 'The session’s own report, as it wrote it for the record: its headline, what was asked, its full text, what is not settled and the findings it lists. The editor wrote this page from it.';
+  /* a report's own parts, as its page put together from the record draws them (sub false), or one heading level down
+     under "Source report" (sub true): its body (the page's syntax) or, with none, its context; what is not settled;
+     the findings it lists under their questions, each with its badge (Lower on a major one); its own figures the
+     body did not place; its update lines. {text, secs} */
+  function reportOwn(id, win, sub) {
+    var d = DB.data(id), put = Object.create(null), bs = PANE.bullets(id), qh = sub ? 'h4' : 'h3';
+    var body = C.reportBody(id, UI, 'body', '', function (fr, cp) { put[fr.id] = 1; return C.figure(fr, UI, cp); }, sub ? 'sub' : '');
+    var text = body ? '<div class="wtext wbody">' + body + '</div>' : str(d.context).trim() ? '<div class="wtext">' + md(d.context, 'lead') + '</div>' : '';
     var g = [], by = {};
     bs.forEach(function (f) { var x = DB.questionOf(f) || ''; if (!by[x]) { by[x] = []; g.push(x); } by[x].push(f); });
     var own = PANE.figureRows(id).filter(function (fr) { return !put[fr.id]; });
     var ups = DB.eventsOf(id).filter(function (e) { return e.verb === 'updated'; });
-    var secs = [sec('Not settled', str(d.unsure).trim() ? txt(d.unsure) : ''),
+    return { text: text, secs: [sec('Not settled', str(d.unsure).trim() ? txt(d.unsure) : ''),
       sec('Findings it lists', g.map(function (x) {
-        return '<h3>' + (x ? link(x) + ' ' + badge(x) : 'With no question') + '</h3><ul class="bl">' + by[x].map(function (f) {
+        return '<' + qh + '>' + (x ? link(x) + ' ' + badge(x) : 'With no question') + '</' + qh + '><ul class="bl">' + by[x].map(function (f) {
           return '<li><div class="stm">' + md(str(DB.data(f).statement) || plain(DB.name(f))) + '</div> ' + badge(f) + NEEDS.level(f, 'lower', true) + '</li>';
         }).join('') + '</ul>';
       }).join('')),
       sec(own.length > 1 ? 'Figures' : 'Figure', own.map(function (fr) { return C.figure(fr, UI); }).join('')),
-      sec('Updates', ups.length ? '<ul class="upd">' + ups.map(function (e) { return '<li>' + C.updateHTML(e, UI) + '</li>'; }).join('') + '</ul>' : '')];
-    var save = sid && DB.worker(sid) ? '<div class="acts wsave"><button type="button" class="act" data-a="wk-save" data-x="' + esc(id) + '">Save as a page</button></div>' + PANE.saveNote(id) : '';   // a session's report, as one file
-    var a = assemble(id, head, box, secs, true);
-    return { html: a.html + save, sections: a.sections };
+      sec('Updates', ups.length ? '<ul class="upd">' + ups.map(function (e) { return '<li>' + C.updateHTML(e, UI) + '</li>'; }).join('') + '</ul>' : '')] };
+  }
+  /* "Source report" opened: the report's headline, then its own parts, their sections as h3 */
+  function sourceHTML(id, win) {
+    var own = reportOwn(id, win, true), hl = str(DB.data(id).headline).split('\n')[0].trim();
+    return '<div class="wsrc">' + (hl ? '<p class="headline">' + esc(plain(hl)) + '</p>' : '') + own.text +
+      own.secs.filter(function (s) { return s.html; }).map(function (s) { return '<h3>' + esc(s.title) + '</h3>' + s.html; }).join('') + '</div>';
+  }
+
+  /* ---------- the editor's page: its sections, its versions, the lines about it ---------- */
+  /* The editor's text (CONTENT.editorPage's body) as the page's sections: each "## " line outside a code block starts
+     one (its title as plain words, CONTENT.lineWords), drawn with the page's syntax, its "###" the page's h3; what
+     stands before the first is the lead (the editor's form leaves none). {lead: html, secs: [sec]} */
+  var SEC_LINE = /^ {0,3}##[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/, FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
+  function edSections(body) {
+    var x = edSplit(body);
+    return { lead: x.lead.trim() ? edText(x.lead) : '', secs: x.parts.map(function (y) { return sec(y.title, edText(y.text)); }) };
+  }
+  /* the split, as Markdown: {lead, parts: [{title, text}]} */
+  function edSplit(body) {
+    var lead = [], parts = [], cur = null, fence = '';
+    String(body || '').split(/\r?\n/).forEach(function (l) {
+      var f = FENCE_LINE.exec(l), m;
+      if (fence) { if (f && f[1].charAt(0) === fence.charAt(0) && f[1].length >= fence.length && !l.replace(FENCE_LINE, '').trim()) fence = ''; }
+      else if (f) fence = f[1];
+      else if ((m = SEC_LINE.exec(l)) && C.lineWords(m[1])) { cur = { title: C.lineWords(m[1]), lines: [] }; parts.push(cur); return; }
+      (cur ? cur.lines : lead).push(l);
+    });
+    return { lead: lead.join('\n'), parts: parts.map(function (y) { return { title: y.title, text: y.lines.join('\n') }; }) };
+  }
+  function edText(t) { return '<div class="wtext wpage">' + C.names(C.para(t, '', { ui: UI, heads: 'page' }), false, UI) + '</div>'; }
+  /* a section of the editor's text by its title (case and punctuation aside), as Markdown; '' when it has none */
+  function edSection(body, title) {
+    var k = secWords(title), out = '';
+    edSplit(body).parts.some(function (y) { if (secWords(y.title) === k) { out = y.text; return true; } return false; });
+    return out;
+  }
+  function secWords(t) { return String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(); }
+  /* the pieces a text of the page's syntax links or marks: {id: 1} */
+  function edNamed(t) {
+    var o = Object.create(null), re = /\]\((w[0-9]+)\)|\[(w[0-9]+)\](?!\()/g, m;
+    while ((m = re.exec(String(t || '')))) { var p = DB.byHandle(m[1] || m[2]); if (p) o[p.id] = 1; }
+    return o;
+  }
+
+  /* A page's versions: its events that set the field page (the editor's `edited`, a `restored`), oldest first; the
+     current one is the last. A scope's version names the report it was written from as its other piece. */
+  var PAGE_FIELD = 'page', PROBLEMS_FIELD = 'page_problems';   // service.py PAGE, PAGE_PROBLEMS
+  function versions(id) { return DB.eventsOf(id).filter(function (e) { return e.field === PAGE_FIELD && typeof e.after === 'string'; }); }
+  function current(id) { var vs = versions(id); return vs.length ? vs[vs.length - 1] : null; }
+  function versionOf(id, n) { return versions(id).filter(function (e) { return e.id === n; })[0] || null; }
+  /* what a version lacked (the check's sentences, written just before it when they changed): the piece's own field for
+     the current version, else the last such event up to it */
+  function problemsOf(id, v) {
+    var c = current(id), x;
+    if (!v || (c && c.id === v.id)) x = DB.data(id)[PROBLEMS_FIELD];
+    else {
+      var e = DB.eventsOf(id).filter(function (y) { return y.field === PROBLEMS_FIELD && y.id <= v.id; }).pop();
+      try { x = e && e.after ? JSON.parse(e.after) : null; } catch (err) { x = null; }
+    }
+    return Array.isArray(x) ? x.filter(function (t) { return typeof t === 'string' && t.trim(); }) : [];
+  }
+
+  /* The editor's runs for a piece (worker rows of mode job and kind editor): a report's are those whose data names
+     it, a scope's those in it; in the order they started. Read at each draw: a run's row changes without an event. */
+  var EDITOR_KIND = 'editor', NO_RESULT = 'no result';   // checks.py EDITOR_KIND, NO_RESULT
+  function runsOf(id) {
+    var rep = DB.type(id) === 'report';
+    return DB.rows('worker').filter(function (w) { return w.mode === 'job' && w.kind === EDITOR_KIND && (rep ? (w.data || {}).report === id : w.scope_id === id); })
+      .sort(function (a, b) { return a.started_at < b.started_at ? -1 : a.started_at > b.started_at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
+  }
+  function scopeWords(id) { var s = DB.scopeOf(id); return s && s === DB.root() ? 'the project' : 'this package'; }
+  /* The lines under the title about the editor's page (v: the version shown, or null), each only when it has something
+     to say: the findings the version marks whose standing changed since (sinceLine); while a run for the piece goes,
+     that the editor is writing (or waits for an earlier page of its package), the page under it being what stands;
+     else, when the latest run ended with no result, that the editor wrote no page and why; when the version was kept
+     although the check found something, that, with the check's sentences behind "Show what" (win.open('probs')). */
+  function edNotes(id, v, win) {
+    var rs = runsOf(id), going = rs.filter(function (w) { return w.state === 'running'; }).pop() || rs.filter(function (w) { return w.state === 'waiting'; }).pop();
+    var last = rs[rs.length - 1], rep = DB.type(id) === 'report', h = v ? sinceLine(id, v) : '';
+    if (going) {
+      var from = (going.data || {}).report, of = from && DB.work(from) && !rep ? ' after the report “' + link(from, esc(title(from))) + '”' : '';
+      h += going.state === 'running' ? edLine('busy', C.mark('running') + esc('The editor is ' + (v ? 'writing a new version of this page' : 'writing this page')) + of + '…') :
+        edLine('busy', C.mark('waiting') + esc('The editor is waiting for an earlier page of ' + scopeWords(id) + ', then writes ' + (v ? 'a new version of this one' : 'this one')) + of + '.');
+    } else if (last && last.state === 'done' && (last.data || {}).outcome === NO_RESULT) {
+      var why = str((last.data || {}).reason).trim(), r = (last.data || {}).report, after = !rep && r && DB.work(r) ? ' after the report “' + link(r, esc(title(r))) + '”' : '';
+      h += edLine('fail', esc(v ? 'The editor wrote no new version of this page' : 'The editor wrote no page for ' + (rep ? 'this report' : 'this ' + (id === DB.root() ? 'project' : 'package'))) + after +
+        (why ? ': ' + C.names(esc(why), false, UI) + (/[.?!]$/.test(why) ? '' : '.') : '.') + ' ' + esc(v ? 'Its earlier version stands below.' : 'The page below is put together from the record.'));
+    }
+    var ps = v ? problemsOf(id, v) : [];
+    if (ps.length) {
+      var open = win.open('probs');
+      h += edLine('fail', esc('This page was kept although a check found ' + (ps.length === 1 ? 'something' : ps.length + ' things') + ' missing or wrong in it.') +
+        ' <button type="button" class="wtog wtl" data-a="wk-open" data-x="probs" aria-expanded="' + open + '">' + (open ? 'Hide' : 'Show what') + '</button>' +
+        (open ? '<ul class="wprob">' + ps.map(function (t) { return '<li>' + C.names(esc(t), false, UI) + '</li>'; }).join('') + '</ul>' : ''));
+    }
+    return h;
+  }
+  function edLine(kind, h) { return '<div class="wnote w' + kind + '">' + h + '</div>'; }
+  /* "Since this page was written": the findings version v marks ([w12]) whose standing now differs from their
+     standing at v's event (DB.standingFrom of their state, level and mark then: each the value before the first event
+     after v that changed it, else the value now), each a link with what happened; '' when none changed. A finding
+     recorded after v cannot be marked by it. */
+  var STANDING_FIELDS = { state: 1, level: 1, mark: 1 };
+  function sinceLine(id, v) {
+    var marked = [], seen = Object.create(null), re = /\[(w[0-9]+)\](?!\()/g, m;
+    while ((m = re.exec(v.after))) { var p = DB.byHandle(m[1]); if (p && p.type === 'finding' && !seen[p.id]) { seen[p.id] = 1; marked.push(p.id); } }
+    var items = marked.map(function (f) {
+      var r = DB.rec(f); if (!r || r.id > v.id) return '';
+      var p = DB.work(f), then = { state: p.state, level: (p.data || {}).level, mark: (p.data || {}).mark }, got = {};
+      DB.eventsOf(f).forEach(function (e) { if (e.id > v.id && STANDING_FIELDS[e.field] && !got[e.field]) { got[e.field] = 1; then[e.field] = unquote(e.before); } });
+      var was = DB.standingFrom(then), now = DB.standing(f);
+      return was === now ? '' : '“' + link(f) + '” ' + esc(changed(was, now));
+    }).filter(Boolean);
+    return items.length ? '<p class="wsince">' + esc('Since this page was written: ') + items.join('; ') + '.</p>' : '';
+  }
+  function unquote(x) { if (typeof x === 'string' && x.charAt(0) === '"') { try { return JSON.parse(x); } catch (e) { return x; } } return x; }
+  function changed(was, now) {
+    if (was === 'withdrawn') return 'was reopened';
+    if (now === 'withdrawn') return 'was withdrawn';
+    if (now === 'not raised') return 'was lowered to minor';
+    if (was === 'not raised') return 'was raised';
+    if (now === 'objected') return 'was objected';
+    if (now === 'checked') return 'was checked';
+    if (now === 'being checked') return 'is being checked';
+    return 'is no longer checked';
+  }
+  /* An earlier version of a page, read from its History (#wiki/<id>/history/<event>): what it is (when, by whom, from
+     which report; the current version on the Article tab), the findings it marks whose standing changed since, what
+     the check found then, its title then when it differs, and its text with its sections; no buttons. */
+  function version(id, n, win) {
+    var v = versionOf(id, n); if (!v) return { html: lack('This version is not in the record.'), sections: 0 };
+    var vs = versions(id), k = vs.indexOf(v) + 1, cur = k === vs.length, t = String(v.after).replace(/^\s*\n/, ''), ls = t.split('\n'), m = /^ {0,3}#[ \t]+(.*?)[ \t#]*$/.exec(ls[0]);
+    var tt = m ? C.lineWords(m[1]) : '', body = m ? ls.slice(1).join('\n') : t, pg = edSections(body);
+    var head = edLine('ver', esc((cur ? 'The current version of this page, version ' : 'Version ') + k + ' of ' + vs.length + ': ') + versionWords(id, v) + '. ' +
+      (cur ? '' : '<a href="#wiki/' + esc(id) + '">' + esc('The current version') + '</a>' + esc(' is on the Article tab.')));
+    head += sinceLine(id, v);
+    var ps = problemsOf(id, v);
+    if (ps.length) head += edLine('fail', esc('This version was kept although a check found:') + '<ul class="wprob">' + ps.map(function (x) { return '<li>' + C.names(esc(x), false, UI) + '</li>'; }).join('') + '</ul>');
+    if (tt && tt !== title(id)) head += '<p class="wvt">' + esc('Its title then: ' + tt) + '</p>';
+    return assemble(id, head + pg.lead, '', pg.secs);
+  }
+  /* when, by whom and how a version came: written by the editor from a report, or put back */
+  function versionWords(id, v) {
+    var h = esc(C.when(v.at)) + ', ';
+    if (v.verb === 'restored') {
+      var b = /back to version ([0-9]+)/.exec(String(v.note || '')), to = b ? versions(id).filter(function (e) { return e.id === +b[1]; })[0] : null;
+      return h + esc('put back') + (to ? esc(' to version ' + (versions(id).indexOf(to) + 1)) : '') + ' by ' + who(v.actor_id);
+    }
+    return h + 'written by ' + who(v.actor_id) + (v.other_id && DB.work(v.other_id) ? ' from the report “' + link(v.other_id, esc(title(v.other_id))) + '”' : '');
+  }
+  /* the versions at the top of a page's History, newest first, each with a link to read it */
+  function versionsHTML(id) {
+    var vs = versions(id); if (!vs.length) return '';
+    return '<h2 class="hvh">' + esc('Versions of this page') + '</h2><ul class="pvers">' + vs.slice().reverse().map(function (v, i) {
+      var k = vs.length - i, kept = problemsOf(id, v).length;
+      return '<li><b>' + esc('Version ' + k) + '</b>' + (k === vs.length ? ' <span class="q">(current)</span>' : '') + ' · ' + versionWords(id, v) +
+        (kept ? ' · <span class="q">' + esc('kept although a check found something missing') + '</span>' : '') +
+        ' · <a href="#wiki/' + esc(id) + '/history/' + v.id + '">' + esc('Read this version') + '</a></li>';
+    }).join('') + '</ul><h2 class="hvh">' + esc('Every change, newest first') + '</h2>';
   }
 
   /* ---------- the project, a package ---------- */
@@ -419,6 +606,7 @@ var WPAGES = (function () {
      made, its notes and files (and the project's packages) */
   function scope(id, win) {
     var p = DB.work(id), d = p.data || {}, qs = DB.questionsOf(id).filter(function (x) { return DB.work(x); }), fs = inScope(id, 'finding'), ks = DB.childScopes(id).filter(function (x) { return DB.work(x); });
+    var ep = C.editorPage(id), head = subline(esc(cap(p.kind)) + (id !== DB.root() ? ' of ' + link(DB.root()) : ''));
     var ma = alive(fs.filter(function (f) { return DB.level(f) === 'major'; }));
     var ds = inScope(id, 'decision'), open = ds.filter(function (x) { return DB.state(x) === 'open'; }), done = ds.filter(function (x) { return DB.state(x) !== 'open'; });
     var ss = DB.workersIn(id).filter(function (w) { return DB.worker(w).mode === 'session'; }), files = inScope(id, 'file'), ns = inScope(id, 'note'), refs = inScope(id, 'reference');
@@ -426,15 +614,28 @@ var WPAGES = (function () {
       ['Findings', esc(levels(alive(fs)))], ma.length ? ['Standing', counted(ma.map(function (f) { return DB.standing(f); }))] : null,
       ['Waits for you', open.length ? open.map(function (x) { return link(x); }).join('<br>') : 'nothing'], ['Sessions', String(ss.length)],
       ['Files', String(files.length)], ks.length ? ['Packages', String(ks.length)] : null, tagsRow(id)]);
-    var secs = [sec(id === DB.root() ? 'About the project' : 'About this package', 'ABOUT')];
-    if (ks.length) secs.push(sec('Packages', '<ul class="items">' + ks.map(function (k) { return '<li>' + link(k) + ' ' + badge(k) + (asks(k) ? ' <span class="q">' + C.names(esc(asks(k)), false, UI) + '</span>' : '') + '</li>'; }).join('') + '</ul>'));
-    var stands = sec('Where it stands', ma.length ? windowed(win, 'stands', ma, function (f) { return '<li>' + named(f) + ' ' + badge(f) + '</li>'; }) : lack('No finding has been raised here yet.'),
-      open.length ? [{ title: 'Waiting for your decision', html: windowed(win, 'open', open, function (x) {
-        return '<div class="inplace wdec"><div class="iph">' + link(x) + ' ' + badge(x) + '</div><div class="card wopts">' + C.optionsHTML(x, UI) + '</div></div>';
-      }, '', '') }] : []);
-    secs.push(stands);
-    var qsec = {};
-    qs.forEach(function (x) { var s = sec(plain(DB.name(x)), figs(x) + answersHTML(x, win, 'q:' + x + ':')); s.head = link(x) + ' ' + badge(x); qsec[x] = s; secs.push(s); });
+    var pks = ks.length ? sec('Packages', '<ul class="items">' + ks.map(function (k) { return '<li>' + link(k) + ' ' + badge(k) + (asks(k) ? ' <span class="q">' + C.names(esc(asks(k)), false, UI) + '</span>' : '') + '</li>'; }).join('') + '</ul>') : null;
+    var waits = open.length ? windowed(win, 'open', open, function (x) {
+      return '<div class="inplace wdec"><div class="iph">' + link(x) + ' ' + badge(x) + '</div><div class="card wopts">' + C.optionsHTML(x, UI) + '</div></div>';
+    }, '', '') : '';
+    var secs = [], qsec = {};
+    if (!ep) {
+      secs.push(sec(id === DB.root() ? 'About the project' : 'About this package', 'ABOUT'));
+      if (pks) secs.push(pks);
+      secs.push(sec('Where it stands', ma.length ? windowed(win, 'stands', ma, function (f) { return '<li>' + named(f) + ' ' + badge(f) + '</li>'; }) : lack('No finding has been raised here yet.'),
+        open.length ? [{ title: 'Waiting for your decision', html: waits }] : []));
+      qs.forEach(function (x) { var s = sec(plain(DB.name(x)), figs(x) + answersHTML(x, win, 'q:' + x + ':')); s.head = link(x) + ' ' + badge(x); qsec[x] = s; secs.push(s); });
+    } else {
+      /* the editor's page: its text, then what the page put together from the record adds that the text does not
+         carry (its About, Where it stands and question sections are the text's own: the questions' pages keep what
+         answers each, with Raise): the open decisions with Choose, the packages when the text does not link every
+         one, then the lists below */
+      var pg = edSections(ep.body), linked = edNamed(ep.body);
+      head += edNotes(id, current(id), win) + pg.lead;
+      secs = pg.secs;
+      if (waits) secs.push(sec('Waiting for your decision', waits));
+      if (pks && ks.some(function (k) { return !linked[k]; })) secs.push(pks);
+    }
     var srcs = refs.filter(function (x) { return DB.kind(x) === 'source'; }), defs = refs.filter(function (x) { return DB.kind(x) !== 'source'; });
     var srcHTML = srcs.length ? windowed(win, 'srcs', srcs, function (x) {
       var kf = C.keptFile(x), loc = str(DB.data(x).locator);
@@ -458,6 +659,7 @@ var WPAGES = (function () {
     ns.forEach(function (n) { var k = DB.kind(n); if (!byk[k]) { byk[k] = []; kinds.push(k); } byk[k].push(n); });
     secs.push(sec('Notes', '', kinds.map(function (k) { return { title: cap(k) + ' (' + byk[k].length + ')', html: list(win, 'notes:' + k, byk[k]) }; })));
     secs.push(sec('Files', files.length ? list(win, 'files', files) : ''));
+    if (ep) return assemble(id, head, box, secs);
     /* About, now that the sections' numbers are known: each question links to its own section */
     var shown = secs.filter(function (s) { return s.html || s.subs.length; });
     var about = (str(d.charter).trim() ? txt(d.charter) : '') + (qs.length ? '<ul class="qlist">' + qs.map(function (x) {
@@ -466,7 +668,7 @@ var WPAGES = (function () {
         (n ? ' <a class="secl" href="#wiki/' + esc(id) + '" data-a="wk-sec" data-x="wks' + n + '">↓ its section</a>' : '') + '</li>';
     }).join('') + '</ul>' : '');
     secs[0].html = about;
-    return assemble(id, subline(esc(cap(p.kind)) + (id !== DB.root() ? ' of ' + link(DB.root()) : '')), box, secs, true);   // no contents: About lists the questions, each with a link to its section
+    return assemble(id, head + edNotes(id, null, win), box, secs, true);   // no contents: About lists the questions, each with a link to its section
   }
   /* states counted, in the order met: "3 open, 2 closed" */
   function counted(ws) { var n = {}, order = []; ws.forEach(function (w) { if (!n[w]) { n[w] = 0; order.push(w); } n[w]++; }); return order.map(function (w) { return n[w] + ' ' + esc(w); }).join(', '); }
@@ -582,6 +784,7 @@ var WPAGES = (function () {
   }
   function changeHTML(e) {
     if (!e.field || LINKS[e.verb] || e.verb === 'recorded') return '';
+    if (e.field === PAGE_FIELD && typeof e.after === 'string') return '<div class="hch"><a href="#wiki/' + esc(e.work_id) + '/history/' + e.id + '">' + esc('Read this version') + '</a></div>';   // a page's version: read whole, never diffed
     if (C.VALUED[e.field]) return '<div class="hch">' + esc(cap(C.fieldWord(e.field))) + ': ' + esc(plain(e.before === null || e.before === undefined ? 'none' : e.before)) + ' → ' + esc(plain(e.after === null || e.after === undefined ? 'none' : e.after)) + '</div>';
     if (!isText(e)) return '';
     var dd = wdiff(e.before || '', e.after || '');
@@ -590,7 +793,7 @@ var WPAGES = (function () {
   function history(id, win) {   // the piece's own page: its name is not said again on its lines
     var ls = acts(id).slice().reverse(), n = win.n('hist', CHANGES_WIN);
     if (!ls.length) return { html: lack('The record holds no event of this piece.'), sections: 0 };
-    return { html: '<ul class="hist">' + ls.slice(0, n).map(function (l) {
+    return { html: versionsHTML(id) + '<ul class="hist">' + ls.slice(0, n).map(function (l) {
       var e = l[0], notes = [];
       l.forEach(function (x) { if (x.note && notes.indexOf(x.note) < 0) notes.push(x.note); });
       return '<li class="hv" data-verb="' + esc(e.verb) + '"><span class="ht">' + esc(C.when(e.at)) + '</span> ' + C.actionHTML(l, who(e.actor_id), '') +
@@ -624,7 +827,8 @@ var WPAGES = (function () {
     return { discussion: discussionOf(id).length, history: acts(id).length, links: n };
   }
 
-  return { article: article, discussion: discussion, history: history, links: links, counts: counts, categories: categories, whatIs: whatIs,
+  return { article: article, discussion: discussion, history: history, version: version, isVersion: function (id, n) { return !!versionOf(id, n); },
+    versionWhen: function (id, n) { var v = versionOf(id, n); return v ? C.when(v.at) : ''; }, editorSection: edSection, edText: edText, links: links, counts: counts, categories: categories, whatIs: whatIs,
     last: last, canShow: function (id) { return EXPLORE.canShow(id); }, wdiff: wdiff, typeWords: typeWords, inScope: inScope, namedIn: namedIn,
     kept: kept, more: more, who: who, link: link, txt: txt, line: line, lack: lack, standings: standings, badge: badge, title: title,
     firstSentence: firstSentence, asks: asks, alive: alive, named: named, reportsNewest: reportsNewest, reportedAt: reportedAt,
