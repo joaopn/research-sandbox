@@ -25867,6 +25867,8 @@ async function handleControl(project, key, term, ws, ctrl) {
 // ---- bootstrap -------------------------------------------------------------
 
 window.addEventListener("DOMContentLoaded", () => {
+    // The host first: a narrow browser tab cuts the end of its title.
+    document.title = `${window.location.hostname} · ${document.title}`;
     // Terminal choice first: applyTheme's repaint reads it.
     state.termTheme = loadStoredTermTheme();
     applyTheme(loadStoredTheme());

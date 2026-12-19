@@ -5,7 +5,7 @@ nav_order: 1
 ---
 # The browser UI
 
-`research webui start` serves a single-page app over HTTPS, by default at `https://localhost:7777`. With the **broker** running it's a full control plane; with it stopped it's a read-only terminal surface. It's the recommended way to drive everything short of authoring images.
+`research webui start` serves a single-page app over HTTPS, by default at `https://localhost:7777`. With the **broker** running it's a full control plane; with it stopped it's a read-only terminal surface. It's the recommended way to drive everything short of authoring images. The browser tab's title starts with the host name or address you opened it at (`localhost · Research Sandbox`), so the tabs of two installations can be told apart.
 
 The left rail lists your projects, with New Project, Services, Host and Settings at its bottom, and between New Project and Services the service entries you choose in Settings → Sidebar:
 
