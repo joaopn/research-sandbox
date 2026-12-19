@@ -21096,12 +21096,28 @@ function openProjectConfigBox(project) {
     };
 }
 
+// What a part of the ⚙ window says in place of controls that need the project's
+// tab list, which loads when the project is opened; `todo` ends the sentence.
+function openFirstText(stopped, todo) {
+    return stopped ? `Start this project, then click it in the sidebar, to ${todo}.`
+                   : `Click this project in the sidebar to ${todo}.`;
+}
+
+// Runs `fill` once the window's read of the project's agents ({res, b}) says
+// the project has inner Docker; a failed read runs nothing. For the parts that
+// cannot ask the tab list because it is not loaded.
+function whenInnerDocker(agentsRead, fill) {
+    agentsRead.then(({ res, b }) => {
+        if (b && res && res.ok && b.ok && b.result && b.result.kind !== "docker") fill();
+    });
+}
+
 // The window's content: the section list and one pane per section, Tabs,
 // Extensions, Agents, Workflow, Sharing, Ports, Alerts and Project in that
-// order (the short form, for a project whose tabs never loaded or that is
-// stopped: Tabs, Workflow, Sharing, Ports, Alerts, Project). Workflow's tab
-// shows only on a researcher project, once the agents read says so. It opens on Tabs; which section was
-// picked is not remembered.
+// order, whether the project is stopped, running or opened: a part that needs
+// the tab list says so while it is missing (openFirstText). Workflow's tab
+// shows only on a researcher or lab project, once the agents read says so. It
+// opens on Tabs; which section was picked is not remembered.
 // Every pane is built at open (the hidden ones are display:none), so each
 // section loads as it did when it was a folded box. Every section builder
 // below fills its pane.
@@ -21133,32 +21149,16 @@ function makeProjectConfigBox(project) {
     const section = el("div", { class: "config-section" });
     const tabsBox = pane("Tabs", "tabs");
 
-    const enabled = state.projectServices[project.name];
-    if (!enabled || Object.keys(enabled).length === 0) {
-        // A project in the rail's "Stopped" fold cannot be opened, so its
-        // window says why it has no tabs. (A tolerant read: some callers build
-        // this window with no fold list at all.)
-        const stopped = (state.stoppedProjects || []).includes(project.name);
-        section.appendChild(el("div", { class: "config-empty" }, [
-            stopped ? "This project is stopped. Its tabs can be set once it runs."
-                    : "No tabs yet — open this project once to load its services.",
-        ]));
-        tabsBox.appendChild(section);
-        // A stopped project's switches change too (applied at its next start).
-        // One read of the project's agents for the window: the Workflow and
-        // Project panes share it.
-        const agentsRead = readProjectAgents(project.name);
-        appendResearchSwitchSection(pane("Workflow", "workflow"), tabOf("workflow"), project,
-                                    agentsRead);
-        appendSharingSection(pane("Sharing", "sharing"), project, null);
-        // Ports render even with no tabs loaded — register before you start serving.
-        const portsBox = pane("Ports", "ports");
-        appendExportedPortsSection(portsBox, project);
-        appendDetectedAppsSection(portsBox, project);
-        if (!activitySkipped(project.name)) appendAlertsSection(pane("Alerts", "alerts"), project);
-        appendProjectSection(pane("Project", "project"), project, stopped, agentsRead);
-        select("tabs");
-        return layout;
+    // The project's tab list, null while it is missing (stopped, or not opened
+    // in this page yet).
+    const loaded = state.projectServices[project.name];
+    const enabled = loaded && Object.keys(loaded).length > 0 ? loaded : null;
+    // In the rail's "Stopped" fold. (A tolerant read: some callers build this
+    // window with no fold list at all.)
+    const stopped = !enabled && (state.stoppedProjects || []).includes(project.name);
+    if (!enabled) {
+        section.appendChild(el("div", { class: "config-empty" },
+                               [openFirstText(stopped, "choose its tabs")]));
     }
 
     const hidden = new Set(project.hidden_services || []);
@@ -21175,7 +21175,7 @@ function makeProjectConfigBox(project) {
         }
     };
 
-    for (const id of Object.keys(enabled)) {
+    for (const id of Object.keys(enabled || {})) {
         const svc = enabled[id];
         const cb = el("input", { type: "checkbox" });
         cb.checked = !hidden.has(id);
@@ -21192,22 +21192,24 @@ function makeProjectConfigBox(project) {
     refreshFloor();
 
     tabsBox.appendChild(section);
-    tabsBox.appendChild(el("div", { class: "config-hint" }, [
-        "Hidden tabs stay enabled on the supervisor — this only controls what shows here.",
-    ]));
-    // The Extensions pane's status-bar rows come from the Agents pane's read of
-    // the project's agents (one read per window), so they are filled after it.
+    if (enabled) {
+        tabsBox.appendChild(el("div", { class: "config-hint" }, [
+            "Hidden tabs stay enabled on the supervisor — this only controls what shows here.",
+        ]));
+    }
+    // The other panes share the Agents pane's read of the project's agents (one
+    // read per window), so the Extensions pane is filled after it.
     const extensionsBox = pane("Extensions", "extensions");
     const agentsRead = appendAgentsBox(pane("Agents", "agents"), project, enabled);
     appendResearchSwitchSection(pane("Workflow", "workflow"), tabOf("workflow"), project,
                                 agentsRead);
-    appendEditorExtensionSection(extensionsBox, project, enabled, agentsRead);
-    appendSharingSection(pane("Sharing", "sharing"), project, enabled);
+    appendEditorExtensionSection(extensionsBox, project, enabled, stopped, agentsRead);
+    appendSharingSection(pane("Sharing", "sharing"), project, enabled, stopped, agentsRead);
     const portsBox = pane("Ports", "ports");
-    appendExportedPortsSection(portsBox, project);
+    appendExportedPortsSection(portsBox, project, enabled, stopped, agentsRead);
     appendDetectedAppsSection(portsBox, project);
     if (!activitySkipped(project.name)) appendAlertsSection(pane("Alerts", "alerts"), project);
-    appendProjectSection(pane("Project", "project"), project, false, agentsRead);
+    appendProjectSection(pane("Project", "project"), project, stopped, agentsRead);
     select("tabs");
     return layout;
 }
@@ -21632,8 +21634,7 @@ function researchSwitchBox(opts) {
 // "Off" with the reason; the save re-checks on the server, so a package opened
 // since is refused there, in the op dialog. `tab` is the section's tab, shown
 // only once the read says the project is of this type. `read` is the
-// window's read of the project's agents ({res, b}, appendAgentsBox's, or this
-// section's own on a window without an Agents section).
+// window's read of the project's agents ({res, b}, appendAgentsBox's).
 function appendResearchSwitchSection(box, tab, project, read) {
     tab.style.display = "none";
     const content = el("div", {}, [el("div", { class: "config-empty" }, ["Loading…"])]);
@@ -22988,9 +22989,9 @@ function appendAlertsSection(box, project) {
 }
 
 // The "Project" section (⚙ → Project): what the sidebar row's Start and Stop
-// leave out — Update (running only), Destroy, and Remove from sidebar, each a
-// button with one line saying what it does. `stopped` = the project sits in
-// the rail's "Stopped" fold.
+// leave out — Update, Destroy, and Remove from sidebar, each a button with one
+// line saying what it does. `stopped` = the project sits in the rail's
+// "Stopped" fold: Update and Remove are then disabled, their line saying why.
 //
 // Update and Destroy go only to a project this sandbox runs: a row the broker
 // minted (`_jit`) or a fold row. A bookmark entered by hand (a box run
@@ -23004,15 +23005,9 @@ function appendAlertsSection(box, project) {
 // container is gone while its workspace, network or volume remain (an
 // orphaned row, Destroy only), but a project with NOTHING left on this host —
 // destroyed elsewhere, or a box on another host entered by hand — is in no
-// table at all and has only this exit. It is not offered for a stopped
-// project until a removal is remembered: today it would only wipe its saved
+// table at all and has only this exit. It is disabled for a stopped project
+// because a removal is not remembered: it would only wipe the project's saved
 // layout and leave its fold row in place.
-//
-// Appended at BOTH exits of makeProjectConfigBox on purpose. The early one is
-// taken while a row has never been opened; the full one the moment it IS opened,
-// because the services list carries the always-on entries for ANY name, existing
-// or not. A tail-only append would hide the affordance in half the cases it
-// exists for — including the reported one.
 function appendProjectSection(box, project, stopped, agentsRead) {
     // `box` is the window's Project pane, the last section (makeProjectConfigBox);
     // `agentsRead` is the window's one read of the project's agents, {res, b}.
@@ -23057,17 +23052,20 @@ function appendProjectSection(box, project, stopped, agentsRead) {
     // Update: not on a plain Docker project (its kind, from the same read), whose
     // Update the server always refuses. A failed read still offers it. Its
     // place is kept here and filled once the read lands.
-    if (runsHere && !stopped) {
+    if (runsHere) {
         const slot = el("div");   // empty (no room taken) until it is filled
         section.appendChild(slot);
         const fill = (kind) => {
             if (kind === "docker") return;
             const update = el("button", { class: "btn-small" }, ["Update"]);
+            update.disabled = stopped;
             update.onclick = () => mgmtUpdate(name);
             slot.className = "config-action";
-            slot.replaceChildren(update, el("div", { class: "config-action-text" }, [
-                "Recreates the project's container with the latest workspace "
-                + "templates. Running work is interrupted; no image is rebuilt."]));
+            slot.replaceChildren(update, el("div", { class: "config-action-text" }, [stopped
+                ? "Start the project to update it: this recreates its container with "
+                  + "the latest workspace templates."
+                : "Recreates the project's container with the latest workspace "
+                  + "templates. Running work is interrupted; no image is rebuilt."]));
         };
         if (!agentsRead) fill(null);
         else agentsRead.then(({ res, b }) => fill(
@@ -23079,12 +23077,14 @@ function appendProjectSection(box, project, stopped, agentsRead) {
         action(destroy, "Deletes the project for good: its container, workspace, "
             + "volume and network.");
     }
-    if (!stopped) {
-        const remove = el("button", { class: "btn-small btn-danger" }, ["Remove from sidebar"]);
-        remove.onclick = () => removeProjectFromSidebar(project);
-        action(remove, "Removes the bookmark from this browser only — nothing on the "
-            + "sandbox is created, changed or destroyed.");
-    }
+    const remove = el("button", { class: "btn-small btn-danger" }, ["Remove from sidebar"]);
+    remove.disabled = stopped;
+    remove.onclick = () => removeProjectFromSidebar(project);
+    action(remove, stopped
+        ? "A stopped project stays in the sidebar's Stopped list. Start it to remove "
+          + "its entry from this browser."
+        : "Removes the bookmark from this browser only — nothing on the "
+          + "sandbox is created, changed or destroyed.");
     box.appendChild(section);
 }
 
@@ -23280,36 +23280,48 @@ function removeProjectFromSidebar(project) {
 // on. The toggle goes through `update` enable/disable code-server, which RECREATES
 // the container — supported on BOTH substrates now (dind via _recreate_supervisor,
 // docker via _recreate_docker_substrate). Universal (renders on every flavor).
-function appendEditorExtensionSection(box, project, enabled, agentsRead) {
+// `enabled` null (no tab list): the rows carry no state and no button, and a
+// sentence says what to do first.
+function appendEditorExtensionSection(box, project, enabled, stopped, agentsRead) {
     // `box` is the window's Extensions pane; its tab is the heading.
     const section = el("div", { class: "config-section" });
-    const editorOn = Object.prototype.hasOwnProperty.call(enabled, "code-server");
-    const row = el("div", { class: "config-box-row" }, [
-        el("span", { class: "config-box-name" }, ["Editor"]),
-        el("span", { class: "config-box-meta" }, [editorOn ? "on" : "off"]),
-    ]);
-    // A docker project re-creates its container for the switch (its agents'
-    // sign-ins and settings are carried across); dind deploys the editor live.
-    const isDocker = !(enabled.supervisor && enabled.supervisor.box_harness);
-    const btn = el("button", { class: "btn btn-secondary" },
-                  [editorOn ? "Disable" : "Enable"]);
-    btn.onclick = () => mgmtEditorToggle(project.name, editorOn, isDocker);
-    row.appendChild(btn);
-    section.appendChild(row);
-    // Reader toggle (STAGE_READER) — dind-only (a docker box has no reader), so it
-    // is omitted there rather than offering a control the broker refuses. The reader
-    // deploys/removes LIVE on dind (no recreate), like the dind editor.
-    if (!isDocker) {
-        const readerOn = Object.prototype.hasOwnProperty.call(enabled, "reader");
-        const rrow = el("div", { class: "config-box-row" }, [
-            el("span", { class: "config-box-name" }, ["Reader"]),
-            el("span", { class: "config-box-meta" }, [readerOn ? "on" : "off"]),
+    if (enabled) {
+        const editorOn = Object.prototype.hasOwnProperty.call(enabled, "code-server");
+        const row = el("div", { class: "config-box-row" }, [
+            el("span", { class: "config-box-name" }, ["Editor"]),
+            el("span", { class: "config-box-meta" }, [editorOn ? "on" : "off"]),
         ]);
-        const rbtn = el("button", { class: "btn btn-secondary" },
-                       [readerOn ? "Disable" : "Enable"]);
-        rbtn.onclick = () => mgmtReaderToggle(project.name, readerOn);
-        rrow.appendChild(rbtn);
-        section.appendChild(rrow);
+        // A docker project re-creates its container for the switch (its agents'
+        // sign-ins and settings are carried across); dind deploys the editor live.
+        const isDocker = !(enabled.supervisor && enabled.supervisor.box_harness);
+        const btn = el("button", { class: "btn btn-secondary" },
+                      [editorOn ? "Disable" : "Enable"]);
+        btn.onclick = () => mgmtEditorToggle(project.name, editorOn, isDocker);
+        row.appendChild(btn);
+        section.appendChild(row);
+        // Reader toggle (STAGE_READER) — dind-only (a docker box has no reader), so it
+        // is omitted there rather than offering a control the broker refuses. The reader
+        // deploys/removes LIVE on dind (no recreate), like the dind editor.
+        if (!isDocker) {
+            const readerOn = Object.prototype.hasOwnProperty.call(enabled, "reader");
+            const rrow = el("div", { class: "config-box-row" }, [
+                el("span", { class: "config-box-name" }, ["Reader"]),
+                el("span", { class: "config-box-meta" }, [readerOn ? "on" : "off"]),
+            ]);
+            const rbtn = el("button", { class: "btn btn-secondary" },
+                           [readerOn ? "Disable" : "Enable"]);
+            rbtn.onclick = () => mgmtReaderToggle(project.name, readerOn);
+            rrow.appendChild(rbtn);
+            section.appendChild(rrow);
+        }
+    } else {
+        const nameRow = (name) => el("div", { class: "config-box-row" },
+                                     [el("span", { class: "config-box-name" }, [name])]);
+        const editorRow = nameRow("Editor");
+        section.appendChild(editorRow);
+        whenInnerDocker(agentsRead, () => editorRow.after(nameRow("Reader")));
+        section.appendChild(el("div", { class: "config-empty" },
+                               [openFirstText(stopped, "switch these on or off")]));
     }
     // RS's status bar (#524): a row for the project container and one per box
     // that runs an agent, from the panel's agents read (the Agents box shows
@@ -23747,12 +23759,19 @@ async function fillPassthroughList(view, table, warnEl) {
 // ⚙ Sharing: everything that shares folders with the project, in one bordered
 // box on every project (stopped ones and ones whose tabs never loaded too) —
 // the project's own folders, then, on a dind project with boxes, Box folders.
-// `enabled` is null in the window's short form (no tabs loaded), where only
-// the project's folders show.
+// `enabled` null (no tab list): on any project with inner Docker, Box folders
+// is a sentence saying what to do first.
 // `box` is the window's Sharing pane (makeProjectConfigBox).
-function appendSharingSection(box, project, enabled) {
+function appendSharingSection(box, project, enabled, stopped, agentsRead) {
     appendProjectFoldersSection(box, project);
     if (enabled) appendBoxFoldersSection(box, project, enabled);
+    else {
+        whenInnerDocker(agentsRead, () => box.appendChild(el("div", { class: "config-section" }, [
+            el("div", { class: "config-section-label" }, ["Box folders"]),
+            el("div", { class: "config-empty" },
+               [openFirstText(stopped, "change its boxes' folders")]),
+        ])));
+    }
 }
 
 // The ⚙ text for a saved folder change that waits for the next start. A dind
@@ -23985,9 +24004,10 @@ function appendBoxFoldersSection(box, project, enabled) {
     })();
 }
 
-function appendExportedPortsSection(box, project) {
+function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) {
     // `box` is the window's Ports pane; its tab is the heading (Detected apps
-    // follows in the same box, under its own sub-heading).
+    // follows in the same box, under its own sub-heading). `enabled` null (no
+    // tab list): the form has no box selector, and a line says how to get it.
     const section = el("div", { class: "config-section" });
     const listWrap = el("div", { class: "config-ports-list" });
     section.appendChild(listWrap);
@@ -24168,6 +24188,10 @@ function appendExportedPortsSection(box, project) {
     section.appendChild(el("div", { class: "config-box-row" }, [modeSel]));
     section.appendChild(pageRow);
     section.appendChild(ptForm);
+    if (!enabled) {
+        whenInnerDocker(agentsRead, () => ptForm.after(el("div", { class: "config-hint" },
+            [openFirstText(stopped, "give a port to one of its boxes")])));
+    }
     section.appendChild(el("div", { class: "config-hint" }, [
         boxSel
             ? "Web-page tabs relay one HTTP port (serve on 127.0.0.1 in the supervisor or the selected box) and appear as soon as the port is registered; pass-through claims add a launcher tab that opens the app in a new browser tab."
