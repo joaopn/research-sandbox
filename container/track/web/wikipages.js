@@ -328,13 +328,17 @@ var WPAGES = (function () {
   function minorItem(f) { return '<li>' + named(f) + NEEDS.level(f, 'raise', true) + '</li>'; }
 
   /* ---------- a finding ---------- */
-  /* how a check ended, in words, by its outcome (checks.py's: the referee's verdicts, the re-run's) */
+  /* how a check ended, in words, by its outcome (checks.py's: the referee's verdicts, the re-run's, the second reading's
+     of a referee's objection) */
   var ENDED = {
     supported: 'The referee read it against the files it rests on and found it supported.',
     overreaches: 'The referee read it against the files it rests on and found that it says more than they show.',
     unsupported: 'The referee read it against the files it rests on and found it unsupported.',
     ran: 'Its command ran again and ended without an error.',
-    failed: 'Its command ran again and ended with an error.'
+    failed: 'Its command ran again and ended with an error.',
+    agrees: "A second reader read the referee's objection against the files and agreed with it.",
+    reworded: "A second reader read the referee's objection against the files, agreed with it and gave the narrower claim in other wording.",
+    disagrees: "A second reader read the referee's objection against the files and disagreed with it."
   };
   var RERUN = 're-run';   // the kind of the check whose text is the end of what a command printed (checks.py)
   function checkHTML(c) {

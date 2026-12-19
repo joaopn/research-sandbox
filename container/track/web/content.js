@@ -467,10 +467,20 @@ var CONTENT = (function () {
     var w = DB.worker(id); if (w) return w.state === 'running' || w.state === 'waiting' ? w.state : '';
     var t = DB.type(id), st = DB.standing(id);
     if (t === 'finding') return st === 'being checked' ? 'checking' : st === 'checked' || st === 'objected' || st === 'withdrawn' ? st : '';
-    if (t === 'check') { var o = DB.data(id).outcome; return DB.state(id) === 'running' ? 'checking' : OBJECTS[o] ? 'objected' : o ? 'checked' : ''; }
+    if (t === 'check') {
+      var o = DB.data(id).outcome;
+      if (DB.state(id) === 'running') return 'checking';
+      if (DB.kind(id) === SECOND) return CONFIRMS[o] ? 'objected' : '';   // it disagrees: neither a pass nor an objection
+      return OBJECTS[o] ? 'objected' : o ? 'checked' : '';
+    }
     return '';
   }
   var OBJECTS = { overreaches: 1, unsupported: 1, failed: 1 };   // the outcomes of a check that object (checks.py)
+  /* The second reading of a referee's objection is a check of its own kind (checks.py SECOND_KIND); its outcomes are
+     not a verdict on the finding: agrees and reworded confirm the objection it read, disagrees reads the finding
+     otherwise, which settles nothing by itself. */
+  var SECOND = 'second reading';
+  var CONFIRMS = { agrees: 1, reworded: 1 };
   function standingHTML(id) {
     var st = DB.standing(id); if (!st) return '';
     return '<span class="st st-' + esc(st.replace(/ /g, '-')) + '">' + mark(markOf(id)) + esc(st) + '</span>';
@@ -703,7 +713,13 @@ var CONTENT = (function () {
   function badgeOf(id) {
     var p = DB.work(id); if (!p) return null;
     if (p.type === 'finding') return STANDING_BADGE[DB.standing(id)] || null;
-    if (p.type === 'check') { var o = (p.data || {}).outcome; return p.state === 'running' ? ['running', 'run', 'checking'] : !o ? ['no result', 'gone', ''] : OBJECTS[o] ? [o, 'obj', 'objected'] : [o, 'ok', 'checked']; }
+    if (p.type === 'check') {
+      var o = (p.data || {}).outcome;
+      if (p.state === 'running') return ['running', 'run', 'checking'];
+      if (!o) return ['no result', 'gone', ''];
+      if (p.kind === SECOND) return CONFIRMS[o] ? [o, 'obj', 'objected'] : [o, 'unk', ''];
+      return OBJECTS[o] ? [o, 'obj', 'objected'] : [o, 'ok', 'checked'];
+    }
     if (p.type === 'question' || p.type === 'decision' || p.type === 'scope') return [p.state, p.state === 'open' ? 'open' : 'done', ''];
     return [p.kind || p.type, 'done', ''];
   }
