@@ -33,3 +33,5 @@
 .cd-c.ctx{background:var(--panel);border-color:var(--line)}
 .cd-c.ctx>.cd-n .xna,.cd-r.ctx>.cd-rl .xna,.cd-s.ctx .cd-sn .xna{color:var(--mute);font-weight:500}
 .cd-c.ctx>.cd-h .xk,.cd-r.ctx>.cd-rl .xk{opacity:.7}
+/* the counts line wraps inside a card: a finding with a figure, two checks and a source has more words than a card is wide */
+.cdv .xs{white-space:normal}

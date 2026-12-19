@@ -42,3 +42,5 @@
 .bb-card.ctx{background:var(--panel);border-color:var(--line)}
 .bb-card.ctx .xna{color:var(--mute);font-weight:500}
 .bb-card.ctx .xk{opacity:.7}
+/* the counts line wraps inside a card, which has a fixed width */
+.bbv .xs{white-space:normal}

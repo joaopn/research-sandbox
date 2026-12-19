@@ -37,3 +37,5 @@
 /* an entry there as context only: quieter */
 .cc-e.ctx .xna{color:var(--mute);font-weight:500}
 .cc-e.ctx .xk{opacity:.7}
+/* the counts line wraps inside an entry, which has the column's width */
+.ccv .xs{white-space:normal}
