@@ -222,12 +222,25 @@
    height would leave no room for the caption and the link under it, so its white ground is never wider than itself. A
    long caption scrolls in a third of the window's height: the picture keeps the larger part, and the link stays in
    sight. What is not the picture, the caption, the link or the × lets a click through to the dimmed page, which closes
-   the box. The top padding is the ×'s row. */
+   the box. The top padding is the ×'s row. On a page with more than one figure (.steps) a round button stands at the middle
+   of each of the window's sides, in a margin of its own: 44 px, a fingertip's size, and 12 px on either side of it. On a
+   phone that margin would take a third of the picture's width: the buttons lie over the picture's edges instead, at its
+   own middle, dark under their white sign so that they read on a white figure, and a picture less high than a button
+   gets a button's height, so that they do not reach the caption. */
 .wkbig { position: relative; width: 100%; height: 100%; container-type: size; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px 16px 14px;
   background: rgba(12,13,15,.93); color: #d7dade; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Liberation Sans", Arial, sans-serif; color-scheme: dark; pointer-events: none; }
-.wkbig .pic { flex: 0 1 calc(100cqw / var(--r)); min-height: 0; width: 100%; container-type: size; display: grid; place-items: center; }
+.wkbig.steps { padding-left: 68px; padding-right: 68px; }
+.wkbig .pic { flex: 0 1 calc(100cqw / var(--r)); min-height: 0; width: 100%; }
+.wkbig .frame { width: 100%; height: 100%; container-type: size; display: grid; place-items: center; }
 .wkbig .pic img { display: block; width: min(100cqw, 100cqh * var(--r)); aspect-ratio: var(--r); background: #ffffff; cursor: zoom-out; }
-.wkbig .pic img, .wkbig .cap, .wkbig .from a, .wkbig .fx { pointer-events: auto; }
+.wkbig .pic img, .wkbig .cap, .wkbig .from a, .wkbig .fx, .wkbig .step { pointer-events: auto; }
+.wkbig .step { display: none; position: absolute; top: calc(50% - 22px); width: 44px; height: 44px; z-index: 1; }
+.wkbig.steps .step { display: block; }
+.wkbig .prev { left: 12px; }
+.wkbig .next { right: 12px; }
+.wkbig .step button { width: 100%; height: 100%; padding: 0; border: 0; border-radius: 50%; color: #ffffff; background: rgba(255,255,255,.12); }
+.wkbig .step button:hover { background: rgba(255,255,255,.26); }
+.wkbig .step svg { display: block; margin: auto; }
 .wkbig .under { flex: none; max-width: min(46em, 100%); overflow-wrap: anywhere; }
 .wkbig .cap { max-height: 33.3cqh; overflow: auto; margin-top: 10px; }
 .wkbig .from { margin-top: 6px; }
@@ -235,6 +248,13 @@
 .wkbig .fnum { color: #ffffff; }
 .wkbig .fx { color: #ffffff; font-size: 26px; }
 .wkbig :focus-visible { outline: 2px solid #8fb3ff; outline-offset: 1px; }
+@container page (max-width:640px) {
+  .wkbig.steps { padding-left: 16px; padding-right: 16px; }
+  .wkbig.steps .pic { position: relative; min-height: 44px; }
+  .wkbig .prev { left: 4px; }
+  .wkbig .next { right: 4px; }
+  .wkbig .step button, .wkbig .step button:hover { background: rgba(12,13,15,.66); }
+}
 /* a badge (a mark after a sentence, a state): a small pill, its colour by what it says */
 .wiki .bdg { display: inline-block; font: 400 11.5px/17px var(--wk-sans); white-space: nowrap; border-radius: 9px; padding: 0 7px; margin: 0 1px; vertical-align: 1px;
   color: var(--wk-quiet); background: var(--wk-rule2); text-decoration: none !important; }
