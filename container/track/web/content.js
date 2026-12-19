@@ -15,11 +15,14 @@
                                      image(handle, caption), asked first for a figure line (a report's body: reportBody),
                                      the HTML it gives or '' for the drawing every text gets
      figure(fileRow, ui, caption)    a figure at reading width with its caption (the one a text placing it wrote, else its
-                                     name and its own caption) and the mark the page numbers it by (finishPage); a click
-                                     opens the piece it belongs to. A file the record says is no image is named in one
+                                     name and its own caption) and the mark the page numbers it by (finishPage). On
+                                     the Wiki (ui.needs) a click expands it (expandable); elsewhere a click opens the
+                                     piece it belongs to. A file the record says is no image is named in one
                                      quiet line (on the live page with its download). On a saved page (ui.page) its
                                      image is a data address of the bytes in ui.figs ({<hash>: {media, b64}}); with
                                      ui.want instead (the saving's first pass) it notes the hash it needs and draws nothing
+     expandable(fileRow, img)        a figure's image on the Wiki: img (its HTML) in a button that expands it over the page
+                                     (wk-fig <file id>, wiki.js), with its card on pointing
      badge(id, ui)                   the small badge a mark draws: a finding's standing (checked, objected, being checked,
                                      not checked; minor for one not raised; withdrawn), a question's, a decision's or a
                                      package's state, a check's outcome, any other piece's kind; a link to its piece
@@ -686,7 +689,10 @@ var CONTENT = (function () {
       src = esc('data:' + b.media + ';base64,' + b.b64);
     } else src = SHELL.figureSrc(fr.blob_hash);
     var img = '<img src="' + src + '" alt="' + esc(name) + '"' + (page ? '' : ' loading="lazy"') + '>';
-    return '<figure class="fig">' + (page ? img : go(fr.id, ui, img, 'figl')) + '<figcaption>' + FNUM + said + '</figcaption></figure>';
+    return '<figure class="fig">' + (page ? img : ui && ui.needs ? expandable(fr, img) : go(fr.id, ui, img, 'figl')) + '<figcaption>' + FNUM + said + '</figcaption></figure>';
+  }
+  function expandable(fr, img) {
+    return '<button type="button" class="figl" data-a="wk-fig" data-x="' + esc(fr.id) + '" data-peek="' + esc(fr.id) + '" aria-label="' + esc('Expand the figure: ' + plain(fr.name)) + '">' + img + '</button>';
   }
   /* a badge: [word, class, mark] by a finding's standing, a check's outcome, a state; any other piece's kind */
   var STANDING_BADGE = { checked: ['checked', 'ok', 'checked'], objected: ['objected', 'obj', 'objected'], 'being checked': ['being checked', 'run', 'checking'],
@@ -751,7 +757,7 @@ var CONTENT = (function () {
     names: names, plain: plain, unhandle: unhandle, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
     sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS,
     go: go, placeOf: placeOf, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML,
-    reportBody: reportBody, editorPage: editorPage, lineWords: lineWords, keptFile: keptFile, fileLink: fileLink, figure: figure, badge: badge, finishPage: finishPage, IMAGE_TYPE: IMAGE_TYPE,
+    reportBody: reportBody, editorPage: editorPage, lineWords: lineWords, keptFile: keptFile, fileLink: fileLink, figure: figure, expandable: expandable, badge: badge, finishPage: finishPage, IMAGE_TYPE: IMAGE_TYPE,
     HANDLE: HANDLE, actions: actions, fieldWord: function (f) { return FIELDWORD[f] || String(f || '').replace(/_/g, ' '); }, VALUED: VALUED,
     optionsHTML: optionsHTML };
 })();

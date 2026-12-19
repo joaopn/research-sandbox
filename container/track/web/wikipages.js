@@ -14,7 +14,7 @@
    ui.needs). A report's page has "Save as a page" (wk-save <report>, PANE.save; an offline copy saves one too). Its
    actions: wk-more <window> (a long list shows more), wk-sec <section> (the contents list, a package's list of
    questions and a text's link to a section scroll to it; the address stays and nothing is drawn again), wk-save, and
-   the buttons' n-... (NEEDS.act).
+   the buttons' n-... (NEEDS.act). A click on a figure expands it over the page (CONTENT.expandable; wk-fig, wiki.js).
 
    A page is put together from the record's fields, in the mock's form: the title (title(id): a report's headline,
    any other piece's name), a line under it saying what the piece is and where it sits, the box of facts, the opening
@@ -702,7 +702,7 @@ var WPAGES = (function () {
       str(d.path) ? ['Path', '<code class="path">' + esc(plain(d.path)) + '</code>'] : null, ['Recorded by', who(DB.actor(id))], tagsRow(id)]);
     var img = '';
     if (p.blob_hash) img = mt && !IMAGE.test(mt) ? (p.kind === 'document' ? '<p class="kfile">' + C.fileLink(p) + '</p>' : lack('A file of type ' + mt + ', not an image: it is not shown here.')) :
-      '<figure class="fig"><img src="' + SHELL.figureSrc(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy"></figure>';
+      '<figure class="fig">' + C.expandable(p, '<img src="' + SHELL.figureSrc(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy">') + '</figure>';
     var sh = only(DB.sources(id, 'shows'));
     return assemble(id, subline('File' + where(id)) + opening(d.caption) + img, box, [sec(cap(DB.readsBack('shows')), sh.length ? list(win, 'shows', byTime(sh), function (x) { return DB.type(x) === 'finding' ? ' ' + badge(x) : ''; }) : '')]);
   }

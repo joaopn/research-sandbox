@@ -211,12 +211,30 @@
 .wiki ul.upd .ut { color: var(--wk-quiet); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 /* a figure at reading width (the reading column's 46em, or less), its caption numbered under it; a table's caption */
 .wiki .fig { margin: 10px 0 16px; max-width: 46em; }
-.wiki .fig a.figl { display: block; }
+.wiki .fig .figl { display: block; width: 100%; border: 0; border-radius: 0; padding: 0; cursor: zoom-in; }
 .wiki .fig img { display: block; width: 100%; height: auto; border: 1px solid var(--wk-rule); border-radius: 2px; background: #ffffff; }
 .wiki .fig figcaption { font-size: 13px; line-height: 1.45; color: var(--wk-quiet); margin-top: 5px; }
 .wiki .fnum, .wiki .tnum { color: var(--wk-ink); }
 .wiki .md.tcap { font-size: 13px; line-height: 1.45; color: var(--wk-quiet); margin: -4px 0 14px; max-width: 46em; }
 .wiki .nofig { color: var(--wk-quiet); font-style: italic; max-width: 46em; }
+/* a figure expanded over the page (wiki.js), in the shell's box, outside .wiki: dark in light and dark mode alike, over
+   the whole window. The picture's proportions are --r (width by height): it takes the window's width, or less when its
+   height would leave no room for the caption and the link under it, so its white ground is never wider than itself. A
+   long caption scrolls in a third of the window's height: the picture keeps the larger part, and the link stays in
+   sight. What is not the picture, the caption, the link or the × lets a click through to the dimmed page, which closes
+   the box. The top padding is the ×'s row. */
+.wkbig { position: relative; width: 100%; height: 100%; container-type: size; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px 16px 14px;
+  background: rgba(12,13,15,.93); color: #d7dade; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Liberation Sans", Arial, sans-serif; color-scheme: dark; pointer-events: none; }
+.wkbig .pic { flex: 0 1 calc(100cqw / var(--r)); min-height: 0; width: 100%; container-type: size; display: grid; place-items: center; }
+.wkbig .pic img { display: block; width: min(100cqw, 100cqh * var(--r)); aspect-ratio: var(--r); background: #ffffff; cursor: zoom-out; }
+.wkbig .pic img, .wkbig .cap, .wkbig .from a, .wkbig .fx { pointer-events: auto; }
+.wkbig .under { flex: none; max-width: min(46em, 100%); overflow-wrap: anywhere; }
+.wkbig .cap { max-height: 33.3cqh; overflow: auto; margin-top: 10px; }
+.wkbig .from { margin-top: 6px; }
+.wkbig a, .wkbig a.ref { color: #8fb3ff; background: none; border: 0; padding: 0; }
+.wkbig .fnum { color: #ffffff; }
+.wkbig .fx { color: #ffffff; font-size: 26px; }
+.wkbig :focus-visible { outline: 2px solid #8fb3ff; outline-offset: 1px; }
 /* a badge (a mark after a sentence, a state): a small pill, its colour by what it says */
 .wiki .bdg { display: inline-block; font: 400 11.5px/17px var(--wk-sans); white-space: nowrap; border-radius: 9px; padding: 0 7px; margin: 0 1px; vertical-align: 1px;
   color: var(--wk-quiet); background: var(--wk-rule2); text-decoration: none !important; }

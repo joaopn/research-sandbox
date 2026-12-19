@@ -58,6 +58,12 @@
    A line of changes (Recent changes, the main page) is the mock's: the time, the piece (its name, a link to its
    article, and what it is), then who and what was done (CONTENT.actionHTML, the name not said again).
 
+   A click on a figure (wk-fig <file>) expands it over the darkened page, in the shell's box (draw's box): the picture as
+   large as the window allows (wiki.css), its caption as the page shows it and a link to the page of the piece it belongs
+   to (CONTENT.placeOf), left out on that page. The box's HTML is made once, at the click (BIG), so that a draw leaves it
+   as it is. A click outside the figure or on it, its × and Escape close it, and the figure clicked has the focus again;
+   a change of the address closes it too, and a link of the caption to a section of the page. While it is open Tab stays in it.
+
    It is where a piece is read and where the buttons that act on it are (WPAGES: Raise, Lower, Choose, Close, Drop,
    Save as a page); besides those, the search box's and the windows' ("Show more", "Show earlier changes", "Show more
    results") and what opens a part of a page ("Source report", "Show what"). Its actions: wk-more <window>, wk-sec
@@ -76,6 +82,7 @@ var WIKI = (function () {
   var WINS = {}, STEPS = {}, ADDR = '', PIECE = '';   // the windows' sizes and steps, by page and list; the address and the piece last drawn
   var OPEN = {}, BACK = null, OPENED = '';   // what is open on the page drawn ({part: true}); what Back hands back for the next draw; the part whose button was pressed
   var BOX = 'wksin', Q = '', REFOCUS = null;   // the search box's id; its words; its focus and selection when a draw replaces it
+  var BIG = null, SHUT = null;   // the figure expanded ({html, x, n}: the box, the figure's file, which of that file's figures on the page it is); the one just closed, which gets the focus (after)
   /* The latest changes on the main page: the mock's value, a column beside the packages about one screen high. */
   var MAIN_CHANGES = 8;
   /* The most search results drawn before "Show more results", and how many more it adds: the mock's value. A result
@@ -371,25 +378,48 @@ var WIKI = (function () {
     ADDR = route.address;   // before the page is put together: what is open on it is this address's
     var p = page(route), a = typeof document !== 'undefined' ? document.activeElement : null;
     if (arrived && p.special === 'search') Q = p.q;   // arrived at a search page: the box holds its words
-    REFOCUS = a && a.id === BOX ? { s: a.selectionStart, e: a.selectionEnd } : null;   // the box is drawn again: it keeps the focus (after)
+    REFOCUS = !BIG && a && a.id === BOX ? { s: a.selectionStart, e: a.selectionEnd } : null;   // the box is drawn again: it keeps the focus (after)
     PIECE = p.id || '';
-    return { main: frame(p), side: side(p), steps: [{ label: 'Wiki', href: '#wiki' }].concat(p.steps || []) };
+    return { main: frame(p), side: side(p), steps: [{ label: 'Wiki', href: '#wiki' }].concat(p.steps || []), box: BIG ? BIG.html : '' };
   }
-  function act(a, x) {
+  /* a figure expanded: el, its button on the page. Its proportions are the drawn image's (an SVG may have no size of its
+     own), without its border; one that has no size yet (not loaded) is not expanded. */
+  function figuresOf(x) { return Array.prototype.slice.call(document.querySelectorAll('.wiki .figl[data-x="' + x + '"]')); }
+  function expand(x, el) {
+    var fr = DB.work(x), img = el.querySelector('img'), cap = el.parentNode.querySelector('figcaption'), b = img.getBoundingClientRect();
+    var w = b.width - (img.offsetWidth - img.clientWidth), h = b.height - (img.offsetHeight - img.clientHeight);
+    if (!fr || !(w > 0 && h > 0)) return false;
+    var to = C.placeOf(x), own = to && to !== ADDR ? to.split('/')[1] : '', name = esc(plain(fr.name));
+    BIG = { x: x, n: figuresOf(x).indexOf(el), html: '<div class="wkbig" role="dialog" aria-modal="true" aria-label="' + name + '">' +
+      '<button type="button" class="fx" data-a="closebox" aria-label="Close">×</button>' +
+      '<div class="pic" style="--r:' + w / h + '"><img src="' + SHELL.figureSrc(fr.blob_hash) + '" alt="' + name + '" data-a="closebox"></div>' +
+      '<div class="under">' + (cap ? '<div class="cap" tabindex="0">' + cap.innerHTML + '</div>' : '') +
+      (own ? '<div class="from">' + link(own, 'From: ' + esc(plain(DB.name(own)))) + '</div>' : '') + '</div></div>' };
+    return true;
+  }
+  function act(a, x, el) {
     if (a.slice(0, 2) === 'n-') return NEEDS.act(a, x);   // a button on a page: Raise, Lower, Choose, Close, Drop
     if (a === 'wk-save') { PANE.save(x); return false; }   // the page is handed to the download when its figures are read
     if (a === 'wk-open') { OPEN[x] = !OPEN[x]; OPENED = x; return true; }   // a part of the page opened or closed: drawn again, in place
+    if (a === 'wk-fig') return expand(x, el);
+    if (a === 'closebox' || a === 'esc') { if (!BIG) return false; SHUT = BIG; BIG = null; return true; }
     if (a === 'wk-more') { var k = ADDR + '|' + x, st = STEPS[k] || WPAGES.LIST_WIN; WINS[k] = (WINS[k] || st) + st; return true; }
     if (a === 'wk-sec') {   // the contents list: the view area scrolls to the section; nothing is drawn again
       var el = /^wk[sh][0-9-]+$/.test(x) && typeof document !== 'undefined' ? document.getElementById(x) : null;
       if (el && el.scrollIntoView) el.scrollIntoView();
-      return false;
+      var big = BIG; BIG = null;   // such a link in an expanded figure's caption closes it, so that the section is seen
+      return !!big;
     }
     return false;
   }
-  /* after the Wiki's draw: the search box that had the focus has it again, with its selection; so has the line of why */
+  /* after the Wiki's draw: the search box that had the focus has it again, with its selection; so has the line of why;
+     an expanded figure's box holds the focus (its ×), and the figure it was expanded from has it once it is closed */
   function after() {
     NEEDS.after();
+    var f = SHUT, box = document.querySelector ? document.querySelector('.wkbig') : null; SHUT = null;
+    if (box && !box.contains(document.activeElement)) box.querySelector('.fx').focus();
+    var fb = f ? figuresOf(f.x)[f.n] || figuresOf(f.x)[0] : null;
+    if (fb) fb.focus({ preventScroll: true });
     var o = OPENED; OPENED = '';
     var ob = o && document.querySelector ? document.querySelector('.wiki [data-a="wk-open"][data-x="' + o + '"]') : null;
     if (ob && document.activeElement !== ob) ob.focus({ preventScroll: true });   // the button pressed, drawn again, keeps the focus
@@ -399,6 +429,16 @@ var WIKI = (function () {
     el.focus({ preventScroll: true });
     try { el.setSelectionRange(r.s, r.e); } catch (e) { /* a box that holds no selection keeps its caret at the end */ }
   }
+  /* while a figure is expanded: Tab goes round inside its box, and a change of the address closes it (heard before the
+     shell draws the new address) */
+  function tabbed(ev) {
+    var box = BIG && ev.key === 'Tab' ? document.querySelector('.wkbig') : null; if (!box) return;
+    var els = Array.prototype.slice.call(box.querySelectorAll('button, a[href], [tabindex]')), i = els.indexOf(document.activeElement);
+    ev.preventDefault();
+    els[(i + (ev.shiftKey ? -1 : 1) + els.length) % els.length].focus();
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('keydown', tabbed);
+  if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('hashchange', function () { BIG = null; }, true);
   /* what is typed in the search box is kept (nothing is drawn, nothing navigates); listened to once, on the document */
   function listenBox() { document.addEventListener('input', function (ev) { if (ev.target && ev.target.id === BOX) Q = String(ev.target.value || ''); }); }
   if (typeof document !== 'undefined' && document.addEventListener) listenBox();
