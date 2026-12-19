@@ -204,7 +204,7 @@ if __name__ == "__main__":
 
 ## ◾ Egress modes
 
-Set per-project at `project create` (or in the create form), and fixed for the project's life. The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
+Set per-project at `project create` (or in the create form). It can be changed later from the project's ⚙ window (Project tab, Egress), and the change takes effect at once. The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
 
 | Mode | What's allowed |
 |---|---|

@@ -28,7 +28,7 @@
       <text x="200" y="148">Sandbox box (runc)</text></g>
   </a>
   <a href="#components">
-    <g class="node"><title>The project's egress filter — locked by default (80/443/53 + ICMP, RFC1918 blocked). The real confinement.</title>
+    <g class="node"><title>The project's egress filter — locked by default (80/443, DNS to the configured resolvers only, no ICMP; private and tailnet addresses blocked). The real confinement.</title>
       <rect x="120" y="250" width="160" height="44" rx="8"/>
       <text x="200" y="272">rs-router</text></g>
   </a>
