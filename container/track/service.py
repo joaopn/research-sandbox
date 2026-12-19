@@ -804,12 +804,18 @@ AMENDING_VERBS = (AMENDED, RESTORED, RERUN_GIVEN)
 FIGURE_RELATION = 'shows'
 SUPERSEDED = 'superseded: the finding was raised again, and the checks of that raise count'
 RESTARTED = 'the tracking service was restarted'
+# The note of the amendment by which a second reading's confirmed claim replaces a finding's statement.
+REPLACED_AGREES = ("A second reading agreed with the referee that the finding said more than the files show, so its "
+                   "statement was replaced with the referee's narrower claim.")
+REPLACED_REWORDED = ("A second reading agreed with the referee that the finding said more than the files show, so its "
+                     "statement was replaced with the narrower claim in the second reader's wording.")
 MARK_FIELDS = ('mark', 'mark_reason')      # a finding's mark and its line of reason, as update_mark keeps them
 
 
 def finding_checks(store, finding_id):
-    """Each check of a finding as `checks.mark` takes it: kind, state, outcome, body, its run's exit status, and the
-    numbers of the events that recorded it and that gave it its state last."""
+    """Each check of a finding as `checks.mark` takes it: kind, state, outcome, body, its run's exit status, the
+    numbers of the events that recorded it and that gave it its state last, and for a second reading the referee's
+    check it reads (`reads`, from its run's row)."""
     out = []
     for r in store.relations(finding_id):
         if r['direction'] != 'in' or r['relation'] != 'checks':
@@ -819,14 +825,15 @@ def finding_checks(store, finding_id):
         run = next(iter(store.runs(checks.RUN_KINDS, check=c['id'])), None)
         out.append({'id': c['id'], 'kind': c['kind'], 'state': c['state'], 'outcome': c['data'].get('outcome'),
                     'body': c['data'].get('body', ''), 'status': run['data'].get('status') if run else None,
-                    'started': int(c['handle'][1:]), 'ended': states[-1] if states else None})
+                    'started': int(c['handle'][1:]), 'ended': states[-1] if states else None,
+                    'reads': run['data'].get('reads') if run else None})
     return out
 
 
-def finding_mark(store, finding_id):
-    """The finding's mark and its line of reason now (`checks.mark` over its checks and its amendments). An amendment
-    is a version whose value differs from the one before: the same command or text given again amends nothing."""
-    found = finding_checks(store, finding_id)
+def finding_amendments(store, finding_id, found):
+    """The numbers of the events that amend a finding, for its mark, given its checks (`found`, `finding_checks`). An
+    amendment is a version whose value differs from the one before: the same command or text given again amends
+    nothing."""
     first = min((c['started'] for c in found), default=None)
     amendments = []
     for e in store.history(finding_id):
@@ -835,7 +842,13 @@ def finding_mark(store, finding_id):
         elif (e['verb'] in (LINKED, UNLINKED) and e['field'] == FIGURE_RELATION and first is not None
               and e['number'] > first):
             amendments.append(e['number'])
-    return checks.mark(found, amendments)
+    return amendments
+
+
+def finding_mark(store, finding_id):
+    """The finding's mark and its line of reason now (`checks.mark` over its checks and its amendments)."""
+    found = finding_checks(store, finding_id)
+    return checks.mark(found, finding_amendments(store, finding_id, found))
 
 
 def update_mark(store, actor_id, finding_id, report=True):
@@ -3318,6 +3331,11 @@ class Checker:
     store's lock and written in one transaction (`_record`); a result for a check that is no longer running
     (superseded, or the service is ending) is dropped. The store's lock is never held while a check runs, while its
     result is read, or while a process is ended.
+
+    A referee's objection gets a second reading (checks.py), recorded in the transaction of the objection and started
+    after it as a check is, and waited for and recorded the same way; a narrower claim it confirms replaces the
+    finding's statement in the transaction of its outcome, and the finding's checks are recorded again then, marked as
+    following the replaced text (their runs' `replaced`), so that a referee's objection to it gets no second reading.
     """
 
     def __init__(self, service):
@@ -3332,16 +3350,32 @@ class Checker:
     # ---------------------------------------------------------- inside a raise's transaction
 
     def raised(self, ctx, finding_id):
-        """Record the checks of a raise, inside its transaction: the checks of the finding still running become "no
-        result" (superseded) and their runs `done`; each check of the list gets its row (running), its `checks` link
-        and its run's worker row (mode job, launched by the caller). Returns what starts them once the transaction is
-        kept: their runs ended by their groups, then each started."""
+        """Record the checks of a raise, inside its transaction (`record_checks`, by the caller, its runs launched by
+        the caller), under the runtime of the session that raises, else of the session that recorded the finding.
+        Returns what starts them once the transaction is kept."""
+        s = self.store
+        if ctx.session is not None:
+            runtime = ctx.session['runtime']
+        else:
+            maker = s.worker(s.piece(finding_id)['made_by'])
+            if maker['mode'] == 'subagent':
+                maker = s.worker(maker['parent_id'])
+            runtime = maker['runtime'] if maker['mode'] == 'session' else None
+        return self.record_checks(ctx.me, ctx.me, finding_id, runtime)
+
+    def record_checks(self, actor_id, launcher_id, finding_id, runtime, replaced=False):
+        """Record a finding's checks, inside the caller's transaction, by `actor_id`: the checks of the finding still
+        running (a second reading too) become "no result" (superseded) and their runs `done`; each check of the list
+        gets its row (running), its `checks` link and its run's worker row (mode job, launched by `launcher_id`, under
+        `runtime`). `replaced`: the checks follow a text the service replaced, which their runs' rows say (`replaced`),
+        so that a referee's objection then gets no second reading. Returns what starts them once the transaction is
+        kept: the ended runs ended by their groups, then each check started."""
         s = self.store
         ended = []
         for c in finding_checks(s, finding_id):
             if c['state'] == checks.RUNNING:
-                s.edit(ctx.me, c['id'], 'body', SUPERSEDED, verb=CHECKED)
-                s.edit(ctx.me, c['id'], 'state', checks.NO_RESULT, verb=CHECKED)
+                s.edit(actor_id, c['id'], 'body', SUPERSEDED, verb=CHECKED)
+                s.edit(actor_id, c['id'], 'state', checks.NO_RESULT, verb=CHECKED)
                 for run in s.runs(checks.RUN_KINDS, state=RUNNING):
                     if run['data'].get('check') == c['id']:
                         s.update_worker(run['id'], state=DONE, ended=True)
@@ -3352,22 +3386,17 @@ class Checker:
         sources = source_files(s, finding_id)
         text = finding_text(s, p, [name for _, name in figures], {sid: name for _, name, sid in sources},
                             {fid: name for _, name, fid in attached})
-        if ctx.session is not None:
-            runtime = ctx.session['runtime']
-        else:
-            maker = s.worker(p['made_by'])
-            if maker['mode'] == 'subagent':
-                maker = s.worker(maker['parent_id'])
-            runtime = maker['runtime'] if maker['mode'] == 'session' else None
         jobs = []
         for entry in checks.CHECKS:
             s.define_kind(entry.runner, 'worker', entry.runner_words)
-            cid, _ = s.record(ctx.me, 'check', entry.kind, '%s of "%s"' % (entry.kind, p['name']), state=checks.RUNNING,
-                              scope_id=p['scope_id'])
-            s.link(ctx.me, cid, 'checks', finding_id)
+            cid, _ = s.record(actor_id, 'check', entry.kind, '%s of "%s"' % (entry.kind, p['name']),
+                              state=checks.RUNNING, scope_id=p['scope_id'])
+            s.link(actor_id, cid, 'checks', finding_id)
             data = {'check': cid, 'finding': finding_id, 'kind': entry.kind, 'runtime': runtime,
                     'folder': str(self.folder / cid)}
-            rid = s.add_run(ctx.me, p['scope_id'], entry.runner, entry.runner_name, data)
+            if replaced:
+                data['replaced'] = True
+            rid = s.add_run(launcher_id, p['scope_id'], entry.runner, entry.runner_name, data)
             jobs.append(dict(data, run=rid, rerun=p['data']['rerun'], text=text,
                              files=figures + [(digest, name) for digest, name, _ in attached + sources]))
         return lambda: self._queue.put((ended, jobs))
@@ -3429,15 +3458,25 @@ class Checker:
     def _begin(self, job, started):
         if not self._write(lambda: self.store.piece(job['check'])['state'] == checks.RUNNING):
             return
-        entry, folder = checks.BY_KIND[job['kind']], Path(job['folder'])
+        entry, folder = checks.ENTRIES[job['kind']], Path(job['folder'])
+        if job['kind'] == checks.SECOND_KIND:
+            # What the referee was given, as its folder holds it, and the referee's whole answer.
+            try:
+                given = checks.referee_given(job['objected'])
+            except checks.NoResult as e:
+                return self._record(job, e)
+            given.append((checks.OBJECTION_FILE, job['objection'].encode()))
+        else:
+            given = [(checks.FINDING_FILE, job['text'].encode())]
         try:
             self.folder.mkdir(exist_ok=True)
             folder.mkdir()
-            self._new_file(folder / checks.FINDING_FILE, job['text'].encode())
+            for name, content in given:
+                self._new_file(folder / name, content)
             if entry.task:
                 task = Path(__file__).with_name(entry.task).read_text().replace('{folder}', str(folder))
-                self._new_file(folder / checks.TASK_FILE, task.encode())
-            for digest, name in job['files']:     # the figures, the attached files, the sources' files
+                self._new_file(folder / entry.task, task.encode())
+            for digest, name in job.get('files', ()):     # the figures, the attached files, the sources' files
                 found = self._write(lambda: self.store.figure(digest))
                 if found is not None:
                     packing, content, _media = found
@@ -3484,7 +3523,7 @@ class Checker:
             status = checks.read_exit(job['folder'])
             if status is None:
                 raise checks.NoResult('it ended without an exit status: its process group was ended')
-            result = checks.BY_KIND[job['kind']].read(job, status)
+            result = checks.ENTRIES[job['kind']].read(job, status)
         except checks.NoResult as e:
             result = e
         except Exception as e:
@@ -3493,9 +3532,11 @@ class Checker:
         self._record(job, result, status)
 
     def _record(self, job, result, status=None):
-        """The outcome of a check, in one transaction: the check's outcome, text and state (`done`, or `no result`), the
-        run's row `done` with its exit status, and the finding's mark, each written by the run's own worker row. A
-        check that is no longer running is left as it is."""
+        """The outcome of a check or of a second reading, in one transaction: its outcome, text and state (`done`, or
+        `no result`), the run's row `done` with its exit status, what follows from it (a referee's objection: its
+        second reading, `_second`; a second reading: the claim it confirmed applied, `_apply`), and the finding's mark,
+        each written by the run's own worker row. What follows is started once the transaction is kept, then the
+        session that raised the finding is told. A check that is no longer running is left as it is."""
         s = self.store
 
         def write():
@@ -3511,14 +3552,87 @@ class Checker:
                 s.edit(run['id'], job['check'], 'body', text, verb=CHECKED)
                 s.edit(run['id'], job['check'], 'state', checks.DONE, verb=CHECKED)
             s.update_worker(run['id'], state=DONE, ended=True, data={'status': status} if status is not None else None)
+            follows = (self._apply(job, run, result) if job['kind'] == checks.SECOND_KIND
+                       else self._second(job, run, result))
             update_mark(s, run['id'], job['finding'])
             raiser = s.worker(run['parent_id'])
             if raiser['mode'] == 'subagent':
                 raiser = s.worker(raiser['parent_id'])     # a helper's raise: its session waits for it
-            return raiser, s.latest_event()
+            return raiser, s.latest_event(), follows
         told = self._write(write)
         if told is not None:
-            self.service.check_ended(*told)
+            raiser, event_number, follows = told
+            if follows is not None:
+                follows()
+            self.service.check_ended(raiser, event_number)
+
+    def _open(self, p):
+        """Whether a finding is still one whose objection the service reads again or acts on: major, not withdrawn."""
+        return p['data'].get('level') == MAJOR and p['state'] != FINDING_WITHDRAWN
+
+    def _second(self, job, run, result):
+        """Inside `_record`'s transaction, after a check's outcome: when it is a referee's objection to a finding still
+        major and not withdrawn, and the check does not follow a text the service replaced, record its second reading
+        (its row, running, and its `checks` link, by the worker row that launched the referee's run, as a raise records
+        a check's; its run's worker row, launched by that same row, its data naming the referee's check it `reads` and
+        that check's `verdict`).
+        Returns what starts it once the transaction is kept, or None."""
+        s = self.store
+        if (isinstance(result, checks.NoResult) or job['kind'] != checks.REFEREE_KIND
+                or result[0] not in checks.BY_KIND[checks.REFEREE_KIND].objections or job.get('replaced')):
+            return None
+        p = s.piece(job['finding'])
+        if not self._open(p):
+            return None
+        s.define_kind(checks.SECOND_RUNNER, 'worker', checks.SECOND_WORDS)
+        sid, _ = s.record(run['parent_id'], 'check', checks.SECOND_KIND, '%s of "%s"' % (checks.SECOND_KIND, p['name']),
+                          state=checks.RUNNING, scope_id=p['scope_id'])
+        s.link(run['parent_id'], sid, 'checks', p['id'])
+        data = {'check': sid, 'finding': p['id'], 'kind': checks.SECOND_KIND, 'runtime': job['runtime'],
+                'folder': str(self.folder / sid), 'reads': job['check'], 'verdict': result[0]}
+        rid = s.add_run(run['parent_id'], p['scope_id'], checks.SECOND_RUNNER, checks.SECOND_NAME, data)
+        second = dict(data, run=rid, objected=job['folder'], objection=result[1])
+        return lambda: self._queue.put(([], [second]))
+
+    def _apply(self, job, run, result):
+        """Inside `_record`'s transaction, after a second reading's outcome: the claim it confirmed replaces the
+        finding's statement when the referee's verdict was overreaches, the second reading agrees (the referee's
+        narrower claim) or rewords it (its own claim), the finding is still major and not withdrawn, it was not amended
+        since the referee's result, and the referee's check is still the one its objection rests on. The statement is
+        amended by the second reader's run, as `amend` does, and with it the name of a finding that was named by its
+        statement, with a dated line in every report that includes the finding; then the finding's checks are recorded again as a raise records them, by and launched by the worker row
+        that launched the referee's run, marked as following a replaced text. Returns what starts them once the transaction is kept, or None (nothing
+        replaced: the finding stays objected)."""
+        s = self.store
+        if isinstance(result, checks.NoResult) or result[0] not in ('agrees', 'reworded'):
+            return None
+        referee = s.piece(job['reads'])
+        if referee['data'].get('outcome') != 'overreaches':
+            return None
+        p = s.piece(job['finding'])
+        if not self._open(p):
+            return None
+        found = finding_checks(s, p['id'])
+        amendments = finding_amendments(s, p['id'], found)
+        read = next((c for c in found if c['id'] == job['reads']), None)
+        if read is None or any(a > read['ended'] for a in amendments):
+            return None
+        standing = checks.standing_checks(found, amendments).get(checks.REFEREE_KIND)
+        if standing is None or standing['id'] != job['reads']:
+            return None
+        if result[0] == 'agrees':
+            claim, note = checks.parse_verdict(referee['data'].get('body', '')).get('narrower'), REPLACED_AGREES
+        else:
+            claim, note = checks.parse_review(result[1], 'overreaches').get('claim'), REPLACED_REWORDED
+        if not claim:
+            return None
+        s.edit(run['id'], p['id'], 'statement', claim, verb=AMENDED, note=note)
+        if p['name'] == p['data'].get('statement', '').split('\n')[0]:
+            # A finding recorded without a name is named by its statement: its name would go on stating the text that
+            # was replaced, on every page and in every line that names the finding. A name that was given stays.
+            s.edit(run['id'], p['id'], 'name', claim.split('\n')[0], verb=AMENDED, note=note)
+        report_lines(s, run['id'], p['id'], 'had its statement amended')
+        return self.record_checks(run['parent_id'], run['parent_id'], p['id'], job['runtime'], replaced=True)
 
     # ---------------------------------------------------------- the service's start and end
 

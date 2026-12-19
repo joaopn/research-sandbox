@@ -39,7 +39,7 @@ CREATE TABLE vocabulary (
 );
 
 -- Everything that is content: the project and its packages, questions, findings, reports, decisions,
--- checks (what a referee or a re-run concluded), journal notes, sources, definitions, files, tags.
+-- checks (what a referee, a re-run or a second reading concluded), journal notes, sources, definitions, files, tags.
 -- What `data` must hold for each type is in that type's `vocabulary` row; the store checks every write against it.
 CREATE TABLE work (
   id          TEXT PRIMARY KEY,
@@ -222,7 +222,7 @@ INSERT INTO vocabulary (word, type, fields, description) VALUES
  ('check', 'type', '{"main": "body", "fields": {
      "outcome": {"json": "text", "required": true, "optional_in": ["running", "no result"]},
      "body": {"json": "text", "amend": true}}}',
-  'what a referee or a re-run concluded about a finding'),
+  'what a referee, a re-run or a second reading of a referee''s objection concluded about a finding'),
  ('note', 'type', '{"main": "body", "fields": {
      "body": {"json": "text", "amend": true}}}',
   'the working record'),
@@ -249,6 +249,7 @@ INSERT INTO vocabulary (word, type, description) VALUES
  ('decision', 'decision', ''),
  ('referee reading', 'check', 'a referee read the finding and its evidence'),
  ('re-run', 'check', 'the finding''s command was run again'),
+ ('second reading', 'check', 'a second reader read a referee''s objection to the finding against the files'),
  ('note', 'note', ''),
  ('editor''s flag', 'note', 'what the editor found missing, unclear or contradictory for a reader of the pages, on the Discussion of the report it wrote them from'),
  ('reply', 'note', 'a session''s reply to an editor''s flag, on the report''s Discussion'),

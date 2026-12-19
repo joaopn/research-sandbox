@@ -5,6 +5,7 @@ Raising a finding starts every check of `CHECKS` on it. A check is one entry of 
 record (a word of the vocabulary under the type `check`), the kind and name of the worker row of its run, the task
 text it is given (a file of this folder, or none), how its command line is made under each runtime, how its result
 is read from its folder, and which of its conclusions are objections. A new check is a new entry and its text.
+Beside the list, the second reading of a referee's objection runs as a check does (its own section below).
 
 Each check runs as a process that leads a session and process group of its own, started through `WRAPPER`, in the
 workspace's top folder, with the service's environment minus the variables that name a session plus the marker
@@ -308,12 +309,19 @@ def first_finding(findings):
     return single_line(m.group(1) if m else text)
 
 
-def start_referee(job):
-    """The referee's command line for the job, or NoResult: no runtime to run it under, no model recorded."""
+def _reading_argv(job, task, system):
+    """The command line of a reading run that is given the task file `task` of its folder and the system prompt
+    `system`, under the job's runtime with the referee's model, or NoResult: no runtime to run it under, no model
+    recorded."""
     if job['runtime'] not in ('claude', 'pi'):
         raise NoResult("no session's runtime to run it under (the user recorded the finding and raised it)")
-    prompt = REFEREE_PROMPT % (Path(job['folder']) / TASK_FILE)
-    return referee_argv(job['runtime'], prompt, referee_model(job['record'], job['runtime'])), False
+    prompt = REFEREE_PROMPT % (Path(job['folder']) / task)
+    return referee_argv(job['runtime'], prompt, referee_model(job['record'], job['runtime']), system=system), False
+
+
+def start_referee(job):
+    """The referee's command line for the job, or NoResult: no runtime to run it under, no model recorded."""
+    return _reading_argv(job, TASK_FILE, REFEREE_SYSTEM)
 
 
 def read_answer(runtime, folder, status, who):
@@ -339,11 +347,14 @@ def read_referee(job, status):
     return result['verdict'], answer
 
 
-def referee_reason(outcome, body, status):
+def referee_reason(outcome, body, status, second=''):
+    """The mark's line for the referee's objection; `second`: what a second reading of it is or concluded, in a few
+    words, put before the narrower claim or the first finding so that the line's cut never takes it."""
     result = parse_verdict(body)
+    second = ' (%s)' % second if second else ''
     if outcome == 'overreaches':
-        return 'the referee found it overreaches; the narrower claim: %s' % result.get('narrower', '')
-    return 'the referee found it unsupported: %s' % first_finding(result.get('findings', ''))
+        return 'the referee found it overreaches%s; the narrower claim: %s' % (second, result.get('narrower', ''))
+    return 'the referee found it unsupported%s: %s' % (second, first_finding(result.get('findings', '')))
 
 # ------------------------------------------------------------------ the re-run
 
@@ -366,8 +377,111 @@ def read_rerun(job, status):
     return ('ran' if status == 0 else 'failed'), tail
 
 
-def rerun_reason(outcome, body, status):
+def rerun_reason(outcome, body, status, second=''):
     return 'the re-run ended with an error (exit %s)' % status
+
+# ------------------------------------------------------------------ the second reading
+#
+# Every objection of the referee to a major finding gets a second reading: another run that only reads, started as the
+# referee's is (its command line, its model, the runtime of the session that raised the finding), with another task
+# (SECOND_TASK): it checks the referee's findings where they point, looks for what the referee missed, and for an
+# overreaches verdict checks the narrower claim. Its folder holds what the referee was given (FINDING_FILE, the
+# figures', the attached and the sources' files) and the referee's whole answer (OBJECTION_FILE). It is not an entry of
+# `CHECKS`: a raise does not start it, the referee's objection does (service.py, `Checker`), and it never counts for a
+# finding's mark by itself; the mark's line of reason says what it is or concluded. A confirmed narrower claim is
+# applied by the service itself.
+
+REFEREE_KIND = 'referee reading'            # the referee's check kind: the one whose objections get a second reading
+SECOND_KIND = 'second reading'              # the kind of its row in the record
+SECOND_RUNNER = 'second reader'             # the worker kind of its run
+SECOND_NAME = 'the second reader'           # its run's worker row's name
+SECOND_WORDS = "a second reader's run that reads a referee's objection to a raised finding against the files"
+SECOND_TASK = 'second-reader.md'            # the task text of this folder, its {folder} filled in, under this name
+OBJECTION_FILE = 'objection.md'             # the referee's whole answer, in the second reading's folder
+SECOND_SYSTEM = ("You are an independent second reader of a referee's objection to a research finding. Use only the "
+                 'file-reading tools you are given, and answer in plain text.')
+REVIEWS = ('agrees', 'reworded', 'disagrees')
+REVIEW_RE = re.compile(r'\AREVIEW: (%s)\Z' % '|'.join(REVIEWS))
+CLAIM_MARK = 'Claim:'
+READING_MARK = 'Reading:'
+# A figure's, an attached file's or a source's file in a check's folder (FIGURE_STEM, ATTACHED_STEM, SOURCE_STEM):
+# what the second reader is given of the referee's folder beside FINDING_FILE.
+GIVEN_FILE = re.compile(r'\A(?:%s)(?:-[0-9]+)?(?:\.[^/]*)?\Z'
+                        % '|'.join(re.escape(x) for x in (FIGURE_STEM, ATTACHED_STEM, SOURCE_STEM)))
+
+
+def referee_given(folder):
+    """What the referee was given, as its folder holds it, for the second reader: [(name, bytes)], the finding's file
+    first, then the figures', the attached and the sources' files by name; or NoResult when the folder cannot be
+    read."""
+    folder = Path(folder)
+    try:
+        names = sorted(n for n in os.listdir(folder) if GIVEN_FILE.match(n))
+        return [(n, (folder / n).read_bytes()) for n in [FINDING_FILE] + names]
+    except OSError as e:
+        raise NoResult("the referee's folder %s could not be read (%s)" % (folder, e.strerror)) from None
+
+
+def _marked_line(lines, mark):
+    """The text after `mark` on the one line that starts with it (on one line), '' when none does, or None when more
+    than one does."""
+    found = [single_line(line.strip()[len(mark):]) for line in lines if line.strip().startswith(mark)]
+    return None if len(found) > 1 else (found[0] if found else '')
+
+
+def parse_review(answer, verdict):
+    """The second reader's outcome is its answer's last line, exactly: {'review', 'claim', 'reading'} or {'error': why}.
+    `verdict`: the referee's verdict it read. `reworded` needs its claim (a line starting CLAIM_MARK) and an overreaches
+    verdict; `disagrees` needs its reading (a line starting READING_MARK, then one of VERDICTS) and may give a claim."""
+    lines = answer.rstrip().split('\n')
+    m = REVIEW_RE.match(lines[-1].strip()) if lines else None
+    if not m:
+        return {'error': 'its last line is not REVIEW: agrees, reworded or disagrees'}
+    review, body = m.group(1), lines[:-1]
+    claim, reading = _marked_line(body, CLAIM_MARK), _marked_line(body, READING_MARK)
+    if claim is None:
+        return {'error': 'more than one line of its answer starts with %s' % CLAIM_MARK}
+    if reading is None:
+        return {'error': 'more than one line of its answer starts with %s' % READING_MARK}
+    if review == 'reworded' and verdict != 'overreaches':
+        return {'error': 'a reworded review of a referee verdict of %s, which gives no claim to reword' % verdict}
+    if review == 'reworded' and not claim:
+        return {'error': 'a reworded review without its claim (%s)' % CLAIM_MARK}
+    if review == 'disagrees' and reading not in VERDICTS:
+        return {'error': 'a disagrees review without its reading (%s followed by supported, overreaches or '
+                         'unsupported)' % READING_MARK}
+    return {'review': review, 'claim': claim if review != 'agrees' else '',
+            'reading': reading if review == 'disagrees' else ''}
+
+
+def start_second(job):
+    """The second reader's command line for the job: the referee's, given its own task and system prompt; or
+    NoResult."""
+    return _reading_argv(job, SECOND_TASK, SECOND_SYSTEM)
+
+
+def read_second(job, status):
+    """(review, the second reader's answer as it gave it) from the run's folder, or NoResult. The job's `verdict` is
+    the referee's verdict it read."""
+    answer = read_answer(job['runtime'], job['folder'], status, "the second reader's run")
+    result = parse_review(answer, job['verdict'])
+    if 'error' in result:
+        raise NoResult(result['error'])
+    return result['review'], answer
+
+
+def second_words(c, verdict):
+    """What a second reading (`c`, as `mark` takes a check) of a referee's `verdict` is or concluded, in a few words."""
+    if c['state'] == RUNNING:
+        return 'a second reading runs'
+    if c['state'] != DONE:
+        return 'the second reading ended without a result'
+    if c['outcome'] == 'agrees':
+        return 'a second reading agrees'
+    if c['outcome'] == 'reworded':
+        return 'a second reading agrees with other wording'
+    reading = parse_review(c['body'], verdict).get('reading')
+    return 'a second reading disagrees%s' % (': it reads it as %s' % reading if reading else '')
 
 # ------------------------------------------------------------------ the editor
 #
@@ -604,7 +718,8 @@ class Check:
     """One check: `kind` (its row's kind), `runner` and `runner_name` (its run's worker kind and name), `task` (the
     file of this folder it is given, or None), `start(job)` -> (argv, whether standard error goes with standard
     output) or NoResult, `read(job, status)` -> (outcome, text) or NoResult, `objections` (the outcomes that object)
-    and `reason(outcome, text, status)` (the mark's line for an objection)."""
+    and `reason(outcome, text, status, second)` (the mark's line for an objection; `second`: what a second reading of
+    it is or concluded, or '')."""
 
     def __init__(self, kind, runner, runner_name, runner_words, task, start, read, supports, objections, reason):
         self.kind, self.runner, self.runner_name, self.runner_words = kind, runner, runner_name, runner_words
@@ -613,13 +728,19 @@ class Check:
 
 
 CHECKS = [
-    Check('referee reading', 'referee', 'the referee', "a referee's run that reads a raised finding against the files",
+    Check(REFEREE_KIND, 'referee', 'the referee', "a referee's run that reads a raised finding against the files",
           TASK_FILE, start_referee, read_referee, ('supported',), ('overreaches', 'unsupported'), referee_reason),
     Check('re-run', 're-runner', 'the re-run', "the run of a raised finding's command again",
           None, start_rerun, read_rerun, ('ran',), ('failed',), rerun_reason),
 ]
 BY_KIND = {c.kind: c for c in CHECKS}
-RUN_KINDS = tuple(c.runner for c in CHECKS)
+# The second reading, beside the list: started and read as a check is, never part of a finding's mark by itself
+# (it supports nothing and objects to nothing).
+SECOND_READING = Check(SECOND_KIND, SECOND_RUNNER, SECOND_NAME, SECOND_WORDS, SECOND_TASK, start_second, read_second,
+                       (), (), None)
+# Everything that runs as a check's run does, by its row's kind: how each is started and read. Its runs' worker kinds.
+ENTRIES = dict(BY_KIND, **{SECOND_KIND: SECOND_READING})
+RUN_KINDS = tuple(c.runner for c in ENTRIES.values())
 
 # ------------------------------------------------------------------ the mark
 
@@ -642,35 +763,49 @@ def _bounded(reason):
     return reason[:MARK_REASON_MAX_CHARS - len(REASON_CUT)].rstrip() + REASON_CUT
 
 
-def mark(checks, amendments):
-    """A finding's mark and its one line of reason, from its checks and its amendments.
-
-    `checks`: every check of the finding, each a dict with `kind`, `state` (running, done, no result), `outcome`,
-    `body` (its text), `status` (its run's exit status), `started` (the number of the event that recorded it) and
-    `ended` (the number of the event that gave its result). `amendments`: the numbers of the events that changed the
-    finding's statement, what it covers, its hedge or its re-run command.
-
-    A kind's standing conclusion is its latest check (by start) that has a result; a check with no result is kept
-    and does not count. An objection stays standing until the finding was amended after it (after its result) and a
-    check of that kind that started after that amendment supports it. Objected when any kind's standing conclusion
-    is an objection, also while another check runs; otherwise being checked while a check runs; otherwise checked
-    when every kind of the list has a standing conclusion and none objects; otherwise not checked. The line of reason
-    is cut at MARK_REASON_MAX_CHARS.
-    """
+def standing_checks(checks, amendments):
+    """Each kind of the list's standing conclusion, {kind: check}, from a finding's checks and its amendments, as
+    `mark` takes them: the latest check of that kind (by start) that has a result, except that an objection stays
+    standing until the finding was amended after its result and a check of that kind started after that amendment
+    supports it. A check with no result, and a check of a kind outside the list (a second reading), do not count."""
     standing = {}
     for c in sorted(checks, key=lambda c: c['started']):
-        if c['state'] != DONE:
+        if c['state'] != DONE or c['kind'] not in BY_KIND:
             continue
         entry, prev = BY_KIND[c['kind']], standing.get(c['kind'])
         if prev is not None and prev['outcome'] in entry.objections and c['outcome'] not in entry.objections:
             if not any(prev['ended'] < a < c['started'] for a in amendments):
                 continue
         standing[c['kind']] = c
+    return standing
+
+
+def mark(checks, amendments):
+    """A finding's mark and its one line of reason, from its checks and its amendments.
+
+    `checks`: every check of the finding, each a dict with `kind`, `state` (running, done, no result), `outcome`,
+    `body` (its text), `status` (its run's exit status), `started` (the number of the event that recorded it) and
+    `ended` (the number of the event that gave its result); and, from the record, `id` (the check's id) and `reads`
+    (for a second reading, the id of the referee's check it reads). `amendments`: the numbers of the events that
+    changed the finding's statement, what it covers, its hedge or its re-run command.
+
+    Only the kinds of the list count: a kind's standing conclusion is `standing_checks`'. Objected when any kind's
+    standing conclusion is an objection, also while another check runs; otherwise being checked while a check of the
+    list runs; otherwise checked when every kind of the list has a standing conclusion and none objects; otherwise
+    not checked. A second reading never makes a finding checked, objected or being checked: when the referee's
+    standing objection has one, the line of reason says what the latest of them is or concluded (`second_words`),
+    before the narrower claim or the first finding. The line of reason is cut at MARK_REASON_MAX_CHARS.
+    """
+    standing = standing_checks(checks, amendments)
     for entry in CHECKS:
         c = standing.get(entry.kind)
         if c is not None and c['outcome'] in entry.objections:
-            return OBJECTED, _bounded(single_line(entry.reason(c['outcome'], c['body'], c.get('status'))))
-    running = [c['kind'] for c in checks if c['state'] == RUNNING]
+            seconds = [s for s in checks if s['kind'] == SECOND_KIND and c.get('id') is not None
+                       and s.get('reads') == c['id']]
+            second = (second_words(max(seconds, key=lambda s: s['started']), c['outcome'])
+                      if seconds else '')
+            return OBJECTED, _bounded(single_line(entry.reason(c['outcome'], c['body'], c.get('status'), second)))
+    running = [c['kind'] for c in checks if c['state'] == RUNNING and c['kind'] in BY_KIND]
     if running:
         return BEING_CHECKED, 'running: %s' % ', '.join(dict.fromkeys(running))
     if all(e.kind in standing for e in CHECKS):
