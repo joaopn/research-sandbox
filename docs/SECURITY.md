@@ -60,6 +60,7 @@ These are enforced:
 | Worker cannot egress beyond the configured policy | rs-router iptables on the per-project subnet |
 | `project destroy` removes everything | Container, network, workspace dir, credentials snapshot, router rules |
 | A tab served through an origin port carries none of RS's own sign-in cookies into a project | The browser sends every cookie of the RS host to every port, so the webui removes its own sign-in cookies (Management's and every project's tab session, for any webui port) and the shared Gitea's sign-in from every request it relays on an origin port; only the Gitea tab keeps Gitea's, in both directions. It drops a response's `Set-Cookie` under any other of those names and every `Clear-Site-Data` header. Other cookies pass both ways |
+| A tab served through an origin port takes changes and live connections only from its own page | The tab sign-in does not say which page sent a request, so after checking it the webui also checks the sender: a WebSocket, and any request other than GET, HEAD or OPTIONS, is passed on only when the browser marks it as coming from the tab's own address (`Sec-Fetch-Site: same-origin`, or an `Origin` equal to that address), and is answered 403 otherwise. This holds between two tabs of one project too. Pass-through tabs are relayed untouched and are not covered |
 
 ## ◾ What is not enforced
 

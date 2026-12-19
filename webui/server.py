@@ -471,6 +471,14 @@ def origin_ok(request: web.Request) -> bool:
     return parsed.netloc == request.host
 
 
+def from_own_page(request: web.Request) -> bool:
+    """Whether a page on this very address sent the request. Either signal is
+    enough: not every browser sends Sec-Fetch-Site on a websocket, and a form
+    on a page that hides its referrer sends `Origin: null`."""
+    return (request.headers.get("Sec-Fetch-Site") == "same-origin"
+            or origin_ok(request))
+
+
 # ===========================================================================
 # Broker relay — management lifecycle via the host-side broker daemon.
 #
@@ -6412,9 +6420,11 @@ async def origin_proxy_handler(request: web.Request) -> web.StreamResponse:
     project's session cookie (host-keyed and port-blind, so the /session mint
     on the root origin reaches us for free; its name carries this webui's
     published port, so another webui's cookie for the same project is never
-    read here — B73), re-derive the upstream from the
-    live registries, and reverse-proxy at PORT-ROOT — no path prefix, no
-    strip, which is code-server's native deployment shape."""
+    read here — B73), pass a change or a websocket on only from the tab's own
+    page (from_own_page; the cookie does not say which page sent it),
+    re-derive the upstream from the live registries, and reverse-proxy at
+    PORT-ROOT — no path prefix, no strip, which is code-server's native
+    deployment shape."""
     sock = request.transport.get_extra_info("sockname") if request.transport else None
     arrival_port = int(sock[1]) if sock else 0
     entry = ORIGIN_PORTS.get(arrival_port)
@@ -6426,6 +6436,13 @@ async def origin_proxy_handler(request: web.Request) -> web.StreamResponse:
         services.session_cookie_name(PUBLISHED_PORT, project))
     if not cookie or not _session_valid(cookie, project):
         return web.Response(status=401, text="session required")
+
+    is_ws = (request.headers.get("Upgrade", "").lower() == "websocket")
+    if ((is_ws or request.method not in ("GET", "HEAD", "OPTIONS"))
+            and not from_own_page(request)):
+        return web.Response(
+            status=403, text="This request came from another page, so it was "
+                             "not passed on to this tab.")
 
     if project == GITEA_ORIGIN_KEY:
         # The shared-gitea admission (STAGE_DEV_GITEA S3): a FIXED non-project
@@ -6459,7 +6476,6 @@ async def origin_proxy_handler(request: web.Request) -> web.StreamResponse:
         upstream_host = f"{PROJECT_CONTAINER_PREFIX}{project}"
 
     tail = request.match_info.get("tail", "")
-    is_ws = (request.headers.get("Upgrade", "").lower() == "websocket")
     scheme = "ws" if is_ws else "http"
     upstream_url = f"{scheme}://{upstream_host}:{upstream_port}/{tail}"
     if request.query_string:
