@@ -936,6 +936,18 @@ def shows_figures(p):
     return p['type'] in FIGURE_TYPES or (p['type'] == 'reference' and p['kind'] == SOURCE_KIND)
 
 
+# The media type of an image, as the page knows one (IMAGE_TYPE in web/content.js).
+IMAGE_TYPE = re.compile(r"image/[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
+def is_figure(p):
+    """Whether a piece is a figure, by the rule the page draws one by: a file of kind figure whose media type is an
+    image's or is not recorded. A piece may show other files too: a file an imported finding rests on (kind
+    EVIDENCE_KIND), or a file given with --figure that is no image."""
+    media = p['data'].get('media_type')
+    return p['type'] == 'file' and p['kind'] == 'figure' and (not media or bool(IMAGE_TYPE.fullmatch(media)))
+
+
 def keep_source_file(ctx, source, given, note=''):
     """Keep the file `given` names (a relative path is read from the caller's folder, as a figure is) with the source
     `source` (a piece): its bytes as a `file` of kind document, joined by `keeps`. A source keeps one file: the file
@@ -3469,18 +3481,21 @@ def _scope_kind(p):
 
 
 def _figure_lines(store, p, files, listed, whose=''):
-    """The lines of the figures piece `p` shows, each with its file in the editor's folder (added to `files`), and
-    `whose` before the file when given."""
+    """The lines of the files piece `p` shows: a figure with its file in the editor's folder (added to `files`), and
+    `whose` before the file when given; any other file as attached, with no file in the folder."""
     out = []
     for r in store.relations(p['id']):
         if r['direction'] == 'out' and r['relation'] == FIGURE_RELATION:
             f = store.piece(r['other']['id'])
+            listed.add(f['handle'])
+            words = f['data'].get('caption') or f['name']
+            if not is_figure(f):
+                out.append('- Attached file %s, not a figure: %s' % (f['handle'], words))
+                continue
             name = checks.FIGURE_FILE % (f['handle'], Path(f['data'].get('path', '')).suffix)
             if f['blob_hash'] and (f['blob_hash'], name) not in files:
                 files.append((f['blob_hash'], name))
-            listed.add(f['handle'])
-            out.append('- Figure %s (%sits file %s): %s' % (f['handle'], whose + '; ' if whose else '', name,
-                                                       f['data'].get('caption') or f['name']))
+            out.append('- Figure %s (%sits file %s): %s' % (f['handle'], whose + '; ' if whose else '', name, words))
     return out
 
 
@@ -3515,7 +3530,9 @@ def _piece_words(store, p):
         return '%s finding, in %s' % (p['data'].get('level'), _scope_words(store, p['scope_id']))
     if p['type'] == 'scope':
         return p['kind']
-    if p['type'] in ('reference', 'file', 'note'):
+    if p['type'] == 'file' and p['kind'] == 'figure' and not is_figure(p):
+        what = 'file, not a figure'
+    elif p['type'] in ('reference', 'file', 'note'):
         what = p['kind']
     else:
         what = p['type']
@@ -3614,9 +3631,10 @@ def editor_inputs(store, report_id, scope_id):
     pieces.md: the project (its name and charter); the package with its state, its sessions so far and its charter
     (for the project's own report, the project so, with its packages); its questions with their state; its findings
     (statement, question, standing with the reason of an objection, who and when, what it covers, what may limit it,
-    figures with their captions, what it rests on); the figures the report shows itself; its decisions with their
-    options, costs and the recommended one; its notes; sources and definitions; its reports; its sessions and their
-    helpers; and every other piece the report (or the page as it stands) names by handle."""
+    figures with their captions, the other files attached to it, what it rests on); the figures the report shows
+    itself; its decisions with their options, costs and the recommended one; its notes; sources and definitions; its
+    reports; its sessions and their helpers; and every other piece the report (or the page as it stands) names by
+    handle."""
     s = store
     rp, scope = s.piece(report_id), s.piece(scope_id)
     kind = _scope_kind(scope)
@@ -3762,7 +3780,7 @@ def editor_inputs(store, report_id, scope_id):
             continue            # no piece: the check names it if a page uses it
         listed.add(h)
         other.append('- %s (%s) %s' % (h, _piece_words(s, o), o['data'].get('caption') or o['name']))
-        if o['type'] == 'file' and o['kind'] == 'figure' and o['blob_hash']:
+        if is_figure(o) and o['blob_hash']:
             name = checks.FIGURE_FILE % (h, Path(o['data'].get('path', '')).suffix)
             files.append((o['blob_hash'], name))
             other[-1] += ' (its file %s)' % name
@@ -3791,8 +3809,8 @@ def style_text():
 
 def _piece_of(store):
     """For the check of a page, inside the caller's transaction: what a handle names, as `checks.page_problems` takes
-    it (None: no piece; else (kind, name), the kind 'figure' for a figure's file some piece shows, else the piece's
-    type, or kind for a reference or a scope)."""
+    it (None: no piece; else (kind, name), the kind 'figure' for a figure (`is_figure`) some piece shows, words that
+    say what it is for any other file, else the piece's type, or kind for a reference or a scope)."""
     def piece_of(h):
         try:
             p = store.piece(store.resolve(h))
@@ -3800,19 +3818,24 @@ def _piece_of(store):
             return None
         if p['type'] == 'file':
             shown = any(r['direction'] == 'in' and r['relation'] == FIGURE_RELATION for r in store.relations(p['id']))
-            kind = 'figure' if p['kind'] == 'figure' and shown else '%s file' % p['kind']
+            if p['kind'] == 'figure' and not is_figure(p):
+                kind = 'file that is not an image'
+            else:
+                kind = 'figure' if p['kind'] == 'figure' and shown else '%s file' % p['kind']
             return kind, p['data'].get('caption') or p['name']
         return (p['kind'] if p['type'] in ('scope', 'reference') else p['type']), p['name']
     return piece_of
 
 
 def _figures_of(store, work_id):
-    """The figures piece `work_id` shows, each (handle, caption or name), in link order."""
+    """The figures piece `work_id` shows, each (handle, caption or name), in link order; the other files it shows
+    (`is_figure`) are left out."""
     out = []
     for r in store.relations(work_id):
         if r['direction'] == 'out' and r['relation'] == FIGURE_RELATION:
             f = store.piece(r['other']['id'])
-            out.append((f['handle'], f['data'].get('caption') or f['name']))
+            if is_figure(f):
+                out.append((f['handle'], f['data'].get('caption') or f['name']))
     return out
 
 

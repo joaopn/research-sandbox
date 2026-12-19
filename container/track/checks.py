@@ -515,6 +515,11 @@ def _title_key(title):
     return ' '.join(re.sub(r'[^\w\s]', ' ', title.lower()).split())
 
 
+def _with_article(words):
+    """`words` after "a", or "an" before a vowel."""
+    return '%s %s' % ('an' if words[0] in 'aeiou' else 'a', words)
+
+
 def page_problems(text, piece_of, page, must, must_words, questions=(), question_words='', figures=(), described=True):
     """What a page breaks of the rules the service checks before it keeps it, each in one sentence (an empty list
     when it breaks none). `piece_of(handle)`: None when no piece of the record has that handle, else (kind, name),
@@ -552,13 +557,15 @@ def page_problems(text, piece_of, page, must, must_words, questions=(), question
     for h in dict.fromkeys(marks):
         found = piece_of(h)
         if found is not None and found[0] not in MARK_KINDS:
-            out.append('the mark [%s] is on a %s, %s "%s": a mark is on a finding, a question, a decision or a '
-                       'package; %s' % (h, found[0], h, found[1], 'place a figure as ![caption](%s)' % h
-                                        if found[0] == 'figure' else 'link a %s as [words](%s)' % (found[0], h)))
+            out.append('the mark [%s] is on %s, %s "%s": a mark is on a finding, a question, a decision or a '
+                       'package; %s' % (h, _with_article(found[0]), h, found[1],
+                                        'place a figure as ![caption](%s)' % h if found[0] == 'figure'
+                                        else 'link %s as [words](%s)' % (_with_article(found[0]), h)))
     for h in dict.fromkeys(h for _, h in figured):
         found = piece_of(h)
         if found is not None and found[0] != 'figure':
-            out.append('![...](%s) is not a figure among the pieces: %s "%s" is a %s' % (h, h, found[1], found[0]))
+            out.append('![...](%s) is not a figure among the pieces: %s "%s" is %s'
+                       % (h, h, found[1], _with_article(found[0])))
     titles = {_title_key(t) for t in sections}
     for words, title in dict.fromkeys(PAGE_SECTION_LINK.findall(text)):
         if _title_key(title) not in titles:
