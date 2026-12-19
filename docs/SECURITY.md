@@ -120,7 +120,7 @@ Each project sits inside multiple boundaries that must all be crossed for a work
 
 ### 7. Inner-bridge guard (always on)
 
-Every box, worker and role service is a container of the project's *inner* Docker daemon and leaves the project by NAT through the project container, so without a guard it reaches everything one hop from the project: the project container itself (its sshd, its editor), the host at the project bridge's gateway (its sshd), the box registry, Gitea, the webui — none of which the egress router sees. The guard runs in every dind project at boot and drops new connections from the inner bridges toward private addresses and toward the project container, keeping exactly what the lanes use: the internet, Gitea's HTTP port at the staged address (dev, fetch and history boxes clone and push through it), and the MCP proxy's registered upstreams. Details under "Inner-bridge guard" below.
+Every box, worker and role service is a container of the project's *inner* Docker daemon and leaves the project by NAT through the project container, so without a guard it reaches everything one hop from the project: the project container itself (its sshd, its editor), the host at the project bridge's gateway (its sshd), the box registry, Gitea, the webui — none of which the egress router sees. The guard runs in every dind project at boot and drops new connections from the inner bridges toward private and tailnet addresses and toward the project container, keeping exactly what the lanes use: the internet, Gitea's HTTP port at the staged address (dev, fetch and history boxes clone and push through it), and the MCP proxy's registered upstreams. Details under "Inner-bridge guard" below.
 
 ### 8. Box images: a read-only registry, pulls pinned by digest
 
@@ -227,7 +227,7 @@ RS-INNER-GUARD (jumped to from DOCKER-USER, i.e. FORWARD):
   RETURN  ! -o <uplink>               (inner-to-inner: Docker's own isolation decides)
   RETURN  -d <gitea address> -p tcp --dport 3000                                 (when the project's Gitea wiring is staged)
   RETURN  -i <rs-inner bridge> -s 192.168.99.2 -d <ip> -p tcp --dport <port>   (one per upstream in the project's MCP allowlist)
-  DROP    -d 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16
+  DROP    -d 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10
 
 RS-INNER-GUARD-IN (jumped to from INPUT):
   RETURN  -i lo                       (the project's own loopback traffic)

@@ -100,9 +100,9 @@ flowchart TD
   proxy -.->|"MCP servers"| upstream["Granted MCP servers"]
 ```
 
-The **MCP proxy** is the only route from workers and boxes to tools. It gives every granted MCP one address, `mcp-proxy:8888/<name>/`, forwards requests to the real server, and logs one line per request in the project's workspace. A worker knows only the MCPs it was granted, the proxy only the project's allowlist, and the router lets traffic through only to granted destinations.
+The **MCP proxy** is the route from workers and boxes to tools, and the only one to a granted server at a private or tailnet address. A granted server at a public address can also be reached directly, and the proxy does not log such a connection. The proxy gives every granted MCP one address, `mcp-proxy:8888/<name>/`, forwards requests to the real server, and logs one line per request in the project's workspace. A worker knows only the MCPs it was granted, the proxy only the project's allowlist, and the router lets traffic through only to granted destinations.
 
-The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port and the proxy's granted upstreams. Boxes on the same inner network can still reach each other.
+The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private and tailnet addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port and the proxy's granted upstreams. Boxes on the same inner network can still reach each other.
 
 The **inner firewall** is an opt-in extra for research projects, set at create and not offered in the web interface. It stops workers from making any connection of their own beyond the proxy. Role services, boxes and the proxy keep their outbound access.
 

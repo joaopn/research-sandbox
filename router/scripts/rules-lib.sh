@@ -24,10 +24,11 @@ READY_MARKER="/run/rs-router-ready"
 # range Tailscale uses (the operator's tailnet). Config's resolver validation
 # (cli/rscore.py PRIVATE_RESOLVER_RANGES) refuses the same ones plus loopback;
 # keep the two in lockstep. The inner guard (container/supervisor/
-# inner-guard.sh) carries all but 100.64.0.0/10: it is for the neighbours a box
-# reaches without crossing this router, and a tailnet address is never one, so
-# that traffic crosses the router and is dropped here (a granted MCP server's
-# address and port excepted: mcp-allow.sh).
+# inner-guard.sh) drops the same ranges for a project's inner containers: the
+# private ones for the neighbours a box reaches without crossing this router,
+# and 100.64.0.0/10 because a granted MCP server's allow (mcp-allow.sh) covers
+# the project's whole range, so this router would let a box reach that server
+# without the project's MCP proxy.
 PRIVATE_RANGES="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
 
 rulefile_for() {  # <subnet> -> path of its record

@@ -18,18 +18,18 @@
 # exec may run this concurrently):
 #
 #   RS-INNER-GUARD     jumped from DOCKER-USER (FORWARD): a NEW connection
-#                      leaving by the uplink toward a private range is
-#                      dropped, except the MCP proxy's registered upstreams
-#                      (source = the proxy's pinned address on the rs-inner
-#                      bridge, destination = each (ip, port) the project's
-#                      allowlist names) and gitea's HTTP port at the staged
-#                      gitea address (dev, fetch and history boxes clone and
-#                      push through it). A NEW connection that was DNAT'd by a
-#                      published port and arrives from an inner interface is
-#                      dropped too (a box reaching another box's published
-#                      port through the project's address). Traffic that
-#                      enters by the uplink (the webui's probes into boxes,
-#                      the published SSH port) returns untouched.
+#                      leaving by the uplink toward a private or tailnet
+#                      range is dropped, except the MCP proxy's registered
+#                      upstreams (source = the proxy's pinned address on the
+#                      rs-inner bridge, destination = each (ip, port) the
+#                      project's allowlist names) and gitea's HTTP port at
+#                      the staged gitea address (dev, fetch and history boxes
+#                      clone and push through it). A NEW connection that was
+#                      DNAT'd by a published port and arrives from an inner
+#                      interface is dropped too (a box reaching another box's
+#                      published port through the project's address). Traffic
+#                      that enters by the uplink (the webui's probes into
+#                      boxes, the published SSH port) returns untouched.
 #   RS-INNER-GUARD-IN  jumped from INPUT: every NEW connection to the project
 #                      container itself from any interface but the uplink and
 #                      loopback is dropped. Loopback is the project's own
@@ -37,9 +37,11 @@
 #                      returns first.
 #
 # The uplink is the interface of the default route, read at run time. The
-# four private ranges are those of router/scripts/rules-lib.sh (PRIVATE_RANGES)
-# without its 100.64.0.0/10: a tailnet address is never a neighbour on the
-# uplink, so that traffic crosses the router, which drops it. The proxy pin is
+# dropped ranges are those of router/scripts/rules-lib.sh (PRIVATE_RANGES).
+# 100.64.0.0/10, the shared range Tailscale uses, is never a neighbour on the
+# uplink, but the router's allow for a granted MCP server covers the project's
+# whole network range: without the drop here, a box would reach a granted
+# server at a tailnet address directly, past the MCP proxy. The proxy pin is
 # RS_INNER_PROXY_IP (inner-firewall.sh's default); the gitea port is
 # cli/gitea.py GITEA_INNER_PORT — a lockstep literal also carried by
 # cli/rs_sandbox.py DEV_GITEA_URL, cli/rs_fetch.py, the dev tools under
@@ -73,7 +75,7 @@ DEV_GITEA_JSON="${RS_INNER_GUARD_DEV_GITEA_JSON:-/workspace/.orchestrator/dev-gi
 MCP_ALLOW_JSON="${RS_INNER_GUARD_MCP_ALLOW_JSON:-/workspace/.orchestrator/mcp-allow.json}"
 FWD_CHAIN="RS-INNER-GUARD"
 IN_CHAIN="RS-INNER-GUARD-IN"
-PRIVATE_RANGES=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16)
+PRIVATE_RANGES=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10)
 
 warn() { echo "inner-guard: $*" >&2; }
 
