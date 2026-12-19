@@ -49,7 +49,7 @@ flowchart TD
 
 ## The Research tab
 
-A lab project shows its record in a **Research** tab with five views (Graph, Wiki, Sessions, Timeline, Table), where the user also answers decisions, raises and lowers findings and closes questions; see [Lab workflow](Lab-workflow.md#the-research-tab). Researcher and companion projects keep their pages in files, read in the Reader and editor tabs.
+A lab project shows its record in a **Research** tab with three views (Explore, Wiki, Sessions), where the user also answers decisions, raises and lowers findings and closes questions; see [Lab workflow](Lab-workflow.md#the-research-tab). Researcher and companion projects keep their pages in files, read in the Reader and editor tabs.
 
 The planned collective would use the same tab and add what is its own: each member's line of inquiry, the board and the meeting minutes, and the user's approval of assignments and budgets there instead of in the chat.
 
