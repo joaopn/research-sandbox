@@ -142,8 +142,9 @@ var CONTENT = (function () {
        [w12]          (not followed by a "(") the piece's badge (badge); dropped, with the spaces before it, where w12
                       names no piece. Several in a row sit side by side. Punctuation right after it (. , ; : ) ? !)
                       is drawn with it as one piece (class bdgp), with no gap and no line break between them.
-       ![caption](w12) on a line of its own: the figure (figure) when w12 is a file that holds bytes, else one quiet line
-                      with the caption; inside a line it reads as [caption](w12)
+       ![caption](w12) on a line of its own: the figure (figure) when w12 is a file that holds bytes; the file's name as
+                      a link (go) and the caption when it is a file without bytes; else one quiet line with the
+                      caption; inside a line it reads as [caption](w12)
      Not drawn: other links and images, rules, quotes, raw HTML: they stay as written (HTML escaped like all text).
      Every character is escaped; the only tags are the drawing's own, each with the class md. Markup that does not
      close (a lone **, a lone backtick, a fence without its closing fence) stays as written; inside code nothing else
@@ -202,12 +203,14 @@ var CONTENT = (function () {
   /* a line that is a placed figure: ![caption](w12) and nothing else */
   var IMAGE_LINE = /^ {0,3}!\[([^\]\n]*)\]\((w[0-9]+)\)[ \t]*$/;
   /* what a figure line draws: what the text's own resolver gives (a report's body), else the figure the handle names,
-     else one quiet line with its caption */
+     else, for a file kept by its path without its bytes, its name (go) and its caption as a plain paragraph, else one
+     quiet line with its caption */
   function figureLine(h, cap) {
     var own = CTX.image ? CTX.image(h, cap) : '';
     if (own) return own;
     var p = DB.byHandle(h);
     if (p && p.type === 'file' && p.blob_hash) return figure(p, CTX.ui, cap);
+    if (p && p.type === 'file') return '<p>' + go(p.id, CTX.ui, esc(plain(p.name))) + (cap.trim() ? ': ' + inline(cap) : '') + '</p>';
     return '<p class="nofig">A figure that cannot be shown here' + (cap.trim() ? ': ' + inline(cap) : '.') + '</p>';
   }
   /* a line that ends a paragraph without a blank line: a heading, a fence that closes, a bullet, a list numbered from
