@@ -19,8 +19,10 @@
 #                             reaches the internet and its own network
 #                             (SearXNG) and nothing one hop from this
 #                             container (the MCP gateway, RS's router). The
-#                             four ranges mirror router/scripts/rules-lib.sh
-#                             PRIVATE_RANGES.
+#                             four ranges are those of
+#                             router/scripts/rules-lib.sh PRIVATE_RANGES
+#                             without its 100.64.0.0/10 (tailnet), which is
+#                             never one hop away: the router drops it.
 #    Docker keeps inner networks apart by itself, so one search never
 #    reaches another's.
 # 3. The service program, as root (it reads the inner Docker's volumes).

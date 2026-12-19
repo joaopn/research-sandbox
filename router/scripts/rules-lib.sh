@@ -20,10 +20,15 @@ RULES_DIR="/etc/sandbox/rules"
 # rule call so a `research start` never interleaves with the boot replay. /run
 # is a tmpfs (docker-compose.yml), so a restart never starts with a stale one.
 READY_MARKER="/run/rs-router-ready"
-# The four private ranges every mode drops; mirrored by the inner guard
-# (container/supervisor/inner-guard.sh) and by Config's resolver validation
-# (cli/rscore.py PRIVATE_RESOLVER_RANGES) — keep the three in lockstep.
-PRIVATE_RANGES="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16"
+# The ranges every mode drops: the private ones, and 100.64.0.0/10, the shared
+# range Tailscale uses (the operator's tailnet). Config's resolver validation
+# (cli/rscore.py PRIVATE_RESOLVER_RANGES) refuses the same ones plus loopback;
+# keep the two in lockstep. The inner guard (container/supervisor/
+# inner-guard.sh) carries all but 100.64.0.0/10: it is for the neighbours a box
+# reaches without crossing this router, and a tailnet address is never one, so
+# that traffic crosses the router and is dropped here (a granted MCP server's
+# address and port excepted: mcp-allow.sh).
+PRIVATE_RANGES="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
 
 rulefile_for() {  # <subnet> -> path of its record
     echo "$RULES_DIR/$(echo "$1" | tr '/' '_')"

@@ -32,7 +32,7 @@ fi
 # The record is left in place until the new set is fully applied (below).
 delete_subnet_rules "$SUBNET" "$RESOLVERS"
 
-# Block RFC1918 destinations (both modes; the mirror of the inner guard's drops)
+# Block the private and tailnet destinations (both modes; see rules-lib.sh)
 for r in $PRIVATE_RANGES; do
     iptables -A FORWARD -s "$SUBNET" -d "$r" -j DROP
 done
@@ -50,7 +50,7 @@ if [ "$MODE" = "locked" ]; then
     done
     iptables -A FORWARD -s "$SUBNET" -j DROP
 fi
-# open mode: only RFC1918 blocked, all other traffic falls through to default
+# open mode: only PRIVATE_RANGES blocked, all other traffic falls through to default
 # (which is DROP, but established/related is ACCEPTed, and new outbound needs
 #  an explicit ACCEPT)
 

@@ -52,7 +52,7 @@ These are enforced:
 |---|---|
 | Supervisor cannot read host filesystem outside its workspace | Under sysbox: user-namespacing + bind-mount limits (no host paths bind-mounted in besides `/workspace/<proj>` and the registry RO). Not under `--privileged` (the automatic fallback, or `--dind privileged`; see below) |
 | Supervisor cannot reach the host's docker socket | None pass-through; inner daemon is its own dockerd |
-| Supervisor cannot reach the host's LAN through the router | rs-router DROPs private destinations (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) in every egress mode; the two paths around the router are closed only by the operator-applied [host rules](#-host-hardening-operator-applied) |
+| Supervisor cannot reach the host's LAN or tailnet through the router | rs-router DROPs private destinations (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) and the shared range Tailscale uses (100.64.0.0/10) in every egress mode; the two paths around the router are closed only by the operator-applied [host rules](#-host-hardening-operator-applied) |
 | Supervisor cannot reach another project's workspace | Per-project bind-mount, per-project network namespace. Not under `--privileged` (see below) |
 | Worker cannot reach an MCP it wasn't granted | Four layers: `--mcps` check at spawn; `.mcp.json` lists only allowed; mcp-proxy config only allows; rs-router iptables only routes |
 | Worker cannot reach the host filesystem | No host bind-mounts in the worker; only `/workspace/shared/` (RO) from the supervisor |
@@ -93,7 +93,7 @@ Each project sits inside multiple boundaries that must all be crossed for a work
 
 - Alpine + iptables, sits on `rs-sandbox` (the shared "outside" network from the projects' perspective).
 - iptables FORWARD rules keyed on the project subnet:
-  - In every mode: drop private destinations (RFC1918 and link-local: the host's LAN, other docker bridges). This holds for traffic routed through the router; a project's root can route around it, and the host answers at the bridge gateway, until the operator applies the [host rules](#-host-hardening-operator-applied) below.
+  - In every mode: drop private destinations (RFC1918 and link-local: the host's LAN, other docker bridges) and 100.64.0.0/10, the shared range Tailscale uses (the operator's tailnet). This holds for traffic routed through the router; a project's root can route around it, and the host answers at the bridge gateway, until the operator applies the [host rules](#-host-hardening-operator-applied) below.
   - `--egress open`: allow everything else.
   - `--egress locked`: allow only TCP/80, TCP/443, and UDP/TCP 53 to the resolvers configured in `SANDBOX_DNS`; no ICMP (errors still arrive as related traffic; echo does not).
   - Per-MCP allow rules added by `project mcp allow`: ACCEPT specifically for `(project_subnet, mcp_ip, mcp_port)`.
@@ -127,7 +127,7 @@ The box images every dind project runs come from a local registry. Two instances
 
 ### 9. The webui listens on the router network only
 
-The webui joins every project network so it can open terminals to supervisors, but it listens only on its own address inside the router network (`rs-sandbox`), where Docker delivers the operator's published ports; the login page, the origin ports and the pass-through ports refuse a connection that arrives from a project's own bridge. Two other paths can still reach those listeners: a webui bound to an address the router does not drop — the shared-address range 100.64.0.0/10 that Tailscale uses is not in the router's drop list — is reachable from an open-egress project through the router; and a webui published on every host address (`0.0.0.0`) would be reachable at each project's bridge gateway through Docker's port forwarding, so RS refuses that bind: `research webui start` will not publish the webui on every address, and `research start` neither resumes nor keeps running one that was (host rule 1 below closes the same path as defence in depth). Bind the webui to loopback or to one specific address, and apply the host rules if it must listen on a tailnet or LAN address.
+The webui joins every project network so it can open terminals to supervisors, but it listens only on its own address inside the router network (`rs-sandbox`), where Docker delivers the operator's published ports; the login page, the origin ports and the pass-through ports refuse a connection that arrives from a project's own bridge. Two other paths lead to those listeners. The first is through the router, to the address the webui is bound to: the router drops the private ranges and 100.64.0.0/10, the shared range Tailscale uses, so a webui bound to a LAN or tailnet address is not reachable that way, while one bound to a public address is reachable from an open-egress project. The second is Docker's port forwarding at the bridge gateway: a webui published on every host address (`0.0.0.0`) would be reachable there from every project, so RS refuses that bind: `research webui start` will not publish the webui on every address, and `research start` neither resumes nor keeps running one that was (host rule 1 below closes the same path as defence in depth). Bind the webui to loopback or to one specific address, and apply the host rules if it must listen on a tailnet or LAN address: they close the paths around the router.
 
 ### 10. The MCP gateway (shared)
 
@@ -207,7 +207,7 @@ Set per-project at `project create` (or in the create form), and fixed for the p
 
 | Mode | What's allowed |
 |---|---|
-| `open` | All TCP/UDP/ICMP outbound except private (RFC1918 and link-local) destinations |
+| `open` | All TCP/UDP/ICMP outbound except private (RFC1918 and link-local) and tailnet (100.64.0.0/10) destinations |
 | `locked` | TCP/80, TCP/443, and UDP/TCP 53 to the configured resolvers (`SANDBOX_DNS`) only; no ICMP |
 
 Plus per-MCP ACCEPT rules added by `project mcp allow`, which take precedence over the egress policy for the specific destination IP+port. Both modes filter only traffic that passes the router; the paths around it are closed by the operator-applied [host rules](#-host-hardening-operator-applied).

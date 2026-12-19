@@ -41,18 +41,18 @@ Project networks are plain bridges, not Docker "internal" networks, because Dock
 
 ## Egress modes
 
-A project is created with one of two egress modes. Private and link-local addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) are blocked in both, which covers the operator's LAN and other Docker networks.
+A project is created with one of two egress modes. Private and link-local addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) and the shared range Tailscale uses (100.64.0.0/10) are blocked in both, which covers the operator's LAN, other Docker networks and the operator's tailnet.
 
 | Traffic | Open | Locked |
 |---|---|---|
-| Private and LAN addresses | blocked | blocked |
+| Private, LAN and tailnet addresses | blocked | blocked |
 | Web (TCP 80, 443) | allowed | allowed |
 | DNS | allowed | configured resolvers only |
 | Other ports and protocols | allowed | blocked |
 | Ping (ICMP echo) | allowed | blocked |
 | A granted external MCP (its address and port) | allowed | allowed |
 
-Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private or loopback addresses there. A granted external MCP gets its own allow rule for that one address and port, ahead of the private-address block. Removing that grant needs the router running: the router keeps a record of each rule and restores it at its next start, so with the router stopped the removal is refused and the access stays until it is removed with the router up. Destroying a project removes these MCP rules with its other rules, and creating or reviewing a project clears any MCP rules left on its network range before adding its own. The range 100.64.0.0/10, which Tailscale uses, is not blocked.
+Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private, loopback and tailnet addresses there. A granted external MCP gets its own allow rule for that one address and port, ahead of the block on private and tailnet addresses. Removing that grant needs the router running: the router keeps a record of each rule and restores it at its next start, so with the router stopped the removal is refused and the access stays until it is removed with the router up. Destroying a project removes these MCP rules with its other rules, and creating or reviewing a project clears any MCP rules left on its network range before adding its own.
 
 The egress mode is chosen in the create form. The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
 
@@ -122,7 +122,7 @@ Two paths stay open until the operator closes them. A project's root can replace
 
 **Egress is enforced outside the project, by one shared router.** The project's root can change any rule inside its own container, so the policy lives in a container the project does not control. The cost is that a project root can still route around the router until the operator applies the host rule.
 
-**Private and LAN addresses are blocked in every egress mode.** The operator's LAN, the host and other Docker networks are never reachable through the router. As a consequence shared services have to be attached directly, and a private-address MCP needs its own allow rule.
+**Private, LAN and tailnet addresses are blocked in every egress mode.** The operator's LAN and tailnet, the host and other Docker networks are never reachable through the router. As a consequence shared services have to be attached directly, and an MCP at a private or tailnet address needs its own allow rule.
 
 **Shared services are attached to project networks, not routed.** The registry and Gitea work offline and stay reachable without opening private ranges in the router. The cost is that they are neighbours of every project, so the inner guard limits what boxes and workers can reach on that bridge.
 

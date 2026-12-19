@@ -172,7 +172,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 ### [Networking and egress](Networking-and-egress.md)
 
 - Egress is enforced outside the project, by one shared router.
-- Private and LAN addresses are blocked in every egress mode.
+- Private, LAN and tailnet addresses are blocked in every egress mode.
 - Tools are reached through one MCP proxy per project.
 - RS never touches the host; host hardening is documented for the operator to apply.
 

@@ -8189,14 +8189,15 @@ def run_quiet(cmd: list[str]) -> bool:
 
 
 DEFAULT_SANDBOX_DNS = "9.9.9.9,149.112.112.112"
-# The address ranges a resolver may NOT sit in: the four private ranges every
-# project bridge drops in both egress modes (router/scripts/rules-lib.sh
-# PRIVATE_RANGES; the inner guard container/supervisor/inner-guard.sh carries
-# the same four) plus loopback. A resolver there is unreachable from every
-# project by construction, so it is refused with its reason instead of
-# failing every lookup silently. Keep the three lists in lockstep.
+# The address ranges a resolver may NOT sit in: the ranges the router drops for
+# every project in both egress modes (router/scripts/rules-lib.sh
+# PRIVATE_RANGES: the private ones and 100.64.0.0/10, which Tailscale uses)
+# plus loopback. A resolver there is unreachable from every project by
+# construction, so it is refused with its reason instead of failing every
+# lookup silently. Keep the two lists in lockstep.
 PRIVATE_RESOLVER_RANGES = (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8",
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+    "100.64.0.0/10", "127.0.0.0/8",
 )
 
 
@@ -8219,9 +8220,10 @@ def validated_sandbox_dns(raw: str) -> list[str]:
                                   "(names and IPv6 are not accepted: the router "
                                   "rules and the inner daemon take literals)")
         if any(addr in n for n in private):
-            raise ValidationError(f"SANDBOX_DNS entry {s!r} is a private or loopback "
-                                  "address, which every project bridge drops; use "
-                                  "a publicly routable resolver")
+            raise ValidationError(f"SANDBOX_DNS entry {s!r} is a private, loopback or "
+                                  "Tailscale (shared, 100.64.0.0/10) address, which "
+                                  "no project can reach; use a publicly routable "
+                                  "resolver")
     return servers
 
 
@@ -29095,8 +29097,8 @@ class SearchVpnOrderRequest:
 def _search_vpn_resolve(record: dict) -> dict:
     """The record with the VPN server's IPv4 address, resolved once on the
     host. A name that does not resolve, or an address the service's network
-    never reaches (a private, link-local or loopback one: its guard drops
-    them, as every project bridge does), is refused."""
+    never reaches (a private, link-local, loopback or Tailscale one: its
+    guard or the router drops them), is refused."""
     host = record["endpoint_host"]
     try:
         ip = _resolve_mcp_host(host)
@@ -29105,9 +29107,10 @@ def _search_vpn_resolve(record: dict) -> dict:
                                  "computer; check the endpoint") from None
     if any(ipaddress.IPv4Address(ip) in ipaddress.ip_network(n)
            for n in PRIVATE_RESOLVER_RANGES):
-        raise search.SearchError(f"the VPN server's address {ip} is a private, link-local "
-                                 "or loopback address, which the search service never "
-                                 "reaches; RS uses VPN servers on the internet")
+        raise search.SearchError(f"the VPN server's address {ip} is a private, link-local, "
+                                 "loopback or Tailscale (shared, 100.64.0.0/10) address, "
+                                 "which the search service never reaches; RS uses VPN "
+                                 "servers on the internet")
     return dict(record, endpoint_ip=ip)
 
 
