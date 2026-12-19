@@ -49,7 +49,8 @@
      readsBack(rel)      how a relation reads from its other end ("rests on": "what rests on this")
      root(), packages()  the project's scope row's id; the packages' ids, in the order they were recorded
      questions()         the questions' ids, oldest first; findingsOf(q, level) a question's findings (of a level)
-     standing(id)        a finding's standing: withdrawn, not raised, checked, objected, being checked, not checked;
+     standing(id)        a finding's standing: withdrawn, not raised, checked, objected, kept over objection, being
+                         checked, not checked;
                          standingFrom({state, level, mark}) the same rule from those three (as they were at an event)
      universe()          what the views list: every piece but the project, its packages and the tags, and every
                          worker but the user and the empty sessions
@@ -312,7 +313,7 @@ var DB = (function () {
   function handle(id) { var e = work(id) ? rec(id) : null; return e ? 'w' + e.id : ''; }
 
   /* ---------- a finding's standing ---------- */
-  var MARKS = { checked: 1, objected: 1, 'being checked': 1 };   // the marks the service writes on a finding that has checks
+  var MARKS = { checked: 1, objected: 1, 'being checked': 1, 'kept over objection': 1 };   // the marks the service writes on a finding that has checks
   function standing(id) {
     var p = work(id); if (!p || p.type !== 'finding') return '';
     return standingFrom({ state: p.state, level: level(id), mark: p.data && p.data.mark });

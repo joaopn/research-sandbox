@@ -283,6 +283,7 @@
 .wiki .ans { max-width: 46em; margin: 0 0 14px; }
 .wiki .ans .wtext p:last-child { margin-bottom: 4px; }
 .wiki .objection { border-left: 3px solid var(--wk-obj); background: var(--wk-objbg); padding: 6px 12px; margin: 4px 0 10px; }
+.wiki .keptover { border-left: 3px dashed var(--wk-rule); padding: 6px 12px; margin: 4px 0 10px; }   /* a finding kept over an objection: the not-checked look */
 .wiki p.also { margin: 10px 0 4px; }
 .wiki ul.qlist { padding-left: 1.4em; margin: 6px 0 10px; max-width: 46em; }
 .wiki ul.qlist li { margin: 0 0 6px; }

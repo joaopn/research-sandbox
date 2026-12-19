@@ -23,10 +23,11 @@
                                      ui.want instead (the saving's first pass) it notes the hash it needs and draws nothing
      expandable(fileRow, img)        a figure's image on the Wiki: img (its HTML) in a button that expands it over the page
                                      (wk-fig <file id>, wiki.js), with its card on pointing
-     badge(id, ui)                   the small badge a mark draws: a finding's standing (checked, objected, being checked,
-                                     not checked; minor for one not raised; withdrawn), a question's, a decision's or a
-                                     package's state, a check's outcome, any other piece's kind; a link to its piece
-                                     (go), with its card on pointing, wherever names are links
+     badge(id, ui)                   the small badge a mark draws: a finding's standing (checked, objected, kept over
+                                     objection, being checked, not checked; minor for one not raised; withdrawn), a
+                                     question's, a decision's or a package's state, a check's outcome, any other
+                                     piece's kind; a link to its piece (go), with its card on pointing, wherever names
+                                     are links
      finishPage(html, at)            a whole page's last pass: its figures and its tables numbered in order ("Figure 1.",
                                      "Table 1."), each heading given an id, and each link to a section made a link to the
                                      heading of that title on the page (case and punctuation aside), or left as its
@@ -549,6 +550,7 @@ var CONTENT = (function () {
     took: { w: 'took' },
     reported: { w: 'reported' },
     checked: { w: 'checked' },
+    'kept over objection': { w: 'kept', tail: 'as it reads, over the referee\'s objection', own: { kept_over: '*' } },   // the user's choice on a disputed objection
     chartered: { w: 'chartered', own: { charter: '*' } },
     'marked done': { w: 'marked', tail: 'done', own: { state: 'done' } }
   };
@@ -709,7 +711,7 @@ var CONTENT = (function () {
   }
   /* a badge: [word, class, mark] by a finding's standing, a check's outcome, a state; any other piece's kind */
   var STANDING_BADGE = { checked: ['checked', 'ok', 'checked'], objected: ['objected', 'obj', 'objected'], 'being checked': ['being checked', 'run', 'checking'],
-    'not checked': ['not checked', 'unk', ''], 'not raised': ['minor', 'minor', ''], withdrawn: ['withdrawn', 'gone', 'withdrawn'] };
+    'not checked': ['not checked', 'unk', ''], 'kept over objection': ['kept over objection', 'unk', ''], 'not raised': ['minor', 'minor', ''], withdrawn: ['withdrawn', 'gone', 'withdrawn'] };
   function badgeOf(id) {
     var p = DB.work(id); if (!p) return null;
     if (p.type === 'finding') return STANDING_BADGE[DB.standing(id)] || null;

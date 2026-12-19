@@ -32,8 +32,9 @@
                             contradicts it and what it led to
                           a question: its text; Close and Drop; its figures; the box (state, package, what was expected
                             before looking, findings); What answers it (answersHTML: each major finding not withdrawn as
-                            a paragraph ending in its badge, an objected one's objection under it, its figures; the minor
-                            ones listed, each with Raise; the withdrawn ones named)
+                            a paragraph ending in its badge, an objected one's objection under it, the reason under
+                            one kept over objection, its figures; the minor ones listed, each with Raise; the
+                            withdrawn ones named)
                           a package or the project: About (its charter, its markdown drawn; its questions, each with its
                             badge, its findings' badges and a link to its section); its packages (the project's); Where it
                             stands (each major finding not withdrawn, its name and first sentence with its badge; the open
@@ -298,8 +299,9 @@ var WPAGES = (function () {
   function main(id) { var info = DB.typeInfo(DB.type(id)), d = DB.data(id); return info.main ? str(d[info.main]) : ''; }
 
   /* ---------- what answers a question (its page, and its section on its package's page) ---------- */
-  /* each major finding not withdrawn as a paragraph that ends in its badge, the objection said under an objected one,
-     its figures; then the minor ones as a list, each with Raise; then the withdrawn ones, named */
+  /* each major finding not withdrawn as a paragraph that ends in its badge, the objection said under an objected one
+     and the reason under one kept over an objection, its figures; then the minor ones as a list, each with Raise;
+     then the withdrawn ones, named */
   function answersHTML(qid, win, key) {
     var all = DB.findingsOf(qid), ma = alive(all.filter(function (f) { return DB.level(f) === 'major'; })), mi = alive(all.filter(function (f) { return DB.level(f) !== 'major'; }));
     var gone = all.filter(function (f) { return DB.state(f) === 'withdrawn'; }), h = '';
@@ -312,7 +314,8 @@ var WPAGES = (function () {
   function answer(f) {
     var d = DB.data(f), h = md(str(d.statement) || plain(DB.name(f))), b = badge(f);
     h = /<\/p>$/.test(h) ? h.slice(0, -4) + ' ' + b + '</p>' : h + '<p>' + b + '</p>';
-    var why = str(d.mark_reason).trim() && DB.standing(f) === 'objected' ? '<div class="objection"><b>Objected.</b> ' + esc(sentence(plain(d.mark_reason))) + '</div>' : '';
+    var st = DB.standing(f), why = !str(d.mark_reason).trim() ? '' : st === 'objected' ? '<div class="objection"><b>Objected.</b> ' + esc(sentence(plain(d.mark_reason))) + '</div>'
+      : st === 'kept over objection' ? '<div class="keptover"><b>Kept over objection.</b> ' + esc(sentence(plain(d.mark_reason))) + '</div>' : '';
     return '<div class="ans"><div class="wtext">' + h + '</div>' + why + figs(f) + '</div>';
   }
   function sentence(t) { t = cap(t.trim()); return /[.?!]$/.test(t) ? t : t + '.'; }
@@ -563,6 +566,7 @@ var WPAGES = (function () {
     if (now === 'not raised') return 'was lowered to minor';
     if (was === 'not raised') return 'was raised';
     if (now === 'objected') return 'was objected';
+    if (now === 'kept over objection') return 'was kept over the referee\'s objection';
     if (now === 'checked') return 'was checked';
     if (now === 'being checked') return 'is being checked';
     return 'is no longer checked';

@@ -16,7 +16,8 @@
    record's texts (SHELL.send), all disabled while any one's request runs:
      Choose (`answer <handle> <n>`, the option's number counted from one) under each option of an open decision
        (choose(id, i), which CONTENT.optionsHTML asks for each option): on the decision's page, and on its package's (or
-       the project's) page where that page shows its open decisions.
+       the project's) page where that page shows its open decisions. On a decision about a referee's objection, which
+       the service carries out when it is answered, the line also says the service's sentence of what was carried out.
      Raise (`raise <handle>`) on a minor finding and Lower (`lower <handle>`) on a major one, never on a withdrawn one:
        on a finding's page either (acts(id, ui)); on a report's bullets Lower and on a question's minor findings Raise
        (level(id, which, true)). After a raise the line says the finding is major now and, when the service's answer
@@ -59,6 +60,11 @@ var NEEDS = (function () {
   /* The words of the service's answer to a raise that started the finding's checks (service.py v_raise: "Its checks
      started: ..."): the line then says the finding is being checked. */
   var CHECKS_STARTED = 'Its checks started';
+  /* A decision the service asks on a disputed objection of the referee names the referee's check it is about
+     (service.py OBJECTION_FIELD); answering it carries the choice out, and the service's answer ends its first line
+     with one sentence that says what was carried out, or that nothing was changed and why, after "(version <n>)."
+     (service.py v_answer): the line then says it after the page's own sentence. */
+  var OBJECTION_FIELD = 'objection', CARRIED_OUT = /\(version \d+\)\.\s+(\S[\s\S]*)$/;
   /* A waiting session's last message in the Waiting list: cut at 150 characters, about two lines of the pane at
      1280 px (the mock's); one at most 20 longer is shown whole, since "more" would unfold a few words only. */
   var LAST_CUT = 150, LAST_SLACK = 20;
@@ -249,7 +255,12 @@ var NEEDS = (function () {
     var bar = x.lastIndexOf('|'), id = x.slice(0, bar), n = Number(x.slice(bar + 1)), o = options(id)[n - 1];
     if (bar < 0 || !isDecision(id) || !isOpen(id) || !o || n !== Math.floor(n)) return false;
     var h = DB.handle(id); if (!h) return false;
-    return press(['answer', h, String(n)], id, 'You chose “' + C.cut(plain(o.text), LINE_CUT) + '” for “' + C.cut(plain(DB.name(id)), LINE_CUT) + '”.');
+    var said = 'You chose “' + C.cut(plain(o.text), LINE_CUT) + '” for “' + C.cut(plain(DB.name(id)), LINE_CUT) + '”.';
+    if (!DB.data(id)[OBJECTION_FIELD]) return press(['answer', h, String(n)], id, said);
+    return press(['answer', h, String(n)], id, function (a) {
+      var m = CARRIED_OUT.exec(String(a.text).split('\n')[0]);
+      return m ? said + ' ' + C.unhandle(m[1], h) : said;
+    });
   }
 
   /* ---------- actions ---------- */

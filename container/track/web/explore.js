@@ -272,7 +272,7 @@ var EXPLORE = (function () {
   function tally(n) {
     if (SUM.ver !== DB.version()) SUM = { ver: DB.version(), by: {} };
     if (SUM.by[n.key]) return SUM.by[n.key];
-    var s = { q: 0, f: 0, checked: 0, objected: 0, 'being checked': 0, dec: 0 };
+    var s = { q: 0, f: 0, checked: 0, objected: 0, 'kept over objection': 0, 'being checked': 0, dec: 0 };
     n.kids.forEach(function (k) {
       if (k.ref) return;
       var t = tally(k), ty = DB.type(k.id);
@@ -291,7 +291,7 @@ var EXPLORE = (function () {
     if (s.q) bits.push(count(s.q, 'question'));
     if (s.f) bits.push(count(s.f, 'finding'));
     var h = bits.length ? '<span class="xs">' + esc(bits.join(' · ')) + '</span>' : '';
-    [['checked', 'checked', 'ok'], ['objected', 'objected', 'obj'], ['being checked', 'checking', '']].forEach(function (m) {
+    [['checked', 'checked', 'ok'], ['objected', 'objected', 'obj'], ['kept over objection', '', 'unk'], ['being checked', 'checking', '']].forEach(function (m) {
       if (s[m[0]]) h += '<span class="bdg b-' + (m[2] || 'run') + '" title="' + esc(count(s[m[0]], 'finding') + ' ' + m[0]) + '">' + C.mark(m[1]) + s[m[0]] + '</span>';
     });
     if (s.dec) h += '<span class="bdg b-open">' + esc(count(s.dec, 'decision') + ' open') + '</span>';

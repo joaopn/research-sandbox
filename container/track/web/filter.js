@@ -8,7 +8,8 @@
    A selection is a plain object: one list of values per group, the groups the filter column draws as badges
      kind      what a piece is (KINDS: question, major finding, minor finding, decision, note, figure, source, check,
                session, helper, report; definition and file only while the record holds one)
-     standing  a major finding's standing: checked, objected, being checked, not checked (DB.standing)
+     standing  a major finding's standing: checked, objected, kept over objection (drawn only while the record holds
+               one), being checked, not checked (DB.standing)
      state     a piece's or a worker's state as the record words it, but "kept" (it says nothing)
      pkg       its package, or the project itself: a piece's (DB.scopeOf), a session's the packages it took and the one
                its row names, a helper's the one its row names
@@ -56,7 +57,10 @@ var FILTER = (function () {
     ['session', 'session', 'sessions'], ['helper', 'helper', 'helpers'], ['report', 'report', 'reports'], ['definition', 'definition', 'definitions'], ['file', 'file', 'other files']];
   var EXTRA = { definition: 1, file: 1 };
   var KW = {}; KINDS.forEach(function (k) { KW[k[0]] = k; });
-  var STANDINGS = ['checked', 'objected', 'being checked', 'not checked'];   // DB.standing's words for a major finding
+  var STANDINGS = ['checked', 'objected', 'kept over objection', 'being checked', 'not checked'];   // DB.standing's words for a major finding
+  /* A standing drawn as a badge only while the record holds a finding of it; a chip of it is left out while none holds
+     it and other standings are set beside it (a view's list: it selects nothing more there). */
+  var RARE_STANDING = { 'kept over objection': 1 };
   /* the states in the column's order (what waits for the user first); any other state of the record after them */
   var STATES = ['open', 'waiting', 'running', 'answered', 'closed', 'dropped', 'withdrawn', 'done', 'no result'];
   var STATE_WORD = { waiting: 'waits for you' };
@@ -152,7 +156,9 @@ var FILTER = (function () {
     if (VAL.at === at) return VAL;
     var uni = DB.universe().filter(function (id) { return !!kindOf(id); }), by = Object.create(null);
     uni.forEach(function (id) { by[id] = computeValues(id, ck); });
-    VAL = { at: at, by: by, uni: uni, hay: null };
+    var held = Object.create(null);
+    uni.forEach(function (id) { by[id].standing.forEach(function (s) { held[s] = 1; }); });
+    VAL = { at: at, by: by, uni: uni, hay: null, held: held };
     return VAL;
   }
   function universe() { return index().uni; }
@@ -229,7 +235,7 @@ var FILTER = (function () {
     var out = GROUPS.map(function (g) {
       var k = g[0], vals;
       if (k === 'kind') vals = KINDS.filter(function (kd) { return !EXTRA[kd[0]] || seen.kind[kd[0]]; }).map(function (kd) { return [kd[0], C.cap(kd[2]), '']; });
-      else if (k === 'standing') vals = STANDINGS.map(function (s) { return [s, s, '']; });
+      else if (k === 'standing') vals = STANDINGS.filter(function (s) { return !RARE_STANDING[s] || seen.standing[s]; }).map(function (s) { return [s, s, '']; });
       else if (k === 'state') {
         var st = STATES.filter(function (s) { return seen.state[s]; }).concat(Object.keys(seen.state).filter(function (s) { return STATES.indexOf(s) < 0; }).sort());
         vals = st.map(function (s) { return [s, STATE_WORD[s] || s, '']; });
@@ -265,7 +271,13 @@ var FILTER = (function () {
   function views() { var n = viewCounts(); return VIEWS.map(function (v) { return { key: v.key, name: v.name, n: n[v.key], on: same(v.f, F) }; }); }
   function chips() {
     var out = [];
-    LISTS.forEach(function (k) { F[k].forEach(function (v) { out.push({ label: valueLabel(k, v), x: k + '|' + v }); }); });
+    var held = index().held;
+    LISTS.forEach(function (k) {
+      F[k].forEach(function (v) {
+        if (k === 'standing' && RARE_STANDING[v] && !held[v] && F[k].length > 1) return;
+        out.push({ label: valueLabel(k, v), x: k + '|' + v });
+      });
+    });
     if (F.d0) out.push({ label: C.day(F.d0 + 'T12:00:00') + (F.d1 && F.d1 !== F.d0 ? ' to ' + C.day(F.d1 + 'T12:00:00') : ''), x: 'range|' });   // noon of that local day: its date where the reader is
     if (F.text) out.push({ label: '“' + F.text + '”', x: 'text|' });
     return out;

@@ -276,15 +276,18 @@ var WIKI = (function () {
      lower case is longer is kept as it is) */
   function low(s) { var l = s.toLowerCase(); return l.length === s.length ? l : s.replace(/[\s\S]/g, function (ch) { var x = ch.toLowerCase(); return x.length === 1 ? x : ch; }); }
   function words(s) { return low(s).split(/\s+/).filter(Boolean); }
-  /* The text fields that hold a state, not prose: the vocabulary types them as text like the prose fields (and its
-     "amend" mark leaves out the re-run command, which is prose), so they are named here and not searched. A search
-     for one of their words would list every piece in that state, its state's word as the sentence found. */
+  /* The text fields that hold a state or an id, not prose: the vocabulary types them as text like the prose fields
+     (and its "amend" mark leaves out the re-run command, which is prose), so they are named here and not searched. A
+     search for one of their words would list every piece in that state, its state's word as the sentence found; one
+     for an id would print the id as the sentence found. */
   var NOT_PROSE = {
     level: 1,        // a finding's level: minor or major (the Findings by level categories list them)
-    mark: 1,         // a finding's check mark: checked, objected, being checked (its standing)
+    mark: 1,         // a finding's check mark: checked, objected, kept over objection, being checked (its standing)
     outcome: 1,      // a check's outcome: supported, overreaches, unsupported
     path: 1,         // a file's place on the disk: its folders' words are no text of the work
-    media_type: 1    // a file's type, image/png and the like
+    media_type: 1,   // a file's type, image/png and the like
+    finding: 1,      // a decision on a referee's objection: the id of the finding it is about, never shown
+    objection: 1     // the same decision's referee's check, by its id
   };
   function textsOf(p) {   // its prose as shown: the text fields its type names but the states (NOT_PROSE), a decision's options' texts and costs; handles as names
     var f = DB.typeInfo(p.type).fields, d = p.data || {}, out = [];
