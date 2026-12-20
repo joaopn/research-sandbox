@@ -10,10 +10,12 @@ import asyncio
 import base64
 import contextlib
 import errno
+import hashlib
 import html
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -69,11 +71,13 @@ HOST_BIND = os.environ.get("WEBUI_BIND", "127.0.0.1")
 # to. Mirrors `container_name_for(project)` in research.py.
 PROJECT_CONTAINER_PREFIX = "rs-project-"
 
-# Session TTL for the /session/<proj>-issued cookie. Eight hours = one full
-# work day; cookies expire silently and the SPA re-POSTs /session on the
-# next service-tab open. Not user-visible until expiry; no re-prompt for
-# the master password (the SPA still has the SSH credential in the vault;
-# under unified login the same password also yields the broker login proof).
+# Session TTL for the /session/<proj>-issued cookie (and the Gitea, Aldine and
+# Research view mints). Eight hours = one full work day. Every mint answers
+# `expires_in`, and the page repeats the mint while a framed tab that uses the
+# session is open (app.js, tabSessionMinted), so an open tab never reaches it;
+# no re-prompt for the master password (the SPA still has the SSH credential
+# in the vault; under unified login the same password also yields the broker
+# login proof).
 SESSION_TTL_SECONDS = 8 * 60 * 60
 
 # How long a TCP probe waits before declaring a per-project service down.
@@ -163,9 +167,12 @@ HOP_BY_HOP_HEADERS = frozenset({
 RESPONSE_DROP_HEADERS = HOP_BY_HOP_HEADERS | frozenset({"x-frame-options",
                                                         "clear-site-data"})
 
-# In-memory session map: cookie token → {"project": str, "expires": float}.
-# Single-process webui; no cross-process sharing needed. Stale entries get
-# garbage-collected lazily on lookup.
+# Tab session map: SHA-256 of the cookie token (hex) → {"project": str,
+# "expires": float}; "project" is a project name or the Gitea/Aldine sentinel.
+# Single-process webui; no cross-process sharing needed. Saved to SESSIONS_FILE
+# at every mint and read at start, so a webui restart keeps every tab's session;
+# only the hash is kept, so the file holds nothing usable as a cookie. Stale
+# entries are dropped lazily on lookup and at every save.
 SESSIONS: dict[str, dict] = {}
 
 # In-memory SSH sign-in per project: project → {"host", "port", "username",
@@ -175,7 +182,7 @@ SESSIONS: dict[str, dict] = {}
 # fingerprint), dropped when the project is destroyed. It is what the terminal
 # on a Research tab's own address (rs-terminal/socket) signs in with, since the
 # browser holds no credentials on that address. Memory only: never written to
-# disk, never logged; a webui restart empties it together with SESSIONS.
+# disk, never logged; a webui restart empties it (SESSIONS survive one).
 PROJECT_SSH: dict[str, dict] = {}
 
 # ---- per-editor browser-origin ports (origin isolation) -----------------
@@ -209,6 +216,8 @@ PASSTHROUGH_PORT_HI = int(os.environ.get("WEBUI_PASSTHROUGH_PORT_HI", "10299"))
 # cert-only). Holds the persisted origin-port map.
 STATE_DIR = Path(os.environ.get("WEBUI_STATE_DIR", "/app/state"))
 ORIGIN_PORTS_FILE = STATE_DIR / "origin-ports.json"
+# The saved SESSIONS map (hashes only, mode 0600).
+SESSIONS_FILE = STATE_DIR / "sessions.json"
 
 # One backup of the services on its way to or from the browser (the
 # rs-services-transfer volume). The name is a LOCKSTEP with
@@ -1116,13 +1125,10 @@ async def broker_aldine_session_handler(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": {"kind": "exhausted",
              "message": "origin-port pool exhausted"}}, status=503)
-    token = secrets.token_urlsafe(32)
-    SESSIONS[token] = {
-        "project": ALDINE_ORIGIN_KEY,
-        "expires": time.time() + SESSION_TTL_SECONDS,
-    }
+    token = _session_mint(ALDINE_ORIGIN_KEY)
     response = web.json_response(
-        {"ok": True, "url": f"https://{_request_host(request)}:{port}/"})
+        {"ok": True, "url": f"https://{_request_host(request)}:{port}/",
+         "expires_in": SESSION_TTL_SECONDS})
     response.set_cookie(
         services.session_cookie_name(PUBLISHED_PORT, ALDINE_ORIGIN_KEY), token,
         path="/",
@@ -1203,13 +1209,10 @@ async def broker_research_session_handler(request: web.Request) -> web.Response:
             "username": info["username"], "password": info["password"],
             "fingerprint": None,
         }
-    token = secrets.token_urlsafe(32)
-    SESSIONS[token] = {
-        "project": project,
-        "expires": time.time() + SESSION_TTL_SECONDS,
-    }
+    token = _session_mint(project)
     response = web.json_response(
-        {"ok": True, "url": f"https://{_request_host(request)}:{port}/"})
+        {"ok": True, "url": f"https://{_request_host(request)}:{port}/",
+         "expires_in": SESSION_TTL_SECONDS})
     response.set_cookie(
         services.session_cookie_name(PUBLISHED_PORT, project), token,
         path="/",
@@ -4170,13 +4173,10 @@ async def dev_gitea_session_handler(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": {"kind": "exhausted",
              "message": "origin-port pool exhausted"}}, status=503)
-    token = secrets.token_urlsafe(32)
-    SESSIONS[token] = {
-        "project": GITEA_ORIGIN_KEY,
-        "expires": time.time() + SESSION_TTL_SECONDS,
-    }
+    token = _session_mint(GITEA_ORIGIN_KEY)
     response = web.json_response(
-        {"ok": True, "url": f"https://{_request_host(request)}:{port}/"})
+        {"ok": True, "url": f"https://{_request_host(request)}:{port}/",
+         "expires_in": SESSION_TTL_SECONDS})
     response.set_cookie(
         services.session_cookie_name(PUBLISHED_PORT, GITEA_ORIGIN_KEY), token,
         path="/",
@@ -6044,16 +6044,80 @@ async def projects_disk_handler(request: web.Request) -> web.Response:
 
 # ---- /session/<project> — issue a per-project session cookie -----------
 
+def _session_key(token: str) -> str:
+    """The SESSIONS key of a cookie token: its SHA-256, hex. The map and its
+    file hold only this, so neither yields a working cookie."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _sessions_load() -> None:
+    """Populate SESSIONS from SESSIONS_FILE at start (tolerant: a missing or
+    unreadable file, or a malformed or expired entry, is skipped). An expiry
+    must be a finite number: json reads NaN, which no comparison would ever
+    call expired. Never rewrites the file; the next mint does."""
+    SESSIONS.clear()
+    try:
+        data = json.loads(SESSIONS_FILE.read_text())
+    except (OSError, ValueError, RecursionError):
+        return
+    if not isinstance(data, dict):
+        return
+    now = time.time()
+    for key, entry in data.items():
+        if not isinstance(entry, dict):
+            continue
+        project, expires = entry.get("project"), entry.get("expires")
+        if (not isinstance(project, str) or isinstance(expires, bool)
+                or not isinstance(expires, (int, float))
+                or not math.isfinite(expires) or now > expires):
+            continue
+        SESSIONS[key] = {"project": project, "expires": float(expires)}
+
+
+def _sessions_save() -> None:
+    """Drop expired entries, then persist SESSIONS (temp file + replace, the
+    origin-port map's pattern; mode 0600 from creation). A write failure logs
+    loudly: sessions still work in memory, but a webui restart would end them."""
+    now = time.time()
+    for key in [k for k, s in SESSIONS.items() if now > s["expires"]]:
+        del SESSIONS[key]
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = SESSIONS_FILE.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)   # a leftover temp file keeps its mode
+            json.dump(SESSIONS, f)
+        tmp.replace(SESSIONS_FILE)
+    except OSError as e:
+        log.error(f"tab session persist failed: {e} — "
+                  "open tabs will need a refresh after a webui restart")
+
+
+def _session_mint(project: str) -> str:
+    """Mint a tab session for `project` (a project name or a sentinel key):
+    a fresh token, kept as its hash with the expiry, saved at once. Returns
+    the token for the cookie. Synchronous, so no other mint interleaves."""
+    token = secrets.token_urlsafe(32)
+    SESSIONS[_session_key(token)] = {
+        "project": project,
+        "expires": time.time() + SESSION_TTL_SECONDS,
+    }
+    _sessions_save()
+    return token
+
+
 def _session_valid(token: str, project: str) -> bool:
-    """Look up `token` in SESSIONS, validate project + TTL. Garbage-collects
-    expired entries on lookup."""
-    s = SESSIONS.get(token)
+    """Look up `token` (by its hash) in SESSIONS, validate project + TTL.
+    Garbage-collects expired entries on lookup."""
+    key = _session_key(token)
+    s = SESSIONS.get(key)
     if not s:
         return False
     if s["project"] != project:
         return False
     if time.time() > s["expires"]:
-        SESSIONS.pop(token, None)
+        SESSIONS.pop(key, None)
         return False
     return True
 
@@ -6124,13 +6188,10 @@ async def session_handler(request: web.Request) -> web.Response:
         "host": host, "port": port, "username": username,
         "password": password, "fingerprint": validator.actual_fp,
     }
-    token = secrets.token_urlsafe(32)
-    SESSIONS[token] = {
-        "project": project,
-        "expires": time.time() + SESSION_TTL_SECONDS,
-    }
+    token = _session_mint(project)
     response = web.json_response(
-        {"ok": True, "fingerprint": validator.actual_fp})
+        {"ok": True, "fingerprint": validator.actual_fp,
+         "expires_in": SESSION_TTL_SECONDS})
     response.set_cookie(
         services.session_cookie_name(PUBLISHED_PORT, project), token,
         path="/",
@@ -7246,6 +7307,7 @@ def main() -> None:
     origin_app.router.add_route("*", "/{tail:.*}", origin_proxy_handler)
 
     _origin_table_load()
+    _sessions_load()
     _origin_table_sweep()
     _origin_dropped_log()
     _detection_off_load()

@@ -5586,6 +5586,7 @@ async function mountAldineEditor(view, bar, refresh, below) {
     });
     iframe.setAttribute("allowfullscreen", "");
     below.replaceWith(iframe);
+    tabSessionUses(SHARED_ORIGINS.aldine.mint, iframe);
 }
 
 function mgmtCard(view, children) {
@@ -7206,6 +7207,8 @@ async function renderDevGiteaTab(view, body) {
         retry.onclick = () => rerenderView(view);
         return say("Gitea isn't reachable right now. ", retry);
     }
+    tabSessionMinted(SHARED_ORIGINS.gitea.mint, data.expires_in,
+                     sharedOriginRenewal(SHARED_ORIGINS.gitea));
     // clipboard-write delegation is what lets Gitea's native code-block copy
     // button work inside the cross-origin frame (Permissions-Policy features
     // whose default allowlist is 'self' are silently revoked otherwise).
@@ -7216,6 +7219,7 @@ async function renderDevGiteaTab(view, body) {
     });
     iframe.setAttribute("allowfullscreen", "");
     below.replaceWith(iframe);
+    tabSessionUses(SHARED_ORIGINS.gitea.mint, iframe);
 }
 
 // Copied commands are pasted into a terminal, and some of their values come
@@ -10650,6 +10654,11 @@ async function mountResearchView(view, parts) {
             : "The view could not be opened: the connection failed.");
         return noView();
     }
+    const project = picked.name;
+    tabSessionMinted(projectSessionKey(project), body.expires_in, async () => {
+        const r = await mcpPost("/broker/research/session", { project });
+        return r.status === 200 && r.body.ok ? r.body.expires_in : null;
+    });
     // The project's Research tab's frame: the same sandbox and delegations.
     const frame = el("iframe", {
         class: "research-frame",
@@ -10668,6 +10677,7 @@ async function mountResearchView(view, parts) {
         frame.addEventListener("load", () => researchSendList(parts.shown, parts.shown.latest));
     }
     parts.below.replaceWith(frame);
+    tabSessionUses(projectSessionKey(project), frame);
 }
 
 // While the list is shown (this page, this tab, these nodes on screen): look
@@ -20516,6 +20526,10 @@ function lockVault() {
         try { if (t.ws) t.ws.close(); } catch (_) {}
         try { if (t.term) t.term.dispose(); } catch (_) {}
     }
+    // A locked vault renews no tab session: forget them, and with them the
+    // project sign-ins their renewals would send.
+    for (const rec of tabSessions.values()) clearTimeout(rec.timer);
+    tabSessions.clear();
     // Locked vault = logged out of Management too: revoke the webui session +
     // broker token (fire-and-forget — a down broker must not block locking).
     // A refresh/tab-close drops JS memory without running this, so that path
@@ -25070,12 +25084,7 @@ async function openServiceOwnTab(projectName, serviceId) {
     }
     let resp;
     try {
-        resp = await fetch(`/session/${encodeURIComponent(project.name)}`, {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(sessionCredentials(project)),
-        });
+        resp = await projectSessionRequest(project);
     } catch (e) {
         return fail(`Connect failed: ${e.message || e}`);
     }
@@ -25091,6 +25100,7 @@ async function openServiceOwnTab(projectName, serviceId) {
         }
         return fail(`Session error: ${resp.status}`);
     }
+    projectSessionMinted(project, body);
     w.location.href = svc.origin_url;
     if (body.fingerprint && !project.host_key_fingerprint) {
         project.host_key_fingerprint = body.fingerprint;
@@ -26005,9 +26015,11 @@ const SHARED_ORIGINS = {
               openFail: "Could not open Aldine" },
 };
 
-// Mint one shared origin's session: {url} on success, else {msg, retry,
-// status} — the operator's line, whether a retry can help, the HTTP status.
-async function sharedOriginSession(cfg) {
+// Mint one shared origin's session: {url, expiresIn} on success, else {msg,
+// retry, status} — the operator's line, whether a retry can help, the HTTP
+// status. The request alone; sharedOriginSession also records the session for
+// renewal.
+async function sharedOriginMint(cfg) {
     let res;
     try {
         res = await fetch(cfg.mint, { method: "POST" });
@@ -26027,7 +26039,19 @@ async function sharedOriginSession(cfg) {
     if (!res.ok || !data.ok || !data.url) {
         return { msg: `${cfg.openFail}: ${mgmtErrText(data)}`, retry: true, status: res.status };
     }
-    return { url: data.url };
+    return { url: data.url, expiresIn: data.expires_in };
+}
+
+// The renewal of a shared origin's session: the same mint, its new lifetime.
+function sharedOriginRenewal(cfg) {
+    return async () => (await sharedOriginMint(cfg)).expiresIn;
+}
+
+// Mint one shared origin's session and record it for renewal (tabSessionMinted).
+async function sharedOriginSession(cfg) {
+    const r = await sharedOriginMint(cfg);
+    if (r.url) tabSessionMinted(cfg.mint, r.expiresIn, sharedOriginRenewal(cfg));
+    return r;
 }
 
 async function mountGiteaFork(container, status, giteaPath) {
@@ -26063,6 +26087,7 @@ async function mountSharedOrigin(container, status, cfg, path) {
     iframe.setAttribute("allowfullscreen", "");
     status.remove();
     container.appendChild(iframe);
+    tabSessionUses(cfg.mint, iframe);
 }
 
 // The body of POST /session/<project>: the project row's SSH coordinates, plus
@@ -26075,6 +26100,126 @@ function sessionCredentials(project) {
         password: project.password,
         fingerprint: project.host_key_fingerprint || null,
     };
+}
+
+// POST /session/<project> with the project row's credentials: the mint of a
+// project's tab session, as a tab opens it and as its renewal repeats it.
+function projectSessionRequest(project) {
+    return fetch(`/session/${encodeURIComponent(project.name)}`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sessionCredentials(project)),
+    });
+}
+
+// ---- tab sessions: renewed while a framed tab uses them ----------------------
+// A framed tab (an editor, an app, the Research view, Gitea, Aldine) is
+// admitted by a session the web interface gives for a fixed lifetime, which
+// every mint answers as `expires_in` (seconds; the page keeps no copy of it).
+// Each successful mint is recorded here with the request that made it, and the
+// page repeats that request before the session runs out, but only while a frame
+// that uses the session is still on the page. Key: projectSessionKey(name) for
+// a project's cookie (POST /session/<project> and the Research view's mint set
+// the same one), the mint's path for a shared origin (Gitea, Aldine).
+// key → {at (Date.now() of the mint), life (s), request, frames, timer, busy}
+const tabSessions = new Map();
+
+// The longest delay setTimeout takes; a longer one fires at once.
+const TIMER_MAX_MS = 2 ** 31 - 1;
+
+function projectSessionKey(name) {
+    return "project:" + name;
+}
+
+// Record a successful mint. `request` repeats it and resolves to the new
+// lifetime (seconds), anything else on failure. An answer without a usable
+// lifetime is not recorded: that session simply ends, as before.
+function tabSessionMinted(key, expiresIn, request) {
+    if (typeof expiresIn !== "number" || !isFinite(expiresIn) || expiresIn <= 0) return;
+    let rec = tabSessions.get(key);
+    if (!rec) {
+        rec = { frames: new Set(), timer: null, busy: false };
+        tabSessions.set(key, rec);
+    }
+    rec.at = Date.now();
+    rec.life = expiresIn;
+    rec.request = request;
+    tabSessionArm(key, rec, tabSessionHalf(rec) - rec.at);
+}
+
+// A frame that uses the session of `key` (minted just before it was built).
+function tabSessionUses(key, frame) {
+    const rec = tabSessions.get(key);
+    if (rec) rec.frames.add(frame);
+}
+
+// The renewal comes at half the session's lifetime. Half is what leaves the
+// most room for a renewal that fails (the web interface restarting, the
+// network away for a while) to be tried again at the next check, while
+// renewing no more often than needed: a failure is tried again when half of
+// what is left has passed (the same rule), and at every return to the page.
+function tabSessionHalf(rec) {
+    return rec.at + rec.life * 1000 / 2;
+}
+
+function tabSessionArm(key, rec, delayMs) {
+    clearTimeout(rec.timer);
+    rec.timer = setTimeout(() => tabSessionCheck(key),
+                           Math.max(0, Math.min(delayMs, TIMER_MAX_MS)));
+}
+
+// Renew the session of `key` once past its half-life, if a frame still uses
+// it; with none left, forget it. A failed renewal changes nothing on screen:
+// the frame keeps the session it has, and behaves as before once that ends.
+async function tabSessionCheck(key) {
+    const rec = tabSessions.get(key);
+    if (!rec || rec.busy) return;
+    const now = Date.now();
+    if (now < tabSessionHalf(rec)) return tabSessionArm(key, rec, tabSessionHalf(rec) - now);
+    for (const f of rec.frames) if (!f.isConnected) rec.frames.delete(f);
+    if (!rec.frames.size) {
+        clearTimeout(rec.timer);
+        tabSessions.delete(key);
+        return;
+    }
+    rec.busy = true;
+    let life = null;
+    try { life = await rec.request(); } catch (_) { life = null; }
+    rec.busy = false;
+    if (tabSessions.get(key) !== rec) return;
+    if (typeof life === "number" && isFinite(life) && life > 0) {
+        tabSessionMinted(key, life, rec.request);
+        return;
+    }
+    const left = rec.at + rec.life * 1000 - Date.now();
+    if (left > 0) {
+        tabSessionArm(key, rec, left / 2);
+    } else {
+        clearTimeout(rec.timer);
+        tabSessions.delete(key);
+    }
+}
+
+// Back on the page (a laptop waking, a browser tab shown again): timers may
+// not have run meanwhile, so every session past its half-life is checked now.
+function installTabSessionRenewal() {
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) return;
+        const now = Date.now();
+        for (const [key, rec] of tabSessions) {
+            if (now >= tabSessionHalf(rec)) tabSessionCheck(key);
+        }
+    });
+}
+
+// Record a successful POST /session/<project> for renewal.
+function projectSessionMinted(project, body) {
+    tabSessionMinted(projectSessionKey(project.name), body.expires_in, async () => {
+        const r = await projectSessionRequest(project);
+        if (!r.ok) return null;
+        return (await r.json()).expires_in;
+    });
 }
 
 // The sandbox of a project's http tab frame (and of Services → Research's
@@ -26158,16 +26303,9 @@ async function openHttpService(project, serviceId, svc, opts) {
     // The fingerprint, if any, is included so the server's TOFU check
     // mirrors the SSH path; on mismatch the user gets the same
     // accept-the-new-key prompt as xterm.
-    const credentials = sessionCredentials(project);
-
     let resp;
     try {
-        resp = await fetch(`/session/${encodeURIComponent(project.name)}`, {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(credentials),
-        });
+        resp = await projectSessionRequest(project);
     } catch (e) {
         status.textContent = `Connect failed: ${e.message || e}`;
         return;
@@ -26212,6 +26350,7 @@ async function openHttpService(project, serviceId, svc, opts) {
 
     let body;
     try { body = await resp.json(); } catch (_) { body = {}; }
+    projectSessionMinted(project, body);
     if (body.fingerprint && !project.host_key_fingerprint) {
         project.host_key_fingerprint = body.fingerprint;
         await persistVault();
@@ -26321,6 +26460,7 @@ async function openHttpService(project, serviceId, svc, opts) {
     }
     container.removeChild(status);
     container.appendChild(iframe);
+    tabSessionUses(projectSessionKey(project.name), iframe);
 
     state.terminals[key].iframe = iframe;
     // The address this pane loaded: followTabAddresses closes the pane when
@@ -26439,6 +26579,7 @@ window.addEventListener("DOMContentLoaded", () => {
     installMobileProjectsOutsideClose();
     installRailOutsideClickHandlers();
     installHostStatsResume();
+    installTabSessionRenewal();
     // The installable app's worker (sw.js): it keeps the offline library and
     // the library page for use with no network. A browser that refuses it (an
     // address whose certificate it does not trust) just goes without.
