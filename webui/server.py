@@ -210,6 +210,15 @@ PASSTHROUGH_PORT_HI = int(os.environ.get("WEBUI_PASSTHROUGH_PORT_HI", "10299"))
 STATE_DIR = Path(os.environ.get("WEBUI_STATE_DIR", "/app/state"))
 ORIGIN_PORTS_FILE = STATE_DIR / "origin-ports.json"
 
+# One backup of the services on its way to or from the browser (the
+# rs-services-transfer volume). The name is a LOCKSTEP with
+# cli/service_backup.py TRANSFER_NAME, whose helper reads and writes it there.
+TRANSFER_FILE = Path(os.environ.get("WEBUI_TRANSFER_DIR", "/app/transfer")) / "services.gpg"
+# What one step of a transfer holds in memory. Half of it doubles the trips to a
+# worker thread for the same file; ten times it holds 10 MiB for nothing, since
+# the network takes less at a time.
+TRANSFER_CHUNK_BYTES = 1024 * 1024
+
 # The shared-gitea origin admission (STAGE_DEV_GITEA S3). The Services
 # page's Gitea tab renders gitea on its OWN origin port like any http tab, but
 # gitea is a NON-project upstream: the admission entry uses this sentinel as
@@ -3437,12 +3446,12 @@ async def broker_dev_passwd_handler(request: web.Request) -> web.Response:
 
 async def broker_services_backup_status_handler(request: web.Request) -> web.Response:
     """GET /broker/services/backup — where the kept backup is, how big, how old,
-    and the same for a backup of Gitea alone.
+    the same for a backup of Gitea alone, and whether the machine has service data.
 
     Relayed rather than read off the filesystem: the files deliberately live
-    OUTSIDE anything this container has mounted (so a compromised webui cannot
-    reach the services' keys), and the HOST path is not derivable from in here.
-    A READ, so no origin check; the session gate is _relay's.
+    OUTSIDE anything this container has mounted (the encrypted file gets here
+    only as the copy of a download), and the HOST path is not derivable from in
+    here. A READ, so no origin check; the session gate is _relay's.
     """
     status, reply = await _relay(request, "services_backup_status", {})
     return web.json_response(reply, status=status)
@@ -3488,6 +3497,299 @@ async def broker_backup_discard_handler(request: web.Request) -> web.Response:
     verb = ("dev_board_discard" if request.path == "/broker/dev/board-discard"
             else "services_backup_discard")
     return await _start_op(request, verb, args, BROKER_OP_TIMEOUT_S, op_seed="services")
+
+
+# --- a backup of the services to and from the browser --------------------------
+# At most one transfer at a time, and TRANSFER_FILE is its file: the copy the
+# broker's child made for a download, or an upload the child restores.
+# `_transfer` is it, or None:
+#   kind      "download" | "upload"
+#   session   the Management session that asked for it; no other may go on with it
+#   state     copying → ready → sending                           (a download)
+#             checking → expected → receiving → received → restoring  (an upload)
+#   op_id     the broker's operation, while it copies or restores
+# The waiting states (ready, expected, received) give way to the next transfer;
+# the others refuse it. A transfer that ends, in whatever way, removes the file.
+_transfer: dict | None = None
+_TRANSFER_WAITING = ("ready", "expected", "received")
+# The running watches, kept referenced so a task is not collected.
+_TRANSFER_WATCHES: set = set()
+
+
+class _TransferRefused(Exception):
+    """A refusal whose text is shown on the page."""
+
+
+def _transfer_error(kind: str, message: str) -> web.Response:
+    return web.json_response({"ok": False, "error": {"kind": kind, "message": message}})
+
+
+def _transfer_unlink() -> None:
+    """Remove the file, by its name. Only a plain file is removed: anything else
+    was not put there by RS, and is refused here and by the host's helper."""
+    try:
+        if stat.S_ISREG(os.lstat(TRANSFER_FILE).st_mode):
+            os.unlink(TRANSFER_FILE)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning(f"the transferred backup could not be removed ({e.strerror})")
+
+
+def _transfer_end(t: dict) -> None:
+    global _transfer
+    if _transfer is t:
+        _transfer = None
+        _transfer_unlink()
+
+
+def _transfer_look(t: dict) -> None:
+    """Follow the broker's operation in its view log: a finished copy is ready
+    to send; a failed copy and a finished restore end the transfer."""
+    if t["state"] not in ("copying", "restoring") or t["op_id"] is None:
+        return
+    path = Path(RS_BROKER_OPLOG_DIR) / f"{t['op_id']}.view.log"
+    try:
+        status, t["log_from"] = _view_log_terminal(path, t["log_from"])
+    except OSError:
+        return
+    if status == "done" and t["state"] == "copying":
+        t["state"] = "ready"
+    elif status:
+        _transfer_end(t)
+
+
+async def _transfer_watch(t: dict) -> None:
+    """End a transfer nobody goes on with: its file goes when the operation
+    failed, or when the session that could have used it is over."""
+    while _transfer is t:
+        _transfer_look(t)
+        s = BROKER_SESSIONS.get(t["session"])
+        if t["state"] in _TRANSFER_WAITING and (s is None or time.time() > s["expires"]):
+            _transfer_end(t)
+        await asyncio.sleep(DESTROY_FOLLOW_POLL_S)
+
+
+async def _transfer_claim(request: web.Request, kind: str, state: str) -> dict:
+    """Make this session's transfer the one transfer, or refuse while another
+    one runs. What an earlier one left is removed."""
+    global _transfer
+    old = _transfer
+    if old is not None:
+        _transfer_look(old)
+    if old is not None and _transfer is old and old["state"] not in _TRANSFER_WAITING:
+        # A copy or restore whose process was killed wrote no end to its log.
+        ended = False
+        if old["state"] in ("copying", "restoring") and old["op_id"] is not None:
+            _, reply = await _relay(request, "build_alive", {"op_id": old["op_id"]})
+            ended = reply.get("ok") is True and reply["result"].get("alive") is False
+        if not ended or _transfer is not old:
+            raise _TransferRefused("another download or upload of a backup is running; try "
+                                   "again when it has finished")
+    _transfer_unlink()
+    if os.path.lexists(TRANSFER_FILE):
+        raise _TransferRefused("something that is not a plain file is at the place of the file "
+                               "in the web UI's storage (the volume rs-services-transfer); RS "
+                               "never puts it there, and it has to be removed on the host first")
+    t = _transfer = {"kind": kind, "session": request.cookies.get(BROKER_COOKIE),
+                     "state": state, "op_id": None, "log_from": 0}
+    task = asyncio.create_task(_transfer_watch(t))
+    _TRANSFER_WATCHES.add(task)
+    task.add_done_callback(_TRANSFER_WATCHES.discard)
+    return t
+
+
+def _transfer_of(request: web.Request, kind: str, state: str) -> dict | None:
+    """The transfer, when it is of this kind, in this state and this session's."""
+    t = _transfer
+    return t if t is not None and t["kind"] == kind and t["state"] == state \
+        and t["session"] == request.cookies.get(BROKER_COOKIE) else None
+
+
+async def broker_services_download_start_handler(request: web.Request) -> web.Response:
+    """POST /broker/services/backup-download {proof} — have the broker copy the
+    kept backup to where this container can read it (gated, origin-checked,
+    STEP-UP; on the build lane, since a large file takes a while). The page
+    tails the op and then fetches the link below."""
+    if not origin_ok(request):
+        return web.Response(status=403, text="origin rejected")
+    if _broker_session(request) is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
+    try:
+        t = await _transfer_claim(request, "download", "copying")
+    except _TransferRefused as e:
+        return _transfer_error("busy", str(e))
+    return await _transfer_lane(request, t, "services_backup_copy", "download", ("proof",))
+
+
+async def _transfer_lane(request: web.Request, t: dict, verb: str, kind: str,
+                         fields: tuple) -> web.Response:
+    """Start the transfer's broker operation; one that did not start ends it."""
+    try:
+        return await _relay_dev_gitea_lane(request, verb, kind, fields, seed="services",
+                                           on_started=lambda op_id: t.update(op_id=op_id))
+    finally:
+        if t["op_id"] is None:
+            _transfer_end(t)
+
+
+async def broker_services_download_handler(request: web.Request) -> web.StreamResponse:
+    """GET /broker/services/backup-download/{op_id} — the copy, streamed to the
+    browser as a file. Works once, and only in the session that asked for the
+    copy; the copy is removed when the sending ends, however it ends."""
+    if _broker_session(request) is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
+    if _transfer is not None:
+        _transfer_look(_transfer)               # the page can see the end first
+    t = _transfer_of(request, "download", "ready")
+    if t is None or t["op_id"] != request.match_info["op_id"]:
+        return web.Response(status=404, text="This download was used already, has ended, or "
+                                             "was asked for in another session. Start it again "
+                                             "from the Backup dialog.")
+    t["state"] = "sending"
+    fd = response = None
+    try:
+        fd = os.open(TRANSFER_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "not a plain file")
+        day = datetime.fromtimestamp(st.st_mtime, timezone.utc).strftime("%Y-%m-%d")
+        response = web.StreamResponse(headers={
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(st.st_size),
+            "Content-Disposition": f'attachment; filename="rs-services-{day}.gpg"',
+            "Cache-Control": "no-store"})
+        await response.prepare(request)
+        while chunk := await asyncio.to_thread(os.read, fd, TRANSFER_CHUNK_BYTES):
+            await response.write(chunk)
+        await response.write_eof()
+        return response
+    except ConnectionError:
+        log.info("the download of a backup was cancelled")
+        return response
+    except OSError as e:
+        log.error(f"the copy of a backup could not be read ({e.strerror})")
+        if response is not None and response.prepared:
+            request.transport.abort()           # the browser sees a broken download
+            return response
+        return web.Response(status=500, text="The copy of the backup could not be read.")
+    finally:
+        if fd is not None:
+            os.close(fd)
+        _transfer_end(t)
+
+
+async def broker_services_restore_check_handler(request: web.Request) -> web.Response:
+    """POST /broker/services/restore-check {proof, size} — may a file of this
+    size be uploaded and restored here? (gated, origin-checked, STEP-UP.) The
+    broker refuses on a machine with service data; a yes is good for one upload
+    in this session."""
+    if not origin_ok(request):
+        return web.Response(status=403, text="origin rejected")
+    if _broker_session(request) is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    size = body.get("size")
+    if type(size) is not int or size < 0:
+        return _transfer_error("validation", "choose a backup file")
+    try:
+        t = await _transfer_claim(request, "upload", "checking")
+    except _TransferRefused as e:
+        return _transfer_error("busy", str(e))
+    try:
+        status, reply = await _relay(request, "services_restore_check",
+                                     {"proof": body.get("proof")})
+        if status != 200 or not reply.get("ok"):
+            return web.json_response(reply, status=status)
+        room = os.statvfs(TRANSFER_FILE.parent)
+        if room.f_bavail * room.f_frsize < size:
+            return _transfer_error("validation", "there is not enough free disk space for the "
+                                                 "file; nothing was uploaded")
+        t["state"] = "expected"
+        return web.json_response({"ok": True})
+    finally:
+        if t["state"] != "expected":
+            _transfer_end(t)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+async def broker_services_upload_handler(request: web.Request) -> web.Response:
+    """POST /broker/services/restore-upload — the backup file, as the request's
+    body, written to the transfer volume as it arrives (gated, origin-checked,
+    and only after the check above said yes to this session). A part that did
+    not arrive whole is removed."""
+    if not origin_ok(request):
+        return web.Response(status=403, text="origin rejected")
+    if _broker_session(request) is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
+    t = _transfer_of(request, "upload", "expected")
+    if t is None:
+        return _transfer_error("validation", "this upload was not announced, or another one "
+                                             "took its place; start the restore again")
+    t["state"] = "receiving"
+    fd, got = None, 0
+    try:
+        try:
+            fd = os.open(TRANSFER_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                         | os.O_CLOEXEC, 0o600)
+        except OSError as e:
+            return _transfer_error("failed", "the uploaded file could not be stored "
+                                             f"({e.strerror})")
+        async for chunk in request.content.iter_chunked(TRANSFER_CHUNK_BYTES):
+            try:
+                await asyncio.to_thread(_write_all, fd, chunk)
+            except OSError as e:
+                return _transfer_error("failed", "the upload was stopped and the part that had "
+                                                 "arrived was removed: " + (
+                    "the disk is full" if e.errno == errno.ENOSPC else
+                    f"it could not be stored ({e.strerror})"))
+            got += len(chunk)
+        if request.content_length not in (None, got):
+            return _transfer_error("failed", "the file did not arrive whole; the part that had "
+                                             "arrived was removed")
+        t["state"] = "received"
+        return web.json_response({"ok": True})
+    except ConnectionError:
+        log.info("the upload of a backup broke off")
+        return web.Response(status=400)                 # nobody is there to read it
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if t["state"] != "received":
+            _transfer_end(t)
+
+
+async def broker_services_restore_handler(request: web.Request) -> web.Response:
+    """POST /broker/services/restore {passphrase, proof} — restore the file this
+    session uploaded (gated, origin-checked, STEP-UP; on the build lane). The
+    passphrase rides this body and the broker envelope only. The file is
+    removed when the restore has ended or was refused."""
+    if not origin_ok(request):
+        return web.Response(status=403, text="origin rejected")
+    if _broker_session(request) is None:
+        return web.json_response(
+            {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
+    t = _transfer_of(request, "upload", "received")
+    if t is None:
+        return _transfer_error("validation", "there is no uploaded file to restore; start the "
+                                             "restore again")
+    t["state"] = "restoring"
+    return await _transfer_lane(request, t, "services_restore", "restore",
+                                ("passphrase", "proof"))
 
 
 async def broker_dev_review_handler(request: web.Request) -> web.Response:
@@ -3624,11 +3926,13 @@ async def broker_dev_gitea_rollback_handler(request: web.Request) -> web.Respons
 
 
 async def _relay_dev_gitea_lane(request: web.Request, verb: str, kind: str,
-                                fields: tuple, seed: str = "dev-gitea") -> web.Response:
+                                fields: tuple, seed: str = "dev-gitea",
+                                on_started=None) -> web.Response:
     """The detached-lane relay the Gitea moves, an image build and the services'
-    backup share: the hand-picked ``fields`` from the body, an op_id minted here,
-    a synchronous relay (the broker spawns and answers at once), and {op_id}
-    back for the log tail."""
+    backup, download and restore share: the hand-picked ``fields`` from the
+    body, an op_id minted here, a synchronous relay (the broker spawns and
+    answers at once; ``on_started`` then gets the op_id), and {op_id} back for
+    the log tail."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")
     s = _broker_session(request)
@@ -3660,6 +3964,8 @@ async def _relay_dev_gitea_lane(request: web.Request, verb: str, kind: str,
             {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
     if not reply.get("ok"):
         return web.json_response(reply, status=200)   # refusal → app error
+    if on_started is not None:
+        on_started(op_id)
     return web.json_response({"ok": True, "op_id": op_id})
 
 
@@ -6876,6 +7182,14 @@ def main() -> None:
                        broker_services_backup_status_handler)
     app.router.add_post("/broker/services/backup", broker_services_backup_handler)
     app.router.add_post("/broker/services/backup-discard", broker_backup_discard_handler)
+    app.router.add_post("/broker/services/backup-download",
+                        broker_services_download_start_handler)
+    app.router.add_get("/broker/services/backup-download/{op_id}",
+                       broker_services_download_handler)
+    app.router.add_post("/broker/services/restore-check",
+                        broker_services_restore_check_handler)
+    app.router.add_post("/broker/services/restore-upload", broker_services_upload_handler)
+    app.router.add_post("/broker/services/restore", broker_services_restore_handler)
     app.router.add_post("/broker/dev/board-discard", broker_backup_discard_handler)
     app.router.add_post("/broker/dev/repo-remove", broker_dev_repo_remove_handler)
     app.router.add_post("/broker/dev/purge-consumer",

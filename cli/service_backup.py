@@ -19,6 +19,12 @@ Every volume is read and written only by a helper container (RS's base image,
 which carries gpg and GNU tar) that has no network and mounts what that one
 step needs. The passphrase reaches it on stdin, never on a command line.
 
+The file travels to and from a browser through one volume the web UI's
+container mounts too (TRANSFER_VOLUME). The folder the backups are kept in is
+never mounted there. A file a browser sent is restored only onto a machine
+whose services hold nothing (restore_uploaded); the host command (restore)
+replaces what is there.
+
 It imports rscore, like the broker and research.py do; rscore never imports it.
 Refusals and failures are ValidationError / HarnessError, whose texts can reach
 a browser: no host path, no host command.
@@ -30,6 +36,7 @@ import contextlib
 import datetime
 import fcntl
 import io
+import ipaddress
 import json
 import os
 import re
@@ -72,6 +79,14 @@ LOCK_PATH = STATE_ROOT / "service-backup.lock"
 COPY_VOLUME = "rs-service-backup"
 HELPER_CONTAINER = "rs-service-backup-helper"
 OWNER_LABEL = "research.service-backup"
+
+# The one file on its way to or from a browser. The web UI's container mounts
+# the volume read-write (docker-compose.yml, which makes it; webui/server.py
+# has the same file name), so nothing in it is trusted: the helper opens the
+# file without following a link or waiting on a pipe, and refuses anything
+# that is not a plain file.
+TRANSFER_VOLUME = "rs-services-transfer"
+TRANSFER_NAME = "services.gpg"
 
 # The services in the order they are copied and restored.
 SERVICES = ("gitea", "aldine", "search", "mcp")
@@ -193,10 +208,10 @@ def _state_names(service: str, *, warn: bool = False) -> list[str]:
     return sorted(found)
 
 
-def _check_state(name: str, path: Path, where: str) -> None:
-    """Read one state file through the check its own reader applies."""
+def _check_state(name: str, path: Path, where: str, check: Callable | None = None) -> None:
+    """Read one state file through the check its own reader applies, or `check`."""
     try:
-        problem = _state_rule(name)[2](path)
+        problem = (check or _state_rule(name)[2])(path)
     except OSError as e:
         problem = f"it cannot be read: {e.strerror or 'read failed'}"
     except (ValueError, RecursionError):
@@ -266,10 +281,11 @@ def _helper(script: str, *, args: tuple = (), mounts: tuple = (), stdin: bytes =
             stdout: Any = subprocess.PIPE) -> subprocess.CompletedProcess:
     """Run a script in the helper container: root (the volumes hold files of
     several owners), no network, only the given mounts, and /x in memory for
-    what must not reach a disk."""
+    what must not reach a disk. It can make no device file: a backup holds
+    none, and one a file brought along would reach the service's container."""
     cmd = ["docker", "run", "--rm", "-i", "--pull", "never", "--name", HELPER_CONTAINER,
            "--label", f"{OWNER_LABEL}=1", "--network", "none", "--user", "0:0",
-           "--tmpfs", "/x:mode=0700", "--entrypoint", "bash"]
+           "--cap-drop", "MKNOD", "--tmpfs", "/x:mode=0700", "--entrypoint", "bash"]
     for m in mounts:
         cmd += ["-v", m]
     return subprocess.run([*cmd, rscore.MINIMAL_BASE_IMAGE, "-c", script, "bash", *args],
@@ -334,18 +350,39 @@ tar -C /copy -c --numeric-owner -- "$@" \
   | gpg --batch --quiet --symmetric --cipher-algo AES256 --compress-algo none \
         --pinentry-mode loopback --passphrase-file /x/pp > /out.gpg
 """
+_PYTHON = "/opt/conda/bin/python3 -I -c"       # the base image's own
+# What the helper ends with when the transfer volume holds, at the file's name,
+# something other than a plain file, or no room for it.
+_ODD_FILE, _NO_ROOM, _NO_FILE = 12, 13, 14
+# Run the rest of the command line on a file opened without following a link
+# and without waiting on a pipe.
+_OPEN_PY = f"""
+import os, stat, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except FileNotFoundError:
+    sys.exit({_NO_FILE})
+except OSError:
+    sys.exit({_ODD_FILE})
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    sys.exit({_ODD_FILE})
+os.dup2(fd, 0)
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
 # Decrypt to the end and unpack the named members. ONLY THE EXIT STATUS COUNTS:
 # gpg writes an altered file's contents out in full before it reports it. tar's
 # side reads to the end whatever tar does, so that gpg's status is gpg's own.
 _GPG_FAILED, _TAR_FAILED = 10, 11
-_DECRYPT = _GPG + r"""
-into=$1; shift
+_DECRYPT = _GPG + f"open='{_OPEN_PY}'" + r"""
+from=$1; into=$2; shift 2
 set +e
-gpg --batch --quiet --decrypt --pinentry-mode loopback --passphrase-file /x/pp /in.gpg \
+""" + _PYTHON + r""" "$open" "$from" \
+  gpg --batch --quiet --decrypt --pinentry-mode loopback --passphrase-file /x/pp \
   | { tar -C "$into" -x -p --numeric-owner -- "$@" 2> /x/tar; rc=$?; cat > /dev/null; exit $rc; }
 st=("${PIPESTATUS[@]}")
 set -e
 """ + f"""
+case "${{st[0]}}" in {_ODD_FILE}|{_NO_FILE}) exit "${{st[0]}}";; esac
 if [ "${{st[0]}}" -ne 0 ]; then exit {_GPG_FAILED}; fi
 if [ "${{st[1]}}" -ne 0 ]; then cat /x/tar >&2; exit {_TAR_FAILED}; fi
 """
@@ -361,12 +398,31 @@ def _encrypt(members: list[str], passphrase: str, part: Path) -> None:
             stdin=passphrase.encode())
 
 
-def _decrypt(script: str, path: Path, passphrase: str, *, args: tuple, mounts: tuple = (),
-             stdout: Any) -> None:
-    r = _helper(script, args=args, mounts=(f"{path}:/in.gpg:ro", *mounts),
+@dataclass(frozen=True)
+class _Archive:
+    """A backup file as the helper gets at it: the mount and the name in it."""
+    mount: str
+    name: str
+
+
+def _kept(path: Path) -> _Archive:
+    """A file in a folder of the host."""
+    return _Archive(f"{path}:/in.gpg:ro", "/in.gpg")
+
+
+_UPLOADED = _Archive(f"{TRANSFER_VOLUME}:/transfer:ro", f"/transfer/{TRANSFER_NAME}")
+
+
+def _decrypt(script: str, archive: _Archive, passphrase: str, *, args: tuple,
+             mounts: tuple = (), stdout: Any) -> None:
+    r = _helper(script, args=(archive.name, *args), mounts=(archive.mount, *mounts),
                 stdin=passphrase.encode(), stdout=stdout)
     if r.returncode == 0:
         return
+    if r.returncode == _ODD_FILE:
+        raise ValidationError(_ODD_TRANSFER)
+    if r.returncode == _NO_FILE:
+        raise ValidationError("the uploaded file is not there any more; nothing was changed")
     print(r.stderr.decode("utf-8", "replace").strip(), file=sys.stderr)
     if r.returncode == _GPG_FAILED:
         raise HarnessError("the backup did not open", "the passphrase is wrong, or the "
@@ -377,9 +433,83 @@ def _decrypt(script: str, path: Path, passphrase: str, *, args: tuple, mounts: t
     raise HarnessError("the backup could not be read")
 
 
-def _check_backup(path: Path, passphrase: str, stdout: Any) -> None:
-    _decrypt(_CHECK_SCRIPT, path, passphrase, args=("/x/out", MANIFEST, STATE),
+def _check_backup(archive: _Archive, passphrase: str, stdout: Any) -> None:
+    _decrypt(_CHECK_SCRIPT, archive, passphrase, args=("/x/out", MANIFEST, STATE),
              stdout=stdout)
+
+
+# --- the file on its way to or from a browser -----------------------------------
+
+_ODD_TRANSFER = (f"the volume {TRANSFER_VOLUME}, which carries the file to and from the "
+                 "browser, holds a link, a pipe or a folder at the file's name; RS never puts "
+                 "one there, so something else wrote to the web UI's storage. Nothing was read "
+                 "or changed; it has to be removed on the host first")
+# Remove what an earlier transfer left; `put` then copies the kept backup in,
+# under a name that must not exist, owned like the folder (by the web UI) and
+# with the backup's own time, which names the downloaded file.
+_TRANSFER_PY = f"""
+import os, shutil, stat, sys
+name = "/transfer/{TRANSFER_NAME}"
+try:
+    if not stat.S_ISREG(os.lstat(name).st_mode):
+        sys.exit({_ODD_FILE})
+    os.unlink(name)
+except FileNotFoundError:
+    pass
+if sys.argv[1] == "put":
+    with open("/in.gpg", "rb") as kept:
+        have, free = os.fstat(kept.fileno()), os.statvfs("/transfer")
+        if free.f_bavail * free.f_frsize < have.st_size:
+            sys.exit({_NO_ROOM})
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                shutil.copyfileobj(kept, out)
+                out.flush()
+                to = os.stat("/transfer")
+                os.fchown(fd, to.st_uid, to.st_gid)
+                os.utime(fd, ns=(have.st_mtime_ns, have.st_mtime_ns))
+        except BaseException:
+            os.unlink(name)
+            raise
+"""
+
+
+def _require_transfer_volume() -> None:
+    """Never made here: a helper's mount would make it with the wrong owner."""
+    if not rscore.volume_exists(TRANSFER_VOLUME):
+        raise ValidationError(f"the volume {TRANSFER_VOLUME}, which carries the file to and "
+                              "from the browser, is missing; it is made with the web UI")
+
+
+def _transfer(step: str, what: str, *mounts: str) -> None:
+    r = _helper(f'{_PYTHON} "$@"', args=(_TRANSFER_PY, step),
+                mounts=(f"{TRANSFER_VOLUME}:/transfer", *mounts))
+    if r.returncode == 0:
+        return
+    if r.returncode == _ODD_FILE:
+        raise ValidationError(_ODD_TRANSFER)
+    if r.returncode == _NO_ROOM:
+        raise ValidationError("there is not enough free disk space for the copy the download "
+                              "is read from; nothing was copied")
+    print(r.stderr.decode("utf-8", "replace").strip(), file=sys.stderr)
+    raise HarnessError(what)
+
+
+def copy_for_download(progress=None) -> None:
+    """Put a copy of the kept backup, encrypted as it is, where the web UI can
+    read it. The web UI removes it once it was downloaded."""
+    progress = progress or rscore._NULL_PROGRESS
+    with _worded(), _lock():
+        _drop_leftovers()
+        _require_image()
+        _require_transfer_volume()
+        kept = BACKUP_DIR / BACKUP_NAME
+        if not kept.is_file():
+            raise ValidationError("no backup is kept any more")
+        progress.step("copy", "copying the backup for the download")
+        _transfer("put", "the backup could not be copied for the download",
+                  f"{kept}:/in.gpg:ro")
 
 
 # --- what is here ---------------------------------------------------------------
@@ -409,6 +539,61 @@ def _volumes(service: str) -> dict[str, str]:
     if service == "search" and out:
         rscore._search_conversations_volume_up()        # it exists: refuses a foreign one
     return out
+
+
+def _data_volume_service(volume: str) -> str | None:
+    """The service a Docker volume holds the data of, by the names RS gives."""
+    if rscore._GITEA_DATA_VOLUME_RE.fullmatch(volume):
+        return "gitea"
+    if volume.startswith(mcp_run.PREFIX) and volume.endswith(mcp_run.VOLUME_SUFFIX):
+        return "mcp"
+    return next((s for s, fixed in _FIXED_VOLUMES.items() if volume in fixed.values()), None)
+
+
+def _empty_record(name: str, path: Path) -> bool:
+    """Whether a state file is one of the three MCP lists with nothing on it. A
+    fresh install has no state file at all; these three stay behind, empty,
+    when their last entry is removed."""
+    key = {"mcp-servers.json": "servers", "mcp-grants.json": "projects",
+           "mcp-registry.json": "mcps"}.get(name)
+    if key is None:
+        return False
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get(key) == {}
+
+
+def found_here(deadline: float | None = None) -> list[str]:
+    """The service data this machine has, one text per service: its data
+    volumes, named on a list or not, and its state files that hold something.
+    One Docker call and a few small files: the broker runs it on its accept
+    thread, under its `deadline`."""
+    out = []
+    with _worded():
+        r = rscore._mcp_docker(["docker", "volume", "ls", "--format", "{{.Name}}"], deadline)
+        if r.returncode != 0:
+            raise ValidationError(rscore._MCP_HOST_DOWN)
+        volumes = sorted(r.stdout.split())
+        for s in SERVICES:
+            found = [f"the volume {v}" for v in volumes if _data_volume_service(v) == s]
+            records = [n for n in _state_names(s) if not _empty_record(n, STATE_ROOT / n)]
+            if records:
+                found.append(f"the record {records[0]}" + (
+                    f" and {len(records) - 1} more" if records[1:] else ""))
+            if found:
+                out.append(f"{TITLES[s]} ({', '.join(found)})")
+    return out
+
+
+def refuse_found(deadline: float | None = None) -> None:
+    found = found_here(deadline)
+    if found:
+        raise ValidationError(
+            "this machine already has data of " + "; ".join(found) + ". A restore from the "
+            "browser replaces nothing, so nothing was changed. The Backup dialog on the "
+            "Services page says how a restore over existing services is done")
 
 
 def _installed_version(service: str) -> str:
@@ -491,8 +676,9 @@ def _require_room(volumes_kib: int, file_kib: int) -> None:
         short = docker_free < volumes_kib or backups_free < file_kib
     if short:
         raise ValidationError("there is not enough free disk space: the copies need "
-                              f"{volumes_kib // 1024} MiB and the backup file "
-                              f"{file_kib // 1024} MiB; nothing was changed")
+                              f"{volumes_kib // 1024} MiB" + (
+                                  f" and the backup file {file_kib // 1024} MiB"
+                                  if file_kib else "") + "; nothing was changed")
 
 
 # --- the backup -----------------------------------------------------------------
@@ -693,7 +879,7 @@ def _take_backup(services: tuple, passphrase: str, dest: Path, progress, *,
         progress.step("encrypt", "encrypting the backup")
         _encrypt([MANIFEST, STATE, *contents], passphrase, part)
         progress.step("check", "checking the backup opens")
-        _check_backup(part, passphrase, subprocess.DEVNULL)
+        _check_backup(_kept(part), passphrase, subprocess.DEVNULL)
         os.replace(part, dest)
     finally:
         with contextlib.suppress(OSError):
@@ -776,11 +962,24 @@ class ServiceRestoreRequest:
         return cls(path=base.path, passphrase=base.passphrase, only=only)
 
 
+@dataclass(frozen=True)
+class UploadedRestoreRequest:
+    """Restore the uploaded file. It has one place, so nothing names it."""
+    passphrase: str = field(repr=False)
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "UploadedRestoreRequest":
+        return cls(passphrase=rscore.DevBoardImportRequest.from_kwargs(
+            path=TRANSFER_NAME, passphrase=kw.get("passphrase")).passphrase)
+
+
 @dataclass
 class ServiceRestoreResult:
     created_at: str                     # when the restored backup was taken
-    services: list                      # what was restored
+    services: dict                      # {what was restored: the version that wrote its data}
     safety_backup: str                  # "" when there was nothing to replace
+    left_out: list                      # what the file holds and was not restored
+    failed: list                        # what did not start, each with its reason
 
 
 _DAMAGED = "the backup's list of contents is not one RS wrote; nothing was changed"
@@ -863,6 +1062,15 @@ class _Staged:
             f.write(data)
             os.fchmod(f.fileno(), mode)
 
+    def leave_out(self, name: str) -> bool:
+        """Drop one state file; whether it held anything."""
+        path = self.files.pop(name, None)
+        if path is None:
+            return False
+        held = not _empty_record(name, path)
+        path.unlink()
+        return held
+
     def of(self, service: str) -> dict[str, Path]:
         return {n: p for n, p in self.files.items() if _state_rule(n)[0] == service}
 
@@ -875,11 +1083,11 @@ class _Staged:
 
 
 @contextlib.contextmanager
-def _staged(path: Path, passphrase: str) -> Iterator[_Staged]:
+def _staged(archive: _Archive, passphrase: str) -> Iterator[_Staged]:
     staged = _Staged()
     try:
         with tempfile.TemporaryFile(dir=staged.root) as out:
-            _check_backup(path, passphrase, out)
+            _check_backup(archive, passphrase, out)
             out.seek(0)
             staged.unpack(out)
         yield staged
@@ -903,12 +1111,245 @@ def _staged_run_servers(staged: _Staged) -> dict[str, dict]:
     return {n: e for n, e in sorted(servers.items()) if mcp_servers.is_run(e)}
 
 
-def _refuse_contents(staged: _Staged, services: tuple, here: dict) -> None:
-    """Every state file through its reader's check, every data folder of a
-    server on the backup's list, and nothing replaced by nothing."""
+# --- what an uploaded file is held to besides --------------------------------------
+#
+# Whoever holds the browser can make such a file, and its records are read back
+# as paths, docker arguments, git remotes and branches. So every value in them
+# is held to the rule of the action that writes it. Only here: a backup and the
+# host's restore keep to what each file's reader asks (_STATE_FILES), because an
+# unusual value, as an earlier RS may have left one, must not cost the operator
+# the backup. A `$` in RS's patterns lets a final line break through, hence _text.
+
+def _text(value: Any) -> bool:
+    """One line of text with no control character."""
+    return isinstance(value, str) and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+def _repo_ok(value: Any) -> bool:
+    return rscore._valid_dev_repo_name(value) and bool(gitea._GITHUB_NAME_RE.fullmatch(value))
+
+
+def _user_ok(value: Any) -> bool:
+    return isinstance(value, str) and bool(rscore._GITEA_USERNAME_RE.fullmatch(value))
+
+
+def _map_problem(value_ok: Callable[[Any], bool], what: str) -> Callable[[Path], "str | None"]:
+    """The check of a {repository: value} record."""
+    def check(path: Path) -> str | None:
+        data = json.loads(path.read_bytes())
+        if not all(_repo_ok(repo) for repo in data):
+            return "it holds a repository name that is not valid"
+        return None if all(value_ok(v) for v in data.values()) else \
+            f"it holds {what} that is not valid"
+    return check
+
+
+# "control": a project that only fetched, in records of the first dev lane.
+_ATTACHMENT_CLASSES = ("agent", gitea.HISTORY_CLASS, "control")
+_ATTACHMENT_KEYS = {"project", "class", "repo", "gitea_ip", "box", "user", "branch"}
+
+
+def _attachments_problem(path: Path) -> str | None:
+    """Which agent works on which repository (gitea.record_attachment)."""
+    rows = json.loads(path.read_bytes())
+    if not all(isinstance(r, dict) and not set(r) - _ATTACHMENT_KEYS for r in rows):
+        return "it does not have the expected shape"
+    for r in rows:
+        project, box, repo, klass = (r.get(k) for k in ("project", "box", "repo", "class"))
+        user, branch, ip = (r.get(k) or "" for k in ("user", "branch", "gitea_ip"))
+        if not rscore.valid_project_name(project):
+            return "it holds a project name that is not valid"
+        if box is not None and not (isinstance(box, str) and rscore._BOX_NAME_RE.match(box)):
+            return "it holds a box name that is not valid"
+        if klass not in _ATTACHMENT_CLASSES:
+            return "it holds a kind of entry RS does not write"
+        if not (_repo_ok(repo) or (repo is None and klass == "control")):
+            return "it holds a repository name that is not valid"
+        # The account is named after the project and the box, never chosen: its
+        # token goes into that project, and removing the project removes it.
+        if klass == gitea.HISTORY_CLASS:
+            names = (gitea.history_names(project, box) if box
+                     else gitea.project_history_names(project))
+            if (user, repo) != names:
+                return "it holds an account or repository of notes that is not its project's"
+        elif user and user != gitea.agent_username(gitea.consumer_for(project, box)):
+            return "it holds an account that is not its project's"
+        if branch and not (_text(branch) and rscore._valid_branch_name(branch)):
+            return "it holds a branch name that is not valid"
+        if ip and not _ipv4(ip):
+            return "it holds an address that is not an IPv4 address"
+    return None
+
+
+def _ipv4(value: Any) -> "ipaddress.IPv4Address | None":
+    try:
+        return ipaddress.IPv4Address(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def _review_problem(path: Path) -> str | None:
+    """One review: what names a file or reaches a Gitea address must be valid and
+    the file's own; the rest is only shown or compared, so any text will do."""
+    r = json.loads(path.read_bytes())
+    if not _repo_ok(path.parent.name) or r.get("repo") not in (None, path.parent.name):
+        return "it holds a repository name that is not its own"
+    number = re.fullmatch(r"(?:pr-)?([0-9]+)(?:-.*)?", path.stem)
+    commit = path.stem[len("commit-"):] if path.stem.startswith("commit-") else None
+    pr = r.get("pr")
+    if pr is not None and not (type(pr) is int and number and pr == int(number[1])):
+        return "it holds a pull request number that is not its own"
+    if (commit is not None and not gitea.valid_sha(commit)) or r.get("commit") not in (None, commit):
+        return "it holds a commit that is not its own"
+    if r.get("head_sha") and not gitea.valid_sha(r["head_sha"]):
+        return "it holds a commit that is not valid"
+    if r.get("fork") and not _user_ok(r["fork"]):
+        return "it holds an account that is not valid"
+    if not (r.get("fork_id") is None or (type(r["fork_id"]) is int and r["fork_id"] >= 0)):
+        return "it holds a repository number that is not valid"
+    if not all(isinstance(r.get(k) or "", str) for k in (
+            "title", "subject", "summary", "head", "reviewed_at", "content_id", "model",
+            "status", "outcome", "reason", "risk")):
+        return "it holds a value that is not text"
+    findings = r.get("findings") or []
+    if not (isinstance(findings, list) and all(
+            isinstance(f, dict) and all(isinstance(f.get(k) or "", str) for k in ("file", "note"))
+            for f in findings)):
+        return "its findings do not have the expected shape"
+    return None
+
+
+def _plain_token_problem(path: Path) -> str | None:
+    """A token of the characters Gitea's and Claude's tokens are made of: it goes
+    into request headers and a git credentials line."""
+    return None if re.fullmatch(r"[A-Za-z0-9_-]+", path.read_text().strip()) \
+        else "it does not hold one token"
+
+
+def _user_token_problem(path: Path) -> str | None:
+    user = path.name[:-len(".token")]
+    if not _user_ok(user) or not user.startswith(
+            (gitea.AGENT_USER_PREFIX, gitea.PROJECT_HISTORY_USER_PREFIX)):
+        return "it is not named after an agent's Gitea account"
+    return _plain_token_problem(path)
+
+
+def _servers_problem(path: Path) -> str | None:
+    """The server list, each server held to what adding it checks (Add and
+    Edit: the same request classes)."""
+    for name, e in mcp_servers.read(path)[1]["servers"].items():
+        try:
+            if not mcp_servers.is_run(e):
+                rscore._mcp_run_name(name)
+                rscore.McpServerAddRequest.from_kwargs(name=name, **e)
+            else:
+                run = e["run"]
+                asked = {k: run[k] for k in
+                         (("registry", "package", "version", "command") if mcp_run.is_package(run)
+                          else ("image", "port", "path"))}
+                rscore.McpRunAddRequest.from_kwargs(
+                    name=name, args=run["args"], data=run.get("data"),
+                    settings={n: {"secret": v["secret"], "value": v.get("value", "")}
+                              for n, v in run["settings"].items()},
+                    destinations=run["destinations"], headers=e.get("headers"),
+                    description=e.get("description"), **asked)
+                for dest, ip in run["resolved"].items():
+                    host = mcp_run.split_destination(dest)[0]
+                    if not _ipv4(ip) or (_ipv4(host) and host != ip):
+                        raise ValidationError("a destination's address is not its own")
+        except ValidationError as err:
+            return f"its server {name!r} is not valid: {err}"
+        if not all(mcp_servers.HEADER_NAME_RE.fullmatch(h) for h in e.get("headers", {})):
+            return f"its server {name!r} holds a header name that is not valid"
+    return None
+
+
+def _one_line_problem(path: Path) -> str | None:
+    """A JSON record in which no text may hold a control character."""
+    def fine(value: Any) -> bool:
+        if isinstance(value, dict):
+            return all(map(_text, value)) and all(map(fine, value.values()))
+        if isinstance(value, list):
+            return all(map(fine, value))
+        return not isinstance(value, str) or _text(value)
+    return None if fine(json.loads(path.read_bytes())) else \
+        "it holds a text with a control character"
+
+
+def _grants_problem(path: Path) -> str | None:
+    """The gateway takes a project's calls from its recorded range alone: one no
+    Docker network of a project has would let others call in its name."""
+    if _one_line_problem(path):
+        return "it holds a name that is not valid"
+    private = [ipaddress.ip_network(n) for n in rscore.PRIVATE_RESOLVER_RANGES]
+    for project, row in mcp_servers.read_grants(path)[1]["projects"].items():
+        net = ipaddress.ip_network(row["subnet"])
+        try:
+            mcp_servers.gateway_address(row["subnet"])
+        except ValueError:
+            return f"the network range of the project {project} has no room for the gateway"
+        if not any(net.subnet_of(p) for p in private):
+            return f"the network range of the project {project} is not a private one"
+    return None
+
+
+def _exits_problem(path: Path) -> str | None:
+    """RS opens its router towards an exit's address, so it must be one that
+    storing an exit accepts."""
+    for e in search.read_exits_file(path):
+        ip = _ipv4(e["endpoint_ip"])
+        if ip is None or any(ip in ipaddress.ip_network(n)
+                             for n in rscore.PRIVATE_RESOLVER_RANGES):
+            return f"the address of the exit {e['name']!r} is not one on the internet"
+    return _one_line_problem(path)
+
+
+def _reader_is_enough(_path: Path) -> None:
+    """For a file whose reader already lets nothing but RS's own form through."""
+
+
+# The strict check of every state file an upload may bring, run after its
+# reader's. A name without one is refused. The older list of MCP servers has
+# none: it is left out before this.
+_UPLOAD_CHECKS = tuple((re.compile(name), check) for name, check in (
+    (r"dev/[a-z-]+\.token|dev/reviewer/token", _plain_token_problem),
+    (r"dev/tokens/.+", _user_token_problem),
+    (r"dev/attachments\.json", _attachments_problem),
+    (r"dev/active-forks\.json", _map_problem(_user_ok, "an account")),
+    (r"dev/fetch-repos\.json", _map_problem(lambda v: isinstance(v, bool), "a setting")),
+    (r"dev/image-dockerfiles\.json",
+     _map_problem(rscore._valid_dockerfile_path, "a Dockerfile path")),
+    (r"reviews/.+", _review_problem),
+    (r"search/(?:settings|provider-keys)\.json", _one_line_problem),
+    (r"search/vpn\.json", _exits_problem),
+    (r"mcp-servers\.json", _servers_problem),
+    (r"mcp-grants\.json", _grants_problem),
+    (r"dev/mirrors/.+|aldine/on|aldine/app\.env|search/on|search/claude\.env|mcp-run/.+",
+     _reader_is_enough),
+))
+
+
+def _upload_check(name: str) -> Callable[[Path], "str | None"]:
+    for rule, check in _UPLOAD_CHECKS:
+        if rule.fullmatch(name):
+            return check
+    raise ValidationError(f"{name} in the backup is a state file RS does not restore from a "
+                          "browser; nothing was changed")
+
+
+def _refuse_contents(staged: _Staged, services: tuple, here: dict, *, uploaded: bool) -> None:
+    """Every state file through its reader's check (an uploaded one's through
+    the strict one too), every data folder of a server on the backup's list,
+    and nothing replaced by nothing."""
     for s in services:
         for name, path in staged.of(s).items():
             _check_state(name, path, "in the backup")
+            if uploaded:
+                _check_state(name, path, "in the backup", _upload_check(name))
+    if uploaded and not all(map(_text, (staged.manifest["created_at"],
+                                        *(v["version"] for v in
+                                          staged.manifest["services"].values())))):
+        raise ValidationError(_DAMAGED)
     contents = staged.manifest["contents"]
     if "mcp" in services:
         servers = _staged_run_servers(staged)
@@ -973,18 +1414,32 @@ def _fresh_volume(folder: str) -> str:
     return volume
 
 
-def _put_state(service: str, staged: _Staged) -> None:
+def _put_state(service: str, staged: _Staged, *, uploaded: bool) -> None:
     """Put a service's state files in place, one rename each (never the folders:
     a container can hold one mounted), and remove those the backup does not
-    have."""
+    have (a machine an uploaded file is restored onto has only empty lists,
+    which stay)."""
     files = staged.of(service)
     for name, path in files.items():
         target = STATE_ROOT / name
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.replace(path, target)
-    for name in _state_names(service):
+    for name in [] if uploaded else _state_names(service):
         if name not in files:
             (STATE_ROOT / name).unlink()
+
+
+def _undo(volumes: list[str], staged: _Staged) -> str | None:
+    """Take away what an uploaded file's restore had put on a machine that had
+    nothing, each by its name, so that it can be tried again; why not, or None."""
+    def work() -> None:
+        for volume in volumes:
+            _docker(["volume", "rm", volume], f"the volume {volume} could not be removed")
+        for name, path in staged.files.items():
+            if not path.exists():                       # it was put in place
+                (STATE_ROOT / name).unlink(missing_ok=True)
+        rscore._aldine_write_tab_record()
+    return _start(work)
 
 
 def _start_restored_gitea() -> None:
@@ -1051,7 +1506,6 @@ def restore(req: ServiceRestoreRequest, progress=None) -> ServiceRestoreResult:
 
     The whole file is checked and everything that can refuse runs before
     anything changes; then what is here is backed up, then it is replaced."""
-    progress = progress or rscore._NULL_PROGRESS
     path = Path(req.path).expanduser().resolve()
     if not path.is_file():
         raise ValidationError("there is no backup file of that name")
@@ -1059,25 +1513,59 @@ def restore(req: ServiceRestoreRequest, progress=None) -> ServiceRestoreResult:
         raise ValidationError("the backup file's path contains ':', which Docker reads as a "
                               "separator; move or rename the file")
     with _worded(), _lock():
+        res = _restore(_kept(path), req, progress or rscore._NULL_PROGRESS, uploaded=False)
+    if res.failed:
+        raise HarnessError(NOT_ALL_STARTED, "; ".join(res.failed))
+    return res
+
+
+def restore_uploaded(req: UploadedRestoreRequest, progress=None) -> ServiceRestoreResult:
+    """Restore the file a browser sent, onto a machine without service data: it
+    replaces nothing, so anything found refuses it. Whoever holds the browser
+    can make such a file, so it gets no further than a browser's own actions
+    could: every value is checked as those check it, and the older list of MCP
+    servers, which only the host writes, is left out. The uploaded file is
+    removed whatever happens."""
+    with _worded(), _lock():
         _drop_leftovers()
-        progress.step("wait", "waiting for other Gitea work to finish")
-        with rscore._gitea_lock(exclusive=True, blocking=True):
-            _refuse_gitea_state(replacing=True)
-            _require_image()
-            progress.step("check", "checking the backup")
-            with _staged(path, req.passphrase) as staged:
-                return _restore_checked(req, path, staged, progress)
+        _require_transfer_volume()
+        try:
+            refuse_found()
+            return _restore(_UPLOADED, ServiceRestoreRequest("", req.passphrase),
+                            progress or rscore._NULL_PROGRESS, uploaded=True)
+        finally:
+            why = _start(lambda: _transfer("remove", "the uploaded file could not be removed"))
+            if why and why != str(sys.exc_info()[1]):           # said already
+                print(f"warning: {why}", file=sys.stderr)
 
 
-def _restore_checked(req: ServiceRestoreRequest, path: Path, staged: _Staged,
-                     progress) -> ServiceRestoreResult:
+NOT_ALL_STARTED = "the backup was restored, but not everything started"
+
+
+def _restore(archive: _Archive, req: ServiceRestoreRequest, progress, *,
+             uploaded: bool) -> ServiceRestoreResult:
+    _drop_leftovers()
+    progress.step("wait", "waiting for other Gitea work to finish")
+    with rscore._gitea_lock(exclusive=True, blocking=True):
+        _refuse_gitea_state(replacing=True)
+        _require_image()
+        progress.step("check", "checking the backup")
+        with _staged(archive, req.passphrase) as staged:
+            return _restore_checked(req, archive, staged, progress, uploaded)
+
+
+def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Staged,
+                     progress, uploaded: bool) -> ServiceRestoreResult:
     services = tuple(s for s in SERVICES if s in staged.manifest["services"]
                      and req.only in ("", s))
     if not services:
-        raise ValidationError("the backup holds no Gitea; nothing was changed")
+        raise ValidationError("the backup holds no Gitea; nothing was changed" if req.only
+                              else "the backup holds no service; nothing was changed")
+    left_out = ["the older-format list of MCP servers"] \
+        if uploaded and staged.leave_out("mcp-registry.json") else []
     _refuse_versions(staged, services)
-    here = {s: _volumes(s) for s in services}
-    _refuse_contents(staged, services, here)
+    here = {s: {} if uploaded else _volumes(s) for s in services}
+    _refuse_contents(staged, services, here, uploaded=uploaded)
     folders = [f for f in staged.manifest["contents"] if _folder_service(f) in services]
     if GITEA_FOLDER in folders:
         image = "gitea/gitea:" + _installed_version("gitea")
@@ -1094,7 +1582,9 @@ def _restore_checked(req: ServiceRestoreRequest, path: Path, staged: _Staged,
     _require_room(max(old, new), old)
 
     safety = ""
-    if any(here[s] or _state_names(s) for s in services):
+    if uploaded:
+        refuse_found()                  # the look that counts: right before the first change
+    elif any(here[s] or _state_names(s) for s in services):
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
         progress.step("safety", "backing up what is here now")
         safety = _take_backup(services, req.passphrase, SAFETY_DIR / f"services-{stamp}.gpg",
@@ -1103,29 +1593,37 @@ def _restore_checked(req: ServiceRestoreRequest, path: Path, staged: _Staged,
         progress.step("safety", "what is here now is kept in pre-restore, beside the backup, "
                                 f"as services-{stamp}.gpg")
 
+    made: list[str] = []
     try:
-        progress.step("replace", "removing the services' old data")
-        for s in services:
-            _remove_old(s, here[s], staged)
+        if not uploaded:
+            progress.step("replace", "removing the services' old data")
+            for s in services:
+                _remove_old(s, here[s], staged)
         progress.step("unpack", "unpacking the backup")
-        mounts = tuple(f"{_fresh_volume(f)}:/to/{f}" for f in folders)
+        for f in folders:
+            made.append(_fresh_volume(f))
         if folders:
-            _decrypt(_DECRYPT, path, req.passphrase, args=("/to", *folders), mounts=mounts,
+            _decrypt(_DECRYPT, archive, req.passphrase, args=("/to", *folders),
+                     mounts=tuple(f"{v}:/to/{f}" for v, f in zip(made, folders)),
                      stdout=subprocess.DEVNULL)
         for s in services:
             with (mcp_servers.lock() if s == "mcp" else contextlib.nullcontext()):
-                _put_state(s, staged)
+                _put_state(s, staged, uploaded=uploaded)
         if "aldine" in services:
             rscore._aldine_write_tab_record()
     except BaseException as e:
+        if uploaded:
+            why = _undo(made, staged)
+            raise HarnessError("the restore stopped part way", _reason(e) + (
+                f"; what it had restored could not all be removed again ({why})" if why else
+                "; what it had restored was removed again, so it can be tried again")) from None
         raise HarnessError(
             "the restore stopped part way",
             f"{_reason(e)}; the services it was replacing are down or incomplete, so restore "
             "again" + (", from this backup or from the one just taken of what was here before"
                        if safety else "")) from None
     failed = _start_services(services, staged, progress)
-    if failed:
-        raise HarnessError("the backup was restored, but not everything started",
-                           "; ".join(failed))
-    return ServiceRestoreResult(created_at=staged.manifest["created_at"],
-                                services=list(services), safety_backup=safety)
+    return ServiceRestoreResult(
+        created_at=staged.manifest["created_at"],
+        services={s: staged.manifest["services"][s]["version"] for s in services},
+        safety_backup=safety, left_out=left_out, failed=failed)

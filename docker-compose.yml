@@ -91,6 +91,10 @@ services:
       # a stable origin (and thus stable browser state) across webui
       # restarts. Webui-writable; distinct from the cert-only TLS volume.
       - rs-webui-state:/app/state
+      # One encrypted backup of the services on its way to or from the browser:
+      # a copy the host made for a download, or an upload to restore. Nothing
+      # else is kept there, and the backups folder itself is not mounted.
+      - rs-services-transfer:/app/transfer
       # RO read-side onto the same host directory `research project create`
       # writes to. Enables the rail's per-project status sub-line (worker
       # counts, disk, last activity) without granting docker socket access
@@ -142,6 +146,10 @@ volumes:
   # chowns this volume by name before every `up` on uid≠1000 hosts.
   rs-webui-state:
     name: rs-webui-state
+  # LOCKSTEP with cli/service_backup.py TRANSFER_VOLUME, whose helper container
+  # mounts it by this name.
+  rs-services-transfer:
+    name: rs-services-transfer
   # One folder per stopped lab project, each holding the socket file of that
   # project's reader (which mounts only its own folder); the webui mounts it
   # whole, read-only. The broker also creates it by this name when a reader

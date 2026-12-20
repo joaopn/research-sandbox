@@ -70,9 +70,15 @@ Each service pauses for a short while as its data is copied. Running searches en
 
 You choose a passphrase for the file. It is not the master password, and a lost one cannot be recovered. Whoever has the file and the passphrase has every key of the services.
 
-One backup is kept, on the machine that runs RS; a new one replaces it. The dialog shows its path, size and date, and **Discard** removes it. It does not survive the loss of that machine, so copy it elsewhere. A backup of Gitea alone, taken by an earlier RS, is listed in the same dialog with its own **Discard**.
+One backup is kept, on the machine that runs RS; a new one replaces it. The dialog shows its path, size and date; **Download** saves it through the browser, still encrypted, and **Discard** removes it. It does not survive the loss of that machine, so keep a downloaded copy elsewhere. The download link works once; a download that broke off is started again from the dialog. A backup of Gitea alone, taken by an earlier RS, is listed in the same dialog with its own **Discard**.
 
-Restoring is a [host command](cli-reference.md#backup-of-the-services).
+### Restoring
+
+On a machine where none of these services has any data, such as a new one, **Restore services from a backup** stands beside **Backup**. Choose the file, type its passphrase and the master password. The file is uploaded, restored and removed again, and the window shows the services coming up, then what was restored, what was left out, and any service that did not start, with its reason. If it is refused, nothing was changed, and it can be tried again. While it runs, projects cannot be created, started or stopped, and the services cannot be changed.
+
+A backup holds accounts and keys, so restore only a file you took yourself.
+
+Where the services already have data the button is not there: restoring over them is a [host command](cli-reference.md#backup-of-the-services).
 
 ## Usage
 

@@ -128,7 +128,7 @@ Once signed in, the browser fetches each running project's SSH credentials from 
 |---|---|---|
 | Open reads | list, status | None at the socket; the webui still requires a session |
 | Session verbs | create, start, stop, update, attach, boxes, ports, builds, reviews | Live session token |
-| Step-up verbs | destroy, box remove, repository remove, identity purge, Gitea password, upgrade and rollback, a backup of the services, discarding a backup | Session token plus the master password typed again |
+| Step-up verbs | destroy, box remove, repository remove, identity purge, Gitea password, upgrade and rollback, a backup of the services, its download and its discard, the restore of an uploaded backup | Session token plus the master password typed again |
 | Not offered | Restoring a backup over existing services; anything not on the list | Unreachable from the browser |
 
 A step-up verb carries a fresh login proof derived from the password typed again, so a stolen cookie is not enough. Destroy also asks for the project name. The broker writes one audit line on the host for every sign-in and every write.
@@ -141,9 +141,9 @@ The broker handles one request at a time, and reads run inside that loop. Work t
 |---|---|---|
 | Lifecycle | Project start, stop, update | One at a time; others queue; refused for a project being created or destroyed |
 | Create | Project create and destroy | One at a time, shared with the lifecycle lane; refused, not queued, while another project action runs |
-| Build | Agent, editor, reader, node and OpenKnowledge downloads; Rebuild all; starting the MCP gateway; adding, editing, starting, restarting and updating an MCP server RS runs; turning Aldine or the search service on; the [backup of the services](#backup-of-the-services) | One at a time; others queue, except the backup, which is refused while anything on this lane runs or waits |
+| Build | Agent, editor, reader, node and OpenKnowledge downloads; Rebuild all; starting the MCP gateway; adding, editing, starting, restarting and updating an MCP server RS runs; turning Aldine or the search service on; the [backup of the services](#backup-of-the-services), the copy for its download, and the restore of an uploaded one | One at a time; others queue, except the backup and the restore, which are refused while anything on this lane runs or waits |
 | Review | Review of a pull request or commit | Parallel |
-| Dev | Dev box and dev project setup; image builds of repositories; Gitea upgrade and rollback | Parallel; one image build per repository; Gitea actions refused during an upgrade and while a backup copies Gitea |
+| Dev | Dev box and dev project setup; image builds of repositories; Gitea upgrade and rollback | Parallel; one image build per repository; Gitea actions refused during an upgrade, while a backup copies Gitea and during a restore |
 
 Every write operation produces two logs. The **view log** holds milestones and is what the browser shows, as a checklist of the verb's stages; the **full log** holds raw output and stays on the host, because it contains host paths. A build's full output can be read through an authenticated verb. A long operation (a build, a project create, start, stop, update or destroy, a review) can be sent to the background; when it ends, a corner notice says so, or for a review or a successful sidebar action, the cell or row itself updates. While it runs, its row, its "reviewing…" cell or the project's spinning power button opens the progress box again, from the start of the log. After a page reload the browser asks the broker which operations are still running, and those can be opened the same way (reviews excepted: the page does not remember them across a reload).
 
@@ -173,6 +173,17 @@ The backup copies one service at a time. The service stops, its data is copied t
 
 A backup is refused while a project is being created, destroyed, started, stopped or updated, while a dev box or dev project is being set up, while an image build or a review runs, and while a Gitea upgrade is running or unfinished. From its start until Gitea's data is copied and the projects are connected to Gitea again, every action that uses Gitea is refused, the start and stop of a project included. Those actions work again while the other services are copied. Turning Aldine or the search service off, and stopping or removing an MCP server, is refused until the whole backup ends.
 
+### The file to and from the browser
+
+The folder the backups are kept in is not mounted into the webui. The encrypted file travels through one Docker volume that the webui does have, `rs-services-transfer`, which holds at most one file, for one download or one upload. On the host's side only a helper container without a network opens that volume, and it refuses anything at the file's name that is not a plain file.
+
+- **Download.** After the master password, the build lane copies the kept file into the volume, and the webui sends the copy to the browser as a file. The link works once and only in the session that asked for it. The copy is removed when the sending ends, is cancelled or fails; a copy nobody fetched goes with the session that asked for it, or at the next transfer.
+- **Upload and restore.** Offered only on a machine without service data. The broker first checks the master password, that there is no service data and that nothing else is running, and the webui that the file fits on the disk. The browser then sends the file, and the build lane restores it and removes it.
+
+The restore looks for service data again, immediately before its first change, and refuses on any: a data volume of Gitea, Aldine, the search service or an MCP server, or a record of theirs that holds something. The three MCP lists stay behind, empty, when their last entry is removed, and count as nothing then. The uploaded file is checked like any backup, and every value in RS's records in it is held to the rule of the action that writes it: names of projects, boxes, repositories, accounts and branches, Dockerfile paths, reviews, MCP servers, network ranges, VPN addresses. The host command does not ask that of its file, so a record an earlier RS wrote differently can still be backed up and restored there. The older-format list of MCP servers is left out, because only the host writes it. A restore that fails part way removes what it had put in place.
+
+While a restore runs, everything that uses Gitea and every change to Aldine, the search service or the MCP servers is refused.
+
 ## After updating RS
 
 An update to RS's own code (a pull, or agent work collected with rs-fetch) reaches the running system in parts. Each part is brought live by one step.
@@ -199,7 +210,7 @@ Every normal operation is done in the browser. These host steps are not:
 | Start the broker | `research broker start` | The browser reaches the host only through the broker |
 | Set the operator password | `research broker passwd` | With mismatched passwords there is no session to fix it through |
 | Store the reviewer token | `research dev reviewer-token` (after `claude setup-token` in a project terminal) | It writes a secret file on the host |
-| Restore the services, or Gitea alone, from a backup | `research services restore <file>`, with `--only gitea` for Gitea alone | It replaces the services that are there, so it is confirmed at the host |
+| Restore the services, or Gitea alone, from a backup | `research services restore <file>`, with `--only gitea` for Gitea alone | It replaces the services that are there, so it is confirmed at the host. Onto a machine without service data the browser restores too |
 
 The browser names these commands only where they apply: when the broker is unreachable, when the passwords do not match, in the reviewer warning, and in the backup dialog (the Backup button on the Services page). Broker error messages follow the same rule, since they reach the browser unchanged.
 
@@ -224,6 +235,8 @@ The browser names these commands only where they apply: when the broker is unrea
 **Slow work runs in background lanes.** Handling one request at a time keeps the broker simple and its output capture free of races, but minutes of work inside that loop would freeze every page. Create and destroy run in a lane too. They are refused rather than queued while another project action runs, and a destroy's password is checked before its process starts. The cost is that a create started while another project is starting must be retried.
 
 **One backup covers every shared service.** The services refer to each other: RS's record of which project works on which repository is useless without the Gitea that holds the repositories, and the MCP server list names Aldine and the search service. One file restores a state in which they fit together. The cost is that a backup pauses every service once, and that its file and passphrase together give every key of the services.
+
+**The browser restores only onto a machine without service data; the host command replaces.** Replacing running services is destructive enough to be confirmed at the host. On a new machine there is nothing to lose, and a restore that needed a shell would be the one step of a move that does. A file from a browser can be made by whoever controls the browser, so it may set nothing that a browser's own actions could not. The cost is that one leftover volume or record makes the browser refuse.
 
 **Activity is counted inside each container and read, never pushed.** Each agent records its own sessions in a file in the project's workspace; the webui reads those files with the same link-refusing, size-capped reads it uses for any project-written file. No new channel from the containers to the host is opened, and one project's bad file never affects another's row. The counts go no further than the browser: no agent context, no extra tokens.
 

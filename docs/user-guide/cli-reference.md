@@ -127,6 +127,8 @@ dev board import <file> [--no-safety-export]
 dev board discard                  Remove the kept backup of Gitea alone
 ```
 
+The browser restores a backup only on a machine without service data ([Restoring](browser-ui.md#restoring)). `services restore` also brings back the older-format list of MCP servers (`mcp add`), which the browser leaves out.
+
 What a backup holds: [Backup](browser-ui.md#backup).
 
 ### Workflows

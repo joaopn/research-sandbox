@@ -485,6 +485,26 @@ SERVICES_BACKING_UP = ("a backup of the services is running; try again when that
                        "finished")
 
 
+SERVICES_RESTORING = "a restore of the services is running; try again when that has finished"
+# What changes a service or its records, inline or on the build lane: refused
+# while a restore puts the services in place, which would undo it or be undone
+# by it. (What uses Gitea is refused by _gitea_held.)
+_RESTORE_GATED_VERBS = frozenset({
+    "aldine_on", "aldine_off", "search_on", "search_off", "search_token_set",
+    "search_token_clear", "search_key_set", "search_key_clear", "search_settings_set",
+    "search_vpn_set", "search_vpn_clear", "search_vpn_order",
+    "mcp_gateway_start", "mcp_run_add", "mcp_run_edit", "mcp_run_update",
+    "mcp_server_start", "mcp_server_restart", "mcp_server_stop", "mcp_server_add",
+    "mcp_server_edit", "mcp_server_remove", "mcp_server_list_reset", "mcp_wire",
+    "mcp_grants_reset",
+})
+
+
+def _restoring() -> bool:
+    return any(op.get("target") == _BUILD_TARGETS["services_restore"]
+               for op in _live_build_ops())
+
+
 def _not_backing_up() -> None:
     """Refuse to take a service away while a backup runs: the backup stops and
     starts each one, so it would fail, or start again what was turned off."""
@@ -1802,8 +1822,9 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
 # the request, off the Result, never a durable sink). The step-up `proof` is
 # consumed in dispatch and never reaches this filter.
 DEV_PASSWD_WEBUI_FIELDS = frozenset({"password"})
-# The backup of every service. `passphrase` is the ONLY relayable field: where
-# the file goes is the engine's own, so no browser value can steer the write.
+# The backup of every service, and the restore of an uploaded one. `passphrase`
+# is the ONLY relayable field: where the file is or goes is the engine's own, so
+# no browser value can steer the read or the write.
 SERVICES_BACKUP_WEBUI_FIELDS = frozenset({"passphrase"})
 # Set/clear one container type's model+effort default in the operator's
 # untracked override file (the reviewer's control on Services → Security review and
@@ -2103,9 +2124,12 @@ def _verb_dev_passwd(args: dict, progress=None) -> dict:
 
 def _verb_services_backup(args: dict, progress=None) -> dict:
     """Build-lane only: one encrypted backup of every shared service in the
-    operator's backups folder, which the webui does NOT mount, so a compromised
-    webui cannot read the services' keys off the disk. STEP-UP gated in dispatch
-    for the same reason: the file holds every key of the services."""
+    operator's backups folder, which the webui does NOT mount: the encrypted
+    file reaches the webui only when the operator downloads it
+    (_verb_services_backup_copy). The passphrase passes through the webui, so a
+    compromised webui that sees both has the services' keys. STEP-UP gated in
+    dispatch, against a stolen session: the file holds every key of the
+    services."""
     safe = {k: v for k, v in args.items() if k in SERVICES_BACKUP_WEBUI_FIELDS}
     try:
         req = service_backup.ServiceBackupRequest.from_kwargs(**safe)
@@ -2118,12 +2142,76 @@ def _verb_services_backup(args: dict, progress=None) -> dict:
     return dataclasses.asdict(res)
 
 
+def _verb_services_backup_copy(_args: dict, progress=None) -> dict:
+    """Build-lane only: copy the kept backup, encrypted as it is, into the
+    volume the webui reads a download from. STEP-UP gated, like the backup."""
+    try:
+        service_backup.copy_for_download(progress)
+    except (rscore.ValidationError, rscore.HarnessError) as e:
+        rscore.die(service_backup._reason(e))
+    print("the copy for the download is ready")
+    return {}
+
+
+def _verb_services_restore(args: dict, progress=None) -> dict:
+    """Build-lane only: restore the file the browser uploaded, onto a machine
+    with no service data (the engine looks again itself, and refuses on any).
+    The result goes to the full log, which is what the page shows."""
+    safe = {k: v for k, v in args.items() if k in SERVICES_BACKUP_WEBUI_FIELDS}
+    try:
+        req = service_backup.UploadedRestoreRequest.from_kwargs(**safe)
+        res = service_backup.restore_uploaded(req, progress)
+    except (rscore.ValidationError, rscore.HarnessError) as e:
+        rscore.die(service_backup._reason(e))
+    print("\nRestored, from the backup taken " + res.created_at + ":")
+    for s, version in res.services.items():
+        print(f"  {service_backup.TITLES[s]}" + ("" if s == "mcp" else f" ({version})"))
+    if res.left_out:
+        print("Left out: " + ", ".join(res.left_out) + ". A browser cannot restore it; the "
+              "servers on it have to be added again in Services → MCP.")
+    if res.failed:
+        print("Not started:")
+        for line in res.failed:
+            print(f"  {line}")
+        rscore.die(service_backup.NOT_ALL_STARTED)
+    print("Every service that was on is running.")
+    return {}
+
+
+def _services_work_running(verb: str) -> str | None:
+    """Why a backup or a restore of the services must wait: it stops or starts
+    every service in turn, so it neither queues nor runs beside work that uses
+    one of them."""
+    builds = _live_build_ops()
+    return _gitea_held(verb) or _gitea_work_running() or (
+        f"another action is running or waiting its turn "
+        f"({_build_target_name(builds[0]['target'])}) — try again when it "
+        "finishes" if builds else None)
+
+
+def _verb_services_restore_check(_args: dict, _progress=None) -> dict:
+    """Whether an upload may start: refused for what would refuse the restore
+    itself, so nobody sends a large file for nothing. STEP-UP gated for the
+    same reason: a mistyped master password shows before the upload."""
+    service_backup.refuse_found(rscore._mcp_deadline())
+    busy = _services_work_running("services_restore")
+    if busy:
+        raise rscore.ValidationError(busy)
+    return {}
+
+
 def _verb_services_backup_status(_args: dict, _progress=None) -> dict:
-    # Where the kept backup is, how big and how old, and the same for a backup
-    # of Gitea alone. File stats with no fields. A verb rather than a webui
+    # Where the kept backup is, how big and how old, the same for a backup of
+    # Gitea alone, and whether this machine has any service data (`data`; None
+    # when Docker did not say): without, the page offers a restore. File stats
+    # and one bounded docker call, no fields. A verb rather than a webui
     # filesystem read because the files sit OUTSIDE the webui's mount, and
     # because only the host knows the host path.
-    return service_backup.status()
+    try:
+        data = bool(service_backup.found_here(rscore._mcp_deadline()))
+    except (rscore.ValidationError, rscore.HarnessError):
+        data = None
+    return {**service_backup.status(), "data": data}
 
 
 def _verb_services_backup_discard(_args: dict, progress=None) -> dict:
@@ -2265,12 +2353,12 @@ VERBS = {
     "dev_review_commits": _verb_dev_review_commits,
     "services_backup_status": _verb_services_backup_status,
     "services_backup_discard": _verb_services_backup_discard,
+    "services_restore_check": _verb_services_restore_check,
     "dev_board_discard": _verb_dev_board_discard,
     "dev_gitea_discard_previous": _verb_dev_gitea_discard_previous,
     # NOTE: there is deliberately NO verb that restores a backup over existing
-    # services. It is destructive enough that it stays a host-side act;
-    # deny-by-default does the enforcing — a verb absent from this table is
-    # unreachable through dispatch's table.get.
+    # services. It is destructive enough that it stays a host-side act; the
+    # build lane's services_restore refuses on a machine with service data.
 }
 
 # Verbs requiring step-up re-auth: a FRESH login proof (derived client-side
@@ -2281,7 +2369,8 @@ VERBS = {
 STEP_UP_VERBS = frozenset({"destroy", "box_remove", "dev_repo_remove",
                            "dev_passwd", "dev_purge_consumer",
                            "services_backup", "services_backup_discard",
-                           "dev_board_discard",
+                           "services_backup_copy", "services_restore_check",
+                           "services_restore", "dev_board_discard",
                            "dev_gitea_upgrade", "dev_gitea_discard_previous",
                            "dev_gitea_rollback"})
 
@@ -2417,6 +2506,8 @@ BUILD_DISPATCH = {
     "mcp_server_restart": _verb_mcp_server_restart,
     "mcp_run_update": _verb_mcp_run_update,
     "services_backup": _verb_services_backup,
+    "services_backup_copy": _verb_services_backup_copy,
+    "services_restore": _verb_services_restore,
 }
 # The build verbs that act on one server RS runs: (field allowlist, request
 # class). The dispatch checks the request's shape BEFORE spawning a child (a
@@ -2488,6 +2579,8 @@ _BUILD_TARGETS = {
     "aldine_on": "aldine",
     "search_on": "search",
     "services_backup": "services-backup",
+    "services_backup_copy": "services-download",
+    "services_restore": "services-restore",
     **{verb: _MCP_RUN_TARGET for verb in _MCP_RUN_BUILD_REQUESTS},
 }
 # Browser-facing names for the refusal text.
@@ -2495,7 +2588,9 @@ _BUILD_TARGET_NAMES = {"editor": "the editor download", "reader": "the reader do
                        "node": "the node runtime", "fleet": "the image fleet",
                        "mcp-gateway": "the MCP gateway", "aldine": "Aldine",
                        "search": "the search service",
-                       "services-backup": "a backup of the services"}
+                       "services-backup": "a backup of the services",
+                       "services-download": "a download of the backup",
+                       "services-restore": "a restore of the services"}
 
 
 def _build_target(verb: str, args: dict) -> str:
@@ -2536,8 +2631,8 @@ def _write_build_op_lock(op_id: str, pid: int, verb: str, target: str,
     rec = {"pid": pid, "verb": verb, "target": target}
     if agent is not None:
         rec["agent"] = agent
-    if verb == "services_backup":
-        rec["holds_gitea"] = True           # until _end_gitea_hold
+    if verb in ("services_backup", "services_restore"):
+        rec["holds_gitea"] = True           # a backup: until _end_gitea_hold
     _build_op_lock_path(op_id).write_text(json.dumps(rec))
 
 
@@ -3049,7 +3144,7 @@ _GITEA_GATED_VERBS = frozenset({
     "create", "destroy", "box_add", "box_remove",
     "dev_repo_remove", "dev_purge_consumer", "dev_passwd",
     "dev_set_active_fork", "dev_sync", "dev_attach", "dev_detach",
-    "services_backup", "dev_gitea_start",
+    "services_backup", "services_restore", "dev_gitea_start",
     "dev_box_provision", "dev_project_provision", "dev_gitea_upgrade",
     "dev_gitea_rollback", "dev_gitea_discard_previous",
     "dev_image_build", "dev_image_discard",
@@ -3822,26 +3917,26 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
         if _build_op(op_id) is not None:
             return _audited(principal, "bad_request",
                             _err("bad_request", "this op_id is already in use"))
-        if verb == "services_backup":
-            # Step-up: the proof is read here, before the field filter below
-            # drops it, so it never reaches the child.
+        if verb in STEP_UP_VERBS:
+            # The proof is read here, before the field filter below drops it,
+            # so it never reaches the child.
             step_proof = args.get("proof")
             if not isinstance(step_proof, str) or not broker_auth.verify_password(step_proof):
                 return _audited(principal, "step_up_fail",
                                 _err("step_up_required",
                                      "this action requires re-entering your password"))
+        if verb in _RESTORE_GATED_VERBS and _restoring():
+            return _audited(principal, "busy", _err("busy", SERVICES_RESTORING))
+        if verb == "services_backup_copy":
+            args = {}
+        if verb in ("services_backup", "services_restore"):
             args = {k: v for k, v in args.items() if k in SERVICES_BACKUP_WEBUI_FIELDS}
             try:
-                service_backup.ServiceBackupRequest.from_kwargs(**args)
+                (service_backup.ServiceBackupRequest if verb == "services_backup"
+                 else service_backup.UploadedRestoreRequest).from_kwargs(**args)
             except rscore.ValidationError as e:
                 return _audited(principal, "validation", _err("validation", str(e)))
-            # It stops every service in turn, so it neither waits in the queue
-            # nor starts beside work that uses one of them.
-            builds = _live_build_ops()
-            busy = _gitea_held(verb) or _gitea_work_running() or (
-                f"another action is running or waiting its turn "
-                f"({_build_target_name(builds[0]['target'])}) — try again when it "
-                "finishes" if builds else None)
+            busy = _services_work_running(verb)
             if busy:
                 return _audited(principal, "busy", _err("busy", busy))
         # Pre-spawn arg validation: a bad agent must NOT spawn a child — the client
@@ -4237,6 +4332,8 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
         held = _gitea_held(verb) if verb in _GITEA_GATED_VERBS else None
         if held:
             return _audited(principal, "busy", _err("busy", held))
+        if verb in _RESTORE_GATED_VERBS and _restoring():
+            return _audited(principal, "busy", _err("busy", SERVICES_RESTORING))
         if verb in _PIN_WRITE_VERBS and any(
                 op.get("verb") in _PIN_WRITING_BUILD_VERBS
                 for op in _live_build_ops()):

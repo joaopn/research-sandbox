@@ -6251,9 +6251,9 @@ function renderServicesInto(view) {
 }
 
 // The backup of every shared service (the Backup button in the Services page's
-// strip): take and discard one encrypted file with Gitea, Aldine, the search
-// service and the MCP servers in it. The dialog reads the kept file's facts
-// from the host; it never summarises what a given file holds.
+// strip): take, download and discard one encrypted file with Gitea, Aldine, the
+// search service and the MCP servers in it. The dialog reads the kept file's
+// facts from the host; it never summarises what a given file holds.
 function servicesBackupBytes(n) {
     if (typeof n !== "number") return "";
     const mb = n / (1024 * 1024);
@@ -6266,7 +6266,35 @@ function servicesBackupBytes(n) {
 function servicesBackupAction() {
     const b = el("button", { class: "btn-small" }, ["Backup"]);
     b.onclick = () => servicesBackupDialog(hostBody());
-    return el("div", { class: "host-strip-action", "data-swtarget": SERVICES_BACKUP_TARGET }, [b]);
+    const actions = document.createDocumentFragment();
+    actions.appendChild(el("div", {
+        class: "host-strip-action", "data-swtarget": SERVICES_BACKUP_TARGET }, [b]));
+    actions.appendChild(servicesRestoreAction());
+    return actions;
+}
+
+// Whether this machine has any service data, from the last read: once it has,
+// it is not asked again (a restore asks anew).
+let servicesHaveData = null;
+
+// The strip's restore button, only on a machine without service data: there a
+// backup file can be restored from the browser, since it replaces nothing. Its
+// row is a build-lane target like the backup's, for "Show progress".
+function servicesRestoreAction() {
+    const row = el("div", {
+        class: "host-strip-action", "data-swtarget": SERVICES_RESTORE_TARGET });
+    if (servicesHaveData) return row;
+    (async () => {
+        let body;
+        try { body = await (await fetch("/broker/services/backup")).json(); } catch (e) { return; }
+        if (!body.ok || !body.result) return;
+        servicesHaveData = body.result.data;
+        if (servicesHaveData !== false || softwareInFlight.has(SERVICES_RESTORE_TARGET)) return;
+        const b = el("button", { class: "btn-small" }, [SERVICES_RESTORE_LABEL]);
+        b.onclick = () => servicesRestoreDialog(hostBody());
+        row.prepend(b);
+    })();
+    return row;
 }
 
 // The backup dialog. A normal modal (the one-dialog guard): Take and Discard
@@ -6357,15 +6385,18 @@ async function servicesBackupFill(view, backdrop, panel) {
     kids.push(el("p", {}, backup.present
         ? ["One backup is kept, taken ", when(backup),
            ` (${servicesBackupBytes(backup.size)}). It stays until you take another or `
-           + "discard it. Copy it somewhere safe. It is on the machine running this, at:"]
+           + "discard it. Download it to keep it somewhere safe. It is on the machine "
+           + "running this, at:"]
         : ["No backup is kept yet. It is written on the machine running this, to:"]));
     kids.push(path(backup));
     if (!running) {
         const take = el("button", { class: "btn-small" },
                         [backup.present ? "Take a new backup" : "Take a backup"]);
         take.onclick = () => { backdrop.remove(); servicesBackupTakeDialog(view, again); };
+        const download = el("button", { class: "btn-small" }, ["Download"]);
+        download.onclick = () => { backdrop.remove(); servicesBackupDownloadDialog(view, again); };
         kids.push(el("div", { class: "btn-row left" },
-                     backup.present ? [take, discardBtn("services")] : [take]));
+                     backup.present ? [take, download, discardBtn("services")] : [take]));
     }
     if (older.present) {
         kids.push(el("p", {}, [
@@ -6406,6 +6437,10 @@ async function servicesBackupFill(view, backdrop, panel) {
         + "running this, and asks for confirmation there: ",
         el("code", {}, ["research services restore <file>"]),
         ". With ", el("code", {}, ["--only gitea"]), " it restores Gitea alone.",
+    ]));
+    kids.push(el("p", {}, [
+        `On a machine without any of these services, "${SERVICES_RESTORE_LABEL}" stands `
+        + "beside the Backup button and takes the downloaded file.",
     ]));
     for (const k of kids) panel.appendChild(k);
     return undefined;
@@ -6468,6 +6503,156 @@ function servicesBackupTakeDialog(view, back) {
         onCancel: back,
         focus: () => pp1.focus(),
     });
+}
+
+// Download the kept backup: the host makes a copy the web UI can read, then the
+// browser fetches it as a file from a link that works once. The link is opened
+// as the browser's own download, so the page never holds the file.
+function servicesBackupDownloadDialog(view, back) {
+    const masterI = el("input", { type: "password", autocomplete: "current-password" });
+    mgmtConfirmThenTail(view, {
+        title: "Download the backup",
+        tailTitle: "Downloading the backup",
+        verb: "services_backup_copy",
+        tailMode: "buildlog",
+        confirmLabel: "Download",
+        body: [
+            el("p", {}, [
+                "The file stays encrypted with its passphrase. It is copied for the "
+                + "download first, which takes a while when it is large; your browser "
+                + "then saves it, and the copy is removed. Keep this page open until the "
+                + "browser starts to save it.",
+            ]),
+            el("div", { class: "field" }, [
+                el("label", {}, ["Re-enter your master password"]), masterI,
+            ]),
+        ],
+        validate: () => masterI.value ? null : "Re-enter your master password.",
+        request: async () => fetch("/broker/services/backup-download", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ proof: await deriveLoginProof(masterI.value) }),
+        }),
+        onTerminal: (ok, opId) => {
+            if (!ok) return;
+            const a = el("a", {
+                href: `/broker/services/backup-download/${encodeURIComponent(opId)}`, download: "" });
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        },
+        onCancel: back,
+        onDone: back,
+        focus: () => masterI.focus(),
+    });
+}
+
+// Restore the services from a file this browser uploads, on a machine without
+// service data: a check with the master password (nobody uploads gigabytes for
+// a refusal), the upload with its progress, then the restore, tailed like a
+// build. The host looks again before it changes anything.
+function servicesRestoreDialog(view) {
+    if (!view || document.querySelector(".modal-backdrop")) return null;
+    const fileI = el("input", { type: "file" });
+    const ppI = el("input", { type: "password", autocomplete: "off" });
+    const masterI = el("input", { type: "password", autocomplete: "current-password" });
+    const bar = el("progress", { class: "upload-progress", max: "1", value: "0" });
+    const barText = el("span", {}, []);
+    const barRow = el("div", { class: "field" }, [bar, barText]);
+    barRow.style.display = "none";
+    const errEl = el("div", { class: "error" });
+    const cancel = el("button", { class: "btn btn-secondary" }, ["Cancel"]);
+    const go = el("button", { class: "btn" }, ["Upload and restore"]);
+    const card = el("div", { class: "card sw-build-card" }, [
+        el("h2", {}, [SERVICES_RESTORE_LABEL]),
+        el("p", {}, [
+            "Brings Gitea, Aldine, the search service and the MCP servers back from a "
+            + "backup file, with their data and keys. This machine has none of them, so "
+            + "nothing is replaced.",
+        ]),
+        el("p", {}, [
+            "The file is uploaded, restored, and then removed from this machine. Restore "
+            + "only a file you took yourself: it brings its own accounts and keys.",
+        ]),
+        el("div", { class: "field" }, [el("label", {}, ["Backup file"]), fileI]),
+        el("div", { class: "field" }, [el("label", {}, ["Backup passphrase"]), ppI]),
+        el("div", { class: "field" }, [
+            el("label", {}, ["Re-enter your master password"]), masterI,
+        ]),
+        barRow,
+        el("div", { class: "btn-row" }, [cancel, go]),
+        errEl,
+    ]);
+    const backdrop = el("div", { class: "modal-backdrop" }, [card]);
+    let upload = null;                  // the running upload, for Cancel
+    cancel.onclick = () => {
+        backdrop.remove();
+        if (upload) upload.abort();     // the server removes the part it has
+    };
+    const inputs = [fileI, ppI, masterI, go];
+    const post = (path, body) => fetch(path, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    }).then(async (res) => ({ status: res.status, body: await res.json().catch(() => ({})) }));
+    const send = (file) => new Promise((resolve, reject) => {
+        upload = new XMLHttpRequest();
+        upload.open("POST", "/broker/services/restore-upload");
+        upload.setRequestHeader("Content-Type", "application/octet-stream");
+        upload.upload.onprogress = (e) => {
+            bar.value = e.total ? e.loaded / e.total : 0;
+            barText.textContent = `Uploading: ${servicesBackupBytes(e.loaded)} of `
+                + servicesBackupBytes(e.total);
+        };
+        upload.onload = () => {
+            let body; try { body = JSON.parse(upload.responseText); } catch (e) { body = {}; }
+            resolve({ status: upload.status, body });
+        };
+        upload.onerror = () => reject(new Error(
+            "the upload broke off; nothing was restored, and the part that had arrived is removed"));
+        upload.send(file);
+    });
+    go.onclick = async () => {
+        const file = fileI.files[0];
+        errEl.textContent = !file ? "Choose the backup file."
+            : !ppI.value ? "Enter the passphrase the backup was taken with."
+            : !masterI.value ? "Re-enter your master password." : "";
+        if (errEl.textContent) return;
+        inputs.forEach((i) => { i.disabled = true; });
+        // Every step answers {status, body}; the first that is not a yes ends it.
+        const step = async (work) => {
+            const r = await work;
+            if (!backdrop.isConnected) return null;             // cancelled
+            const redirect = mgmtStatusRedirect(view, r.status);
+            if (redirect) { backdrop.remove(); redirect(); return null; }
+            if (!r.body.ok) throw new Error(mgmtErrText(r.body));
+            return r.body;
+        };
+        try {
+            const proof = await deriveLoginProof(masterI.value);
+            if (!await step(post("/broker/services/restore-check", { proof, size: file.size }))) return;
+            barRow.style.display = "";
+            if (!await step(send(file))) return;
+            upload = null;
+            cancel.disabled = true;
+            barText.textContent = "Uploaded; starting the restore…";
+            const started = await step(post("/broker/services/restore",
+                                            { passphrase: ppI.value, proof }));
+            if (!started) return;
+            servicesHaveData = null;
+            await softwareTail(view, backdrop, card, started.op_id, SERVICES_RESTORE_TITLE,
+                               SERVICES_RESTORE_TARGET, { verb: "services_restore" },
+                               SW_PAGE_TARGETS[SERVICES_RESTORE_TARGET]);
+        } catch (e) {
+            upload = null;
+            cancel.disabled = false;
+            inputs.forEach((i) => { i.disabled = false; });
+            barRow.style.display = "none";
+            errEl.textContent = "Failed: " + (e instanceof TypeError ? "the web UI cannot be reached"
+                                                                     : e.message);
+        }
+    };
+    document.body.appendChild(backdrop);
+    setTimeout(() => fileI.focus(), 50);
+    return backdrop;
 }
 
 // `which`: "services" (the kept backup) or "gitea" (the older one of Gitea alone).
@@ -14938,7 +15123,10 @@ function mgmtConfirmThenTail(view, cfg) {
         } else if (tailMode === "buildlog") {
             await mgmtTailBuildLog(view, backdrop, card, body.op_id,
                                    cfg.tailTitle || cfg.title,
-                                   () => { if (cfg.onDone) cfg.onDone(true); });
+                                   () => { if (cfg.onDone) cfg.onDone(true); }, undefined,
+                                   cfg.onTerminal
+                                       ? { onTerminal: (ok) => cfg.onTerminal(ok, body.op_id) }
+                                       : undefined);
         } else if (tailMode === "software") {
             // A build-lane op: the box registers with the page's builds in
             // flight and can be sent to the background; cfg.landing is where
@@ -14991,6 +15179,7 @@ function swTarget(verb, arg) {
     if (verb === "aldine_on") return "aldine";
     if (verb === "search_on") return "search";
     if (verb === "services_backup") return SERVICES_BACKUP_TARGET;
+    if (verb === "services_restore") return SERVICES_RESTORE_TARGET;
     return verb;
 }
 
@@ -15010,7 +15199,8 @@ function swTargetName(target) {
     return { editor: "editor", reader: "reader", node: "node", fleet: "image fleet",
              "mcp-gateway": "MCP gateway", aldine: "Aldine",
              search: "search service",
-             [SERVICES_BACKUP_TARGET]: "backup" }[target] || target;
+             [SERVICES_BACKUP_TARGET]: "backup",
+             [SERVICES_RESTORE_TARGET]: "restore" }[target] || target;
 }
 
 function swLabel(entry) {
@@ -15019,6 +15209,7 @@ function swLabel(entry) {
     if (entry.verb === "mcp_gateway_start") return "starting…";
     if (entry.verb === "aldine_on" || entry.verb === "search_on") return "turning on…";
     if (entry.verb === "services_backup") return "backing up…";
+    if (entry.verb === "services_restore") return "restoring…";
     return /_refresh$/.test(entry.verb) ? "refreshing…" : "pulling…";
 }
 
@@ -15110,18 +15301,26 @@ function softwareView() {
 // _BUILD_TARGETS) and its box's title.
 const SERVICES_BACKUP_TARGET = "services-backup";
 const SERVICES_BACKUP_TITLE = "Backing up the services";
+// The same for the restore of an uploaded backup, and its button's label.
+const SERVICES_RESTORE_TARGET = "services-restore";
+const SERVICES_RESTORE_TITLE = "Restoring the services";
+const SERVICES_RESTORE_LABEL = "Restore services from a backup";
 
 // The build-lane targets whose bar sits on a Services tab of their own (the
 // tab key is the target) rather than on Host → Software, with that tab's
 // renderer: where a finished Turn on re-renders and where its box lands. The
 // backup has no tab: its box lands on the page it was opened from, with the
-// backup dialog open again to show the new file.
+// backup dialog open again to show the new file. The restore lands there too.
 const SW_PAGE_TARGETS = {
     aldine: (view) => renderAldineInto(view),
     search: (view) => renderSearchInto(view),
     [SERVICES_BACKUP_TARGET]: (view) => {
         rerenderView(view);
         servicesBackupDialog(hostBody());
+    },
+    [SERVICES_RESTORE_TARGET]: (view) => {
+        rerenderView(view);
+        if (state.hostPage === "services") mountHostStrip();
     },
 };
 
@@ -15158,6 +15357,7 @@ function softwareTitle(verb, target) {
     if (verb === "aldine_on") return ALDINE_ON_TITLE;
     if (verb === "search_on") return SEARCH_ON_TITLE;
     if (verb === "services_backup") return SERVICES_BACKUP_TITLE;
+    if (verb === "services_restore") return SERVICES_RESTORE_TITLE;
     return (/_refresh$/.test(verb) ? "Refreshing " : "Pulling ") + swTargetName(target);
 }
 
@@ -15185,6 +15385,11 @@ function softwareNoticeText(entry, target, outcome) {
         if (outcome.interrupted) return "The backup of the services was interrupted";
         return outcome.ok ? "The services are backed up"
                           : "The backup of the services failed";
+    }
+    if (entry.verb === "services_restore") {
+        if (outcome.interrupted) return "The restore of the services was interrupted";
+        return outcome.ok ? "The services are restored"
+                          : "The restore of the services did not finish as it should";
     }
     if (outcome.interrupted) return `${name}: the ${what} was interrupted`;
     return outcome.ok ? `${name} ${what === "refresh" ? "refreshed" : "pulled"}`
@@ -15254,6 +15459,9 @@ async function seedSoftwareFromBroker() {
     for (const op of ops) {
         if (!op || typeof op.target !== "string" || typeof op.op_id !== "string"
                 || typeof op.verb !== "string" || softwareFinished.has(op.op_id)) continue;
+        // The copy of a download belongs to the page that asked for it: a page
+        // loaded since cannot fetch it.
+        if (op.verb === "services_backup_copy") continue;
         if (softwareInFlight.get(op.target)) continue;   // tracked already
         const entry = swRegister(op.target, op.op_id, op.verb, op.agent);
         entry.queued = op.state === "queued";
@@ -15493,8 +15701,8 @@ async function mgmtTailBuildLog(view, backdrop, card, opId, title, onDone,
         await opSleep(OP_POLL_INTERVAL_MS);
     }
     if (cancelled) return;
-    // In-place completion resolve for the caller (opts.onTerminal — passed
-    // ONLY by the review dialog): fires ONCE, on a REAL terminal only (never
+    // In-place completion resolve for the caller (opts.onTerminal — the review
+    // dialog, and the backup's download, which starts here): fires ONCE, on a REAL terminal only (never
     // on cancelled/auth exits or a hard-killed interrupt), before the
     // operator touches Done — the page behind the open modal resolves
     // immediately; the Done click is the caller's onDone (the review

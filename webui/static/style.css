@@ -832,7 +832,8 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     box-shadow: 0 -2px 0 var(--fg-accent) inset;
 }
 .service-tabs .host-tab:hover:not(.active) { background: var(--border); }
-/* What belongs to the whole page, after its tabs (Services: Backup). */
+/* What belongs to the whole page, after its tabs (Services: Backup, and on a
+   machine without service data the restore). */
 .service-tabs .host-strip-action {
     display: flex;
     align-items: center;
@@ -840,6 +841,7 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     padding: 0 10px;
     white-space: nowrap;
 }
+.service-tabs .host-strip-action:empty { display: none; }
 /* A rule between two groups of a page's tabs (Services: the Gitea-backed
    tabs, then MCP and Aldine). A plain element, never .host-tab or .tab, so
    nothing that walks the tabs counts it. Shaped like .tab-group-divider, a
@@ -1866,6 +1868,7 @@ html.mobile .usage-name { max-width: 150px; }
    the host-only full log) + a coarse phase line. */
 .sw-build-card { width: 640px; max-width: 100%; }
 .op-phase { color: var(--fg-muted); font-size: 12px; margin-bottom: 8px; }
+.upload-progress { width: 100%; }
 .sw-buildlog {
     background: var(--bg-input); border: 1px solid var(--border); border-radius: 4px;
     padding: 8px 10px; margin: 0 0 12px; height: 320px; max-height: 50vh;

@@ -17146,7 +17146,8 @@ _GITEA_START_ERR_TAIL_CHARS = 300
 # Where the backups are kept. This is the ONLY definition — the webui is told the
 # path rather than deriving one, because it runs in a container and cannot know
 # the operator's home. The folder is OUTSIDE anything the webui container has
-# mounted, so a compromised webui cannot read the services' keys off the disk.
+# mounted: the encrypted file reaches the webui only when the operator downloads
+# it (cli/service_backup.py copies it into a volume of its own).
 BOARD_EXPORT_DIR = Path.home() / ".research-sandbox" / "backups"
 # The kept backup of Gitea alone. Nothing writes it any more (a backup covers
 # every service now, cli/service_backup.py); one taken before is still shown on
@@ -38130,17 +38131,19 @@ WEBUI_IMAGE_UID = 1000   # baked uid in webui/Dockerfile (USER webui)
 
 
 def _ensure_webui_volume_ownership(uid: int, gid: int) -> None:
-    """The rs-webui-tls / rs-webui-state named volumes initialize owned by the
-    image's baked uid (1000). When the webui runs as a different uid (the
-    uid-equality contract on a non-1000 host), it can't write its TLS cert or
-    persist the origin-port map there — chown both volumes to the runtime uid
-    first. No-op on the common uid==1000 host."""
+    """The rs-webui-tls / rs-webui-state / rs-services-transfer named volumes
+    initialize owned by the image's baked uid (1000). When the webui runs as a
+    different uid (the uid-equality contract on a non-1000 host), it can't write
+    its TLS cert, persist the origin-port map or take an uploaded backup there
+    — chown the volumes to the runtime uid first. No-op on the common
+    uid==1000 host."""
     if (uid, gid) == (WEBUI_IMAGE_UID, WEBUI_IMAGE_UID):
         return
     run(["docker", "run", "--rm", "-u", "0",
          "-v", "rs-webui-tls:/app/tls", "-v", "rs-webui-state:/app/state",
+         "-v", "rs-services-transfer:/app/transfer",
          WEBUI_IMAGE,
-         "chown", "-R", f"{uid}:{gid}", "/app/tls", "/app/state"],
+         "chown", "-R", f"{uid}:{gid}", "/app/tls", "/app/state", "/app/transfer"],
         capture_output=True)
 
 
