@@ -15,6 +15,7 @@ flowchart TD
     webui["Web interface"]
     registry["Box-image registry"]
     gitea["Shared Gitea"]
+    relayA["SSH relay A"]
   end
   subgraph netA["Project network A"]
     projA["Project container A"]
@@ -28,16 +29,21 @@ flowchart TD
   webui -.->|"joined directly"| netA
   registry -.->|"joined directly"| netA
   gitea -.->|"joined directly"| netA
+  relayA -.->|"SSH, joined directly"| netA
   webui -.-> netB
 ```
 
 ## Project networks and the router
 
-Each project gets its own Docker bridge network, created with the project and removed when it is destroyed. RS points the project container's default route at the router, which is joined to every project network. Traffic between projects is blocked by Docker's isolation between bridges and by the router, which drops private destinations.
+Each project gets its own Docker network, created with the project and removed when it is destroyed. RS points the project container's default route at the router, which is joined to every project network. Traffic between projects is blocked because each project network is separate, and by the router, which drops private destinations.
 
 The **router** is one small container on the shared network. It filters traffic by source project network and masquerades it out. Its default policy is to drop, so a project without recorded rules has no egress. Each project's rules are stored on the router's volume and replayed when the router starts; destroying a project removes them.
 
-Project networks are plain bridges, not Docker "internal" networks, because Docker drops published ports on internal networks and the project's SSH port would stop working. Egress control therefore rests on the injected route and the router's rules.
+A project network has **no side on the host**. It is a macvlan network with no parent interface: Docker gives it a dummy parent that goes nowhere, so the host has no address and no route on it. A project's root can change its own routes (its inner Docker daemon needs that right), but the only neighbours it can send to are the router and the shared containers, and none of the shared containers forwards packets. The router's rules therefore see all of a project's traffic, and no host service answers a project. The reviewer's network and each image build's network are made the same way, because their containers also run their own Docker daemon.
+
+Docker publishes no port on such a network, so each project has a small **SSH relay** container, `rs-ssh-<project>`, on the shared network. It publishes the project's SSH port on the host and forwards each connection to the project container by name, over the project network; it forwards no packets otherwise. It is made when the project is created or started, stopped with the project and removed when the project is destroyed.
+
+A project made before this kind of network moves onto one at its next start: RS takes the old network down and makes it again on the same address range, detaching and re-attaching the shared containers. The egress mode, the MCP openings and the MCP gateway's fixed address are all keyed on the range, so they carry over unchanged. A machine whose Docker cannot make a macvlan network refuses to create or start projects, with an error that says so.
 
 ## Egress modes
 
@@ -60,7 +66,7 @@ The mode can be changed later from the project's ⚙ window, on its Project tab,
 
 ## Shared services
 
-The registry, Gitea and the web interface sit on the shared network and are also joined to every project network. A project reaches them by container name over its own bridge, without the router, which would block their private addresses. Each shared container keeps its own default route on the shared network. None of them forwards packets (only the router does), so a project that points its default route at one of them gets nowhere past the router. If one of these networks was removed while RS was stopped, `research start` detaches the shared containers from it and names it.
+The registry, Gitea and the web interface sit on the shared network and are also joined to every project network. A project reaches them by container name over its own network, without the router, which would block their private addresses. Each shared container keeps its own default route on the shared network. None of them forwards packets (only the router does), so a project that points its default route at one of them gets nowhere past the router. If one of these networks was removed while RS was stopped, `research start` detaches the shared containers from it and names it.
 
 | Service | How projects reach it | Operator's side |
 |---|---|---|
@@ -71,7 +77,7 @@ The registry, Gitea and the web interface sit on the shared network and are also
 
 Aldine is the exception to the table's first column: it sits on a network of its own shared only with the web interface and the MCP gateway, because its own login is off; its LaTeX compiler sits on an internal network with no route out.
 
-The web interface joins project networks only to open connections into them; it refuses connections that arrive from a project's bridge. RS will not publish it on every host address (`0.0.0.0`). The dev lane's pull-request reviewer runs on a separate bridge with locked egress.
+The web interface joins project networks only to open connections into them; it refuses connections that arrive from a project's network. RS will not publish it on every host address (`0.0.0.0`). The dev lane's pull-request reviewer runs on a separate network of the same kind, with locked egress.
 
 ## Inside a project
 
@@ -111,25 +117,25 @@ The **inner guard** is always on in a project with an inner daemon. It drops new
 
 ## Reaching a project from the browser
 
-The web interface relays every in-project web surface (the project's editor, a box's editor, an exported port) on its own **origin port**, so each gets separate browser storage; all of them require the web interface login. An exported port whose app listens only on the container's loopback address is relayed by a small forwarder. It takes the port on the container's own address only while such an app listens on it inside the container, and gives it back about a second after the app stops, so a Docker publish of a registered port in the project (`docker run -p`, `docker compose up`) works. **Pass-through ports** are raw TCP ports a project claims for applications the relay cannot front, such as ones running their own TLS; they are not behind the login, so the application's own authentication protects them. Each project's SSH port is published on the host for remote-SSH editors. See [Browser and broker](Browser-and-broker.md).
+The web interface relays every in-project web surface (the project's editor, a box's editor, an exported port) on its own **origin port**, so each gets separate browser storage; all of them require the web interface login. An exported port whose app listens only on the container's loopback address is relayed by a small forwarder. It takes the port on the container's own address only while such an app listens on it inside the container, and gives it back about a second after the app stops, so a Docker publish of a registered port in the project (`docker run -p`, `docker compose up`) works. **Pass-through ports** are raw TCP ports a project claims for applications the relay cannot front, such as ones running their own TLS; they are not behind the login, so the application's own authentication protects them. Each project's SSH port is published on the host for remote-SSH editors, by the project's SSH relay. See [Browser and broker](Browser-and-broker.md).
 
 ## What RS does not do on the host
 
 RS changes nothing on the host outside its own containers. It never writes host firewall rules, never changes host sysctls, and never checks whether the operator hardened the host. The router's IP-forwarding setting applies only inside the router container.
 
-Two paths stay open until the operator closes them. A project's root can replace the injected route and send traffic past the router, and a host service listening on all interfaces (SSH by default) can be reached from a project at its bridge gateway. Every project bridge has a host interface name starting with `rsn`, so two generic host rules close both paths; they are listed as operator-applied suggestions in `docs/SECURITY.md`.
+It needs no host rule either. A project network has no side on the host, so a project's root cannot route past the router through the host, and a host service listening on all interfaces (SSH by default) cannot be reached from a project. The two host firewall rules earlier versions of `docs/SECURITY.md` suggested are no longer needed.
 
 ## Design decisions
 
-**Egress is enforced outside the project, by one shared router.** The project's root can change any rule inside its own container, so the policy lives in a container the project does not control. The cost is that a project root can still route around the router until the operator applies the host rule.
+**Egress is enforced outside the project, by one shared router, on a network with no host side.** The project's root can change any rule and any route inside its own container, so the policy lives in a container the project does not control, and the project network gives it no other way out: no host address, no route, and shared neighbours that forward nothing. The costs are an SSH relay container per project, because Docker publishes no port on such a network, and that a machine whose Docker cannot make a macvlan network cannot run projects.
 
 **Private, LAN and tailnet addresses are blocked in every egress mode.** The operator's LAN and tailnet, the host and other Docker networks are never reachable through the router. As a consequence shared services have to be attached directly, and an MCP at a private or tailnet address needs its own allow rule.
 
-**Shared services are attached to project networks, not routed.** The registry and Gitea work offline and stay reachable without opening private ranges in the router. The cost is that they are neighbours of every project, so the inner guard limits what boxes and workers can reach on that bridge.
+**Shared services are attached to project networks, not routed.** The registry and Gitea work offline and stay reachable without opening private ranges in the router. The cost is that they are neighbours of every project, so each has forwarding off, and the inner guard limits what boxes and workers can reach on that network.
 
 **Tools granted by host command are reached through one proxy per project.** Workers and boxes get one stable address per MCP. The grant is per project, so every worker and box on the inner network can call every granted server. A server only one worker may use belongs in a project of its own, or on the list under Services → MCP, where the shared gateway checks each caller. Dev boxes, on their own networks, reach the gateway and not the proxy.
 
-**RS never touches the host.** Host firewall rules, sysctls and services belong to the operator; RS documents the two rules it needs and keeps working when they are applied. Until then, the re-route and host-service paths stay open.
+**RS never touches the host.** Host firewall rules, sysctls and services belong to the operator. RS closes the re-route and host-service paths with the kind of network it makes, so it needs no host rule.
 
 **The egress switch is live, not applied at the next start.** Like an MCP grant, the mode lives on the router, so changing it needs no restart of the project; locking a project should not wait for one, which is why the switch also cuts the connections already open.
 

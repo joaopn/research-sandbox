@@ -6250,7 +6250,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         project=project,
         network=network,
         workspace_path=workspace_path,
-        ssh_port=ssh_port,
         ssh_pass=ssh_pass,
         dns_servers=cfg.sandbox_dns,
         memory=req.memory or cfg.default_memory,
@@ -6336,6 +6335,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
 
     # 5. Inject default route via router (egress traverses iptables).
     inject_route(container_name, router_ip)
+    # 5'. Its SSH port, published by its relay.
+    ensure_ssh_relay(project, ssh_port)
 
     granted: list[str] = []
     workers_enabled: list[str] = []
@@ -6822,6 +6823,8 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
         run(["docker", "rm", "-f", container], capture_output=True)
     else:
         progress.step("note", "its container was already gone")
+    # Its SSH relay with it (the port is free again).
+    remove_ssh_relay(project)
     progress.step("cleanup", "removing workspace, volume and network")
     # The project folder goes only when it holds RS's workspace (or the
     # container still stood, the reach destroy always had): a stale network
@@ -7099,6 +7102,7 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
             results.append(ActionResult(c["name"], c.get("project"), "start", "skip:already"))
             continue
         print(f"=== Starting project: {c['project']} ===")
+        _heal_project_network(c["project"], c["name"], progress)
         _restore_project_network(c["project"], c["name"], progress)
         if _container_substrate(c["name"]) == Substrate.DOCKER.value:
             # Folders saved in ⚙ change the container's binds, and a changed
@@ -7194,6 +7198,8 @@ def stop(req: StartStopRequest, cfg: "Config" | None = None,
             continue
         progress.step("stop", "stopping container")
         run_check(["docker", "stop", name])
+        # Its SSH port closes with it.
+        stop_ssh_relay(name.removeprefix(CONTAINER_PREFIX))
         results.append(ActionResult(name, None, "stop", "ok"))
     return results
 
@@ -7901,15 +7907,21 @@ REGISTRY_MANIFEST_ACCEPT = ", ".join((
 # completed over the same socket would have wedged first), so it is short.
 REGISTRY_MANIFEST_HEAD_TIMEOUT_S = 10
 CONTAINER_PREFIX = "rs-project-"
+# A project's SSH relay (rs-ssh-<project>): a project network publishes no
+# port (HOSTLESS_NETWORK_DRIVER), so this small container on rs-sandbox
+# publishes the project's SSH port and forwards each connection to port 22 of
+# the project container, by name, over the project network. It carries no
+# project label: it is never taken for a project.
+SSH_RELAY_PREFIX = "rs-ssh-"
 DOCKER_VOLUME_PREFIX = "rs-docker-"
 PROJECT_NETWORK_PREFIX = "rs-net-"
-# Host-side interface name of every bridge RS creates (project networks and the
-# reviewer's). Docker's default is `br-<12 hex of the network id>`, which an
-# operator cannot tell apart from any other compose network on the host. A fixed
-# prefix lets the host-hardening rules in docs/SECURITY.md match every bridge RS
-# creates for a project or the reviewer with one `-i rsn+` — installed once,
-# never per project. The shared rs-sandbox bridge deliberately keeps docker's
-# name: the shared containers' egress leaves through it and must not match.
+# Host-side interface name of every bridge RS creates (the MCP container
+# servers' networks, the search service's egress network; project, reviewer and
+# image-build networks are not bridges, see HOSTLESS_NETWORK_DRIVER). Docker's
+# default is `br-<12 hex of the network id>`, which an operator cannot tell
+# apart from any other compose network on the host; a fixed prefix names every
+# bridge RS creates with one `rsn+`. The shared rs-sandbox bridge deliberately
+# keeps docker's name.
 # The kernel caps an interface name at 15 characters (IFNAMSIZ), so the name
 # is the prefix plus the first 12 hex of the network NAME's sha256:
 # deterministic from the name alone (the option is create-time, so the network
@@ -7952,10 +7964,71 @@ def bridge_ifname(network: str) -> str:
 
 def network_create_args(network: str) -> list[str]:
     """`docker network create` argv for an RS bridge: the prefixed host
-    interface name is the only option. One builder for every RS-created outer
-    network, so the project and reviewer bridges cannot drift apart."""
+    interface name is the only option. The builder of every RS-created outer
+    network EXCEPT the hostless ones (hostless_network_create_args)."""
     return ["docker", "network", "create",
             "-o", f"{BRIDGE_NAME_OPTION}={bridge_ifname(network)}", network]
+
+
+# The networks whose container runs its own Docker with a root that can change
+# its routes (project networks, the reviewer's, the image builders') have no
+# side on the host (B142): a macvlan network with no parent interface. Docker
+# gives it a dummy parent that goes nowhere, so the host has no address and no
+# route on it: nothing on it can route past the router through the host, and
+# no host service answers on it. Measured under runc and sysbox-runc. Docker
+# publishes no port on such a network (-p is accepted and binds nothing), so a
+# project's SSH port is published by its relay (SSH_RELAY_PREFIX), and it
+# reserves no gateway address (the first container to join gets the first
+# address; nothing in RS reads a project network's gateway).
+HOSTLESS_NETWORK_DRIVER = "macvlan"
+# Shown verbatim in the browser (a create's or a start's error): names the
+# network kind Docker refused and what it means, never a host command.
+HOSTLESS_NETWORK_REFUSED = (
+    "Docker on this machine refused to make a macvlan network, the kind of "
+    "network every project runs on (it has no side on this machine, so nothing "
+    "in a project can get past the egress router); projects cannot run on this "
+    "machine until its Docker can make one. Docker said: {err}")
+# The throwaway network a heal makes and removes before it takes a project's
+# old network down: a Docker that refuses the kind is found out while the old
+# network still stands. Fixed name, RS's own; a leftover is removed first.
+HOSTLESS_NETWORK_CHECK = "rs-hostless-check"
+
+
+def hostless_network_create_args(network: str, subnet: str = "") -> list[str]:
+    """`docker network create` argv for a hostless network (see
+    HOSTLESS_NETWORK_DRIVER): no parent interface, no option. `subnet` keeps
+    an existing network's address range (a heal), else Docker picks one."""
+    return (["docker", "network", "create", "-d", HOSTLESS_NETWORK_DRIVER]
+            + (["--subnet", subnet] if subnet else []) + [network])
+
+
+def create_hostless_network(network: str, subnet: str = "",
+                            labels: "Sequence[str]" = ()) -> None:
+    """Make a hostless network, labelled with `labels`; a refusal dies with
+    HOSTLESS_NETWORK_REFUSED and Docker's own words."""
+    argv = hostless_network_create_args(network, subnet)
+    for lab in labels:
+        argv[-1:-1] = ["--label", lab]
+    r = run(argv, capture_output=True)
+    if r.returncode != 0:
+        die(HOSTLESS_NETWORK_REFUSED.format(
+            err=(r.stderr or r.stdout or "").strip() or "nothing"))
+
+
+def network_driver(network: str) -> str:
+    """The driver of the network of this name ("bridge", "macvlan", …); ""
+    when there is none."""
+    r = run(["docker", "network", "inspect", "-f", "{{.Driver}}", network],
+            capture_output=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _require_hostless_networks() -> None:
+    """Dies with HOSTLESS_NETWORK_REFUSED when Docker refuses to make a
+    hostless network: a throwaway one is made and removed."""
+    run(["docker", "network", "rm", HOSTLESS_NETWORK_CHECK], capture_output=True)
+    create_hostless_network(HOSTLESS_NETWORK_CHECK)
+    run(["docker", "network", "rm", HOSTLESS_NETWORK_CHECK], capture_output=True)
 PROJECT_LABEL = "research.project"
 DIND_MODE_LABEL = "research.dind"
 # Project flavor: "research" (default — supervisor agent + workers) or
@@ -9657,14 +9730,94 @@ def stage_worker_image(container: str, image: str, force: bool = False) -> None:
 
 
 def get_ssh_port(container: str) -> str | None:
-    r = run(
-        ["docker", "inspect", "-f",
-         "{{range $k, $v := .NetworkSettings.Ports}}{{if eq $k \"22/tcp\"}}"
-         "{{(index $v 0).HostPort}}{{end}}{{end}}",
-         container],
-        capture_output=True,
-    )
-    return r.stdout.strip() or None
+    """The host port SSH to the project answers on now: the live binding of
+    the project's relay, else of the project container itself (one made
+    before the relay that has not been started again since)."""
+    for name in (ssh_relay_name_for(container.removeprefix(CONTAINER_PREFIX)),
+                 container):
+        r = run(
+            ["docker", "container", "inspect", "-f",
+             "{{range $k, $v := .NetworkSettings.Ports}}{{if eq $k \"22/tcp\"}}"
+             "{{(index $v 0).HostPort}}{{end}}{{end}}",
+             name],
+            capture_output=True,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return None
+
+
+# The project container's SSH port, which the relay forwards to.
+PROJECT_SSH_CONTAINER_PORT = 22
+# The relay's image: busybox's nc does the forwarding (one process per
+# connection), and inject_route already pulls this image on every host.
+SSH_RELAY_IMAGE = "alpine:3.20"
+
+
+def ssh_relay_name_for(project: str) -> str:
+    return f"{SSH_RELAY_PREFIX}{project}"
+
+
+def _ssh_relay_port_binding(project: str) -> int:
+    """The host port the project's relay is made to publish (its request,
+    present whether it runs or not); 0 when there is no relay."""
+    r = run(["docker", "container", "inspect", "-f",
+             "{{json .HostConfig.PortBindings}}", ssh_relay_name_for(project)],
+            capture_output=True)
+    if r.returncode != 0:
+        return 0
+    try:
+        ssh_b = (json.loads(r.stdout or "null") or {}).get(
+            f"{PROJECT_SSH_CONTAINER_PORT}/tcp") or []
+        return int(ssh_b[0]["HostPort"]) if ssh_b else 0
+    except (ValueError, TypeError, KeyError, IndexError):
+        return 0
+
+
+def project_ssh_port(project: str, cfg: "Config") -> int:  # type: ignore[name-defined]
+    """The SSH port the project owns: its record (the marker), else the port
+    its container or relay was made with (a project from before the record).
+    Dies when none of them names one."""
+    port = (_read_marker_ssh_port(workspace_path_for(project, cfg))
+            or _read_supervisor_metadata(container_name_for(project))["ssh_port"])
+    if not port:
+        die(f"project {project!r} has no recorded SSH port, so it cannot be "
+            f"reached over SSH; destroy it and create it again")
+    return port
+
+
+def ensure_ssh_relay(project: str, ssh_port: int) -> None:
+    """(Re)make and start the project's SSH relay: on rs-sandbox with gateway
+    priority, publishing `ssh_port` as the project container did before the
+    relay (every address of the host), joined to the project network, and
+    forwarding each connection to the project container's port 22 by name.
+    Forwarding is off (as on every shared container on a project network).
+    No restart policy: the project container has none, and the relay follows
+    it. Stopped with KILL: it holds no state, and busybox nc as the first
+    process ignores the polite signal."""
+    relay = ssh_relay_name_for(project)
+    run(["docker", "rm", "-f", relay], capture_output=True)
+    run_check(["docker", "create", "--name", relay,
+               "--network", GATEWAY_NETWORK_RUN_ARG, *NO_FORWARDING_RUN_ARGS,
+               "--stop-signal", "KILL",
+               "-p", f"{ssh_port}:{PROJECT_SSH_CONTAINER_PORT}",
+               SSH_RELAY_IMAGE,
+               "nc", "-lk", "-p", str(PROJECT_SSH_CONTAINER_PORT), "-e",
+               "nc", container_name_for(project), str(PROJECT_SSH_CONTAINER_PORT)])
+    run_check(["docker", "network", "connect", project_network_for(project), relay])
+    run_check(["docker", "start", relay])
+
+
+def stop_ssh_relay(project: str) -> None:
+    """Stop the project's relay when it runs (its port closes with the
+    project)."""
+    relay = ssh_relay_name_for(project)
+    if container_running(relay):
+        run_check(["docker", "stop", relay])
+
+
+def remove_ssh_relay(project: str) -> None:
+    run(["docker", "rm", "-f", ssh_relay_name_for(project)], capture_output=True)
 
 
 # ---------------------------------------------------------------------------
@@ -9841,18 +9994,30 @@ def reapply_firewall_rules(resolvers: "list[str]") -> list[str]:
 
 
 def ensure_project_network(project: str, mode: str) -> tuple[str, str]:
-    """Create per-project bridge network; connect router; purge whatever the
-    router still holds for its range; apply firewall rules.
+    """Create the per-project network (hostless: HOSTLESS_NETWORK_DRIVER);
+    connect router; purge whatever the router still holds for its range;
+    apply firewall rules.
 
-    Note: NOT ``--internal``. Docker 29 silently drops ``-p`` port publishing on
-    internal networks, which breaks SSH. Egress enforcement is provided by the
-    router's iptables FORWARD rules (keyed on source subnet); we inject a
-    default route via the router after container start so all egress traverses
-    those rules.
+    Egress enforcement is provided by the router's iptables FORWARD rules
+    (keyed on source subnet); we inject a default route via the router after
+    container start so all egress traverses those rules. The network has no
+    host side, so no other way out exists.
     """
     network = project_network_for(project)
-    if not network_exists(network):
-        run_check(network_create_args(network))
+    driver = network_driver(network)
+    if driver and driver != HOSTLESS_NETWORK_DRIVER:
+        # A network of the project's name of another kind (a bridge an
+        # orphaned project left) is never used: a project on it could route
+        # past the router through the host. It is taken down before anything
+        # connects to it and made again hostless on a fresh range, whose rules
+        # are purged and applied below. A Docker that refuses the kind is
+        # found out first, while the old network still stands.
+        _require_hostless_networks()
+        _detach_shared_from_project_network(network)
+        run_check(["docker", "network", "rm", network])
+        driver = ""
+    if not driver:
+        create_hostless_network(network)
     run(["docker", "network", "connect", network, ROUTER_CONTAINER],
         capture_output=True)
     router_ip = get_router_ip(network)
@@ -9895,6 +10060,68 @@ def _restore_project_network(project: str, container: str, progress) -> None:
         _report_warnings([PROJECT_NETWORK_REMADE.format(project=project)], progress)
 
 
+PROJECT_NETWORK_HOSTLESS_NOTE = (
+    "the project's network was made again without a side on this machine, on "
+    "the same address range: its egress setting, its MCP servers and its SSH "
+    "port are kept")
+
+
+def _heal_project_network(project: str, container: str, progress) -> None:
+    """Before a stopped project starts: a project network made before networks
+    were hostless (a bridge) is taken down and made again as a hostless one
+    on the SAME address range. The router's egress record and MCP openings
+    and the MCP gateway's table are keyed on the range, so they hold as they
+    are: no rule is rewritten or purged here. A no-op for any other network
+    (absent: _restore_project_network's case; hostless already).
+
+    Order: a Docker that refuses the kind is found out first, while the old
+    network still stands. Then every container RS attaches to it is detached
+    by name, the project container too (a stopped container left attached to
+    a removed network never starts again), the network is removed and made
+    again, and they are attached again: the router, the web UI, the registry,
+    Gitea (its recorded address refreshed), the MCP gateway at its fixed
+    address, the project container (a Docker-in-Docker one is re-created by
+    the start anyway). The SSH relay is re-made by the start."""
+    network = project_network_for(project)
+    if network_driver(network) != "bridge":
+        return
+    subnet = get_network_subnet(network)
+    progress.step("network", "making the project's network again without a "
+                             "side on this machine")
+    _require_hostless_networks()
+    with _lifecycle_flock_if_free():
+        _detach_shared_from_project_network(network)
+        run(["docker", "network", "disconnect", "-f", network, container],
+            capture_output=True)
+        run_check(["docker", "network", "rm", network])
+        # The kind was just made, so a failure here is another one (Docker's
+        # own words).
+        run_check(hostless_network_create_args(network, subnet))
+        # The router first: it takes the range's first address, which docker
+        # gives as the default route on a network of this kind.
+        run_check(["docker", "network", "connect", network, ROUTER_CONTAINER])
+        wire_webui_to_projects()
+        if container_exists(REGISTRY_CONTAINER):
+            _attach_registry_to_all_projects()
+        gitea_ip = _connect_gitea_to_project_network(network)
+        if gitea_ip:
+            # The address can change across the move; every field the record
+            # does not get here is kept (wire_gitea_to_projects' rule).
+            for e in gitea.project_entries(project):
+                gitea.record_attachment(project, e["class"], e.get("repo"), gitea_ip,
+                                        box=e.get("box"), user=e.get("user") or "",
+                                        branch=e.get("branch") or "")
+        if _container_present(MCP_GATEWAY_CONTAINER):
+            try:
+                _mcp_gateway_attach(project, None, dind=(
+                    _container_substrate(container) != Substrate.DOCKER.value))
+            except ValidationError as e:
+                _report_warnings([str(e)], progress)
+        run_check(["docker", "network", "connect", network, container])
+    print(PROJECT_NETWORK_HOSTLESS_NOTE)
+    progress.step("note", PROJECT_NETWORK_HOSTLESS_NOTE)
+
+
 @contextlib.contextmanager
 def _lifecycle_flock_if_free():
     """Hold the host-wide lifecycle flock for the block when nobody else has
@@ -9916,10 +10143,11 @@ def _lifecycle_flock_if_free():
             lock_f.close()
 
 
-def remove_project_network(project: str) -> None:
-    # The router's rules for the range were removed by destroy's router step,
-    # before the container went.
-    network = project_network_for(project)
+def _detach_shared_from_project_network(network: str) -> None:
+    """Disconnect every container RS itself attaches to a project network, by
+    name and unconditionally ("not attached" is ignored): docker lists only
+    RUNNING members, and a stopped container left attached to a removed
+    network never starts again."""
     # Disconnect every container research.py knows might be attached. The webui
     # (if running) was wired in by `wire_webui_to_projects()` and the registry
     # (if the project ever enabled an extension) by
@@ -9931,12 +10159,20 @@ def remove_project_network(project: str) -> None:
     # The gitea kept aside by an upgrade too: it is stopped, and docker lets a
     # network go while a STOPPED container is still attached, after which that
     # container can never start again — which would break the upgrade's
-    # rollback or Recover.
+    # rollback or Recover. The project's SSH relay too.
+    project = network[len(PROJECT_NETWORK_PREFIX):]
     for svc in (ROUTER_CONTAINER, WEBUI_CONTAINER, REGISTRY_CONTAINER,
                 gitea.GITEA_CONTAINER, GITEA_PREVIOUS_CONTAINER,
-                MCP_GATEWAY_CONTAINER):
+                MCP_GATEWAY_CONTAINER, ssh_relay_name_for(project)):
         run(["docker", "network", "disconnect", network, svc],
             capture_output=True)
+
+
+def remove_project_network(project: str) -> None:
+    # The router's rules for the range were removed by destroy's router step,
+    # before the container went.
+    network = project_network_for(project)
+    _detach_shared_from_project_network(network)
     run(["docker", "network", "rm", network], capture_output=True)
 
 
@@ -9951,7 +10187,6 @@ def build_supervisor_docker_args(
     project: str,
     network: str,
     workspace_path: Path,
-    ssh_port: int,
     ssh_pass: str,
     dns_servers: list[str],
     memory: str,
@@ -9980,7 +10215,8 @@ def build_supervisor_docker_args(
         "--network", network,
         "--add-host", "host.docker.internal:host-gateway",
         "-v", f"{workspace_path}:/workspace",
-        "-p", f"{ssh_port}:22",
+        # No published port: the project network has no host side, so the
+        # project's SSH port is published by its relay (ensure_ssh_relay).
         "-e", f"PROJECT={project}",
         "-e", f"SSH_PASSWORD={ssh_pass}",
         "-e", f"HOST_GID={os.getgid()}",
@@ -15392,10 +15628,12 @@ def _read_supervisor_metadata(container: str) -> dict:
     r = run_check(["docker", "inspect", container])
     data = json.loads(r.stdout)[0]
 
-    # Published SSH host port.
+    # The SSH host port the project was made with: the container's own
+    # binding (a container from before the SSH relay), else its relay's.
     port_bindings = (data.get("HostConfig") or {}).get("PortBindings") or {}
-    ssh_b = port_bindings.get("22/tcp") or []
-    ssh_port = int(ssh_b[0]["HostPort"]) if ssh_b else 0
+    ssh_b = port_bindings.get(f"{PROJECT_SSH_CONTAINER_PORT}/tcp") or []
+    ssh_port = (int(ssh_b[0]["HostPort"]) if ssh_b
+                else _ssh_relay_port_binding(container.removeprefix(CONTAINER_PREFIX)))
 
     # Env: SSH_PASSWORD and a web app's values.
     env: dict[str, str] = {}
@@ -15639,6 +15877,12 @@ def _recreate_supervisor(
         if state in ("old-image", "unreadable"):
             raise ValidationError(text)
     md = _read_supervisor_metadata(container)
+    # The SSH port its relay publishes, read before anything is touched. The
+    # marker is the authority (the port the project owns); the binding the old
+    # container or relay was made with is the only record a pre-change
+    # project has and stays as the fallback — read-only, no write-back (a
+    # marker read-modify-write is the clobber class B31 describes).
+    ssh_port = project_ssh_port(project, cfg)
     # The task cap from the host settings, read before anything is touched: a
     # damaged settings file refuses here, never after the container is gone.
     # Every start and update of a dind project recreates through here, which
@@ -15696,11 +15940,6 @@ def _recreate_supervisor(
         project=project,
         network=network,
         workspace_path=workspace_path,
-        # The marker is the authority (the port the project owns); the old
-        # container's binding is the only record a pre-change project has
-        # and stays as the fallback — read-only, no write-back (a marker
-        # read-modify-write is the clobber class B31 describes).
-        ssh_port=_read_marker_ssh_port(workspace_path) or md["ssh_port"],
         ssh_pass=md["ssh_pass"],
         dns_servers=cfg.sandbox_dns,
         memory=md["memory"],
@@ -15740,6 +15979,7 @@ def _recreate_supervisor(
 
     router_ip = get_router_ip(network)
     inject_route(container, router_ip)
+    ensure_ssh_relay(project, ssh_port)
 
     # Inner-dockerd state. In sysbox mode /var/lib/docker is fresh, so
     # worker + proxy + role-mcp images need staging. Privileged DIND has a
@@ -16154,12 +16394,14 @@ def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-de
     # without a re-creation (which would cost everything installed outside
     # /workspace).
     _apply_project_pids_limit(container, project_pids_limit())
+    ssh_port = project_ssh_port(project, cfg)
     run_check(["docker", "start", container])
     # A project created before mountpoints were pre-created: hand its
     # root-owned mnt/ back so destroy can remove the folder (no-op otherwise).
     _reclaim_mount_root(container, workspace_path_for(project, cfg))
     network = project_network_for(project)
     inject_route(container, get_router_ip(network))
+    ensure_ssh_relay(project, ssh_port)
     _heal_docker_dev_gitea(project, cfg, network)
     # Opt-in fetch surface (marker-gated; universal staging RETIRED): a stop
     # keeps the container fs, but re-staging keeps the wiring fresh (gitea's
@@ -16355,6 +16597,8 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     md = _read_supervisor_metadata(container)
     if md.get("substrate") != Substrate.DOCKER.value:
         die(f"_recreate_docker_substrate called for non-docker project {project!r}")
+    # The SSH port its relay publishes (same reasoning as _recreate_supervisor).
+    ssh_port = project_ssh_port(project, cfg)
     # The task cap, read before anything is touched (as _recreate_supervisor).
     pids_limit = project_pids_limit()
     # An image that cannot restore the agents' state refuses here, before
@@ -16425,10 +16669,6 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     docker_args = build_supervisor_docker_args(
         container_name=container, project=project, network=network,
         workspace_path=workspace_path,
-        # Marker first, container binding as the pre-change fallback (same
-        # reasoning as _recreate_supervisor). A docker-substrate project
-        # reaches this only on a recreate; plain docker start keeps its port.
-        ssh_port=_read_marker_ssh_port(workspace_path) or md["ssh_port"],
         ssh_pass=md["ssh_pass"], dns_servers=cfg.sandbox_dns,
         memory=md["memory"], cpus=md["cpus"], image=MINIMAL_IMAGE,
         dind_mode=md["dind_mode"],
@@ -16475,6 +16715,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # folder's mount point is an ordinary empty folder now.
     _remove_mount_points(workspace_path, gone_mounts, container)
     inject_route(container, get_router_ip(network))
+    ensure_ssh_relay(project, ssh_port)
     # A start that re-creates the project (to apply saved folders) still owes
     # the start path's Gitea repair, before the web steps below read it.
     if heal_gitea:
@@ -35225,20 +35466,23 @@ def _setup_locked_network(network: str, labels: "Sequence[str]" = ()) -> str:
     """Create `network` when absent (labelled with `labels`), connect the
     router, purge its range, apply the locked rules; return the router's IP
     on it. The caller holds its own lock. Shared by the reviewer's network
-    and the builders'."""
+    and the builders'. Both are hostless (HOSTLESS_NETWORK_DRIVER): a
+    builder and the reviewer run their own Docker with a root that can
+    change its routes, as a project does."""
     if labels or not network_exists(network):
-        argv = network_create_args(network)
-        for lab in labels:
-            argv[-1:-1] = ["--label", lab]
         # Tolerant create for the reviewer's shared network (belt-and-braces
         # under its lock): proceed iff the network exists afterwards — a
         # non-rscore creator winning a race is tolerable. A labelled network
         # (a builder's) must be the one this call made: one that appeared
         # meanwhile is not RS's to set up or later remove.
-        r = run(argv, capture_output=True)
-        if r.returncode != 0 and (labels or not network_exists(network)):
-            die(f"command failed: docker network create "
-                f"{network}\n{(r.stderr or '').strip()}")
+        if labels:
+            create_hostless_network(network, labels=labels)
+        else:
+            try:
+                create_hostless_network(network)
+            except SystemExit:
+                if not network_exists(network):
+                    raise
     run(["docker", "network", "connect", network, ROUTER_CONTAINER],
         capture_output=True)
     # Before the apply: a range an earlier project used must not keep that
@@ -37932,8 +38176,36 @@ def _render_reviewer_prompt(template: str, title: str, body: str) -> str:
     return re.sub(r"\{(title|body)\}", lambda m: values[m.group(1)], template)
 
 
+def _heal_reviewer_network() -> None:
+    """The reviewer network's heal (the caller holds REVIEWER_NET_LOCK): a
+    bridge is taken down and made again hostless on the same address range
+    when no review runs. The router is detached by name first; the reviews
+    that ended are removed with it (they would keep a dead reference). The
+    router is attached again and the rules re-asserted by the caller's
+    _setup_locked_network."""
+    if network_driver(REVIEWER_NETWORK) != "bridge":
+        return
+    r = run(["docker", "ps", "-a", "--filter", f"name=^{REVIEWER_RUN_PREFIX}",
+             "--format", "{{.ID}} {{.State}}"], capture_output=True)
+    if r.returncode != 0:
+        return
+    runs = [line.split() for line in (r.stdout or "").splitlines() if line.strip()]
+    # Any run that has not ended (running, or just made) keeps the network.
+    if any(len(f) != 2 or f[1] != "exited" for f in runs):
+        return
+    runs = [f[0] for f in runs]
+    subnet = get_network_subnet(REVIEWER_NETWORK)
+    _require_hostless_networks()
+    for cid in runs:
+        run(["docker", "rm", "-f", cid], capture_output=True)
+    run(["docker", "network", "disconnect", REVIEWER_NETWORK, ROUTER_CONTAINER],
+        capture_output=True)
+    run_check(["docker", "network", "rm", REVIEWER_NETWORK])
+    run_check(hostless_network_create_args(REVIEWER_NETWORK, subnet))
+
+
 def _ensure_reviewer_network() -> str:
-    """Idempotent rs-reviewer bridge: create if absent, connect the router,
+    """Idempotent rs-reviewer network (hostless): create if absent, connect the router,
     purge the range, (re-)assert the LOCKED rules, return the router's IP on
     it. The purge runs on every call too, so a reviewer network sitting on a
     range an earlier project used is cleared at its next review. Rules are
@@ -37954,6 +38226,10 @@ def _ensure_reviewer_network() -> str:
     REVIEWER_NET_LOCK.parent.mkdir(parents=True, exist_ok=True)
     with open(REVIEWER_NET_LOCK, "w") as lockf:
         fcntl.flock(lockf, fcntl.LOCK_EX)
+        # A reviewer network made before networks were hostless (a bridge) is
+        # made again as a hostless one on the same range, when no review is
+        # running on it (one that is keeps it until the next review).
+        _heal_reviewer_network()
         # On every call: create if absent, connect the router, purge the range
         # (an rs-reviewer on a range an earlier project used must not keep
         # that project's MCP allows), re-assert the locked rules.

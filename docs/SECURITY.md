@@ -51,7 +51,7 @@ These are enforced:
 |---|---|
 | Supervisor cannot read host filesystem outside its workspace | Under sysbox: user-namespacing + bind-mount limits (no host paths bind-mounted in besides `/workspace/<proj>` and the registry RO). Not under `--privileged` (the automatic fallback, or `--dind privileged`; see below) |
 | Supervisor cannot reach the host's docker socket | None pass-through; inner daemon is its own dockerd |
-| Supervisor cannot reach the host's LAN or tailnet through the router | rs-router DROPs private destinations (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) and the shared range Tailscale uses (100.64.0.0/10) in every egress mode; the two paths around the router are closed only by the operator-applied [host rules](#-host-hardening-operator-applied) |
+| Supervisor cannot reach the host's LAN or tailnet through the router | rs-router DROPs private destinations (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) and the shared range Tailscale uses (100.64.0.0/10) in every egress mode; a project's network has no side on the host, so the router is its only way out ([Host hardening](#-host-hardening-operator-applied)) |
 | Supervisor cannot reach another project's workspace | Per-project bind-mount, per-project network namespace. Not under `--privileged` (see below) |
 | Worker cannot reach an MCP server at a private or tailnet address that its project wasn't granted | The mcp-proxy has no route to it; the inner guard and rs-router drop a direct connection |
 | Worker is told only of the MCP servers named at its spawn | The `--mcps` check and the worker's `.mcp.json`. This is configuration, not a wall: through the mcp-proxy a worker can call any server granted to its project |
@@ -74,7 +74,7 @@ Worth being explicit:
 - **The key and the git identity transit host disk during a container swap.** A sysbox `project start` and a docker-box editor toggle both destroy the container, so `~/.ssh/` and `~/.gitconfig` are moved into the project workspace (`.ssh-stash`, `.gitconfig-stash`) and moved back at next boot — the same mechanism the Claude credentials already use. The window is the swap itself, not the project's running lifetime. `~/.git-credentials` is deliberately *not* carried, so a dev supervisor's gitea token is never parked on host disk.
 - **External-MCP tokens you put in the registry are visible to the supervisor.** `${VAR}` interpolation resolves on registry load; the resolved value is in the supervisor's view. Treat any token in `~/.research-sandbox/mcp-registry.json` as exposed at the supervisor's trust level.
 - **The host port your `external` MCP listens on must be chosen carefully.** rs-router rules are dest-IP-and-port-keyed. If another service runs on the same port the registry pointed at, the project would reach it. Admin discipline, not code-enforced.
-- **Workers can reach the internet, and no setting limits them to MCP servers only.** Workers' internet access is the project's egress mode. A research project takes the operator's configured default, open unless changed. Open lets workers reach anywhere except the private and tailnet ranges the router drops. Locked limits them to web ports (80 and 443) and DNS to the configured resolvers, plus the MCP servers granted to the project. Locked still allows any website. The router sees only routed traffic: see [Host hardening](#-host-hardening-operator-applied) for the paths around it.
+- **Workers can reach the internet, and no setting limits them to MCP servers only.** Workers' internet access is the project's egress mode. A research project takes the operator's configured default, open unless changed. Open lets workers reach anywhere except the private and tailnet ranges the router drops. Locked limits them to web ports (80 and 443) and DNS to the configured resolvers, plus the MCP servers granted to the project. Locked still allows any website. A project's network has no other way out than the router: see [Host hardening](#-host-hardening-operator-applied).
 
 ## ◾ Isolation layers
 
@@ -87,16 +87,17 @@ Each project sits inside multiple boundaries that must all be crossed for a work
 
 ### 2. Per-project network
 
-- Every project gets its own bridge: `rs-net-<project>` (unique /24).
+- Every project gets its own network: `rs-net-<project>` (unique /24), a macvlan network with no parent interface. It has no side on the host: the host has no address and no route on it, so no host service answers on it and nothing on it can be routed through the host.
 - The supervisor's default route is replaced to point at `rs-router` — the only path out.
-- Other projects' subnets are not reachable; docker's default isolation between user-defined bridges holds.
+- Other projects' subnets are not reachable: each project network is a separate network with no route to another.
+- Docker publishes no port on such a network, so the project's SSH port is published by a small relay container, `rs-ssh-<project>`, on `rs-sandbox`. It forwards that port to the project's SSH server, starts and stops with the project, and forwards no packets.
 - Every shared container joined to the project networks (the webui, the box registry, Gitea, the MCP gateway) runs with packet forwarding off, so a project cannot route its traffic through one of them past the router; the router is the only shared container that forwards.
 
 ### 3. rs-router (egress filter)
 
 - Alpine + iptables, sits on `rs-sandbox` (the shared "outside" network from the projects' perspective).
 - iptables FORWARD rules keyed on the project subnet:
-  - In every mode: drop private destinations (RFC1918 and link-local: the host's LAN, other docker bridges) and 100.64.0.0/10, the shared range Tailscale uses (the operator's tailnet). This holds for traffic routed through the router; a project's root can route around it, and the host answers at the bridge gateway, until the operator applies the [host rules](#-host-hardening-operator-applied) below.
+  - In every mode: drop private destinations (RFC1918 and link-local: the host's LAN, other docker bridges) and 100.64.0.0/10, the shared range Tailscale uses (the operator's tailnet). A project's network has no other way out, so this holds for all of a project's traffic.
   - `--egress open`: allow everything else.
   - `--egress locked`: allow only TCP/80, TCP/443, and UDP/TCP 53 to the resolvers configured in `SANDBOX_DNS`; no ICMP (errors still arrive as related traffic; echo does not).
   - Per-MCP allow rules added by `project mcp allow`: ACCEPT specifically for `(project_subnet, mcp_ip, mcp_port)`.
@@ -119,7 +120,7 @@ Each project sits inside multiple boundaries that must all be crossed for a work
 
 ### 6. Inner-bridge guard (always on)
 
-Every box, worker and role service is a container of the project's *inner* Docker daemon and leaves the project by NAT through the project container, so without a guard it reaches everything one hop from the project: the project container itself (its sshd, its editor), the host at the project bridge's gateway (its sshd), the box registry, Gitea, the webui — none of which the egress router sees. The guard runs in every dind project at boot and drops new connections from the inner bridges toward private and tailnet addresses and toward the project container, keeping exactly what the lanes use: the internet, Gitea's HTTP port at the staged address (dev, fetch and history boxes clone and push through it), the shared MCP gateway's port at its fixed address, and the MCP proxy's registered upstreams. Details under "Inner-bridge guard" below.
+Every box, worker and role service is a container of the project's *inner* Docker daemon and leaves the project by NAT through the project container, so without a guard it reaches everything one hop from the project: the project container itself (its sshd, its editor), the box registry, Gitea, the webui — none of which the egress router sees. The guard runs in every dind project at boot and drops new connections from the inner bridges toward private and tailnet addresses and toward the project container, keeping exactly what the lanes use: the internet, Gitea's HTTP port at the staged address (dev, fetch and history boxes clone and push through it), the shared MCP gateway's port at its fixed address, and the MCP proxy's registered upstreams. Details under "Inner-bridge guard" below.
 
 ### 7. Box images: a read-only registry, pulls pinned by digest
 
@@ -127,7 +128,7 @@ The box images every dind project runs come from a local registry. Two instances
 
 ### 8. The webui listens on the router network only
 
-The webui joins every project network so it can open terminals to supervisors, but it listens only on its own address inside the router network (`rs-sandbox`), where Docker delivers the operator's published ports; the login page, the origin ports and the pass-through ports refuse a connection that arrives from a project's own bridge. Two other paths lead to those listeners. The first is through the router, to the address the webui is bound to: the router drops the private ranges and 100.64.0.0/10, the shared range Tailscale uses, so a webui bound to a LAN or tailnet address is not reachable that way, while one bound to a public address is reachable from an open-egress project. The second is Docker's port forwarding at the bridge gateway: a webui published on every host address (`0.0.0.0`) would be reachable there from every project, so RS refuses that bind: `research webui start` will not publish the webui on every address, and `research start` neither resumes nor keeps running one that was (host rule 1 below closes the same path as defence in depth). Bind the webui to loopback or to one specific address, and apply the host rules if it must listen on a tailnet or LAN address: they close the paths around the router.
+The webui joins every project network so it can open terminals to supervisors, but it listens only on its own address inside the router network (`rs-sandbox`), where Docker delivers the operator's published ports; the login page, the origin ports and the pass-through ports refuse a connection that arrives from a project's own network. Two other paths lead to those listeners. The first is through the router, to the address the webui is bound to: the router drops the private ranges and 100.64.0.0/10, the shared range Tailscale uses, so a webui bound to a LAN or tailnet address is not reachable that way, while one bound to a public address is reachable from an open-egress project. The second was Docker's port forwarding at a project bridge's gateway on the host; project networks have no side on the host any more, and RS still refuses a webui published on every host address (`0.0.0.0`): `research webui start` will not publish the webui on every address, and `research start` neither resumes nor keeps running one that was. Bind the webui to loopback or to one specific address.
 
 ### 9. The MCP gateway (shared)
 
@@ -152,29 +153,15 @@ A browser where RS's service worker runs (the installed app on a phone, or any b
 
 ## ◾ Host hardening (operator-applied)
 
-RS installs nothing on the host outside its own containers: it never writes a host firewall rule, never changes a host service, and never checks whether you did. Two paths out of a project can only be closed on the host, so this section lists them as suggestions you apply yourself, with your own privileges.
+RS installs nothing on the host outside its own containers: it never writes a host firewall rule, never changes a host service, and never checks whether you did.
 
-**What is open without them.** A project container's root (a user-namespaced root under sysbox, a real root under privileged dind) holds `CAP_NET_ADMIN` over the container's own network stack — the inner Docker daemon needs it — so it can replace the default route RS injected — pointing it at the bridge's gateway instead of `rs-router` — and the host forwards and masquerades that traffic like any Docker network: the egress policy is bypassed. The same gateway address is the host itself, so any host service listening on all interfaces (sshd by default) answers to a project directly, without passing the router. Both hold for the sysbox and privileged dind substrates; a plain `docker`-substrate project (the `sandbox` workflow) has Docker's default capability set, which lacks `CAP_NET_ADMIN`, and cannot re-route.
+**The projects need no host rule.** A project container's root (a user-namespaced root under sysbox, a real root under privileged dind) holds `CAP_NET_ADMIN` over the container's own network stack — the inner Docker daemon needs it — so it can replace the default route RS injected. On a Docker bridge that let it send traffic through the host past `rs-router`, and reach any host service listening on all interfaces (sshd by default) at the bridge's gateway. Every project network, the reviewer's network and each image build's network is therefore a macvlan network with no parent interface: Docker gives it a dummy parent that goes nowhere, and the host has no address and no route on it. A re-routed project can only send to its own neighbours: the router, which applies its egress rules, and the shared containers, which forward nothing. No host service answers on it.
 
-**Every bridge RS creates for a project, the reviewer or an image build has a recognisable host interface name.** Those bridges (`rs-net-<project>`, `rs-reviewer`, and the `rs-image-build-<name>` network each image build makes and removes, named after the repo in lower case) get a host interface named `rsn` followed by twelve hex characters, instead of Docker's `br-<id>`, so two generic rules cover every project, present and future, and are installed once. The shared `rs-sandbox` bridge, through which the shared containers reach the internet, deliberately keeps Docker's `br-*` name so rule 1 never matches it. Projects created before this naming keep their `br-*` interface and are covered only after a destroy + recreate; an `rs-reviewer` network from an earlier version likewise — while no review runs, detach the router and remove it by hand (`docker network disconnect rs-reviewer rs-router 2>/dev/null; docker network rm rs-reviewer` — the router may still be attached from the last review, and a network removed under a stopped router would brick the router's next start), and the next review recreates it with the prefix.
+Earlier versions of this page asked for two host firewall rules (a `DOCKER-USER` rule and an `INPUT` rule on interfaces named `rsn*`). They are no longer needed, and you can remove them (`iptables -D …` with the arguments you added them with). A project created before this change moves onto a network of the new kind at its next start and keeps its address range, its egress mode, its MCP servers and its SSH port; the reviewer's network moves at the next review.
 
-**Order matters.** Run `research start` on this version of RS first: it pins every shared container's default route (router, webui, registry, Gitea, the MCP gateway) to `rs-sandbox`, which Docker otherwise places on a project bridge. Installed before that, the first rule below would drop the router's own outbound traffic.
+**What it costs.** Docker publishes no port on a network of this kind, so each project has a small relay container, `rs-ssh-<project>`, which publishes the project's SSH port and forwards it to the project. A machine whose Docker cannot make a macvlan network refuses to create or start projects, with an error that says so. A public address the host holds directly is not private: an open project reaches it through the router like any other internet address, so a service the host offers on such an address is as reachable from an open project as from the internet.
 
-**Rule 1 — containment.** New connections entering from an RS bridge may not leave by any other interface. This closes the re-route (the project's traffic can only go to neighbours on its own bridge, where `rs-router` is) and leaves intact: the router path (on-bridge), published ports (connections enter from outside; replies are established traffic), same-project neighbours, and external MCPs (the router reaches `host.docker.internal` from `rs-sandbox`, not from a project bridge).
-
-```bash
-sudo iptables -I DOCKER-USER 1 -i rsn+ ! -o rsn+ -m conntrack --ctstate NEW -j DROP
-```
-
-**Rule 2 — the host itself.** New connections from an RS bridge to the host are dropped. This closes the host's sshd (and anything else bound to `0.0.0.0`) from every project and from every box inside one.
-
-```bash
-sudo iptables -I INPUT 1 -i rsn+ -m conntrack --ctstate NEW -j DROP
-```
-
-Both rules are idempotent to check (`iptables -C …` with the same arguments) and to remove (`iptables -D …`). Persist them with your distribution's mechanism (`iptables-persistent`, a `DOCKER-USER` snippet in your firewall tool); Docker recreates its own chains at daemon start but leaves `DOCKER-USER` and `INPUT` to you. On Docker's nftables backend there is no `DOCKER-USER` chain: the same two expressions go into a chain of your own on the `forward` and `input` hooks that runs before Docker's — `iifname "rsn*" oifname != "rsn*" ct state new drop` and `iifname "rsn*" ct state new drop`.
-
-**sshd.** Independently of rule 2, bind the host's sshd to the address you actually use (`ListenAddress <LAN address>` in `sshd_config`) rather than every interface; a service that does not listen on the bridges has nothing to be reached at.
+**sshd.** Bind the host's sshd to the address you actually use (`ListenAddress <LAN address>` in `sshd_config`) rather than every interface. Projects cannot reach it, but anything else on the host's own networks still can.
 
 ## ◾ MCP server contract
 
@@ -210,7 +197,7 @@ Set per-project at `project create` (or in the create form). It can be changed l
 | `open` | All TCP/UDP/ICMP outbound except private (RFC1918 and link-local) and tailnet (100.64.0.0/10) destinations |
 | `locked` | TCP/80, TCP/443, and UDP/TCP 53 to the configured resolvers (`SANDBOX_DNS`) only; no ICMP |
 
-Plus per-MCP ACCEPT rules added by `project mcp allow`, which take precedence over the egress policy for the specific destination IP+port. Both modes filter only traffic that passes the router; the paths around it are closed by the operator-applied [host rules](#-host-hardening-operator-applied).
+Plus per-MCP ACCEPT rules added by `project mcp allow`, which take precedence over the egress policy for the specific destination IP+port. A project's network has no other way out, so this is all of its traffic.
 
 The egress mode is set at `rs-router` and applies to *all* traffic from the project's subnet, including the supervisor's own outbound (e.g. for Claude Code's own API calls — those need 443 in either mode) and worker traffic.
 
@@ -236,4 +223,4 @@ RS-INNER-GUARD-IN (jumped to from INPUT):
   DROP
 ```
 
-The uplink is the interface of the project's default route. The MCP gateway's address is computed from the uplink's own network at every boot; the gateway itself decides who may use which server. The Gitea address and the upstream pairs are read from the project's staged wiring and validated as one IPv4 address and one port each; a value that fails validation is announced and skipped, the drops stand regardless. What the guard closes, measured: a box's connection to its project's sshd and editor, to the host's sshd at the bridge gateway, to the registry, and to another box's published port. What it keeps: the internet (a public destination's next hop is the private router, but the rule keys on the destination), Gitea over HTTP, the MCP gateway, the proxy's upstreams, and everything the project initiates toward its boxes. Residuals: boxes on one bridge still reach each other directly (a dev box has its own bridge for that reason); a box's `ping` of its gateway fails; the project's own root can remove the rules — that side is the operator's host hardening above.
+The uplink is the interface of the project's default route. The MCP gateway's address is computed from the uplink's own network at every boot; the gateway itself decides who may use which server. The Gitea address and the upstream pairs are read from the project's staged wiring and validated as one IPv4 address and one port each; a value that fails validation is announced and skipped, the drops stand regardless. What the guard closes, measured: a box's connection to its project's sshd and editor, to the host's sshd at the bridge gateway, to the registry, and to another box's published port. What it keeps: the internet (a public destination's next hop is the private router, but the rule keys on the destination), Gitea over HTTP, the MCP gateway, the proxy's upstreams, and everything the project initiates toward its boxes. Residuals: boxes on one bridge still reach each other directly (a dev box has its own bridge for that reason); a box's `ping` of its gateway fails; the project's own root can remove the rules, and then reaches what the project itself reaches: its own network's neighbours and the router (see [Host hardening](#-host-hardening-operator-applied)).

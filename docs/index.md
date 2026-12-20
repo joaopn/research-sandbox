@@ -31,7 +31,7 @@ Each project is one sealed container with its own network and egress rules, and 
 - **Dev lane**: agents work your GitHub repositories through a private Gitea, one fork per agent, by pull request. You review and carry the work to GitHub; no agent holds a GitHub credential.
 - **MCP servers**: add a server once, test it, and choose which project agents (not a research project's own) and boxes may use it.
 - **Browser**: terminals, a VS Code editor, a file reader and each project's web apps, in tabs. The sidebar shows which agents are working and can alert you when one waits for you. Terminals work on a phone.
-- **Containment**: all traffic leaves through a router, open or locked to web ports, and private addresses are blocked; two [host firewall rules](SECURITY.md#-host-hardening-operator-applied) you apply yourself close the paths around it. Data folders are mounted read-only.
+- **Containment**: all traffic leaves through a router, open or locked to web ports, and private addresses are blocked; a project's network has [no side on your machine](SECURITY.md#-host-hardening-operator-applied), so nothing in a project can route around the router or reach your machine's own services at its private, LAN or tailnet addresses. Data folders are mounted read-only.
 
 ## Install
 
