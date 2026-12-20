@@ -30,6 +30,7 @@ project status <name>              Detailed state + worker summary
 project stop  <name|--all>         Stop the supervisor without destroying
 project start <name|--all>         Start a stopped supervisor
 project update <name> [--rebuild] [--enable IDS] [--disable IDS] [--egress open|locked]
+               [--[no-]block-own-web] [--[no-]block-handmade-subagents]
 project update-agent <name>        Deploy the cached agents into a running project + its running boxes (live)
 project destroy <name|--all>       Remove container + workspace + network + creds (multiple names ok)
 ```
@@ -56,6 +57,12 @@ project destroy <name|--all>       Remove container + workspace + network + cred
                            `project update --reset doer_agent` goes back to the default
 --test-policy <policy>     Test policy a dev project starts on: light (default) or full
 --style <style>            Writing style the project's agent starts on: none (default), academic, direct, terse, stop-slop, humanizer or one of your own (`style list`)
+--[no-]block-own-web       (dev, researcher, companion, lab) Turn off Claude Code's own web search and page fetch, for
+                           the session and every subagent (default: on when the search service is on; refused while
+                           it is off). Connect the agent to the service with `mcp wire <name> --set search`, or it
+                           has no web. `project update` takes it too, alone or with the one below
+--[no-]block-handmade-subagents   (dev, researcher, companion, lab) Refuse a subagent that RS did not install and that
+                           is not built into Claude Code or pi (default: off). `project update` takes it too, like the one above
 --import-from PROJECT      (lab workflow) Start from a stopped researcher project's research: its workspace copied
                            into the new one, every file at its old place, its research imported into the record. The new project
                            starts signed out; entries the import could not place are finished by running

@@ -2769,6 +2769,9 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       # the ⚙ Agents switch for Claude's links to the
                       # Anthropic account
                       "block_account_links",
+                      # its two blocks of a dev, researcher, companion or
+                      # lab project
+                      "block_own_web", "block_handmade_subagents",
                       # the ⚙ Project tab's Egress switch ("open"/"locked")
                       "egress"):
                 if req_body.get(k) is not None:
@@ -4116,7 +4119,12 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
             "status_bar": body.get("status_bar"),
             # The block on Claude's links to the Anthropic account — RAW,
             # absent ⇒ blocked.
-            "block_account_links": body.get("block_account_links")}
+            "block_account_links": body.get("block_account_links"),
+            # The project's two blocks — RAW, absent ⇒ the broker's defaults —
+            # and the MCP servers of its agent (a list of names).
+            "block_own_web": body.get("block_own_web"),
+            "block_handmade_subagents": body.get("block_handmade_subagents"),
+            "mcp_servers": body.get("mcp_servers")}
     op_id = _mint_op_id(name if isinstance(name, str) and name else "dev",
                         "dev-project")
     try:

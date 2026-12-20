@@ -16842,6 +16842,52 @@ async function fillImportChoices(select) {
     }
 }
 
+// The two blocks of a project whose workflow needs an agent (dev, researcher,
+// companion, lab): the same tickboxes in the New Project window and in the
+// project's ⚙ window (agentLimitsRows), so their texts are shared.
+const BLOCK_WEB_LABEL = "Block the agent's own web search";
+const BLOCK_WEB_HINT = "Ticked: Claude Code's own web search and page fetch are off, "
+    + "in its sessions and in every subagent, and the web goes through the search service. "
+    + "Git, package installs and the shell work as before. pi has no web tools of its "
+    + "own, so for pi only the instructions change.";
+const BLOCK_WEB_NO_SEARCH = "The search service is off: turn it on under Services → "
+    + "Search to use this.";
+const BLOCK_HANDMADE_LABEL = "Block handmade subagents";
+const BLOCK_HANDMADE_HINT = "Ticked: a subagent that RS did not install and that is not "
+    + "built into Claude Code or pi is refused, with a message that says why; that includes "
+    + "agent files you wrote yourself. RS's own subagents and the built-in ones work "
+    + "as before.";
+// RS's two search servers, as the MCP server list names them.
+const SEARCH_MCP_SERVERS = ["search", "search-vpn"];
+
+// The servers of Services → MCP a new project's agent can be connected to:
+// {listed, servers: [{name, description}], error}. `listed` is false when the
+// list could not be had; an `error` means that none can be picked now, and is
+// shown in the list's place. What RS made for a server that has left the list
+// ("leftover") is not a server. Never throws.
+async function readMcpServersToPick() {
+    const failed = (why) => ({ listed: false, servers: [], error: why });
+    let res, body;
+    try {
+        res = await fetch("/broker/mcp/servers");
+        body = await res.json();
+    } catch (e) { return failed("The MCP servers could not be listed."); }
+    if (!res.ok || !body || !body.ok || !body.result) {
+        return failed("The MCP servers could not be listed: " + mgmtErrText(body));
+    }
+    const r = body.result;
+    if (r.list !== "ok") return failed(r.error || "The MCP servers could not be listed.");
+    const servers = (Array.isArray(r.servers) ? r.servers : [])
+        .filter((x) => x.state !== "leftover")
+        .map((x) => ({ name: x.name, description: x.description || "" }));
+    // As the create's own refusal says it (rscore.MCP_GATEWAY_ABSENT).
+    const noGateway = servers.length
+        && (r.gateway === "absent" || r.gateway === "image_missing");
+    return { listed: true, servers,
+             error: noGateway ? "The MCP gateway has not been started yet; use Start in "
+                                + "Services → MCP first." : "" };
+}
+
 function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEnabled) {
     manifest = manifest || {};
     agents = Array.isArray(agents) ? agents : [];
@@ -17292,6 +17338,100 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         statusBarCb.checked = !statusBarCb.checked;
         statusBarCard.classList.toggle("selected", statusBarCb.checked);
     };
+    // The MCP servers of the project's own agent (the list of Services → MCP),
+    // in the Extensions & MCPs box of every window where an agent can be
+    // chosen; a research (legacy) project's own agent takes none. `wanted` is
+    // what is ticked while an agent is on: with none on, no server can be
+    // ticked and none is sent.
+    const anyAgentOn = () => agentChecks.some((c) => c.cb.checked);
+    let mcpBoxes = [];
+    let mcpRead = null;          // readMcpServersToPick's answer, null until it is in
+    const mcpList = el("div", { class: "config-mcp-picker" },
+                       [el("div", { class: "hint" }, ["Reading the MCP servers…"])]);
+    const mcpNeedsAgent = el("div", { class: "hint" }, [
+        "MCP servers need an agent: turn one on to tick them."]);
+    // The project's two blocks, on the workflows that need an agent. The web
+    // block can be ticked only while a search server is on the list, and
+    // starts ticked then; ticking it ticks those servers, unticking it leaves
+    // them as they are.
+    const takesLimits = isDev || isResearcher || isLab;
+    const blockWebCb = el("input", { type: "checkbox" });
+    blockWebCb.disabled = true;
+    const blockWebLabel = el("label", { class: "mgmt-check" }, [blockWebCb, " " + BLOCK_WEB_LABEL]);
+    const blockWebNote = el("div", { class: "hint" });
+    const blockHandmadeCb = el("input", { type: "checkbox" });
+    const limitsGroup = el("div", { class: "create-limits" }, [
+        el("div", { class: "box-opt-group" },
+           [blockWebLabel, el("div", { class: "hint" }, [BLOCK_WEB_HINT]), blockWebNote]),
+        el("div", { class: "box-opt-group" }, [
+            el("label", { class: "mgmt-check" }, [blockHandmadeCb, " " + BLOCK_HANDMADE_LABEL]),
+            el("div", { class: "hint" }, [BLOCK_HANDMADE_HINT]),
+        ]),
+    ]);
+    const isSearchServer = (x) => SEARCH_MCP_SERVERS.includes(x.name);
+    const wantSearchServers = () => {
+        mcpBoxes.filter(isSearchServer).forEach((b) => { b.wanted = true; });
+    };
+    const syncMcps = () => {
+        const on = anyAgentOn();
+        mcpBoxes.forEach((b) => {
+            b.cb.disabled = !on;
+            b.cb.checked = on && b.wanted;
+            b.label.classList.toggle("disabled", !on);
+        });
+        mcpNeedsAgent.style.display = mcpBoxes.length && !on ? "" : "none";
+        blockWebLabel.classList.toggle("disabled", blockWebCb.disabled);
+        blockWebNote.textContent = !mcpRead ? "Checking whether the search service is on…"
+            : !mcpRead.listed ? "The MCP servers could not be listed (see Extensions & MCPs "
+                                + "below), so this cannot be chosen now: the project gets the "
+                                + "block if the search service is on."
+            : blockWebCb.disabled ? BLOCK_WEB_NO_SEARCH
+            : blockWebCb.checked && on && !mcpBoxes.some((b) => isSearchServer(b) && b.cb.checked)
+                ? "Neither search server is ticked under Extensions & MCPs, so the agent "
+                  + "will have no web."
+            : "";
+        blockWebNote.style.display = blockWebNote.textContent ? "" : "none";
+    };
+    blockWebCb.onchange = () => {
+        if (blockWebCb.checked) wantSearchServers();
+        syncMcps();
+    };
+    const mcpReady = claudeOnlyWorkflow ? null : readMcpServersToPick().then((got) => {
+        mcpRead = got;
+        mcpBoxes = got.error ? [] : got.servers.map((m) => {
+            const b = { name: m.name, wanted: false, cb: el("input", { type: "checkbox" }) };
+            b.label = el("label", { class: "mgmt-check" }, [b.cb, " " + m.name]);
+            b.node = el("div", {}, [
+                b.label,
+                m.description ? el("span", { class: "hint" }, [" " + m.description]) : null,
+            ]);
+            b.cb.onchange = () => { b.wanted = b.cb.checked; syncMcps(); };
+            return b;
+        });
+        mcpList.replaceChildren(...(mcpBoxes.length ? mcpBoxes.map((b) => b.node)
+            : [el("div", { class: got.error ? "error" : "hint" },
+                  [got.error || "No MCP servers yet; they are added under Services → MCP."])]));
+        if (takesLimits && got.servers.some(isSearchServer)) {
+            blockWebCb.disabled = false;
+            blockWebCb.checked = true;
+            wantSearchServers();
+        }
+        syncMcps();
+    });
+    // Their half of the payload, the same on both create routes (in
+    // CREATE_WEBUI_FIELDS and DEV_PROJECT_WEBUI_FIELDS).
+    const limitsAndMcpsPayload = () => {
+        const out = {};
+        if (takesLimits) {
+            // A list that could not be read says nothing about the search
+            // service: left out, the host decides, never an "off" nobody chose.
+            if (mcpRead && mcpRead.listed) out.block_own_web = blockWebCb.checked;
+            out.block_handmade_subagents = blockHandmadeCb.checked;
+        }
+        const servers = mcpBoxes.filter((b) => b.cb.checked).map((b) => b.name);
+        if (servers.length) out.mcp_servers = servers;
+        return out;
+    };
     let activeAgentTab = "";
     // The researcher workflow's switches (researcher and lab projects): the
     // window's hero, on the defaults; the planner's start line names the
@@ -17333,6 +17473,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         statusBarCard.style.display = on.length ? "" : "none";
         if (switchBox) switchBox.setAgents(AGENTS_BOX_ORDER.filter((n) => agentOn(n)));
         if (harnessSwitch) syncHarnessRows(harnessSwitch.value());
+        syncMcps();
     };
     agentChecks.forEach((c) => {
         c.card.onclick = () => {
@@ -17342,12 +17483,14 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         };
     });
     // The badges and their hint sit beside the project name (agentsField
-    // below); this folded box keeps only the agents' settings, one tab per
-    // agent that is on. Folding only hides: the payload reads the badges and
+    // below); this folded box keeps only the agents' settings: the project's
+    // two blocks where its workflow takes them, then one tab per agent that is
+    // on. Folding only hides: the payload reads the badges and
     // the tabs as before.
     const agentBadges = el("div", { class: "box-opt-cards agent-badges" },
                            agentChecks.map((c) => c.card));
     const agentsSection = collapsibleBox("Agent settings", [
+        ...(takesLimits ? [limitsGroup] : []),
         agentTabsRow,
         agentPanelsWrap,
     ], "agents-section");
@@ -17479,10 +17622,13 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     ]);
     authGroup.style.display = "none";
     authCb.onchange = () => { authGroup.style.display = authCb.checked ? "" : "none"; };
-    // The Extensions box — the extensions as bordered cards in a box that
-    // opens folded, like the box window's; the agents' settings have their own
-    // folded box above (I33). Folding only hides: the payload reads every card as before.
-    const extensionsBox = collapsibleBox("Extensions", [
+    // The Extensions & MCPs box — the extensions as bordered cards, and under
+    // them the MCP servers (not on a research (legacy) project, whose box is
+    // Extensions alone), in a box that opens folded, like the box window's; the
+    // agents' settings have their own folded box above (I33). Folding only
+    // hides: the payload reads every control as before.
+    const extensionsBox = collapsibleBox(
+        claudeOnlyWorkflow ? "Extensions" : "Extensions & MCPs", [
         // Node is substrate-agnostic (all flavors); reader is dind-only;
         // rs-fetch is any-workflow-but-dev (the dev supervisor is the
         // agent's own container — from_kwargs refuses it, so no dead-end
@@ -17495,6 +17641,11 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     : (isDev ? [editorCard, statusBarCard, readerCard, nodeCard]
                              : [editorCard, statusBarCard, fetchCard, readerCard, nodeCard])),
         ...(showHistory ? [projHistoryHint] : []),
+        ...(claudeOnlyWorkflow ? [] : [el("div", { class: "box-opt-group" }, [
+            el("div", { class: "box-opt-caption" }, ["MCP tools"]),
+            mcpList,
+            mcpNeedsAgent,
+        ])]),
     ], "create-extensions");
 
     // Clone-a-repo group: the light-path repo/ref/setup fields, shown only when
@@ -17801,8 +17952,11 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             }
             return null;
         },
-        request: () => {
+        request: async () => {
             requestedName = nameI.value.trim();
+            // The web block starts ticked only once the server list is in: a
+            // quick Create waits for it.
+            if (mcpReady) await mcpReady;
             if (isDev) {
                 // URL-driven dev-project provision (mirror + create as one
                 // detached op) — a different route from /broker/project.
@@ -17824,6 +17978,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     // absent from that set is dropped silently by the broker,
                     // so this is a lockstep.
                     ...agentModelPayload(),
+                    ...limitsAndMcpsPayload(),
                     // ALWAYS the explicit selection (never omitted): an absent
                     // key would fall back to the workflow's preset, silently
                     // replacing what the operator ticked. The validator above
@@ -17871,6 +18026,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 // there too on that workflow; editor_*/pi_editor_* on a lab
                 // workflow only. Every key is in CREATE_WEBUI_FIELDS.
                 ...agentModelPayload(),
+                // the two blocks on a workflow that needs an agent, and the MCP
+                // servers when any is ticked
+                ...limitsAndMcpsPayload(),
             };
             // The researcher workflow's switches: only those that differ from
             // the defaults (a create left on them writes no switches, as one
@@ -22320,9 +22478,48 @@ function agentsBoxContent(name, d, cat, staged) {
             "nothing is started."]),
         el("div", { class: "config-box-row" }, [apply, upd]),
         applyMsg,
+        ...agentLimitsRows(name, d),
         // Only where the project container runs Claude (the read carries it then).
         d.account_links ? accountLinksRow(name, d.account_links, !!d.running) : null,
     ].filter((n) => n);
+}
+
+// The project's two blocks (a dev, researcher, companion or lab project: the
+// agents read carries `agent_limits` only there): the New Project window's
+// tickboxes, each saved on its own through a dialog that closes the window when
+// it finishes, like the links' switch under them. The box shows the saved
+// choice until then, so a click only opens the dialog. A record RS cannot read
+// shows its reason in their place.
+function agentLimitsRows(name, d) {
+    if (!d.agent_limits) return [];
+    if (d.agent_limits_error) {
+        return [el("div", { class: "config-box-warn" }, ["⚠ " + d.agent_limits_error])];
+    }
+    const row = (field, label, hint, locked) => {
+        const on = d.agent_limits[field] === true;
+        const cb = el("input", { type: "checkbox" });
+        cb.checked = on;
+        // One that is on can always be turned off.
+        cb.disabled = !on && !!locked;
+        cb.onclick = (ev) => {
+            ev.preventDefault();
+            mgmtAgentLimitToggle(name, field, on, !!d.running);
+        };
+        return el("div", { class: "box-opt-group" }, [
+            el("label", { class: "mgmt-check" + (cb.disabled ? " disabled" : "") },
+               [cb, " " + label]),
+            el("div", { class: "config-hint" }, [hint]),
+            cb.disabled ? el("div", { class: "config-hint" }, [locked]) : null,
+        ]);
+    };
+    return [
+        row("block_own_web", BLOCK_WEB_LABEL, BLOCK_WEB_HINT,
+            d.search_configured === true ? "" : BLOCK_WEB_NO_SEARCH),
+        row("block_handmade_subagents", BLOCK_HANDMADE_LABEL, BLOCK_HANDMADE_HINT, ""),
+        el("div", { class: "config-hint" }, [
+            "The project's MCP servers, the search service included, are set under " +
+            "Services → MCP; changing a box here leaves them as they are."]),
+    ];
 }
 
 // The project container's block on Claude's links to the operator's Anthropic
@@ -24537,6 +24734,44 @@ function mgmtAccountLinksToggle(name, blocked, running) {
             body: JSON.stringify({ block_account_links: !blocked }),
         }),
         // As the status bar's switch: the ⚙ window under it closes on success.
+        onDone: async (ok) => {
+            if (!ok) return;
+            closeProjectConfigBox(name);
+            await refreshAfterBoxChange(name);
+        },
+    });
+}
+
+// One of the project's two blocks (agentLimitsRows), alone in its update:
+// applied to a running project's agents without a restart, saved for the next
+// start of a stopped one.
+function mgmtAgentLimitToggle(name, field, on, running) {
+    const word = on ? "Allow" : "Block";
+    const web = field === "block_own_web";
+    const what = web ? "the agent's own web search" : "handmade subagents";
+    mgmtConfirmThenTail(boxOpView(), {
+        title: `${word} ${what} on ${name}`,
+        tailTitle: `${on ? "Allowing" : "Blocking"} ${what} on ${name}`,
+        verb: "update",
+        project: name,
+        confirmLabel: word,
+        body: [el("p", {}, [
+            (web
+                ? (on ? `Give Claude Code in "${name}" its own web search and page fetch back. `
+                      : `Switch off Claude Code's own web search and page fetch in "${name}": the ` +
+                        "web goes through the search service. ")
+                : (on ? `Let the agents in "${name}" launch subagents that you or they wrote. `
+                      : `Refuse in "${name}" every subagent that RS did not install and that is ` +
+                        "not built into Claude Code or pi. ")) +
+            (running
+                ? "Nothing restarts; sessions started afterwards follow it."
+                : "The project is stopped: the choice is saved and applied at its next start; " +
+                  "nothing is started.")])],
+        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ [field]: !on }),
+        }),
+        // As the links' switch: the ⚙ window under it closes on success.
         onDone: async (ok) => {
             if (!ok) return;
             closeProjectConfigBox(name);

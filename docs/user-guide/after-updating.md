@@ -26,6 +26,10 @@ A `researcher` or `companion` project needs its image to carry the memory comman
 
 Each project and each Claude box now has a switch, **Block links to the Anthropic account**, on by default. A project or box created before this update is blocked from its next start: Claude there loses your claude.ai connectors, Remote Control, Claude in Chrome and claude.ai artifacts. To keep them, open the project's ⚙ window, Agents section, and choose **Allow** on the project's row or the box's row. Claude sessions started afterwards have them again. A project or box that already exists gets the block on claude.ai artifacts at its next start, while the block is on.
 
+## Once: the update that makes the web block a choice
+
+Dev, researcher, companion and lab projects now have two tickboxes in their ⚙ window, under Agents: **Block the agent's own web search** and **Block handmade subagents**. At its next stop and start, a researcher or lab project whose agent is connected to `search` keeps its own web blocked, as it was; every other project starts with both unticked. The block no longer ends when the search service is turned off or disconnected. To give such an agent its own web back, untick the box.
+
 ## Once: the update that stops tracking `.env`
 
 `.env` used to be part of the repository. It is now ignored, so your settings stay on your machine. Pulling that update deletes an unchanged `.env`, and the next `python research.py start` writes a fresh one from `.env.example`. A `.env` you edited stops the pull with an error about local changes. In every case, keep a copy and put it back after the pull, in the folder you cloned RS into:

@@ -71,7 +71,7 @@ To keep settings, put them in a `.env` file next to `research.py`:
 
 <img src="docs/assets/terminal.png" alt="A project's terminal tab with the agent" width="720">
 
-**3. Work.** Talk to the agent in the terminal or the editor. On an inner-Docker project, tick **Reader** under Extensions at create (always on for researcher) to read what it wrote: notebooks, figures, its memory.
+**3. Work.** Talk to the agent in the terminal or the editor. On an inner-Docker project, tick **Reader** under Extensions & MCPs at create (always on for researcher) to read what it wrote: notebooks, figures, its memory.
 
 <img src="docs/assets/reader.png" alt="The Reader tab" width="720">
 

@@ -2177,6 +2177,11 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
     border: none;
 }
 
+/* A tickbox that cannot be clicked now (a new project's MCP servers with no
+   agent on, the web block without the search service): greyed with its label. */
+.box-settings .mgmt-check.disabled,
+.project-config-box .mgmt-check.disabled { opacity: 0.5; cursor: default; }
+
 /* Agent model + effort — ONE line, in both places it lives: wrapped in a `.field`
    on the create dialog / config box, and bare beside the agent cards inside the
    box window's Settings → Agent group.

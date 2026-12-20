@@ -210,7 +210,7 @@ The page finds that element and becomes the copy: it loads the record from it an
 
 ## Both agents
 
-Claude Code and pi get the same: the same command and service, the same instructions, the session hooks (Claude Code's settings, pi's extension), the analyst, the referee and the second reader of its objections, the editor and its flags, the waking of an idle session, a session's waking of its own finished analyst, and the saved chats. The one difference is a researcher's: under Claude Code a survey of the web goes to a surveyor helper, and under pi there is none yet.
+Claude Code and pi get the same: the same command and service, the same instructions, the session hooks (Claude Code's settings, pi's extension), the analyst, the referee and the second reader of its objections, the editor and its flags, the waking of an idle session, a session's waking of its own finished analyst, and the saved chats. The one difference is a researcher's: while the project does not [block its agent's own web](Search.md#blocking-the-agents-own-web), a survey of the web goes to a surveyor helper under Claude Code, and under pi there is none yet.
 
 ## What does not change
 

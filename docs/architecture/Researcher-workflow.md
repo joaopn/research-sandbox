@@ -119,7 +119,7 @@ The user accepts a finding by saying so in the chat, for example "accept F-3". T
 
 ## The companion
 
-A `companion` project is a researcher for one-off and mixed tasks: a draft review, a literature check, a quick analysis, one after another, rather than one line of inquiry for weeks. **Companion** is a project type in the Research group of the New Project window, created like a researcher: Claude, pi or both, at least one of them, the Reader tab always on, egress locked by default. Its agent has the paper check, as a researcher's does.
+A `companion` project is a researcher for one-off and mixed tasks: a draft review, a literature check, a quick analysis, one after another, rather than one line of inquiry for weeks. **Companion** is a project type in the Research group of the New Project window, created like a researcher: Claude, pi or both, at least one of them, the Reader tab always on, egress locked by default. Its agent has the paper check, as a researcher's does, and the same two tickboxes on [what it may do](Projects.md#what-a-projects-agent-may-do): its own web search, and handmade subagents.
 
 It keeps everything above that does not assume one line of inquiry: the journal with its corrections and dead ends, the checkpoints of what is in flight, the long runs registered as jobs, the skills, and the front page given to the agent at every session start. What differs comes from one key in the project's record, `"companion": true`, written at create. The memory command reads it and keeps the memory in its companion mode; its verbs are the same. A record that sets both `companion` and `subagents` is refused by every verb.
 
