@@ -13,8 +13,6 @@
      state     a piece's or a worker's state as the record words it, but "kept" (it says nothing)
      pkg       its package, or the project itself: a piece's (DB.scopeOf), a session's the packages it took and the one
                its row names, a helper's the one its row names
-     session   the session it was done in: a piece's, the session of the worker that recorded it (a helper's: the
-               session that started the helper); a session's itself, a helper's its session
      when      new (recorded since your last visit: below), today, this week (the last WEEK_DAYS days, today in it),
                older; by the record's own time (DB.now()) and the reader's local days
    and the lists no badge draws, each shown as a chip while it is set: note (a note's kind: the view "Dead ends and
@@ -48,7 +46,7 @@
 var FILTER = (function () {
   'use strict';
   var C = CONTENT, plain = C.plain, cut = C.cut;
-  var GROUPS = [['kind', 'Kind'], ['standing', 'Standing of a finding'], ['state', 'State'], ['pkg', 'Package'], ['session', 'Session'], ['when', 'When']];
+  var GROUPS = [['kind', 'Kind'], ['standing', 'Standing of a finding'], ['state', 'State'], ['pkg', 'Package'], ['when', 'When']];
   var HIDDEN = [['note', 'Notes'], ['id', 'Shown from its page']];   // lists no badge draws: their chips only
   var LISTS = GROUPS.map(function (g) { return g[0]; }).concat(HIDDEN.map(function (g) { return g[0]; }));
   /* the kinds, in the column's order, with their words (one, many); EXTRA ones are drawn only while the record holds one */
@@ -68,9 +66,9 @@ var FILTER = (function () {
   var WHEN = [['new', 'new since your last visit'], ['today', 'today'], ['week', 'this week'], ['older', 'older']];
   /* "this week": the last seven days, today among them */
   var WEEK_DAYS = 7, DAY_MS = 86400000;
-  /* a session's name on its badge: its first words, cut; the whole name is the badge's title. About two badges of this
+  /* a package's name on its badge: its first words, cut; the whole name is the badge's title. About two badges of this
      length fit a row of the column at its default width (208 px). */
-  var SESSION_CUT = 34;
+  var NAME_CUT = 34;
   /* a package's or a piece's name in a chip: a chip in the toolbar stays on one line beside the other controls */
   var CHIP_CUT = 40;
   /* the note kinds of "Dead ends and surprises" (the agents' instructions: rs-track add note --kind dead-end | surprise) */
@@ -135,8 +133,6 @@ var FILTER = (function () {
     if (w) { if (w.scope_id) pk.push(w.scope_id); if (w.mode === 'session') DB.took(id).forEach(function (s) { if (pk.indexOf(s) < 0) pk.push(s); }); }
     else if (DB.scopeOf(id)) pk.push(DB.scopeOf(id));
     v.pkg = pk.filter(function (s) { return !!DB.work(s); });
-    var s = w ? DB.sessionOf(id) : DB.sessionOf(DB.actor(id));
-    v.session = s ? [s] : [];
     var d = C.dayKey(DB.when(id)), wh = [];
     if (isNew(id)) wh.push('new');
     if (d && d === ck.today) wh.push('today');
@@ -231,7 +227,7 @@ var FILTER = (function () {
     if (GV.at === x.at) return GV.v;
     var seen = {}; GROUPS.forEach(function (g) { seen[g[0]] = {}; });
     x.uni.forEach(function (id) { var v = x.by[id]; GROUPS.forEach(function (g) { v[g[0]].forEach(function (y) { seen[g[0]][y] = 1; }); }); });
-    function names(ids) { return ids.map(function (s) { var n = plain(DB.name(s)); return [s, cut(n, SESSION_CUT), n]; }); }
+    function names(ids) { return ids.map(function (s) { var n = plain(DB.name(s)); return [s, cut(n, NAME_CUT), n]; }); }
     var out = GROUPS.map(function (g) {
       var k = g[0], vals;
       if (k === 'kind') vals = KINDS.filter(function (kd) { return !EXTRA[kd[0]] || seen.kind[kd[0]]; }).map(function (kd) { return [kd[0], C.cap(kd[2]), '']; });
@@ -242,8 +238,7 @@ var FILTER = (function () {
       } else if (k === 'pkg') {
         var ps = DB.packages().slice(); if (DB.root() && seen.pkg[DB.root()]) ps.push(DB.root());
         vals = names(ps.filter(function (p) { return DB.work(p); }));
-      } else if (k === 'session') vals = names(DB.sessions().filter(function (s) { return seen.session[s]; }));
-      else vals = WHEN.map(function (w) { return [w[0], w[1], '']; });
+      } else vals = WHEN.map(function (w) { return [w[0], w[1], '']; });
       return { key: k, label: g[1], values: vals };
     });
     GV = { at: x.at, v: out };
@@ -251,7 +246,7 @@ var FILTER = (function () {
   }
   function valueLabel(g, v) {
     if (g === 'kind') return C.cap(kindWord(v, 2));
-    if (g === 'pkg' || g === 'session' || g === 'id') return cut(plain(DB.name(v)), CHIP_CUT);
+    if (g === 'pkg' || g === 'id') return cut(plain(DB.name(v)), CHIP_CUT);
     if (g === 'state') return STATE_WORD[v] || v;
     if (g === 'when') { var w = WHEN.filter(function (x) { return x[0] === v; })[0]; return w ? w[1] : v; }
     if (g === 'note') return v.replace(/-/g, ' ') + 's';
