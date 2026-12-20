@@ -63,6 +63,7 @@ import broker  # noqa: E402  (host-side lifecycle-verb daemon over a unix socket
 # resolve them unchanged.
 import rscore  # noqa: E402
 from rscore import *  # noqa: E402,F401,F403
+import service_backup  # noqa: E402  (one backup and restore of every shared service)
 
 
 
@@ -2948,6 +2949,72 @@ def cmd_dev_board_discard(args: argparse.Namespace) -> None:
           if res.removed else "no backup was being held")
 
 
+class _StepPrinter:
+    """The progress sink of a long host command: one printed line per step."""
+
+    def step(self, key: str, msg: str = "") -> None:
+        print(f"{msg or key} ...", flush=True)
+
+
+def _read_backup_passphrase(confirm: bool) -> str:
+    """One line from a pipe, or a hidden prompt (twice for a passphrase being
+    chosen: a mistyped one is a lost backup)."""
+    import getpass
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip("\n")
+    pp = getpass.getpass("Backup passphrase (input hidden): ")
+    if confirm and pp != getpass.getpass("Confirm passphrase: "):
+        die("the two passphrases did not match; nothing was changed")
+    return pp
+
+
+def _services_call(fn, req):
+    try:
+        return fn(req, _StepPrinter())
+    except rscore.ValidationError as e:
+        die(str(e))
+    except rscore.HarnessError as e:
+        die(e.log_msg + (f" ({e.client_detail})" if e.client_detail else ""))
+
+
+def cmd_services_backup(_args: argparse.Namespace) -> None:
+    """Back up Gitea, Aldine, the search service and the MCP servers into one
+    encrypted file; each is down only while its own data is copied."""
+    try:
+        pp = _read_backup_passphrase(confirm=True)
+        res = _services_call(service_backup.backup,
+                             _build(service_backup.ServiceBackupRequest, passphrase=pp))
+    except (EOFError, KeyboardInterrupt):
+        print()
+        die("aborted; no backup was written")
+    print(f"wrote {res.path} ({res.size / (1024 * 1024):.1f} MiB): "
+          + ", ".join(f"{s} {v}" for s, v in res.services.items()))
+    print("It holds the services' keys and passwords, so treat it as the services "
+          "themselves. There is NO recovery for a lost passphrase.")
+
+
+def cmd_services_restore(args: argparse.Namespace) -> None:
+    """Replace the services (or Gitea alone) by what a backup holds, after
+    backing up what is here."""
+    what = "Gitea" if args.only else "Gitea, Aldine, the search service and the MCP servers"
+    print(f"About to replace {what} by the backup {args.file}. Work done since it was "
+          "taken is lost.", flush=True)
+    try:
+        if sys.stdin.isatty() and \
+                input("Type the word restore to continue: ").strip() != "restore":
+            die("aborted; nothing was changed")
+        pp = _read_backup_passphrase(confirm=False)
+        res = _services_call(service_backup.restore,
+                             _build(service_backup.ServiceRestoreRequest, path=args.file,
+                                    passphrase=pp, only=args.only))
+    except (EOFError, KeyboardInterrupt):
+        print()
+        die("aborted; nothing was changed")
+    print(f"restored {', '.join(res.services)} from the backup taken {res.created_at}")
+    if res.safety_backup:
+        print(f"what was here before is kept at {res.safety_backup}")
+
+
 def cmd_dev_repo_add(args: argparse.Namespace) -> None:
     """Mirror+fork a GitHub repo. `--private` prompts for a per-repo PAT (stdin
     when piped) — RS stores no PAT: it reaches only gitea's migrate auth_token,
@@ -4347,6 +4414,22 @@ def build_parser() -> argparse.ArgumentParser:
     wfl = wf_sub.add_parser("list", help="list available workflows (built-in + BYO)")
     wfl.add_argument("--json", action="store_true")
     wfl.set_defaults(func=cmd_workflow_list)
+
+    sv = sub.add_parser("services",
+                        help="one encrypted backup of every shared service (Gitea, "
+                             "Aldine, search, MCP servers), and its restore")
+    sv_sub = sv.add_subparsers(dest="subcommand", required=True)
+    svb = sv_sub.add_parser("backup",
+                            help="write the backup; prompts for a passphrase (reads one "
+                                 "line when piped)")
+    svb.set_defaults(func=cmd_services_backup)
+    svr = sv_sub.add_parser("restore",
+                            help="replace the services by a backup, after backing up what "
+                                 "is here (destructive)")
+    svr.add_argument("file", help="the backup file to restore from")
+    svr.add_argument("--only", choices=("gitea",), default="",
+                     help="restore Gitea alone and leave the other services as they are")
+    svr.set_defaults(func=cmd_services_restore)
 
     # Dev lane (STAGE_DEV_GITEA S1): shared-gitea repo lifecycle + attachment.
     dv = sub.add_parser("dev",

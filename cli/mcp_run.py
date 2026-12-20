@@ -539,11 +539,11 @@ def write_env(name: str, values: dict[str, str]) -> None:
         raise
 
 
-def read_env(name: str) -> dict[str, str] | None:
+def read_env(name: str, path: Path | None = None) -> dict[str, str] | None:
     """The server's settings as RS wrote them, or None when there is no file.
     RunError when the file is not a plain 0600 file of this user holding
     NAME=VALUE lines (a link, another mode, another owner, a damaged line)."""
-    path = env_path(name)
+    path = env_path(name) if path is None else path
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:

@@ -26432,8 +26432,14 @@ def _mcp_run_up(name: str, entry: dict, *, recreate: bool) -> None:
         r = _mcp_docker(["docker", "start", cname], None)
         if r.returncode != 0:
             raise _mcp_run_failed(f"the MCP server {name} could not be started", r)
+    _mcp_run_after_start(name)
+
+
+def _mcp_run_after_start(name: str) -> None:
+    """What a server's container needs after every start: the gateway on its
+    network and its route out. Refuses one that stopped right away."""
     _mcp_run_connect_gateway(name, None)
-    _mcp_run_inject_route(name, net)
+    _mcp_run_inject_route(name, mcp_run.network_name(name))
     # A server that exits at once (a missing setting, a wrong argument) is
     # reported now rather than left for its row to show. One look, no wait:
     # one that fails later shows as failed on its row.
@@ -28489,6 +28495,22 @@ def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
                                      f"{_SEARCH_DELIVERED_WHAT[args[1]]}")
 
 
+def _search_start_container() -> None:
+    """Start the stopped service container and give it its route out."""
+    r = _search_docker(["docker", "start", search.SERVICE_CONTAINER], None)
+    if r.returncode != 0:
+        raise _search_failed(f"{search.SERVICE_CONTAINER} could not be started", r)
+    _search_inject_route()
+
+
+def _search_ensure_searxng() -> None:
+    """Have the running service start its SearXNG, or refuse."""
+    ensured = _search_admin("ensure", None)
+    if ensured is None or ensured.get("searxng") != "running":
+        raise search.SearchError("SearXNG did not start in the search service"
+                                 + (f" ({ensured.get('searxng')})" if ensured else ""))
+
+
 def _search_up(progress) -> None:
     """Make the service run this installation's code and pins, answering,
     staged, handed its settings and token, listed on the gateway. Idempotent.
@@ -28541,10 +28563,7 @@ def _search_up(progress) -> None:
             raise _search_failed(f"{search.SERVICE_CONTAINER} could not be created", r)
         _search_inject_route()
     elif state == "stopped":
-        r = _search_docker(["docker", "start", search.SERVICE_CONTAINER], None)
-        if r.returncode != 0:
-            raise _search_failed(f"{search.SERVICE_CONTAINER} could not be started", r)
-        _search_inject_route()
+        _search_start_container()
     else:
         _search_inject_route()          # idempotent: `replace`
     _search_wait_answering()
@@ -28552,10 +28571,7 @@ def _search_up(progress) -> None:
     progress.step("stage", "staging the search images into the service")
     _search_stage(pins)
     _search_deliver(None)
-    ensured = _search_admin("ensure", None)
-    if ensured is None or ensured.get("searxng") != "running":
-        raise search.SearchError("SearXNG did not start in the search service"
-                                 + (f" ({ensured.get('searxng')})" if ensured else ""))
+    _search_ensure_searxng()
 
     problems = search_connect_front(None)
     if problems:
