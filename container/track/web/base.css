@@ -1,6 +1,6 @@
 /* base.css: the house style of the Research page: its colours (light and dark), its type, links, buttons and
-   code, the fold of a long text (CONTENT.foldText) and a text's markdown (CONTENT.para: its headings, lists, code and
-   tables, a figure a report's body places, each of class md; a text with no markdown draws nothing of it); what every view shares: the marks, the selection's chips,
+   code, the fold of a long text (CONTENT.foldText) and a text's markdown (CONTENT.para: its headings, lists, code,
+   tables and formulas, a figure a report's body places, each of class md; a text with no markdown draws nothing of it); what every view shares: the marks, the selection's chips,
    and a card (the Wiki's report and options, the doors' lists). The page's layout is in shell.css; a view brings its own
    style sheet. */
 :root{
@@ -57,6 +57,12 @@ table.md .ar{text-align:right}
 .mdfig .fig img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:4px;background:#ffffff}
 .mdfig .fig figcaption{font-size:12px;color:var(--mute);margin-top:4px}
 .mdfig a.figl{display:block}
+/* a formula (CONTENT.formula: Temml's MathML, drawn by the browser) in the system's math fonts (no font is shipped);
+   a display formula on a line of its own, centred, scrolling sideways when wider than the text */
+math{font-family:"Cambria Math","STIX Two Math","STIXTwoMath-Regular","Noto Sans Math","NotoSansMath-Regular",math;font-style:normal;font-weight:normal;line-height:normal;letter-spacing:normal;text-indent:0;text-transform:none;direction:ltr}
+math.tml-display{display:block;width:100%}
+.md.mth{margin:0 0 9px;overflow-x:auto;overflow-y:hidden}
+.tml-right{text-align:right}.tml-left{text-align:left}
 /* a badge (CONTENT.badge): a mark after a sentence, a small pill coloured by what it says */
 .bdg{display:inline-block;font-size:11px;line-height:16px;white-space:nowrap;border-radius:8px;padding:0 6px;margin:0 1px;vertical-align:1px;color:var(--mute);background:var(--panel);text-decoration:none!important}
 .bdg .mk{margin-right:3px;color:inherit}

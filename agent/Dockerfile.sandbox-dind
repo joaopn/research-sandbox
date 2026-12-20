@@ -81,8 +81,21 @@ LABEL research.memory-kit=13
 # (*.pyc) there and every __pycache__ folder this leaves empty: running the
 # tests leaves them in a developer's tree (git ignores them), and they are not
 # part of the kit.
+# The page's temml.js (Temml, which typesets its formulas as MathML) is not in
+# the repository: the same RUN downloads the pinned version's npm package and
+# writes its minified build, under its MIT notice, the version and the address
+# it came from, after the folder's copy. Bump TEMML_VERSION together with the
+# one in Dockerfile.research-viewer (the shared viewer serves the same page).
+ARG TEMML_VERSION=0.14.1
 COPY container/track/ /usr/local/lib/rs/track/
-RUN find /usr/local/lib/rs/track -type f -name '*.pyc' -delete \
+RUN temml_url="https://registry.npmjs.org/temml/-/temml-${TEMML_VERSION}.tgz" \
+    && wget -q -O /tmp/temml.tgz "$temml_url" \
+    && { printf '/*! Temml %s, downloaded when this image was built from %s\n\n' "$TEMML_VERSION" "$temml_url" \
+         && tar -xzOf /tmp/temml.tgz package/LICENSE \
+         && printf '*/\n' \
+         && tar -xzOf /tmp/temml.tgz package/dist/temml.min.js; } > /usr/local/lib/rs/track/web/temml.js \
+    && rm /tmp/temml.tgz \
+    && find /usr/local/lib/rs/track -type f -name '*.pyc' -delete \
     && find /usr/local/lib/rs/track -type d -name __pycache__ -empty -delete \
     && ln -s track/rs-track /usr/local/lib/rs/rs-track \
     && find /usr/local/lib/rs/track -type d -exec chmod 755 {} + \

@@ -15,8 +15,23 @@ FROM continuumio/miniconda3:latest
 #
 # Runs as a uid of its own, never root (the readers' flags in cli/rscore.py
 # name the same uid: TRACK_READER_UID), with nothing written to its root.
+#
+# The page typesets formulas with Temml (LaTeX to MathML, which the browser
+# draws), a library the repository does not hold: the build downloads the
+# pinned version's npm package and writes its minified build, under its MIT
+# notice, the version and the address it came from, as the page's temml.js
+# (after the folder's copy, so a copy in a developer's tree never wins).
+# Bumping TEMML_VERSION is deliberate: bump it in Dockerfile.sandbox-dind too.
+ARG TEMML_VERSION=0.14.1
 COPY container/track/ /opt/rs-track/
-RUN find /opt/rs-track -type f -name '*.pyc' -delete \
+RUN temml_url="https://registry.npmjs.org/temml/-/temml-${TEMML_VERSION}.tgz" \
+    && wget -q -O /tmp/temml.tgz "$temml_url" \
+    && { printf '/*! Temml %s, downloaded when this image was built from %s\n\n' "$TEMML_VERSION" "$temml_url" \
+         && tar -xzOf /tmp/temml.tgz package/LICENSE \
+         && printf '*/\n' \
+         && tar -xzOf /tmp/temml.tgz package/dist/temml.min.js; } > /opt/rs-track/web/temml.js \
+    && rm /tmp/temml.tgz \
+    && find /opt/rs-track -type f -name '*.pyc' -delete \
     && find /opt/rs-track -type d -name __pycache__ -empty -delete \
     && find /opt/rs-track -type d -exec chmod 755 {} + \
     && find /opt/rs-track -type f -exec chmod 644 {} +

@@ -209,7 +209,7 @@ A page the editor wrote keeps its versions: its **History** lists them first, ne
 
 ### What a report's body can hold
 
-Besides Markdown (headings, lists, bold and italic, code, tables), a report's body names the record's pieces by their handles, the `w12` that `rs-track` prints. The page never shows a handle; it draws the piece instead:
+Besides Markdown (headings, lists, bold and italic, code, tables, formulas), a report's body names the record's pieces by their handles, the `w12` that `rs-track` prints. The page never shows a handle; it draws the piece instead:
 
 | In the body | On the page |
 |---|---|
@@ -218,8 +218,9 @@ Besides Markdown (headings, lists, bold and italic, code, tables), a report's bo
 | `[w12]` after a sentence | The piece's badge, as it stands when the page is shown; several in a row sit side by side |
 | `![caption](w12)` on a line of its own | The figure, at the width of the text, numbered, with the caption under it; one quiet line with the caption when the record holds no such figure |
 | A table, then a line `Table: caption` | The caption under the table, numbered ("Table 1.") |
+| A formula in LaTeX: `$...$` inside a sentence, or `$$` on a line of its own, the formula, `$$` on a line of its own | The formula typeset, drawn by your browser's own formula support; one on lines of its own stands on its own line, centred, and scrolls sideways when it is wider than the text. A formula that cannot be read is shown as written, in code type. A `$` that opens no formula, as in "$5 and $10", stays as written |
 
-A handle that names nothing in the record is never shown: a link's words stay as plain text, and a badge is left out. A link to a section moves the page, not you: Back still leads to the page you came from. The same syntax is drawn wherever the page draws Markdown, in a page saved with **Save as a page** too (its names are plain text there).
+A handle that names nothing in the record is never shown: a link's words stay as plain text, and a badge is left out. A link to a section moves the page, not you: Back still leads to the page you came from. The same syntax is drawn wherever the page draws Markdown, in a page saved with **Save as a page** too (its names are plain text there). Formulas are typeset by a library the page loads from its own files, never from the network; a page saved with **Save as a page** holds them already typeset, and an offline copy carries the library (about 170 KB more). Titles and one-line names show a formula as written.
 
 ## Running and Stopped
 

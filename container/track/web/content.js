@@ -4,7 +4,8 @@
      day(time), hm(time)             a time of the record (UTC, as the service writes it) as the day ("8 Dec") and the
                                      hour ("14:03") where the browser is
      para(text, cls, opt)            text as paragraphs (a blank line parts two), its markdown drawn: headings, bold,
-                                     italic, code, code blocks, lists, tables with their captions, and the page's own
+                                     italic, code, code blocks, lists, tables with their captions, formulas (LaTeX
+                                     between $ or $$, typeset by Temml as the browser's MathML), and the page's own
                                      syntax: a link to a piece, a link to a section, a mark, a placed figure; not other
                                      links or images, nor HTML (below, "a text's markdown"); cls is the paragraphs'
                                      class. opt, all optional: ui, the place the text is drawn in (go's: a link leads
@@ -120,8 +121,10 @@ var CONTENT = (function () {
     var bs = blocksOf(text), head = [], n = 0;
     for (var i = 0; i < bs.length && (!head.length || n + bs[i].n <= KEEP); i++) { head.push(bs[i]); n += bs[i].n; }
     var last = head[head.length - 1];
-    if (last.t === 'p' && last.text.length > KEEP * 2) {   // one long paragraph: up to the first end of a sentence after KEEP characters
-      var s = last.text, re = /[.?!;:](?=\s)/g, m; re.lastIndex = KEEP; m = re.exec(s);
+    if (last.t === 'p' && last.text.length > KEEP * 2) {   // one long paragraph: up to the first end of a sentence after KEEP characters, outside a formula
+      var s = last.text, re = /[.?!;:](?=\s)/g, m, fs = [], f; re.lastIndex = KEEP;
+      MATH.lastIndex = 0; while ((f = MATH.exec(s))) fs.push([f.index, f.index + f[0].length]);
+      do m = re.exec(s); while (m && fs.some(function (r) { return m.index > r[0] && m.index < r[1]; }));
       if (m && m.index < s.length - 40) head[head.length - 1] = { t: 'p', text: s.slice(0, m.index + 1) + ' …', n: last.n };
     }
     return head.map(function (b) { return drawBlock(b, cls); }).join('') + btn;
@@ -135,7 +138,11 @@ var CONTENT = (function () {
      writes them (a header row, a separator row of --- cells, :--: centred and --: at the right, then the body's rows
      up to a blank line; a cell's \| is a | in it; a row short of cells is filled, a longer one cut to the header's),
      and its caption: the first line after it that is not blank, when it reads "Table: <caption>" (drawn under it,
-     numbered by finishPage).
+     numbered by finishPage), and formulas written in LaTeX (formula): $...$ inside a line (the opening $ not followed
+     by a space, the closing $ not after a space nor before a digit, so that "$5 and $10" stays text; a \$ or a $$
+     opens none), and a display formula, $$ on a line of its own, its lines, $$ on a line of its own (or $$...$$ alone
+     on a line), with no blank line inside; a formula is read after the code spans and before everything else, so
+     nothing reaches into it, and one that cannot be read is drawn as its source in code type.
      The page's own syntax, for agents' texts, which name pieces by their handles (w12); no handle is ever shown:
        [words](w12)   the words as a link to where the piece lives (go), with its card on pointing; plain words on a
                       saved page, and where w12 names no piece
@@ -215,20 +222,30 @@ var CONTENT = (function () {
     if (p && p.type === 'file') return '<p>' + go(p.id, CTX.ui, esc(plain(p.name))) + (cap.trim() ? ': ' + inline(cap) : '') + '</p>';
     return '<p class="nofig">A figure that cannot be shown here' + (cap.trim() ? ': ' + inline(cap) : '.') + '</p>';
   }
-  /* a line that ends a paragraph without a blank line: a heading, a fence that closes, a bullet, a list numbered from
-     1, a table's header row, a placed figure */
-  function interrupts(ls, i) { var m = ITEM.exec(ls[i]); return !!(headOf(ls[i]) || fenceAt(ls, i) || (m && (!m[3] || +m[3] === 1)) || tableAt(ls, i) || IMAGE_LINE.test(ls[i])); }
+  /* a display formula starting at line i: {end, text}, or null when it is none, never closes, or holds a blank line */
+  var MATH_FENCE = /^ {0,3}\$\$[ \t]*$/, MATH_LINE = /^ {0,3}\$\$(?!\$)(.*?\S.*?)\$\$[ \t]*$/;
+  function mathAt(ls, i) {
+    var m = MATH_LINE.exec(ls[i]);
+    if (m) return m[1].indexOf('$$') < 0 ? { end: i + 1, text: m[1] } : null;
+    if (!MATH_FENCE.test(ls[i])) return null;
+    for (var j = i + 1; j < ls.length && !BLANK.test(ls[j]); j++) if (MATH_FENCE.test(ls[j])) return j > i + 1 ? { end: j + 1, text: ls.slice(i + 1, j).join('\n') } : null;
+    return null;
+  }
+  /* a line that ends a paragraph without a blank line: a heading, a fence that closes, a display formula, a bullet, a
+     list numbered from 1, a table's header row, a placed figure */
+  function interrupts(ls, i) { var m = ITEM.exec(ls[i]); return !!(headOf(ls[i]) || fenceAt(ls, i) || mathAt(ls, i) || (m && (!m[3] || +m[3] === 1)) || tableAt(ls, i) || IMAGE_LINE.test(ls[i])); }
   function span(ls, s, e) { var n = Math.max(0, e - s - 1); for (var k = s; k < e; k++) n += ls[k].length; return n; }
   function indentOf(l) { return /^ */.exec(l)[0].length; }
   /* the blocks of lines: {t: 'p', text} | {t: 'h', level, text} | {t: 'code', text} | {t: 'list', num, start, items:
-     [blocks]} | {t: 'table', head, align, rows, cap} | {t: 'img', html}; n, each block's length in the text (the fold
-     counts it) */
+     [blocks]} | {t: 'table', head, align, rows, cap} | {t: 'img', html} | {t: 'math', text}; n, each block's length
+     in the text (the fold counts it) */
   function blocks(ls) {
     var out = [], i = 0;
     while (i < ls.length) {
       var l = ls[i], f, h, tb, im, s = i;
       if (BLANK.test(l)) { i++; continue; }
       if ((f = fenceAt(ls, i))) { out.push({ t: 'code', text: f.text, n: span(ls, i, f.end) }); i = f.end; continue; }
+      if ((f = mathAt(ls, i))) { out.push({ t: 'math', text: f.text, n: span(ls, i, f.end) }); i = f.end; continue; }
       if ((h = headOf(l))) { out.push({ t: 'h', level: h[1].length, text: h[2], n: l.length }); i++; continue; }
       if ((tb = tableAt(ls, i))) { out.push({ t: 'table', head: tb.head, align: tb.align, rows: tb.rows, cap: tb.cap, n: span(ls, i, tb.end) }); i = tb.end; continue; }
       if ((im = IMAGE_LINE.exec(l))) { out.push({ t: 'img', html: figureLine(im[2], im[1]), n: l.length }); i++; continue; }
@@ -278,6 +295,7 @@ var CONTENT = (function () {
     if (b.t === 'p') return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + inline(b.text) + '</p>';
     if (b.t === 'h') { var hl = 'h' + headLevel(b.level); return '<' + hl + ' class="md">' + inline(b.text, true) + '</' + hl + '>'; }
     if (b.t === 'code') return '<pre class="md"><code>' + esc(b.text) + '</code></pre>';
+    if (b.t === 'math') { var fm = formula(b.text, true); return fm ? '<div class="md mth">' + fm + '</div>' : '<pre class="md"><code>' + esc('$$\n' + b.text + '\n$$') + '</code></pre>'; }
     if (b.t === 'img') return '<div class="md mdfig">' + b.html + '</div>';
     if (b.t === 'table') {
       var cell = function (tag, row) { return '<tr>' + row.map(function (c, k) { return '<' + tag + (b.align[k] ? ' class="a' + b.align[k] + '"' : '') + '>' + inline(c) + '</' + tag + '>'; }).join('') + '</tr>'; };
@@ -291,9 +309,19 @@ var CONTENT = (function () {
     }).join('') + '</' + tag + '>';
   }
   /* a line's or a paragraph's own markup: code spans first (a run of backticks closed by a run as long), then the
-     page's links and marks outside them (TOKEN), then **bold** and *italic* over the rest, the code spans, links and
-     marks standing in them as plain characters; br: a newline as <br> (in a list item or a heading, which are not
-     pre-wrap) */
+     formulas outside them (MATH), then the page's links and marks outside both (TOKEN), then **bold** and *italic* over
+     the rest, the code spans, formulas, links and marks standing in them as plain characters; br: a newline as <br>
+     (in a list item or a heading, which are not pre-wrap) */
+  /* a formula inside a line: $, a character that is no space (nor a $), up to a $ that no space comes before and no
+     digit (nor a $) after; a $ after a \ or a $ opens none, a \$ inside is the formula's own; never across a code span
+     (\u0002 in what it reads) */
+  var MATH = /(?<![\\$])\$(?![\s$])((?:\\[^\u0002]|[^\\$\u0002])+?)(?<!\s)\$(?![0-9$])/g;
+  /* a formula's MathML, typeset by Temml (temml.js, loaded before this file) as the browser draws it; '' when it cannot
+     be read or the page has no Temml (a copy of the page without the file) */
+  function formula(src, display) {
+    if (typeof temml === 'undefined') return '';
+    try { return temml.renderToString(src, { displayMode: display, throwOnError: true }); } catch (e) { return ''; }
+  }
   var BOLD = /\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g;
   var ITAL = /\*([^\s*\u0001](?:[^*\u0001]*[^\s*\u0001])?)\*/g;   // never across a bold's stars (\u0001 in the mask)
   /* a link to a piece or to a section ([words](w12), [words](#Title), an inline ![caption](w12)), or a mark [w12]; the
@@ -309,7 +337,7 @@ var CONTENT = (function () {
   }
   function inline(s, br) {
     function txt(x) { x = esc(x); return br ? x.replace(/\n/g, '<br>') : x; }
-    if (!/[*`\[]/.test(s)) return txt(s);
+    if (!/[*`\[$]/.test(s)) return txt(s);
     var at = [], codes = [], mask = '', i = 0, k = 0;   // at[p]: the tags before character p
     while (i < s.length) {
       var t = /`+/g; t.lastIndex = i; var m = t.exec(s);
@@ -319,7 +347,11 @@ var CONTENT = (function () {
       codes.push([m.index, e.index + e[0].length, '<code class="md">' + esc(s.slice(m.index + m[0].length, e.index)) + '</code>']);
       i = e.index + e[0].length;
     }
-    var bare = s; codes.forEach(function (c) { bare = bare.slice(0, c[0]) + '\u0002'.repeat(c[1] - c[0]) + bare.slice(c[1]); });
+    function blank(c) { bare = bare.slice(0, c[0]) + '\u0002'.repeat(c[1] - c[0]) + bare.slice(c[1]); }
+    var bare = s; codes.forEach(blank);
+    var held = codes.length; MATH.lastIndex = 0;
+    while ((m = MATH.exec(bare))) codes.push([m.index, m.index + m[0].length, formula(m[1], false) || '<code class="md">' + esc(m[0]) + '</code>']);   // a formula: read raw, held like a code span
+    codes.slice(held).forEach(blank);
     TOKEN.lastIndex = 0;
     while ((m = TOKEN.exec(bare))) {
       var a = m.index, z = m.index + m[0].length, h = token(m), pu;
@@ -360,11 +392,15 @@ var CONTENT = (function () {
      w2/, w2.txt, w2-old.csv); a "w2." that ends a sentence is a handle. */
   var HANDLE = /(?<![\p{L}\p{N}_.\/\\-])w[0-9]+(?![\p{L}\p{N}_\/\\]|[.-][\p{L}\p{N}_])/gu;
   /* names(html, keep, ui): html is escaped text, with tags of the page's own; the handles in its text (never inside a
-     tag) become their pieces' names, or, keep on, stay and have the name after them. Escaping turns only & < > " '
-     into entities, and a handle may stand beside each of them alike, so reading the escaped text finds the same
-     handles as reading the text. With ui given (not a saved page) a name is a link to where its piece lives (go),
-     the handles in the name itself read as names too. */
+     tag, nor in a formula's MathML) become their pieces' names, or, keep on, stay and have the name after them.
+     Escaping turns only & < > " ' into entities, and a handle may stand beside each of them alike, so reading the
+     escaped text finds the same handles as reading the text. With ui given (not a saved page) a name is a link to
+     where its piece lives (go), the handles in the name itself read as names too. */
+  var MATH_EL = /(<math[\s>][\s\S]*?<\/math>)/;   // a formula's MathML (formula): a handle in it is the formula's own
   function names(html, keep, ui) {
+    return html.split(MATH_EL).map(function (bit, j) { return j % 2 ? bit : namesIn(bit, keep, ui); }).join('');
+  }
+  function namesIn(html, keep, ui) {
     return html.split(/(<[^>]*>)/).map(function (part, i) {
       if (i % 2) return part;
       return part.replace(HANDLE, function (h) {

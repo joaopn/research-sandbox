@@ -205,6 +205,7 @@
 .wiki table.md th, .wiki table.md td { border-color: var(--wk-rule); }
 .wiki table.md th { background: var(--wk-box); }
 .wiki .mdfig { margin: 6px 0 12px; }
+.wiki .md.mth { margin: 4px 0 12px; max-width: 46em; }
 .wiki .body .card { font-size: 14.5px; max-width: 46em; color: var(--ink); background: none; }
 .wiki .lead { font-size: 16px; }
 .wiki ul.bl, .wiki ul.upd { margin: 2px 0 10px; padding-left: 1.4em; max-width: 46em; }

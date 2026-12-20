@@ -167,8 +167,8 @@ var PANE = (function () {
   }
   /* ---------- the report saved as a page ---------- */
   /* its own stylesheet: light, plain, readable printed; it loads nothing. A text's markdown (CONTENT.para: headings,
-     lists, code, tables, a figure its body places, each of class md) is drawn here as on the Wiki, its headings below
-     the report's own. */
+     lists, code, tables, a figure its body places, each of class md; formulas as finished MathML, in the system's math
+     fonts) is drawn here as on the Wiki, its headings below the report's own. */
   var PAGE_CSS = 'body{margin:0;background:#fff;color:#1d1f22;font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}' +
     'main{max-width:46em;margin:0 auto;padding:28px 22px 48px}' +
     '.quiet{color:#5e6166;font-size:13px}.who{color:#5e6166;margin:2px 0 0}' +
@@ -192,6 +192,8 @@ var PANE = (function () {
     'pre.md{margin:0 0 10px;padding:8px 11px;background:#f3f3f1;border:1px solid #deded9;border-radius:5px;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}pre.md code{font:inherit}' +
     '.md.tbl{overflow-x:auto;margin:0 0 10px}table.md{border-collapse:collapse;font-size:14px}table.md th,table.md td{border:1px solid #c9c9c3;padding:3px 9px;text-align:left;vertical-align:top}table.md th{background:#f3f3f1;font-weight:650}table.md .ac{text-align:center}table.md .ar{text-align:right}' +
     '.mdfig{margin:8px 0 12px}' +
+    'math{font-family:"Cambria Math","STIX Two Math","STIXTwoMath-Regular","Noto Sans Math","NotoSansMath-Regular",math;font-style:normal;font-weight:normal;line-height:normal;letter-spacing:normal;text-indent:0;text-transform:none;direction:ltr}' +
+    'math.tml-display{display:block;width:100%}.md.mth{margin:0 0 10px;overflow-x:auto;overflow-y:hidden}.tml-right{text-align:right}.tml-left{text-align:left}' +
     '.srcr{margin-top:30px;border-top:2px solid #c9c9c3;padding-top:2px}.headline{font-weight:650;font-size:16px}' +
     'h2.md{font-size:19px;margin:18px 0 6px}h3.md{font-size:16px;text-transform:none;letter-spacing:0;color:#1d1f22;margin:14px 0 4px}' +
     '.fig img{width:100%;max-height:none;height:auto}.fnum,.tnum{color:#1d1f22}.md.tcap{font-size:13px;color:#5e6166;margin:-4px 0 12px}' +
