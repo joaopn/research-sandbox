@@ -37,8 +37,9 @@ adding the box stops with that message.
   agent works.
 - **Editor** — on by default (code-server).
 - **Share files** — available, as on any box.
-- **MCP tools**, **Browser**, **rs-fetch** and **Read-only folders** are not
-  offered: a dev box works only its fork.
+- **MCP tools** — available, as on any box.
+- **Browser**, **rs-fetch** and **Read-only folders** are not offered: a dev box
+  works only its fork.
 
 Boots credential-free: sign the agent in inside (`claude` then `/login`, or
 `pi` then `/login`). Egress follows the project's router policy.

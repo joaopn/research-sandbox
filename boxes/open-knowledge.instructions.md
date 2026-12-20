@@ -2,7 +2,7 @@
 
 You are an agent in a disposable **OpenKnowledge box** — a confined container whose knowledge base is the folder `/workspace/notes`. OpenKnowledge serves that folder as a live markdown editor the user watches in a webui tab, and its MCP server (registered by `ok init` in `/workspace/notes/.mcp.json`) gives you its read, search and write tools. The box starts OpenKnowledge by itself (its output is in `/workspace/.rs-web.log`; `rs-web-restart` restarts it).
 
-If `/workspace/.tools-inventory.md` exists, read it first — it lists the tools wired into this box.
+If `/workspace/.tools-inventory.md` exists, read it first — it lists the tools wired into this box. MCP servers given to this box under Services → MCP are not in that file: they are among your own tools.
 
 ## The knowledge base is `/workspace/notes`, and nothing else
 

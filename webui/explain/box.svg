@@ -17,7 +17,7 @@
   <line class="edge" x1="200" y1="62"  x2="200" y2="96"/>
   <line class="edge" x1="200" y1="166" x2="200" y2="206"/>
   <line class="edge" x1="200" y1="276" x2="200" y2="316"/>
-  <text class="edge-label" x="200" y="296">selected MCPs</text>
+  <text class="edge-label" x="200" y="296">ticked MCP servers</text>
 
   <a href="#what-it-is">
     <g class="node"><title>You — open + Add box on a dind project's tab strip and pick a type.</title>
@@ -37,8 +37,8 @@
       <text class="sub" x="200" y="254">credential-free; /login inside</text></g>
   </a>
   <a href="#how-it-works">
-    <g class="node"><title>The inner MCP proxy — the box's agent reaches the project's allowed MCPs by name through mcp-proxy:8888.</title>
+    <g class="node"><title>The shared MCP gateway — the box's agent reaches the servers ticked for it by name; the gateway refuses the box every other one.</title>
       <rect x="120" y="316" width="160" height="44" rx="8"/>
-      <text x="200" y="338">mcp-proxy</text></g>
+      <text x="200" y="338">MCP gateway</text></g>
   </a>
 </svg>

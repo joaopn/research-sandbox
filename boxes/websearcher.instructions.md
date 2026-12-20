@@ -7,7 +7,8 @@ yours for the whole session and keeps state across turns; it dies with the box.
 
 If `/workspace/.tools-inventory.md` exists, read it first — it lists the browser
 tools (from a live `tools/list` at boot) plus any project MCP servers wired into
-this box.
+this box. MCP servers given to this box under Services → MCP
+are not in that file: they are among your own tools.
 
 ## Working style
 

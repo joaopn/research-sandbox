@@ -38,8 +38,8 @@ instructions + bundled capability:
   API. The window asks for an API key and a library ID, which the box keeps.
 - **dev** — a software-dev box from a GitHub URL and a branch: the repo is
   mirrored and forked on the shared Gitea, the fork is cloned at boot, and work
-  is delivered as pull requests. The editor is on by default; MCP tools,
-  Browser, rs-fetch and read-only folders are not offered.
+  is delivered as pull requests. The editor is on by default; Browser, rs-fetch
+  and read-only folders are not offered.
 
 Each type card's ⓘ opens that type's own page. Operators can register more
 types in `box-registry.json`.
@@ -52,7 +52,7 @@ Independent of the type:
   every agent the project carries, each still signed out; the pick decides
   which agent's settings the window shows. The type sets the default:
   **empty** starts with None, every other type with the project's first
-  agent. Selecting any MCP rules out None. With Claude picked, a row beside it
+  agent. Ticking an MCP server rules out None. With Claude picked, a row beside it
   sets the model and effort.
 - **Editor** — bundle the code-server editor. Off by default; the **dev** and
   **paper-orchestra** types turn it on.
@@ -76,8 +76,11 @@ Independent of the type:
   is enabled: the box's notes are pushed to a private repo on the shared
   Gitea; the box can add to its main history but never delete or rewrite it.
   Not with rs-fetch.
-- **MCP tools** — wire any of the project's allowed MCP servers into the box's
-  agent through the inner proxy.
+- **MCP tools** — the MCP servers the box's agent may use. The list holds the
+  servers the project's own agent has under Services → MCP (in a research
+  project, its analysis workers), none ticked. The box gets the ones you tick;
+  calls to any other server are refused. Change them later under Services →
+  MCP.
 - **Read-only folders** — tick **Add folders** and type the project folders the
   box should read, comma-separated, as paths in the project (`data`,
   `results/run3`). Each appears in the box under `/mnt/<path>` and cannot be
@@ -143,8 +146,10 @@ RSORCHESTRATIONSVG
 Adding a box creates it in the project's inner Docker daemon with a pinned
 IP on `rs-inner`. The chosen type's instructions land in the box agent's home
 rules folder (`~/.claude/rules/rs-instructions.md`, rewritten at every start; the
-box's own `/workspace/.claude/` is yours); any selected MCPs are wired to `mcp-proxy:8888` so the
-box's agent reaches them by name. Egress is the project's router policy (a
+box's own `/workspace/.claude/` is yours). Once the box runs, the ticked MCP
+servers are added to its agent's own server list, with a token that is the box's
+alone. The agent reaches them by name through the shared MCP gateway, which
+checks that token and refuses every server not ticked for the box. Egress is the project's router policy (a
 sandbox-dind project defaults to locked). Remove a box from the `✕` on its tab.
 By default its container and its files go; tick **preserve artifacts** in the
 remove dialog to keep its files in the project's `boxes/<name>/` folder. A

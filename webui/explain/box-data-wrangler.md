@@ -9,8 +9,8 @@ something to wrangle.
 A container for exploring, querying, and shaping data. The baked
 instructions tell the agent to introspect schemas, draft and refine queries,
 sample data, and produce clean extracts. It does **not** know your data sources
-ahead of time — it reads `/workspace/.tools-inventory.md` (populated from the
-MCPs you wire in) to discover them.
+ahead of time — it finds them among its own tools, which come from the MCP
+servers you give the box.
 
 ## Good for
 

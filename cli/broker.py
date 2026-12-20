@@ -1450,7 +1450,7 @@ def _verb_update(args: dict, progress=None) -> dict:
 # preset = box TYPE (catalog-gated in box_add); agent overrides the preset default;
 # editor bundles code-server; fetch wires the box's opt-in read-only rs-fetch
 # surface (in-box; rejected on a dev preset + gitea-bootstrap-floored in box_add);
-# mcps are project MCP names (⊆ allow, gated in box_add);
+# mcps are names of Services → MCP servers (only offered ones, gated in box_add);
 # repo/ref/setup seed a `byo` box and run INSIDE it (in-box, relayable per
 # WORKFLOW_TAXONOMY_S4). `browser` is a TRI-STATE spawn toggle: true/false override
 # the preset's image (base vs Playwright+Chromium), absent/None keeps the preset
@@ -1769,6 +1769,9 @@ DEV_BOX_WEBUI_FIELDS = frozenset({"project", "url", "pat", "name", "agent",
                                   # ⇒ off, the dev type's default) — like the
                                   # plain box window's field.
                                   "share",
+                                  # The box's MCP servers (names; offered ones
+                                  # only, gated in box_add) — not host-shaped.
+                                  "mcps",
                                   # RS's status bar (#524; a bool, in-box).
                                   "status_bar",
                                   # The block on Claude's links to the

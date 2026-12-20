@@ -3042,7 +3042,7 @@ async def broker_boxes_handler(request: web.Request) -> web.Response:
 
 async def broker_box_presets_handler(request: web.Request) -> web.Response:
     """GET /broker/project/{name}/box-presets — the box-preset catalog (built-ins
-    + the operator box-registry) + the project's allowed MCPs (gated). Fast read;
+    + the operator box-registry) + the MCP servers a box is offered (gated). Fast read;
     relayed synchronously. Drives the box window's preset cards + MCP picker.
     die()s (→ non-ok) for a non-dind / stopped project, so the box window's
     fetch-then-open path surfaces the error instead of opening."""
@@ -4029,6 +4029,9 @@ async def broker_dev_box_handler(request: web.Request) -> web.Response:
             # Share files — RAW like the plain box route's (tri-state; the
             # broker request refuses anything but a bool or absent).
             "share": body.get("share"),
+            # The box's MCP servers (a list of names) — raw; the broker
+            # request validates the shape, box_add the names.
+            "mcps": body.get("mcps"),
             # RS's status bar (#524) — RAW, absent ⇒ on.
             "status_bar": body.get("status_bar"),
             # The block on Claude's links to the Anthropic account — RAW,

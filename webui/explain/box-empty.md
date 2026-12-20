@@ -21,8 +21,8 @@ tooling.
 - **Agent** — None by default. Pick one of the project's agents to install
   them; sign it in inside (`claude` then `/login`, or `pi` then `/login`).
 - **Editor** — bundle the code-server editor if you want a GUI.
-- **MCP tools** — wire any of the project's allowed MCP servers in (this turns
-  the agent on, since nothing else reaches an MCP).
+- **MCP tools** — give the box's agent any of the MCP servers the project's own
+  agent has (this rules out None as the agent, since nothing else reaches an MCP).
 
 Your outputs live in `/workspace` (the project's `boxes/<name>/`) and stay
 across box and project restarts. Remove the box from the `✕` on its tab: its

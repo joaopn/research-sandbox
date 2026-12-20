@@ -10,7 +10,8 @@ project as the repo describes (install dependencies, create any required config)
 then work from the editor or the shell.
 
 If `/workspace/.tools-inventory.md` exists, read it for any project MCP servers
-wired into this box.
+wired into this box. MCP servers given to this box under Services → MCP
+are not in that file: they are among your own tools.
 
 This box is disposable and credential-free — sign in inside: `claude` then `/login`
 (Claude Code), or `pi` then `/login` with an API key (pi: OpenRouter, the intended path,

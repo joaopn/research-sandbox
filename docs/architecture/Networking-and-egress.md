@@ -5,7 +5,7 @@ nav_order: 7
 ---
 # Networking and egress
 
-Every RS project has its own network. All outbound traffic from a project goes through one shared router, which applies that project's egress rules. The shared services (the box-image registry, Gitea, the web interface) are attached to each project network directly and do not pass through the router. Inside a project, workers and boxes sit on an inner network and reach their tools through an MCP proxy.
+Every RS project has its own network. All outbound traffic from a project goes through one shared router, which applies that project's egress rules. The shared services (the box-image registry, Gitea, the web interface) are attached to each project network directly and do not pass through the router. Inside a project, workers and boxes sit on an inner network. They reach their tools through the shared MCP gateway, or through an MCP proxy inside the project for the servers granted by host command.
 
 ```mermaid
 flowchart TD
@@ -96,7 +96,8 @@ flowchart TD
   agent -->|"starts"| workers
   inner --> guard
   devbox --> guard
-  guard -->|"internet, Gitea, MCP upstreams"| router["Router"]
+  guard -->|"internet, MCP upstreams"| router["Router"]
+  guard -->|"Gitea, MCP gateway"| shared["Shared services on the project's network"]
   proxy -.->|"MCP servers"| upstream["Granted MCP servers"]
 ```
 
@@ -104,9 +105,9 @@ The **MCP proxy** is the route from workers and boxes to tools, and the only one
 
 The grant is per project. A worker is told only of the servers named at its spawn, but the proxy does not check who calls, so any worker or box on the inner network can call every granted server. The router blocks a server that was not granted only at a private or tailnet address; one at a public address is reachable as far as the egress mode allows.
 
-The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private and tailnet addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port and the proxy's granted upstreams. Boxes on the same inner network can still reach each other.
+The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private and tailnet addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port, the shared MCP gateway's port and the proxy's granted upstreams. Boxes on the same inner network can still reach each other.
 
-**Dev boxes** each run on their own small network instead of the inner network. A dev box has no route to the MCP proxy, so it gets no MCP tools. It reaches Gitea directly at its project-network address, and the internet through the router; see [Dev lane](Dev-lane.md).
+**Dev boxes** each run on their own small network instead of the inner network. A dev box has no route to the project's MCP proxy. It reaches the shared MCP gateway at its fixed address on the project's network, so it can be given the servers under Services → MCP like any other box; see [MCP servers](MCP-servers.md#wiring). It reaches Gitea directly at its project-network address, and the internet through the router; see [Dev lane](Dev-lane.md).
 
 ## Reaching a project from the browser
 
@@ -126,7 +127,7 @@ Two paths stay open until the operator closes them. A project's root can replace
 
 **Shared services are attached to project networks, not routed.** The registry and Gitea work offline and stay reachable without opening private ranges in the router. The cost is that they are neighbours of every project, so the inner guard limits what boxes and workers can reach on that bridge.
 
-**Tools are reached through one proxy per project.** Workers and boxes get one stable address per MCP. The grant is per project, so every worker and box on the inner network can call every granted server. A server only one worker may use belongs in a project of its own. Dev boxes, on their own networks, have no tools.
+**Tools granted by host command are reached through one proxy per project.** Workers and boxes get one stable address per MCP. The grant is per project, so every worker and box on the inner network can call every granted server. A server only one worker may use belongs in a project of its own, or on the list under Services → MCP, where the shared gateway checks each caller. Dev boxes, on their own networks, reach the gateway and not the proxy.
 
 **RS never touches the host.** Host firewall rules, sysctls and services belong to the operator; RS documents the two rules it needs and keeps working when they are applied. Until then, the re-route and host-service paths stay open.
 

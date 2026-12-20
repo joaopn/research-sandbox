@@ -1307,7 +1307,7 @@ def _box_model_shape(kw: dict) -> tuple[str, str]:
     """Validate the EXPLICITLY-supplied box model/effort — shape + the pair, and
     nothing else. No defaulting: a box's fallback is the project's `box` marker
     pair, and this validator has no project context (the same reason preset-∈-
-    catalog and mcps-⊆-allowlist are gated in box_add, not here).
+    catalog and the offered MCP servers are gated in box_add, not here).
 
     The pair IS checked when both halves are given, so an impossible combination
     is refused at the synchronous gate. That matters most on the dev lane: its
@@ -3400,8 +3400,8 @@ class BoxAddRequest:
     they are broker-relayable (cf. the host-root boundary): ``preset`` is the box
     TYPE (catalog-gated in box_add); ``agent`` overrides the preset's default
     (None ⇒ rs-sandbox applies it); ``editor`` bundles code-server into the box;
-    ``mcps`` are project MCP names wired into the box (⊆ allow, gated in box_add;
-    a non-empty set forces the agent on); ``repo``/``ref``/``setup`` seed a `byo`
+    ``mcps`` are the MCP servers (Services → MCP) the box is wired to (only ones
+    it is offered, gated in box_add; they need an agent); ``repo``/``ref``/``setup`` seed a `byo`
     box and run INSIDE it (relayable in-box fields per WORKFLOW_TAXONOMY_S4)."""
     project: str
     name: str | None = None                 # None ⇒ rs-sandbox auto-names box-N
@@ -3500,18 +3500,16 @@ class BoxAddRequest:
         raw_mcps = kw.get("mcps") or ()
         if isinstance(raw_mcps, str):
             raw_mcps = [t.strip() for t in raw_mcps.split(",") if t.strip()]
-        if not isinstance(raw_mcps, (list, tuple)):
-            raise ValidationError("mcps must be a list of MCP names")
-        mcps: list[str] = []
-        for m in raw_mcps:
-            if not (isinstance(m, str) and m.strip()):
-                raise ValidationError("each MCP name must be a non-empty string")
-            mcps.append(m.strip())
-        # Selecting any MCP forces AN agent on — nothing else can reach an MCP
-        # (STAGE_BOX_EXT_UX D-B). Overrides an explicit agent="none" with the
-        # default; an explicit other agent stays (STAGE_PI_AGENT).
-        if mcps and agent in (None, "none"):
-            agent = DEFAULT_AGENT
+        # The shape mcp_wire asks for: a name it would refuse must refuse here,
+        # before the box exists. Which names are offered is gated in box_add.
+        if not isinstance(raw_mcps, (list, tuple)) or not all(
+                isinstance(m, str) and mcp_servers.NAME_RE.match(m) for m in raw_mcps):
+            raise ValidationError("the MCP servers must be a list of server names")
+        if len(set(raw_mcps)) != len(raw_mcps):
+            raise ValidationError("an MCP server is named twice")
+        # An unset agent takes the box type's default: re-checked in box_add.
+        if raw_mcps and agent == "none":
+            raise ValidationError(BOX_MCP_NEEDS_AGENT)
         # Browser is tri-state: absent/None ⇒ preset default. Only a real bool
         # may pass (JSON true/false); anything else is a malformed request, not
         # a truthy value to coerce.
@@ -3570,7 +3568,7 @@ class BoxAddRequest:
         # explicitly supplied — no defaulting here. The fallback to the project's
         # `box` default needs the project's marker, which this context-free
         # validator does not have, so it lives in box_add (the same reason
-        # preset-∈-catalog and mcps-⊆-allowlist do).
+        # preset-∈-catalog and the offered MCP servers do).
         _model, _effort = _box_model_shape(kw)
         # The pair is claude's (STAGE_PI_AGENT): an explicit pair on any
         # OTHER agent is refused here — before any side effect, and pre-spawn for
@@ -3604,7 +3602,7 @@ class BoxAddRequest:
             project=_require_name(kw.get("project")), name=name, preset=preset,
             agent=agent, editor=bool(kw.get("editor", False)), browser=browser,
             field_values=field_values,
-            mcps=tuple(mcps), repo=(kw.get("repo") or "").strip(),
+            mcps=tuple(raw_mcps), repo=(kw.get("repo") or "").strip(),
             ref=(kw.get("ref") or "").strip(), setup=(kw.get("setup") or ""),
             branch=branch, model=_model, effort=_effort,
             fetch=bool(kw.get("fetch", False)),
@@ -5236,6 +5234,7 @@ class DevBoxProvisionRequest:
     model: str = ""                             # agent model for the box ("" ⇒ project's box default)
     effort: str = ""
     share: bool | None = None                   # share files with the project (None ⇒ the dev type's default: off)
+    mcps: tuple[str, ...] = ()                  # MCP servers (Services → MCP) the box is wired to
     status_bar: bool = True                     # RS's status bar in the box's agents (#524)
     # The block on Claude's links to the Anthropic account (BoxAddRequest's).
     block_account_links: bool = True
@@ -5287,13 +5286,15 @@ class DevBoxProvisionRequest:
             agent=kw.get("agent"), editor=kw.get("editor"), repo=repo,
             branch=kw.get("branch"),
             model=kw.get("model"), effort=kw.get("effort"),
-            share=kw.get("share"), status_bar=kw.get("status_bar"),
+            share=kw.get("share"), mcps=kw.get("mcps"),
+            status_bar=kw.get("status_bar"),
             block_account_links=kw.get("block_account_links"),
             **{f: kw.get(f) for f in HARNESS_FIELDS})
         return cls(project=box.project, url=url, repo=repo,
                    pat=(pat or "").strip(), name=box.name, agent=box.agent,
                    editor=box.editor, branch=box.branch,
                    model=box.model, effort=box.effort, share=box.share,
+                   mcps=box.mcps,
                    status_bar=box.status_bar,
                    block_account_links=box.block_account_links,
                    **{f: getattr(box, f) for f in HARNESS_FIELDS})
@@ -5617,7 +5618,7 @@ class BoxAddResult:
     container: str
     fetch: bool = False
     folders: list = field(default_factory=list)     # as requested (validated)
-    warnings: list = field(default_factory=list)    # host-built folder lines
+    warnings: list = field(default_factory=list)    # host-built folder and MCP lines
     # Gitea history outcome: "" (not asked) or one fixed operator line.
     history: str = ""
 
@@ -5684,12 +5685,14 @@ class BoxListResult:
 
 @dataclass
 class BoxPresetsResult:
-    """The box-preset catalog (built-ins + operator registry) + the project's
-    allowed MCP names — drives the webui box window's preset cards + MCP picker.
+    """The box-preset catalog (built-ins + operator registry) + the MCP servers
+    a new box is offered — drives the webui box window's preset cards + MCP picker.
     No credentials; safe to serialise straight into the broker reply."""
     project: str
     presets: list[dict]                     # {name,image,agent_default,clone,editor_default,repo,description,source,dev}
-    allowed_mcps: list[str]
+    # The servers a new box is offered ({name, description}; _box_mcp_offer).
+    mcps: list[dict]
+    mcps_error: str = ""                    # set when they could not be read
     # The project's top-level folders ({name, usable, reason}) — listed as
     # examples under the box window's folder field.
     folders: list = field(default_factory=list)
@@ -26917,8 +26920,10 @@ MCP_OLD_IMAGE_BOX = ("this project was made before boxes could reach the MCP "
 MCP_OLD_IMAGE_WORKERS = ("this project was made before its analysis workers could "
                          "use the MCP gateway; Stop and Start it (after Rebuild "
                          "all under Host → Software) and wire its workers then")
-MCP_GATEWAY_ABSENT = ("the MCP gateway has not been started yet; use Start on "
-                      "this page first")
+MCP_GATEWAY_ABSENT = ("the MCP gateway has not been started yet; use Start in "
+                      "Services → MCP first")
+BOX_MCP_NEEDS_AGENT = ("a box without an agent has nothing that could use MCP "
+                       "servers; give it an agent, or leave the servers out")
 
 
 def _mcp_project_subnet(project: str, deadline: float | None) -> str:
@@ -32199,6 +32204,105 @@ def _refuse_box_leftover_instructions(workspace_path: "Path", name: str) -> None
                           f"project; check that /workspace/boxes/{name} is a folder")
 
 
+def _box_mcp_offer(project: str) -> "tuple[list[dict], str]":
+    """The MCP servers a new box of this project is offered, [{name,
+    description}] by name: the ones ticked under Services → MCP for the
+    project's own agent or, in a research project, whose agent cannot be wired,
+    for its analysis workers (mcp_wire lets a project have only one of the
+    two). Only servers still on the list. The second value is what is wrong
+    when the list or the wiring table cannot be used, with its remedy: never
+    shown as "none". Two host file reads, no docker call."""
+    try:
+        servers = mcp_servers.load()["servers"]
+        row = mcp_servers.load_grants()["projects"].get(project) or {"consumers": {}}
+    except mcp_servers.ServerListError as e:
+        return [], str(e)
+    key = mcp_servers.consumer_key(None)
+    if key not in row["consumers"]:
+        key = mcp_servers.consumer_key(None, workers=True)
+    wired = (row["consumers"].get(key) or {"servers": []})["servers"]
+    return [{"name": n, "description": servers[n].get("description") or ""}
+            for n in sorted(wired) if n in servers], ""
+
+
+def _gate_box_mcps(project: str, container: str, servers: "Sequence[str]",
+                   preset: dict, agent: "str | None", want_browser: bool) -> None:
+    """Refuse the MCP servers asked for a new box when it could not get them,
+    before anything is made: box_add's gate, and the dev box's before its repo
+    is mirrored. Nothing (no read, no docker call) when none is asked for.
+    `preset` is the box type's catalog entry."""
+    if not servers:
+        return
+    if agent == "none" or (agent is None and not preset.get("agent_default")):
+        raise ValidationError(BOX_MCP_NEEDS_AGENT)
+    offered, error = _box_mcp_offer(project)
+    if error:
+        raise ValidationError(error)
+    bad = sorted(set(servers) - {s["name"] for s in offered})
+    if bad:
+        raise ValidationError(
+            f"MCP server(s) {', '.join(bad)} cannot be given to a box of project "
+            f"{project}: a box is offered only the servers the project's agent has "
+            f"(in a research project, its analysis workers); tick them there under "
+            f"Services → MCP first")
+    # A name the box's own server list already holds is never replaced (the
+    # sync tool answers "NOT added").
+    own = set(preset.get("mcp_servers") or {})
+    if want_browser:
+        own |= set(box_catalog.BAKED_BROWSER_MCPS)
+    clash = sorted(own & set(servers))
+    if clash:
+        raise ValidationError(
+            f"MCP server(s) {', '.join(clash)} cannot be given to this box: it "
+            f"brings its own server of that name; leave them out")
+    # What mcp_wire refuses for a box, asked before the box exists.
+    labels = _container_labels(container)
+    if labels is None:
+        raise ValidationError(_MCP_HOST_DOWN)
+    if labels.get(MCP_GUARD_LABEL) != "1":
+        raise ValidationError(MCP_OLD_IMAGE_BOX)
+    if _mcp_gateway_container(_mcp_deadline())[0] == "absent":
+        raise ValidationError(MCP_GATEWAY_ABSENT)
+
+
+def _wire_new_box(project: str, box: str, servers: "Sequence[str]") -> "list[str]":
+    """Wire a box that was just added and has booted. Returns what it did not
+    get, one line each; never raises: the box exists, and Services → MCP can
+    set its servers. The table's lock is waited for (its holders do file work
+    only), since a "busy" refusal would cost the box its servers. The docker
+    calls share one inline deadline: past it the project's own tool finishes
+    in the background, and the add does not wait for it."""
+    names = ", ".join(servers)
+    deadline = _mcp_deadline()
+    try:
+        gateway = _mcp_gateway_container(deadline)[0]
+        applied = mcp_wire(McpWireRequest.from_kwargs(
+            project=project, box=box, servers=list(servers)), deadline=deadline)["applied"]
+    except Exception as e:  # noqa: BLE001 — nothing here may fail an add whose box exists
+        if not isinstance(e, ValidationError):
+            print(f"warning: wiring box {box}: {type(e).__name__}: {e}", file=sys.stderr)
+        why = str(e) if isinstance(e, ValidationError) else "an unexpected error on the host"
+        return [f"box {box} did not get its MCP servers ({names}): {why}. Set them for "
+                f"this box in Services → MCP"]
+    lines = []
+    agents = applied.get("agents") or {}
+    if applied["state"] in ("pending", "applying"):
+        lines.append(f"box {box}: its MCP servers ({names}) are still being applied. If its "
+                     f"agent does not list them in a new session, set them for this box in "
+                     f"Services → MCP")
+    else:
+        missing = [n for n in servers if not agents
+                   or any(a.get(n) not in ("added", "kept") for a in agents.values())]
+        if missing:
+            lines.append(f"box {box} did not get the MCP server(s) {', '.join(missing)}: its "
+                         f"agent did not take them. Services → MCP shows why and can set "
+                         f"them for this box")
+    if gateway != "running":
+        lines.append(f"the MCP gateway is stopped, so the MCP servers of box {box} ({names}) "
+                     f"do not answer until you Start it in Services → MCP")
+    return lines
+
+
 def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignore[name-defined]
     """Create a sandbox box in a running sandbox-dind supervisor by driving its
     in-box `rs-sandbox create`. Validated fields only reach the list-form argv
@@ -32256,8 +32360,8 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         raise ValidationError(str(e))
     # Semantic gating against the JUST-STAGED catalog (reuse the returned bytes —
     # no second load_catalog(), so no unguarded BoxCatalogError escape past
-    # dispatch) + the project allowlist. The in-box rs-sandbox re-gates too; this
-    # yields a clean pre-exec ValidationError.
+    # dispatch) + the MCP servers the box is offered. The in-box rs-sandbox
+    # re-gates the preset; this yields a clean pre-exec ValidationError.
     catalog = {e["name"]: e for e in staged}
     if req.preset != "empty" and req.preset not in catalog:
         raise ValidationError(
@@ -32284,7 +32388,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     # Collision pre-flight: the box entrypoint's .mcp.json merge REFUSES on a
     # name collision, and under --restart unless-stopped that is a silent
     # crash-loop (box_add reports success; the tab never comes up; the signal
-    # lives in inner docker logs). Both collision classes are statically known
+    # lives in inner docker logs). The collision is statically known
     # here, so refuse at the form. Names are schema tokens — safe to echo.
     preset_mcp_names = set(catalog.get(req.preset, {}).get("mcp_servers") or {})
     if want_browser:
@@ -32294,18 +32398,8 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
                 f"preset MCP server name(s) {', '.join(clash)} collide with "
                 f"the browser image's baked tools; rename them in the preset "
                 f"or run this box without the browser")
-    clash = sorted(preset_mcp_names & set(req.mcps))
-    if clash:
-        raise ValidationError(
-            f"preset MCP server name(s) {', '.join(clash)} collide with "
-            f"selected project MCP(s); deselect or rename them")
-    allowed = {e["name"] for e in load_project_allowlist(req.project, cfg)
-               if e.get("name")}
-    bad = [m for m in req.mcps if m not in allowed]
-    if bad:
-        raise ValidationError(
-            f"MCP(s) {bad} are not allowed for project {req.project!r}; allow them "
-            f"first (`research project mcp allow ...`) or omit them")
+    _gate_box_mcps(req.project, container, req.mcps, catalog.get(req.preset, {}),
+                   req.agent, want_browser)
     # The working mode and doer/checker models: a dev box with an agent, in a
     # project that stages the suite (never research), the pairs following the
     # box's EFFECTIVE agent; the writing style: any box with an agent in such a
@@ -32342,8 +32436,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     # Dev preset (STAGE_DEV_GITEA S2): mirror the in-supervisor rs-sandbox gates
     # host-side for a clean pre-exec ValidationError (the two-gate lockstep).
     # `repo` carries NAME semantics here (an attached gitea repo), not the byo
-    # clone URL; ref/setup/mcps are rejected — the dev clone is the authed gitea
-    # lane, and the box's dedicated bridge has no path to mcp-proxy.
+    # clone URL; ref/setup are rejected — the dev clone is the authed gitea lane.
     is_dev_preset = bool(catalog.get(req.preset, {}).get("dev"))
     if req.branch and not is_dev_preset:
         raise ValidationError(
@@ -32356,10 +32449,6 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
             raise ValidationError("a dev box does not take read-only folders")
         if req.history:
             raise ValidationError("a dev box cannot keep notes history on Gitea")
-        if req.mcps:
-            raise ValidationError(
-                "a dev box cannot take MCPs (its dedicated bridge has no path "
-                "to mcp-proxy)")
         if req.ref or req.setup:
             raise ValidationError("ref/setup are not valid for a dev box")
         # Base-image only, by catalog rule (dev:true requires image:'base').
@@ -32667,8 +32756,6 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         argv.append("--trusted-browser")
     if req.fetch:
         argv.append("--fetch")
-    if req.mcps:
-        argv += ["--mcps", ",".join(req.mcps)]
     if req.repo:
         argv += ["--repo", req.repo]
     if req.ref:
@@ -32853,6 +32940,15 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     if history_line:
         progress.step("note" if history_line.startswith("History: on") else "warning",
                       history_line)
+    # Its MCP servers, once it runs and has booted: the wiring names an existing
+    # box, and the project's tool adds them to the box agent's own list. After
+    # the setup, so nothing the setup writes there is written at the same time.
+    mcp_warnings: list[str] = []
+    if req.mcps:
+        progress.step("mcp", "giving the box its MCP servers")
+        mcp_warnings = _wire_new_box(req.project, info["name"], req.mcps)
+        for line in mcp_warnings:
+            progress.step("warning", line)
     _raise_old_instructions(create_old)
     progress.step("ready", "box ready")
     return BoxAddResult(project=req.project, name=info["name"], ip=info["ip"],
@@ -32862,7 +32958,8 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
                         editor=bool(info.get("editor", req.editor)),
                         container=info["container"],
                         fetch=bool(info.get("fetch", req.fetch)),
-                        folders=list(req.folders), warnings=folder_warnings,
+                        folders=list(req.folders),
+                        warnings=folder_warnings + mcp_warnings,
                         history=history_line)
 
 
@@ -32939,10 +33036,17 @@ def box_remove(req: "BoxRemoveRequest", progress=None) -> BoxRemoveResult:  # ty
     # store copy AND the supervisor-home copy the box was staged from — a
     # removed box must not leave its key at rest anywhere.
     (BOX_ENV_DIR / req.project / f"{req.name}.env").unlink(missing_ok=True)
+    key = mcp_servers.consumer_key(req.name)
+    rows = mcp_servers.read_grants()[1]["projects"].get(req.project) or {"consumers": {}}
     warn = _mcp_drop_rows(req.project, req.name)
     if warn:
         progress.step("warning", warn)
         warnings.append(warn)
+    elif key in rows["consumers"]:
+        # The project's staged sets still name it: a new box of this name would
+        # start with the removed box's entries, which the gateway refuses.
+        rows["consumers"].pop(key)
+        _mcp_restage_boxes({req.project: _mcp_wanted(rows, _mcp_descriptions_tolerant())}, None)
     if container_running(container):
         run(["docker", "exec", "-u", "research", container, "sh", "-c",
              'rm -f "$HOME/.rs-box-env/$1"', "sh", f"{req.name}.env"],
@@ -33265,7 +33369,7 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
 
 def box_presets(req: "BoxPresetsRequest", _progress=None) -> BoxPresetsResult:  # type: ignore[name-defined]
     """The box-preset catalog (built-ins + the operator box-registry) + the
-    project's allowed MCP names — drives the webui box window (preset cards + MCP
+    MCP servers a new box is offered — drives the webui box window (preset cards + MCP
     picker). Gated on a running dind supervisor (boxes are a dind feature).
     `box_catalog.load_catalog()` raises `BoxCatalogError` (pathless text) for
     any box types file it cannot read or parse — map it to ValidationError so
@@ -33291,8 +33395,7 @@ def box_presets(req: "BoxPresetsRequest", _progress=None) -> BoxPresetsResult:  
                            for f in (e.get("fields") or [])],
                 "setup": e.get("setup") or "",
                 # Drives the dialog's dev-preset branch (repo picker instead of
-                # the BYO fields; MCP group disabled — both S2 gates reject
-                # mcps on a dev box).
+                # the BYO fields).
                 "dev": bool(e.get("dev")),
                 # Offers the box window's "Keep history on Gitea" switch.
                 "gitea_history": bool(e.get("gitea_history")),
@@ -33301,12 +33404,11 @@ def box_presets(req: "BoxPresetsRequest", _progress=None) -> BoxPresetsResult:  
                 # Pre-ticks the box window's "Share files" card.
                 "share_default": e.get("share_default") is True}
                for e in catalog]
-    allowed = sorted(x["name"] for x in load_project_allowlist(req.project, cfg)
-                     if x.get("name"))
+    mcps, mcps_error = _box_mcp_offer(req.project)
     folders, folders_error = _box_folder_choices_or_note(
         workspace_path_for(req.project, cfg))
     return BoxPresetsResult(project=req.project, presets=presets,
-                            allowed_mcps=allowed, folders=folders,
+                            mcps=mcps, mcps_error=mcps_error, folders=folders,
                             folders_error=folders_error,
                             gitea_enabled=gitea.bootstrap_present())
 
@@ -37197,6 +37299,18 @@ def dev_box_provision(req: "DevBoxProvisionRequest", progress=None) -> dict:  # 
         _require_harness_aware_box_tool(sup, getattr(req, "harness_mode", "") or "",
                                         getattr(req, "test_policy", "") or "",
                                         getattr(req, "style", "") or "")
+    # Its MCP servers, the same way: box_add's own check, before the mirror. The
+    # reason goes to the log the browser shows, whose ending names none.
+    if req.mcps:
+        try:
+            catalog = {e["name"]: e for e in box_catalog.load_catalog()}
+            _gate_box_mcps(req.project, _running_dind_supervisor(req.project), req.mcps,
+                           catalog.get("dev", {}), req.agent, False)
+        except box_catalog.BoxCatalogError as e:
+            raise ValidationError(str(e))
+        except ValidationError as e:
+            progress.step("warning", str(e))
+            raise
     progress.step("repo", "mirroring the repo")
     dev_repo_add(DevRepoAddRequest.from_kwargs(url=req.url, pat=req.pat))
     # req.name is ALWAYS set here: from_kwargs derived+validated the default
@@ -37204,7 +37318,7 @@ def dev_box_provision(req: "DevBoxProvisionRequest", progress=None) -> dict:  # 
     box = box_add(BoxAddRequest.from_kwargs(
         project=req.project, name=req.name, preset="dev", agent=req.agent,
         editor=req.editor, repo=req.repo, branch=req.branch,
-        model=req.model, effort=req.effort, share=req.share,
+        model=req.model, effort=req.effort, share=req.share, mcps=req.mcps,
         status_bar=req.status_bar, block_account_links=req.block_account_links,
         **{f: getattr(req, f) for f in HARNESS_FIELDS}), progress)
     return {"project": req.project, "repo": req.repo, "box": box.name,

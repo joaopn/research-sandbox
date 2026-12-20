@@ -95,6 +95,8 @@ Test asks the server to introduce itself and reports one of four results.
 
 Wiring gives one consumer a set of servers. A consumer is a project's own agent, one of its boxes, or a research project's analysis workers. On the page: pick a project, pick who in it, tick servers, Save. From the host: `research mcp wire <project> [--box NAME | --workers] --set a,b` and `research mcp wiring`.
 
+The box window is a second place to choose, when a box is added. It lists the servers the project's own agent has, or in a research project its analysis workers, with their descriptions and none ticked. Only those can be given there. RS checks the choice before it makes anything: the add is refused for a server that is not offered, a name the box type already uses for a server of its own, a box without an agent, a project made before boxes could be wired, or a gateway that was never started. Once the box has started, RS wires it as a Save on the page does. If that fails, or the gateway is stopped, the box stays and the add ends with a line saying what is missing. Later changes are made on the page, where a box can be given any server on the list.
+
 Nothing restarts. The agent sees a change in its next session, in Claude Code and pi alike. A worker spawned after the Save can be given the new servers; a running worker keeps what it has until it is spawned again. Unticking takes effect at once at the gateway.
 
 | Consumer | Wirable |
@@ -108,6 +110,7 @@ Nothing restarts. The agent sees a change in its next session, in Claude Code an
 ```mermaid
 flowchart TD
     P[Services → MCP tab] --> B[Broker on the host]
+    N[Box window, when a box is added] --> B
     C[research mcp ...] --> L
     B --> L[Server list and wiring table on the host]
     L --> G[MCP gateway container]
@@ -161,6 +164,7 @@ Servers registered with `research mcp add` are granted to a project with `resear
 - **One shared gateway, not one proxy per project.** Server addresses and secrets live in one place outside every project, so wiring is a table entry and needs no restart.
 - **Secrets never enter a project and are never shown again.** They are stored on the host in a file only the operator can read. The page shows header names only.
 - **A consumer holds a token, never a server's secret.** The token is useless outside its own project's network.
+- **A new box is offered what the project's agent has, none ticked.** The box window follows a choice the operator already made for the project, and a box gets a server only when the operator ticks it for that box. The gateway enforces it: a server left unticked is refused, not just unlisted.
 - **One fixed gateway address per project.** It is the last address of the project's network, so nothing is re-configured when the gateway is re-created. This needs Docker 29.0, which is RS's minimum.
 - **RS adds to the agent's own server list and marks its entries.** It never rewrites that list and never touches an entry it did not add. A name already in use is an error, not a replacement.
 - **Each project applies its own wiring.** RS stages a small tool into the project; the tool records what it did for the page.

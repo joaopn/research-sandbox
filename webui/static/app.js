@@ -18368,14 +18368,14 @@ async function refreshAfterBoxChange(project) {
 }
 
 // The box window (STAGE_BOX_EXT_UX Slice B). Fetches the box-preset catalog +
-// the project's allowed MCPs FIRST (operator-extensible presets + the MCP picker
-// need a read path — the box_presets verb), then opens a New-Project-style modal
+// the MCP servers a box is offered FIRST (operator-extensible presets + the MCP
+// picker need a read path — the box_presets verb), then opens a New-Project-style modal
 // with preset radio-cards + agent/editor/MCP toggles + BYO clone fields + an
 // Explain button. A non-ok / unreachable read surfaces the error and does NOT
 // open the window — a box can't be added on a stopped/non-dind supervisor anyway,
 // and a malformed box-registry ValidationError must be shown, not swallowed.
 async function mgmtBoxAddDialog(project) {
-    let presets, allowed, folderChoices = [], folderChoicesError = "";
+    let presets, offeredMcps, mcpsError, folderChoices = [], folderChoicesError = "";
     let giteaEnabled = false;
     // The agents a box in THIS project can deploy: the set the project staged
     // (claude is always staged as the box copy-source; the marker adds the rest).
@@ -18402,7 +18402,8 @@ async function mgmtBoxAddDialog(project) {
             return;
         }
         presets = body.result.presets || [];
-        allowed = body.result.allowed_mcps || [];
+        offeredMcps = body.result.mcps || [];
+        mcpsError = body.result.mcps_error || "";
         folderChoices = body.result.folders || [];
         folderChoicesError = body.result.folders_error || "";
         giteaEnabled = !!body.result.gitea_enabled;
@@ -18429,8 +18430,8 @@ async function mgmtBoxAddDialog(project) {
     // (see the group below), and is meaningful only when an agent actually runs
     // in the box — a blank box (agent "none") has nothing to run a model. Shown /
     // hidden from markAgent(), the single choke point every agent change passes
-    // through (card click, preset pre-select, and the MCP coupling that forces
-    // claude on). `agentModelOn()` is the one predicate the payloads also use, so
+    // through (card click, preset pre-select, and the MCP coupling that moves
+    // it off "None"). `agentModelOn()` is the one predicate the payloads also use, so
     // a hidden control can never put a model on the wire.
     const boxModelRow = boxModelP ? boxModelP.row : null;
     const agentModelOn = () => !!boxModelP && agentS.value === "claude";
@@ -18740,18 +18741,27 @@ async function mgmtBoxAddDialog(project) {
         syncTrusted();
     };
 
-    // MCP picker over the project's allowed MCPs. Checking ≥1 forces the agent on
-    // (nothing else reaches an MCP) — reflect the backend coupling by forcing +
-    // disabling the agent select.
-    const mcpBoxes = allowed.map((m) => {
+    // MCP picker over the servers the project's own agent has under Services →
+    // MCP (a research project: its workers), none ticked: the box gets the ticked
+    // ones and the gateway refuses it the rest. Ticking one needs an agent
+    // (box_add refuses the servers without one), so "None" is locked out.
+    const mcpBoxes = offeredMcps.map((m) => {
         const cb = el("input", { type: "checkbox" });
         cb.onchange = applyMcpCoupling;
-        return { name: m, cb };
+        return { name: m.name, description: m.description, cb };
     });
+    const mcpNone = projectFlavor === "research"
+        ? "This project's analysis workers have no MCP servers to offer a box; " +
+          "tick them for the workers under Services → MCP."
+        : "This project's agent has no MCP servers to offer a box; tick them for " +
+          "the agent under Services → MCP.";
     const mcpList = el("div", { class: "config-mcp-picker" },
         mcpBoxes.length
-            ? mcpBoxes.map((b) => el("label", { class: "mgmt-check" }, [b.cb, " " + b.name]))
-            : [el("div", { class: "config-empty" }, ["No MCPs allowed for this project yet."])]);
+            ? mcpBoxes.map((b) => el("div", {}, [
+                el("label", { class: "mgmt-check" }, [b.cb, " " + b.name]),
+                b.description ? el("span", { class: "hint" }, [" " + b.description]) : null,
+            ]))
+            : [el("div", { class: mcpsError ? "error" : "hint" }, [mcpsError || mcpNone])]);
 
     // Read-only folders: one "Add folders" tickbox opening a field of
     // workspace-relative paths (the server validates and checks every level).
@@ -18849,26 +18859,10 @@ async function mgmtBoxAddDialog(project) {
         fieldsGroup.style.display = fs.length ? "" : "none";
     }
 
-    // A dev box can't take MCPs (its dedicated bridge has no path to
-    // mcp-proxy — both S2 gates reject them); the dialog must not offer a
-    // guaranteed rejection, and a live picker would wedge the agent cards via
-    // applyMcpCoupling. Disabling unchecks first so the coupling releases.
-    function setMcpsDisabled(disabled) {
-        for (const b of mcpBoxes) {
-            if (disabled) b.cb.checked = false;
-            b.cb.disabled = disabled;
-        }
-        mcpList.classList.toggle("disabled", disabled);
-        applyMcpCoupling();
-    }
-
     function applyPreset() {
         const isDev = !!selectedPreset.dev;
-        // A dev preset locks the MCP picker (uncheck + disable) BEFORE the
-        // agent pre-select below, so the coupling can't hold the cards locked.
-        setMcpsDisabled(isDev);
-        // Pre-select the preset's default agent (unless MCP coupling has forced
-        // claude on + locked the cards); the operator can still override it.
+        // Pre-select the preset's default agent (a ticked MCP server keeps it
+        // off "None"); the operator can still override it.
         if (!agentS.disabled) {
             agentS.value = selectedPreset.agent_default ? defaultBoxAgent : "none";
             if (agentS.value === "none" && noneLocked) agentS.value = defaultBoxAgent;
@@ -18922,8 +18916,8 @@ async function mgmtBoxAddDialog(project) {
         }
     }
     function applyMcpCoupling() {
-        // An MCP needs an agent: lock out "None" (the server coerces a bare
-        // "none" to the default too), keep the agent choice open.
+        // An MCP server needs an agent: lock out "None" (box_add refuses the
+        // pair), keep the agent choice open.
         noneLocked = mcpBoxes.some((b) => b.cb.checked);
         if (noneLocked && agentS.value === "none") agentS.value = defaultBoxAgent;
         markAgent();
@@ -19050,6 +19044,8 @@ async function mgmtBoxAddDialog(project) {
                     branch: devBranchI.value.trim(),
                     // Always explicit, like the plain box payload.
                     share: shareCb.checked,
+                    // The ticked MCP servers (lockstep: DEV_BOX_WEBUI_FIELDS).
+                    mcps: mcpBoxes.filter((b) => b.cb.checked).map((b) => b.name),
                 };
                 if (agentS.value) payload.agent = agentS.value;
                 if (agentS.value && agentS.value !== "none") payload.status_bar = boxStatusBarCb.checked;

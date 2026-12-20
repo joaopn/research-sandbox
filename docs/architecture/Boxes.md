@@ -11,14 +11,13 @@ A box is a long-lived container added to a project. It runs in the project's own
 
 Boxes need a project with its own inner Docker: research, researcher, companion, lab, sandbox-dind, dev, and any store workflow built on them. A project that runs as a single plain container (sandbox and the docker-based store workflows) cannot hold boxes. A project holds up to 12 boxes, added and removed while it runs, from the **+** button on its tab strip.
 
-A box sits on the project's inner network, and its outbound traffic follows the project's egress rules (see [Networking and egress](Networking-and-egress.md)). A dev box has a separate network of its own, which reaches the shared Gitea and nothing else in the project.
+A box sits on the project's inner network, and its outbound traffic follows the project's egress rules (see [Networking and egress](Networking-and-egress.md)). A dev box has a separate network of its own, which reaches the shared Gitea, the shared MCP gateway and nothing else in the project.
 
 ```mermaid
 flowchart TD
   subgraph project["Project container"]
     agent["Project agent"]
     ws[("Project workspace")]
-    proxy["MCP proxy"]
     subgraph inner["Inner Docker"]
       box["Box"]
       devbox["Dev box, own network"]
@@ -27,7 +26,8 @@ flowchart TD
   ws -->|"its own folder, read-write"| box
   ws -->|"chosen folders, read-only"| box
   ws -->|"mailboxes, if Share files"| box
-  proxy -->|"chosen MCP servers"| box
+  box -->|"ticked MCP servers"| gateway["Shared MCP gateway"]
+  devbox -->|"ticked MCP servers"| gateway
   ws -->|"its own folder, read-write"| devbox
   devbox --> gitea["Shared Gitea: the box's own fork"]
 ```
@@ -62,7 +62,7 @@ The box window takes a name (default `box-N`), a type, and the options below. Th
 | Working mode | The dev box agent's working mode and Doer/Checker models | Dev boxes with an agent, outside research projects |
 | Test policy | Light (default) or Full, see [Dev lane](Dev-lane.md) | Same as the working mode |
 | Writing style | How the box's agent writes what you read: None (default), one of RS's styles or one of yours from Host → Writing styles, see [Working mode, test policy and writing style](../user-guide/working-mode.md); changeable later in ⚙ | Any box with an agent, outside research projects |
-| MCP tools | The project's allowed MCP servers, through the project's MCP proxy | Not on dev boxes |
+| MCP tools | The servers under Services → MCP that the project's own agent has (in a research project, its workers), none ticked; the gateway refuses the box every other one, see [MCP servers](MCP-servers.md#wiring) | Needs an agent; changeable later under Services → MCP |
 | Editor | A code-server editor tab for the box | — |
 | Browser | Browser image with Playwright and headless Chromium | Not on dev boxes |
 | Trusted browser | Every browser tool; without it nine risky actions are blocked | Needs Browser; fixed at create |
@@ -87,7 +87,7 @@ A box agent's model can be changed later in the project's ⚙ panel under Box ag
 | The project agent's mailbox | `/workspace/shared/agent/` | read-only | Share files |
 | Other sharing boxes' mailboxes | `/workspace/shared/<box>/` | read-only | Share files, including boxes added later |
 | Chosen project folders | `/mnt/<path>` | read-only | Read-only folders |
-| Chosen MCP servers | by name | as each server allows | MCP tools |
+| Ticked MCP servers | by name | as each server allows | MCP tools, or Services → MCP |
 | The rest of the project | — | none | — |
 
 The project agent, the workers and the other sharing boxes read a sharing box's mailbox. A box sees workers' output only if it is given `shared` as a read-only folder, and a read-only folder exposes everything in it, stored logins included. The project agent can read every box's folder, since it sits under `boxes/` in the project workspace.
@@ -119,7 +119,7 @@ Removing a box keeps its mailbox, so a sharing box added later under the same na
 
 **A box is its own container, not a process in the project container.** Written rules do not bind a third-party or faulty agent. A separate container keeps a box's instructions, memory and tool use out of the project agent's workspace, and lets a box run a different agent. The cost is a separate login for each box.
 
-**A box sees nothing of its project unless the operator gives it.** By default a box has only its own folder; a mailbox and read-only folders are explicit choices, and Share files is fixed at create. The cost is that a folder, once given, is exposed completely, credentials included.
+**A box sees nothing of its project unless the operator gives it.** By default a box has only its own folder; a mailbox, read-only folders and MCP servers are explicit choices, and Share files is fixed at create. The cost is that a folder, once given, is exposed completely, credentials included.
 
 **Box types are data over two images.** A type is a JSON preset whose instructions, MCP servers and setup are written into the box when it is added; the only image choice is base or browser. New types need no image build, and operators can register their own. Other software has to come from a setup script, which runs again at every fresh restart.
 

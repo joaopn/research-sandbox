@@ -2694,9 +2694,6 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
 }
 .dev-verdict-summary { color: var(--fg-base); }
 .dev-verdict-finding { color: var(--fg-muted); }
-/* Dev preset: the MCP picker is locked (a dev box's bridge has no mcp-proxy
-   path); pointer-events off so the disabled checkboxes read as inert. */
-.config-mcp-picker.disabled { opacity: 0.45; pointer-events: none; }
 /* Reviewer-token state line on the Fetch surfaces; the quiet (token-set) arm
    rides .hint, the warning arm gets the error color. */
 .dev-reviewer-line { margin: 6px 0; }
