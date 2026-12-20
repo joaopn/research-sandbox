@@ -16,7 +16,7 @@ flowchart TD
     agent["Agent"] --> wt["rs-wt<br/>worktrees"]
     agent --> land["rs-land<br/>land a PR"]
     agent --> manifest["rs-manifest<br/>landing record"]
-    agent --> board["rs-board<br/>area boards"]
+    agent --> board["rs-board<br/>two boards"]
     agent --> docs["rs-docs<br/>docs site"]
     agent --> mode["/rs-mode<br/>working mode"]
     agent --> test["/rs-test<br/>test policy"]
@@ -99,22 +99,33 @@ After a landing the agent moves the plans and tests the pull request shipped int
 
 After a pull request's first row, rs-manifest posts the summary as a comment on the pull request, under the line "What this pull request was about, and why". The comment can reach GitHub, so the command refuses a summary that names the plans folder or one of the files given. A further row for the same pull request names more files and takes no summary.
 
-### rs-board — the area boards
+### rs-board — the two boards
 
-The maintainer orders work on Gitea boards: one board per `area:*` label, each with the columns Now, Next, Decide, Inbox and Backlog. The agent moves cards only through rs-board.
+The maintainer orders work on two Gitea boards, each with the columns Now, Next, Decide and Backlog. The agent moves cards only through rs-board.
+
+| Board | One card per | What it holds |
+|---|---|---|
+| **Improvements** | Line of work | An issue labelled `line`: one sentence for the goal, then a checklist of issues and steps. A box is ticked when its issue closes |
+| **Bugs** | Bug | Each open issue labelled `severity:high` or `severity:medium`, also when a line lists it |
+
+Low and cosmetic bugs, and improvements that belong to no line, stay in the issue list. Pull requests never have a card.
+
+At the start of a session the agent runs `reconcile`, which brings the boards level with the issues. Then it takes work with `next`, and tells the board what it does as it goes. A command names the issue being worked on; its own card and the card of its line both move.
 
 | Command | Effect |
 |---|---|
-| `rs-board reconcile` | Run at session start. Creates missing boards and labels, adds and removes cards, moves cards with a decision label from Inbox to Decide |
-| `rs-board next [--area A]` | What to plan next: a card the maintainer dragged into Now, otherwise the top of Next |
-| `rs-board start N --branch agent/<name>` | Moves the card to Now and comments the branch on the issue |
-| `rs-board ask N` / `answered N` | Moves the card to Decide while a question blocks the work, and back to Now |
-| `rs-board stop N --reason …` | Moves the card to the bottom of Next |
-| `rs-board done N --pr M` | Closes the issue, naming the PR, and removes its card |
-| `rs-board place N --column C` | Moves a card when the maintainer asks |
+| `rs-board reconcile` | Creates missing boards and labels, adds and removes cards, ticks and unticks boxes. Puts on top of Next a Now card whose branch is gone (in Decide while a blocking question is open), and a Decide card whose question is answered. Reports what a person has to settle |
+| `rs-board next [--board improvements\|bugs]` | What to plan next: a card in Now that nobody works on, otherwise the top of Next. For a line, also the first step that can start |
+| `rs-board start N --branch agent/<name>` | Moves the cards to Now and comments the branch on the issue |
+| `rs-board ask N` | Marks the issue as waiting for an answer and moves the cards to Decide. A line with a running branch stays in Now |
+| `rs-board answered N` / `stop N --reason …` | Moves the cards to Now while a branch is still running, to Decide while a blocking question is open, otherwise to the top of Next |
+| `rs-board done N --pr M` | Closes the issue, naming the PR, removes the bug's card and ticks the box in the line. A line nothing else runs for leaves Now in the same way |
+| `rs-board line "<title>" --goal "<sentence>"` | Creates a line, with its card in Backlog |
+| `rs-board add <line> N …` / `add <line> --step "<text>"` | Adds issues, or a step without an issue, to a line |
+| `rs-board place N --column C [--top]` | Moves a card when the maintainer asks |
 | `rs-board --dry-run <verb>` | Prints the writes without making them (the flag goes before the verb) |
 
-reconcile never changes the order the maintainer set in Now, Next or Backlog.
+A repository that still has one board per `area:*` label is moved over by its first `reconcile`: the bugs keep their column when it was Next, Decide or Backlog, or Now with a branch still running, and the old boards are closed, not deleted.
 
 ### rs-docs — a repository's docs site
 
@@ -221,7 +232,11 @@ python research.py dev image discard <repo>
 
 **Each command goes only where its user works.** Dev tools are linked into dev containers, fetch tools into containers created with rs-fetch, and `rs-web-restart` into boxes with a web app. A dev box cannot fetch, because its token reaches only its own fork.
 
-**Board moves go through one tool.** Every session makes the same moves the same way, and no script reorders the maintainer's columns. `--dry-run` shows the writes first.
+**Board moves go through one tool.** Every session makes the same moves the same way. A card that comes back from Now or Decide goes on top of Next; apart from that, no command changes the maintainer's order unless the maintainer asks. `--dry-run` shows the writes first.
+
+**Improvements are ordered by line, not by area of the code.** The maintainer thinks in lines of work, each with a goal, and a board per area with every issue on it was not looked at. A line can hold a single improvement, but it needs an agenda. The maintainer names the lines; the agent proposes them.
+
+**A bug's severity alone decides whether it has a card.** High and medium bugs need the maintainer's attention whether or not they fit a line, so they keep a card of their own. Every bug carries exactly one severity label.
 
 **The landing record is written by a command, append-only.** rs-manifest only ever adds to the end of the record, in its own section, so it cannot empty the file or change an earlier row. It refuses a record it does not recognise: a missing or empty record in a folder that already holds shipped files, or a line below its section that it did not write.
 

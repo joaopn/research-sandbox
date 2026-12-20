@@ -1,26 +1,43 @@
 #!/opt/conda/bin/python
-"""rs-board — drive the repository's area boards on the shared Gitea.
+"""rs-board — drive the repository's two boards on the shared Gitea.
 
-One Gitea project board per `area:*` label, titled by the bare area name
-(a repository with no area label yet keeps ONE board titled after the
-repository); five columns Now / Next / Decide / Inbox / Backlog, Inbox the
-default; every open issue of the area is a card on its board; closing an
-issue removes its card; pull requests are never cards.
+Improvements: one card per line. A line is an open issue labelled `line`: one
+sentence for its goal, then a checklist. A bullet `- [ ] #N` belongs to issue
+N; any other bullet is a step without an issue, ticked by hand.
+Bugs: one card per open issue labelled severity:high or severity:medium,
+also when a line holds it.
+Every other issue stays in the issue list; pull requests are never cards.
+Columns: Now / Next / Decide / Backlog, Backlog the default.
 
-Verbs (each honours --dry-run, which prints the planned writes and makes none):
-  next [--area A]       what to work on: maintainer-dragged Now cards first,
-                        then the top of Next (priority:high first across boards)
-  start N --branch B    move #N to Now and comment the branch
-  ask N                 add decision:blocking, move #N to Decide
-  answered N            drop decision:blocking, move #N back to Now
-  stop N                move #N back to Next (bottom), comment
-  done N [--pr M]       close #N naming the PR, remove its card (idempotent)
-  place N --column C    put #N in column C on the maintainer's say-so (lands
-                        at the bottom of C)
-  reconcile             create missing boards, columns and the labels the
-                        dev lane's tools read; add, remove, re-home cards;
-                        a decision label in Inbox -> Decide, dropped
-                        elsewhere; report what a script must not decide
+Verbs (`rs-board --dry-run <verb>` prints the planned writes and makes none).
+N is the issue worked on: its own card moves, and so does the card of the open
+line that holds it; an issue with neither only gets its comment, label or
+closing. "Running" = the branch of an issue's last `start` still has its
+worktree or still exists on the fork; a line runs when one of its issues does.
+  next [--board B]      what to work on: Now cards nothing runs for, then the
+                        top of Next (priority:high first across the boards)
+  start N --branch B    cards to Now, comment the branch
+  ask N                 add decision:blocking, cards to Decide (a running line
+                        stays where it is)
+  answered N            drop decision:blocking, cards to Now when running, else
+                        to Decide while a blocking question is left on them,
+                        else to the top of Next
+  stop N                comment, then the cards as in answered
+  done N [--pr M]       close #N naming the PR, remove its card, tick its box;
+                        its line leaves Now as in answered when nothing else
+                        runs (idempotent)
+  line T --goal G       a new line titled T, its card in Backlog
+  add L N [N ...]       append issues to line L; `add L --step S` a step
+                        without an issue
+  place N --column C    put #N in column C on the maintainer's say-so (at the
+                        bottom, or first with --top)
+  reconcile             create missing labels, boards and columns; close the
+                        per-area boards of earlier versions, keeping each
+                        card's column (Now only with a running branch); add
+                        and remove cards; tick and untick boxes; move Now cards
+                        nothing runs for as in answered, and Decide cards with
+                        no decision label to the top of Next; report what a
+                        script must not decide
 
 Wiring resolution (mirrors rs-land):
   - dev BOX: GITEA_URL/GITEA_TOKEN/GITEA_USER/REPO_NAME arrive as container
@@ -43,6 +60,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -65,30 +83,50 @@ API_TIMEOUT_S = 15
 # 2026-11-02). A lower major has nothing this tool can drive.
 BOARDS_MIN_MAJOR = 28
 
-COLUMNS = ["Now", "Next", "Decide", "Inbox", "Backlog"]
-DEFAULT_COLUMN = "Inbox"
+COLUMNS = ["Now", "Next", "Decide", "Backlog"]
+DEFAULT_COLUMN = "Backlog"
+IMPROVEMENTS, BUGS = "Improvements", "Bugs"
+# The two boards and the descriptions they are created with. A description must
+# not contain OLD_BOARD_PHRASE, or reconcile would take the board for an old one.
+BOARDS = {
+    IMPROVEMENTS: "One card per line: an issue labelled line, its steps as a checklist; driven by rs-board",
+    BUGS: "One card per open bug of severity high or medium; driven by rs-board",
+}
+LINE = "line"
+SEVERITY_PREFIX = "severity:"
+HIGH, MEDIUM = SEVERITY_PREFIX + "high", SEVERITY_PREFIX + "medium"
+# Earlier versions kept one board per area label (or one titled after the
+# repository); every such board carries this phrase in its description.
 AREA_PREFIX = "area:"
+OLD_BOARD_PHRASE = "stacked by the maintainer"
 BLOCKING = "decision:blocking"
 OPEN = "decision:open"  # a question posted, work proceeding under the recommendation
-DECIDE_LABELS = (BLOCKING, OPEN)  # either one parks an Inbox card in Decide
+DECIDE_LABELS = (BLOCKING, OPEN)  # either one keeps a card in Decide
 PRIORITY = "priority:high"
-# Kept off GitHub by rs-sync; this tool never reads it, but it is the dev
-# lane's label and every repository needs it before an agent can file with it.
+# Kept off GitHub by rs-sync. Every repository needs the label before an agent
+# can file with it; here it keeps such an issue's title out of a line's text.
 SYNC_SKIP = "sync-skip"
 # The labels the dev lane's tools read, created by `reconcile` when a
-# repository lacks them. The first three colours are copied from the
-# research-sandbox dev repository, where the boards were dogfooded, so every
-# dev repository's tags look alike.
+# repository lacks them. The decision, priority and severity colours are copied
+# from the research-sandbox dev repository, where the boards were dogfooded, so
+# every dev repository's tags look alike.
 LABEL_COLOURS = {
     BLOCKING: ("e11d21", "a maintainer ruling is required before any work can start; the question block is on the issue"),
     OPEN: ("f9a825", "a choice the maintainer owns is recorded on the issue; work proceeds under the posted recommendation"),
     PRIORITY: ("b60205", "maintainer-flagged: schedule ahead of other open work"),
     SYNC_SKIP: ("5319e7", "kept off GitHub by rs-sync: never mirrored; a mirrored copy is deleted at the next sync"),
+    LINE: ("1d76db", "a line of work: one goal and a checklist of the steps towards it; a card on the Improvements board"),
+    HIGH: ("b60205", "data loss, or a normal flow blocked with no in-product remedy"),
+    MEDIUM: ("d93f0b", "a normal flow degrades or dead-ends; a workaround exists"),
+    SEVERITY_PREFIX + "low": ("fbca04", "real defect behind a specific state; inert in ordinary use"),
+    SEVERITY_PREFIX + "cosmetic": ("0e8a16", "wrong text, wasted work, or friction; no wrong behavior"),
 }
 WORKING_PREFIX = "Working on it: branch "
 STOPPED_PREFIX = "Stopped without finishing: "
 LANDED_PREFIX = "Landed in PR #"
 CLOSED_PREFIX = "Closed without a PR."
+BRANCH_PREFIX = "agent/"
+WORKTREES = "/workspace/wt"  # where rs-wt keeps the worktree of branch agent/<name>, as <name>
 PAGE = 50  # Gitea's page size for issues, columns and column issues
 # A placeholder id a dry run hands out for a board, column or label it would
 # create; every reader of an id guards on it, so a dry run never sends one.
@@ -107,6 +145,10 @@ class ApiError(RuntimeError):
     def __init__(self, msg, status=None):
         super().__init__(msg)
         self.status = status
+
+
+class NotAnIssue(RuntimeError):
+    """The number names a pull request, or nothing in this repository."""
 
 
 # ---------------------------------------------------------------- wiring
@@ -236,28 +278,84 @@ def is_new(x):
     return str(x).startswith(NEW)
 
 
+# ---------------------------------------------------------------- a line's body
+# One checklist bullet: the box character, the text, the issue number when the
+# text starts with one.
+BULLET = re.compile(r"\s*[-*] \[([ xX])\] +((?:#(\d+)\b)?.*)")
+FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})")
+
+
+class Bullet:
+    def __init__(self, at, ticked, number, text):
+        self.at, self.ticked, self.number, self.text = at, ticked, number, text
+
+
+def checklist(body):
+    """The bullets of a line's body, in order; `at` is the position of the box
+    character. A code block holds no bullets, as Gitea shows no boxes there."""
+    out, start, fence = [], 0, ""
+    for text in body.split("\n"):
+        f, m = FENCE.match(text), BULLET.match(text)
+        if fence:
+            if f and text.strip().startswith(fence) and not text.strip().strip(fence[0]):
+                fence = ""
+        elif f:
+            fence = f.group(1)
+        elif m:
+            out.append(Bullet(start + m.start(1), m.group(1) != " ", int(m.group(3)) if m.group(3) else None, m.group(2).strip()))
+        start += len(text) + 1
+    return out
+
+
+def with_boxes(body, want):
+    """The body with the boxes of the issues in `want` ({number: ticked}) set."""
+    for x in checklist(body):
+        if x.number in want and x.ticked != want[x.number]:
+            body = body[:x.at] + ("x" if want[x.number] else " ") + body[x.at + 1:]
+    return body
+
+
+def with_bullets(body, bullets):
+    """The body with bullets appended, in its own line ending, after a blank
+    line when the body does not end in a checklist."""
+    nl = "\r\n" if "\r\n" in body else "\n"
+    if body and not body.endswith("\n"):
+        body += nl
+    if body.strip() and not BULLET.match(body.rstrip().rsplit("\n", 1)[-1]) and not body.endswith(nl + nl):
+        body += nl
+    return body + "".join(x + nl for x in bullets)
+
+
 # ---------------------------------------------------------------- the model
+def label_names(issue):
+    return {l["name"] for l in issue.get("labels") or []}
+
+
+def board_of(issue):
+    """The board an issue has a card on, None when it has none."""
+    if issue["state"] != "open" or issue.get("pull_request"):
+        return None
+    names = label_names(issue)
+    return IMPROVEMENTS if LINE in names else BUGS if names & {HIGH, MEDIUM} else None
+
+
 class Board:
-    """Everything the verbs need, read once per invocation: the labels, every
-    board of the repository with its columns and cards, the open issues.
-    Writes go through `plan`, which prints under --dry-run."""
+    """Everything the verbs need, read once per invocation: the labels, the
+    two boards with their columns and cards, the open issues. Writes go
+    through `plan`, which prints under --dry-run."""
 
     def __init__(self, g, agent_user, dry_run=False, out=print):
         self.g, self.agent_user, self.dry_run, self.out = g, agent_user, dry_run, out
         self.planned = []
         self.labels = {l["name"]: l["id"] for l in self._repo_read(g.repo + "/labels")}
-        self.areas = sorted(n[len(AREA_PREFIX):] for n in self.labels if n.startswith(AREA_PREFIX))
-        # No area label yet: one board titled after the repository holds every issue.
-        self.pseudo = None if self.areas else g.repo_name
-        if self.pseudo:
-            self.areas = [self.pseudo]
-        self.boards = {}      # title -> project dict (with "columns": {title: column dict}); every board, not only areas
+        self.boards = {}      # title -> project dict (with "columns": {title: column dict}), the two boards only
         self.dup_boards = {}  # title -> count when > 1
-        self.cards = {}       # issue id -> (board title, column title): the one card the tool keeps
-        self.strays = []      # (issue, board title, column title): further cards of an issue, removed by reconcile
+        self.old_boards = []  # open per-area boards of earlier versions, closed by reconcile
+        self.cards = {t: {} for t in BOARDS}  # title -> {issue id: column title}, in the maintainer's order
         self.open = self._repo_read(g.repo + "/issues", {"state": "open", "type": "issues"})
         self.by_number = {i["number"]: i for i in self.open}
         self.by_id = {i["id"]: i for i in self.open}
+        self.lines = [i for i in self.open if LINE in label_names(i)]
         self._load_boards()
 
     # ---- reads
@@ -278,53 +376,99 @@ class Board:
 
     def _load_boards(self):
         # Measured on 28.2.0: the listing returns OPEN boards only, and the API
-        # adds an issue to a second board without complaint (201, two cards),
-        # so one card per issue is this tool's rule, not Gitea's: the card on
-        # the issue's area board wins, every other card is a stray.
-        projects = self._repo_read(self.g.repo + "/projects")
-        titles = {}
-        for p in projects:
-            titles.setdefault(p["title"], []).append(p)
-        for title, found in titles.items():
-            if len(found) > 1:
-                self.dup_boards[title] = len(found)
+        # adds an issue to a second board without complaint (201, two cards).
+        old_titles = {n[len(AREA_PREFIX):] for n in self.labels if n.startswith(AREA_PREFIX)} | {self.g.repo_name}
+        found = {}
+        for p in self._repo_read(self.g.repo + "/projects"):
+            if p["title"] in old_titles and OLD_BOARD_PHRASE in (p.get("description") or ""):
+                self.old_boards.append(p)
+            elif p["title"] in BOARDS:
+                found.setdefault(p["title"], []).append(p)
+        for title, same in found.items():
+            if len(same) > 1:
+                self.dup_boards[title] = len(same)
                 continue
-            p = found[0]
+            p = self.boards[title] = same[0]
             p["columns"] = {}
-            for c in paged(self.g.get, f"{self.g.repo}/projects/{p['id']}/columns"):
+            for c, issues in self._columns(p):
                 p["columns"][c["title"]] = c
-                for issue in paged(self.g.get, f"{self.g.repo}/projects/{p['id']}/columns/{c['id']}/issues"):
-                    self.by_id.setdefault(issue["id"], issue)
-                    here = (title, c["title"])
-                    cur = self.cards.get(issue["id"])
-                    if cur is None:
-                        self.cards[issue["id"]] = here
-                    elif cur[0] != self.area_of(self.by_id[issue["id"]]) and title == self.area_of(self.by_id[issue["id"]]):
-                        self.strays.append((self.by_id[issue["id"]],) + cur)
-                        self.cards[issue["id"]] = here
-                    else:
-                        self.strays.append((self.by_id[issue["id"]],) + here)
-            self.boards[title] = p
+                for i in issues:
+                    self.by_id.setdefault(i["id"], i)
+                    self.cards[title][i["id"]] = c["title"]
 
-    @staticmethod
-    def label_names(issue):
-        return {l["name"] for l in issue.get("labels") or []}
+    def _columns(self, project):
+        for c in paged(self.g.get, f"{self.g.repo}/projects/{project['id']}/columns"):
+            yield c, paged(self.g.get, f"{self.g.repo}/projects/{project['id']}/columns/{c['id']}/issues")
 
-    def area_of(self, issue):
-        if self.pseudo:
-            return self.pseudo
-        areas = [n[len(AREA_PREFIX):] for n in self.label_names(issue) if n.startswith(AREA_PREFIX)]
-        return areas[0] if len(areas) == 1 else None
+    def old_columns(self):
+        """{issue id: column title} on the old boards, in their order; an issue
+        with several cards counts where its area label puts it."""
+        out = {}
+        for p in self.old_boards:
+            for c, issues in self._columns(p):
+                for i in issues:
+                    if i["id"] not in out or AREA_PREFIX + p["title"] in label_names(i):
+                        out[i["id"]] = c["title"]
+        return out
 
-    def column_cards(self, area, column):
-        """Cards of one column in the board's (the maintainer's) order."""
-        b = self.boards.get(area)
-        if not b or column not in b["columns"]:
-            return []
-        c = b["columns"][column]
-        if is_new(b["id"]) or is_new(c["id"]):
-            return []  # a board or column the dry run would create has no cards yet
-        return paged(self.g.get, f"{self.g.repo}/projects/{b['id']}/columns/{c['id']}/issues")
+    def issue(self, number, must_be_open=False):
+        """An open issue from the index, else one read on demand (a closed
+        issue is only ever read one at a time, never listed whole)."""
+        i = self.by_number.get(number)
+        if i is None:
+            try:
+                i = self.g.get(f"{self.g.repo}/issues/{number}")
+            except ApiError as e:
+                if e.status == 404:
+                    raise NotAnIssue(f"#{number} is not an issue of this repository")
+                raise
+            if i.get("pull_request"):
+                raise NotAnIssue(f"#{number} is a pull request (pull requests are never cards)")
+            self.by_number[number] = i
+            self.by_id.setdefault(i["id"], i)
+        if must_be_open and i["state"] != "open":
+            raise RuntimeError(f"#{number} is closed")
+        return i
+
+    def bullet_issue(self, bullet):
+        """The issue of a line's bullet, None for a step or a wrong number."""
+        try:
+            return None if bullet.number is None else self.issue(bullet.number)
+        except NotAnIssue:
+            return None
+
+    def todo(self, line):
+        """The open issues of a line's unticked bullets."""
+        issues = [self.bullet_issue(x) for x in checklist(line["body"]) if not x.ticked]
+        return [i for i in issues if i and i["state"] == "open"]
+
+    def issues_of(self, card):
+        """The open issues a card stands for: its own and, for a line, those still to do."""
+        return [card] + (self.todo(card) if LINE in label_names(card) else [])
+
+    def line_of(self, number):
+        """The open line that holds #number, None when no line does."""
+        held = [l for l in self.lines if any(x.number == number for x in checklist(l["body"]))]
+        if len(held) > 1:
+            raise RuntimeError(f"#{number} is held by {len(held)} open lines ({', '.join('#%d' % l['number'] for l in held)}); "
+                               f"delete its bullet from all but one, then retry")
+        return held[0] if held else None
+
+    def cards_of(self, issue):
+        """The issues whose cards move with this one: itself when it has a
+        card, and the open line that holds it. Refuses before any write when
+        their boards cannot take a card."""
+        line = self.line_of(issue["number"])
+        out = ([issue] if board_of(issue) else []) + ([line] if line else [])
+        for i in out:
+            for column in COLUMNS:
+                self.column_id(board_of(i), column)
+        return out
+
+    def cards_in(self, board, column):
+        """The open issues with a card in one column, in the maintainer's order."""
+        issues = [self.by_id[iid] for iid, c in self.cards[board].items() if c == column]
+        return [i for i in issues if board_of(i) == board]
 
     def working_comment(self, number):
         """The branch of the CURRENT stint on #number: the agent's latest
@@ -341,6 +485,35 @@ class Board:
             elif body.startswith((STOPPED_PREFIX, LANDED_PREFIX, CLOSED_PREFIX)):
                 branch = None
         return branch
+
+    def running_branch(self, number):
+        """The branch of #number's current stint while its worktree or the
+        branch on the fork exists, else None."""
+        branch = self.working_comment(number)
+        if not branch:
+            return None
+        name = branch[len(BRANCH_PREFIX):] if branch.startswith(BRANCH_PREFIX) else branch
+        if os.path.isdir(f"{WORKTREES}/{name}"):
+            return branch
+        try:
+            self.g.get(f"{self.g.repo}/branches/{urllib.parse.quote(branch, safe='')}")
+        except ApiError as e:
+            if e.status == 404:
+                return None
+            raise
+        return branch
+
+    def running(self, card, but=None):
+        """A running branch among the card's issues, not counting issue `but`."""
+        for i in self.issues_of(card):
+            branch = self.running_branch(i["number"]) if i["number"] != but else None
+            if branch:
+                return branch
+        return None
+
+    def undecided(self, card):
+        """Whether one of the card's issues carries a decision label."""
+        return any(label_names(i) & set(DECIDE_LABELS) for i in self.issues_of(card))
 
     # ---- writes, all through plan()
     def plan(self, why, method, path, body=None):
@@ -359,302 +532,374 @@ class Board:
                           {"name": name, "color": "#" + colour, "description": description})
             self.labels[name] = f"{NEW}label {name}>" if self.dry_run else l["id"]
 
-    def ensure_board(self, area):
-        """Create the area's board and columns when missing; idempotent."""
-        if area in self.dup_boards:
-            raise RuntimeError(f"two boards are titled {area!r}; delete one, then retry")
-        b = self.boards.get(area)
+    def ensure_board(self, board):
+        """Create one of the two boards and its columns when missing; idempotent."""
+        b = self.boards.get(board)
         if not b:
-            what = ("Open issues of this repository" if area == self.pseudo
-                    else f"Open issues labelled {AREA_PREFIX}{area}")
-            b = self.plan(f"create board {area}", "post", f"{self.g.repo}/projects",
-                          {"title": area, "card_type": "text_only", "template_type": "none",
-                           "description": f"{what}, stacked by the maintainer; driven by rs-board"})
+            b = self.plan(f"create board {board}", "post", f"{self.g.repo}/projects",
+                          {"title": board, "card_type": "text_only", "template_type": "none", "description": BOARDS[board]})
             if self.dry_run:
-                b = {"id": f"{NEW}{area}>", "title": area}
+                b = {"id": f"{NEW}{board}>", "title": board}
             b["columns"] = {}
-            self.boards[area] = b
+            self.boards[board] = b
         for title in COLUMNS:
             if title not in b["columns"]:
-                c = self.plan(f"create column {area}/{title}", "post",
+                c = self.plan(f"create column {board}/{title}", "post",
                               f"{self.g.repo}/projects/{b['id']}/columns", {"title": title})
                 if self.dry_run:
-                    c = {"id": f"{NEW}{area}/{title}>", "title": title, "default": title == DEFAULT_COLUMN}
+                    c = {"id": f"{NEW}{board}/{title}>", "title": title, "default": title == DEFAULT_COLUMN}
                 b["columns"][title] = c
                 if title == DEFAULT_COLUMN:
-                    self.plan(f"set default column {area}/{title}", "post",
+                    self.plan(f"set default column {board}/{title}", "post",
                               f"{self.g.repo}/projects/{b['id']}/columns/{c['id']}/default")
         return b
 
-    def column_id(self, area, title):
-        b = self.boards.get(area)
-        if not b or title not in b["columns"]:
-            raise RuntimeError(f"board {area!r} has no column {title!r}; run `rs-board reconcile`")
+    def column_id(self, board, title):
+        if board in self.dup_boards:
+            raise RuntimeError(f"{self.dup_boards[board]} boards are titled {board!r}; delete all but one, then retry")
+        b = self.boards.get(board)
+        if not b:
+            raise RuntimeError(f"this repository has no board {board!r}; run `rs-board reconcile`")
+        if title not in b["columns"]:
+            raise RuntimeError(f"board {board!r} has no column {title!r}; run `rs-board reconcile`")
         return b["columns"][title]["id"]
 
-    def move(self, issue, column, why=""):
-        """Put the issue's card in `column` of its area's board (add when it
-        has none; remove from another board first — an issue is on at most
-        one board, so an area change is a removal plus an add)."""
-        area = self.area_of(issue)
-        if area is None:
-            n = len([x for x in self.label_names(issue) if x.startswith(AREA_PREFIX)])
-            raise RuntimeError(f"#{issue['number']} has {n} area labels; fix the labels first")
-        b = self.boards.get(area)
-        if b is None:
-            raise RuntimeError(f"no board for area {area!r}; run `rs-board reconcile`")
-        cur = self.cards.get(issue["id"])
-        label = why or f"#{issue['number']} -> {area}/{column}"
-        if cur and cur[0] != area:
-            old = self.boards[cur[0]]
-            self.plan(f"{label}: remove from {cur[0]}/{cur[1]}", "delete",
-                      f"{self.g.repo}/projects/{old['id']}/columns/{old['columns'][cur[1]]['id']}/issues/{issue['id']}")
-            del self.cards[issue["id"]]  # a refused add then leaves the index honest: no card
-            cur = None
-        cid = self.column_id(area, column)
+    def move(self, issue, column, why, top=False):
+        """Put the issue's card in `column` of its board (add it when it has
+        none): at the bottom, or above every other card with `top`."""
+        board = board_of(issue)
+        cid = self.column_id(board, column)
+        cur = self.cards[board].get(issue["id"])
+        project = f"{self.g.repo}/projects/{self.boards[board]['id']}"
+        label = f"{why}: #{issue['number']} -> {board}/{column}" + (" (top)" if top else "")
         if cur is None:
-            self.plan(f"{label}: add", "post", f"{self.g.repo}/projects/{b['id']}/columns/{cid}/issues/{issue['id']}")
-        elif cur[1] != column:
-            self.plan(f"{label}: move from {cur[1]}", "post",
-                      f"{self.g.repo}/projects/{b['id']}/issues/{issue['id']}/move", {"column_id": cid})
+            self.plan(f"{label}: add", "post", f"{project}/columns/{cid}/issues/{issue['id']}")
+        if top:
+            # Gitea orders cards by this number, lowest first, and shows equal
+            # ones newest issue first; it does not tell a card's number. Minus
+            # the clock is below every earlier one, so the last card put on
+            # top is first. Measured on 28.2.0.
+            self.plan(f"{label}: move", "post", f"{project}/issues/{issue['id']}/move", {"column_id": cid, "sorting": -time.time_ns()})
+        elif cur not in (None, column):
+            self.plan(f"{label}: move from {cur}", "post", f"{project}/issues/{issue['id']}/move", {"column_id": cid})
+        self.cards[board][issue["id"]] = column
+
+    def settle(self, card, why, but=None):
+        """A card to Now when it has a running branch, else to Decide while one
+        of its issues waits for a blocking answer, else to the top of Next."""
+        if self.running(card, but):
+            self.move(card, "Now", why)
+        elif any(BLOCKING in label_names(i) for i in self.issues_of(card)):
+            self.move(card, "Decide", why)
         else:
-            return
-        self.cards[issue["id"]] = (area, column)
+            self.move(card, "Next", why, top=True)
 
-    def remove(self, issue, why=""):
-        cur = self.cards.get(issue["id"])
-        if not cur:
-            return
-        self.remove_card(issue, cur, why or f"#{issue['number']}: remove card from {cur[0]}/{cur[1]}")
-        del self.cards[issue["id"]]
-
-    def remove_card(self, issue, where, why):
-        b = self.boards[where[0]]
-        self.plan(why, "delete", f"{self.g.repo}/projects/{b['id']}/columns/{b['columns'][where[1]]['id']}/issues/{issue['id']}")
+    def remove(self, issue, board, why):
+        column = self.cards[board][issue["id"]]
+        b = self.boards[board]
+        self.plan(f"{why}: remove card from {board}/{column}", "delete",
+                  f"{self.g.repo}/projects/{b['id']}/columns/{b['columns'][column]['id']}/issues/{issue['id']}")
+        del self.cards[board][issue["id"]]
 
     def set_label(self, issue, name, on):
         lid = self.labels.get(name)
         if lid is None:
             raise RuntimeError(f"label {name!r} does not exist on this repository; run `rs-board reconcile` "
                                f"(it creates the labels rs-board reads)")
-        if on and name not in self.label_names(issue):
+        if on and name not in label_names(issue):
             self.plan(f"#{issue['number']}: add label {name}", "post", f"{self.g.repo}/issues/{issue['number']}/labels", {"labels": [lid]})
-            issue.setdefault("labels", []).append({"id": lid, "name": name})
-        elif not on and name in self.label_names(issue):
+            issue["labels"] = (issue.get("labels") or []) + [{"id": lid, "name": name}]
+        elif not on and name in label_names(issue):
             self.plan(f"#{issue['number']}: drop label {name}", "delete", f"{self.g.repo}/issues/{issue['number']}/labels/{lid}")
             issue["labels"] = [l for l in issue["labels"] if l["name"] != name]
 
     def comment(self, issue, body):
         self.plan(f"#{issue['number']}: comment {body.splitlines()[0]!r}", "post", f"{self.g.repo}/issues/{issue['number']}/comments", {"body": body})
 
-    def issue(self, number, must_be_open=False):
-        """An open issue from the index, else one read on demand (a closed
-        issue is only ever read one at a time, never listed whole)."""
-        i = self.by_number.get(number)
-        if i is None:
+    def edit_line(self, line, why, change):
+        """Write `change(body)` as the line's body, unless that changes nothing.
+        The version read goes back with it: Gitea answers 409 and leaves the
+        body alone when someone edited the line since (measured on 28.2.0), so
+        read it again and retry once."""
+        path = f"{self.g.repo}/issues/{line['number']}"
+        for last in (False, True):
+            body = change(line["body"])
+            if body == line["body"]:
+                return
             try:
-                i = self.g.get(f"{self.g.repo}/issues/{number}")
+                new = self.plan(f"#{line['number']}: {why}", "patch", path, {"body": body, "content_version": line["content_version"]})
             except ApiError as e:
-                if e.status == 404:
-                    raise RuntimeError(f"#{number} is not an issue of this repository")
-                raise
-            if i.get("pull_request"):
-                raise RuntimeError(f"#{number} is a pull request (pull requests are never cards)")
-            self.by_number[number] = i
-            self.by_id.setdefault(i["id"], i)
-        if must_be_open and i["state"] != "open":
-            raise RuntimeError(f"#{number} is closed")
-        return i
+                if e.status != 409:
+                    raise
+                if last:
+                    raise RuntimeError(f"line #{line['number']} was edited by someone else twice while rs-board wrote to it, "
+                                       f"so this was not written: {why}; run the same command again")
+                line.update(self.g.get(path))
+                continue
+            line["body"] = body
+            if new:
+                line["content_version"] = new["content_version"]
+            return
 
 
 # ---------------------------------------------------------------- the verbs
-def verb_next(b, area=None):
+def startable(b, card, branch):
+    """What `start` would take on a card: (issue number, a note for the reader,
+    None), or (None, "", why there is nothing to start)."""
+    if BLOCKING in label_names(card):
+        return None, "", f"still carries {BLOCKING}; answer it first"
+    if LINE not in label_names(card):
+        return (None, "", f"runs on branch {branch}") if branch else (card["number"], "", None)
+    boxes = checklist(card["body"])
+    if all(x.ticked for x in boxes):
+        return None, "", "has no unticked bullet"
+    for x in boxes:
+        i = card if x.number is None else b.bullet_issue(x)
+        if x.ticked or not i or i["state"] != "open" or BLOCKING in label_names(i) or b.running_branch(i["number"]):
+            continue
+        return i["number"], f"  ({sum(y.ticked for y in boxes)} of {len(boxes)} ticked; first open: {x.text})", None
+    return None, "", f"has nothing to start: each unticked bullet is blocked by {BLOCKING}, already running, closed or not an issue"
+
+
+def verb_next(b, board=None):
     """Print what to work on; exit 0 with one pick, 2 with none or several."""
-    areas = [area] if area else [a for a in b.areas if a in b.boards]
-    if area and area not in b.boards:
-        raise RuntimeError(f"no board for area {area!r}")
-    dragged, tops, taken = [], [], []
-    for a in areas:
-        for i in b.column_cards(a, "Now"):
-            if i["state"] != "open" or i.get("pull_request"):
-                continue
-            branch = b.working_comment(i["number"])
-            (taken if branch else dragged).append((a, i, branch))
-        for i in b.column_cards(a, "Next"):
-            if i["state"] != "open" or i.get("pull_request"):
-                continue
-            if BLOCKING in b.label_names(i):
-                b.out(f"skipped: #{i['number']} [{a}] is in Next but still carries {BLOCKING}; answer it or run reconcile")
-                continue
-            tops.append((a, i))
-            break
-    for a, i, branch in taken:
-        b.out(f"in Now: #{i['number']} [{a}] {i['title']}  (branch {branch})")
+    dragged, tops = [], []
+    for t in [board] if board else BOARDS:
+        for column in ("Now", "Next"):
+            b.column_id(t, column)  # a missing board is a refusal, never "nothing to do"
+            for i in b.cards_in(t, column):
+                branch = b.running(i)
+                if column == "Now" and branch:
+                    b.out(f"in Now: #{i['number']} [{t}] {i['title']}  (branch {branch})")
+                    continue
+                number, note, nothing = startable(b, i, branch)
+                if nothing:
+                    b.out(f"skipped: #{i['number']} [{t}] is in {column} but {nothing}")
+                    continue
+                (dragged if column == "Now" else tops).append((t, i, number, note))
+                if column == "Next":
+                    break
+    show = lambda t, i, note: f"#{i['number']} [{t}] {i['title']}{note}"
     if dragged:
-        b.out("the maintainer dragged into Now (take the first):")
-        for a, i, _ in dragged:
-            b.out(f"  #{i['number']} [{a}] {i['title']}")
+        b.out("in Now with nothing running (take the first):")
+        for t, i, _, note in dragged:
+            b.out("  " + show(t, i, note))
         picks = dragged[:1]
     else:
-        tier = lambda i: 0 if PRIORITY in b.label_names(i) else 1
-        if tops:
-            best = min(tier(i) for _, i in tops)
-            picks = [(a, i, None) for a, i in tops if tier(i) == best]
-        else:
-            picks = []
+        tier = lambda i: 0 if PRIORITY in label_names(i) else 1
+        best = min((tier(i) for _, i, _, _ in tops), default=None)
+        picks = [x for x in tops if tier(x[1]) == best]
         if not picks:
-            b.out("nothing in Next" + (f" on {area}" if area else " on any board"))
-        elif len(picks) == 1 or area:
-            a, i, _ = picks[0]
-            b.out(f"next: #{i['number']} [{a}] {i['title']}" + ("  (priority:high)" if tier(i) == 0 else ""))
-            picks = picks[:1]
+            b.out("nothing to start in Next on " + (board or "either board"))
+        elif len(picks) == 1:
+            t, i, _, note = picks[0]
+            b.out("next: " + show(t, i, note) + ("  (priority:high)" if best == 0 else ""))
         else:
-            b.out("top of Next on several boards, same tier; ask the maintainer which:")
-            for a, i, _ in picks:
-                b.out(f"  #{i['number']} [{a}] {i['title']}")
+            b.out("top of Next on both boards, same tier; ask the maintainer which:")
+            for t, i, _, note in picks:
+                b.out("  " + show(t, i, note))
     if len(picks) == 1:
-        a, i, _ = picks[0]
-        b.out(f"start with: rs-board start {i['number']} --branch agent/<name>")
+        b.out(f"start with: rs-board start {picks[0][2]} --branch agent/<name>")
         return 0
     return 2
 
 
 def verb_start(b, number, branch):
     i = b.issue(number, must_be_open=True)
-    if BLOCKING in b.label_names(i):
+    if BLOCKING in label_names(i):
         raise RuntimeError(f"#{number} still carries {BLOCKING}; read the answer and run `rs-board answered {number}`, or ask the maintainer")
-    cur = b.cards.get(i["id"])
-    other = b.working_comment(number) if cur and cur[1] == "Now" else None
+    other = b.running_branch(number)
     if other and other != branch:
-        raise RuntimeError(f"#{number} is already in Now on branch {other}; pick another card or ask the maintainer")
-    b.move(i, "Now", f"start #{number}")
-    if other != branch:
+        raise RuntimeError(f"#{number} is already being worked on, on branch {other}; pick another issue or ask the maintainer")
+    for c in b.cards_of(i):
+        b.move(c, "Now", f"start #{number}")
+    if b.working_comment(number) != branch:
         b.comment(i, f"{WORKING_PREFIX}{branch}")
     return 0
 
 
 def verb_ask(b, number):
     i = b.issue(number, must_be_open=True)
-    if BLOCKING not in b.labels:  # the remedy before any write, not after the move
-        b.set_label(i, BLOCKING, True)
-    b.move(i, "Decide", f"ask #{number}")
+    cards = b.cards_of(i)
     b.set_label(i, BLOCKING, True)
+    for c in cards:
+        if LINE not in label_names(c) or not b.running(c):
+            b.move(c, "Decide", f"ask #{number}")
     return 0
 
 
 def verb_answered(b, number):
     i = b.issue(number, must_be_open=True)
-    b.move(i, "Now", f"answered #{number}")
+    cards = b.cards_of(i)
     b.set_label(i, BLOCKING, False)
+    for c in cards:
+        b.settle(c, f"answered #{number}")
     return 0
 
 
 def verb_stop(b, number, reason):
     i = b.issue(number, must_be_open=True)
-    b.move(i, "Next", f"stop #{number}")  # move first: a failed comment leaves a live branch on a Next card, which start does not refuse
+    cards = b.cards_of(i)
     b.comment(i, STOPPED_PREFIX + reason)
+    for c in cards:
+        b.settle(c, f"stop #{number}", but=number)
     return 0
 
 
 def verb_done(b, number, pr):
     i = b.issue(number)
+    b.cards_of(i)  # its refusals come before the first write
+    line = b.line_of(number)
     if i["state"] == "open":
         b.comment(i, f"{LANDED_PREFIX}{pr}." if pr else CLOSED_PREFIX)
         b.plan(f"#{number}: close", "patch", f"{b.g.repo}/issues/{number}", {"state": "closed"})
-    b.remove(i, f"done #{number}: remove card")
-    for s_issue, title, col in b.strays:
-        if s_issue["id"] == i["id"]:
-            b.remove_card(i, (title, col), f"done #{number}: remove its card on {title}/{col} too")
+    for board in BOARDS:
+        if i["id"] in b.cards[board]:
+            b.remove(i, board, f"done #{number}")
+    if line:
+        b.edit_line(line, f"tick #{number}", lambda body: with_boxes(body, {number: True}))
+        if b.cards[IMPROVEMENTS].get(line["id"]) == "Now" or b.running(line, but=number):
+            b.settle(line, f"done #{number}", but=number)
     return 0
 
 
-def verb_place(b, number, column):
-    """A placement the maintainer asked for in so many words: the one way a
-    script touches Now/Next/Backlog besides start/stop."""
+def verb_line(b, title, goal):
+    title, goal = title.strip(), goal.strip()
+    if not title or not goal:
+        raise RuntimeError("a line needs a title and a goal; pass both, the goal as one sentence")
+    if LINE not in b.labels:
+        raise RuntimeError(f"label {LINE!r} does not exist on this repository; run `rs-board reconcile` "
+                           f"(it creates the labels rs-board reads)")
+    b.column_id(IMPROVEMENTS, "Backlog")
+    i = b.plan(f"create line {title!r}", "post", f"{b.g.repo}/issues", {"title": title, "body": goal, "labels": [b.labels[LINE]]})
+    if b.dry_run:
+        i = {"id": f"{NEW}line>", "number": f"{NEW}line>", "state": "open", "labels": [{"name": LINE}]}
+    b.move(i, "Backlog", "new line")
+    b.out(f"line #{i['number']}")
+    return 0
+
+
+def verb_add(b, line_number, numbers, step):
+    line = b.issue(line_number)
+    if line["state"] != "open" or LINE not in label_names(line):
+        raise RuntimeError(f"#{line_number} is not an open line; the first number names the line "
+                           f"(`rs-board line \"<title>\" --goal \"<sentence>\"` makes one)")
+    if bool(numbers) == (step is not None):
+        raise RuntimeError("name the issues to add, or one step with --step, not both")
+    if step is not None:
+        step = step.strip()
+        if not step or len(step.splitlines()) > 1:
+            raise RuntimeError("a step is one line of text")
+        if re.match(r"#\d", step):
+            raise RuntimeError(f"this step starts with an issue number; add the issue itself: rs-board add {line_number} <N>")
+        bullets = [f"- [ ] {step}"]
+    else:
+        bullets = []
+        for n in dict.fromkeys(numbers):
+            i = b.issue(n)
+            if LINE in label_names(i):
+                raise RuntimeError(f"#{n} is a line itself; a line holds issues and steps, not lines")
+            holder = b.line_of(n)
+            if holder:
+                raise RuntimeError(f"#{n} is already in line #{holder['number']} ({holder['title']})")
+            # a line's text can reach GitHub, where the title of a sync-skip issue must not
+            title = "" if SYNC_SKIP in label_names(i) else f" — {i['title']}"
+            bullets.append(f"- [{' ' if i['state'] == 'open' else 'x'}] #{n}{title}")
+    b.edit_line(line, f"add {len(bullets)} bullets" if len(bullets) > 1 else f"add {bullets[0]!r}",
+                lambda body: with_bullets(body, bullets))
+    return 0
+
+
+def verb_place(b, number, column, top):
+    """A placement the maintainer asked for in so many words."""
     if column not in COLUMNS:
         raise RuntimeError(f"column {column!r} is not one of {COLUMNS}")
     i = b.issue(number, must_be_open=True)
-    b.move(i, column, f"place #{number}")
+    if not board_of(i):
+        line = b.line_of(number)
+        raise RuntimeError(f"#{number} has no card: only a line ({LINE}) and a bug of {HIGH} or {MEDIUM} have one"
+                           + (f"; it is in line #{line['number']}, whose card you can place" if line else ""))
+    b.move(i, column, f"place #{number}", top=top)
     return 0
 
 
 def verb_reconcile(b):
     reports = []
     b.ensure_labels()
-    for area in b.areas:
-        if area in b.dup_boards:
-            reports.append(f"area {area}: {b.dup_boards[area]} boards carry this title; delete the extra one (nothing done on this area)")
+    for board in BOARDS:
+        if board in b.dup_boards:
+            reports.append(f"{b.dup_boards[board]} boards are titled {board!r}; delete all but one (nothing done on them, nor on the area boards)")
             continue
-        b.ensure_board(area)
-        bd = b.boards.get(area)
-        if bd and any(is_new(c["id"]) for c in bd["columns"].values()):
-            reports.append(f"board {area}: columns planned above; order and default are checked once they exist")
-        elif bd:
-            extra = [t for t in bd["columns"] if t not in COLUMNS]
-            if extra:
-                reports.append(f"board {area}: unknown columns {extra} (left alone)")
-            order = [c["title"] for c in sorted(bd["columns"].values(), key=lambda c: c.get("sorting", 0))]
-            if [t for t in order if t in COLUMNS] != COLUMNS:
-                reports.append(f"board {area}: columns are ordered {order}, expected {COLUMNS} (left alone)")
-            default = [t for t, c in bd["columns"].items() if c.get("default")]
-            if default and default != [DEFAULT_COLUMN]:
-                reports.append(f"board {area}: default column is {default}, expected {DEFAULT_COLUMN} (left alone)")
-    # cards
+        columns = b.ensure_board(board)["columns"]
+        if any(is_new(c["id"]) for c in columns.values()):
+            reports.append(f"board {board}: columns planned above; order and default are checked once they exist")
+            continue
+        extra = [t for t in columns if t not in COLUMNS]
+        if extra:
+            reports.append(f"board {board}: unknown columns {extra} (left alone)")
+        order = [c["title"] for c in sorted(columns.values(), key=lambda c: c.get("sorting", 0))]
+        if [t for t in order if t in COLUMNS] != COLUMNS:
+            reports.append(f"board {board}: columns are ordered {order}, expected {COLUMNS} (left alone)")
+        default = [t for t, c in columns.items() if c.get("default")]
+        if default and default != [DEFAULT_COLUMN]:
+            reports.append(f"board {board}: default column is {default}, expected {DEFAULT_COLUMN} (left alone)")
+    # missing cards, then the old boards: closed last, so a run cut short can
+    # still read their columns the next time
+    old = b.old_columns()
+    rank = {iid: n for n, iid in enumerate(old)}
+    missing = [i for i in b.open if board_of(i) in b.boards and i["id"] not in b.cards[board_of(i)]]
+    for i in sorted(missing, key=lambda i: (HIGH not in label_names(i), rank.get(i["id"], len(rank)), i["number"])):
+        column = old.get(i["id"])
+        if column == "Now" and board_of(i) == BUGS and b.running(i):
+            pass  # work under way stays in Now
+        elif column not in ("Next", "Decide", "Backlog"):
+            column = "Decide" if b.undecided(i) else DEFAULT_COLUMN
+        b.move(i, column, "no card")
+    if not b.dup_boards:
+        for p in b.old_boards:
+            b.plan(f"close the area board {p['title']}", "patch", f"{b.g.repo}/projects/{p['id']}", {"state": "closed"})
+    # cards that do not belong
+    for board in BOARDS:
+        for i in [b.by_id[iid] for iid in b.cards[board]]:
+            if board_of(i) != board:
+                why = ("is a pull request" if i.get("pull_request") else "is closed" if i["state"] != "open"
+                       else f"belongs on {board_of(i)}" if board_of(i)
+                       else f"has no label {LINE}" if board == IMPROVEMENTS else f"has no label {HIGH} or {MEDIUM}")
+                b.remove(i, board, f"#{i['number']} {why}")
+    # boxes
+    holders = {}
+    for line in b.lines:
+        want = {}
+        for x in checklist(line["body"]):
+            if x.number is None:
+                continue
+            i = b.bullet_issue(x)
+            if i is None:
+                reports.append(f"line #{line['number']} names #{x.number}, which is not an issue")
+                continue
+            holders.setdefault(x.number, set()).add(line["number"])
+            if x.ticked != (i["state"] != "open"):
+                want[x.number] = not x.ticked
+        if want:
+            b.edit_line(line, ", ".join(f"{'tick' if t else 'untick'} #{n}" for n, t in want.items()),
+                        lambda body: with_boxes(body, want))
+        boxes = checklist(line["body"])
+        if boxes and all(x.ticked for x in boxes):
+            reports.append(f"line #{line['number']} has every box ticked; ask the maintainer whether to close it or what comes next")
+    # columns that no longer say the truth; last to first, so the cards keep their order on top of Next
+    for board in b.boards:
+        for i in reversed(b.cards_in(board, "Decide")):
+            if not b.undecided(i):
+                b.move(i, "Next", "no decision label left", top=True)
+        for i in reversed(b.cards_in(board, "Now")):
+            b.settle(i, "no running branch")  # moves nothing while a branch runs
+    for n, lines in holders.items():
+        if len(lines) > 1:
+            reports.append(f"#{n} is held by {len(lines)} open lines ({', '.join('#%d' % l for l in sorted(lines))}); delete its bullet from all but one")
     for i in b.open:
-        area = b.area_of(i)
-        if area is None:
-            n = len([x for x in b.label_names(i) if x.startswith(AREA_PREFIX)])
-            where = f"; its card stays on {b.cards[i['id']][0]}" if i["id"] in b.cards else "; no card placed"
-            reports.append(f"#{i['number']} carries {n} area labels (needs exactly one){where}")
-            continue
-        if area in b.dup_boards or area not in b.boards:
-            continue
-        cur = b.cards.get(i["id"])
-        decision = [l for l in DECIDE_LABELS if l in b.label_names(i)]
-        if cur is None:
-            col = "Decide" if decision else DEFAULT_COLUMN
-            b.move(i, col, f"#{i['number']} has no card -> {area}/{col}")
-        elif cur[0] != area:
-            col = "Decide" if decision and cur[1] == DEFAULT_COLUMN else cur[1] if cur[1] in COLUMNS else DEFAULT_COLUMN
-            b.move(i, col, f"#{i['number']} area changed -> {area}/{col}")
-        elif decision and cur[1] == DEFAULT_COLUMN:
-            b.move(i, "Decide", f"#{i['number']} carries {'+'.join(decision)} in Inbox")
-        elif decision and cur[1] != "Decide":
-            for l in decision:
-                b.set_label(i, l, False)
-            reports.append(f"#{i['number']} carried {'+'.join(decision)} but sits in {cur[1]} by the maintainer's hand: label dropped, the column wins")
-    for i, title, col in b.strays:
-        if i["state"] != "open" or i.get("pull_request"):
-            b.remove_card(i, (title, col), f"#{i['number']} is {'a pull request' if i.get('pull_request') else 'closed'}: remove its card on {title}/{col} too")
-        elif b.area_of(i) is None:  # which card is right is the maintainer's call: the labels decide at the next pass
-            reports.append(f"#{i['number']} also has a card on {title}/{col}; fix the labels first, then reconcile keeps one")
-        else:
-            b.remove_card(i, (title, col), f"#{i['number']} also had a card on {title}/{col}: remove it, one card per issue")
-    for iid in list(b.cards):
-        i = b.by_id.get(iid)
-        if i is None:
-            continue
-        if i["state"] != "open":
-            b.remove(i, f"#{i['number']} is closed: remove card")
-        elif i.get("pull_request"):
-            b.remove(i, f"#{i['number']} is a pull request: remove card")
-    for title, n in b.dup_boards.items():
-        if title not in b.areas:
-            reports.append(f"{n} boards are titled {title!r}; their cards are invisible to rs-board until one is deleted")
-    for title in b.boards:
-        if title in b.areas:
-            continue
-        n = sum(1 for t, _ in b.cards.values() if t == title)
-        if n:  # a maintainer's own board is silent while it holds no issue card
-            reports.append(f"board {title!r} is not an area board and holds {n} cards; its cards move to their area boards as they get an area label")
-        elif title == b.g.repo_name:  # the tool's own leftover from before the first area label
-            reports.append(f"board {title!r} is not an area board and holds 0 cards; delete it when you like")
-    for a in b.areas:
-        if a not in b.boards:
-            continue
-        for i in b.column_cards(a, "Now"):
-            if i["state"] == "open" and not i.get("pull_request") and not b.working_comment(i["number"]):
-                reports.append(f"#{i['number']} [{a}] is in Now by the maintainer's hand: the next idle session takes it")
+        n = len([x for x in label_names(i) if x.startswith(SEVERITY_PREFIX)])
+        if n != 1 and re.match(r"B\d+\s", i["title"]):
+            reports.append(f"#{i['number']} {i['title']}: carries {n} {SEVERITY_PREFIX}* labels, a bug needs exactly one")
     b.out(f"planned writes: {len(b.planned)}" + (" (dry run, nothing written)" if b.dry_run else ""))
     for r in reports:
         b.out("report: " + r)
@@ -665,13 +910,15 @@ def main(argv=None, gitea=None, agent_user=None, out=print):
     ap = argparse.ArgumentParser(prog="rs-board", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="print the planned writes, make none")
     sub = ap.add_subparsers(dest="verb", required=True)
-    p = sub.add_parser("next"); p.add_argument("--area")
+    p = sub.add_parser("next"); p.add_argument("--board", choices=[t.lower() for t in BOARDS])
     p = sub.add_parser("start"); p.add_argument("number", type=int); p.add_argument("--branch", required=True)
     p = sub.add_parser("ask"); p.add_argument("number", type=int)
     p = sub.add_parser("answered"); p.add_argument("number", type=int)
     p = sub.add_parser("stop"); p.add_argument("number", type=int); p.add_argument("--reason", default="see the comment above")
     p = sub.add_parser("done"); p.add_argument("number", type=int); p.add_argument("--pr", type=int)
-    p = sub.add_parser("place"); p.add_argument("number", type=int); p.add_argument("--column", required=True)
+    p = sub.add_parser("line"); p.add_argument("title"); p.add_argument("--goal", required=True)
+    p = sub.add_parser("add"); p.add_argument("line", type=int); p.add_argument("number", type=int, nargs="*"); p.add_argument("--step")
+    p = sub.add_parser("place"); p.add_argument("number", type=int); p.add_argument("--column", required=True); p.add_argument("--top", action="store_true")
     sub.add_parser("reconcile")
     a = ap.parse_args(argv)
     if gitea is None:
@@ -680,7 +927,7 @@ def main(argv=None, gitea=None, agent_user=None, out=print):
     check_version(gitea)
     b = Board(gitea, agent_user, dry_run=a.dry_run, out=out)
     if a.verb == "next":
-        return verb_next(b, a.area)
+        return verb_next(b, a.board and a.board.capitalize())
     if a.verb == "start":
         return verb_start(b, a.number, a.branch)
     if a.verb == "ask":
@@ -691,8 +938,12 @@ def main(argv=None, gitea=None, agent_user=None, out=print):
         return verb_stop(b, a.number, a.reason)
     if a.verb == "done":
         return verb_done(b, a.number, a.pr)
+    if a.verb == "line":
+        return verb_line(b, a.title, a.goal)
+    if a.verb == "add":
+        return verb_add(b, a.line, a.number, a.step)
     if a.verb == "place":
-        return verb_place(b, a.number, a.column)
+        return verb_place(b, a.number, a.column, a.top)
     return verb_reconcile(b)
 
 

@@ -219,7 +219,7 @@ REVIEW_COMMITS_PAGE_SIZE = 50
 # Repo FEATURES (gitea "units") on the two dev-lane repo kinds. Gitea's built-in
 # DefaultForkRepoUnits is code+pulls ONLY, so a fresh fork ships with NO issue
 # tracker — but the fork IS the human<->agent channel: the agent files its
-# plans and bug records there as issues, rs-board drives the area boards over
+# plans and bug records there as issues, rs-board drives the two boards over
 # them, and rs-sync mirrors them; without the issues unit the fork has no
 # tracker to file into (the issue list route still answers, with PRs only). The MIRROR is a read-only
 # upstream nobody watches, and gitea's DefaultMirrorRepoUnits DOES include
