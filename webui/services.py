@@ -170,6 +170,118 @@ def set_cookie_blocked(value: str, keep_gitea: bool) -> bool:
     pair = value.split(";", 1)[0].strip().lstrip("=").strip()
     return _signin_cookie(pair.split("=", 1)[0].strip(), keep_gitea)
 
+
+# Owner-tagged app cookies (B282). Every tab is a port of one host name and the
+# browser keeps one jar per host name, so a cookie one project's app sets
+# travels to every other project's tabs (and to the shared Gitea's and
+# Aldine's). A cookie page scripts cannot read (HttpOnly, the usual sign-in) is
+# therefore stored under a tagged name, `<prefix><webui port>.<owner>.<name>`,
+# and goes upstream under its original name only on its owner's tabs. The owner
+# is a project name or a shared-service sentinel (`-gitea-`, `-aldine-`); the
+# webui's published port keeps two webuis on one host name apart, as B73's
+# names do. `.` separates the parts: a legal cookie-name character that project
+# names (`^[a-zA-Z0-9_-]+$`) and the sentinels cannot hold, so the owner ends at
+# the first `.` after the port and the rest is the original name, whatever it
+# holds. The prefix differs from the webui's own sign-in names (rs_session_…,
+# rs_broker_…), so the sign-in filters above never confuse the two. Cookies
+# scripts can read are left as they are: any tab's script reads them from the
+# shared jar anyway, and renaming them would break apps that read their own.
+APP_COOKIE_PREFIX = "rs_app."
+APP_COOKIE_SEP = "."
+# Name prefixes the browser enforces rules for (Secure, Path, no Domain): kept in
+# FRONT of a tagged name, in the app's own spelling, so the rules still hold.
+# Matched case-insensitively, as current browsers match them.
+COOKIE_NAME_PREFIXES = ("__Host-", "__Secure-")
+
+
+def _name_lead(name: str) -> tuple[str, str]:
+    """``name`` split into its browser-enforced prefix (or "") and the rest."""
+    for p in COOKIE_NAME_PREFIXES:
+        if name[:len(p)].lower() == p.lower():
+            return name[:len(p)], name[len(p):]
+    return "", name
+
+
+def app_cookie_name(webui_port: int, owner: str, name: str) -> str:
+    """The name under which the browser keeps ``owner``'s cookie ``name`` for the
+    webui published on ``webui_port``."""
+    lead, rest = _name_lead(name)
+    return (f"{lead}{APP_COOKIE_PREFIX}{int(webui_port)}{APP_COOKIE_SEP}"
+            f"{owner}{APP_COOKIE_SEP}{rest}")
+
+
+def is_app_cookie(name: str) -> bool:
+    """Whether ``name`` is a tagged name, of any owner and any webui port."""
+    return _name_lead(name)[1].startswith(APP_COOKIE_PREFIX)
+
+
+def app_cookie_original(name: str, webui_port: int, owner: str) -> str | None:
+    """The original name when ``name`` is ``owner``'s tagged cookie on this
+    webui's port; None for any other name, another owner's or port's tag, an
+    empty owner (a lane without one) and a tag with no name left."""
+    lead, rest = _name_lead(name)
+    own = f"{APP_COOKIE_PREFIX}{int(webui_port)}{APP_COOKIE_SEP}{owner}{APP_COOKIE_SEP}"
+    if not owner or not rest.startswith(own) or len(rest) == len(own):
+        return None
+    return lead + rest[len(own):]
+
+
+def owner_cookie_header(value: str, webui_port: int,
+                        owner: str) -> tuple[str | None, frozenset[str]]:
+    """A request's Cookie value for ``owner``'s upstream, and the original names
+    of the owner's tagged cookies it carried. The owner's tagged cookies go
+    under their original names; every other tagged cookie (another owner's,
+    another webui port's, or any when ``owner`` is empty) is dropped; an
+    untagged cookie named like one of the owner's restored ones is dropped (the
+    copy the app set before tagging); the rest pass, all in their order. None
+    when nothing is left. The sign-in strip (strip_cookie_header) still runs on
+    the result. Split on ``;`` by hand: a cookie parser would merge quoted
+    spans and hide a name."""
+    parts: list[tuple[str, str, bool]] = []
+    own: set[str] = set()
+    for part in value.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        name, eq, val = part.partition("=")
+        name = name.strip()
+        if not is_app_cookie(name):
+            parts.append((name, part, False))
+            continue
+        orig = app_cookie_original(name, webui_port, owner)
+        if orig is None:
+            continue
+        own.add(orig)
+        parts.append((orig, f"{orig}{eq}{val}", True))
+    kept = [p for n, p, restored in parts if restored or n not in own]
+    return "; ".join(kept) or None, frozenset(own)
+
+
+def owner_set_cookie(value: str, webui_port: int, owner: str,
+                     own_names: frozenset[str]) -> str | None:
+    """A response's Set-Cookie value as the browser gets it from ``owner``'s
+    tab, or None to drop it. Run after set_cookie_blocked. A cookie that sets a
+    tagged name is dropped (an app could otherwise overwrite or delete another
+    owner's cookie). The cookie gets ``owner``'s tag when it carries HttpOnly
+    (attribute names compare case-insensitively) or when the request carried
+    the owner's tagged cookie of that name (``own_names``, from
+    owner_cookie_header: a bare logout ``name=; Max-Age=0`` then deletes it).
+    Its attributes pass unchanged. Every other cookie, and every cookie when
+    ``owner`` is empty, passes as it is. A leading ``=`` is skipped, as in
+    set_cookie_blocked: the browser sends ``=name=x`` back as ``name=x``."""
+    pair, semi, attrs = value.partition(";")
+    name, eq, val = pair.strip().lstrip("=").strip().partition("=")
+    name = name.strip()
+    if is_app_cookie(name):
+        return None
+    if not owner or not eq or not name:
+        return value
+    httponly = any(a.split("=", 1)[0].strip().lower() == "httponly"
+                   for a in attrs.split(";"))
+    if not httponly and name not in own_names:
+        return value
+    return f"{app_cookie_name(webui_port, owner, name)}={val}{semi}{attrs}"
+
 # Each entry's `command` is what the SSH-kind service runs after auth — the
 # byobu invocation lands the user in /workspace, the supervisor's project root.
 # `default_port` is the in-container port the webui reaches via container DNS

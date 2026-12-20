@@ -6332,11 +6332,16 @@ async def _proxy_http(request: web.Request, upstream_url: str,
                       connect_timeout: float | None = None,
                       unreachable=None) -> web.StreamResponse:
     """HTTP pass-through. Streams body both directions; preserves status and
-    headers, minus hop-by-hop ones. The browser's Cookie goes upstream without
-    the webui's sign-in cookies and the shared Gitea's (kept on the Gitea
-    origin only, services.strip_cookie_header); a Set-Cookie for one of those
-    names and any Clear-Site-Data are dropped from the response, every other
-    Set-Cookie passes.
+    headers, minus hop-by-hop ones. The browser's Cookie goes upstream with
+    `project`'s owner-tagged cookies under their original names and every
+    other owner's dropped (services.owner_cookie_header), then without the
+    webui's sign-in cookies and the shared Gitea's (kept on the Gitea origin
+    only, services.strip_cookie_header); a Set-Cookie for one of those names,
+    one that sets any tagged name, and any Clear-Site-Data are dropped from the
+    response, an HttpOnly Set-Cookie (or one of a name the request carried
+    under `project`'s tag) gets `project`'s tag (services.owner_set_cookie), every
+    other Set-Cookie passes. A lane with no `project` (the Research tab's)
+    tags nothing and passes no tagged cookie.
     `forward` (exported-port tabs only — see origin_proxy_handler) REPLACES
     those request headers upstream; None replaces none.
     `project`/`frame_origin`: the origin's sentinel or project and the webui
@@ -6353,8 +6358,12 @@ async def _proxy_http(request: web.Request, upstream_url: str,
     # cookie, and must not get one back).
     keep_gitea = project == GITEA_ORIGIN_KEY
     cookies = headers_in.popall("Cookie", [])
+    own_names: frozenset[str] = frozenset()
     if cookies:
-        kept = services.strip_cookie_header("; ".join(cookies), keep_gitea)
+        mine, own_names = services.owner_cookie_header(
+            "; ".join(cookies), PUBLISHED_PORT, project)
+        kept = (services.strip_cookie_header(mine, keep_gitea)
+                if mine is not None else None)
         if kept is not None:
             headers_in["Cookie"] = kept
     for k, v in (forward or {}).items():
@@ -6406,10 +6415,19 @@ async def _proxy_http(request: web.Request, upstream_url: str,
             try:
                 passed = _filter_headers(upstream_resp.headers, RESPONSE_DROP_HEADERS)
                 # Rebuilt pair by pair: several allowed Set-Cookie all survive.
-                passed = CIMultiDict(
-                    [(k, v) for k, v in passed.items()
-                     if k.lower() != "set-cookie"
-                     or not services.set_cookie_blocked(v, keep_gitea)])
+                # The sign-in block runs first, on the untagged name; then the
+                # owner's tag (services.owner_set_cookie, None = dropped).
+                rebuilt = []
+                for k, v in passed.items():
+                    if k.lower() == "set-cookie":
+                        if services.set_cookie_blocked(v, keep_gitea):
+                            continue
+                        v = services.owner_set_cookie(v, PUBLISHED_PORT,
+                                                      project, own_names)
+                        if v is None:
+                            continue
+                    rebuilt.append((k, v))
+                passed = CIMultiDict(rebuilt)
                 headers_out = _aldine_frame_ancestors(project, passed, frame_origin)
                 response = web.StreamResponse(
                     status=upstream_resp.status,
