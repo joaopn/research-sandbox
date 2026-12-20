@@ -11843,8 +11843,12 @@ function searchVpnSection(view, vpn, vpnErr, flash) {
         remove.onclick = () => mcpConfirmDialog(view, {
             title: "Remove the exit " + name,
             text: "The exit " + name + "'s configuration, its keys included, is deleted "
-                + "from this machine and its tunnel is closed. When no exit is left, the "
-                + "MCP server search-vpn leaves the MCP server list until one is stored again.",
+                + "from this machine and its tunnel is closed."
+                + (exits.length === 1
+                    ? " It is the only exit, so every project and box is disconnected from "
+                      + "the MCP server search-vpn. Adding an exit again does not reconnect "
+                      + "them: each is switched on again under Services → MCP."
+                    : ""),
             confirmLabel: "Remove",
             path: "/broker/search/vpn-clear",
             payload: { name },
