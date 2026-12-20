@@ -51,7 +51,8 @@ TLS_DIR = Path(os.environ.get("WEBUI_TLS_DIR", "/app/tls"))
 # network's subnet (WEBUI_LISTEN_SUBNET, passed by `research webui start`) via
 # services.listen_address, so every listener binds the webui's rs-sandbox
 # address and nothing else — a connection from a project network is refused at
-# the socket (B156). There is deliberately no wildcard default.
+# the socket (B156). There is deliberately no wildcard default. A project that
+# routes to that address anyway is refused by _from_project (B281).
 # Listen port is fixed to match the Dockerfile's EXPOSE; the host-side
 # WEBUI_PORT changes the host:container mapping in docker-compose, never the
 # in-container listen port.
@@ -6644,15 +6645,66 @@ async def _pt_pump(reader: asyncio.StreamReader,
             pass
 
 
+# Callers from inside a project are refused on every port (B281). The webui is
+# attached to every project network (it reaches the supervisors there) but
+# listens only on its router-network address and loopback; a project whose
+# root can add a route still reaches that address through its own network,
+# because Linux accepts a packet for any of its addresses on any interface.
+# The browser's cookies leak to a pass-through program, so such a caller could
+# replay the operator's sign-ins. The operator's traffic always arrives over
+# the router network (from docker's proxy, or with its real address), so the
+# kernel answers it from the listen address; a project's traffic is answered
+# from the webui's address on that project's network. The text reaches a
+# browser only from inside a project; it names no command.
+PROJECT_CALLER_REFUSED_TEXT = "Not available from inside a project."
+
+
+def _from_project(peer: str | None, listen_host: str) -> bool:
+    """True when the connection from `peer` must be refused: the kernel would
+    answer it from an address that is neither the listen address nor loopback,
+    i.e. the peer sits on another network the webui is attached to (a project
+    network, the Research viewer's). A failed lookup (no route, no peer) and
+    any non-IPv4 peer (the webui has no IPv6 listener) count as refused."""
+    try:
+        if ipaddress.ip_address(peer).version != 4:
+            return True
+        # A UDP connect sends nothing: it only picks the route and the source
+        # address, the lookup services.listen_address makes too.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((peer, services.LISTEN_PROBE_PORT))
+            src = s.getsockname()[0]
+    except (OSError, ValueError):
+        return True
+    return not (src == listen_host or ipaddress.ip_address(src).is_loopback)
+
+
+def _project_caller_guard(listen_host: str):
+    """The middleware of the main app and of the origin app: a request from
+    inside a project gets a 403 before any handler, websockets included."""
+    @web.middleware
+    async def guard(request: web.Request, handler):
+        peer = request.transport.get_extra_info("peername") if request.transport else None
+        if _from_project(peer[0] if peer else None, listen_host):
+            return web.Response(status=403, text=PROJECT_CALLER_REFUSED_TEXT)
+        return await handler(request)
+    return guard
+
+
 async def passthrough_conn_handler(reader: asyncio.StreamReader,
-                                   writer: asyncio.StreamWriter) -> None:
+                                   writer: asyncio.StreamWriter,
+                                   listen_host: str) -> None:
     """Raw-TCP pass-through (STAGE_PASSTHROUGH_PORTS): forward the connection
     UNTOUCHED to the claiming project's container at the mapped project-side
     port. Deliberately NO cookie/session gate (raw TLS cannot carry one — the
     claim dialog warns that the app's own auth is the only lock), no origin
     check (this is not HTTP), and no payload logging. The arrival port is the
     ONLY routing key; the claim table is re-read per connection (uncached), and
-    an unclaimed or ambiguous port closes with ZERO bytes written."""
+    an unclaimed or ambiguous port, or a caller from inside a project (B281),
+    closes with ZERO bytes written."""
+    peer = writer.get_extra_info("peername")
+    if _from_project(peer[0] if peer else None, listen_host):
+        writer.close()
+        return
     sock = writer.get_extra_info("sockname")
     arrival = int(sock[1]) if sock else 0
     claim = _passthrough_claim_for(arrival)
@@ -7083,7 +7135,9 @@ def main() -> None:
     # user behind self-signed TLS on a user-chosen bind, so the DoS posture
     # the cap was protecting against doesn't apply. Upstream services
     # (code-server, future jupyter) impose their own bounds.
-    app = web.Application(client_max_size=0)
+    # Every listener refuses a caller from inside a project (B281).
+    app = web.Application(client_max_size=0,
+                          middlewares=[_project_caller_guard(listen_host)])
     app.router.add_get("/", index_handler)
     for path in APP_FILES:
         app.router.add_get(path, app_file_handler)
@@ -7303,7 +7357,8 @@ def main() -> None:
     # ALSO be built with client_max_size=0 — the editor-save traffic the
     # root app's cap-disable exists for is exactly what moves here; a
     # default-constructed app would 413 any save over 1 MiB.
-    origin_app = web.Application(client_max_size=0)
+    origin_app = web.Application(client_max_size=0,
+                                 middlewares=[_project_caller_guard(listen_host)])
     origin_app.router.add_route("*", "/{tail:.*}", origin_proxy_handler)
 
     _origin_table_load()
@@ -7358,7 +7413,8 @@ def main() -> None:
         pt_servers = []
         for p in range(PASSTHROUGH_PORT_LO, PASSTHROUGH_PORT_HI + 1):
             pt_servers.append(await asyncio.start_server(
-                passthrough_conn_handler, listen_host, p))
+                lambda r, w: passthrough_conn_handler(r, w, listen_host),
+                listen_host, p))
         log.info(
             f"Research Sandbox webui listening on "
             f"https://{listen_host}:{LISTEN_PORT} (and loopback) "

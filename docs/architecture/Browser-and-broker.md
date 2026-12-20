@@ -84,7 +84,9 @@ An open project shows its tabs in the top strip. Each web surface inside a proje
 | `<name> (GIT)` | That agent's fork in the shared Gitea | HTTP relay on the Gitea origin |
 | Aldine | The shared [Aldine](Aldine.md) LaTeX editor, when a consumer of the project is wired to it | HTTP relay on the Aldine origin |
 
-A pass-through port is forwarded below the webui sign-in, so the app's own login is the only check on it. What a project can reach on the way out is in [Networking and egress](Networking-and-egress.md).
+A pass-through port is forwarded below the webui sign-in, so the app's own login is the only check on it. The browser sends every cookie of the RS host to every port, so a program behind a pass-through port can receive the operator's sign-in cookies.
+
+**The web interface answers nothing from inside a project.** It is attached to every project's network but listens only on its address in the router network and on loopback. A project whose root changes its own routes could still reach that address over its own network, so every port (the login page, the origin ports, the pass-through ports) also checks each connection: it is served only when the web interface would answer it from its router-network address or from loopback, which is where the operator's browser arrives, whatever address the operator uses. Any other caller gets a 403 with no sign-in looked at, and a pass-through port closes the connection without a byte. What a project can reach on the way out is in [Networking and egress](Networking-and-egress.md).
 
 ## Activity and alerts
 
@@ -262,5 +264,7 @@ The browser names these commands only where they apply: when the broker is unrea
 **A session with a background command running has not handed back either.** Claude Code also wakes a session when a command or monitor it left running in the background ends, so such a session counts as working and raises no notice until that later turn ends. A command that never ends, such as a dev server, keeps its session green and silent until it stops. A turn that ends in an API error always counts as a hand-back, and a command stopped from Claude Code's task list leaves the session green until its next turn.
 
 **Each web surface gets its own origin.** Browser storage is separate per origin, so each editor and app has its own port and keeps its own state. The cost is a range of host ports held open while the webui runs.
+
+**The web interface refuses every connection from inside a project.** A sign-in cookie can reach a program inside a project, because the browser sends the host's cookies to every port, pass-through ports included, and only a separate host name per tab would stop that. So the cookie is made useless there instead: the web interface serves only callers it would answer over the router network or loopback. Nothing inside a project uses the web interface. The cost is that a web interface reached through the internet (a public address and a project with open egress) arrives like the operator's browser and is not covered.
 
 **A tab takes changes only from its own page.** One sign-in covers every tab of a project, so the sign-in alone does not say which page sent a request. The webui therefore passes a WebSocket, or any request that is not a plain read (GET, HEAD, OPTIONS), on to a tab only when the browser says it came from that tab's own address; anything else gets a 403. Two tabs of the same project are separate in this too. The cost: an app split over two app tabs cannot have one tab's page open a live connection or send a form to the other. Serve both parts on one port, or use pass-through tabs, which the webui relays untouched.
