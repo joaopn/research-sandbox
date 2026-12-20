@@ -832,6 +832,14 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     box-shadow: 0 -2px 0 var(--fg-accent) inset;
 }
 .service-tabs .host-tab:hover:not(.active) { background: var(--border); }
+/* What belongs to the whole page, after its tabs (Services: Backup). */
+.service-tabs .host-strip-action {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    white-space: nowrap;
+}
 /* A rule between two groups of a page's tabs (Services: the Gitea-backed
    tabs, then MCP and Aldine). A plain element, never .host-tab or .tab, so
    nothing that walks the tabs counts it. Shaped like .tab-group-divider, a
@@ -2421,7 +2429,7 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
 .dev-repo-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .dev-repo-name { font-weight: 600; }
 .dev-repo-meta { color: var(--fg-muted); font-size: 12px; flex: 1; }
-/* The host path of the resident backup. Monospace because it is a path the
+/* The host path of a kept backup. Monospace because it is a path the
    operator will select and copy, and `overflow-wrap: anywhere` because an
    absolute path under a long home directory has no break opportunities of its
    own — without it the card forces a horizontal scroll at phone width, where

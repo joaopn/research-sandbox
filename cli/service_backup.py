@@ -312,7 +312,6 @@ def _lock() -> Iterator[None]:
         except BlockingIOError:
             raise ValidationError("another backup or restore of the services is running; "
                                   "try again when it finishes") from None
-        _drop_leftovers()
         yield
     finally:
         os.close(fd)
@@ -501,8 +500,7 @@ def _require_room(volumes_kib: int, file_kib: int) -> None:
 @dataclass(frozen=True)
 class ServiceBackupRequest:
     """Back up every service into the one encrypted file. ``passphrase`` is a
-    secret of its own, checked as the Gitea export's is: a lost one cannot be
-    recovered."""
+    secret of its own: a lost one cannot be recovered."""
     passphrase: str = field(repr=False)
 
     @classmethod
@@ -643,7 +641,8 @@ def _copy_others(service: str, volumes: dict[str, str], progress) -> None:
 
 
 def _take_backup(services: tuple, passphrase: str, dest: Path, progress, *,
-                 gitea_lock: Any, safety: bool = False) -> ServiceBackupResult:
+                 gitea_lock: Any, gitea_done: Callable[[], Any] = lambda: None,
+                 safety: bool = False) -> ServiceBackupResult:
     """Copy the services and write the one encrypted file to `dest`, which gets
     its name only after it was decrypted to the end. Everything that can refuse
     runs before the first service is stopped. `safety`: the copy a restore takes
@@ -687,6 +686,7 @@ def _take_backup(services: tuple, passphrase: str, dest: Path, progress, *,
         if restarted:
             # Its address on the projects' networks can have changed.
             rscore._wire_after_gitea_moved(progress)
+        gitea_done()
         for service in services:
             if service != "gitea":
                 _copy_others(service, volumes[service], progress)
@@ -706,14 +706,52 @@ def _take_backup(services: tuple, passphrase: str, dest: Path, progress, *,
         services={s: v["version"] for s, v in manifest["services"].items()})
 
 
-def backup(req: ServiceBackupRequest, progress=None) -> ServiceBackupResult:
+def backup(req: ServiceBackupRequest, progress=None, *,
+           gitea_done: Callable[[], Any] = lambda: None) -> ServiceBackupResult:
     """Back up every service into the one resident file. Each service is down
-    only while its own data is copied; the file is encrypted from the copies."""
+    only while its own data is copied; the file is encrypted from the copies.
+    `gitea_done` is called once Gitea's data is copied and the projects are
+    connected to it again."""
     progress = progress or rscore._NULL_PROGRESS
     with _worded(), _lock():
+        _drop_leftovers()
         progress.step("wait", "waiting for other Gitea work to finish")
         return _take_backup(SERVICES, req.passphrase, BACKUP_DIR / BACKUP_NAME, progress,
-                            gitea_lock=rscore._gitea_lock(exclusive=True, blocking=True))
+                            gitea_lock=rscore._gitea_lock(exclusive=True, blocking=True),
+                            gitea_done=gitea_done)
+
+
+def _file_facts(path: Path) -> dict:
+    """A kept file's path on the host, size and date; the path also when there
+    is no such file."""
+    try:
+        st = path.stat()
+    except OSError:
+        return {"present": False, "path": str(path), "size": 0, "created_at": ""}
+    return {"present": True, "path": str(path), "size": st.st_size,
+            "created_at": datetime.datetime.fromtimestamp(
+                st.st_mtime, datetime.timezone.utc).isoformat(timespec="seconds")}
+
+
+def status() -> dict:
+    """The kept backup, and the backup of Gitea alone an earlier RS took. File
+    stats only: the broker runs this on its one accept thread."""
+    return {"backup": _file_facts(BACKUP_DIR / BACKUP_NAME),
+            "gitea_only": _file_facts(BACKUP_DIR / rscore.BOARD_EXPORT_NAME)}
+
+
+def discard(progress=None) -> dict:
+    """Remove the kept backup and a stale part of one. Refused while a backup
+    or a restore runs."""
+    progress = progress or rscore._NULL_PROGRESS
+    progress.step("discard", "removing the backup")
+    removed = 0
+    with _worded(), _lock():
+        for name in (BACKUP_NAME, BACKUP_NAME + ".part"):
+            with contextlib.suppress(FileNotFoundError):
+                (BACKUP_DIR / name).unlink()
+                removed += 1
+    return {"removed": removed}
 
 
 # --- the restore ------------------------------------------------------------------
@@ -1021,6 +1059,7 @@ def restore(req: ServiceRestoreRequest, progress=None) -> ServiceRestoreResult:
         raise ValidationError("the backup file's path contains ':', which Docker reads as a "
                               "separator; move or rename the file")
     with _worded(), _lock():
+        _drop_leftovers()
         progress.step("wait", "waiting for other Gitea work to finish")
         with rscore._gitea_lock(exclusive=True, blocking=True):
             _refuse_gitea_state(replacing=True)

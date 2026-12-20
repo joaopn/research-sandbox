@@ -11,7 +11,7 @@ The dev lane lets an agent work on a GitHub repository without holding any GitHu
 
 ## Parts
 
-The **shared Gitea** is one Gitea server for the whole machine. It is switched on once, from the bar at the top of the Gitea tab on the Services page, and the maintainer reads it in that same tab; the bar also upgrades it and sets its admin password.
+The **shared Gitea** is one Gitea server for the whole machine. It is switched on once, from the bar at the top of the Gitea tab on the Services page, and the maintainer reads it in that same tab; the bar also upgrades it and sets its admin password. The [backup of the services](Browser-and-broker.md#backup-of-the-services) covers it.
 
 The **mirror** is a private, read-only copy of the GitHub repository, refreshed every 10 minutes and on demand. It carries code only: no issues, no pull requests, no wiki. A private GitHub repository needs a GitHub token when it is added; Gitea keeps that token with the mirror, and RS stores none.
 
@@ -221,7 +221,7 @@ The commands are on [Container commands](Container-commands.md).
 
 **Nothing secret or personal goes where GitHub can see it.** Every agent, child agents included, keeps secrets and personal details out of issues, PR bodies, commits, code, tests and the wiki, using a table of what to write instead. An issue that cannot be written without one carries `sync-skip`, which keeps it off the GitHub mirror. Issues follow four prose templates: bug, improvement, plan and question.
 
-**Built images are not backed up.** A backup leaves out Gitea's package store and a restore clears it. That covers every package stored in the shared Gitea, built images included. An image is rebuilt from its commit.
+**Built images are not backed up.** A backup of the services leaves out Gitea's package store and a restore clears it. That covers every package stored in the shared Gitea, built images included. An image is rebuilt from its commit.
 
 **A build is checked against GitHub, not against the mirror's sync time.** Gitea moves a mirror's last-synced time when a sync fails too. The build therefore asks GitHub for the branch or tag and its git tags, and refuses when they differ from the refreshed copy.
 

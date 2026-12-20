@@ -2829,61 +2829,9 @@ def cmd_dev_passwd(args: argparse.Namespace) -> None:
           f"Services page (Gitea tab)")
 
 
-def cmd_dev_board_export(args: argparse.Namespace) -> None:
-    """Export the whole dev Gitea instance to one encrypted file.
-
-    Stands alone: no browser, no broker session, no webui container. The
-    passphrase is chosen here and is NOT the Management password — the file
-    leaves the machine, and binding its secrecy to the login secret means
-    rotating one silently weakens or orphans the other.
-    """
-    import getpass
-    if sys.stdin.isatty():
-        # DOUBLE ENTRY, the `broker passwd` precedent — not cmd_dev_passwd's
-        # single read. That password is re-settable at will; this one is not:
-        # a lost or mistyped passphrase is a lost backup, and verification
-        # cannot catch a typo because it verifies with the SAME wrong value.
-        # Same precedent for the guard: a Ctrl-D or Ctrl-C at either prompt is
-        # an abort, not a traceback.
-        try:
-            pp = getpass.getpass("Backup passphrase (input hidden): ")
-            again = getpass.getpass("Confirm passphrase: ")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            die("aborted; nothing was written")
-        if pp != again:
-            die("the two passphrases did not match; nothing was written")
-    else:
-        # Piped: one line, and deliberately NOT stripped — from_kwargs rejects a
-        # whitespace-edged or newline-bearing passphrase rather than silently
-        # normalising it, so the operator sees the refusal instead of getting an
-        # artifact that refuses the passphrase they believe they set.
-        pp = sys.stdin.readline().rstrip("\n")
-    req = _build(rscore.DevBoardExportRequest, passphrase=pp)
-    out = Path(args.out).expanduser()
-    try:
-        res = rscore.dev_board_export(req, dest=out)
-    except rscore.HarnessError as e:
-        die("could not export the gitea instance"
-            + (f" ({e.client_detail})" if e.client_detail else ""))
-    mb = res.size / (1024 * 1024)
-    # member_count is None when the listing could not be parsed. Print that as
-    # "an unreadable member count" rather than as a number — a bare "0 members"
-    # beside a healthy multi-megabyte artifact is a confident lie.
-    members = (f"{res.member_count} members" if res.member_count is not None
-               else "an unreadable member count")
-    print(f"wrote {res.path} ({mb:.1f} MiB, {members})")
-    print("This file is the ENTIRE gitea instance, not one board: restoring it "
-          "rolls every repo and every project's board back to this moment.")
-    print("It also carries the server's own keys, so treat the file as the "
-          "server itself. There is NO recovery for a lost passphrase.")
-    print("Not included: the host-side dev ledger (which project works which "
-          "repo, the per-consumer tokens). A restore does not bring back "
-          "authentication for anything provisioned after this export.")
-
-
 def cmd_dev_board_import(args: argparse.Namespace) -> None:
-    """Restore the whole gitea instance from an encrypted backup.
+    """Restore the whole gitea instance from a backup of Gitea alone (one an
+    earlier RS or an upgrade took; `services restore` reads the others).
 
     Host-side by ruling: this stops gitea, replaces its database and every
     repository, and reverts every project's board to the moment the backup was
@@ -2934,14 +2882,12 @@ def cmd_dev_board_import(args: argparse.Namespace) -> None:
 
 
 def cmd_dev_board_discard(args: argparse.Namespace) -> None:
-    """Remove the resident backup. The CLI twin of the backup dialog's Discard
-    (the Backup button on Services → Gitea) —
-    the webui is the primary surface, but the CLI stays capable."""
+    """Remove the kept backup of Gitea alone. The CLI twin of its Discard in the
+    backup dialog (the Backup button on the Services page)."""
     try:
         res = rscore.dev_board_discard(_build(rscore.DevBoardDiscardRequest))
     except rscore.HarnessError as e:
-        # Same net as cmd_dev_board_export ten lines up: without it an
-        # unlink that fails for any reason other than "already gone" reaches
+        # Without it an unlink that fails for any reason other than "already gone" reaches
         # the operator as a traceback, since main() has no generic handler.
         die("could not discard the backup"
             + (f" ({e.client_detail})" if e.client_detail else ""))
@@ -4441,28 +4387,15 @@ def build_parser() -> argparse.ArgumentParser:
                                   "human web-UI sign-in); reads stdin when piped")
     dvpw.set_defaults(func=cmd_dev_passwd)
     dvb = dv_sub.add_parser("board",
-                            help="encrypted export of the whole dev Gitea "
-                                 "instance (issues, PRs and discussion included)")
+                            help="restore or discard a backup of Gitea alone "
+                                 "(`services backup` writes the backups)")
     dvb_sub = dvb.add_subparsers(dest="board_action", required=True)
-    dvbe = dvb_sub.add_parser("export",
-                              help="write an encrypted export to --out; prompts "
-                                   "for a passphrase (reads one line when piped)")
-    # --out is REQUIRED, not optional: a CLI export must never land on the ONE
-    # fixed name the browser path owns. It holds no broker lock, so it would
-    # replace the backup the page is describing, silently and from underneath a
-    # surface that has no idea it happened. (A restore's safety copy also lives
-    # under that directory now, in a `pre-restore/` subdirectory — it cannot
-    # collide with the fixed name, which is the property this flag protects.)
-    dvbe.add_argument("--out", required=True,
-                      help="destination file for the encrypted export")
-    dvbe.set_defaults(func=cmd_dev_board_export)
     dvbd = dvb_sub.add_parser("discard",
-                              help="remove the resident backup (does not touch "
-                                   "a --out file you exported yourself)")
+                              help="remove the kept backup of Gitea alone")
     dvbd.set_defaults(func=cmd_dev_board_discard)
     dvbi = dvb_sub.add_parser("import",
-                              help="restore the whole gitea instance from an "
-                                   "encrypted backup (stops gitea; destructive)")
+                              help="restore the whole gitea instance from a "
+                                   "backup of Gitea alone (stops gitea; destructive)")
     dvbi.add_argument("file", help="the encrypted backup file to restore from")
     dvbi.add_argument("--no-safety-export", action="store_true",
                       help="skip backing up the current instance first (it is "

@@ -527,7 +527,7 @@ BROKER_CALL_TIMEOUT_S = 30
 
 # Read-timeout for a webui-fired BACKGROUND op: box add and remove and the dev
 # ops (Gitea start and discarding its previous copy, repo removal, consumer
-# purge, password, board export and discard).
+# purge, password, the discard of a kept backup).
 # They run inline on the broker's single serial accept thread; start/stop/update
 # and create/destroy run in the broker's detached lanes instead. The destroy
 # follow below also borrows this bound.
@@ -537,14 +537,13 @@ BROKER_CALL_TIMEOUT_S = 30
 # genuinely *down* broker still fails instantly at connect (FileNotFoundError /
 # ConnectionRefused), independent of this value, so a large bound never delays
 # real failure detection — it only stops cutting off a legitimately slow op.
-# It must exceed the longest legitimate inline op on its own: the encrypted board
-# export, which bounds itself at 540s (rscore BOARD_EXPORT_TIMEOUT_S) precisely
-# to stay 60s under this value — lower that bound first before lowering this
-# one. It does NOT cover an op queued behind a long export on the serial broker
+# It must exceed the longest legitimate inline op on its own: enabling Gitea,
+# which can pull its image and then waits up to about four minutes for it to
+# answer. It does NOT cover an op queued behind another one on the serial broker
 # (the queued wait counts against it): such an op can be reported as failed
 # while the daemon still runs it, and shows its real state on the next refresh.
-# Half (300s) would cut off a legitimate export; six times (3600s) would delay
-# wedged-daemon detection to an hour.
+# Half (300s) would leave that image pull a minute; six times (3600s) would
+# delay wedged-daemon detection to an hour.
 BROKER_OP_TIMEOUT_S = 600
 
 # Management sessions: opaque webui cookie → {broker_token, expires}. Distinct
@@ -3436,48 +3435,35 @@ async def broker_dev_passwd_handler(request: web.Request) -> web.Response:
                            op_seed="dev-gitea")
 
 
-async def broker_dev_board_export_status_handler(request: web.Request) -> web.Response:
-    """GET /broker/dev/board-export — where the resident backup is, how big, how old.
+async def broker_services_backup_status_handler(request: web.Request) -> web.Response:
+    """GET /broker/services/backup — where the kept backup is, how big, how old,
+    and the same for a backup of Gitea alone.
 
-    Relayed rather than read off the filesystem: the artifact deliberately lives
+    Relayed rather than read off the filesystem: the files deliberately live
     OUTSIDE anything this container has mounted (so a compromised webui cannot
-    reach the instance's signing keys), and the HOST path — which is the whole
-    point of the panel now that there is no download — is not derivable from in
-    here. A READ, so no origin check; the session gate is _relay's.
+    reach the services' keys), and the HOST path is not derivable from in here.
+    A READ, so no origin check; the session gate is _relay's.
     """
-    status, reply = await _relay(request, "dev_board_status", {})
+    status, reply = await _relay(request, "services_backup_status", {})
     return web.json_response(reply, status=status)
 
 
-async def broker_dev_board_export_handler(request: web.Request) -> web.Response:
-    """POST /broker/dev/board-export {passphrase, proof} — take an encrypted
-    backup of the whole gitea instance (gated, origin-checked, STEP-UP).
-
-    `proof` must be forwarded EXPLICITLY: this handler hand-picks body keys into
-    `args` (the broker_dev_passwd_handler shape), and a forgotten proof does not
-    fail loudly — the step-up gate simply refuses, which reads to the operator as
-    a wrong password. A tailed op (dev_board_export ∈ PROGRESS_VERBS); the
-    passphrase lives only in the task closure and never reaches OP_RUNS or a log.
-    """
-    if not origin_ok(request):
-        return web.Response(status=403, text="origin rejected")
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    if not isinstance(body, dict):
-        body = {}
-    args = {"passphrase": body.get("passphrase"), "proof": body.get("proof")}
-    return await _start_op(request, "dev_board_export", args,
-                           BROKER_OP_TIMEOUT_S, op_seed="dev-gitea")
+async def broker_services_backup_handler(request: web.Request) -> web.Response:
+    """POST /broker/services/backup {passphrase, proof} — take an encrypted
+    backup of every shared service (gated, origin-checked, STEP-UP). Minutes of
+    work on the broker's detached build lane, relayed like the Gitea upgrade:
+    the passphrase rides this body and the broker envelope only."""
+    return await _relay_dev_gitea_lane(request, "services_backup", "backup",
+                                       ("passphrase", "proof"), seed="services")
 
 
-async def broker_dev_board_discard_handler(request: web.Request) -> web.Response:
-    """POST /broker/dev/board-discard {proof} — remove the resident backup
-    (gated, origin-checked, STEP-UP).
+async def broker_backup_discard_handler(request: web.Request) -> web.Response:
+    """POST /broker/services/backup-discard {proof} — remove the kept backup —
+    and POST /broker/dev/board-discard {proof} — remove a kept backup of Gitea
+    alone (gated, origin-checked, STEP-UP).
 
-    Step-up gated by maintainer ruling: this file can be the only copy of a board
-    an agent already destroyed, so a live session alone must not delete it.
+    Step-up gated by maintainer ruling: either file can be the only copy of a
+    board an agent already destroyed, so a live session alone must not delete it.
 
     Mints an op rather than relaying synchronously, even though the verb is two
     unlinks: the browser reaches it through the shared confirm-and-tail dialog,
@@ -3499,8 +3485,9 @@ async def broker_dev_board_discard_handler(request: web.Request) -> web.Response
     # loudly — the step-up gate simply refuses, which reads to the operator as a
     # wrong password rather than as a bug here.
     args = {"proof": body.get("proof")}
-    return await _start_op(request, "dev_board_discard", args,
-                           BROKER_OP_TIMEOUT_S, op_seed="dev-gitea")
+    verb = ("dev_board_discard" if request.path == "/broker/dev/board-discard"
+            else "services_backup_discard")
+    return await _start_op(request, verb, args, BROKER_OP_TIMEOUT_S, op_seed="services")
 
 
 async def broker_dev_review_handler(request: web.Request) -> web.Response:
@@ -3637,10 +3624,11 @@ async def broker_dev_gitea_rollback_handler(request: web.Request) -> web.Respons
 
 
 async def _relay_dev_gitea_lane(request: web.Request, verb: str, kind: str,
-                                fields: tuple) -> web.Response:
-    """The dev-lane relay both Gitea moves share: the hand-picked ``fields``
-    from the body, an op_id minted here, a synchronous relay (the broker
-    spawns and answers at once), and {op_id} back for the log tail."""
+                                fields: tuple, seed: str = "dev-gitea") -> web.Response:
+    """The detached-lane relay the Gitea moves, an image build and the services'
+    backup share: the hand-picked ``fields`` from the body, an op_id minted here,
+    a synchronous relay (the broker spawns and answers at once), and {op_id}
+    back for the log tail."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")
     s = _broker_session(request)
@@ -3654,7 +3642,7 @@ async def _relay_dev_gitea_lane(request: web.Request, verb: str, kind: str,
     if not isinstance(body, dict):
         body = {}
     args = {k: body.get(k) for k in fields}
-    op_id = _mint_op_id("dev-gitea", kind)
+    op_id = _mint_op_id(seed, kind)
     try:
         reply = await broker_call(verb, args,
                                   token=s["broker_token"], op_id=op_id,
@@ -6884,12 +6872,11 @@ def main() -> None:
     app.router.add_post("/broker/dev/gitea-discard-previous",
                         broker_dev_gitea_discard_previous_handler)
     app.router.add_post("/broker/dev/passwd", broker_dev_passwd_handler)
-    app.router.add_get("/broker/dev/board-export",
-                       broker_dev_board_export_status_handler)
-    app.router.add_post("/broker/dev/board-export",
-                        broker_dev_board_export_handler)
-    app.router.add_post("/broker/dev/board-discard",
-                        broker_dev_board_discard_handler)
+    app.router.add_get("/broker/services/backup",
+                       broker_services_backup_status_handler)
+    app.router.add_post("/broker/services/backup", broker_services_backup_handler)
+    app.router.add_post("/broker/services/backup-discard", broker_backup_discard_handler)
+    app.router.add_post("/broker/dev/board-discard", broker_backup_discard_handler)
     app.router.add_post("/broker/dev/repo-remove", broker_dev_repo_remove_handler)
     app.router.add_post("/broker/dev/purge-consumer",
                         broker_dev_purge_consumer_handler)

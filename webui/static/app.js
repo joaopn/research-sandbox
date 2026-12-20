@@ -2570,8 +2570,9 @@ function mobileLandingService(name, visible, enabled) {
 // A page's `tabs` list holds [key, label] pairs and, between groups,
 // HOST_TAB_DIVIDER (a thin rule in the strip, never a tab). `shown(key)`
 // (optional) drops a tab from the strip; `count(key)` (optional) is a number
-// shown after a tab's label; `landing` is the tab a page opens on when nothing
-// valid is remembered for it (hostTabRemembered).
+// shown after a tab's label; `action()` (optional) is an element drawn after the
+// tabs for what belongs to the whole page; `landing` is the tab a page opens on
+// when nothing valid is remembered for it (hostTabRemembered).
 let servicesActiveTab = "gitea";
 let hostActiveTab = "projects";
 // The search service's four tabs — a second strip under Services → Search,
@@ -2608,6 +2609,7 @@ const HOST_PAGES = {
                ["mcp", "MCP"], ["aldine", "Aldine"], ["search", "Search"],
                ["research", "Research"]],
         shown: (k) => servicesGiteaRunning !== false || !SERVICES_GITEA_TABS.includes(k),
+        action: () => servicesBackupAction(),
         get: () => servicesActiveTab,
         // Entering Search (a strip click or the page opening on it) picks its
         // remembered sub-tab, whatever the service was doing at the last look
@@ -2694,7 +2696,7 @@ function hostTabKeys(pageKey) {
 // access is guarded: storage can be missing or refuse (a private window,
 // blocked site data), and then a page simply opens on its landing tab. So
 // does a remembered tab the page no longer has (Services' retired Images and
-// Backup tabs, now part of Repos and of the Gitea bar).
+// Backup tabs, now part of Repos and of the page's strip).
 const HOST_TAB_STORAGE_PREFIX = "rs.hostTab.";
 
 function hostTabRemembered(pageKey) {
@@ -2830,6 +2832,10 @@ function mountHostStrip() {
     // A single-view page (no tabs) shows its chip alone, with no rule after it.
     strip.appendChild(el("div", { class: "host-strip" },
         tabs.length ? [chip, el("div", { class: "tab-group-divider" }), ...tabs] : [chip]));
+    if (page.action) {
+        strip.lastChild.appendChild(page.action());
+        paintSoftwareLabels();
+    }
 }
 
 function setActiveNavEntry(cls) {
@@ -6150,8 +6156,7 @@ function setTypeBadge(elm, label) {
 // ---- Services host page (STAGE_DEV_GITEA S3) -------------------------------
 // The Gitea-backed sub-tabs: "Gitea" (Gitea's own controls in a bar, above the
 // gitea web UI on its own origin port, session
-// minted via the Management-anchored /broker/dev/gitea-session; the bar's
-// Backup button opens the backup dialog), "Repos" (the dev-lane inventory:
+// minted via the Management-anchored /broker/dev/gitea-session), "Repos" (the dev-lane inventory:
 // per-repo activity counts, the rs-fetch visibility switches that decide which
 // repos the Fetch list shows, and each repo's built image with its Build /
 // Cancel / Discard), "Fetch" (the RS-rendered open-PR/branch list with
@@ -6245,51 +6250,39 @@ function renderServicesInto(view) {
     render(view, body);
 }
 
-// The Gitea backup (the Backup button on Services → Gitea's bar): take and
-// discard an encrypted copy of the whole dev Gitea. The board — issues, pull
-// requests and their discussion — is the human<->agent channel and exists in
-// no git object, while an agent owns its fork and in gitea ownership implies
-// destruction. This is the surface that makes that survivable.
-//
-// The dialog shows the EXPORT'S OWN facts and nothing else. It deliberately
-// does not summarise what is inside: the Services page's repo counters filter
-// to the mirrors (not the consumer forks, which is where boards live) and count
-// only OPEN items, so any headline drawn from them would state a number
-// materially smaller than what the file actually holds.
-function devBackupBytes(n) {
+// The backup of every shared service (the Backup button in the Services page's
+// strip): take and discard one encrypted file with Gitea, Aldine, the search
+// service and the MCP servers in it. The dialog reads the kept file's facts
+// from the host; it never summarises what a given file holds.
+function servicesBackupBytes(n) {
     if (typeof n !== "number") return "";
     const mb = n / (1024 * 1024);
     return mb >= 1 ? mb.toFixed(1) + " MiB" : Math.max(1, Math.round(n / 1024)) + " KiB";
 }
 
-// What the Gitea tab's own read of GET /broker/dev/board-export says about a
-// resident backup: true (one is held), false (none), null (the read did not
-// answer cleanly — the bar then still offers Backup, whose dialog shows why).
-async function devBackupHeld(res) {
-    if (!res || !res.ok) return null;
-    let b;
-    try { b = await res.json(); } catch (e) { return null; }
-    if (!b || !b.ok || !b.result) return null;
-    return !!b.result.present;
+// The strip's Backup button. Its row is a build-lane target (data-swtarget),
+// so a running backup puts "Show progress" beside the button, after a reload
+// too; the button itself has no .sw-act and stays usable.
+function servicesBackupAction() {
+    const b = el("button", { class: "btn-small" }, ["Backup"]);
+    b.onclick = () => servicesBackupDialog(hostBody());
+    return el("div", { class: "host-strip-action", "data-swtarget": SERVICES_BACKUP_TARGET }, [b]);
 }
 
 // The backup dialog. A normal modal (the one-dialog guard): Take and Discard
-// close it, open their own confirm-and-tail dialog, and reopen it, freshly
-// read, when that one is cancelled or done — so it always shows the file as it
-// is now, and the page under it (the Gitea web UI) is never re-rendered.
-// `onFacts(showButton)` (optional) tells the bar whether its Backup button
-// still has something to show (a held backup, or a running Gitea to take one).
+// close it and open their own confirm-and-tail dialog, which comes back here,
+// freshly read, so it always shows the files as they are now.
 // `view` is the page's view: a sign-in or an unreachable broker closes the
-// dialog and lands the page, like the bar's other dialogs.
-function devBackupDialog(view, onFacts) {
-    if (document.querySelector(".modal-backdrop")) return null;
+// dialog and lands the page, like the page's other dialogs.
+function servicesBackupDialog(view) {
+    if (!view || document.querySelector(".modal-backdrop")) return null;
     const backdrop = el("div", { class: "modal-backdrop" });
-    const panel = el("div", { class: "dev-backup-panel" }, [
+    const panel = el("div", {}, [
         el("div", { class: "mgmt-loading" }, ["Loading backup…"]),
     ]);
     const closeBtn = el("button", { class: "btn btn-secondary" }, ["Close"]);
-    const card = el("div", { class: "card dev-backup-card" }, [
-        el("h2", {}, ["Gitea backup"]), panel,
+    const card = el("div", { class: "card" }, [
+        el("h2", {}, ["Backup of the services"]), panel,
         el("div", { class: "btn-row" }, [closeBtn]),
     ]);
     const close = () => backdrop.remove();
@@ -6297,189 +6290,149 @@ function devBackupDialog(view, onFacts) {
     backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);
-    devBackupFill(view, backdrop, panel, onFacts);
+    servicesBackupFill(view, backdrop, panel);
     return backdrop;
 }
 
-async function devBackupFill(view, backdrop, panel, onFacts) {
-    const again = () => devBackupDialog(view, onFacts);
-    // Leave the dialog and land the page (a sign-in, a rejected webui, an
-    // unreachable broker): the bar's other dialogs do the same.
-    const land = (fn) => { backdrop.remove(); return fn(); };
-    // Two independent reads: whether gitea is up (a backup needs it running),
-    // and whether a backup is already resident (its host path, size and age, from
-    // the host — the page cannot compute a path inside a container).
-    let devRes, artRes;
+// How many searches run now, from the search service's own status read:
+// " (N running now)", or "" when that read gave no answer.
+async function servicesBackupSearches() {
     try {
-        [devRes, artRes] = await Promise.all([
-            fetch("/broker/dev"), fetch("/broker/dev/board-export"),
+        const res = await fetch("/broker/search");
+        const b = await res.json();
+        if (!res.ok || !b.ok || !b.result) return "";
+        if (b.result.container !== "running") return " (0 running now)";
+        return b.result.searches ? ` (${b.result.searches.running || 0} running now)` : "";
+    } catch (e) { return ""; }
+}
+
+async function servicesBackupFill(view, backdrop, panel) {
+    const again = () => servicesBackupDialog(view);
+    // Leave the dialog and land the page (a sign-in, a rejected webui, an
+    // unreachable broker).
+    const land = (fn) => { backdrop.remove(); return fn(); };
+    let res, searches, body;
+    try {
+        [res, searches] = await Promise.all([
+            fetch("/broker/services/backup"), servicesBackupSearches(),
+            seedSoftwareFromBroker(),
         ]);
     } catch (e) {
         return backdrop.isConnected ? land(() => renderMgmtUnavailable(view)) : undefined;
     }
     // Closed while the reads were out: nothing to fill.
     if (!backdrop.isConnected) return undefined;
-    for (const res of [devRes, artRes]) {
-        // The transport-vs-verb split: _relay reports its OWN failures as
-        // 401/403/503 and a verb's refusal as HTTP 200 with {ok:false}. They must
-        // not collapse into one error card — a 503 means the broker is
-        // unreachable, which is a different remedy from a refused verb.
-        const redirect = mgmtStatusRedirect(view, res.status, view.__rsRender || renderServicesInto);
-        if (redirect) return land(redirect);
-    }
-    let dev, art = {};
-    try { dev = await devRes.json(); } catch (e) { return land(() => renderMgmtUnavailable(view)); }
-    try { art = await artRes.json(); } catch (e) { art = {}; }
+    // The transport-vs-verb split: 401/403/503 are the relay's own failures, a
+    // verb's refusal is HTTP 200 with {ok:false} and shows its own text.
+    const redirect = mgmtStatusRedirect(view, res.status);
+    if (redirect) return land(redirect);
+    try { body = await res.json(); } catch (e) { return land(() => renderMgmtUnavailable(view)); }
     if (!backdrop.isConnected) return undefined;
     panel.innerHTML = "";
-
-    // A VERB refusal (HTTP 200 carrying {ok:false}) must render the REAL error
-    // — never collapse into a "Gitea isn't running" line. That collapse is B38:
-    // it sends the operator to press Enable on a Gitea that is already up,
-    // hiding whatever actually failed. The Services tabs carry the same arm
-    // for exactly this reason.
-    if (!devRes.ok || !dev || !dev.ok || !dev.result) {
-        const retryE = el("button", { class: "btn-small" }, ["Retry"]);
-        retryE.onclick = () => { backdrop.remove(); again(); };
+    if (!res.ok || !body.ok || !body.result) {
+        const retry = el("button", { class: "btn-small" }, ["Retry"]);
+        retry.onclick = () => { backdrop.remove(); again(); };
         panel.appendChild(el("div", { class: "mgmt-empty" }, [
-            el("span", {}, [(mgmtErrText(dev)
-                             || "Could not read the dev state.") + " "]),
-            retryE,
+            el("span", {}, [mgmtErrText(body) + " "]), retry,
         ]));
         return undefined;
     }
-    // `running` is nested under result.gitea, not at the top of result — the
-    // same read the Services tabs do. One level too high is SILENT:
-    // undefined is falsy, so the dialog reports gitea down while it is up.
-    const gstate = dev.result.gitea || {};
-    const running = !!gstate.running;
-    const up = gstate.upgrade;
-    // An upgrade, a going back or a restore holds Gitea (devGiteaHeldNotice's
-    // three cases): the bar says which, and no backup can be taken meanwhile.
-    const held = !!gstate.upgrading || !!(up && up.phase !== "committed");
-    // The artifact read is allowed to be absent without failing the dialog: it
-    // is a relay like the one beside it, so an empty reading means "no backup"
-    // rather than "broken"; the dev-state arm above is what catches a real
-    // failure, and this default only covers the ordinary absent-file case.
-    const known = !!(art && art.ok && art.result);
-    const info = known ? art.result : {};
-    const canTake = running && !held;
-    if (onFacts) onFacts(running || !known || !!info.present);
+    const running = softwareInFlight.has(SERVICES_BACKUP_TARGET);
+    const { backup, gitea_only: older } = body.result;
+    const when = (f) => el("strong", {}, [new Date(f.created_at).toLocaleString()]);
+    const path = (f) => el("p", { class: "dev-backup-path" }, [f.path]);
+    const discardBtn = (which) => {
+        const b = el("button", { class: "btn-small btn-danger" }, ["Discard"]);
+        b.onclick = () => { backdrop.remove(); servicesBackupDiscardDialog(view, again, which); };
+        return b;
+    };
 
     const kids = [];
-    if (!canTake) {
-        kids.push(el("p", {}, [held
-            ? "Gitea is held by an upgrade, a going back or a restore (the bar "
-              + "says which), so a new backup cannot be taken until that is "
-              + "settled."
-            : "Gitea isn't running, so a new backup cannot be taken until it "
-              + "is enabled again (Enable, in the bar above the web UI)."]));
-    }
-    if (info.present) {
-        const when = info.created_at
-            ? new Date(info.created_at).toLocaleString() : "unknown";
+    if (running) {
         kids.push(el("p", {}, [
-            "One backup is held, taken ", el("strong", {}, [when]),
-            " (", devBackupBytes(info.size), "). It stays here until you take "
-            + "another or discard it. Copy it somewhere safe — it is on the "
-            + "machine running this, at:",
+            "A backup is being taken now. Show progress, beside the Backup button, "
+            + "opens it.",
         ]));
-        kids.push(el("p", { class: "dev-backup-path" },
-                 [info.path || "(the host could not be asked where backups live)"]));
-    } else {
-        kids.push(el("p", {}, [
-            "No backup is held yet. When you take one it is written to:",
-        ]));
-        kids.push(el("p", { class: "dev-backup-path" },
-                 [info.path || "(the host could not be asked where backups live)"]));
     }
-
-    kids.push(el("p", { class: "dev-repo-meta" }, [
-        "A backup is the ", el("strong", {}, ["whole Gitea"]),
-        " — every repository and every project's board, not one of them. "
-        + "It is encrypted with a passphrase you choose, which is not your "
-        + "master password and cannot be recovered if you lose it. Treat the "
-        + "file as the server itself: it carries the server's own keys as well "
-        + "as its contents.",
-    ]));
-    kids.push(el("p", { class: "dev-repo-meta" }, [
-        "What it does not contain: the host's record of which project works "
-        + "which repository, and the agents' own credentials. Those live "
-        + "outside Gitea, so anything set up after a backup will need setting "
-        + "up again if you ever restore from it. Packages stored in Gitea are "
-        + "left out too, and a restore removes the ones that are there. That "
-        + "includes built images waiting to be published: build those again "
-        + "from their commits.",
-    ]));
-    // THE WARNING (maintainer ruling, 2026-09-14). A backup can only ever be
-    // restored into the Gitea that made it — the instance identity in its config
-    // is what a restore checks, and a re-created Gitea has a new one. Saying so
-    // here is the difference between a backup that protects what the operator
-    // thinks it protects and one that quietly does not.
-    kids.push(el("p", { class: "dev-repo-meta" }, [
-        el("strong", {}, ["A backup protects against things being deleted "
-                          + "inside Gitea, not against losing Gitea itself. "]),
-        "It can only be restored into the same Gitea that made it. If this "
-        + "Gitea is ever destroyed and set up again, its old backups cannot be "
-        + "read — the new one is a different server, and a restore refuses "
-        + "rather than appearing to work and silently losing everything that "
-        + "was encrypted.",
-    ]));
-    // The FOURTH sanctioned exemption to the no-CLI-mention directive, granted
-    // for exactly this and deliberately not taken until the command existed.
-    // Its one place is this dialog (the Backup button on Services → Gitea).
-    kids.push(el("p", { class: "dev-repo-meta" }, [
-        "Restoring is done on the machine running this, not from here — it "
-        + "stops Gitea and replaces every repository and every board, so it "
-        + "asks for confirmation at the terminal: ",
-        el("code", {}, ["research dev board import <file>"]),
-    ]));
-
-    const actions = [];
-    if (canTake) {
+    kids.push(el("p", {}, backup.present
+        ? ["One backup is kept, taken ", when(backup),
+           ` (${servicesBackupBytes(backup.size)}). It stays until you take another or `
+           + "discard it. Copy it somewhere safe. It is on the machine running this, at:"]
+        : ["No backup is kept yet. It is written on the machine running this, to:"]));
+    kids.push(path(backup));
+    if (!running) {
         const take = el("button", { class: "btn-small" },
-                       [info.present ? "Take a new backup" : "Take a backup"]);
-        take.onclick = () => { backdrop.remove(); devBoardExportDialog(view, again); };
-        actions.push(take);
+                        [backup.present ? "Take a new backup" : "Take a backup"]);
+        take.onclick = () => { backdrop.remove(); servicesBackupTakeDialog(view, again); };
+        kids.push(el("div", { class: "btn-row left" },
+                     backup.present ? [take, discardBtn("services")] : [take]));
     }
-    if (info.present) {
-        // A pure file removal at the broker: it needs no running Gitea.
-        const discard = el("button", { class: "btn-small btn-danger" },
-                           ["Discard"]);
-        discard.onclick = () => { backdrop.remove(); devBoardDiscardDialog(view, again); };
-        actions.push(discard);
+    if (older.present) {
+        kids.push(el("p", {}, [
+            "An older backup, of Gitea alone, is kept too, taken ", when(older),
+            ` (${servicesBackupBytes(older.size)}), at:`,
+        ]));
+        kids.push(path(older));
+        kids.push(el("div", { class: "btn-row left" }, [discardBtn("gitea")]));
     }
-    if (actions.length) kids.push(el("div", { class: "btn-row left" }, actions));
+
+    kids.push(el("p", {}, ["A backup holds:"]));
+    kids.push(el("ul", {}, [
+        "Gitea, with its attachments and large files",
+        "Aldine's papers",
+        "the MCP servers, with their settings and data",
+        "the search settings, with the sign-in and the conversations",
+        "the reviews",
+        "RS's record of which project works on which repository, with every agent's key",
+    ].map((t) => el("li", {}, [t]))));
+    kids.push(el("p", {}, [
+        "It leaves out built images, which are built again from their commits; installed "
+        + "MCP packages, which a restore installs again; and the projects.",
+    ]));
+    kids.push(el("p", {}, [
+        "Each service pauses for a short while as its data is copied. Running searches "
+        + `end${searches}. MCP calls and paper compiles in progress are cut off.`,
+    ]));
+    kids.push(el("p", {}, [
+        "The file is encrypted with a passphrase you choose. It is not your master "
+        + "password and it cannot be recovered. Whoever has both the file and the "
+        + "passphrase has every key of the services.",
+    ]));
+    // The FOURTH sanctioned exemption to the no-CLI-mention directive: replacing
+    // existing services from a backup is confirmed at the host terminal. Its
+    // one place is this dialog.
+    kids.push(el("p", {}, [
+        "Restoring replaces the services that are here, so it is done on the machine "
+        + "running this, and asks for confirmation there: ",
+        el("code", {}, ["research services restore <file>"]),
+        ". With ", el("code", {}, ["--only gitea"]), " it restores Gitea alone.",
+    ]));
     for (const k of kids) panel.appendChild(k);
     return undefined;
 }
 
 // Take and Discard, opened from the backup dialog: `back` reopens it, freshly
-// read, when this one is cancelled or its Done is pressed (in place of the
-// usual page re-render, which would reload the Gitea web UI under it).
-function devBoardExportDialog(view, back) {
+// read, when one of them is cancelled or the discard is done.
+function servicesBackupTakeDialog(view, back) {
     const pp1 = el("input", { type: "password", autocomplete: "new-password" });
     const pp2 = el("input", { type: "password", autocomplete: "new-password" });
     const masterI = el("input", { type: "password", autocomplete: "current-password" });
     mgmtConfirmThenTail(view, {
         title: "Take a backup",
-        tailTitle: "Backing up Gitea",
-        verb: "dev_board_export",
+        tailTitle: SERVICES_BACKUP_TITLE,
+        verb: "services_backup",
+        tailMode: "software",
+        landing: SW_PAGE_TARGETS[SERVICES_BACKUP_TARGET],
+        cardClass: "sw-build-card",
         confirmLabel: "Take backup",
         body: [
             el("p", {}, [
-                "Encrypts the whole Gitea — every repository and every board — "
-                + "into one file on the machine running this, which you "
-                + "can copy and keep.",
+                "The new file replaces the kept backup once it is complete and was "
+                + "checked to open.",
             ]),
             el("p", {}, [
-                "Choose a passphrase for the file. It is not your master "
-                + "password, and there is no way to recover it: lose it and the "
-                + "backup cannot be opened by anyone, including you.",
-            ]),
-            el("p", {}, [
-                "This can take a while on a large Gitea, and other management "
-                + "actions wait until it finishes.",
+                "Choose a passphrase for the file. Without it nobody can open the "
+                + "backup.",
             ]),
             el("div", { class: "field" }, [
                 el("label", {}, ["Backup passphrase"]), pp1,
@@ -6491,12 +6444,11 @@ function devBoardExportDialog(view, back) {
                 el("label", {}, ["Re-enter your master password"]), masterI,
             ]),
         ],
-        // Mirrors ALL of the server's refusals, not just the length floor: the
-        // server also rejects a whitespace-edged value, and a password input
-        // holds a pasted trailing space perfectly well. Without the check that
-        // lands as a mid-operation refusal on a backup the operator already
-        // committed to. The 8 mirrors broker_auth.MIN_PASSWORD_LENGTH (the
-        // renderSetup / devGiteaPasswdDialog floor — change together).
+        // Mirrors the server's refusals, not just the length floor: the server
+        // also rejects a whitespace-edged value, and a password input holds a
+        // pasted trailing space perfectly well. The 8 mirrors
+        // broker_auth.MIN_PASSWORD_LENGTH (the renderSetup /
+        // devGiteaPasswdDialog floor — change together).
         validate: () => {
             if (pp1.value.length < 8) return "Passphrase must be at least 8 characters.";
             if (pp1.value !== pp1.value.trim()) {
@@ -6506,7 +6458,7 @@ function devBoardExportDialog(view, back) {
             if (!masterI.value) return "Re-enter your master password.";
             return null;
         },
-        request: async () => fetch("/broker/dev/board-export", {
+        request: async () => fetch("/broker/services/backup", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 passphrase: pp1.value,
@@ -6514,33 +6466,33 @@ function devBoardExportDialog(view, back) {
             }),
         }),
         onCancel: back,
-        onClose: back,
         focus: () => pp1.focus(),
     });
 }
 
-function devBoardDiscardDialog(view, back) {
+// `which`: "services" (the kept backup) or "gitea" (the older one of Gitea alone).
+function servicesBackupDiscardDialog(view, back, which) {
     const masterI = el("input", { type: "password", autocomplete: "current-password" });
+    const older = which === "gitea";
     mgmtConfirmThenTail(view, {
-        title: "Discard this backup",
+        title: older ? "Discard the older Gitea backup" : "Discard this backup",
         tailTitle: "Discarding backup",
-        verb: "dev_board_discard",
+        verb: older ? "dev_board_discard" : "services_backup_discard",
         confirmLabel: "Discard",
         danger: true,
         body: [
             el("p", {}, [
-                "Deletes the backup held here. If you have not copied it "
-                + "elsewhere, it is gone. You can take another while Gitea is "
-                + "healthy — but if this backup is the only copy of a board "
-                + "something already destroyed, there is nothing to take "
-                + "another from.",
+                "Deletes the backup kept here. If you have not copied it elsewhere, it "
+                + "is gone, and with it anything that was deleted from the services "
+                + "since it was taken.",
             ]),
             el("div", { class: "field" }, [
                 el("label", {}, ["Re-enter your master password"]), masterI,
             ]),
         ],
         validate: () => masterI.value ? null : "Re-enter your master password.",
-        request: async () => fetch("/broker/dev/board-discard", {
+        request: async () => fetch(older ? "/broker/dev/board-discard"
+                                         : "/broker/services/backup-discard", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ proof: await deriveLoginProof(masterI.value) }),
         }),
@@ -6937,15 +6889,9 @@ async function renderDevGiteaTab(view, body) {
     // Gate on gitea RUNNING before minting a session / loading the iframe — a
     // stopped gitea would otherwise proxy the iframe into an unreachable
     // upstream (the _proxy_http 502 is the backstop; this is the graceful path).
-    // Beside it, whether a backup is held: the bar's Backup button shows when
-    // there is one or Gitea runs to take one. That read is only a hint for the
-    // button — its failure is the backup dialog's to show, never this tab's.
-    let devRes, artRes;
+    let devRes;
     try {
-        [devRes, artRes] = await Promise.all([
-            fetch("/broker/dev"),
-            fetch("/broker/dev/board-export").catch(() => null),
-        ]);
+        devRes = await fetch("/broker/dev");
     } catch (e) { return renderMgmtUnavailable(body); }
     // Its page re-renders (Services or the sidebar's Gitea page).
     if (devRes.status === 401) return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
@@ -6977,9 +6923,8 @@ async function renderDevGiteaTab(view, body) {
     if (noteServicesGitea(gstate)) return;
     // Gitea's own controls sit in a bar above the web UI in every state; the
     // line under it says why the web UI is not there when it is not.
-    const backupHeld = await devBackupHeld(artRes);
     body.innerHTML = "";
-    body.appendChild(devGiteaBar(view, gstate, backupHeld));
+    body.appendChild(devGiteaBar(view, gstate));
     const below = el("div", { class: "mgmt-loading" }, ["Opening Gitea…"]);
     body.appendChild(below);
     const say = (text, ...extra) => {
@@ -6987,7 +6932,7 @@ async function renderDevGiteaTab(view, body) {
     };
     const up = gstate.upgrade;
     if (gstate.upgrading) {
-        return say("Gitea is being upgraded, put back or restored. Its web UI "
+        return say("Gitea is being upgraded, put back, restored or backed up. Its web UI "
                    + "opens here again when that finishes.");
     }
     if (up && up.phase === "damaged") {
@@ -9009,7 +8954,7 @@ function renderDevReposScreen(view, body, result, imagesErr) {
         + "or tag you name: push the commit and its version tags to GitHub "
         + "first. Each repo keeps one built image; a new build replaces it. The "
         + "image records the git tags on its commit. Built images are not part "
-        + "of the Gitea backup. "
+        + "of a backup. "
         + "The Image column's third line compares the image with what GitHub "
         + "has now for the branch it was built from (the default branch for an "
         + "image built from a tag), and names the highest version tag. "
@@ -9898,27 +9843,15 @@ function devRepoRemoveDialog(view, body, repo) {
 
 // Services → Gitea: the bar above the web UI with Gitea's own controls —
 // its state and version, Enable, Set Gitea password, Upgrade / Go back /
-// Discard previous version, Recover after an interrupted upgrade, and Backup.
+// Discard previous version, and Recover after an interrupted upgrade.
 // Built from the gitea object of the tab's own /broker/dev read (`g`); every
 // dialog's Done re-renders the page the bar is on (rerenderView), which
 // re-reads Gitea's state and so also updates which Services tabs the strip
-// shows. The backup dialog is the exception: it reopens itself after a Take or
-// a Discard and leaves the web UI as it is (devBackupDialog).
-//
-// Backup shows in every state of the bar whenever a backup is held, or Gitea
-// runs so one can be taken; `backupHeld` is true / false / null (not known —
-// shown then, so a failed read surfaces in the dialog rather than hiding).
-function devGiteaBar(view, g, backupHeld) {
+// shows.
+function devGiteaBar(view, g) {
     const row = el("div", { class: "mgmt-row mgmt-infra-row dev-gitea-bar" }, [
         el("span", {}, ["Gitea (dev lane)"]),
     ]);
-    const backupBtn = el("button", { class: "btn-small" }, ["Backup"]);
-    const showBackup = (show) => { backupBtn.style.display = show ? "" : "none"; };
-    backupBtn.onclick = () => devBackupDialog(view, showBackup);
-    showBackup(!!g.running || backupHeld !== false);
-    // Every return below hands back the row through here, so Backup is the
-    // bar's last button in each state.
-    const done = () => { row.appendChild(backupBtn); return row; };
     const enableBtn = () => {
         const b = el("button", { class: "btn-small" }, ["Enable Gitea"]);
         b.onclick = () =>
@@ -9927,13 +9860,12 @@ function devGiteaBar(view, g, backupHeld) {
     };
     const rerender = () => rerenderView(view);
     const up = g.upgrade || null;
-    // While an upgrade or a restore holds Gitea, nothing here can act on it:
-    // say so instead of offering buttons that would only be refused (Backup
-    // stays when a backup is held: its dialog says where the file is).
+    // While an upgrade, a restore or a backup holds Gitea, nothing here can act
+    // on it: say so instead of offering buttons that would only be refused.
     if (g.upgrading) {
         row.appendChild(el("span", { class: "type-badge" },
-                           ["being upgraded, put back or restored…"]));
-        return done();
+                           ["being upgraded, put back, restored or backed up…"]));
+        return row;
     }
     // An upgrade cut off before the new version proved itself, or going back
     // cut off part way: Enable finishes either by putting the previous version
@@ -9954,12 +9886,12 @@ function devGiteaBar(view, g, backupHeld) {
             rec.onclick = () => devEnableGiteaDialog(view, rerender);
             row.appendChild(rec);
         }
-        return done();
+        return row;
     }
     if (!g.exists) {
         row.appendChild(el("span", { class: "type-badge" }, ["not enabled"]));
         row.appendChild(enableBtn());
-        return done();
+        return row;
     }
     row.appendChild(el("span",
                        { class: g.running ? "state-running" : "state-stopped" },
@@ -9987,7 +9919,7 @@ function devGiteaBar(view, g, backupHeld) {
         upBtn.onclick = () => devGiteaUpgradeDialog(view, g, rerender);
         row.appendChild(upBtn);
     }
-    return done();
+    return row;
 }
 
 // ---- the shared Aldine LaTeX editor (Services → Aldine) -------------------
@@ -13837,13 +13769,11 @@ const OP_CHECKLISTS = {
     dev_passwd: [
         { key: "set", label: "setting the gitea password" },
     ],
-    // Keys are LOCKSTEP with rscore `dev_board_export`'s progress.step() calls.
-    dev_board_export: [
-        { key: "gitea", label: "making sure gitea is running" },
-        { key: "image", label: "resolving the gitea image" },
-        { key: "dump", label: "exporting, encrypting and verifying" },
+    // Keys LOCKSTEP with service_backup.discard's and rscore
+    // `dev_board_discard`'s progress.step() calls.
+    services_backup_discard: [
+        { key: "discard", label: "removing the backup" },
     ],
-    // Keys LOCKSTEP with rscore `dev_board_discard`'s progress.step() call.
     dev_board_discard: [
         { key: "discard", label: "removing the backup" },
     ],
@@ -13924,7 +13854,8 @@ function devGiteaUpgradeDialog(view, g, onDone) {
                 el("label", {}, ["Re-enter your master password"]), masterI,
             ]),
         ],
-        // The board export's checks, for the same reasons (devBoardExportDialog).
+        // The services backup's checks, for the same reasons
+        // (servicesBackupTakeDialog).
         validate: () => {
             if (pp1.value.length < 8) return "Passphrase must be at least 8 characters.";
             if (pp1.value !== pp1.value.trim()) {
@@ -14005,7 +13936,7 @@ function devGiteaRollbackDialog(view, g, onDone) {
                 + "lose their Gitea side, so their agents cannot push. Ones "
                 + "removed since then come back on the Gitea side, and their "
                 + "names cannot be reused. A Gitea password set since the "
-                + `upgrade goes back to the earlier one, and a Gitea backup taken `
+                + `upgrade goes back to the earlier one, and a backup taken `
                 + `on ${up.to_version} cannot be restored into ${up.from_version}.`,
             ]),
             el("p", {}, [
@@ -14055,7 +13986,7 @@ function devGiteaHeldNotice(container, gitea) {
     const up = gitea.upgrade;
     let text = null;
     if (gitea.upgrading) {
-        text = "Gitea is being upgraded, put back or restored. This page works "
+        text = "Gitea is being upgraded, put back, restored or backed up. This page works "
             + "again when that finishes.";
     } else if (up && up.phase === "damaged") {
         text = "Gitea's upgrade record is damaged, so it is not safe to tell which "
@@ -15008,6 +14939,13 @@ function mgmtConfirmThenTail(view, cfg) {
             await mgmtTailBuildLog(view, backdrop, card, body.op_id,
                                    cfg.tailTitle || cfg.title,
                                    () => { if (cfg.onDone) cfg.onDone(true); });
+        } else if (tailMode === "software") {
+            // A build-lane op: the box registers with the page's builds in
+            // flight and can be sent to the background; cfg.landing is where
+            // its Done and a sign-in land.
+            await softwareTail(view, backdrop, card, body.op_id,
+                               cfg.tailTitle || cfg.title, swTarget(cfg.verb),
+                               { verb: cfg.verb }, cfg.landing);
         } else {
             await mgmtTailOp(view, backdrop, card, body.op_id,
                              cfg.tailTitle || cfg.title, cfg.checklist || cfg.verb,
@@ -15052,6 +14990,7 @@ function swTarget(verb, arg) {
     if (verb === "mcp_gateway_start") return "mcp-gateway";
     if (verb === "aldine_on") return "aldine";
     if (verb === "search_on") return "search";
+    if (verb === "services_backup") return SERVICES_BACKUP_TARGET;
     return verb;
 }
 
@@ -15070,7 +15009,8 @@ function swTargetName(target) {
     if (target.startsWith("app:")) return swAppLabels.get(target.slice("app:".length)) || "app download";
     return { editor: "editor", reader: "reader", node: "node", fleet: "image fleet",
              "mcp-gateway": "MCP gateway", aldine: "Aldine",
-             search: "search service" }[target] || target;
+             search: "search service",
+             [SERVICES_BACKUP_TARGET]: "backup" }[target] || target;
 }
 
 function swLabel(entry) {
@@ -15078,6 +15018,7 @@ function swLabel(entry) {
     if (entry.verb === "rebuild") return "rebuilding the image fleet…";
     if (entry.verb === "mcp_gateway_start") return "starting…";
     if (entry.verb === "aldine_on" || entry.verb === "search_on") return "turning on…";
+    if (entry.verb === "services_backup") return "backing up…";
     return /_refresh$/.test(entry.verb) ? "refreshing…" : "pulling…";
 }
 
@@ -15165,12 +15106,23 @@ function softwareView() {
     return hostBody();
 }
 
+// The backup of every service: its build-lane target (the broker's
+// _BUILD_TARGETS) and its box's title.
+const SERVICES_BACKUP_TARGET = "services-backup";
+const SERVICES_BACKUP_TITLE = "Backing up the services";
+
 // The build-lane targets whose bar sits on a Services tab of their own (the
 // tab key is the target) rather than on Host → Software, with that tab's
-// renderer: where a finished Turn on re-renders and where its box lands.
+// renderer: where a finished Turn on re-renders and where its box lands. The
+// backup has no tab: its box lands on the page it was opened from, with the
+// backup dialog open again to show the new file.
 const SW_PAGE_TARGETS = {
     aldine: (view) => renderAldineInto(view),
     search: (view) => renderSearchInto(view),
+    [SERVICES_BACKUP_TARGET]: (view) => {
+        rerenderView(view);
+        servicesBackupDialog(hostBody());
+    },
 };
 
 // The tab body of such a target, when that tab is on screen (under Services
@@ -15205,6 +15157,7 @@ function softwareTitle(verb, target) {
     if (verb === "mcp_gateway_start") return MCP_GATEWAY_START_TITLE;
     if (verb === "aldine_on") return ALDINE_ON_TITLE;
     if (verb === "search_on") return SEARCH_ON_TITLE;
+    if (verb === "services_backup") return SERVICES_BACKUP_TITLE;
     return (/_refresh$/.test(verb) ? "Refreshing " : "Pulling ") + swTargetName(target);
 }
 
@@ -15227,6 +15180,11 @@ function softwareNoticeText(entry, target, outcome) {
         if (outcome.interrupted) return "Turning the search service on was interrupted";
         return outcome.ok ? "The search service is on"
                           : "The search service could not be turned on";
+    }
+    if (entry.verb === "services_backup") {
+        if (outcome.interrupted) return "The backup of the services was interrupted";
+        return outcome.ok ? "The services are backed up"
+                          : "The backup of the services failed";
     }
     if (outcome.interrupted) return `${name}: the ${what} was interrupted`;
     return outcome.ok ? `${name} ${what === "refresh" ? "refreshed" : "pulled"}`
@@ -15364,7 +15322,8 @@ function softwareReopen(btn) {
     const row = btn.closest("[data-swtarget]");
     const target = row ? row.getAttribute("data-swtarget") : null;
     const entry = target ? softwareInFlight.get(target) : null;
-    const view = btn.closest(".host-body");
+    // The backup's button is in the page's strip, above the body.
+    const view = btn.closest(".host-body") || hostBody();
     if (!entry || entry.modal || softwareFinished.has(entry.opId) || !view) {
         paintSoftwareLabels();
         return;

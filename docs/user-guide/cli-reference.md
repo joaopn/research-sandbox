@@ -114,6 +114,22 @@ webui  stop | status | import | cert-tailscale
 
 `cert-tailscale` stages a Tailscale certificate for the browser UI and also turns on its automatic renewal: from then on `research start` and `research webui start` ask Tailscale for a newer certificate and install it. An install whose Tailscale certificate was staged before this release runs `cert-tailscale` once to turn renewal on.
 
+### Backup of the services
+
+```
+services backup                    Write one encrypted backup of Gitea, Aldine, the search service and the MCP servers to
+                                   ~/.research-sandbox/backups/services.gpg, replacing the earlier one. Asks for a
+                                   passphrase (reads one line when piped)
+services restore <file> [--only gitea]
+                                   Replace the services by what the backup holds, after backing up what is there to
+                                   ~/.research-sandbox/backups/pre-restore/. --only gitea restores Gitea alone
+dev board import <file> [--no-safety-export]
+                                   Restore a backup of Gitea alone (gitea-instance.gpg), taken by an earlier RS
+dev board discard                  Remove the kept backup of Gitea alone
+```
+
+What a backup holds: [Backup](browser-ui.md#backup).
+
 ### Workflows
 
 ```

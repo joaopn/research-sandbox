@@ -4820,8 +4820,8 @@ class DevGiteaStartRequest:
 @dataclass(frozen=True)
 class DevGiteaUpgradeRequest:
     """Upgrade the shared gitea to the shipped release. ``passphrase`` encrypts
-    the backup taken just before the upgrade, and is validated exactly like the
-    board export's (it is the same kind of artifact)."""
+    the backup taken just before the upgrade, and is validated like any other
+    backup's."""
     passphrase: str = field(repr=False)
 
     @classmethod
@@ -4871,10 +4871,11 @@ class DevPasswdRequest:
 
 @dataclass(frozen=True)
 class DevBoardExportRequest:
-    """Export the whole dev Gitea instance to one encrypted file.
+    """The rules for the passphrase of a backup RS takes: the one before a Gitea
+    upgrade, and the backup of every service.
 
-    ``passphrase`` is a SECRET (repr=False) and is chosen by the OPERATOR at
-    export time — deliberately not the Management password, because the artifact
+    ``passphrase`` is a SECRET (repr=False) and is chosen by the OPERATOR when
+    the backup is taken — deliberately not the Management password, because the artifact
     leaves the machine and binding its secrecy to the login secret means rotating
     one silently weakens or orphans the other. There is NO recovery path for a
     lost passphrase and none can be added.
@@ -4897,7 +4898,7 @@ class DevBoardExportRequest:
             raise ValidationError(
                 "passphrase must not start or end with whitespace")
         # gpg --passphrase-file reads only the FIRST LINE, so an embedded newline
-        # silently truncates the key: the export would succeed and the artifact
+        # silently truncates the key: the backup would succeed and the artifact
         # would refuse the passphrase the operator believes they set.
         if "\n" in pp or "\r" in pp:
             raise ValidationError("passphrase must not contain a line break")
@@ -4944,17 +4945,8 @@ class DevBoardImportRequest:
 
 
 @dataclass(frozen=True)
-class DevBoardStatusRequest:
-    """Read the resident backup's facts. No fields."""
-
-    @classmethod
-    def from_kwargs(cls, **kw: Any) -> "DevBoardStatusRequest":
-        return cls()
-
-
-@dataclass(frozen=True)
 class DevBoardDiscardRequest:
-    """Remove the resident browser-export artifact. No fields — house style gives
+    """Remove the kept backup of Gitea alone. No fields — house style gives
     even a field-less verb a request class, so every verb reaches rscore through
     the same validated choke point."""
 
@@ -5548,31 +5540,9 @@ class DevPasswdResult:
 
 
 @dataclass
-class DevBoardExportResult:
-    path: str                                   # never the passphrase
-    size: int
-    created_at: str
-    # None means UNKNOWN, not zero: the count is parsed out of busybox unzip's
-    # listing footer, and a format drift must read as unknown at every surface
-    # rather than as a confident 0 beside a good multi-megabyte artifact. Every
-    # consumer has to carry that through — coercing it here is what turned the
-    # miss into a TypeError after the artifact was already on disk.
-    member_count: int | None
-    has_db: bool
-
-
-@dataclass
 class DevBoardImportResult:
     restored_from: str
     safety_export: str                          # "" when the operator declined
-
-
-@dataclass
-class DevBoardStatusResult:
-    present: bool
-    path: str                                   # the HOST path, shown to the operator
-    size: int = 0
-    created_at: str = ""
 
 
 @dataclass
@@ -17152,46 +17122,20 @@ def _wait_for_gitea(host_port: str, *, tries: int | None = None) -> None:
     die(f"{gitea.GITEA_CONTAINER} did not become ready on 127.0.0.1:{host_port}")
 
 
-# Bound on the whole encrypted instance export, which runs INLINE on the broker's
-# serial accept thread (the export is deliberately not a detached lane: the
-# one-resident-artifact invariant has no other serializer). rscore cannot import
-# the webui's BROKER_OP_TIMEOUT_S — that constant lives in webui/server.py and the
-# webui image carries no cli/ — so this is the house form: a literal whose comment
-# names the value it must stay under (_UPSTREAM_RESOLVE_MAX_TIME_S here and
-# gitea.API_TIMEOUT_S are the same shape).
-#
-# 540 = 60s UNDER the webui's 600s op window. Strictly under, not equal: at exactly
-# 600 the browser's wait and the daemon's bound expire together, so the browser
-# reports failure while the export is still running and still holding the daemon.
-# The 60s covers writing the reply envelope and the client's own round trip.
-#
-# The CLI shares this bound, and its consequence differs from a migrate's: a
-# migrate HEALS on re-run, so exceeding MIGRATE_TIMEOUT_S is a retry. An export
-# does not heal — a kill at the ceiling is a hard failure that wrote nothing, and
-# the refusal says so rather than implying a retry behaves differently.
-BOARD_EXPORT_TIMEOUT_S = 540
-# The floor below which starting an export is pointless. The budget above covers
-# resuming gitea AND the export, and a resume can consume most of it; 60s is the
-# same headroom figure used above, i.e. roughly one round trip plus the smallest
-# export this code has been measured producing (a seeded fixture dumps in a few
-# seconds). Below it the export is certain to be cut off, so refusing costs the
-# operator nothing they would not lose anyway and tells them why.
-BOARD_EXPORT_MIN_RUN_S = 60
-
-# Bound on the restore. It is NOT BOARD_EXPORT_TIMEOUT_S: that number is reasoned
-# entirely from the webui's op window, and the restore has no webui path at all
-# (CLI only, by ruling — it stops gitea and replaces its data). What it does have
-# is more work than an export: a verification decrypt, then a full safety export
-# with its own verify, then a second decrypt that also unpacks. Three passes over
-# the artifact rather than one. 1800s is that shape with headroom on a large
-# instance; at the export's 540 a big restore would be killed MID-REPLACE, which
-# is the one moment this code must not be interrupted. There is no client waiting
-# on a clock, so a generous bound costs nothing but a longer wait on a genuinely
-# wedged docker.
+# Bound on the restore of a backup of Gitea alone: a verification decrypt, then a
+# full safety export with its own verify, then a second decrypt that also unpacks.
+# Three passes over the artifact. 1800s is that shape with headroom on a large
+# instance; a third of it would kill a big restore MID-REPLACE, which is the one
+# moment this code must not be interrupted. There is no client waiting on a clock
+# (it has no webui path), so a generous bound costs nothing but a longer wait on
+# a genuinely wedged docker.
 BOARD_IMPORT_TIMEOUT_S = 1800
-# The floor for STARTING the replace, and deliberately not the export's 60s one.
-# That constant is reasoned as "one round trip plus the smallest export measured"
-# — a sensible gate for a read pass that can simply be re-run. The replace is the
+# The floor below which starting one of its read passes is pointless: the smallest
+# pass measured (a seeded fixture) takes a few seconds, and 60s is that with
+# headroom. Below it a pass is likely to be cut off, so the restore refuses.
+BOARD_IMPORT_MIN_RUN_S = 60
+# The floor for STARTING the replace, and deliberately not the 60s one above:
+# that is a sensible gate for a read pass that can simply be re-run. The replace is the
 # opposite case: being cut off part way is the one thing this code must not do,
 # and it is the pass whose failure leaves a half-written database. 300s is the
 # measured shape of a replace (decrypt, unpack, load, copy a repository tree)
@@ -17213,26 +17157,14 @@ BOARD_REPLACE_MIN_RUN_S = 300
 # path already shows for the same container's failed start.
 _GITEA_START_ERR_TAIL_CHARS = 300
 
-# Where a browser-initiated export lands. This is the ONLY definition — the
-# webui is told the path rather than deriving one, because it runs in a container
-# and cannot know the operator's home.
-#
-# It used to live under the broker's `run/` directory for one reason: that is the
-# host directory the webui has mounted read-only, so it was the only place a file
-# could be served to the browser from. The browser download was removed (the page
-# names this path and the operator takes the file themselves), and with it that
-# reason. `run/` holds the socket and the op logs — runtime state — and a backup
-# is the opposite of runtime state, so it moves here where the name says what it
-# is. A real consequence beyond tidiness: the artifact now sits OUTSIDE anything
-# the webui container has mounted, so a compromised webui cannot read the
-# instance's own signing keys off the disk.
+# Where the backups are kept. This is the ONLY definition — the webui is told the
+# path rather than deriving one, because it runs in a container and cannot know
+# the operator's home. The folder is OUTSIDE anything the webui container has
+# mounted, so a compromised webui cannot read the services' keys off the disk.
 BOARD_EXPORT_DIR = Path.home() / ".research-sandbox" / "backups"
-# ONE fixed on-disk name. It is what makes "at most one resident backup" a
-# checkable property, and with no sweep (see dev_board_export) the atomic replace
-# onto this name IS the mechanism. It carries no date deliberately: a dated name
-# would mean many resident files and therefore a sweep, which was reversed for
-# good reasons. The page shows when the file was taken, and the operator dates
-# their own copy if they want one.
+# The kept backup of Gitea alone. Nothing writes it any more (a backup covers
+# every service now, cli/service_backup.py); one taken before is still shown on
+# the page, discarded by dev_board_discard and restored by dev_board_import.
 BOARD_EXPORT_NAME = "gitea-instance.gpg"
 
 GITEA_BOOT_WAIT_TRIES = 60       # ~1 probe/sec; covers a cold pull + sqlite init
@@ -36051,117 +35983,6 @@ def dev_review_commits(req: "DevReviewCommitsRequest", _progress=None) -> DevRev
     return DevReviewCommitsResult(running=True, page=req.page, **found)
 
 
-def dev_board_export(req: "DevBoardExportRequest", progress=None, *,
-                     dest: Path | None = None) -> DevBoardExportResult:  # type: ignore[name-defined]
-    """Write an encrypted export of the WHOLE dev Gitea instance to ``dest``.
-
-    What the artifact covers, stated plainly because the UI repeats it: the
-    entire instance, not one board. Restoring it rolls every repo and every
-    project's board back to the moment of export. Recovering a single damaged
-    fork without reverting the rest means restoring into a scratch gitea and
-    copying across by hand.
-
-    What it does NOT cover: the host-side dev ledger under ~/.research-sandbox/dev
-    (which project works which repo, the per-consumer tokens, the mirror stamps,
-    the active-fork map) never lived in gitea and is not in a gitea dump. After a
-    restore the host still claims forks the rolled-back gitea no longer has, and
-    any consumer provisioned SINCE the export has no token row in the restored
-    instance — those agents silently lose push authentication until they are
-    re-provisioned. The restore surface states this; it is the severest of the
-    artifact's gaps and is not a board-rollback-shaped problem.
-
-    ``progress`` is POSITIONAL: the broker's dispatch calls ``fn(args, progress)``
-    and the verb wrappers forward it positionally, so a keyword-only parameter
-    would raise TypeError — which dispatch does NOT catch (it catches only
-    ValidationError, HarnessError and SystemExit), leaving the client with no
-    reply envelope at all.
-
-    ``dest`` is KEYWORD-ONLY and deliberately NOT a field on the request: a
-    filesystem path must never be relayable from the browser, and keyword-only
-    means the broker's ``fn(args, progress)`` call shape structurally cannot
-    reach it. ``None`` means the BROWSER path and lands on the one fixed name
-    under ``BOARD_EXPORT_DIR``; the CLI always passes its own path and never
-    writes into the backups directory the browser path uses (``--out`` is
-    required, which is what keeps it out).
-
-    There is deliberately NO sweep of the export directory before writing. It
-    would be a pure regression: the on-disk name is FIXED, so ``dump_instance``'s
-    verified `.part` → ``replace()`` already IS the one-resident-artifact
-    mechanism, and it is atomic. A sweep could only delete the file that
-    ``replace()`` is about to overwrite — while every failure arm of the export
-    unlinks its part and raises, so a sweep-first export that failed would leave
-    the operator with NO backup where they previously had a good one. The cost of
-    not sweeping is transient disk: the old artifact and the new `.part` coexist
-    for the duration of the export.
-    """
-    progress = progress or _NULL_PROGRESS
-    # The clock starts HERE, not at the dump. `_resume_gitea` can take minutes on
-    # the stopped-container arm (docker start + _wait_for_gitea, whose own bound
-    # is ~4 min), so a budget that began after it would let the verb run to
-    # ~780s — past the 600s window this bound exists to stay under, which is
-    # precisely the outcome its comment claims to buy off.
-    deadline = time.monotonic() + BOARD_EXPORT_TIMEOUT_S
-    # Emitted BEFORE the resume, not after: the stopped-container arm is `docker
-    # start` + a readiness wait measured in minutes, and without a step here the
-    # browser's checklist shows nothing at all for that whole stretch while the
-    # op reads as running. Lockstep with OP_CHECKLISTS.dev_board_export.
-    progress.step("gitea", "making sure gitea is running")
-    # RESUME an enabled gitea; never create one. A backup verb must not stand up a
-    # backend the operator disabled, and `gitea dump` needs it running anyway.
-    # Its refusal text is already webui-clean.
-    _resume_gitea(require=True)
-    progress.step("image", "resolving the gitea image")
-    image = _live_gitea_image()
-    if dest is None:
-        # The browser path. Create the directory 0700 explicitly rather than via
-        # mkdir(mode=…), which does nothing to an EXISTING directory — the
-        # broker's own serve() uses the same create-then-chmod shape for run/.
-        BOARD_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
-        try:
-            BOARD_EXPORT_DIR.chmod(0o700)
-        except OSError:
-            pass
-        dest = BOARD_EXPORT_DIR / BOARD_EXPORT_NAME
-    # Coerce: a caller handing us a string would otherwise reach .stat() as a str.
-    dest = Path(dest)
-    remaining = int(deadline - time.monotonic())
-    if remaining < BOARD_EXPORT_MIN_RUN_S:
-        # Bringing gitea up ate the budget. Refuse rather than start an export
-        # that is certain to be cut off part-way, which would cost the operator
-        # the wait and leave them nothing.
-        raise HarnessError(
-            "gitea board export had no time budget left",
-            f"starting gitea used the export's {BOARD_EXPORT_TIMEOUT_S}s budget; "
-            f"retry now that it is running")
-    progress.step("dump", "exporting, encrypting and verifying the instance")
-    try:
-        # ONE call, ONE budget: dump_instance dumps, verifies the .part end to
-        # end, and promotes it to `dest` only if it opened. Two separate calls
-        # here would each carry the full timeout, so the verb's worst case would
-        # be twice the number this bound was reasoned against.
-        size, info = gitea.dump_instance(
-            container=gitea.GITEA_CONTAINER, passphrase=req.passphrase,
-            out_path=dest, image=image, timeout=remaining)
-    except gitea.GiteaError as e:
-        # HarnessError splits the sinks: log_msg (a STEP NAME, no path, no
-        # detail) reaches the durable full log and the mounted view log, while
-        # client_detail reaches the error envelope only. Nothing scrubs the
-        # passphrase out of the detail because nothing can carry it there: it
-        # travels on stdin into a 0600 file inside the container and never enters
-        # argv. (dev_passwd DOES scrub, because its secret rides argv into
-        # `docker exec` — do not copy that scrub here, and do not read its absence
-        # as an oversight.)
-        raise HarnessError("gitea board export failed", str(e))
-    st = dest.stat()
-    return DevBoardExportResult(
-        path=str(dest), size=size,
-        created_at=datetime.datetime.fromtimestamp(
-            st.st_mtime, datetime.timezone.utc).isoformat(timespec="seconds"),
-        member_count=info.get("member_count"),      # may be None = unknown
-        has_db=bool(info.get("has_db")),
-    )
-
-
 def _docker_start_cause(r: "subprocess.CompletedProcess") -> str:
     """Docker's own reason for a failed `docker start`, as a short parenthesis.
 
@@ -36213,11 +36034,11 @@ def dev_board_import(req: "DevBoardImportRequest",
     # docstring names, at its second site.
     deadline = time.monotonic() + BOARD_IMPORT_TIMEOUT_S
 
-    def _left(step: str, *, floor: int = BOARD_EXPORT_MIN_RUN_S) -> int:
+    def _left(step: str, *, floor: int = BOARD_IMPORT_MIN_RUN_S) -> int:
         """What is left of the one budget, refusing if a pass cannot finish.
 
-        The floor differs by pass: a read pass can be re-run, so the export's
-        small floor is right for it; the replace cannot be re-run safely once
+        The floor differs by pass: a read pass can be re-run, so a small
+        floor is right for it; the replace cannot be re-run safely once
         started, so it carries its own much larger one.
         """
         remaining = int(deadline - time.monotonic())
@@ -36422,37 +36243,15 @@ def dev_board_import(req: "DevBoardImportRequest",
         return DevBoardImportResult(restored_from=str(src), safety_export=safety)
 
 
-def dev_board_status(_req: "DevBoardStatusRequest",
-                     progress=None) -> DevBoardStatusResult:  # type: ignore[name-defined]
-    """The resident backup's facts, including the HOST PATH the operator copies
-    from. Always returns a path — where a backup WOULD be when none is there —
-    so the page can tell them where to look either way.
-
-    A pure stat. It touches no container and no network, so it needs no bound and
-    cannot be made to hang; and it is the reason the webui asks rather than
-    derives, since a container cannot know the operator's home directory.
-    """
-    target = BOARD_EXPORT_DIR / BOARD_EXPORT_NAME
-    try:
-        st = target.stat()
-    except OSError:                 # absent dir or file: "no backup yet", not an error
-        return DevBoardStatusResult(present=False, path=str(target))
-    return DevBoardStatusResult(
-        present=True, path=str(target), size=st.st_size,
-        created_at=datetime.datetime.fromtimestamp(
-            st.st_mtime, datetime.timezone.utc).isoformat(timespec="seconds"))
-
-
 def dev_board_discard(_req: "DevBoardDiscardRequest",
                       progress=None) -> DevBoardDiscardResult:  # type: ignore[name-defined]
-    """Remove the resident browser-export artifact (and any stale `.part`).
+    """Remove the kept backup of Gitea alone (and any stale `.part`).
 
     Idempotent by design: discarding when nothing is resident is `removed=0`, not
     an error — the browser offers this beside a file whose existence it read a
     moment ago, and a race with a sibling tab must not surface as a failure.
-    Touches ONLY the resident backup and a stale `.part` of it. A CLI export's
-    `--out` file is the operator's own, and so are the safety copies a restore
-    leaves under `pre-restore/` — neither is ever swept.
+    Touches ONLY that file and a stale `.part` of it: the safety copies a
+    restore leaves under `pre-restore/` are the operator's own.
     """
     progress = progress or _NULL_PROGRESS
     progress.step("discard", "removing the backup")
@@ -36521,7 +36320,7 @@ GITEA_UPGRADE_PHASES = ("preparing", "copying", "switching", "starting",
                         "committed", "rolling-back")
 # The refusal every Gitea-touching action gives while an upgrade or a restore
 # holds the instance. Browser-facing.
-GITEA_BUSY_MSG = ("Gitea is being upgraded, put back or restored — try again "
+GITEA_BUSY_MSG = ("Gitea is being upgraded, put back, restored or backed up — try again "
                   "when it finishes")
 # Bound on the pre-upgrade backup. Reasoned exactly like BOARD_IMPORT_TIMEOUT_S
 # and set to it: the upgrade runs in a detached child with no client clock to

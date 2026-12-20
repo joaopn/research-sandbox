@@ -60,7 +60,7 @@ The left rail lists the projects, with New Project, Services, Host and Settings 
 | Projects rail | Always shown | Lists projects and opens their tabs; host CPU and memory, which open Host when clicked |
 | New Project | Floating window | Workflow cards to create a project; import an existing one |
 | Gitea, Aldine, Search, Research, Security review | One view each; Search with tabs Quick Search, Activity, Agent KB, Settings. Each only when ticked in Settings → Sidebar | What that service's tab on Services shows; Services keeps every tab |
-| Services | Tabs: Gitea, Repos, Fetch, Security review, MCP, Aldine, Search, Research | The [Dev lane](Dev-lane.md): Gitea with its Enable, upgrade, admin password and Backup controls (backups in a dialog from its bar), repositories with the image builds of each, fetch commands, every commit with its [review](Dev-lane.md#reviews) and the reviewer's model; the [MCP servers](MCP-servers.md) behind the shared gateway and their wiring; the shared [Aldine](Aldine.md) editor; the shared [search service](Search.md); the [Research view](Lab-workflow.md) of any lab project. While Gitea is not running, Repos and Fetch are hidden and Security review says Gitea is off (its past reviews still show) |
+| Services | Tabs: Gitea, Repos, Fetch, Security review, MCP, Aldine, Search, Research | The [Dev lane](Dev-lane.md): Gitea with its Enable, upgrade and admin password controls, repositories with the image builds of each, fetch commands, every commit with its [review](Dev-lane.md#reviews) and the reviewer's model; the [MCP servers](MCP-servers.md) behind the shared gateway and their wiring; the shared [Aldine](Aldine.md) editor; the shared [search service](Search.md); the [Research view](Lab-workflow.md) of any lab project. While Gitea is not running, Repos and Fetch are hidden and Security review says Gitea is off (its past reviews still show). The **Backup** button after the tabs opens the dialog of the [backup of the services](#backup-of-the-services) |
 | Host | Tabs: Projects, Usage, Software, Writing styles, Ports, Defaults | Project table; the tokens and dollars of each project's agents; agent, editor, reader and node downloads, the OpenKnowledge download, image builds and version pins; the library of writing styles; pass-through ports; the default models of a new researcher or lab project's referee, analyst, surveyor, planning session and work session and of a new lab project's editor, the task limit of each project container, and the hold on new releases |
 | Settings | Floating window | Interface settings kept in the browser, in the sections Appearance, Terminal, Sidebar and General, and Offline library in a browser that can keep one; Reset layout… |
 
@@ -128,8 +128,8 @@ Once signed in, the browser fetches each running project's SSH credentials from 
 |---|---|---|
 | Open reads | list, status | None at the socket; the webui still requires a session |
 | Session verbs | create, start, stop, update, attach, boxes, ports, builds, reviews | Live session token |
-| Step-up verbs | destroy, box remove, repository remove, identity purge, Gitea password, backup export, upgrade, rollback | Session token plus the master password typed again |
-| Not offered | Gitea restore; anything not on the list | Unreachable from the browser |
+| Step-up verbs | destroy, box remove, repository remove, identity purge, Gitea password, upgrade and rollback, a backup of the services, discarding a backup | Session token plus the master password typed again |
+| Not offered | Restoring a backup over existing services; anything not on the list | Unreachable from the browser |
 
 A step-up verb carries a fresh login proof derived from the password typed again, so a stolen cookie is not enough. Destroy also asks for the project name. The broker writes one audit line on the host for every sign-in and every write.
 
@@ -141,9 +141,9 @@ The broker handles one request at a time, and reads run inside that loop. Work t
 |---|---|---|
 | Lifecycle | Project start, stop, update | One at a time; others queue; refused for a project being created or destroyed |
 | Create | Project create and destroy | One at a time, shared with the lifecycle lane; refused, not queued, while another project action runs |
-| Build | Agent, editor, reader, node and OpenKnowledge downloads; Rebuild all; starting the MCP gateway; adding, editing, starting, restarting and updating an MCP server RS runs; turning Aldine or the search service on | One at a time; others queue |
+| Build | Agent, editor, reader, node and OpenKnowledge downloads; Rebuild all; starting the MCP gateway; adding, editing, starting, restarting and updating an MCP server RS runs; turning Aldine or the search service on; the [backup of the services](#backup-of-the-services) | One at a time; others queue, except the backup, which is refused while anything on this lane runs or waits |
 | Review | Review of a pull request or commit | Parallel |
-| Dev | Dev box and dev project setup; image builds of repositories; Gitea upgrade and rollback | Parallel; one image build per repository; Gitea actions refused during an upgrade |
+| Dev | Dev box and dev project setup; image builds of repositories; Gitea upgrade and rollback | Parallel; one image build per repository; Gitea actions refused during an upgrade and while a backup copies Gitea |
 
 Every write operation produces two logs. The **view log** holds milestones and is what the browser shows, as a checklist of the verb's stages; the **full log** holds raw output and stays on the host, because it contains host paths. A build's full output can be read through an authenticated verb. A long operation (a build, a project create, start, stop, update or destroy, a review) can be sent to the background; when it ends, a corner notice says so, or for a review or a successful sidebar action, the cell or row itself updates. While it runs, its row, its "reviewing…" cell or the project's spinning power button opens the progress box again, from the start of the log. After a page reload the browser asks the broker which operations are still running, and those can be opened the same way (reviews excepted: the page does not remember them across a reload).
 
@@ -164,6 +164,14 @@ sequenceDiagram
   B->>W: attach
   W-->>B: project row and tabs
 ```
+
+## Backup of the services
+
+One backup covers everything the projects share: Gitea, Aldine, the search service and the MCP servers RS runs. What is in the file and what is not: [Backup](../user-guide/browser-ui.md#backup).
+
+The backup copies one service at a time. The service stops, its data is copied to a temporary Docker volume, and it starts again. The file is then encrypted from the copies (gpg, AES-256) and opened once as a check. Only after that does it replace the kept file, so a backup that fails leaves the earlier one as it was. The passphrase reaches the background process on its standard input; it is in no log, lock file or command line.
+
+A backup is refused while a project is being created, destroyed, started, stopped or updated, while a dev box or dev project is being set up, while an image build or a review runs, and while a Gitea upgrade is running or unfinished. From its start until Gitea's data is copied and the projects are connected to Gitea again, every action that uses Gitea is refused, the start and stop of a project included. Those actions work again while the other services are copied. Turning Aldine or the search service off, and stopping or removing an MCP server, is refused until the whole backup ends.
 
 ## After updating RS
 
@@ -191,9 +199,9 @@ Every normal operation is done in the browser. These host steps are not:
 | Start the broker | `research broker start` | The browser reaches the host only through the broker |
 | Set the operator password | `research broker passwd` | With mismatched passwords there is no session to fix it through |
 | Store the reviewer token | `research dev reviewer-token` (after `claude setup-token` in a project terminal) | It writes a secret file on the host |
-| Restore Gitea from a backup | `research dev board import <file>` | It replaces every repository and board, so it is confirmed at the host |
+| Restore the services, or Gitea alone, from a backup | `research services restore <file>`, with `--only gitea` for Gitea alone | It replaces the services that are there, so it is confirmed at the host |
 
-The browser names these commands only where they apply: when the broker is unreachable, when the passwords do not match, in the reviewer warning, and in the backup dialog (the Backup button on Services → Gitea). Broker error messages follow the same rule, since they reach the browser unchanged.
+The browser names these commands only where they apply: when the broker is unreachable, when the passwords do not match, in the reviewer warning, and in the backup dialog (the Backup button on the Services page). Broker error messages follow the same rule, since they reach the browser unchanged.
 
 ## Design decisions
 
@@ -214,6 +222,8 @@ The browser names these commands only where they apply: when the broker is unrea
 **One password, never sent.** The vault key and the login proof are derived separately, so the webui and the broker can verify a sign-in but cannot decrypt the vault. There is no recovery: a forgotten password means re-adding saved projects and setting the broker password again on the host.
 
 **Slow work runs in background lanes.** Handling one request at a time keeps the broker simple and its output capture free of races, but minutes of work inside that loop would freeze every page. Create and destroy run in a lane too. They are refused rather than queued while another project action runs, and a destroy's password is checked before its process starts. The cost is that a create started while another project is starting must be retried.
+
+**One backup covers every shared service.** The services refer to each other: RS's record of which project works on which repository is useless without the Gitea that holds the repositories, and the MCP server list names Aldine and the search service. One file restores a state in which they fit together. The cost is that a backup pauses every service once, and that its file and passphrase together give every key of the services.
 
 **Activity is counted inside each container and read, never pushed.** Each agent records its own sessions in a file in the project's workspace; the webui reads those files with the same link-refusing, size-capped reads it uses for any project-written file. No new channel from the containers to the host is opened, and one project's bad file never affects another's row. The counts go no further than the browser: no agent context, no extra tokens.
 

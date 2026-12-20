@@ -73,6 +73,7 @@ import broker_auth  # noqa: E402
 import gitea  # noqa: E402  (S4: the reviewer-stash path for pre-spawn checks)
 import workflow  # noqa: E402
 import model_catalog  # noqa: E402  (agent model/effort catalog + per-type defaults)
+import service_backup  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -113,7 +114,7 @@ BROKER_FULLLOG_DIR = BROKER_DIR / "oplogs-full"     # .full.log — host-only
 PROGRESS_VERBS = frozenset({"create", "update", "destroy", "start", "stop",
                             "box_add", "box_remove", "dev_gitea_start",
                             "dev_passwd", "dev_repo_remove",
-                            "dev_purge_consumer", "dev_board_export",
+                            "dev_purge_consumer", "services_backup_discard",
                             "dev_board_discard", "dev_gitea_discard_previous"})
 
 # op_id names a file, so it is validated as a safe basename before it ever does:
@@ -480,8 +481,20 @@ def _verb_mcp_server_remove(args: dict, _progress=None) -> dict:
 MCP_RUN_BUSY = "the MCP server {name} is being changed; try again when that has finished"
 
 
+SERVICES_BACKING_UP = ("a backup of the services is running; try again when that has "
+                       "finished")
+
+
+def _not_backing_up() -> None:
+    """Refuse to take a service away while a backup runs: the backup stops and
+    starts each one, so it would fail, or start again what was turned off."""
+    if any(op.get("target") == _BUILD_TARGETS["services_backup"] for op in _live_build_ops()):
+        raise rscore.ValidationError(SERVICES_BACKING_UP)
+
+
 def _mcp_run_refuse_busy(name: str) -> None:
     """Refuse an inline change while a build-lane op works on that server."""
+    _not_backing_up()
     if any(op.get("target") == f"{_MCP_RUN_TARGET}:{name}" for op in _live_build_ops()):
         raise rscore.ValidationError(MCP_RUN_BUSY.format(name=name))
 
@@ -635,6 +648,7 @@ def _verb_aldine_off(_args: dict, _progress=None) -> dict:
     deadline = rscore._mcp_deadline()
     if any(op.get("target") == "aldine" for op in _live_build_ops()):
         raise rscore.ValidationError(rscore.ALDINE_TURNING_ON)
+    _not_backing_up()
     return rscore.aldine_off(blocking=False, deadline=deadline)
 
 
@@ -665,6 +679,7 @@ def _search_not_turning_on() -> None:
 def _verb_search_off(_args: dict, _progress=None) -> dict:
     deadline = rscore._mcp_deadline()
     _search_not_turning_on()
+    _not_backing_up()
     return rscore.search_off(blocking=False, deadline=deadline)
 
 
@@ -1787,11 +1802,9 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
 # the request, off the Result, never a durable sink). The step-up `proof` is
 # consumed in dispatch and never reaches this filter.
 DEV_PASSWD_WEBUI_FIELDS = frozenset({"password"})
-# The encrypted instance export. `passphrase` is the ONLY relayable field: the
-# destination is a keyword-only parameter on the verb, never a request field, so
-# dispatch's fn(args, progress) call shape cannot reach it and no browser value
-# can steer where the artifact is written.
-DEV_BOARD_EXPORT_WEBUI_FIELDS = frozenset({"passphrase"})
+# The backup of every service. `passphrase` is the ONLY relayable field: where
+# the file goes is the engine's own, so no browser value can steer the write.
+SERVICES_BACKUP_WEBUI_FIELDS = frozenset({"passphrase"})
 # Set/clear one container type's model+effort default in the operator's
 # untracked override file (the reviewer's control on Services → Security review and
 # the Referee, Analyst and Surveyor controls on Host → Defaults). Name-shaped catalog tokens + a bool only — nothing host-shaped;
@@ -2088,36 +2101,39 @@ def _verb_dev_passwd(args: dict, progress=None) -> dict:
     return dataclasses.asdict(rscore.dev_passwd(req, progress))
 
 
-def _verb_dev_board_export(args: dict, progress=None) -> dict:
-    # Export the whole dev gitea to one encrypted file in the operator's backups
-    # directory, which the webui deliberately does NOT mount: the page names the
-    # path and the operator copies the file themselves, so a compromised webui
-    # cannot read the instance's own keys off the disk. Step-up
-    # gated (STEP_UP_VERBS): the artifact carries every token hash in the lane
-    # AND the instance's own signing keys, so minting one must cost a re-typed
-    # master password rather than a live session alone.
-    #
-    # `dest` is deliberately NOT forwarded — not even filtered out, simply never
-    # passed — so the browser default (the fixed name under BOARD_EXPORT_DIR)
-    # applies and no relayed value can redirect the write.
-    safe = {k: v for k, v in args.items() if k in DEV_BOARD_EXPORT_WEBUI_FIELDS}
-    req = rscore.DevBoardExportRequest.from_kwargs(**safe)  # may raise ValidationError
-    return dataclasses.asdict(rscore.dev_board_export(req, progress))
+def _verb_services_backup(args: dict, progress=None) -> dict:
+    """Build-lane only: one encrypted backup of every shared service in the
+    operator's backups folder, which the webui does NOT mount, so a compromised
+    webui cannot read the services' keys off the disk. STEP-UP gated in dispatch
+    for the same reason: the file holds every key of the services."""
+    safe = {k: v for k, v in args.items() if k in SERVICES_BACKUP_WEBUI_FIELDS}
+    try:
+        req = service_backup.ServiceBackupRequest.from_kwargs(**safe)
+        res = service_backup.backup(
+            req, progress, gitea_done=lambda: _end_gitea_hold(progress.op_id))
+    except (rscore.ValidationError, rscore.HarnessError) as e:
+        # A refusal in the build child is a die(): its line is what the page's
+        # log tail shows.
+        rscore.die(service_backup._reason(e))
+    return dataclasses.asdict(res)
 
 
-def _verb_dev_board_status(args: dict, progress=None) -> dict:
-    # Where the resident backup is, how big and how old. A pure stat with no
-    # fields, so there is no lockstep to keep: nothing from the request reaches
-    # the verb. It exists as a verb rather than a webui filesystem read because
-    # the artifact deliberately sits OUTSIDE the webui's mount, and because only
-    # the host knows the host path.
-    return dataclasses.asdict(
-        rscore.dev_board_status(rscore.DevBoardStatusRequest.from_kwargs(), progress))
+def _verb_services_backup_status(_args: dict, _progress=None) -> dict:
+    # Where the kept backup is, how big and how old, and the same for a backup
+    # of Gitea alone. File stats with no fields. A verb rather than a webui
+    # filesystem read because the files sit OUTSIDE the webui's mount, and
+    # because only the host knows the host path.
+    return service_backup.status()
+
+
+def _verb_services_backup_discard(_args: dict, progress=None) -> dict:
+    # STEP-UP gated and a progress verb, for dev_board_discard's reasons (below).
+    return service_backup.discard(progress)
 
 
 def _verb_dev_board_discard(args: dict, progress=None) -> dict:
-    # Remove the resident backup. STEP-UP GATED (maintainer ruling, 2026-09-14):
-    # after an agent has destroyed a fork this file may be the ONLY copy of that
+    # Remove the kept backup of Gitea alone. STEP-UP GATED (maintainer ruling,
+    # 2026-09-14): after an agent has destroyed a fork this file may be the ONLY copy of that
     # board, so a live session alone must not be enough to delete it — the
     # earlier reasoning that it is cheap because you can "just take another" is
     # false in exactly the case the feature exists for.
@@ -2247,13 +2263,14 @@ VERBS = {
     "dev_purge_consumer": _verb_dev_purge_consumer,
     "dev_commits": _verb_dev_commits,
     "dev_review_commits": _verb_dev_review_commits,
-    "dev_board_export": _verb_dev_board_export,
-    "dev_board_status": _verb_dev_board_status,
+    "services_backup_status": _verb_services_backup_status,
+    "services_backup_discard": _verb_services_backup_discard,
     "dev_board_discard": _verb_dev_board_discard,
     "dev_gitea_discard_previous": _verb_dev_gitea_discard_previous,
-    # NOTE: there is deliberately NO dev_board_import. Restoring is destructive
-    # enough that it stays a host-side act; deny-by-default does the enforcing —
-    # a verb absent from this table is unreachable through dispatch's table.get.
+    # NOTE: there is deliberately NO verb that restores a backup over existing
+    # services. It is destructive enough that it stays a host-side act;
+    # deny-by-default does the enforcing — a verb absent from this table is
+    # unreachable through dispatch's table.get.
 }
 
 # Verbs requiring step-up re-auth: a FRESH login proof (derived client-side
@@ -2263,7 +2280,8 @@ VERBS = {
 # soft-delete + rate-limit land before the webui is exposed beyond localhost).
 STEP_UP_VERBS = frozenset({"destroy", "box_remove", "dev_repo_remove",
                            "dev_passwd", "dev_purge_consumer",
-                           "dev_board_export", "dev_board_discard",
+                           "services_backup", "services_backup_discard",
+                           "dev_board_discard",
                            "dev_gitea_upgrade", "dev_gitea_discard_previous",
                            "dev_gitea_rollback"})
 
@@ -2398,6 +2416,7 @@ BUILD_DISPATCH = {
     "mcp_server_start": _verb_mcp_server_start,
     "mcp_server_restart": _verb_mcp_server_restart,
     "mcp_run_update": _verb_mcp_run_update,
+    "services_backup": _verb_services_backup,
 }
 # The build verbs that act on one server RS runs: (field allowlist, request
 # class). The dispatch checks the request's shape BEFORE spawning a child (a
@@ -2468,13 +2487,15 @@ _BUILD_TARGETS = {
     "mcp_gateway_start": "mcp-gateway",
     "aldine_on": "aldine",
     "search_on": "search",
+    "services_backup": "services-backup",
     **{verb: _MCP_RUN_TARGET for verb in _MCP_RUN_BUILD_REQUESTS},
 }
 # Browser-facing names for the refusal text.
 _BUILD_TARGET_NAMES = {"editor": "the editor download", "reader": "the reader download",
                        "node": "the node runtime", "fleet": "the image fleet",
                        "mcp-gateway": "the MCP gateway", "aldine": "Aldine",
-                       "search": "the search service"}
+                       "search": "the search service",
+                       "services-backup": "a backup of the services"}
 
 
 def _build_target(verb: str, args: dict) -> str:
@@ -2515,7 +2536,24 @@ def _write_build_op_lock(op_id: str, pid: int, verb: str, target: str,
     rec = {"pid": pid, "verb": verb, "target": target}
     if agent is not None:
         rec["agent"] = agent
+    if verb == "services_backup":
+        rec["holds_gitea"] = True           # until _end_gitea_hold
     _build_op_lock_path(op_id).write_text(json.dumps(rec))
+
+
+def _end_gitea_hold(op_id: str) -> None:
+    """Called in a backup's child once Gitea's part is over: the verbs that
+    reach Gitea work again while the other services are copied. The record is
+    replaced by a rename, since the broker reads it meanwhile. A failed write
+    only leaves them refused until the backup ends."""
+    rec = _build_op(op_id)
+    if rec is None or not rec.pop("holds_gitea", False):
+        return
+    path = _build_op_lock_path(op_id)
+    tmp = path.with_suffix(".tmp")          # not *.json: readers never see it
+    with contextlib.suppress(OSError):
+        tmp.write_text(json.dumps(rec))
+        tmp.replace(path)
 
 
 def _release_build_op_lock(op_id: str) -> None:
@@ -3003,15 +3041,15 @@ def _live_review_ops() -> list[str]:
 # releases the gitea lock, everything else that reaches Gitea waits.
 _GITEA_MOVING_VERBS = frozenset({"dev_gitea_upgrade", "dev_gitea_rollback"})
 
-# Actions that touch gitea and are refused while an upgrade, a go-back or a
-# restore holds it: they would stop, start, write to or read from a gitea whose
-# data is being moved. Applied at every dispatch site that can reach them
-# (inline, the dev lane, the review lane, the lifecycle lane).
+# Actions that touch gitea and are refused while an upgrade, a go-back, a
+# restore or a backup holds it: they would stop, start, write to or read from a
+# gitea whose data is being moved or copied. Applied at every dispatch site that
+# can reach them (inline, the dev, review, lifecycle, create and build lanes).
 _GITEA_GATED_VERBS = frozenset({
     "create", "destroy", "box_add", "box_remove",
     "dev_repo_remove", "dev_purge_consumer", "dev_passwd",
     "dev_set_active_fork", "dev_sync", "dev_attach", "dev_detach",
-    "dev_board_export", "dev_gitea_start",
+    "services_backup", "dev_gitea_start",
     "dev_box_provision", "dev_project_provision", "dev_gitea_upgrade",
     "dev_gitea_rollback", "dev_gitea_discard_previous",
     "dev_image_build", "dev_image_discard",
@@ -3021,13 +3059,15 @@ _GITEA_GATED_VERBS = frozenset({
 
 
 def _gitea_held(verb: str = "") -> str | None:
-    """Why gitea-touching work must wait, or None: an upgrade, a go-back or a
-    restore holds gitea (its child holds the gitea lock, or an upgrade or a
-    go-back was spawned and its child has not reached the lock yet), or an
+    """Why gitea-touching work must wait, or None: an upgrade, a go-back, a
+    restore or a backup holds gitea (its child holds the gitea lock, or it was
+    spawned and its child has not reached the lock yet), or an
     interrupted upgrade or go-back left a state only Recover may settle —
     anything written to Gitea now would be thrown away. Enable is exempt from
     the second: it IS Recover."""
-    if any(op["verb"] in _GITEA_MOVING_VERBS for op in _live_dev_lane_ops()):
+    if (any(op["verb"] in _GITEA_MOVING_VERBS for op in _live_dev_lane_ops())
+            or any((_build_op(op["op_id"]) or {}).get("holds_gitea")
+                   for op in _live_build_ops())):
         return rscore.GITEA_BUSY_MSG
     reason = rscore._gitea_held_reason()
     if reason and reason != rscore.GITEA_BUSY_MSG and verb in _PERSISTENT_HOLD_EXEMPT:
@@ -3045,6 +3085,15 @@ def _gitea_held(verb: str = "") -> str | None:
 # fork-archiving verbs (destroy, box_remove, detach) and every dev verb stay held.
 _PERSISTENT_HOLD_EXEMPT = frozenset({"dev_gitea_start", "start", "stop", "update",
                                      "agents_update", "create"})
+
+
+def _gitea_work_running() -> str | None:
+    """Why an action that stops gitea must wait: a provision, a review, a
+    project create, start or stop in flight would lose gitea under it."""
+    if (_live_dev_lane_ops() or _live_review_ops() or _live_lifecycle_ops()
+            or _live_create_import_ops()):
+        return "other work that uses Gitea is running — try again when it finishes"
+    return None
 
 
 def _release_dev_box_lock(op_id: str) -> None:
@@ -3773,6 +3822,28 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
         if _build_op(op_id) is not None:
             return _audited(principal, "bad_request",
                             _err("bad_request", "this op_id is already in use"))
+        if verb == "services_backup":
+            # Step-up: the proof is read here, before the field filter below
+            # drops it, so it never reaches the child.
+            step_proof = args.get("proof")
+            if not isinstance(step_proof, str) or not broker_auth.verify_password(step_proof):
+                return _audited(principal, "step_up_fail",
+                                _err("step_up_required",
+                                     "this action requires re-entering your password"))
+            args = {k: v for k, v in args.items() if k in SERVICES_BACKUP_WEBUI_FIELDS}
+            try:
+                service_backup.ServiceBackupRequest.from_kwargs(**args)
+            except rscore.ValidationError as e:
+                return _audited(principal, "validation", _err("validation", str(e)))
+            # It stops every service in turn, so it neither waits in the queue
+            # nor starts beside work that uses one of them.
+            builds = _live_build_ops()
+            busy = _gitea_held(verb) or _gitea_work_running() or (
+                f"another action is running or waiting its turn "
+                f"({_build_target_name(builds[0]['target'])}) — try again when it "
+                "finishes" if builds else None)
+            if busy:
+                return _audited(principal, "busy", _err("busy", busy))
         # Pre-spawn arg validation: a bad agent must NOT spawn a child — the client
         # already holds started:true and would never see a child-side failure.
         agent = None
@@ -3959,13 +4030,9 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                        else rscore.gitea_rollback_refusal())
             if refusal:
                 return _audited(principal, "validation", _err("validation", refusal))
-            # Nothing that reaches gitea may be in flight: a provision, a review
-            # or a project start/stop would lose gitea under it.
-            if (_live_dev_lane_ops() or _live_review_ops() or _live_lifecycle_ops()
-                    or _live_create_import_ops()):
-                return _audited(principal, "busy",
-                                _err("busy", "other work that uses Gitea is "
-                                             "running — try again when it finishes"))
+            running = _gitea_work_running()
+            if running:
+                return _audited(principal, "busy", _err("busy", running))
         if spawn_dev_box is None:           # tests: gate + validate, never spawn
             return _audited(principal, "ok",
                             {"ok": True, "result": {"op_id": op_id, "started": True}})
