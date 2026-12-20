@@ -11,14 +11,24 @@
 #       preloaded skills) when the deployed Claude Code honours that and RS's
 #       instruction writer has laid the role's part; else as before
 #     ~/.claude/agents/analyst.md, ~/.claude/agents/surveyor.md — the same way,
-#       only when RS_HARNESS_SUBAGENTS is 1; with RS_HARNESS_SEARCH 1 as well,
-#       the analyst is also denied Claude's web search and page fetch and its
-#       text gains the search service's line (agents/analyst-search.md), the
-#       surveyor is not written and an earlier one is removed, by name, and
-#       ~/.claude/settings.json's permissions.deny holds WebSearch and
-#       WebFetch: those RS added are named in ~/.claude/rs/web-deny.json, and
-#       only those are removed again (with the record) once the project is no
-#       longer wired
+#       only when RS_HARNESS_SUBAGENTS is 1; with RS_HARNESS_BLOCK_WEB 1 as
+#       well, the analyst is also denied Claude's web search and page fetch and
+#       its text gains the search service's line (agents/analyst-search.md, or
+#       agents/analyst-search-none.md when the agent is wired to neither search
+#       server), and the surveyor is not written and an earlier one is removed,
+#       by name
+#     ~/.claude/settings.json's permissions.deny — with RS_HARNESS_BLOCK_WEB 1
+#       it holds WebSearch and WebFetch: those RS added are named in
+#       ~/.claude/rs/web-deny.json, and only those are removed again (with the
+#       record) once the block is off
+#     ~/.claude/settings.json's PreToolUse hook on `Agent`, `Workflow` and
+#       `Skill` — with RS_HARNESS_BLOCK_HANDMADE 1, it runs
+#       ~/.claude/rs/handmade-hook.sh (handmade-hook.sh), which refuses a
+#       subagent that an agent file RS did not install defines, or that a
+#       plugin brings; the script reads the files RS installed from
+#       ~/.claude/rs/handmade-block (their paths, one a line). Without the
+#       block the three are removed, by the hook's exact command and the files'
+#       names
 #     ~/.claude/settings.json's env.CLAUDE_CODE_SUBAGENT_MODEL — the model of
 #       every subagent whose launch and definition name none, so that a model
 #       picked in a session stays that session's — and one PreToolUse hook on
@@ -29,9 +39,10 @@
 #     ~/.claude/agents/source-checker.md and
 #       ~/.claude/skills/paper-check/{SKILL.md,bibpass.py} — only when
 #       RS_HARNESS_PAPER_CHECK is 1 (the role is never lean: its text is
-#       self-contained); with RS_HARNESS_SEARCH 1 its web tools are the
-#       search service's four instead of Claude's own, and its text gains
-#       agents/source-checker-search.md
+#       self-contained); with RS_HARNESS_BLOCK_WEB 1 its web tools are the
+#       four of each wired search server instead of Claude's own, and its text
+#       gains agents/source-checker-search.md; wired to neither, it has no web
+#       tools and gains agents/source-checker-search-none.md
 #     ~/.claude/skills/rs-<role>-rules/SKILL.md — a link, made for a lean role;
 #     ~/.claude/skills/rs-project-instructions/SKILL.md and
 #       rs-workspace-instructions/SKILL.md — links, made when a role can be lean
@@ -64,16 +75,21 @@
 #     skills/rs-test/{…same…}, skills/rs-style/{…same…}; agents/analyst.md
 #     only when RS_HARNESS_SUBAGENTS is 1 (pi has no surveyor yet: it has no
 #     web search of its own), with the search service's line under
-#     RS_HARNESS_SEARCH 1 as for Claude;
+#     RS_HARNESS_BLOCK_WEB 1 as for Claude;
 #     agents/source-checker.md and skills/paper-check/{SKILL.md,bibpass.py}
-#     only when RS_HARNESS_PAPER_CHECK is 1;
+#     only when RS_HARNESS_PAPER_CHECK is 1 (its text gains
+#     agents/source-checker-search-none.md as Claude's does);
 #     skills/rs-plan/SKILL.md, skills/rs-work/SKILL.md (pi's skills take no
 #     model) and ~/.local/bin/pi-plan, ~/.local/bin/pi-work (they carry pi's
 #     model and thinking level of the role) only when RS_HARNESS_SUBAGENTS is 1
 #     settings.json's subagents.defaultModel — pi's model for every subagent
 #       without one, as for Claude (its record: rs-subagent-model beside it)
 #     and beside RS's rules extension, ~/.local/share/pi-agent/rs/roles/<role>.md
-#       — a link to the role's part, which the extension reads for that child
+#       — a link to the role's part, which the extension reads for that child,
+#       and, with RS_HARNESS_BLOCK_HANDMADE 1, ~/.local/share/pi-agent/rs/handmade-block
+#       — the agent files RS installed (their paths, one a line): while it is
+#       there, the extension refuses every other agent but pi's built-in ones.
+#       Without the block it is removed, by name
 #   A doer or checker with a chosen agent (RS_HARNESS_DOER_AGENT /
 #     RS_HARNESS_CHECKER_AGENT) runs on that agent whichever one the session
 #     runs on: that agent's role file is as above, and
@@ -88,9 +104,11 @@
 #     ~/.claude/rules/rs-tests.md — the standing test policy, written for a
 #     policy other than light whatever the mode, ~/.claude/rules/rs-style.md —
 #     the standing writing style, written for a style other than none whatever
-#     the mode, and ~/.claude/rules/rs-search.md — the web through the
-#     search service (rules/search.md), written when
-#     RS_HARNESS_SUBAGENTS and RS_HARNESS_SEARCH are both 1; otherwise, for an
+#     the mode, and ~/.claude/rules/rs-search.md — with RS_HARNESS_BLOCK_WEB 1
+#     the strict rule, the web through the search service only: rules/search.md
+#     with RS_HARNESS_SUBAGENTS 1 (the lab's, below, with RS_HARNESS_TRACKING),
+#     else rules/search-only.md, or rules/search-none.md for an agent wired to
+#     neither search server; without the block, for an
 #     agent wired to `search` and/or `search-vpn` (RS_HARNESS_SEARCH_SERVERS),
 #     the search service as the default route for a search: a heading and a
 #     line naming the wired servers, then rules/search-default.md. With a style
@@ -99,10 +117,11 @@
 #     Claude Code loads every ~/.claude/rules/*.md at session start; pi loads
 #     the same folder through RS's rules extension (rs-rules). Mode none removes
 #     rs-harness.md, the light test policy removes rs-tests.md, the style none
-#     rs-style.md and an agent wired to neither search server rs-search.md,
-#     each that one file, by name; beside them only the surveyor, a role file
-#     and rs-role, RS's own deny entries above and the subagents' model RS
-#     wrote are ever removed.
+#     rs-style.md and, without the web block, an agent wired to neither search
+#     server rs-search.md, each that one file, by name; beside them only the
+#     surveyor, a role file and rs-role, RS's own deny entries, hooks and
+#     handmade-block files above and the subagents' model RS wrote are ever
+#     removed.
 #
 # Inputs (environment; each re-checked here against the charset the host
 # validated — a value that fails is dropped with a warning, never used):
@@ -173,15 +192,17 @@
 #   RS_HARNESS_PI_WORK_THINKING       pi thinking level for it
 #                                     (these eight: the project's record, read
 #                                     with RS_HARNESS_SUBAGENTS only)
-#   RS_HARNESS_SEARCH                 1: the project's own agents are wired to
-#                                     the search service (the MCP server
-#                                     `search`), so all web access goes through
-#                                     it (read with RS_HARNESS_SUBAGENTS only)
+#   RS_HARNESS_BLOCK_WEB              1: the project blocks the agents' own web
+#                                     (its record), whatever they are wired to;
+#                                     anything else: it does not
+#   RS_HARNESS_BLOCK_HANDMADE         1: the project blocks handmade subagents
+#                                     (its record); anything else: it does not
 #   RS_HARNESS_SEARCH_SERVERS         RS's search servers this agent is wired
 #                                     to (`search`, `search-vpn`, space
 #                                     separated; any other name is dropped):
-#                                     the general search rule, where the one
-#                                     above does not apply
+#                                     what the web block's texts and tools name,
+#                                     and without the block the general search
+#                                     rule
 #   RS_HARNESS_ANALYST_MCP            the MCP servers the project's own agents
 #                                     are wired to (space separated), which pi's
 #                                     analyst names (pi gives a child no MCP
@@ -322,11 +343,12 @@ checked() {
 # otherwise leave a frontmatter-only agent file that reads as a success. A
 # mode's own rule body, a test policy's and a writing style's, is checked when
 # it is chosen, below.
-for f in rs-role.py agents/doer.md agents/checker.md agents/analyst.md agents/surveyor.md skill/SKILL.md modes/LIST skill-test/SKILL.md policies/LIST \
+for f in rs-role.py handmade-hook.sh agents/doer.md agents/checker.md agents/analyst.md agents/surveyor.md skill/SKILL.md modes/LIST skill-test/SKILL.md policies/LIST \
         skill-style/SKILL.md styles/LIST \
         skill-research/SKILL.md agents/source-checker.md skill-paper-check/SKILL.md skill-paper-check/bibpass.py \
         skill-roles/rs-plan.md skill-roles/rs-work.md skill-roles/shortcut.sh \
         agents/analyst-search.md agents/source-checker-search.md rules/search.md rules/search-default.md \
+        agents/analyst-search-none.md agents/source-checker-search-none.md rules/search-only.md rules/search-none.md \
         agents/analyst-lab.md agents/analyst-search-lab.md rules/search-lab.md skill-lab/SKILL.md \
         skill-roles/rs-plan-lab.md skill-roles/rs-work-lab.md skill-roles/shortcut-lab.sh; do
     if [ ! -r "$SRC/$f" ]; then
@@ -379,10 +401,11 @@ PI_SUBAGENT_MODEL=${PI_DOER_MODEL:-$PI_AGENT_MODEL}
 # them (a box, and every other project, never gets them).
 SUBAGENTS=0
 [ "${RS_HARNESS_SUBAGENTS:-}" = 1 ] && SUBAGENTS=1
-# The web through the search service: only beside the helper roles (a
-# researcher project's agent wired to the server `search`).
-SEARCH=0
-[ "$SUBAGENTS" = 1 ] && [ "${RS_HARNESS_SEARCH:-}" = 1 ] && SEARCH=1
+# The project's two blocks: the agents' own web, and handmade subagents.
+BLOCK_WEB=0
+[ "${RS_HARNESS_BLOCK_WEB:-}" = 1 ] && BLOCK_WEB=1
+BLOCK_HANDMADE=0
+[ "${RS_HARNESS_BLOCK_HANDMADE:-}" = 1 ] && BLOCK_HANDMADE=1
 # The lab type's own texts in place of the researcher's: only beside the
 # helper roles (a lab project's record carries both).
 TRACKING=0
@@ -422,8 +445,8 @@ for s in ${RS_HARNESS_ANALYST_MCP:-}; do
     esac
 done
 set +f
-# RS's search servers this agent is wired to, for the general search rule:
-# only the two names count (MIRROR of search.MCP_SERVER_NAME and
+# RS's search servers this agent is wired to, for the search rules and the web
+# block's texts and tools: only the two names count (MIRROR of search.MCP_SERVER_NAME and
 # search.MCP_VPN_SERVER_NAME), anything else is dropped with a warning. Split
 # the same way as the list above; the rule names them in a fixed order.
 SEARCH_ON=0
@@ -445,11 +468,16 @@ elif [ "$SEARCH_ON" = 1 ]; then
 elif [ "$SEARCH_VPN_ON" = 1 ]; then
     SEARCH_NAMES='`search-vpn`'
 fi
+# The search service's tools as Claude Code names those of the user-scope MCP
+# servers (measured on 2.1.325: mcp__<server>__<tool>).
+SEARCH_TOOLS=
+[ "$SEARCH_ON" != 1 ] || SEARCH_TOOLS="mcp__search__search_submit, mcp__search__search_check, mcp__search__search_wait, mcp__search__search_collect"
+[ "$SEARCH_VPN_ON" != 1 ] || SEARCH_TOOLS="$SEARCH_TOOLS${SEARCH_TOOLS:+, }mcp__search-vpn__search_submit, mcp__search-vpn__search_check, mcp__search-vpn__search_wait, mcp__search-vpn__search_collect"
 CLAUDE_ROLES="doer checker"
 PI_ROLES="doer checker"
 if [ "$SUBAGENTS" = 1 ]; then
     CLAUDE_ROLES="$CLAUDE_ROLES analyst"
-    [ "$SEARCH" = 1 ] || CLAUDE_ROLES="$CLAUDE_ROLES surveyor"
+    [ "$BLOCK_WEB" = 1 ] || CLAUDE_ROLES="$CLAUDE_ROLES surveyor"
     PI_ROLES="$PI_ROLES analyst"
 fi
 
@@ -478,10 +506,6 @@ RS_ROLE_CMD="$HOME/.local/bin/rs-role"
 
 DOER_DESC="Implements one unit of work from a self-contained brief (shipped by RS)."
 CHECKER_DESC="Reviews a change or a plan read-only - verifies against the code, asserts defects, flags forks (shipped by RS)."
-# The search service's tools as Claude Code names those of the user-scope MCP
-# server `search` (MIRROR of search.MCP_SERVER_NAME; measured on 2.1.325:
-# mcp__<server>__<tool>).
-SEARCH_TOOLS="mcp__search__search_submit, mcp__search__search_check, mcp__search__search_wait, mcp__search__search_collect"
 
 ANALYST_DESC="Carries out one analysis from a self-contained brief, in the background, and reports its result files (shipped by RS)."
 SURVEYOR_DESC="Answers one survey question from the web, in the background, with a written summary and its sources (shipped by RS)."
@@ -492,7 +516,8 @@ SOURCE_CHECKER_DESC="Checks one cited source against the sentences that cite it,
 # research record, its session roles and rs-mode skill use rs-track).
 ANALYST_SRC=agents/analyst.md
 ANALYST_SEARCH_SRC=agents/analyst-search.md
-SEARCH_RULE_SRC=rules/search.md
+SEARCH_RULE_SRC=rules/search-only.md
+[ "$SUBAGENTS" != 1 ] || SEARCH_RULE_SRC=rules/search.md
 ROLE_SKILL_SUFFIX=
 SHORTCUT_SRC=skill-roles/shortcut.sh
 SWITCH_SKILL_SRC=skill-research/SKILL.md
@@ -505,6 +530,19 @@ if [ "$TRACKING" = 1 ]; then
     SHORTCUT_SRC=skill-roles/shortcut-lab.sh
     SWITCH_SKILL_SRC=skill-lab/SKILL.md
 fi
+SC_SEARCH_SRC=agents/source-checker-search.md
+# The web block with neither search server wired: no text names its tools.
+if [ -z "$SEARCH_NAMES" ]; then
+    ANALYST_SEARCH_SRC=agents/analyst-search-none.md
+    SEARCH_RULE_SRC=rules/search-none.md
+    SC_SEARCH_SRC=agents/source-checker-search-none.md
+fi
+
+# search_text FILE — one of the suite's search texts, with the wired search
+# servers named where it has their marker.
+search_text() {
+    sed "s/{{RS_SEARCH_SERVERS}}/$SEARCH_NAMES/g" "$SRC/$1"
+}
 
 # remove FILE — one file of RS's, by name, when it is there.
 remove() {
@@ -574,13 +612,13 @@ skill_paper_check() {
     put "$1/bibpass.py" < "$SRC/skill-paper-check/bibpass.py" || FAILED=1
 }
 
-# analyst_text — the analyst's text, with the search service's line when the
-# web goes through it, and the writing style's section when one other than
+# analyst_text — the analyst's text, with the search service's line under the
+# web block, and the writing style's section when one other than
 # none is set: the analyst starts without the session's rules, so the style's
 # rule never reaches it, and the user reads what it writes up or records.
 analyst_text() {
     cat "$SRC/$ANALYST_SRC"
-    [ "$SEARCH" != 1 ] || cat "$SRC/$ANALYST_SEARCH_SRC"
+    [ "$BLOCK_WEB" != 1 ] || search_text "$ANALYST_SEARCH_SRC"
     if [ "$STYLE" != none ]; then
         printf '%s\n' '' "## Writing style: $STYLE" '' \
             'The user reads what you write up or record directly, so write its prose in the style below. The style changes how that text is written, never what your instructions above ask a write-up or a record entry to contain; it does not apply to your code, your commands or your final answer to the session that launched you.' ''
@@ -589,10 +627,10 @@ analyst_text() {
 }
 
 # web_deny — Claude's own web search and page fetch in the user settings'
-# permissions.deny while the web goes through the search service. The names
+# permissions.deny under the web block. The names
 # RS added (never one that was there before) are recorded first, so that a
-# failed settings write leaves nothing unrecorded; once the project is not
-# wired, only the recorded names (and only these two) are removed, then the
+# failed settings write leaves nothing unrecorded; once the block is
+# off, only the recorded names (and only these two) are removed, then the
 # record. A settings file whose permissions or deny is not of the shape Claude
 # Code reads fails (jq), and is left as it was. No settings file: nothing to
 # do while Claude Code is not deployed here yet (an Update that adds it runs
@@ -601,7 +639,7 @@ WEB_TOOLS='["WebSearch","WebFetch"]'
 WEB_DENY_RECORD="$HOME/.claude/rs/web-deny.json"
 web_deny() {
     CS="$HOME/.claude/settings.json"
-    if [ "$SEARCH" = 1 ]; then
+    if [ "$BLOCK_WEB" = 1 ]; then
         if [ ! -f "$CS" ]; then
             [ -L "$HOME/.local/bin/claude" ] || [ -e "$HOME/.local/bin/claude" ] || return 0
             warn "no $CS to deny Claude's web tools in"
@@ -667,6 +705,47 @@ SUBAGENT_HOOK_DROP='if any(.hooks.PreToolUse[]?.hooks[]?; .command == $c) then
         then .hooks |= map(select(.command != $c)) | select(.hooks != []) else . end)
     | if .hooks.PreToolUse == [] then del(.hooks.PreToolUse) else . end
     | if .hooks == {} then del(.hooks) else . end else . end'
+
+# The handmade block's hook on the tools of Claude's that start a subagent by
+# type: the script handmade-hook.sh, laid beside the list of RS's agent files it
+# reads (HANDMADE_LIST). A script that is missing or fails blocks the call (exit
+# 2). The entry's text is constant, so RS finds it by its exact command.
+HANDMADE_LIST="$HOME/.claude/rs/handmade-block"
+HANDMADE_SCRIPT="$HOME/.claude/rs/handmade-hook.sh"
+HANDMADE_HOOK='h="$HOME/.claude/rs/handmade-hook.sh"; [ -r "$h" ] && sh "$h" || { echo "RS could not check this call against the block on handmade subagents." >&2; exit 2; }'
+HANDMADE_HOOK_ADD='if any(.hooks.PreToolUse[]?.hooks[]?; .command == $c) then .
+    else .hooks.PreToolUse += [{matcher: "Agent|Workflow|Skill", hooks: [{type: "command", command: $c}]}] end'
+
+# handmade_block — the handmade block in Claude's settings: the list of RS's
+# agent files (the roles written, HANDMADE_ROLES) and the script first, then the
+# hook; off, the hook first. No settings file: as web_deny.
+handmade_block() {
+    CS="$HOME/.claude/settings.json"
+    if [ "$BLOCK_HANDMADE" = 1 ]; then
+        for role in $HANDMADE_ROLES; do
+            printf '%s\n' "$HOME/.claude/agents/$role.md"
+        done | put "$HANDMADE_LIST" || return 1
+        put "$HANDMADE_SCRIPT" < "$SRC/handmade-hook.sh" || return 1
+        if [ ! -f "$CS" ]; then
+            [ -L "$HOME/.local/bin/claude" ] || [ -e "$HOME/.local/bin/claude" ] || return 0
+            warn "no $CS to write the block on handmade subagents in"
+            return 1
+        fi
+        HB_PROG=$HANDMADE_HOOK_ADD
+    else
+        [ -f "$HANDMADE_LIST" ] || [ -f "$HANDMADE_SCRIPT" ] || return 0
+        HB_PROG=$SUBAGENT_HOOK_DROP
+    fi
+    if [ -f "$CS" ]; then
+        HB_NOW=$(jq . "$CS") || return 1
+        HB_NEW=$(jq --arg c "$HANDMADE_HOOK" "$HB_PROG" "$CS") || return 1
+        if [ "$HB_NEW" != "$HB_NOW" ]; then
+            printf '%s\n' "$HB_NEW" | put "$CS" || return 1
+        fi
+    fi
+    [ "$BLOCK_HANDMADE" = 1 ] || rm -f "$HANDMADE_LIST" "$HANDMADE_SCRIPT" \
+        || { warn "could not remove $HANDMADE_LIST or $HANDMADE_SCRIPT"; return 1; }
+}
 
 # subagent_model AGENT FILE RECORD KEY MODEL ADD DROP — MODEL at KEY (a jq path)
 # in the agent's settings FILE, with the jq programs ADD and DROP for what goes
@@ -844,10 +923,10 @@ if [ "$HAS_CLAUDE" = 1 ]; then
         # The analyst keeps every tool of the session (the project's MCP
         # servers included, which a fixed list would drop) except the one
         # that launches a subagent: an analyst does not delegate further.
-        # With the web through the search service, Claude's own web search
-        # and page fetch go too.
+        # Under the web block, Claude's own web search and page fetch go
+        # too.
         ANALYST_DENY=Agent
-        [ "$SEARCH" != 1 ] || ANALYST_DENY="Agent, WebSearch, WebFetch"
+        [ "$BLOCK_WEB" != 1 ] || ANALYST_DENY="Agent, WebSearch, WebFetch"
         {
             printf '%s\n' '---' 'name: analyst' "description: $ANALYST_DESC"
             [ -z "$ANALYST_MODEL" ] || printf '%s\n' "model: \"$ANALYST_MODEL\""
@@ -857,9 +936,9 @@ if [ "$HAS_CLAUDE" = 1 ]; then
             printf '%s\n' '---' ''
             analyst_text
         } | put "$HOME/.claude/agents/analyst.md" || FAILED=1
-        if [ "$SEARCH" = 1 ]; then
-            # No surveyor while the web goes through the search service: an
-            # earlier one is removed, that one file, by name.
+        if [ "$BLOCK_WEB" = 1 ]; then
+            # No surveyor under the web block: an earlier one is removed,
+            # that one file, by name.
             if [ -e "$HOME/.claude/agents/surveyor.md" ] && ! rm -f "$HOME/.claude/agents/surveyor.md"; then
                 warn "could not remove $HOME/.claude/agents/surveyor.md"
                 FAILED=1
@@ -878,29 +957,36 @@ if [ "$HAS_CLAUDE" = 1 ]; then
                 cat "$SRC/agents/surveyor.md"
             } | put "$HOME/.claude/agents/surveyor.md" || FAILED=1
         fi
-        web_deny || FAILED=1
     fi
+    web_deny || FAILED=1
     if [ "$PAPER_CHECK" = 1 ]; then
         # The source-checker reads the web and the shell, always in the
         # background, and starts without the session's instruction files
         # where the deployed Claude Code honours that: its text is all it
-        # needs (no preloaded skills). With the web through the search
-        # service, it reads the web through that service's tools instead of
-        # Claude's own, and its text says how.
+        # needs (no preloaded skills). Under the web block it reads the web
+        # through the wired search servers' tools instead of Claude's own, or
+        # not at all when none is wired, and its text says so.
         SC_WEB="WebSearch, WebFetch"
-        [ "$SEARCH" != 1 ] || SC_WEB=$SEARCH_TOOLS
+        [ "$BLOCK_WEB" != 1 ] || SC_WEB=$SEARCH_TOOLS
         {
             printf '%s\n' '---' 'name: source-checker' "description: $SOURCE_CHECKER_DESC"
             [ -z "$SURVEYOR_MODEL" ] || printf '%s\n' "model: \"$SURVEYOR_MODEL\""
             [ -z "$SURVEYOR_EFFORT" ] || printf '%s\n' "effort: \"$SURVEYOR_EFFORT\""
-            printf '%s\n' "tools: $SC_WEB, Bash, Read" 'background: true'
+            printf '%s\n' "tools: $SC_WEB${SC_WEB:+, }Bash, Read" 'background: true'
             [ "$CLAUDE_LEAN" != 1 ] || printf '%s\n' 'omitClaudeMd: true'
             printf '%s\n' '---' ''
             cat "$SRC/agents/source-checker.md"
-            [ "$SEARCH" != 1 ] || cat "$SRC/agents/source-checker-search.md"
+            [ "$BLOCK_WEB" != 1 ] || search_text "$SC_SEARCH_SRC"
         } | put "$HOME/.claude/agents/source-checker.md" || FAILED=1
         skill_paper_check "$HOME/.claude/skills/paper-check"
     fi
+    # The roles written above are the ones the handmade block lets pass.
+    HANDMADE_ROLES=
+    for role in $CLAUDE_ROLES; do
+        case "$role:$DOER_AGENT:$CHECKER_AGENT" in doer:pi:*|checker:*:pi) ;; *) HANDMADE_ROLES="$HANDMADE_ROLES $role" ;; esac
+    done
+    [ "$PAPER_CHECK" != 1 ] || HANDMADE_ROLES="$HANDMADE_ROLES source-checker"
+    handmade_block || FAILED=1
     if [ "$SUBAGENTS" = 1 ]; then
         role_skill claude "$HOME/.claude/skills/rs-plan" plan "$PLANNER_MODEL" "$PLANNER_EFFORT"
         role_skill claude "$HOME/.claude/skills/rs-work" work "$WORK_MODEL" "$WORK_EFFORT"
@@ -971,6 +1057,8 @@ if [ "$HAS_PI" = 1 ]; then
             printf '%s\n' '---' 'name: source-checker' "description: $SOURCE_CHECKER_DESC" \
                 'tools: read, bash' 'inheritProjectContext: false' 'async: true' '---' ''
             cat "$SRC/agents/source-checker.md"
+            # Wired to neither search server, the web block leaves no web.
+            [ "$BLOCK_WEB" != 1 ] || [ -n "$SEARCH_NAMES" ] || search_text "$SC_SEARCH_SRC"
         } | put "$PI_DIR/agents/source-checker.md" || FAILED=1
         skill_paper_check "$PI_DIR/skills/paper-check"
     fi
@@ -993,6 +1081,17 @@ if [ "$HAS_PI" = 1 ]; then
             link "$PI_RS_DIR/roles/$role.md" "$ROLES_DIR/$role.md" || FAILED=1
         fi
     done
+    # The handmade block, for the extension: RS's agent files, one path a line.
+    if [ "$BLOCK_HANDMADE" = 1 ]; then
+        {
+            for role in $PI_ROLES; do
+                printf '%s\n' "$PI_DIR/agents/$role.md"
+            done
+            [ "$PAPER_CHECK" != 1 ] || printf '%s\n' "$PI_DIR/agents/source-checker.md"
+        } | put "$PI_RS_DIR/handmade-block" || FAILED=1
+    else
+        remove "$PI_RS_DIR/handmade-block"
+    fi
     # The deployed extension's version is its first line (`// rs-rules v<ver>`).
     # Absent: pi is not deployed here yet, nothing is reported.
     if [ -e "$PI_RS_DIR/rs-rules.ts" ]; then
@@ -1071,13 +1170,18 @@ if [ "$HAS_CLAUDE" = 1 ] || [ "$HAS_PI" = 1 ]; then
             cat "$SRC/styles/$STYLE.md"
         } | put "$STYLE_RULE" || FAILED=1
     fi
-    # The web through the search service: its strict rule while a researcher
-    # or lab project is wired to it; else, for an agent wired to either search
-    # server, the general rule (the service is the default route for a
-    # search); else that one file is removed, by name.
+    # The web through the search service: its strict rule under the web block;
+    # else, for an agent wired to either search server, the general rule (the
+    # service is the default route for a search); else that one file is
+    # removed, by name.
     SEARCH_RULE="$HOME/.claude/rules/rs-search.md"
-    if [ "$SEARCH" = 1 ]; then
-        put "$SEARCH_RULE" < "$SRC/$SEARCH_RULE_SRC" || FAILED=1
+    if [ "$BLOCK_WEB" = 1 ]; then
+        {
+            search_text "$SEARCH_RULE_SRC"
+            # What the other researcher and lab rules say of their type's text.
+            [ "$SUBAGENTS" != 1 ] || [ -n "$SEARCH_NAMES" ] || printf '%s\n' \
+                '- This replaces the section "The web" of the session'"'"'s instructions: there is no `surveyor` here.'
+        } | put "$SEARCH_RULE" || FAILED=1
     elif [ -n "$SEARCH_NAMES" ]; then
         {
             printf '%s\n' '# Searching: the search service (set by RS for this project)' '' \

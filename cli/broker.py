@@ -1328,6 +1328,11 @@ CREATE_WEBUI_FIELDS = frozenset({
     # The block on Claude's links to the Anthropic account: IN-BOX, a plain
     # bool — it writes Claude's own settings inside the container.
     "block_account_links",
+    # The two blocks of a dev, researcher, companion or lab project: IN-BOX,
+    # plain bools — written into the project's record and applied to the
+    # agents' own settings inside the container; from_kwargs refuses them on
+    # any other workflow.
+    "block_own_web", "block_handmade_subagents",
     # The researcher project a lab project is made from: a project NAME
     # (from_kwargs holds it to the name grammar and refuses it on any other
     # workflow), nothing host-shaped. Its source is only read, inside
@@ -1400,6 +1405,11 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # a plain bool written into Claude's own settings (live when running,
     # owed to the next start otherwise).
     "block_account_links",
+    # The two blocks of a dev, researcher, companion or lab project: IN-BOX,
+    # plain bools — written into the project's record and applied to the
+    # agents' own settings inside the container (update refuses
+    # them on any other project and with any other setting).
+    "block_own_web", "block_handmade_subagents",
     # The ⚙ Project tab's Egress switch: "open" or "locked", applied on RS's
     # router to the project's own range at once, running or stopped (update
     # refuses it with any other setting).
@@ -1820,7 +1830,11 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       "status_bar",
                                       # The block on Claude's links to the
                                       # Anthropic account (a bool, in-box).
-                                      "block_account_links"})
+                                      "block_account_links",
+                                      # The project's two blocks (bools,
+                                      # in-box), validated by the same
+                                      # delegation.
+                                      "block_own_web", "block_handmade_subagents"})
 # The gitea-password verb's input boundary: ONE field, a SECRET (repr=False on
 # the request, off the Result, never a durable sink). The step-up `proof` is
 # consumed in dispatch and never reaches this filter.

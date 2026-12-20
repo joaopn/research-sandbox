@@ -1,0 +1,1 @@
+- You have no web access: the project's own web tools are off, and its agent is not connected to the search service. When your analysis needs the literature or a fact from the web, say so in your result, leave that part open, and go on with the rest; do not reach the web another way, neither from the shell nor through a subagent you define.

@@ -1,4 +1,4 @@
-// rs-rules v0.12.0
+// rs-rules v0.13.0
 //
 // Claude Code's rules capability for pi, one-to-one, as an RS-owned extension.
 // Shipped inside the pi dist (share/pi-agent/rs/rs-rules.ts) and named from the
@@ -28,6 +28,12 @@
 // of a single child with no brief is refused before any child starts (Claude
 // Code's Task tool requires its prompt; pi-subagents treats the single child's
 // `task` as optional and would start a child on an empty task).
+// A second one, only while RS's installer has laid the file HANDMADE_BLOCK (the
+// project blocks handmade subagents): every launch, whatever its shape, is
+// refused unless each agent it names is built into pi-subagents or is an agent
+// file RS installed, and so are the actions that create or change an agent.
+// Where the names cannot be read (a script that builds them), or anything
+// fails, the launch is refused. Claude Code gets the same from a hook.
 // And it reaches every subagent pi itself runs: at session start it registers its
 // own file with pi-subagents as a required child extension, so every child of the
 // session — foreground and background — loads it too and gets the same launch
@@ -84,7 +90,8 @@
 // anything); a record that cannot be read checks nothing and says so once.
 //
 // Every handler is wrapped: a failure warns and returns nothing (a thrown
-// tool_call handler would BLOCK the tool — the catch is load-bearing).
+// tool_call handler would BLOCK the tool — the catch is load-bearing). The
+// block on handmade subagents alone refuses the launch when it fails.
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as childProcess from "node:child_process";
@@ -94,7 +101,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const RS_RULES_VERSION = "0.12.0";
+export const RS_RULES_VERSION = "0.13.0";
 
 // The system-prompt SECTION the launch rules ride in (pi wraps it as
 // `<project_rules>…</project_rules>`). A section, never a returned
@@ -1099,21 +1106,246 @@ export function selfPath(): string | null {
   }
 }
 
-// The absolute path of the shipped pi-subagents' registration module, found
+// The absolute path of one of the shipped pi-subagents' modules (its
+// registration module unless `module` names another), found
 // from this file's folder through the wrapper's `version`; null when the
 // wrapper, its version or the module is missing. Never a scan of the version
 // folders: older ones stay behind after a re-deploy.
-export function subagentsApiPath(self: string | null): string | null {
+export function subagentsApiPath(self: string | null, module: string = SUBAGENTS_API): string | null {
   if (!self) return null;
   try {
     const dir = path.dirname(self);
     const ver = JSON.parse(fs.readFileSync(path.join(dir, SUBAGENTS_WRAPPER), "utf8"))?.version;
     if (typeof ver !== "string" || !/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(ver)) return null;
-    const api = path.join(dir, path.dirname(SUBAGENTS_WRAPPER), ver, SUBAGENTS_API);
+    const api = path.join(dir, path.dirname(SUBAGENTS_WRAPPER), ver, module);
     return isFile(api) ? api : null;
   } catch {
     return null;
   }
+}
+
+// ---------------------------------------------------------------------------
+// The block on handmade subagents (see the header).
+// ---------------------------------------------------------------------------
+
+// The file RS's installer lays while the project blocks handmade subagents: the
+// agent files it installed for pi, one path a line. Absent: no block.
+export const HANDMADE_BLOCK = path.join(".local", "share", "pi-agent", "rs", "handmade-block");
+// pi-subagents' own resolver of what a launch would run (its public preflight),
+// and the parser it reads workflow scripts with.
+export const SUBAGENTS_PREFLIGHT = path.join("node_modules", "pi-subagents", "bundle", "preflight.js");
+export const SUBAGENTS_PARSER = path.join("node_modules", "acorn", "dist", "acorn.mjs");
+// The subagent tool's actions that write an agent or its settings, and those
+// that start a saved schedule, whose script the call does not carry.
+export const AGENT_CHANGE_ACTIONS = ["create", "update", "delete", "eject", "disable", "enable", "reset", "refine", "refine.rollback"];
+export const SAVED_LAUNCH_ACTIONS = ["schedule.run", "schedule.run-due", "schedule.resume"];
+export const HANDMADE_MSG = (what: string) =>
+  `${what} The user blocked handmade subagents for this project: only the ones RS installs and the ones built into pi run. ` +
+  "Use one of those, or do the work in this session; do not work around the block. " +
+  "If the work needs this one, tell the user: the block is in the project's settings.";
+export const UNJUDGED_SCRIPT =
+  "RS cannot tell which subagents this workflow script launches. Name each one as a plain string in an object written out in the call: " +
+  '`runs.run("key", { agent: "reviewer", task })`, `runs.all([{ key, agent: "reviewer", task }])` or `runs.lanes([...])`.';
+
+export interface Launch {
+  agent: string;
+  cwd?: string;
+  agentScope?: string;
+}
+
+// One child of a script or a batch, from its plain values. null: its agent
+// cannot be read, or it carries a launch of another shape.
+function launchOf(item: unknown): Launch | null {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const o = item as Record<string, unknown>;
+  if (!nonEmptyString(o.agent)) return null;
+  if (["action", "workflow", "workflowScript", "tasks", "chain", "parallel"].some((k) => o[k] !== undefined)) return null;
+  for (const k of ["cwd", "agentScope"]) if (o[k] !== undefined && typeof o[k] !== "string") return null;
+  return { agent: o.agent, cwd: o.cwd as string | undefined, agentScope: o.agentScope as string | undefined };
+}
+
+// The children of a `tasks` batch or a `chain` (whose step is one child or a
+// `parallel` batch); null when one cannot be read.
+export function batchLaunches(steps: unknown): Launch[] | null {
+  if (!Array.isArray(steps)) return null;
+  const out: Launch[] = [];
+  for (const step of steps) {
+    const parallel = step && typeof step === "object" ? (step as Record<string, unknown>).parallel : undefined;
+    const part = parallel === undefined ? [launchOf(step)] : (step as Record<string, unknown>).agent === undefined ? batchLaunches(parallel) : null;
+    if (!part || part.some((l) => l === null)) return null;
+    out.push(...(part as Launch[]));
+  }
+  return out;
+}
+
+// The children a workflow script launches, from its syntax tree; null when that
+// cannot be read. `runs` is a script's only way to launch, so every mention of
+// it must be a call of one of its methods, with the children written out: each
+// an object of plain keys whose `agent` (and `cwd`, `agentScope`) is a string.
+// A child that resumes an earlier run names no agent and passes.
+export function scriptLaunches(root: any): Launch[] | null {
+  const out: Launch[] = [];
+  const judged = new Set<unknown>();
+  let ok = true;
+  const text = (n: any): string | undefined =>
+    n?.type === "Literal" && typeof n.value === "string"
+      ? n.value
+      : n?.type === "TemplateLiteral" && n.expressions.length === 0
+        ? n.quasis[0].value.cooked
+        : undefined;
+  const fields = (n: any): Map<string, any> | null => {
+    if (n?.type !== "ObjectExpression") return null;
+    const m = new Map<string, any>();
+    for (const p of n.properties) {
+      const key = p.type !== "Property" || p.kind !== "init" ? undefined : !p.computed && p.key.type === "Identifier" ? p.key.name : text(p.key);
+      if (key === undefined) return null;
+      m.set(key, p.value);
+    }
+    return m;
+  };
+  const child = (n: any) => {
+    const m = fields(n);
+    if (!m) return void (ok = false);
+    if (m.has("resume") && !m.has("agent")) return;
+    // A value that is no plain string stays in the object as null, which
+    // launchOf refuses where it matters (a dynamic agent, cwd or scope).
+    const l = launchOf(Object.fromEntries([...m].map(([k, v]) => [k, text(v) ?? null])));
+    if (l) out.push(l);
+    else ok = false;
+  };
+  const items = (n: any): any[] => {
+    if (n?.type === "ArrayExpression" && n.elements.every((e: any) => e && e.type !== "SpreadElement")) return n.elements;
+    ok = false;
+    return [];
+  };
+  const visit = (n: any): void => {
+    if (Array.isArray(n)) return n.forEach(visit);
+    if (!n || typeof n !== "object" || typeof n.type !== "string") return;
+    const callee = n.type === "CallExpression" ? n.callee : null;
+    if (callee?.type === "MemberExpression" && callee.object.type === "Identifier" && callee.object.name === "runs") {
+      judged.add(callee.object);
+      const method = callee.computed ? text(callee.property) : callee.property.name;
+      if (n.arguments.some((a: any) => a.type === "SpreadElement")) ok = false;
+      else if (method === "run") child(n.arguments[1]);
+      else if (method === "all") items(n.arguments[0]).forEach(child);
+      else if (method === "lanes") for (const lane of items(n.arguments[0])) items(fields(lane)?.get("stages")).forEach(child);
+      else if (method !== "steer" && method !== "host") ok = false;
+    }
+    if (n.type === "ThisExpression" || (n.type === "Identifier" && (n.name === "globalThis" || (n.name === "runs" && !judged.has(n))))) ok = false;
+    for (const key of Object.keys(n)) visit(n[key]);
+  };
+  visit(root);
+  return ok ? out : null;
+}
+
+// The script of a `workflow: true` call: the one ```js block of the assistant
+// message that made the call. null when the message cannot be found or holds
+// another number of such blocks (pi-subagents has finer rules for which of
+// several it runs).
+export function replyScript(entries: unknown, toolCallId: string): string | null {
+  for (const entry of Array.isArray(entries) ? [...entries].reverse() : []) {
+    const content = entry?.type === "message" && entry.message?.role === "assistant" ? entry.message.content : null;
+    if (!Array.isArray(content) || !content.some((b: any) => b?.type === "toolCall" && b.id === toolCallId)) continue;
+    const lines = content
+      .flatMap((b: any) => (b?.type === "text" && typeof b.text === "string" ? [b.text] : []))
+      .join("\n")
+      .split("\n")
+      .map((l: string) => l.replace(/\r$/, ""));
+    const opens = lines.flatMap((l: string, i: number) => (/^```(?:js|javascript)(?: workflow)?[ \t]*$/.test(l) ? [i] : []));
+    if (opens.length !== 1) return null;
+    const body = lines.slice(opens[0] + 1);
+    const end = body.findIndex((l: string) => /^`{3,}[ \t]*$/.test(l));
+    return end < 0 ? null : body.slice(0, end).join("\n");
+  }
+  return null;
+}
+
+export interface HandmadeDeps {
+  cwd: string; // the session's folder, which a call's relative `cwd` starts from
+  reply: () => string | null; // the script of a `workflow: true` call
+  parse: (script: string) => Promise<unknown>; // a script's syntax tree
+  handmade: (launch: Launch, cwd: string) => Promise<string | null>; // why the agent does not pass, or null
+}
+
+// The refusal of a `subagent` call under the block, or null when it passes. A
+// call that launches nothing passes, as does `resume`, which continues a run
+// that was launched before; a shape pi-subagents itself refuses may do either.
+export async function handmadeRefusal(input: unknown, deps: HandmadeDeps): Promise<string | null> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const { options, ...top } = input as Record<string, unknown>;
+  const p: Record<string, unknown> = { ...(options && typeof options === "object" ? options : {}), ...top };
+  const action = typeof p.action === "string" ? p.action.trim() : "";
+  if (AGENT_CHANGE_ACTIONS.includes(action)) return HANDMADE_MSG(`The action "${action}" creates or changes a subagent.`);
+  if (SAVED_LAUNCH_ACTIONS.includes(action)) {
+    return HANDMADE_MSG(`RS cannot tell which subagents a saved schedule launches, so "${action}" is refused.`);
+  }
+  if (action && action !== "schedule.create") return null;
+  const base = path.resolve(deps.cwd, typeof p.cwd === "string" ? p.cwd : "");
+  const launches: Launch[] = [];
+  let script: string | null | undefined;
+  if (p.script !== undefined) script = typeof p.script === "string" ? p.script : null;
+  else if (p.workflow === true || p.workflow === "true") script = deps.reply();
+  else if (typeof p.workflow === "string" && /[\\/]/.test(p.workflow)) script = fs.readFileSync(path.resolve(base, p.workflow), "utf8");
+  else if (p.workflow === "review") launches.push({ agent: "reviewer" });
+  else if (p.workflow !== undefined && p.workflow !== "run-ci" && p.workflow !== "parallel") {
+    return HANDMADE_MSG("RS cannot tell which subagents this named workflow launches.");
+  }
+  if (script !== undefined) {
+    const found = script === null ? null : scriptLaunches(await deps.parse(script));
+    if (!found) return HANDMADE_MSG(UNJUDGED_SCRIPT + (p.workflow === undefined ? "" : " Or pass its text as `options: { script }`, without `workflow`."));
+    launches.push(...found);
+  }
+  const batches = [p.tasks, p.chain, p.workflow === "parallel" ? ((p.args as any)?.tasks ?? null) : undefined];
+  for (const batch of batches) {
+    if (batch === undefined) continue;
+    const found = batchLaunches(batch);
+    if (!found) return HANDMADE_MSG("RS cannot tell which subagents this call launches.");
+    launches.push(...found);
+  }
+  if (nonEmptyString(p.agent)) launches.push({ agent: p.agent });
+  for (const l of launches) {
+    const scope = l.agentScope ?? (typeof p.agentScope === "string" ? p.agentScope : undefined);
+    const why = await deps.handmade({ ...l, agentScope: scope }, path.resolve(base, l.cwd ?? ""));
+    if (why) return HANDMADE_MSG(why);
+  }
+  return null;
+}
+
+// RS's agent files for pi while the block is on (real paths), or null while it
+// is off. Throws when the file is there and cannot be read.
+export function handmadeBlock(home: string): string[] | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(home, HANDMADE_BLOCK), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+  return text.split("\n").filter(Boolean).map((f) => realpathOrNull(f) ?? f);
+}
+
+// Why the agent a launch names does not pass, or null: pi-subagents says which
+// definition the launch would run, the built-in ones and RS's files pass. An
+// agent it does not find (one another extension registers) does not. It gets
+// `pi`, as its own launches do: without it, it cannot see pi's MCP servers and
+// fails on an agent that names one (RS's analyst).
+export async function handmadeAgent(launch: Launch, cwd: string, trusted: boolean, own: string[], self: string | null, pi: ExtensionAPI): Promise<string | null> {
+  const module = subagentsApiPath(self, SUBAGENTS_PREFLIGHT);
+  if (!module) throw new Error("pi-subagents not found beside rs-rules");
+  const { resolveSubagentLaunchContract } = await import(module);
+  const r = await resolveSubagentLaunchContract({ agent: launch.agent, cwd, agentScope: launch.agentScope, projectTrusted: trusted, runtimeSnapshotHost: pi });
+  if (!r.ok) return `RS could not tell where the subagent "${launch.agent}" comes from (${String(r.message).split("\n")[0]}).`;
+  const { source, filePath } = r.contract.agent;
+  if (source === "builtin" || (source === "user" && own.includes(realpathOrNull(filePath) ?? filePath))) return null;
+  return `The subagent "${launch.agent}" is handmade, defined in ${filePath}.`;
+}
+
+// A workflow script's syntax tree, read as pi-subagents reads it.
+export async function parseScript(script: string, self: string | null): Promise<unknown> {
+  const module = subagentsApiPath(self, SUBAGENTS_PARSER);
+  if (!module) throw new Error("pi-subagents' script parser not found beside rs-rules");
+  const acorn = await import(module);
+  return acorn.parse(`(async () => {\n${script}\n})()`, { ecmaVersion: "latest", sourceType: "script" });
 }
 
 // ---------------------------------------------------------------------------
@@ -1652,13 +1884,32 @@ export default function rsRules(pi: ExtensionAPI) {
     if (abs !== null) ev.input.path = abs;
   };
 
+  // A `subagent` call: the brief guard, then the block on handmade subagents,
+  // which refuses the call when it cannot judge it.
+  const subagentCall = async (ev: ToolCallEvt, ctx: ExtensionContext) => {
+    let reason = guarded("tool_call", () => subagentLaunchRefusal(ev.input)) ?? null;
+    if (reason === null) {
+      try {
+        const own = handmadeBlock(home);
+        if (own === null) return undefined;
+        const trusted = (ctx as any).isProjectTrusted() === true;
+        reason = await handmadeRefusal(ev.input, {
+          cwd: ctx.cwd,
+          reply: () => replyScript((ctx.sessionManager as any).getBranch(), ev.toolCallId),
+          parse: (script) => parseScript(script, selfPath()),
+          handmade: (launch, cwd) => handmadeAgent(launch, cwd, trusted, own, selfPath(), pi),
+        });
+      } catch (e) {
+        reason = HANDMADE_MSG(`RS could not check this launch (${e instanceof Error ? e.message : String(e)}).`);
+      }
+    }
+    return reason === null ? undefined : { block: true, reason };
+  };
+
   pi.on("tool_call", async (event: any, ctx) => {
+    if (event?.toolName === SUBAGENT_TOOL) return subagentCall(event as ToolCallEvt, ctx);
     return guarded("tool_call", () => {
       const ev = event as ToolCallEvt;
-      if (ev.toolName === SUBAGENT_TOOL) {
-        const reason = subagentLaunchRefusal(ev.input);
-        return reason === null ? undefined : { block: true, reason };
-      }
       if (ev.toolName === "bash") {
         prepareBash(ev);
         return undefined;

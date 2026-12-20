@@ -1617,6 +1617,12 @@ class CreateRequest:
     # blocked in the project container's Claude: on by default, the New
     # Project Claude tab. In-box.
     block_account_links: bool = True
+    # The two blocks of a dev, researcher, companion or lab project
+    # (AGENT_LIMIT_FIELDS): always set for those types, the web block on by
+    # default when search is configured; None on any other workflow, where
+    # both are refused.
+    block_own_web: bool | None = None
+    block_handmade_subagents: bool | None = None
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "CreateRequest":
@@ -1873,6 +1879,8 @@ class CreateRequest:
             raise ValidationError(
                 "a lab project is its research agent — it cannot be "
                 "created agent-less; select Claude or pi")
+        agent_limits = _create_agent_limits(
+            kw, takes=dev_lane or research_memory or research_tracking)
         # Fleet floor (STAGE_AGENT_DIST slice 2): EVERY dind project deploys claude
         # from the dist (no bake) — research flavor for the supervisor + worker/
         # role-MCP/PI fleet, sandbox-dind flavor for its rs-sandbox-box boxes (FROM
@@ -1993,6 +2001,7 @@ class CreateRequest:
             name=_require_name(kw.get("name")),
             status_bar=status_bar,
             block_account_links=block_account_links,
+            **agent_limits,
             workflow=workflow_id,
             type=project_type,
             substrate=substrate,
@@ -3044,6 +3053,11 @@ class UpdateRequest:
     # live on RS's router, on a running or a stopped project, on its own;
     # switching to locked also cuts the connections the project has open.
     egress: str | None = None
+    # The two blocks of a dev, researcher, companion or lab project
+    # (AGENT_LIMIT_FIELDS): None = unchanged. Changed on their own: written
+    # into the record and applied to a running project's agents at once.
+    block_own_web: bool | None = None
+    block_handmade_subagents: bool | None = None
     # A researcher or lab project's two switches (its kind's values,
     # checked against its record in _update_research_switches): "" =
     # unchanged. Changed on their own: written into the record, and into the
@@ -3241,6 +3255,7 @@ class UpdateRequest:
             status_bar=_status_bar_arg(kw.get("status_bar")),
             block_account_links=_account_links_arg(kw.get("block_account_links")),
             egress=_egress_arg(kw.get("egress")),
+            **_agent_limit_args(kw),
             **_research_switch_args(kw, None),
             **harness,
             **vals,
@@ -5355,6 +5370,9 @@ class DevProjectProvisionRequest:
     status_bar: bool = True
     # The block on Claude's links to the Anthropic account (CreateRequest's).
     block_account_links: bool = True
+    # The project's two blocks (CreateRequest's, resolved there).
+    block_own_web: bool | None = None
+    block_handmade_subagents: bool | None = None
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "DevProjectProvisionRequest":
@@ -5400,6 +5418,7 @@ class DevProjectProvisionRequest:
             **{f: kw.get(f) for f in HARNESS_PROJECT_FIELDS},
             agents=raw_agents, status_bar=kw.get("status_bar"),
             block_account_links=kw.get("block_account_links"),
+            **{f: kw.get(f) for f in AGENT_LIMIT_FIELDS},
             dev_repo_preflight=False)
         return cls(name=cr.name, url=url, repo=repo, workflow=workflow,
                    pat=(pat or "").strip(), branch=cr.dev_branch, egress=egress,
@@ -5410,7 +5429,8 @@ class DevProjectProvisionRequest:
                    **{f: getattr(cr, f) for f in HARNESS_PROJECT_FIELDS},
                    agents=None if raw_agents is None else cr.agents,
                    mount=mount, status_bar=cr.status_bar,
-                   block_account_links=cr.block_account_links)
+                   block_account_links=cr.block_account_links,
+                   **{f: getattr(cr, f) for f in AGENT_LIMIT_FIELDS})
 
 
 @dataclass
@@ -6069,6 +6089,10 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # the project is its research agent key on it. Only written when set,
         # so every other project's record is exactly as before.
         marker[TRACKING_RECORD_KEY] = True
+    if req.block_own_web is not None:
+        # The project's two blocks (the types that need an agent; from_kwargs
+        # resolved both, and refused them elsewhere).
+        marker[AGENT_LIMITS_KEY] = {f: bool(getattr(req, f)) for f in AGENT_LIMIT_FIELDS}
     if project_type == PROJECT_TYPE_SANDBOX_DIND:
         # The project container's own ~/.local gets EXACTLY the recorded agents
         # (_dind_agent_sets); a marker without this key is from before that and
@@ -7239,6 +7263,10 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # The project's egress: its own change, on the router, running or stopped.
     if req.egress is not None:
         return _update_egress(req, cfg, project, container, progress)
+    # The project's two blocks: their own change, the record and then
+    # (running) the kit's installer, nothing restarted.
+    if any(getattr(req, f) is not None for f in AGENT_LIMIT_FIELDS):
+        return _update_agent_limits(req, cfg, project, container, progress)
     # A researcher project's switches: their own change, the record
     # and then (running) the agent's instructions, nothing restarted.
     if req.subagents_switch or req.checks_switch or req.planner_switch:
@@ -11928,7 +11956,11 @@ def _harness_old_warnings(stdout: "str | None", where: str) -> list[str]:
 # stray). The rest of the suite is generated from the catalog by
 # harness_suite_files(); the installer checks the names it needs before it
 # writes anything.
-HARNESS_FILES = ("install.sh", "rs-role.py", "agents/doer.md", "agents/checker.md",
+HARNESS_FILES = ("install.sh", "rs-role.py",
+                 # Claude's hook that refuses handmade subagents, for a project
+                 # that blocks them.
+                 "handmade-hook.sh",
+                 "agents/doer.md", "agents/checker.md",
                  "agents/analyst.md", "agents/surveyor.md",
                  "agents/source-checker.md", "skill-paper-check/SKILL.md",
                  "skill-paper-check/bibpass.py",
@@ -11938,12 +11970,16 @@ HARNESS_FILES = ("install.sh", "rs-role.py", "agents/doer.md", "agents/checker.m
                  # four shortcuts, claude-plan, claude-work, pi-plan, pi-work.
                  "skill-roles/rs-plan.md", "skill-roles/rs-work.md",
                  "skill-roles/shortcut.sh",
-                 # The web through the search service, for a researcher
-                 # project whose agent is wired to it: the analyst's line on it,
-                 # the source-checker's passage and the rule both agents load
-                 # (~/.claude/rules/rs-search.md).
+                 # The web through the search service, for a project that blocks
+                 # its agents' own web: the analyst's line on it, the
+                 # source-checker's passage and the rule both agents load
+                 # (~/.claude/rules/rs-search.md), a researcher project's and
+                 # a dev or companion project's; then the same three for an
+                 # agent wired to neither search server.
                  "agents/analyst-search.md", "agents/source-checker-search.md",
-                 "rules/search.md",
+                 "rules/search.md", "rules/search-only.md",
+                 "agents/analyst-search-none.md", "agents/source-checker-search-none.md",
+                 "rules/search-none.md",
                  # The general search rule's body, for every other agent wired
                  # to the search service (the installer writes its heading and
                  # the line naming the wired servers).
@@ -12176,6 +12212,126 @@ def _refuse_switches_of_other_kind(chosen: "dict[str, str]", tracking: bool,
         if v not in table[k]:
             raise ValidationError(f"the {k} setting {v!r} is not one of "
                                   f"{', '.join(table[k])}")
+
+
+# The two blocks of a project of a type that needs an agent (dev, researcher,
+# companion, lab: _takes_agent_limits): one object in the record holding both
+# as booleans, under the names of the request fields that set them, written at
+# every create of those types, by update, and once at the start of a project
+# made before them (_settle_agent_limits). `block_own_web`: the agents' own web
+# is off (Claude Code's WebSearch and WebFetch), whatever they are wired to.
+# `block_handmade_subagents`: a subagent that RS did not install and that is
+# not built into the agent is refused. The kit's installer applies both
+# (_harness_limits_env).
+AGENT_LIMITS_KEY = "agent_limits"
+AGENT_LIMIT_FIELDS = ("block_own_web", "block_handmade_subagents")
+AGENT_LIMITS_OTHER_TYPE = ("blocking the agent's own web and handmade subagents applies only to "
+                           "dev, researcher, companion and lab projects")
+AGENT_LIMITS_NO_SEARCH = ("the agent's own web can be blocked only while the search service is "
+                          "on; turn it on under Services → Search, then retry")
+
+
+def _agent_limit_args(kw: dict) -> "dict[str, bool | None]":
+    """The request's two block fields: a bool, or None when absent."""
+    out: "dict[str, bool | None]" = {}
+    for f in AGENT_LIMIT_FIELDS:
+        v = kw.get(f)
+        if v is not None and not isinstance(v, bool):
+            raise ValidationError(f"{f} must be true or false")
+        out[f] = v
+    return out
+
+
+def _search_configured() -> bool:
+    """One of RS's search servers is on the MCP server list. A list that cannot
+    be used is an error (its text names the page that repairs it)."""
+    try:
+        servers = mcp_servers.load()["servers"]
+    except mcp_servers.ServerListError as e:
+        raise _mcp_list_error(e) from None
+    return any(n in servers for n in HARNESS_SEARCH_SERVERS)
+
+
+def _create_agent_limits(kw: dict, *, takes: bool) -> "dict[str, bool | None]":
+    """The create's two blocks: refused on a workflow whose projects do not take
+    them (`takes`), else both set, the web block on by default when search is
+    configured and refused while it is not."""
+    limits = _agent_limit_args(kw)
+    if not takes:
+        if any(v is not None for v in limits.values()):
+            raise ValidationError(AGENT_LIMITS_OTHER_TYPE)
+        return limits
+    if limits["block_own_web"] is None:
+        limits["block_own_web"] = _search_configured()
+    elif limits["block_own_web"] and not _search_configured():
+        raise ValidationError(AGENT_LIMITS_NO_SEARCH)
+    limits["block_handmade_subagents"] = bool(limits["block_handmade_subagents"])
+    return limits
+
+
+def _takes_agent_limits(data: dict) -> bool:
+    """The record is of a project that takes the two blocks (the types whose
+    create needs an agent)."""
+    dev = data.get("dev")
+    return (data.get(MEMORY_RECORD_KEY) is True or data.get(TRACKING_RECORD_KEY) is True
+            or (dev if isinstance(dev, bool) else _workflow_is_dev(data)))
+
+
+def read_agent_limits(data: dict) -> "dict[str, bool] | None":
+    """The record's two blocks, or None for a record without them (made before
+    they existed, or of another type). ValueError (its text in project terms)
+    for an object that is not one RS writes."""
+    if AGENT_LIMITS_KEY not in data:
+        return None
+    raw = data[AGENT_LIMITS_KEY]
+    if not isinstance(raw, dict):
+        raise ValueError("it is not an object")
+    if set(raw) != set(AGENT_LIMIT_FIELDS):
+        raise ValueError(f"it does not hold exactly {' and '.join(AGENT_LIMIT_FIELDS)}")
+    for f in AGENT_LIMIT_FIELDS:
+        if not isinstance(raw[f], bool):
+            raise ValueError(f"its {f} is not true or false")
+    return {f: raw[f] for f in AGENT_LIMIT_FIELDS}
+
+
+def _agent_limits_unreadable(why: str) -> str:
+    """Operator text for a blocks object RS did not write (browser-safe: the fix
+    is made in the project's own terminal)."""
+    return (f"the project's record {orch_files.SHOWN_FOLDER}/project.json holds settings for "
+            f"blocking the agent's own web and handmade subagents that RS cannot read ({why}), "
+            "so RS did not change what the project's agents may do. Remove the "
+            f"\"{AGENT_LIMITS_KEY}\" entry from that file in the project's terminal, then set "
+            "them again")
+
+
+def _agent_limits_before_record(data: dict, servers: "Sequence[str]") -> "dict[str, bool]":
+    """What applies to a project whose record lacks the blocks: the web of a
+    researcher or lab project is blocked while its agent is wired to `search`;
+    nothing else is."""
+    return {"block_own_web": (data.get(SUBAGENTS_RECORD_KEY) is True
+                              and search.MCP_SERVER_NAME in servers),
+            "block_handmade_subagents": False}
+
+
+def _settle_agent_limits(project: str, container: str, workspace_path: "Path", progress) -> None:
+    """At a start, before the kit's installer: a project that takes the two
+    blocks and whose record lacks them gets what applies to it now written
+    down. Nothing while the wiring table cannot be read (the start goes on as
+    without this), nor over an unreadable record. Never raises: it runs in the
+    middle of a start."""
+    state, data = _read_marker_three_way(workspace_path)
+    if state != "ok" or AGENT_LIMITS_KEY in data or not _takes_agent_limits(data):
+        return
+    if mcp_servers.read_grants()[0] != mcp_servers.OK:
+        return
+    limits = _agent_limits_before_record(data, _harness_wired_servers(container))
+
+    def mutate(d: dict) -> None:
+        d.setdefault(AGENT_LIMITS_KEY, limits)
+    try:
+        _marker_rmw(workspace_path, mutate, "record the project's blocks")
+    except ValidationError as e:
+        _report_warnings([str(e)], progress)
 
 
 def _helpers_missing_text(what: str, project: str, data: dict) -> str:
@@ -12466,9 +12622,9 @@ HARNESS_SEARCH_SERVERS = (search.MCP_SERVER_NAME, search.MCP_VPN_SERVER_NAME)
 
 def _harness_search_env(servers: "Sequence[str]") -> list[str]:
     """`-e` arg naming RS's search servers among `servers` (what the agent is
-    wired to), for the installer's general search rule; none when it is wired
-    to neither. Every installer run passes it: a run without it removes the
-    rule."""
+    wired to), for the installer's search rules and the web block's tools;
+    none when it is wired to neither. Every installer run passes it: without
+    the web block, a run without it removes the rule."""
     names = [n for n in HARNESS_SEARCH_SERVERS if n in servers]
     return ["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(names)}"] if names else []
 
@@ -12505,10 +12661,8 @@ def _harness_subagents_env(marker: dict, servers: "Sequence[str]") -> list[str]:
     """`-e` args that give the installer the helper roles, with their recorded
     models (_harness_helper_pairs), when the project's record carries
     `"subagents": true`; none otherwise. `servers` are the MCP servers the
-    project's own agents are wired to (_harness_wired_servers). With the
-    search service among them, RS_HARNESS_SEARCH=1 too: all web access then
-    goes through it (Claude's own web tools denied, no surveyor, the strict
-    search rule). With `"tracking": true` as well (the lab type),
+    project's own agents are wired to (_harness_wired_servers).
+    With `"tracking": true` as well (the lab type),
     RS_HARNESS_TRACKING=1: the lab's own texts in place of the researcher's."""
     if marker.get(SUBAGENTS_RECORD_KEY) is not True:
         return []
@@ -12518,11 +12672,19 @@ def _harness_subagents_env(marker: dict, servers: "Sequence[str]") -> list[str]:
         # The lab type: its own helpers' texts, role skills, shortcuts and
         # rs-mode skill in place of the researcher's.
         args += ["-e", "RS_HARNESS_TRACKING=1"]
-    if search.MCP_SERVER_NAME in servers:
-        args += ["-e", "RS_HARNESS_SEARCH=1"]
     for k, v in _harness_helper_pairs(marker).items():
         args += ["-e", f"{k}={v}"]
     return args
+
+
+def _harness_limits_env(marker: dict, servers: "Sequence[str]") -> list[str]:
+    """`-e` args for the project's two blocks (read_agent_limits, which raises
+    ValueError for an object RS did not write); what applies without them
+    (_agent_limits_before_record) for a record that has none."""
+    limits = read_agent_limits(marker) or _agent_limits_before_record(marker, servers)
+    return [a for f, var in (("block_own_web", "RS_HARNESS_BLOCK_WEB"),
+                             ("block_handmade_subagents", "RS_HARNESS_BLOCK_HANDMADE"))
+            if limits[f] for a in ("-e", f"{var}=1")]
 
 
 def _harness_paper_check_env(marker: dict) -> list[str]:
@@ -12557,17 +12719,23 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
     """Run the staged installer in the project container as the agent user,
     with the project's working mode, Agent and doer/checker models, helper
     roles and paper check from its marker (`workspace_path`; none ⇒ mode none,
-    no models, no helper roles, no paper check), and the search servers its own
-    agents are wired to (the search rule). Returns
+    no models, no helper roles, no paper check, no blocks), its two blocks,
+    and the search servers its own agents are wired to (the search rule).
+    A record whose blocks RS cannot read leaves the container as it is. Returns
     the operator-facing warnings; never raises (a timeout is the warning)."""
     marker = _read_marker_dict(workspace_path) if workspace_path is not None else {}
     settings = _read_harness(workspace_path) if workspace_path is not None else {}
     servers = _harness_wired_servers(container)
     try:
+        limits = _harness_limits_env(marker, servers)
+    except ValueError as e:
+        return [_agent_limits_unreadable(str(e))]
+    try:
         r = run(["docker", "exec", "-u", "1000", "-e", "HOME=/home/research",
                  *_harness_env(local), *_harness_settings_env(settings),
                  *_harness_agent_models_env(marker),
                  *_harness_subagents_env(marker, servers),
+                 *limits,
                  *_harness_search_env(servers),
                  *_harness_paper_check_env(marker),
                  container, "sh", HARNESS_INSTALLER],
@@ -15519,6 +15687,8 @@ def _recreate_supervisor(
         # previous file across the recreate. Before the installer below.
         found += _write_project_instructions(project, container, workspace_path,
                                              progress=progress, has_file=True)
+        # A record from before the two blocks gets them, for the installer.
+        _settle_agent_limits(project, container, workspace_path, progress)
         # The working-mode suite (I33): the shared copy's was just emptied, and
         # the boxes this start re-runs find the installer there.
         _report_warnings(_stage_harness(container, local, workspace_path), progress)
@@ -22849,6 +23019,60 @@ def _update_research_switches(req: "UpdateRequest", cfg: "Config", project: str,
     return UpdateResult(project=project, rebuilt=False)
 
 
+def _update_agent_limits(req: "UpdateRequest", cfg: "Config", project: str,  # type: ignore[name-defined]
+                         container: str, progress) -> "UpdateResult":
+    """The project's two blocks (AGENT_LIMIT_FIELDS), alone in their request:
+    merged into the record, then, on a running project, the kit's installer
+    run again from it (no container is restarted). A stopped project gets them
+    at its next start. Refused before any write on another project type, on an
+    unreadable record, on a blocks object RS did not write, and for the web
+    block turned on while search is not configured. A record without the
+    blocks starts from what applies to the project now."""
+    if (_dc_replace(req, **{f: None for f in AGENT_LIMIT_FIELDS})
+            != UpdateRequest(name=req.name)):
+        raise ValidationError("change the blocks on the agent's own web and on handmade "
+                              "subagents on their own, not together with other settings")
+    workspace_path = workspace_path_for(project, cfg)
+    state, data = _read_marker_three_way(workspace_path)
+    if state != "ok":
+        raise ValidationError("cannot change what the project's agents may do: the project's "
+                              f"record {orch_files.SHOWN_FOLDER}/project.json is missing or "
+                              "unreadable")
+    if not _takes_agent_limits(data):
+        raise ValidationError(AGENT_LIMITS_OTHER_TYPE)
+    if AGENT_LIMITS_KEY not in data:
+        try:
+            mcp_servers.load_grants()
+        except mcp_servers.ServerListError as e:
+            raise _mcp_list_error(e) from None
+    servers = _harness_wired_servers(container)
+
+    def mutate(d: dict) -> None:
+        try:
+            now = read_agent_limits(d) or _agent_limits_before_record(d, servers)
+        except ValueError as e:
+            raise ValidationError(_agent_limits_unreadable(str(e)))
+        if req.block_own_web and not now["block_own_web"] and not _search_configured():
+            raise ValidationError(AGENT_LIMITS_NO_SEARCH)
+        d[AGENT_LIMITS_KEY] = {f: now[f] if getattr(req, f) is None else getattr(req, f)
+                               for f in AGENT_LIMIT_FIELDS}
+    progress.step("blocks", "saving what the project's agents may do")
+    _marker_rmw(workspace_path, mutate, "change what the project's agents may do")
+    local = _read_dind_agent_sets(workspace_path)[1]
+    if not container_running(container) or not local:
+        progress.step("saved", "saved; applied at the project's next start")
+        print(f"the blocks of {project!r} are saved; they apply at its next start.")
+        return UpdateResult(project=project, rebuilt=False)
+    progress.step("agents", "applying it to the project's agents")
+    lines = _stage_harness(container, local, workspace_path)
+    if any(line.startswith(_HARNESS_WARNING) for line in lines):
+        raise ValidationError("the change is saved, but it could not be applied to the running "
+                              "project's agents; stop the project and start it again")
+    _report_warnings(lines, progress)
+    print(f"the blocks of {project!r} are applied; sessions started from now on follow them.")
+    return UpdateResult(project=project, rebuilt=False)
+
+
 # A work package's status file, <workspace>/packages/<name>/package.json, as
 # the host reads it to refuse turning the planner off while one is open. The
 # project writes the tree, so it is walked by descriptor (_open_work_packages).
@@ -23573,6 +23797,20 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
             out[f"pi_{role}"] = {
                 k: pairs.get(f"RS_HARNESS_PI_{role.upper()}_{k.upper()}", "")
                 for k in ("model", "thinking")}
+    if _takes_agent_limits(data):
+        # The project's two blocks (what applies now, for a record without
+        # them), and whether the web block can be turned on. An object RS did
+        # not write reads as none, with the reason in project terms.
+        try:
+            out[AGENT_LIMITS_KEY] = (read_agent_limits(data) or _agent_limits_before_record(
+                data, _harness_wired_servers(container)))
+        except ValueError as e:
+            out[AGENT_LIMITS_KEY] = {}
+            out["agent_limits_error"] = _agent_limits_unreadable(str(e))
+        try:
+            out["search_configured"] = _search_configured()
+        except ValidationError:      # a damaged list: Services → MCP says so
+            out["search_configured"] = False
     if data.get(TRACKING_RECORD_KEY) is True:
         # A lab project: the editor's recorded pairs (what the next editor run
         # uses: Claude's under Claude, "" = none recorded, a project made
@@ -25415,8 +25653,8 @@ def _mcp_restage_unwired(projects: "set[str]", deadline: float | None) -> None:
     """A removal took servers from these projects' own agents: in each one
     that is RUNNING, run the kit's installer again (_mcp_restage_helpers, a
     no-op for a project it does not run in), as a wiring change does, so the
-    search rule, and the web of a researcher project, follow the search
-    service's wiring at once.
+    search rule, and what a project that blocks its agents' own web names,
+    follow the search service's wiring at once.
     A stopped project gets it at its next start. Never raises: the removal is
     already done, and one project's failure is a warning naming it."""
     for project in sorted(projects):
@@ -27395,9 +27633,9 @@ def _mcp_restage_helpers(project: str, container: str, deadline: float | None) -
     the search rule follows the wiring of the search service (wired to
     `search` and/or `search-vpn`: the general rule; to neither: none), and,
     where the record gives the project the helper roles, pi's analyst names
-    the servers it has now (Claude's inherits them) and the web follows the
-    wiring of `search` (wired: Claude's own web tools denied, no surveyor, the
-    strict search rule; unwired: as before). Nothing for any other project.
+    the servers it has now (Claude's inherits them). In a project that blocks
+    its agents' own web, the block stays and its texts and tools name the
+    search servers wired now. Nothing for any other project.
     Its warnings are printed, never raised: the wiring is already applied."""
     labels = _container_layout_labels(container)
     if labels is None:
@@ -37354,7 +37592,8 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
         pi_model=req.pi_model, pi_thinking=req.pi_thinking,
         **{f: getattr(req, f) for f in HARNESS_PROJECT_FIELDS},
         agents=req.agents, mount=req.mount, status_bar=req.status_bar,
-        block_account_links=req.block_account_links)
+        block_account_links=req.block_account_links,
+        **{f: getattr(req, f) for f in AGENT_LIMIT_FIELDS})
     create(cr, progress=progress)
     return {"project": req.name, "repo": req.repo}
 

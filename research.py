@@ -574,6 +574,7 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         planner_switch=args.planner_switch,
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
+        **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
         **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
     )
     try:
@@ -1180,6 +1181,7 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
         egress=args.egress,
+        **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
         **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
     )
     res = _call(rscore.update, req)
@@ -3668,6 +3670,18 @@ def build_parser() -> argparse.ArgumentParser:
                         "operator's Anthropic account: claude.ai connectors, Remote "
                         "Control, Claude in Chrome and claude.ai artifacts (default "
                         "on)")
+    c.add_argument("--block-own-web", dest="block_own_web",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="a dev, researcher, companion or lab project: turn off Claude "
+                        "Code's own web search and page fetch, for the session and every "
+                        "subagent, so the web goes through the search service (unset = on "
+                        "when the search service is on, off when it is not; refused on "
+                        "while it is not)")
+    c.add_argument("--block-handmade-subagents", dest="block_handmade_subagents",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="a dev, researcher, companion or lab project: refuse a subagent "
+                        "that RS did not install and that is not built into the agent "
+                        "(unset = off)")
     _add_harness_args(c, "project")
     c.add_argument("--dev-repo", dest="dev_repo", metavar="REPO",
                    help="REQUIRED with a dev workflow (--workflow dev): the name "
@@ -3882,6 +3896,18 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--egress", dest="egress", default=None, choices=("open", "locked"),
                    help="switch the project's egress at once, running or stopped; "
                         "switching to locked cuts its open connections (on its own)")
+    u.add_argument("--block-own-web", dest="block_own_web",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="a dev, researcher, companion or lab project: turn Claude Code's "
+                        "own web search and page fetch off or back on (unset = leave "
+                        "unchanged; turning them off needs the search service on; on its "
+                        "own, with --block-handmade-subagents)")
+    u.add_argument("--block-handmade-subagents", dest="block_handmade_subagents",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="a dev, researcher, companion or lab project: refuse or allow "
+                        "subagents that RS did not install and that are not built into "
+                        "the agent (unset = leave unchanged; on its own, with "
+                        "--block-own-web)")
     _add_harness_args(u, "project")
     u.add_argument("--reset", action="append", metavar="FIELD",
                    choices=rscore.UPDATE_RESETTABLE,
