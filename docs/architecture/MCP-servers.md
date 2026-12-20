@@ -93,13 +93,13 @@ Test asks the server to introduce itself and reports one of four results.
 
 ## Wiring
 
-Wiring gives one consumer a set of servers. A consumer is a project's own agent, one of its boxes, or a research project's analysis workers. On the page: pick a project, pick who in it, tick servers, Save. From the host: `research mcp wire <project> [--box NAME | --workers] --set a,b` and `research mcp wiring`.
+Wiring gives one consumer a set of servers. A consumer is a project's own agent, one of its boxes, or a research project's analysis workers. On the page, a table has one row per project, with a row under it for each of its boxes, and every server on the list as a badge in each row. A highlighted badge is on. Clicking one switches that server for that row and saves at once; it is dimmed until the save is confirmed, and goes back, with the reason in the row, when it is refused. Saves are sent one after another, so several clicks in a row are all kept. A research project's own row is for its analysis workers. From the host: `research mcp wire <project> [--box NAME | --workers] --set a,b` and `research mcp wiring`.
 
-The New Project window is a second place to choose, for a new project's own agent. Its **Extensions & MCPs** box lists every server on this list, each with its description. None is ticked by itself, except the search servers where the project blocks its agent's own web ([Search service](Search.md#blocking-the-agents-own-web)). A server needs an agent, so with none on nothing can be ticked. The research (legacy) window has no such list, since that project's own agent is not wired. RS checks the choice before it makes anything: the create is refused when a ticked server has left the list or the gateway was never started. The agent has the servers from its first session. If connecting them fails after the project was made, the project stays and the result names the servers to tick on this page. On the host, `research mcp wire` connects them after the create.
+The New Project window is a second place to choose, for a new project's own agent. Its **Extensions & MCPs** box lists every server on this list, each with its description. None is ticked by itself, except the search servers where the project blocks its agent's own web ([Search service](Search.md#blocking-the-agents-own-web)). A server needs an agent, so with none on nothing can be ticked. The research (legacy) window has no such list, since that project's own agent is not wired. RS checks the choice before it makes anything: the create is refused when a ticked server has left the list or the gateway was never started. The agent has the servers from its first session. If connecting them fails after the project was made, the project stays and the result names the servers to click on this page. On the host, `research mcp wire` connects them after the create.
 
-The box window is a third place, when a box is added. It lists the servers the project's own agent has, or in a research project its analysis workers, with their descriptions and none ticked. Only those can be given there. RS checks the choice before it makes anything: the add is refused for a server that is not offered, a name the box type already uses for a server of its own, a box without an agent, a project made before boxes could be wired, or a gateway that was never started. Once the box has started, RS wires it as a Save on the page does. If that fails, or the gateway is stopped, the box stays and the add ends with a line saying what is missing. Later changes are made on the page, where a box can be given any server on the list.
+The box window is a third place, when a box is added. It lists the servers the project's own agent has, or in a research project its analysis workers, with their descriptions and none ticked. Only those can be given there. RS checks the choice before it makes anything: the add is refused for a server that is not offered, a name the box type already uses for a server of its own, a box without an agent, a project made before boxes could be wired, or a gateway that was never started. Once the box has started, RS wires it as a click on the page does. If that fails, or the gateway is stopped, the box stays and the add ends with a line saying what is missing. Later changes are made on the page, where a box can be given any server on the list.
 
-Nothing restarts. The agent sees a change in its next session, in Claude Code and pi alike. A worker spawned after the Save can be given the new servers; a running worker keeps what it has until it is spawned again. Unticking takes effect at once at the gateway.
+Nothing restarts. The agent sees a change in its next session, in Claude Code and pi alike. A worker spawned after the change can be given the new servers; a running worker keeps what it has until it is spawned again. Switching a server off takes effect at once at the gateway.
 
 | Consumer | Wirable |
 |---|---|
@@ -129,17 +129,19 @@ flowchart TD
 
 The gateway forwards a call only when three things hold: the token is known, the call arrives from that token's own project network, and the server is on that consumer's list. It replaces the token with the server's own secret headers. A caller's `X-RS-Caller` header never reaches a server; for RS's own [search service](Search.md), and for no other server, the gateway sets that header itself to the caller's project and consumer, so the service can keep each project's searches to that project.
 
-What Save reports, per agent in the container:
+A row of the table shows a line of text only when something needs attention:
 
 | Line | Meaning |
 |---|---|
-| added | In the agent's list; available from its next session |
-| already there | Nothing to change |
-| removed | RS's entry was taken out |
-| applied when it next starts | The project or box is stopped or still starting |
-| NOT added | The agent already has a server of that name; it is left as it is |
-
-For a research project's analysis workers Save reports one line instead: workers spawned from now on can be given the servers, or, for a stopped project, that they reach its workers when it next starts.
+| Applied when the project or box next starts | It is stopped or still starting |
+| Still being applied | The container has not finished the change |
+| No agent is deployed there yet | Nothing in the container can use the servers |
+| Not applied yet, or could not be applied | The container has not made the change |
+| NOT added | That agent already has a server of that name; it is left as it is |
+| Could not be changed | That agent's server list could not be changed |
+| Reaches the project's workers when it next starts | A research project was stopped when its workers' servers were changed |
+| Stop and Start it first | The project was made before its boxes, or its workers, could be wired; their badges are greyed out until then |
+| Couldn't save | The last save was refused, with the reason |
 
 ## The per-project registry (host commands)
 
@@ -171,7 +173,7 @@ Servers registered with `research mcp add` are granted to a project with `resear
 - **One fixed gateway address per project.** It is the last address of the project's network, so nothing is re-configured when the gateway is re-created. This needs Docker 29.0, which is RS's minimum.
 - **RS adds to the agent's own server list and marks its entries.** It never rewrites that list and never touches an entry it did not add. A name already in use is an error, not a replacement.
 - **Each project applies its own wiring.** RS stages a small tool into the project; the tool records what it did for the page.
-- **A worker gets only the servers its supervisor names.** Ticking servers for analysis workers makes them available to the supervisor, not to every worker; the supervisor grants each worker the servers its task needs, the same rule as for the per-project registry.
+- **A worker gets only the servers its supervisor names.** Switching servers on for analysis workers makes them available to the supervisor, not to every worker; the supervisor grants each worker the servers its task needs, the same rule as for the per-project registry.
 - **A worker's token is never written to a file.** It reaches the worker through its environment, and the worker's server list refers to it by name. The webui reads every project folder, so a token there would be readable outside the project.
 - **A removed server is refused at once.** Agents' leftover entries are tidied at the next start or wiring change; a box drops it at its own next start.
 - **A server sees its own address as the Host.** The gateway follows no redirect and passes no packets between project networks.

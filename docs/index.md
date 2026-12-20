@@ -83,7 +83,7 @@ To keep settings, put them in a `.env` file next to `research.py`:
 
 <img src="assets/add-box.png" alt="The box window" width="720">
 
-**5. Wire tools.** **Services → MCP**: add a server, **Test**, then pick a project, its agent or a box, tick the servers and **Save**.
+**5. Wire tools.** **Services → MCP**: add a server, **Test**, then click its badge on the row of each project or box that may use it.
 
 **6. Hand over code.** Turn on Gitea under **Services → Gitea**, then create a **dev** project with a GitHub URL. Its agent works the repository by pull request. To collect the work, create a second, non-dev project with **rs-fetch** ticked: the **Services** page's Fetch tab copies the command that pulls it into a clone there.
 

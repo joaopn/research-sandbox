@@ -3240,18 +3240,16 @@ html.mobile .searchsvc-msg { max-width: 92%; }
     color: var(--fg-muted); line-height: 1.4;
 }
 .mcp-run-args, .mcp-run-dests { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
-.mcp-wire-row { display: flex; align-items: center; gap: 8px; margin: 8px 10px 0; flex-wrap: wrap; }
-.mcp-wire-project, .mcp-wire-who {
-    min-width: 0;
-    padding: 5px 8px;
-    background: var(--bg-input);
-    color: var(--fg-base);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    font-size: 13px;
-}
-.mcp-wire-cards { margin: 8px 10px 0; }
-.mcp-wire-status { margin: 8px 10px 0; font-size: 12px; color: var(--fg-muted); }
+/* The wiring table: the Projects table's look, left-aligned; its badges and
+   notes wrap inside their cell, so many servers never widen it. */
+.mcp-wire-wrap { margin: 8px 0 0; }
+.mgmt-ptable .mcp-wire-cell { white-space: normal; }
+.mgmt-ptable .mcp-wire-box td:first-child { padding-left: 28px; }
+.mcp-wire-for { margin-left: 8px; color: var(--fg-muted); font-size: 12px; }
+.mcp-wire-badge { background: none; font-family: inherit; overflow-wrap: anywhere; }
+.mcp-wire-badge.pending { opacity: 0.5; }
+.mcp-wire-note { font-size: 12px; color: var(--fg-muted); margin-top: 6px; }
+.mcp-wire-note:empty { display: none; }
 
 /* The writing style's dropdown (New Project, Add box, the ⚙ windows): the
    model picker's select look, no wider than its column. */
@@ -3569,6 +3567,15 @@ html.mobile .mgmt-ptable .mgmt-size-cell { text-align: right; }
 html.mobile .mgmt-ptable .mgmt-actions-cell { grid-column: 1 / -1; }
 html.mobile .mgmt-ptable .mgmt-actions { justify-content: flex-start; flex-wrap: wrap; }
 html.mobile .mgmt-ptable-hint { text-align: left; }
+/* The wiring table on a phone: the name, then its badges under it. */
+html.mobile .mgmt-ptable tr.mcp-wire-row {
+    display: block;
+    padding: 10px 12px;
+    margin-bottom: 1px;
+    background: var(--bg-card);
+}
+html.mobile .mgmt-ptable .mcp-wire-box td { padding-left: 16px; }
+html.mobile .mgmt-ptable .mcp-wire-cell { margin-top: 6px; }
 html.mobile .mgmt-sortbar {
     display: flex;
     align-items: center;

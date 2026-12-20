@@ -3518,6 +3518,9 @@ const MCP_TEST_RETRY_TEXT = "Could not ask, try again";
 async function renderMcpInto(view) {
     view.innerHTML = "";
     view.appendChild(el("div", { class: "mgmt-loading" }, ["Loading the MCP servers…"]));
+    // Wiring saves an earlier drawing of the page still has to send go first,
+    // so the reads below show them and two tables never save side by side.
+    await mcpWiringSaves;
     let res;
     try {
         res = await fetch("/broker/mcp/servers");
@@ -4344,8 +4347,39 @@ async function mcpRunLogs(view, name, panel, cell) {
             : (r.log || "It has printed nothing yet.")]));
 }
 
+// Who is wired to a server, as its row and its Remove dialog name them.
+function mcpWiredNames(srv) {
+    return (Array.isArray(srv.wired) ? srv.wired : []).map((w) => w[0]
+        + (w[1] === "agent" ? ""
+            : w[1] === "workers" ? " / analysis workers" : " / " + w[1].slice(4)));
+}
+
+// The Remove dialog's sentence about them ("" when nobody is).
+function mcpWiredRemoveText(srv) {
+    const names = mcpWiredNames(srv);
+    return names.length
+        ? " It is wired to " + names.join(", ") + ": the gateway "
+          + "refuses it for them at once, and each agent’s entry for it "
+          + "goes the next time that project or box starts or is re-wired."
+        : "";
+}
+
+// A server row's meta line: `parts`, then who it is wired to. Drawn again
+// (each function in `paints`) when a click in the Wiring table changes that.
+function mcpServerMeta(srv, parts, paints) {
+    const meta = el("div", { class: "mcp-server-meta" });
+    const paint = () => {
+        const names = mcpWiredNames(srv);
+        meta.textContent = [...parts, names.length ? "Wired to: " + names.join(", ") : ""]
+            .filter(Boolean).join(" · ");
+    };
+    paint();
+    paints.push(paint);
+    return meta;
+}
+
 // One row of a server RS runs (a leftover one included: run null).
-function mcpRunRow(view, srv, wiredNames, cell) {
+function mcpRunRow(view, srv, cell, paints) {
     const run = srv.run;
     const state = srv.state || "unknown";
     const stateText = (MCP_RUN_STATE_TEXT[state] || state)
@@ -4391,12 +4425,7 @@ function mcpRunRow(view, srv, wiredNames, cell) {
         remove.onclick = () => mcpConfirmDialog(view, {
             title: "Remove " + srv.name,
             text: "The server is stopped and taken off the list with its settings, "
-                + "secret headers and data."
-                + (wiredNames.length
-                    ? " It is wired to " + wiredNames.join(", ") + ": the gateway "
-                      + "refuses it for them at once, and each agent’s entry for it "
-                      + "goes the next time that project or box starts or is re-wired."
-                    : ""),
+                + "secret headers and data." + mcpWiredRemoveText(srv),
             confirmLabel: "Remove",
             path: "/broker/mcp/servers/remove",
             payload: { name: srv.name },
@@ -4419,14 +4448,13 @@ function mcpRunRow(view, srv, wiredNames, cell) {
         if (settings.length) meta.push("Settings: " + settings.join(", "));
         if ((srv.headers || []).length) meta.push("Secret headers: " + srv.headers.join(", "));
         if ((run.destinations || []).length) meta.push("Destinations: " + run.destinations.join(", "));
-        if (wiredNames.length) meta.push("Wired to: " + wiredNames.join(", "));
     }
     return el("div", { class: "mgmt-row mgmt-infra-row mcp-server-row",
                        "data-mcp-server": srv.name }, [
         el("span", { class: "mcp-server-name" }, [srv.name]),
         badge,
         el("span", { class: "mcp-server-actions" }, actions),
-        el("div", { class: "mcp-server-meta" }, [meta.join(" · ")]),
+        run ? mcpServerMeta(srv, meta, paints) : el("div", { class: "mcp-server-meta" }),
         cell,
         logPanel,
     ]);
@@ -4491,38 +4519,30 @@ async function mcpStartGateway(view, btn, errEl) {
                            () => rerenderView(view), view.__rsRender || renderMcpInto);
 }
 
-// What the last Save reported, shown once by the render that follows it (the
-// page re-reads itself after a Save so the server rows' counts are right).
-let mcpWiringFlash = null;
+// The wiring table's saves still running or waiting their turn (a promise), or
+// null when there was none since the page loaded.
+let mcpWiringSaves = null;
 
+// Per agent and server, only what needs attention.
 const MCP_APPLIED_TEXT = {
-    added: "added; available from the agent’s next session",
-    kept: "already there",
-    removed: "removed",
     conflict: "NOT added: the agent already has a server of that name",
     failed: "could not be changed",
 };
 const MCP_APPLY_STATE_TEXT = {
-    pending: "Saved. It is applied when it next starts.",
-    applying: "Saved. It is still being applied in the container.",
-    "no agent": "Saved. No agent is deployed there yet.",
-    failed: "Saved, but it could not be applied in the container.",
-};
-// The analysis workers' servers are never applied in the project: the
-// supervisor gives each worker its own share when it spawns it. The choice's
-// value starts with ":", which is never in a box name.
-const MCP_WORKERS_CHOICE = ":workers";
-const MCP_WORKERS_NOW = "Workers spawned from now on can be given these servers; "
-    + "running workers keep theirs until they are spawned again.";
-const MCP_WORKERS_SAVED_TEXT = {
-    staged: "Saved. Workers spawned from now on can be given it; running workers "
-        + "keep theirs until they are spawned again.",
-    pending: "Saved. It reaches the project’s workers when the project next starts.",
+    pending: "The change is applied when the project or box next starts.",
+    applying: "The change is still being applied in the container.",
+    "no agent": "No agent is deployed there yet.",
+    failed: "The change could not be applied in the container.",
 };
 
-// The lines for one consumer's last apply: one per agent and server, or the
-// one sentence of a state that is not "applied".
-function mcpAppliedLines(applied) {
+// What needs attention in one consumer's last apply, as lines (none when all
+// is well). The workers' servers are never applied in the project, only staged
+// for it: the supervisor gives each worker its share when it spawns it.
+function mcpAppliedLines(applied, workers) {
+    if (workers) {
+        return applied && applied.state === "staged" ? []
+            : ["The change reaches the project’s workers when the project next starts."];
+    }
     if (!applied) return ["Not applied yet."];
     if (applied.state !== "applied") {
         return [MCP_APPLY_STATE_TEXT[applied.state] || "Not applied yet."];
@@ -4531,16 +4551,43 @@ function mcpAppliedLines(applied) {
     const agents = applied.agents || {};
     for (const agent of Object.keys(agents).sort()) {
         for (const name of Object.keys(agents[agent]).sort()) {
-            lines.push(agent + " / " + name + ": "
-                       + (MCP_APPLIED_TEXT[agents[agent][name]] || agents[agent][name]));
+            const text = MCP_APPLIED_TEXT[agents[agent][name]];
+            if (text) lines.push(agent + " / " + name + ": " + text);
         }
     }
-    return lines.length ? lines : ["Nothing to change."];
+    return lines;
 }
 
-// The Wiring section: pick a project, pick who in it, tick servers, Save.
-// `wiring` is the page's second read ({table, error, projects, targets}).
-function mcpWiringSection(view, servers, wiring) {
+// Whether a consumer's last apply is older than its servers: an apply reports
+// on every server it was given, for each agent, so one it does not name (or
+// names as removed) was switched on since, while the project or box was stopped.
+function mcpAppliedBefore(servers, applied) {
+    return !!applied && applied.state === "applied"
+        && Object.values(applied.agents || {}).some((outcomes) =>
+            servers.some((n) => !outcomes[n] || outcomes[n] === "removed"));
+}
+
+// The wiring table's rows: per project its own agent (in a research project
+// its analysis workers, since its own agent cannot be given servers), then its
+// boxes. `key` is the consumer's key in the wiring read.
+function mcpWiringRows(targets) {
+    const rows = [];
+    for (const t of targets) {
+        rows.push(t.agent
+            ? { project: t.project, key: "agent", wirable: true }
+            : { project: t.project, key: "workers", wirable: t.workers_wirable });
+        for (const box of t.boxes) {
+            rows.push({ project: t.project, key: "box:" + box, box, wirable: t.boxes_wirable });
+        }
+    }
+    return rows;
+}
+
+// The Wiring section: a row per project and box, with every server on the list
+// as a badge; a click switches that server there and saves. `wiring` is the
+// page's second read ({table, error, projects, targets}); `onWired` draws the
+// server rows' "Wired to" again after a save changed the servers' `wired`.
+function mcpWiringSection(view, servers, wiring, onWired) {
     const section = el("div", { class: "mgmt-infra" }, [
         el("h3", { class: "mgmt-infra-title" }, ["Wiring"])]);
     if (!wiring) {
@@ -4569,119 +4616,135 @@ function mcpWiringSection(view, servers, wiring) {
     }
     const targets = Array.isArray(wiring.targets) ? wiring.targets : [];
     section.appendChild(el("div", { class: "mgmt-settings-hint" }, [
-        "Give a project’s agent, one of its boxes, or a research project’s "
-        + "analysis workers the servers it may use. Nothing restarts; an agent "
-        + "sees a change in its next session, a worker when it is spawned."]));
-    if (!targets.length || !servers.length) {
+        "Click a server to switch it on or off for a project’s agent, one of "
+        + "its boxes, or a research project’s analysis workers; a highlighted "
+        + "one is on, and each click saves. Nothing restarts; an agent sees a "
+        + "change in its next session, a worker when it is spawned."]));
+    // What is left of a server no longer on the list has no `run` and cannot be wired.
+    const listed = servers.filter((s) => s.kind !== "run" || s.run);
+    if (!targets.length || !listed.length) {
         section.appendChild(el("div", { class: "mgmt-settings-hint" }, [
-            !servers.length ? "Add a server first." : "There is no project to wire yet."]));
+            !listed.length ? "Add a server first." : "There is no project to wire yet."]));
         return section;
     }
-    const projectSel = el("select", { class: "config-port-box mcp-wire-project" },
-        targets.map((t) => el("option", { value: t.project }, [t.project])));
-    const whoSel = el("select", { class: "config-port-box mcp-wire-who" });
-    const cards = el("div", { class: "box-opt-cards mcp-wire-cards" });
-    const note = el("div", { class: "mgmt-settings-hint" });
-    const status = el("div", { class: "mcp-wire-status" });
-    const save = el("button", { class: "btn btn-secondary" }, ["Save"]);
-    const ticked = new Set();
-    const target = () => targets.find((t) => t.project === projectSel.value) || targets[0];
-    const consumerKey = () => (whoSel.value === "" ? "agent"
-        : whoSel.value === MCP_WORKERS_CHOICE ? "workers" : "box:" + whoSel.value);
-    const current = () => {
-        const row = (wiring.projects || {})[projectSel.value] || {};
-        return row[consumerKey()] || null;
-    };
-    const drawCards = () => {
-        const cur = current();
-        ticked.clear();
-        for (const n of (cur ? cur.servers : [])) ticked.add(n);
-        cards.replaceChildren(...servers.map((srv) => {
-            const card = el("div", { class: "box-opt-card", title: srv.url }, [
-                el("span", { class: "box-opt-name" }, [srv.name])]);
-            card.classList.toggle("selected", ticked.has(srv.name));
-            card.onclick = () => {
-                if (ticked.has(srv.name)) ticked.delete(srv.name); else ticked.add(srv.name);
-                card.classList.toggle("selected", ticked.has(srv.name));
-            };
-            return card;
-        }));
-        const lines = !(cur && cur.servers.length) ? []
-            : whoSel.value === MCP_WORKERS_CHOICE ? [MCP_WORKERS_NOW]
-            : mcpAppliedLines(cur.applied);
-        status.replaceChildren(...lines.map((l) => el("div", {}, [l])));
-    };
-    const drawWho = () => {
-        const t = target();
-        const options = [];
-        if (t.agent) options.push(el("option", { value: "" }, ["The project’s agent"]));
-        if (t.workers) {
-            options.push(el("option", { value: MCP_WORKERS_CHOICE }, ["Analysis workers"]));
-        }
-        for (const b of t.boxes) options.push(el("option", { value: b }, ["Box: " + b]));
-        whoSel.replaceChildren(...options);
+    // The last confirmed state: the page's read, then each save's answer.
+    const projects = wiring.projects || {};
+    const confirmed = (row) => (projects[row.project] || {})[row.key]
+        || { servers: [], applied: null };
+    // Clicks not confirmed yet, in order; the first one is being saved.
+    const queue = [];
+
+    const notes = (row) => {
         const lines = [];
-        if (!t.agent) {
-            lines.push("A research project’s own agent plans and delegates; "
-                       + "its analysis workers and its boxes can be wired here.");
+        if (!row.wirable) {
+            lines.push("This project was made before "
+                       + (row.box ? "boxes could reach" : "its analysis workers could use")
+                       + " the MCP gateway: Stop and Start it first (after Rebuild all "
+                       + "under Host → Software).");
         }
-        if (t.workers && !t.workers_wirable) {
-            lines.push("This project was made before its analysis workers could use "
-                       + "the MCP gateway: Stop and Start it (after Rebuild all under "
-                       + "Host → Software) before wiring its workers.");
+        const workers = row.key === "workers";
+        if (row.answer) lines.push(...mcpAppliedLines(row.answer, workers));
+        else if (confirmed(row).servers.length && !workers) {
+            const { servers: have, applied } = confirmed(row);
+            lines.push(...mcpAppliedLines(
+                mcpAppliedBefore(have, applied) ? { state: "pending" } : applied, false));
         }
-        if (t.boxes.length && !t.boxes_wirable) {
-            lines.push("This project was made before boxes could reach the MCP gateway: "
-                       + "Stop and Start it (after Rebuild all under Host → Software) "
-                       + "before wiring its boxes.");
-        }
-        if (!options.length) lines.push("Nothing in this project can be wired.");
-        note.replaceChildren(...lines.map((l) => el("div", {}, [l])));
-        save.disabled = !options.length;
-        if (options.length) drawCards(); else { cards.replaceChildren(); status.replaceChildren(); }
+        return lines;
     };
-    projectSel.onchange = drawWho;
-    whoSel.onchange = drawCards;
-    save.onclick = async () => {
-        const payload = { project: projectSel.value, servers: Array.from(ticked).sort() };
-        if (whoSel.value === MCP_WORKERS_CHOICE) payload.workers = true;
-        else if (whoSel.value !== "") payload.box = whoSel.value;
-        save.disabled = true;
-        status.replaceChildren(el("div", {}, ["Saving…"]));
-        const { status: code, body } = await mcpPost("/broker/mcp/wire", payload);
-        if (code === 401) return renderMgmtLogin(view, view.__rsRender || renderMcpInto);
-        save.disabled = false;
-        if (code !== 200 || !body.ok || !body.result) {
-            status.replaceChildren(el("div", { class: "mcp-test-bad" }, [
-                code === 200 ? "Couldn’t save: " + mgmtErrText(body)
-                             : "Couldn’t save: connection failed."]));
-            return;
+    const paint = (row) => {
+        const have = confirmed(row).servers;
+        for (const [name, badge] of row.badges) {
+            const clicks = queue.filter((c) => c.row === row && c.name === name);
+            const on = clicks.length ? clicks[clicks.length - 1].on : have.includes(name);
+            badge.classList.toggle("selected", on);
+            badge.classList.toggle("pending", clicks.length > 0);
+            badge.setAttribute("aria-pressed", String(on));
         }
-        // Re-read the page (the server rows count who is wired) and show what
-        // this Save reported where the same selection is drawn again.
-        const applied = body.result.applied;
-        mcpWiringFlash = { project: payload.project, who: whoSel.value,
-                           lines: payload.workers
-                               ? [MCP_WORKERS_SAVED_TEXT[applied && applied.state]
-                                  || MCP_WORKERS_SAVED_TEXT.pending]
-                               : mcpAppliedLines(applied) };
-        rerenderView(view);
+        row.note.replaceChildren(
+            ...notes(row).map((l) => el("div", {}, [l])),
+            ...(row.error ? [el("div", { class: "mcp-test-bad" }, [row.error])] : []));
     };
-    section.append(
-        el("div", { class: "config-box-row mcp-wire-row" }, [projectSel, whoSel, save]),
-        note, cards, status);
-    // Land on what the last Save touched, with its report.
-    const flash = mcpWiringFlash;
-    mcpWiringFlash = null;
-    if (flash && targets.some((t) => t.project === flash.project)) {
-        projectSel.value = flash.project;
-        drawWho();
-        whoSel.value = flash.who;
-        drawCards();
-        status.replaceChildren(...flash.lines.map((l) => el("div", {}, [l])));
-    } else {
-        drawWho();
-    }
+
+    // Send the queue one save at a time (the host refuses two at once). Each
+    // sends the row's whole list: what is confirmed there by now, with this one
+    // server switched, so a refused click never rides along with the next.
+    const saveAll = async () => {
+        while (queue.length) {
+            const { row, name, on } = queue[0];
+            const have = confirmed(row).servers;
+            // Already so when the click it was to undo was refused.
+            if (have.includes(name) !== on) {
+                const payload = { project: row.project,
+                                  servers: on ? [...have, name].sort()
+                                              : have.filter((n) => n !== name) };
+                if (row.box) payload.box = row.box;
+                else if (row.key === "workers") payload.workers = true;
+                const { status, body } = await mcpPost("/broker/mcp/wire", payload);
+                if (status === 401) {
+                    // The clicks still waiting are dropped. Not awaited: the page
+                    // the sign-in lands on waits for these saves to end.
+                    if (table.isConnected) renderMgmtLogin(view, view.__rsRender || renderMcpInto);
+                    return;
+                }
+                if (status === 200 && body.ok && body.result) {
+                    row.error = null;
+                    row.answer = body.result.applied;
+                    const now = projects[row.project]
+                        = body.result.wiring.projects[row.project] || {};
+                    for (const srv of servers) {
+                        // Plain string order is the host's (project, consumer)
+                        // order: "," sorts before every character of a name.
+                        srv.wired = (srv.wired || []).filter((w) => w[0] !== row.project)
+                            .concat(Object.keys(now)
+                                .filter((key) => now[key].servers.includes(srv.name))
+                                .map((key) => [row.project, key]))
+                            .sort();
+                    }
+                    onWired();
+                } else {
+                    row.error = "Couldn’t save: "
+                        + (status === 200 ? mgmtErrText(body) : "connection failed.");
+                }
+            }
+            queue.shift();
+            rows.filter((r) => r.project === row.project).forEach(paint);
+        }
+    };
+
+    const rows = mcpWiringRows(targets);
+    const table = el("table", { class: "mgmt-ptable" }, [
+        el("thead", {}, [el("tr", {}, [
+            el("th", { scope: "col" }, ["Project"]),
+            el("th", { scope: "col" }, ["MCP servers"])])]),
+        el("tbody", {}, rows.map((row) => {
+            row.badges = listed.map((srv) => {
+                const badge = el("button", { type: "button", title: srv.url,
+                    class: "box-opt-card agent-badge mcp-wire-badge" }, [srv.name]);
+                badge.disabled = !row.wirable;
+                badge.classList.toggle("disabled", !row.wirable);
+                badge.onclick = () => {
+                    queue.push({ row, name: srv.name,
+                                 on: badge.getAttribute("aria-pressed") !== "true" });
+                    paint(row);
+                    if (queue.length === 1) mcpWiringSaves = saveAll();
+                };
+                return [srv.name, badge];
+            });
+            row.note = el("div", { class: "mcp-wire-note" });
+            paint(row);
+            return el("tr", { class: "mcp-wire-row" + (row.box ? " mcp-wire-box" : "") }, [
+                row.box ? el("td", {}, ["box: " + row.box])
+                    : el("td", {}, [
+                        el("span", { class: "mgmt-pname" }, [row.project]),
+                        row.key === "workers"
+                            ? el("span", { class: "mcp-wire-for" }, ["analysis workers"]) : null]),
+                el("td", { class: "mcp-wire-cell" }, [
+                    el("div", { class: "box-opt-cards" }, row.badges.map((b) => b[1])),
+                    row.note]),
+            ]);
+        })),
+    ]);
+    section.appendChild(el("div", { class: "mgmt-ptable-wrap mcp-wire-wrap" }, [table]));
     return section;
 }
 
@@ -4690,6 +4753,7 @@ function renderMcpScreen(view, result, wiring) {
     const servers = Array.isArray(result.servers) ? result.servers : [];
     const listOk = result.list === "ok";
     const rows = [];
+    const wiredPaints = [];
 
     const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
     refresh.onclick = () => rerenderView(view);
@@ -4752,9 +4816,7 @@ function renderMcpScreen(view, result, wiring) {
     for (const srv of servers) {
         const cell = el("span", { class: "mcp-test" });
         if (srv.kind === "run") {
-            const runWired = Array.isArray(srv.wired) ? srv.wired : [];
-            list.appendChild(mcpRunRow(view, srv, runWired.map((w) => w[0] + (w[1] === "agent" ? ""
-                : w[1] === "workers" ? " / analysis workers" : " / " + w[1].slice(4))), cell));
+            list.appendChild(mcpRunRow(view, srv, cell, wiredPaints));
             if (srv.run) rows.push({ name: srv.name, cell });
             continue;
         }
@@ -4766,34 +4828,26 @@ function renderMcpScreen(view, result, wiring) {
         remove.onclick = () => mcpConfirmDialog(view, {
             title: "Remove " + srv.name,
             text: "The server and its secret headers are taken off the list."
-                + (wired.length
-                    ? " It is wired to " + wiredNames.join(", ") + ": the gateway "
-                      + "refuses it for them at once, and each agent’s entry for it "
-                      + "goes the next time that project or box starts or is re-wired."
-                    : ""),
+                + mcpWiredRemoveText(srv),
             confirmLabel: "Remove",
             path: "/broker/mcp/servers/remove",
             payload: { name: srv.name },
         });
         const secrets = (srv.headers || []).length
             ? "Secret headers: " + srv.headers.join(", ") : "";
-        const wired = Array.isArray(srv.wired) ? srv.wired : [];
-        const wiredNames = wired.map((w) => w[0] + (w[1] === "agent" ? ""
-            : w[1] === "workers" ? " / analysis workers" : " / " + w[1].slice(4)));
-        const wiredText = wired.length ? "Wired to: " + wiredNames.join(", ") : "";
-        const meta = [srv.description, secrets, wiredText].filter(Boolean).join(" · ");
         list.appendChild(el("div", { class: "mgmt-row mgmt-infra-row mcp-server-row",
                                      "data-mcp-server": srv.name }, [
             el("span", { class: "mcp-server-name" }, [srv.name]),
             el("span", { class: "mcp-server-url" }, [srv.url]),
             el("span", { class: "mcp-server-actions" }, [test, edit, remove]),
-            el("div", { class: "mcp-server-meta" }, [meta]),
+            mcpServerMeta(srv, [srv.description, secrets], wiredPaints),
             cell,
         ]));
         rows.push({ name: srv.name, cell });
     }
     view.appendChild(list);
-    view.appendChild(mcpWiringSection(view, servers, wiring));
+    view.appendChild(mcpWiringSection(view, servers, wiring,
+                                      () => wiredPaints.forEach((paint) => paint())));
 }
 
 // Host → Software — the host's agent/editor/reader/node dists, the built

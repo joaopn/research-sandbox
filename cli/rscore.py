@@ -27701,8 +27701,8 @@ def _wire_new_project(project: str, servers: "Sequence[str]") -> "list[str]":
     if not missing:
         return []
     return [f"the project was created, but its agent is not connected to the MCP server(s) "
-            f"{', '.join(missing)}: {why}. Tick them for this project under "
-            f"Services → MCP and save"]
+            f"{', '.join(missing)}: {why}. Switch them on for this project "
+            f"under Services → MCP"]
 
 
 def _mcp_restage_helpers(project: str, container: str, deadline: float | None) -> None:
