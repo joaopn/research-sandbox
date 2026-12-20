@@ -12,13 +12,22 @@
 #   RS_ROLE_NAME   — e.g. echo-mcp, wrangler, librarian, websearcher
 #   RS_ROLE_PORT   — listen port (default 8000); same constant in every
 #                    role-MCP container's network namespace
+# Set by the host for wrangler only, and only when servers are ticked for the
+# project's analysis workers under Services → MCP (absent otherwise):
+#   RS_MCP_GATEWAY_URL      — the shared MCP gateway's base address
+#   RS_MCP_GATEWAY_SERVERS  — JSON object: server name → its description
+#   RS_MCP_GATEWAY_TOKEN    — the workers' token; never written anywhere: the
+#                             spawn config names the variable, and each
+#                             spawned claude expands it from the environment
+#                             the daemon passes on
 #
 # Startup order:
 #   1. Restore home skel (volume hides image contents).
 #   2. Stage creds from the supervisor's stash mount.
-#   3. Render /etc/role-mcp/spawn-mcp.json from role-mcps.json ∩ mcp-allow.json
-#      (the .mcp.json passed to every spawned `claude -p`).
-#   4. Render /workspace/.tools-inventory.md from the same intersection
+#   3. Render /etc/role-mcp/spawn-mcp.json from the gateway's servers (above)
+#      plus role-mcps.json ∩ mcp-allow.json (a name in both lists is the
+#      gateway's) — the .mcp.json passed to every spawned `claude -p`.
+#   4. Render /workspace/.tools-inventory.md from the same sources
 #      (human-readable inventory the role-worker reads at call start to
 #      know what tools it has + each one's description).
 #   5. Exec daemon.py.
@@ -74,20 +83,21 @@ if [[ -f /workspace/.creds/settings.json ]]; then
 fi
 
 # --- Render spawn-mcp.json + tools-inventory.md ----------------------------
-# Two siblings rendered from the same intersection:
+# Two siblings rendered from the same sources:
 #   /etc/role-mcp/spawn-mcp.json    machine-facing .mcp.json for `claude -p`
 #   /workspace/.tools-inventory.md  human-facing inventory the role-worker
 #                                   reads at call start to learn what tools
 #                                   this project gives it + each one's
-#                                   `description` from mcp-allow.json
-# The upstream list lives in /etc/orchestrator/role-mcps.json under this
-# role's entry; URL/headers/description per upstream live in
+#                                   description
+# The gateway's servers come from RS_MCP_GATEWAY_* (see the header). The
+# older list lives in /etc/orchestrator/role-mcps.json under this role's
+# entry; URL/headers/description per upstream live in
 # /etc/orchestrator/mcp-allow.json. The two outputs are derived from the
 # same data so they cannot drift.
 #
-# Empty intersection => spawn-mcp.json is "{}" (spawn.sh's empty-config
-# skip), and the inventory writes a configuration-problem note for the
-# role-worker to flag in its per-call log.
+# No server from either source => spawn-mcp.json is "{}" (spawn.sh's
+# empty-config skip), and the inventory writes a configuration-problem note
+# for the role-worker to flag in its per-call log.
 python3 - <<'PYEOF'
 import json
 import os
@@ -187,12 +197,40 @@ if allow_path.is_file():
     except json.JSONDecodeError:
         pass
 
+cfg: dict = {"mcpServers": {}}
+
+# The servers ticked for the project's analysis workers under Services → MCP,
+# through the shared gateway, the way a worker reaches them (rs_worker's
+# _gateway_entry): the token stays in the environment, the entry names the
+# variable, and X-RS-MCP marks it as RS's.
+gateway_inventory_rows: list[tuple[str, str]] = []  # (name, description)
+gateway_url = os.environ.get("RS_MCP_GATEWAY_URL", "")
+gateway_servers: dict = {}
+if gateway_url and os.environ.get("RS_MCP_GATEWAY_TOKEN"):
+    try:
+        gateway_servers = json.loads(os.environ.get("RS_MCP_GATEWAY_SERVERS", "{}"))
+    except json.JSONDecodeError:
+        print(f"role-mcp[{role}]: RS_MCP_GATEWAY_SERVERS is not JSON; "
+              f"no Services → MCP servers", file=sys.stderr)
+    if not isinstance(gateway_servers, dict):
+        gateway_servers = {}
+for name, desc in sorted(gateway_servers.items()):
+    cfg["mcpServers"][name] = {
+        "type": "http",
+        "url": f"{gateway_url}/{name}",
+        "headers": {"Authorization": "Bearer ${RS_MCP_GATEWAY_TOKEN}", "X-RS-MCP": "1"},
+    }
+    gateway_inventory_rows.append(
+        (name, desc if isinstance(desc, str) and desc else "(no description)"))
+
 # Every spawned claude -p reaches its proxy-routed upstreams through
 # mcp-proxy:8888, the same path workers use. The /<name>/ prefix is the
-# proxy's routing key; the proxy strips it and forwards.
-cfg: dict = {"mcpServers": {}}
+# proxy's routing key; the proxy strips it and forwards. A name the gateway
+# already serves is left out here: the Services → MCP server wins.
 proxy_inventory_rows: list[tuple[str, str, str]] = []  # (name, path, description)
 for name in upstream_names:
+    if name in cfg["mcpServers"]:
+        continue
     e = allow_by_name.get(name)
     if not e:
         # Validation should prevent this at enable time; tolerate at boot
@@ -286,12 +324,30 @@ else:
 lines: list[str] = [
     f"# Tools available to {role} in this project",
     "",
-    "Rendered at container start by entrypoint.role-mcp.sh from the project's",
-    "mcp-allow.json and (if present) /opt/role-mcp/role/extra-mcps.json.",
-    "Proxy-routed upstreams reach via the supervisor's mcp-proxy; image-",
-    "baked stdio MCPs are launched directly by each spawned claude session.",
+    "Rendered at container start by entrypoint.role-mcp.sh from the servers",
+    "ticked for the project's analysis workers under Services → MCP, the",
+    "project's mcp-allow.json and (if present) /opt/role-mcp/role/extra-mcps.json.",
+    "Services → MCP servers reach via RS's MCP gateway; proxy-routed upstreams",
+    "via the supervisor's mcp-proxy; image-baked stdio MCPs are launched",
+    "directly by each spawned claude session.",
     "",
 ]
+
+if gateway_inventory_rows:
+    lines += [
+        "## Services → MCP servers",
+        "",
+        "Reached through RS's MCP gateway — your MCP config wires this",
+        "automatically; call by tool name like any MCP. A name here wins",
+        "over the same name in the project allowlist.",
+        "",
+        "| Name | Description |",
+        "|---|---|",
+    ]
+    for name, desc in gateway_inventory_rows:
+        safe_desc = desc.replace("|", "\\|").replace("\n", " ").strip()
+        lines.append(f"| `{name}` | {safe_desc} |")
+    lines.append("")
 
 proxy_header = "## Proxy-routed upstreams"
 if not proxy_inventory_rows:
@@ -303,12 +359,17 @@ if not proxy_inventory_rows:
         "No upstream MCPs allowlisted for this role in this project.",
         "",
     ]
-    if not image_baked_inventory:
+    if not image_baked_inventory and not gateway_inventory_rows:
         lines += [
-            "Surface this as a configuration problem in your per-call log",
-            "(`outcome: needs_human`, naming the operator action required",
-            "— `research project worker enable <project> <role> "
-            "--upstream <mcp,...>`).",
+            "No MCP server is available to you at all. Surface this as a",
+            "configuration problem in your per-call log (`outcome: needs_human`),",
+            "naming the operator action required: tick the servers this role",
+            "needs for the project's analysis workers under Services → MCP.",
+            "",
+        ]
+    elif gateway_inventory_rows:
+        lines += [
+            "This is normal when your servers are the Services → MCP ones above.",
             "",
         ]
     else:

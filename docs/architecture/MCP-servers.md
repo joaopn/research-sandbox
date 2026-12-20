@@ -5,7 +5,7 @@ nav_order: 4
 ---
 # MCP servers
 
-An MCP server gives an agent extra tools (a reference library, a database, a search service). RS keeps two lists of them. The newer one sits behind a shared gateway and is managed and wired in the browser. The older one is per project and managed from the host. Both serve a research project's analysis workers.
+An MCP server gives an agent extra tools (a reference library, a database, a search service). RS keeps two lists of them. The newer one sits behind a shared gateway and is managed and wired in the browser. The older one is per project and managed from the host. Both serve a research project's analysis workers and its wrangler.
 
 ## The gateway list (Services → MCP)
 
@@ -99,14 +99,14 @@ The New Project window is a second place to choose, for a new project's own agen
 
 The box window is a third place, when a box is added. It lists the servers the project's own agent has, or in a research project its analysis workers, with their descriptions and none ticked. Only those can be given there. RS checks the choice before it makes anything: the add is refused for a server that is not offered, a name the box type already uses for a server of its own, a box without an agent, a project made before boxes could be wired, or a gateway that was never started. Once the box has started, RS wires it as a click on the page does. If that fails, or the gateway is stopped, the box stays and the add ends with a line saying what is missing. Later changes are made on the page, where a box can be given any server on the list.
 
-Nothing restarts. The agent sees a change in its next session, in Claude Code and pi alike. A worker spawned after the change can be given the new servers; a running worker keeps what it has until it is spawned again. Switching a server off takes effect at once at the gateway.
+The agent sees a change in its next session, in Claude Code and pi alike. A worker spawned after the change can be given the new servers; a running worker keeps what it has until it is spawned again. A research project's wrangler has its workers' servers: when they change (a click, or a server removed from the list), a running wrangler starts again with them, unless it is in the middle of a call; it then gets them at its next start, and after a click the row says so. A parked wrangler stays parked. Nothing else restarts. Switching a server off takes effect at once at the gateway.
 
 | Consumer | Wirable |
 |---|---|
 | A plain or Docker-in-Docker project's agent | Yes |
 | A dev project's agent | Yes |
 | A box, dev boxes included | Yes; a project made before wiring needs one Stop and Start first |
-| A research project's analysis workers | Yes; each worker gets only the servers the supervisor names when it spawns it; a project made before this needs Rebuild all then Stop and Start |
+| A research project's analysis workers | Yes; each worker gets only the servers the supervisor names when it spawns it, and the project's wrangler gets them all; a project made before this needs Rebuild all then Stop and Start |
 | A research project's own agent | No; it plans and delegates to its workers |
 
 ```mermaid
@@ -140,12 +140,13 @@ A row of the table shows a line of text only when something needs attention:
 | NOT added | That agent already has a server of that name; it is left as it is |
 | Could not be changed | That agent's server list could not be changed |
 | Reaches the project's workers when it next starts | A research project was stopped when its workers' servers were changed |
+| The wrangler service gets the change at its next start | Its wrangler was in the middle of a call, or could not be started again |
 | Stop and Start it first | The project was made before its boxes, or its workers, could be wired; their badges are greyed out until then |
 | Couldn't save | The last save was refused, with the reason |
 
 ## The per-project registry (host commands)
 
-Servers registered with `research mcp add` are granted to a project with `research project mcp allow`. Research workers reach them through a small proxy inside the project. This path is unchanged: a research project's workers can be given servers from either list, the supervisor naming which ones per worker.
+Servers registered with `research mcp add` are granted to a project with `research project mcp allow`. Research workers reach them through a small proxy inside the project. This path is unchanged: a research project's workers can be given servers from either list, the supervisor naming which ones per worker. Its wrangler has the servers of both lists; a name on both is the gateway's.
 
 ## What starts and stops the gateway and the servers RS runs
 
@@ -174,7 +175,7 @@ Servers registered with `research mcp add` are granted to a project with `resear
 - **RS adds to the agent's own server list and marks its entries.** It never rewrites that list and never touches an entry it did not add. A name already in use is an error, not a replacement.
 - **Each project applies its own wiring.** RS stages a small tool into the project; the tool records what it did for the page.
 - **A worker gets only the servers its supervisor names.** Switching servers on for analysis workers makes them available to the supervisor, not to every worker; the supervisor grants each worker the servers its task needs, the same rule as for the per-project registry.
-- **A worker's token is never written to a file.** It reaches the worker through its environment, and the worker's server list refers to it by name. The webui reads every project folder, so a token there would be readable outside the project.
+- **A worker's token is never written to a file.** It reaches the worker, and the wrangler, through its environment, and their server lists refer to it by name. The webui reads every project folder, so a token there would be readable outside the project.
 - **A removed server is refused at once.** Agents' leftover entries are tidied at the next start or wiring change; a box drops it at its own next start.
 - **A server sees its own address as the Host.** The gateway follows no redirect and passes no packets between project networks.
 - **A damaged list or wiring table is an error with one explicit remedy.** A file written by a newer RS is never offered for discarding.

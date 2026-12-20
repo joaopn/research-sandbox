@@ -1691,11 +1691,16 @@ def _print_mcp_applied(consumer: str, applied) -> None:
 # it instead of an apply report.
 MCP_WORKERS_SENTENCE = ("spawned workers can be given these; running ones keep "
                         "theirs until spawned again")
+# When the project's wrangler could not be started again with the change.
+MCP_WRANGLER_SENTENCE = ("wrangler follows at its next start (a call was in flight, "
+                         "or it could not be started again now)")
 
 
 def _print_mcp_consumer(consumer: str, applied, label: str) -> None:
     if consumer == rscore.mcp_servers.WORKERS_CONSUMER:
         print(f"  {label}: {MCP_WORKERS_SENTENCE}")
+        if (applied or {}).get(rscore.MCP_WRANGLER_KEY) == rscore.MCP_WRANGLER_NEXT_START:
+            print(f"  {label}: {MCP_WRANGLER_SENTENCE}")
     else:
         _print_mcp_applied(label, applied)
 

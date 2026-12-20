@@ -70,7 +70,7 @@ A session ends when the user types `/log`. Each worker writes a short `summary.m
 
 ## Role services and tools
 
-Role services are per-project containers that workers call for specialised jobs. **websearcher** does web research in a headless browser and is on by default; **wrangler** explores and extracts from the databases a project allows. Each call starts a fresh agent, about a minute of startup, whose only memory is the notes the role keeps in its own folder.
+Role services are per-project containers that workers call for specialised jobs. **websearcher** does web research in a headless browser and is on by default; **wrangler** explores and extracts from the databases ticked for the project's analysis workers under Services → MCP, and those the project allows. Each call starts a fresh agent, about a minute of startup, whose only memory is the notes the role keeps in its own folder.
 
 When a site blocks websearcher's browser on the first visit, it retries once with Claude's own fetch tool, or the query with Claude's web search, before calling the site unreachable. It notes which tool the site serves, so later calls go straight to it. A rate limit is backed off, never retried this way.
 

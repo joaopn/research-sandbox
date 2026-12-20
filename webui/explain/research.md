@@ -43,7 +43,8 @@ RSORCHESTRATIONSVG
 - **Analysis workers** — per-question headless containers spawned in the inner
   Docker daemon; produce the deliverables.
 - **Role-MCPs** — service agents (websearcher, wrangler, …) workers call through
-  the **mcp-proxy**; each spawns its own per-call Claude session.
+  the **mcp-proxy**; each spawns its own per-call Claude session. Wrangler reaches
+  the databases ticked for the project's analysis workers under Services → MCP.
 - **PI-role tabs** — long-lived interactive containers you open directly in the
   webui for hands-on exploration, kept isolated from the worker pipeline.
 - **rs-router** — per-project egress filter; open or locked.

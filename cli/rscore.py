@@ -25392,11 +25392,15 @@ def _mcp_deadline() -> float:
 
 
 def _mcp_docker(cmd: list[str], deadline: float | None,
-                input: str | None = None) -> subprocess.CompletedProcess:
+                input: str | None = None,
+                env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """One docker call that takes what is left of the verb's deadline (None =
     unbounded: the host command and the build-lane child). Never run_check:
-    its refusal carries the command line. `input` is fed to its stdin."""
-    extra = {} if input is None else {"input": input}
+    its refusal carries the command line. `input` is fed to its stdin; `env`
+    is added to its environment (for a `-e NAME` that names a secret)."""
+    extra: dict = {} if input is None else {"input": input}
+    if env:
+        extra["env"] = {**os.environ, **env}
     try:
         if deadline is None:
             return run(cmd, capture_output=True, **extra)
@@ -25879,9 +25883,13 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
     service's wiring without a start. A running project whose boxes it
     unwired has its wanted sets staged again (_mcp_restage_boxes), the file a
     box reads when it starts, so the box drops the server at its next start;
-    a running box is left as it is until then."""
+    a running box is left as it is until then. A running project whose
+    analysis workers it unwired has its wrangler started again without it
+    (_mcp_wranglers_follow), or, during a call, at its next start."""
     removed = False
     unwired: set[str] = set()
+    # Projects whose analysis workers lost the server (their wrangler follows).
+    workers_lost: set[str] = set()
     # Each project whose boxes lost the server → its complete wanted sets.
     box_wanted: dict[str, dict] = {}
     if if_url is None:
@@ -25928,6 +25936,8 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
                             touched = True
                             if key == mcp_servers.AGENT_CONSUMER:
                                 unwired.add(project)
+                            elif key == mcp_servers.WORKERS_CONSUMER:
+                                workers_lost.add(project)
                             elif key.startswith(mcp_servers.BOX_CONSUMER_PREFIX):
                                 boxed.add(project)
                 # The whole row, after every removal in it: the staged file is
@@ -25947,6 +25957,7 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
         _mcp_gateway_hup(deadline)
         _mcp_restage_unwired(unwired, deadline)
         _mcp_restage_boxes(box_wanted, deadline)
+        _mcp_wranglers_follow(workers_lost, deadline)
     return mcp_server_list(deadline)
 
 
@@ -26015,6 +26026,10 @@ def mcp_server_list_reset(*, blocking: bool = True,
             unwired = ({p for p, row in grants["projects"].items()
                         if (row["consumers"].get(mcp_servers.AGENT_CONSUMER) or {}).get("servers")}
                        if gstate == mcp_servers.OK else set())
+            workers_lost = ({p for p, row in grants["projects"].items()
+                             if (row["consumers"].get(mcp_servers.WORKERS_CONSUMER)
+                                 or {}).get("servers")}
+                            if gstate == mcp_servers.OK else set())
             if gstate == mcp_servers.OK and any(
                     c["servers"] for row in grants["projects"].values()
                     for c in row["consumers"].values()):
@@ -26029,6 +26044,7 @@ def mcp_server_list_reset(*, blocking: bool = True,
         raise _mcp_list_error(e) from None
     _mcp_gateway_hup(deadline)
     _mcp_restage_unwired(unwired, deadline)
+    _mcp_wranglers_follow(workers_lost, deadline)
     return mcp_server_list(deadline)
 
 
@@ -27841,8 +27857,12 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
     the project's network (a refusal there writes nothing) → the table (the
     gateway's truth) → the project applies it to its agents. Returns the
     project's wiring and what was applied ({"state": "pending"} for a stopped
-    project or box). The analysis workers are only staged, never applied:
-    {"state": "staged"}, or "pending" when the project is stopped."""
+    project or box). The analysis workers' set is staged for the spawn tool,
+    never applied to a running worker: {"state": "staged"}, or "pending" when
+    the project is stopped. When that set changed in a running project, its
+    wrangler is started again with it; when that cannot be done now (a call in
+    flight, a failure, out of time), the result also carries
+    {"wrangler": "next start"}: it follows at its next start."""
     container = container_name_for(req.project)
     r = _mcp_docker(["docker", "container", "inspect", "-f",
                      "{{.State.Running}} {{json .Config.Labels}}", container], deadline)
@@ -27904,6 +27924,9 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
                              if n in HARNESS_SEARCH_SERVERS}
             search_changed = search_before != {n for n in req.servers
                                                if n in HARNESS_SEARCH_SERVERS}
+            # Whether the workers' servers change (the project's wrangler has them).
+            workers_changed = req.workers and set(
+                (consumer or {}).get("servers") or []) != set(req.servers)
             if req.servers:
                 if consumer is None:
                     consumer = row["consumers"][key] = {
@@ -27922,10 +27945,14 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
     if req.workers:
         # Nothing in the project applies it: the supervisor's spawn tool reads
         # the staged set when it next spawns a worker. A stopped project (or
-        # one where staging failed) is staged again at its next start.
+        # one where staging failed) is staged again at its next start. The
+        # project's wrangler is started again with the new set; when it cannot
+        # be now, it follows at its next start.
         staged = running and _mcp_stage(container, wanted, deadline)
-        return {"wiring": mcp_wiring(req.project), "consumer": key,
-                "applied": {"state": "staged" if staged else "pending"}}
+        applied = {"state": "staged" if staged else "pending"}
+        if running and workers_changed and not _mcp_wrangler_follow(req.project, deadline):
+            applied[MCP_WRANGLER_KEY] = MCP_WRANGLER_NEXT_START
+        return {"wiring": mcp_wiring(req.project), "consumer": key, "applied": applied}
     applied: dict = {"state": "pending"}
     if running and _mcp_stage(container, wanted, deadline):
         scope = ["--agent"] if req.box is None else ["--box", req.box]
@@ -27950,6 +27977,60 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
     elif running and search_changed:
         _mcp_restage_box_harness(req.project, container, req.box, deadline)
     return {"wiring": mcp_wiring(req.project), "consumer": key, "applied": applied}
+
+
+# What a workers' wiring result says when the project's wrangler could not be
+# started again with the new set: it follows at its next start.
+MCP_WRANGLER_KEY = "wrangler"
+MCP_WRANGLER_NEXT_START = "next start"
+
+
+def _mcp_wrangler_follow(project: str, deadline: float | None) -> bool:
+    """The servers of a RUNNING project's analysis workers changed, and the
+    wiring is saved: start its wrangler again, so that it has them. True when
+    it was started again or there is nothing to start (not enabled; parked,
+    which stays parked and takes them when it is started). False when it
+    follows at its next start: a call is in flight (a start would kill it), or
+    the start failed or ran out of time. Never raises: the wiring is saved."""
+    role = ROLE_MCP_GATEWAY_ROLE
+    try:
+        cfg = load_config()
+        workspace_path = workspace_path_for(project, cfg)
+        entry = role_mcp.load_role_mcps(workspace_path).get(role)
+        if not isinstance(entry, dict) or entry.get("stopped"):
+            return True
+        if _role_mcp_in_flight(workspace_path, role):
+            return False
+        _role_mcp_start(container_name_for(project), project, cfg, role,
+                        deadline=deadline)
+        return True
+    except SystemExit as e:
+        why = getattr(e, "die_message", "it could not be started")
+    except Exception as e:  # noqa: BLE001 — the wiring is saved; this only reports
+        why = str(e) or type(e).__name__
+    print(f"warning: project {project}: its wrangler was not started again "
+          f"({why}); it gets its servers at its next start", file=sys.stderr)
+    return False
+
+
+def _mcp_wranglers_follow(projects: "set[str]", deadline: float | None) -> None:
+    """A removal or a reset took servers from these projects' analysis
+    workers: in each RUNNING one, start its wrangler again (_mcp_wrangler_follow).
+    A stopped project's wrangler gets the set at its next start. Never raises:
+    one whose wrangler follows later is a warning naming the project."""
+    for project in sorted(projects):
+        try:
+            r = _mcp_docker(["docker", "container", "inspect", "-f", "{{.State.Running}}",
+                             container_name_for(project)], deadline)
+            if r.returncode != 0 or r.stdout.strip() != "true":
+                continue
+            followed = _mcp_wrangler_follow(project, deadline)
+        except ValidationError:
+            followed = False
+        if not followed:
+            _report_warnings([f"project {project}: its wrangler is in the middle of a "
+                              "call or could not be started again; it drops the "
+                              "removed servers at its next start"])
 
 
 def _gate_project_mcps(servers: "Sequence[str]") -> None:
@@ -30951,7 +31032,8 @@ def _batch_apply(project: str, cfg: "Config", names: list[str],
 # ---------------------------------------------------------------------------
 
 
-def _role_mcp_stage_creds(supervisor: str, role: str) -> None:
+def _role_mcp_stage_creds(supervisor: str, role: str,
+                          deadline: float | None = None) -> None:
     """Snapshot the supervisor's current Claude credentials into the
     per-role daemon-state dir so the role-MCP container can stage them at
     boot. Idempotent: overwrites any previous snapshot.
@@ -31005,14 +31087,14 @@ def _role_mcp_stage_creds(supervisor: str, role: str) -> None:
             chmod 600 /workspace/.role-mcps/{role}/.creds/settings.json
         fi
     """
-    r = run(["docker", "exec", supervisor, "bash", "-eu", "-c", script],
-            capture_output=True)
+    r = _mcp_docker(["docker", "exec", supervisor, "bash", "-eu", "-c", script], deadline)
     if r.returncode != 0:
         die((r.stderr or r.stdout).strip()
             or f"failed to stage creds for role-mcp {role!r}")
 
 
-def _role_mcp_migrate_state(supervisor: str, role: str) -> None:
+def _role_mcp_migrate_state(supervisor: str, role: str,
+                            deadline: float | None = None) -> None:
     """One-shot move of daemon-state subdirs from the B.0 layout
     (/workspace/shared/<role>/{jobs,memories,...}) to the B.3 layout
     (/workspace/.role-mcps/<role>/{jobs,memories,...}).
@@ -31043,8 +31125,7 @@ def _role_mcp_migrate_state(supervisor: str, role: str) -> None:
             fi
         done
     """
-    run(["docker", "exec", supervisor, "bash", "-eu", "-c", script],
-        capture_output=True)
+    _mcp_docker(["docker", "exec", supervisor, "bash", "-eu", "-c", script], deadline)
 
 
 def _role_mcp_inner_exists(supervisor: str, role: str) -> bool:
@@ -31062,15 +31143,61 @@ def _role_mcp_inner_running(supervisor: str, role: str) -> bool:
     return r.returncode == 0 and r.stdout.strip() == "true"
 
 
+# The one role service that has the servers ticked for its project's analysis
+# workers under Services → MCP, through the shared gateway and with the
+# workers' token: wrangler, whose job is the project's databases.
+ROLE_MCP_GATEWAY_ROLE = "wrangler"
+# Its container's environment: the token (MIRROR of rs_worker.GATEWAY_TOKEN_ENV;
+# its spawn config names the variable, Claude Code expands it), the gateway's
+# base address, and the servers with their descriptions (a JSON object). Each
+# is passed BY NAME on every command line (`-e NAME`), its value in the
+# environment of the host's `docker exec`, so no process list shows the token.
+ROLE_MCP_GATEWAY_TOKEN_ENV = "RS_MCP_GATEWAY_TOKEN"
+ROLE_MCP_GATEWAY_URL_ENV = "RS_MCP_GATEWAY_URL"
+ROLE_MCP_GATEWAY_SERVERS_ENV = "RS_MCP_GATEWAY_SERVERS"
+
+
+def _role_mcp_gateway_env(project: str, deadline: float | None) -> dict[str, str]:
+    """The environment that gives a role container the servers ticked for the
+    project's analysis workers: {} when none are ticked, or the wiring table or
+    the project's network cannot be read, so a role always starts (on its other
+    sources). The gateway's address comes from the project's network as it is
+    now (a network made again at a start has another range). Under a deadline
+    (a restart that follows a tick), running out of time is raised instead:
+    starting the role without its servers would be wrong."""
+    state, data, _why = mcp_servers.read_grants()
+    row = data["projects"].get(project) if state == mcp_servers.OK else None
+    workers = ((row or {}).get("consumers") or {}).get(mcp_servers.WORKERS_CONSUMER)
+    if not workers or not workers["servers"]:
+        return {}
+    try:
+        address = mcp_servers.gateway_address(_mcp_project_subnet(project, deadline))
+    except ValidationError:
+        if deadline is not None:
+            raise
+        return {}
+    except ValueError:
+        return {}
+    descriptions = _mcp_descriptions_tolerant()
+    return {
+        ROLE_MCP_GATEWAY_TOKEN_ENV: workers["token"],
+        ROLE_MCP_GATEWAY_URL_ENV: f"http://{address}:{MCP_GATEWAY_PORT}",
+        ROLE_MCP_GATEWAY_SERVERS_ENV: json.dumps(
+            {name: descriptions.get(name, "") for name in sorted(workers["servers"])}),
+    }
+
+
 def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
-                    role: str, *, force_restage: bool = False) -> None:
+                    role: str, *, force_restage: bool = False,
+                    deadline: float | None = None) -> None:
     """Run the role-MCP container in the supervisor's inner dockerd.
     Idempotent: tears down any prior instance with the same name first so
     a stale crashed container doesn't block start. Lazy-stages the
     per-role image into the inner dockerd on first use; project create
     doesn't pre-stage role-MCP images (most projects won't use them).
     Pass force_restage=True after a host-side image rebuild to push the
-    new content through."""
+    new content through. `deadline` (a restart of a running role, inline on
+    the broker) bounds every docker call; out of time is a ValidationError."""
     workspace_path = workspace_path_for(project, cfg)
     entries = role_mcp.load_role_mcps(workspace_path)
     entry = entries.get(role)
@@ -31078,17 +31205,21 @@ def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
         die(f"no role-mcps.json entry for role {role!r}; call enable first")
 
     role_mcp.validate_role(role)
+    gateway_env = (_role_mcp_gateway_env(project, deadline)
+                   if role == ROLE_MCP_GATEWAY_ROLE else {})
 
     cname = role_mcp.role_container_name(role)
     # rm any prior container BEFORE migrating state, so the move can't race
     # a running daemon that's still writing into /workspace/shared/<role>/.
-    run(["docker", "exec", supervisor, "docker", "rm", "-f", cname],
-        capture_output=True)
-    _role_mcp_migrate_state(supervisor, role)
-    _role_mcp_stage_creds(supervisor, role)
+    _mcp_docker(["docker", "exec", supervisor, "docker", "rm", "-f", cname], deadline)
+    _role_mcp_migrate_state(supervisor, role, deadline)
+    _role_mcp_stage_creds(supervisor, role, deadline)
 
     image = entry.get("image") or role_mcp.ROLE_IMAGES[role]
-    stage_worker_image(supervisor, image, force=force_restage)
+    # A restart under a deadline is of a role that ran, so its image is in the
+    # inner store already; loading one takes minutes, far past any deadline.
+    if deadline is None:
+        stage_worker_image(supervisor, image, force=force_restage)
 
     # Bind-mount layout:
     #   /workspace                  ← <supervisor>/workspace/.role-mcps/<role>
@@ -31114,8 +31245,10 @@ def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
     mcc = entry.get("max_concurrent_calls")
     if mcc is None:
         mcc = cfg.default_role_mcp_max_concurrent_calls
+    # The gateway's values, by name only (their values ride the environment).
+    by_name = [arg for name in gateway_env for arg in ("-e", name)]
     docker_args = [
-        "docker", "exec", supervisor,
+        "docker", "exec", *by_name, supervisor,
         "docker", "run", "-d",
         "--name", cname,
         "--network", INNER_NETWORK,
@@ -31145,6 +31278,7 @@ def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
         "-e", f"RS_ROLE_MCP_PORT={role_mcp.ROLE_MCP_PORT}",
         # Daemon reads this to enforce the cap on send_job. 0 = uncapped.
         "-e", f"RS_ROLE_MAX_CONCURRENT_CALLS={int(mcc)}",
+        *by_name,
         "--label", f"research.role_mcp={role}",
         "--label", f"research.project={project}",
         # The project's mounted folders (/workspace/mnt/<name>, --mount), RO at
@@ -31155,7 +31289,9 @@ def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
         "-v", "/workspace/mnt:/workspace/mnt:ro",
         image,
     ]
-    run_check(docker_args)
+    r = _mcp_docker(docker_args, deadline, env=gateway_env)
+    if r.returncode != 0:
+        die(f"command failed: {' '.join(docker_args)}\n{r.stderr.strip()}")
     print(f"role-mcp {role!r}: running at {ip}:{role_mcp.ROLE_MCP_PORT}")
 
 

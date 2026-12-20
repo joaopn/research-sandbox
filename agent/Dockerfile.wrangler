@@ -5,7 +5,8 @@ FROM rs-role-mcp-base:latest
 # and two methodology skill docs the spawned `claude -p` reads at call
 # start. The base image's daemon, spawn.sh, and entrypoint do everything
 # else; the wrangler is MCP-agnostic — upstream DB MCPs (postgres-mcp,
-# mongo-mcp, query schedulers, etc.) come from the per-project
+# mongo-mcp, query schedulers, etc.) are the servers ticked for the project's
+# analysis workers under Services → MCP, plus the per-project
 # `research project worker enable <project> wrangler --upstream ...`
 # choice, surfaced to the spawned claude through tools-inventory.md
 # rendered by the entrypoint at container start.

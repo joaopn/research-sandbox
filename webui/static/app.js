@@ -4357,10 +4357,13 @@ function mcpWiredNames(srv) {
 // The Remove dialog's sentence about them ("" when nobody is).
 function mcpWiredRemoveText(srv) {
     const names = mcpWiredNames(srv);
+    const workers = (Array.isArray(srv.wired) ? srv.wired : []).some((w) => w[1] === "workers");
     return names.length
         ? " It is wired to " + names.join(", ") + ": the gateway "
           + "refuses it for them at once, and each agent’s entry for it "
           + "goes the next time that project or box starts or is re-wired."
+          + (workers ? " A research project’s wrangler service starts again "
+             + "without it, or at its next start when it is in the middle of a call." : "")
         : "";
 }
 
@@ -4537,11 +4540,18 @@ const MCP_APPLY_STATE_TEXT = {
 
 // What needs attention in one consumer's last apply, as lines (none when all
 // is well). The workers' servers are never applied in the project, only staged
-// for it: the supervisor gives each worker its share when it spawns it.
+// for it: the supervisor gives each worker its share when it spawns it. The
+// project's wrangler service is started again with them; `wrangler` says when
+// it could not be, and follows at its next start.
 function mcpAppliedLines(applied, workers) {
     if (workers) {
-        return applied && applied.state === "staged" ? []
+        const lines = applied && applied.state === "staged" ? []
             : ["The change reaches the project’s workers when the project next starts."];
+        if (applied && applied.wrangler === "next start") {
+            lines.push("The wrangler service gets the change at its next start: it was "
+                       + "in the middle of a call, or could not be started again now.");
+        }
+        return lines;
     }
     if (!applied) return ["Not applied yet."];
     if (applied.state !== "applied") {
@@ -4618,8 +4628,9 @@ function mcpWiringSection(view, servers, wiring, onWired) {
     section.appendChild(el("div", { class: "mgmt-settings-hint" }, [
         "Click a server to switch it on or off for a project’s agent, one of "
         + "its boxes, or a research project’s analysis workers; a highlighted "
-        + "one is on, and each click saves. Nothing restarts; an agent sees a "
-        + "change in its next session, a worker when it is spawned."]));
+        + "one is on, and each click saves. An agent sees a change in its next "
+        + "session, a worker when it is spawned; a research project’s wrangler "
+        + "service starts again with its workers’ servers."]));
     // What is left of a server no longer on the list has no `run` and cannot be wired.
     const listed = servers.filter((s) => s.kind !== "run" || s.run);
     if (!targets.length || !listed.length) {
