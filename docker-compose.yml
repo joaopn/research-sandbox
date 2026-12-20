@@ -19,11 +19,6 @@ services:
       # The ready marker the entrypoint writes after its rule replay lives
       # here; a tmpfs guarantees a restart starts without a stale one.
       - /run
-    extra_hosts:
-      # Lets the router resolve host.docker.internal so external MCPs
-      # registered with `research mcp add --kind external` can be reached
-      # from project subnets via per-project FORWARD ACCEPT rules.
-      - "host.docker.internal:host-gateway"
     restart: unless-stopped
 
   webui:

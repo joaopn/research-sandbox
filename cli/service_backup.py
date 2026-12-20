@@ -51,7 +51,6 @@ from typing import Any, Callable, Iterator
 
 import aldine
 import gitea
-import mcp_registry
 import mcp_run
 import mcp_servers
 import rscore
@@ -131,10 +130,6 @@ def _judged_problem(judge: Callable[[bytes], tuple]) -> Callable[[Path], "str | 
     return check
 
 
-def _registry_problem(path: Path) -> str | None:
-    return "; ".join(mcp_registry.validate(json.loads(path.read_bytes()))) or None
-
-
 def _read_problem(read: Callable[[Path], Any]) -> Callable[[Path], "str | None"]:
     """The check of a file whose own reader raises a worded refusal."""
     def check(path: Path) -> str | None:
@@ -171,11 +166,13 @@ _STATE_FILES = tuple((service, re.compile(name), problem) for service, name, pro
      _read_problem(lambda p: mcp_run.read_env(p.name[:-len(mcp_run.ENV_SUFFIX)], p))),
     ("mcp", r"mcp-servers\.json", _judged_problem(mcp_servers.judge)),
     ("mcp", r"mcp-grants\.json", _judged_problem(mcp_servers.judge_grants)),
-    ("mcp", r"mcp-registry\.json", _registry_problem),
 ))
 _STATE_ROOTS = {"gitea": ("dev", "reviews"), "aldine": ("aldine",), "search": ("search",),
-                "mcp": ("mcp-run", "mcp-servers.json", "mcp-grants.json",
-                        "mcp-registry.json")}
+                "mcp": ("mcp-run", "mcp-servers.json", "mcp-grants.json")}
+# The older list of MCP servers, which RS no longer has. A backup an earlier
+# RS made may hold it: a restore leaves it out and says so.
+OLDER_MCP_LIST = "mcp-registry.json"
+OLDER_MCP_LIST_LEFT_OUT = "the older list of MCP servers (RS no longer has it)"
 # In those folders and left out on purpose: lock files, the record of a Gitea
 # upgrade (it describes volumes of this host) and a writer's temporary file.
 _STATE_LEFT_OUT = re.compile(
@@ -551,9 +548,9 @@ def _data_volume_service(volume: str) -> str | None:
 
 
 def _empty_record(name: str, path: Path) -> bool:
-    """Whether a state file is one of the three MCP lists with nothing on it. A
-    fresh install has no state file at all; these three stay behind, empty,
-    when their last entry is removed."""
+    """Whether a state file is one of the MCP lists (the older one included)
+    with nothing on it. A fresh install has no state file at all; these stay
+    behind, empty, when their last entry is removed."""
     key = {"mcp-servers.json": "servers", "mcp-grants.json": "projects",
            "mcp-registry.json": "mcps"}.get(name)
     if key is None:
@@ -1029,6 +1026,9 @@ class _Staged:
         self.folders = [self.root]
         self.files: dict[str, Path] = {}
         self.manifest: dict = {}
+        # Whether the backup held the older list of MCP servers with something
+        # on it (it is never staged for a restore).
+        self.older_mcp_list = False
 
     def unpack(self, archive: Any) -> None:
         with tarfile.open(fileobj=archive, mode="r:") as tar:
@@ -1040,6 +1040,11 @@ class _Staged:
                     continue
                 name = member.name[len(STATE) + 1:]
                 if member.isdir():
+                    continue
+                if name == OLDER_MCP_LIST and member.isreg() \
+                        and member.name.startswith(STATE + "/") and name not in self.files:
+                    self._write(name, tar.extractfile(member).read(), 0o600)
+                    self.older_mcp_list = self.leave_out(name)
                     continue
                 if not member.isreg() or not member.name.startswith(STATE + "/") \
                         or not _state_rule(name) or name in self.files:
@@ -1524,8 +1529,8 @@ def restore_uploaded(req: UploadedRestoreRequest, progress=None) -> ServiceResto
     replaces nothing, so anything found refuses it. Whoever holds the browser
     can make such a file, so it gets no further than a browser's own actions
     could: every value is checked as those check it, and the older list of MCP
-    servers, which only the host writes, is left out. The uploaded file is
-    removed whatever happens."""
+    servers, which RS no longer has, is left out (as from every restore). The
+    uploaded file is removed whatever happens."""
     with _worded(), _lock():
         _drop_leftovers()
         _require_transfer_volume()
@@ -1561,8 +1566,7 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
     if not services:
         raise ValidationError("the backup holds no Gitea; nothing was changed" if req.only
                               else "the backup holds no service; nothing was changed")
-    left_out = ["the older-format list of MCP servers"] \
-        if uploaded and staged.leave_out("mcp-registry.json") else []
+    left_out = [OLDER_MCP_LIST_LEFT_OUT] if staged.older_mcp_list else []
     _refuse_versions(staged, services)
     here = {s: {} if uploaded else _volumes(s) for s in services}
     _refuse_contents(staged, services, here, uploaded=uploaded)

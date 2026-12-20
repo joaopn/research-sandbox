@@ -19,11 +19,9 @@
 #
 #   RS-INNER-GUARD     jumped from DOCKER-USER (FORWARD): a NEW connection
 #                      leaving by the uplink toward a private or tailnet
-#                      range is dropped, except the MCP proxy's registered
-#                      upstreams (source = the proxy's pinned address on the
-#                      rs-inner bridge, destination = each (ip, port) the
-#                      project's allowlist names) and gitea's HTTP port at
-#                      the staged gitea address (dev, fetch and history boxes
+#                      range is dropped, except the shared MCP gateway's port
+#                      at its fixed address and gitea's HTTP port at the
+#                      staged gitea address (dev, fetch and history boxes
 #                      clone and push through it). A NEW connection that was
 #                      DNAT'd by a published port and arrives from an inner
 #                      interface is dropped too (a box reaching another box's
@@ -39,11 +37,8 @@
 # The uplink is the interface of the default route, read at run time. The
 # dropped ranges are those of router/scripts/rules-lib.sh (PRIVATE_RANGES).
 # 100.64.0.0/10, the shared range Tailscale uses, is never a neighbour on the
-# uplink, but the router's allow for a granted MCP server covers the project's
-# whole network range: without the drop here, a box would reach a granted
-# server at a tailnet address directly, past the MCP proxy. The proxy pin is
-# RS_INNER_PROXY_IP (the address mcp-reload.sh gives it); the gitea port is
-# cli/gitea.py GITEA_INNER_PORT — a lockstep literal also carried by
+# uplink, but it is dropped too, so an inner container reaches nothing at a
+# tailnet address. The gitea port is cli/gitea.py GITEA_INNER_PORT — a lockstep literal also carried by
 # cli/rs_sandbox.py DEV_GITEA_URL, cli/rs_fetch.py, the dev tools under
 # container/dev/ (rs-wt, rs-land, rs-board, rs-docs, rs-manifest) and the
 # history box script (pytest-pinned here).
@@ -65,11 +60,8 @@ LOCK_WAIT_S="${RS_INNER_GUARD_LOCK_WAIT_S:-30}"
 # so the wrapper can tell "the other run held it" from "the run failed"
 # (sysexits EX_TEMPFAIL).
 LOCK_BUSY_RC=75
-PROXY_IP="${RS_INNER_PROXY_IP:-192.168.99.2}"
-INNER_SUBNET="${RS_INNER_SUBNET:-192.168.99.0/24}"
 GITEA_PORT=3000
 DEV_GITEA_JSON="${RS_INNER_GUARD_DEV_GITEA_JSON:-/workspace/.orchestrator/dev-gitea.json}"
-MCP_ALLOW_JSON="${RS_INNER_GUARD_MCP_ALLOW_JSON:-/workspace/.orchestrator/mcp-allow.json}"
 FWD_CHAIN="RS-INNER-GUARD"
 IN_CHAIN="RS-INNER-GUARD-IN"
 PRIVATE_RANGES=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10)
@@ -122,19 +114,13 @@ else
     warn "inner dockerd not reachable and DOCKER-USER absent; guard NOT applied"
     exit 1
 fi
-# The rs-inner bridge, by its subnet's connected route (empty until mcp-reload
-# creates the network — then there is no proxy to except either).
-INNER_BR="$(ip -o route show "$INNER_SUBNET" 2>/dev/null \
-    | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
-
 # --- exception entries, validated -------------------------------------------
-# Prints one line per accepted entry ("gitea <ip>" / "mcp <ip> <port>") and
-# "rejected" for each entry that is not an IPv4 address + a port in 1-65535;
-# an unreadable or malformed file contributes no entries and a warning. Both
-# files live in the bind-mounted workspace, which the project can write: the
-# validation is what keeps a stray value from aborting the whole rebuild or
-# widening an exception beyond one address and one port.
-ENTRIES="$(python3 - "$DEV_GITEA_JSON" "$MCP_ALLOW_JSON" <<'PY'
+# Prints "gitea <ip>" for an accepted entry and "rejected" for one that is not
+# an IPv4 address; an unreadable or malformed file contributes no entry and a
+# warning. The file lives in the bind-mounted workspace, which the project can
+# write: the validation is what keeps a stray value from aborting the whole
+# rebuild or widening the exception beyond one address.
+ENTRIES="$(python3 - "$DEV_GITEA_JSON" <<'PY'
 import ipaddress, json, sys
 
 def load(path):
@@ -163,24 +149,6 @@ if isinstance(dev, dict) and dev.get("gitea_ip"):
         print("inner-guard: warning: dev-gitea.json gitea_ip is not an IPv4 address; gitea exception skipped",
               file=sys.stderr)
         print("rejected")
-
-allow = load(sys.argv[2])
-if allow is not None and not isinstance(allow, list):
-    print(f"inner-guard: warning: {sys.argv[2]} root must be a list; its exceptions are skipped",
-          file=sys.stderr)
-    allow = []
-for entry in allow or []:
-    if not isinstance(entry, dict):
-        continue
-    ip = ipv4(entry.get("ip"))
-    port = entry.get("port")
-    ok_port = isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
-    if ip and ok_port:
-        print("mcp", ip, port)
-    else:
-        print(f"inner-guard: warning: mcp-allow.json entry {entry.get('name')!r} has no valid ip/port; skipped",
-              file=sys.stderr)
-        print("rejected")
 PY
 )"
 
@@ -194,9 +162,7 @@ RULES="*filter
 -A ${FWD_CHAIN} ! -o ${UPLINK} -j RETURN
 "
 REJECTED=0
-SKIPPED_NO_BRIDGE=0
 GITEA_IP=""
-MCP_PAIRS=0
 # The shared MCP gateway sits at ONE fixed address in every project: the last
 # usable host address of the project's own network (the uplink's network).
 # Computed here, from this container's own interface — nothing writes it down,
@@ -219,22 +185,12 @@ if [[ -n "$MCP_GATEWAY_IP" ]]; then
     RULES+="-A ${FWD_CHAIN} -d ${MCP_GATEWAY_IP} -p tcp --dport ${MCP_GATEWAY_PORT} -j RETURN
 "
 fi
-while read -r kind a b; do
+while read -r kind a; do
     case "$kind" in
         gitea)
             GITEA_IP="$a"
             RULES+="-A ${FWD_CHAIN} -d ${a} -p tcp --dport ${GITEA_PORT} -j RETURN
 " ;;
-        mcp)
-            if [[ -n "$INNER_BR" ]]; then
-                MCP_PAIRS=$((MCP_PAIRS + 1))
-                RULES+="-A ${FWD_CHAIN} -i ${INNER_BR} -s ${PROXY_IP} -d ${a} -p tcp --dport ${b} -j RETURN
-"
-            else
-                # no rs-inner bridge yet, so no proxy to except either; the
-                # run that follows mcp-reload's network step adds the pairs
-                SKIPPED_NO_BRIDGE=$((SKIPPED_NO_BRIDGE + 1))
-            fi ;;
         rejected) REJECTED=$((REJECTED + 1)) ;;
     esac
 done <<< "$ENTRIES"
@@ -264,10 +220,7 @@ fi
 sudo iptables -C INPUT -j "$IN_CHAIN" 2>/dev/null \
     || sudo iptables -I INPUT 1 -j "$IN_CHAIN"
 
-echo "inner-guard: applied (uplink=${UPLINK} hook=${HOOK} inner_bridge=${INNER_BR:-none} proxy=${PROXY_IP} mcp_pairs=${MCP_PAIRS} gitea=${GITEA_IP:-none}:${GITEA_PORT} rejected=${REJECTED})"
-if [[ "$SKIPPED_NO_BRIDGE" -gt 0 ]]; then
-    warn "${SKIPPED_NO_BRIDGE} proxy upstream pair(s) not installed: the rs-inner bridge does not exist yet (the next run after mcp-reload adds them)"
-fi
+echo "inner-guard: applied (uplink=${UPLINK} hook=${HOOK} mcp_gateway=${MCP_GATEWAY_IP:-none}:${MCP_GATEWAY_PORT} gitea=${GITEA_IP:-none}:${GITEA_PORT} rejected=${REJECTED})"
 if [[ "$REJECTED" -gt 0 ]]; then
     warn "${REJECTED} exception entr$([[ $REJECTED == 1 ]] && echo y || echo ies) rejected; the drops are in place, the rejected exceptions are not"
     exit 2

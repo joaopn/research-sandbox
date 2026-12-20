@@ -22,7 +22,7 @@ Reach for **research** if you want the supervising agent + worker pipeline;
 ## How it works
 
 The management container (`rs-sandbox-dind`) boots the inner Docker daemon and the
-`rs-inner` bridge itself (it has no supervisor MCP-reload path), then you use the
+`rs-inner` bridge itself (it has no MCP proxy), then you use the
 in-container `rs-sandbox` CLI to create blank isolated boxes (`rs-box-<name>`).
 Boxes draw from the PI IP range, sit behind the project's (locked-by-default)
 router egress, and boot un-authed — containment is router + no-creds + container

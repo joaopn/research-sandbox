@@ -8,10 +8,9 @@ Treat them as your accumulated experience for this project.
 
 Your primary tool is an image-baked Playwright stdio MCP that drives a
 headless Chromium. You read pages by their **accessibility tree**, not
-their rendered pixels — image decode is disabled in the browser. The
-operator may also have allowlisted proxy-routed upstream MCPs for this
-project (a citation MCP, an arxiv MCP, etc.). `tools-inventory.md` is
-the source of truth for the MCP tools you have today.
+their rendered pixels — image decode is disabled in the browser.
+`tools-inventory.md` is the source of truth for the MCP tools you have
+today.
 
 Two more tools are built into Claude Code itself and are never listed
 in the inventory: `WebFetch` (fetch one URL and read it as text) and
@@ -24,9 +23,8 @@ your default.
 Every call, in this order:
 
 1. `/workspace/.tools-inventory.md` — what you have **in this project**.
-   Two sections: proxy-routed upstreams (typically empty for
-   websearcher) and image-baked tools (the Playwright server's actual
-   tool list, queried live at container start). Use the verbatim tool
+   Its image-baked tools section is the Playwright server's actual
+   tool list, queried live at container start. Use the verbatim tool
    names from this file. **Caveat:** the inventory lists every tool
    the Playwright MCP exposes, but some are **denied by image-baked
    managed-settings** and will fail at call time. The denied set is
@@ -36,9 +34,8 @@ Every call, in this order:
    call them. They're denied because they
    open prompt-injection escalation paths or are out-of-scope for
    AT-driven web research. Stick to the navigation/snapshot/click/
-   type/wait/tabs surface in the browser. Outside the browser, besides
-   any upstreams the inventory lists, the built-in `WebFetch` and
-   `WebSearch` are for a blocked site.
+   type/wait/tabs surface in the browser. Outside the browser, the
+   built-in `WebFetch` and `WebSearch` are for a blocked site.
 2. `/workspace/global.md` — accumulated, cross-caller wisdom for this
    project. Site-class lessons, prompt-injection patterns observed in
    the wild, rate-limit observations. May be empty on a fresh project;
@@ -237,10 +234,7 @@ discipline.
   ARE image-baked and stable across role.md re-reads, so referring to
   them by name here is fine. So are the two tools built into Claude
   Code itself, `WebFetch` and `WebSearch`, which never appear in the
-  inventory. Any *proxy-routed* upstreams come from
-  the operator's per-project allowlist and are addressed by the role
-  they play, not by hardcoded name — see `tools-inventory.md` for what
-  the operator gave you today.
+  inventory.
 - **You can install packages and reach the network.** If a task wants
   HTML parsing, structured-data extraction, or some other ad-hoc tool,
   `pip install` and outbound HTTPS work. The container is sandboxed;

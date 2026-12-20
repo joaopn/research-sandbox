@@ -79,7 +79,7 @@ import service_backup  # noqa: E402
 # Constants
 # ---------------------------------------------------------------------------
 
-# Same host-side tree as the MCP registry (~/.research-sandbox/). User-owned.
+# Same host-side tree as the MCP server list (~/.research-sandbox/). User-owned.
 BROKER_DIR = Path.home() / ".research-sandbox"
 # The socket lives in a dedicated subdir so the webui can bind-mount *only* the
 # socket (parent-dir mount — inode-safe across daemon restarts) WITHOUT exposing
@@ -1235,8 +1235,7 @@ def _verb_start(args: dict, progress=None) -> list[dict]:
 # The webui-settable subset of CreateRequest fields — the broker's input
 # boundary for `create`. Only these names are forwarded to from_kwargs, so a
 # relayed request can NEVER set a bind-mount source (`mount`), pin a host
-# `ssh_port`, supply a `role_mcp_upstream`, or reach any future
-# path/host-shaped field — those stay CLI-only. Deny-by-default,
+# `ssh_port`, or reach any future path/host-shaped field — those stay CLI-only. Deny-by-default,
 # mirroring OPEN_VERBS: a new CreateRequest field is unreachable from the webui
 # until someone explicitly adds it here. from_kwargs still validates these
 # (name regex, workflow membership, egress enum, enable/disable token lists).
@@ -1365,7 +1364,7 @@ CREATE_WEBUI_FIELDS = frozenset({
 # whole multi-minute build — a self-inflicted DoS from the browser. Rebuilds
 # stay a deliberate CLI action.
 UPDATE_WEBUI_FIELDS = frozenset({
-    "name", "enable", "disable", "role_mcp_upstream",
+    "name", "enable", "disable",
     # Agent model + effort (STAGE_MODEL_SELECT). On UPDATE an unset field means
     # LEAVE UNCHANGED — not "reset to the default" (see the UpdateRequest note).
     # A worker-only change is the cheapest write in the system: it touches no
@@ -2206,8 +2205,8 @@ def _verb_services_restore(args: dict, progress=None) -> dict:
     for s, version in res.services.items():
         print(f"  {service_backup.TITLES[s]}" + ("" if s == "mcp" else f" ({version})"))
     if res.left_out:
-        print("Left out: " + ", ".join(res.left_out) + ". A browser cannot restore it; the "
-              "servers on it have to be added again in Services → MCP.")
+        print("Left out: " + ", ".join(res.left_out) + ". A server on it that is still "
+              "needed is added again in Services → MCP.")
     if res.failed:
         print("Not started:")
         for line in res.failed:

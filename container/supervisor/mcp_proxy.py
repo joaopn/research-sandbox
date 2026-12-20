@@ -3,15 +3,14 @@
 Runs as a long-lived container (`mcp-proxy`) in each supervisor's inner
 dockerd, on the `rs-inner` user-defined bridge. Workers reach it as
 ``http://mcp-proxy:8888/<name>/<rest>``; the proxy forwards to the upstream
-``ip:port`` recorded in its config (rendered by the supervisor entrypoint
-from the host-side registry + per-project allowlist).
+``ip:port`` recorded in its config (rendered by mcp-reload from the
+project's worker services, role-mcps.json). Only a research (legacy) project
+runs it.
 
-The proxy is intentionally dumb — it doesn't enforce ACLs (the per-project
-allowlist + .mcp.json already gates which MCPs the worker even knows about,
-and rs-router's iptables gates network reachability). It only does:
+The proxy is intentionally dumb — it doesn't enforce ACLs (the worker's
+.mcp.json gates which servers the worker even knows about). It only does:
 
   - URL rewrite ``/<name>/<rest>`` → ``http://<ip>:<port>/<rest>``
-  - Header injection (e.g. Authorization) from config
   - Streamed bodies (SSE included) are relayed piece by piece as the
     upstream sends them. A body whose length the upstream did not state
     (chunked or close-delimited) is relayed with ``Connection: close``, so
@@ -34,9 +33,8 @@ Config schema (rendered by the supervisor):
 
     {
       "<name>": {
-        "ip": "172.17.0.1",
-        "port": 9999,
-        "headers": {"Authorization": "Bearer ..."}   // optional
+        "ip": "192.168.99.5",
+        "port": 8000
       },
       ...
     }
@@ -408,7 +406,6 @@ class Handler(BaseHTTPRequestHandler):
 
         ip = entry["ip"]
         port = entry["port"]
-        extra_headers = dict(entry.get("headers", {}))
         upstream_url = f"http://{ip}:{port}{upstream_path}"
 
         method = self.command
@@ -423,8 +420,6 @@ class Handler(BaseHTTPRequestHandler):
         # Pin Host so upstream MCPs see a stable value (matches the proxy's
         # canonical rs-inner DNS name) regardless of what the client sent.
         out_headers["Host"] = PROXY_HOSTNAME
-        for h, v in extra_headers.items():
-            out_headers[h] = v
 
         req = urllib.request.Request(
             upstream_url, data=body, headers=out_headers, method=method,

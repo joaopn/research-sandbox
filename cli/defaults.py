@@ -1,9 +1,8 @@
 """defaults — host-side default-enablement for the worker surface.
 
-Mirrors the MCP registry's ``enabled`` → auto-allow model for the worker
-surface, whose catalog is a code constant (``role_mcp.ROLE_IMAGES``) with no
-per-entry host file to carry a flag the way ``mcp-registry.json`` does. The
-"enabled flag" lives as a host-level set:
+The worker surface's catalog is a code constant (``role_mcp.ROLE_IMAGES``)
+with no per-entry host file to carry an "enabled" flag, so the flag lives as
+a host-level set:
 
     ~/.research-sandbox/defaults.json
     {"worker": {"on": [...], "off": [...]}}

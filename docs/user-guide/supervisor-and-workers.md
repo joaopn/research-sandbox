@@ -12,7 +12,7 @@ The split is deliberate:
 | Lifetime | Per-project, long-lived (weeks/months) | Per-question; persistent across cycles, gone between sessions |
 | Image | `rs-supervisor:latest` (miniconda + docker-ce + byobu + sshd) | `rs-analysis-base:latest` (miniconda + DS stack, no git, no sshd) |
 | Auth | Per-project OAuth, once | Inherits the supervisor's creds at spawn time |
-| Talks to | PI; rs-worker CLI; mcp-proxy (via spawned workers) | Its own task.md; MCPs via mcp-proxy (if granted) |
+| Talks to | PI; rs-worker CLI; role services (via spawned workers) | Its own task.md; role services via mcp-proxy, Services → MCP servers via the gateway (if named at its spawn) |
 | Touches data | Reviews artifacts, never computes | Runs notebooks, queries, ML, etc. |
 | Logbook | Writes `logbook/supervisor/*.md`, `logbook/pi/*.md` | Writes `summary.md`, `research_log.md` |
 

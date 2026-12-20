@@ -5,21 +5,13 @@ nav_order: 7
 ---
 # Capabilities: MCPs, workers, boxes
 
-Two host-level registries plus the disposable-box surface. The mental model: **`mcp` = tools, `worker` = pipeline agents, boxes = your interactive containers.**
+One list of MCP servers, the worker services of a research (legacy) project, and the disposable-box surface. The mental model: **MCP servers = tools, `worker` = pipeline agents, boxes = your interactive containers.**
 
-### MCP servers — `mcp`
+### MCP servers — Services → MCP
 
-If a worker needs more than your local data — search arxiv, query a DB, hit a private tool — register an [MCP server](https://modelcontextprotocol.io/) and grant projects access:
+If an agent, a box or a worker needs more than your local data — search arxiv, query a DB, hit a private tool — add an [MCP server](https://modelcontextprotocol.io/) under Services → MCP and tick it for what should use it. This is the one list of MCP servers: an agent, a box or a worker reaches a server only when it is ticked for it, and a new project gets none by itself. To write a server of your own, see [Authoring an MCP server](mcp-authoring.md).
 
-```bash
-python research.py mcp add arxiv --kind shared --image ghcr.io/blazickjp/arxiv-mcp-server:latest --port 8000
-python research.py mcp enable arxiv
-python research.py project mcp allow myproj arxiv
-```
-
-`mcp add` writes the registry; `mcp enable` flips the per-MCP flag (and auto-allows it into new projects); `project mcp allow` refuses a disabled MCP; `research start` auto-launches every enabled *shared* MCP. RS wires each of these MCPs through the per-project **mcp-proxy** at a single internal address. A worker is told only of the servers named for it, which does not stop it from calling the project's others; see [Security model](security-model.md). The server must speak streamable-HTTP and follow a small contract; see [Authoring an MCP server](mcp-authoring.md).
-
-**The MCP tab (Services → MCP).** A second, newer list holds MCP servers by address (`http://` or `https://`) with optional secret request headers, behind one shared gateway container. The tab adds, edits, tests and removes them, and wires them in a table: one row per project, for its agent or, in a research project, its analysis workers, and one under it per box. Every server is a badge in each row: click it to switch the server on or off there, which saves at once. A new project's servers can also be ticked in the New Project window, under **Extensions & MCPs** (not for research (legacy)), and a new box's in the box window. The agent sees a wired server in its next session, in Claude Code and pi alike; nothing restarts, except a research project's wrangler, which starts again with its workers' servers (or at its next start, when it is in the middle of a call). From the host: `research mcp server list | add | edit | remove | test`, `research mcp wire <project> [--box NAME | --workers] --set a,b` and `research mcp wiring`. A research project's own agent is not wired; its analysis workers and its boxes are. Each worker gets only the servers the supervisor names when it spawns it, from this tab or the registry above.
+**The MCP tab (Services → MCP).** It holds MCP servers by address (`http://` or `https://`), or servers RS runs itself from an image or a package, with optional secret request headers, behind one shared gateway container. The tab adds, edits, tests and removes them, and wires them in a table: one row per project, for its agent or, in a research project, its analysis workers, and one under it per box. Every server is a badge in each row: click it to switch the server on or off there, which saves at once. A new project's servers can also be ticked in the New Project window, under **Extensions & MCPs** (not for research (legacy)), and a new box's in the box window. The agent sees a wired server in its next session, in Claude Code and pi alike; nothing restarts, except a research project's wrangler, which starts again with its workers' servers (or at its next start, when it is in the middle of a call). From the host: `research mcp server list | add | edit | remove | test`, `research mcp wire <project> [--box NAME | --workers] --set a,b` and `research mcp wiring`. A research project's own agent is not wired; its analysis workers and its boxes are. Each worker gets only the servers the supervisor names when it spawns it, from this tab or the project's worker services.
 
 **Aldine, the shared LaTeX editor.** Turned on under Services → Aldine (or `research aldine on`), it appears on the MCP tab as the server `aldine`; switch it on for an agent, a box or a research project's workers like any server. A project with something wired to it also gets an **Aldine** tab. There is one Aldine and one set of papers for the whole installation. See [Aldine](../architecture/Aldine.md).
 
@@ -27,14 +19,24 @@ python research.py project mcp allow myproj arxiv
 
 **Checking a paper's citations.** The agent of a `researcher`, `companion` or `lab` project, or of a zotero box, can check a paper's citations once it is ticked for Aldine. Ask it with `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. It leaves one review comment per problem on the paper, read in the Aldine tab, and lists every citation with its verdict in `/workspace/paper-check/<paper>/checks.md`. See [Checking a paper's citations](../architecture/Aldine.md#checking-a-papers-citations).
 
+#### Updating from the older MCP list
+
+RS used to keep a second list of MCP servers on the host (`research mcp add`, `research project mcp allow`), granted automatically to new projects when enabled. It is gone, with its commands. Before updating from a version that still has it:
+
+1. On the present version, run `python research.py mcp list` to see what is on it.
+2. Add anything still needed under Services → MCP, and tick it for the agents, boxes or research workers that need it.
+3. Run `python research.py mcp disable <name>` for each server on the older list: it closes that server's opening in every project (and stops the server's container when RS ran it).
+
+Afterwards the old commands are gone, and an opening the older list left in the router stays until that project is destroyed. To get the change, run `python research.py start --rebuild`, then `python research.py webui start --rebuild`, then stop and start each project. A box that was given servers of the older list loses them at its next start, for Claude Code and pi alike; a restore of a services backup that holds the older list leaves it out and says so.
+
 ### Worker services — `worker`
 
-Pipeline-side agents the supervisor's analysis workers call through the proxy (`research worker list`):
+Pipeline-side agents a research (legacy) project's analysis workers call through the project's MCP proxy (`research worker list`):
 
 | Service | Purpose |
 |---|---|
 | **`websearcher`** | image-baked browser (Playwright + Chromium) for web research. **Default-on** in new projects. |
-| **`wrangler`** | data-wrangling helper; it has the servers ticked for the project's analysis workers under Services → MCP and the DB MCPs allowed for the project, and is inert without either. |
+| **`wrangler`** | data-wrangling helper; it has the servers ticked for the project's analysis workers under Services → MCP, and is inert without them. |
 | **`echo-mcp`** | a no-op fixture used for substrate testing. |
 
 (Plus the **analysis** worker itself — spawned per question by the supervisor via `rs-worker`, not pre-registered.) A host-level *enabled* flag auto-applies a service to every new project at `create`; only `websearcher` is default-on. `--disable websearcher` overrules per project.
@@ -56,7 +58,7 @@ Each box comes from a **box type** over two images (base, or browser with Playwr
 | **`websearcher`** | browser | on | web research with Playwright and headless Chromium |
 | **`data-wrangler`** | base | on | schemas, queries and extracts through the project's database MCPs |
 
-The box window (or `rs-sandbox create`) sets per-box options over the type's defaults: the agent (`--agent claude|pi|none`; an agent-bearing box receives every agent the project carries), `--editor`, the MCP servers, and `--repo/--ref/--setup` for the `byo` type. Under **MCP tools** the window lists the servers of the MCP tab that the project's own agent has (in a research project, its analysis workers), with their descriptions and none ticked. The box gets the ones you tick, on any type that has an agent, dev boxes included; the gateway refuses it every other server. Change them later on the MCP tab. `rs-sandbox create --mcps`, typed inside the project, takes servers from the registry above instead. A box boots signed out and reaches an LLM, pip and apt through the project's egress — the containment is router + no credentials + container isolation.
+The box window (or `rs-sandbox create`) sets per-box options over the type's defaults: the agent (`--agent claude|pi|none`; an agent-bearing box receives every agent the project carries), `--editor`, and `--repo/--ref/--setup` for the `byo` type; the box window also sets its MCP servers. Under **MCP tools** the window lists the servers of the MCP tab that the project's own agent has (in a research project, its analysis workers), with their descriptions and none ticked. The box gets the ones you tick, on any type that has an agent, dev boxes included; the gateway refuses it every other server. Change them later on the MCP tab; `rs-sandbox create` inside the project gives a box no MCP server. A box boots signed out and reaches an LLM, pip and apt through the project's egress — the containment is router + no credentials + container isolation.
 
 **Agents in a box.** Sign in inside the box: `claude` then `/login`, or `pi` then `/login` with an API key (OpenRouter or another provider). pi reads a repo's `.claude/rules/`, `.claude/CLAUDE.md` and nested `CLAUDE.md` files as Claude Code does, and carries subagents. It runs like a stock install: `pi update` updates it in place (restaging or re-creating the project or box returns it to the pinned version) and `pi install` / `pi remove` manage its packages. Details are in the [CLI reference](cli-reference.md).
 

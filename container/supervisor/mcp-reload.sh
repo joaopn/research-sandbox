@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# mcp-reload — render the proxy config from the bind-mounted allowlist, then
-# make the mcp-proxy container RUNNING on the staged rs-mcp-proxy:latest image
+# mcp-reload — render the proxy config from the project's worker services
+# (role-mcps.json), then make the mcp-proxy container RUNNING on the staged rs-mcp-proxy:latest image
 # with that config: signal it (HUP) when it runs, start it when it is stopped,
 # replace it when it runs another image, run it when there is none.
 #
-# Single source of truth for proxy startup, used at every boot of a dind
-# project (entrypoint.supervisor.sh, entrypoint.sandbox-dind.sh), by the host
-# after it stages the proxy image (create, a supervisor recreate), and after
-# `research project mcp allow|deny` (via `docker exec rs-project-<proj>
-# /usr/local/lib/rs/mcp-reload`).
+# Single source of truth for proxy startup in a research (legacy) project, the
+# only project type with a proxy: used at every boot (entrypoint.supervisor.sh),
+# by the host after it stages the proxy image (create, a supervisor recreate),
+# and after a worker service is enabled or disabled (via `docker exec
+# rs-project-<proj> /usr/local/lib/rs/mcp-reload`).
 #
 # Why the container's STATE and IMAGE are the key, not its existence: the
 # inner daemon's state survives a privileged-dind recreate, so a boot meets a
@@ -27,26 +27,11 @@
 #     marked for removal, a name still taken) re-reads the state, waits out
 #     the removal, and runs a fresh proxy.
 #
-# The inner-bridge guard excepts exactly the proxy's registered upstreams, so
-# every reload re-runs it, on EVERY outcome — once, in the unlocked parent,
-# after the reload lock is released (the guard serialises itself on its own
-# lock and reads the allowlist and the rs-inner bridge, never the proxy or the
-# rendered config, so holding the reload lock across it would only lengthen
-# every waiter's wait).
-#
 # Exit: 0 the proxy is running with the new config (or dockerd is unreachable,
 # or the proxy image is not staged yet — both announced); 1 the proxy step
 # failed, the render failed, another run held the lock too long, or flock is
-# missing; the guard's own non-zero when the guard fails (a guard failure
-# fails the reload, so `research project mcp allow` reports it rather than
-# leaving the new upstream silently dropped).
+# missing.
 set -euo pipefail
-
-rs_inner_guard() {
-    if [[ -x /usr/local/lib/rs/rs-inner-guard ]]; then
-        /usr/local/lib/rs/rs-inner-guard
-    fi
-}
 
 # Per-container tmpfs, shared by every `docker exec`'d process of the
 # container (as for the guard's lock). Every caller runs as the image user, so
@@ -63,8 +48,7 @@ LOCK_BUSY_RC=75
 # times would hold a boot close to two minutes per attempt behind a removal
 # that is stuck, where reporting it is the better outcome.
 REMOVAL_WAIT_S="${RS_MCP_RELOAD_REMOVAL_WAIT_S:-10}"
-# The holder's worst case is the locked child's own work only (the guard runs
-# after the lock is released): render (~1 s) + `docker info` and the network
+# The holder's worst case is the locked child's own work: render (~1 s) + `docker info` and the network
 # ensure (~1 s) + two proxy attempts, each at most two inspects (~1 s), a
 # removal wait (REMOVAL_WAIT_S), an `rm -f` and a `start`/`run` (a few s each)
 # — about 21 s per attempt, about 45 s in all. Worst cases do not stack across
@@ -75,7 +59,7 @@ REMOVAL_WAIT_S="${RS_MCP_RELOAD_REMOVAL_WAIT_S:-10}"
 # sibling, where the warning is the better outcome.
 LOCK_WAIT_S="${RS_MCP_RELOAD_LOCK_WAIT_S:-90}"
 
-# --- the unlocked parent: take the lock, run the work, then the guard --------
+# --- the unlocked parent: take the lock, run the work --------------------------
 if [[ -z "${RS_MCP_RELOAD_LOCKED:-}" ]]; then
     rc=0
     if ! command -v flock >/dev/null 2>&1; then
@@ -89,7 +73,6 @@ if [[ -z "${RS_MCP_RELOAD_LOCKED:-}" ]]; then
             rc=1
         fi
     fi
-    rs_inner_guard
     exit "$rc"
 fi
 
@@ -107,7 +90,8 @@ fi
 # 192.168.99.128/25: a container joined without --ip can never take a
 # pinned address. rs-worker pins every worker inside that same pool
 # (WORKER_IP_LO/HI). The gateway is named because docker otherwise takes the
-# first address of the ip-range for it.
+# first address of the ip-range for it. LOCKSTEP: entrypoint.sandbox-dind.sh
+# creates the same network for the project types without a proxy.
 docker network inspect rs-inner >/dev/null 2>&1 \
     || docker network create --subnet 192.168.99.0/24 --gateway 192.168.99.1 \
         --ip-range 192.168.99.128/25 rs-inner >/dev/null
@@ -177,9 +161,8 @@ proxy_converge() {
                 echo "mcp-proxy: image rs-mcp-proxy:latest not staged; cannot start" >&2
                 return 0
             fi
-            # Pin mcp-proxy to a known IP on rs-inner: the inner guard lets
-            # only that source reach a granted server at a private or tailnet
-            # address. Workers spawn later on addresses from .128 up.
+            # Pin mcp-proxy to its fixed address on rs-inner (.2, outside
+            # docker's own pool). Workers spawn later on addresses from .128 up.
             docker run -d \
                 --name mcp-proxy \
                 --network rs-inner \

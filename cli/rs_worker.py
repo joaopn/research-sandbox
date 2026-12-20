@@ -90,15 +90,12 @@ INNER_NETWORK = "rs-inner"
 WORKER_IP_PREFIX = "192.168.99."
 WORKER_IP_LO = 128
 WORKER_IP_HI = 254  # inclusive; .255 is the broadcast address
-ALLOWLIST_PATH = Path("/workspace/.orchestrator/mcp-allow.json")
-# Sibling registry for role-MCPs (echo-mcp, wrangler, librarian, ...). Workers
-# reach role-MCPs through the same proxy URL pattern as external MCPs
-# (mcp-proxy:8888/<name>/mcp); the distinction is purely management-surface.
-# `_write_mcp_config` merges both files into one by_name lookup, matching the
-# proxy config renderer's merge policy.
+# The project's worker services (role-MCPs: echo-mcp, wrangler, websearcher,
+# ...). Workers reach them through the project's mcp-proxy
+# (mcp-proxy:8888/<name>/mcp), which routes exactly these names.
 ROLE_MCPS_PATH = Path("/workspace/.orchestrator/role-mcps.json")
 
-# The third source of `--mcps` names: the servers the PI ticked for "Analysis
+# The second source of `--mcps` names: the servers the PI ticked for "Analysis
 # workers" on the webui's MCP tab (Services → MCP), served by RS's shared MCP
 # gateway. The host stages them into the research user's home (never
 # /workspace, which the webui mounts read-only for every project) as the
@@ -125,7 +122,6 @@ MCP_MARK_HEADER = "X-RS-MCP"
 GATEWAY_TOKEN_ENV = "RS_MCP_GATEWAY_TOKEN"
 # The names `rs-worker mcps` gives each source.
 SOURCE_ROLE = "worker service"
-SOURCE_ALLOWLIST = "project allowlist"
 SOURCE_GATEWAY = "Services → MCP"
 
 # The project's per-container-type agent model/effort pairs, frozen at create by
@@ -553,31 +549,10 @@ def _parse_mcps_arg(raw: str) -> list[str]:
     return [m.strip() for m in (raw or "").split(",") if m.strip()]
 
 
-def _load_allowlist_by_name() -> dict[str, dict]:
-    """Best-effort read of the per-project allowlist into a name→entry dict.
-    Returns ``{}`` if the file is missing or malformed; callers that need to
-    fail hard (e.g. validating ``--mcps``) should check separately."""
-    if not ALLOWLIST_PATH.is_file():
-        return {}
-    try:
-        entries = json.loads(ALLOWLIST_PATH.read_text())
-    except json.JSONDecodeError:
-        return {}
-    if not isinstance(entries, list):
-        return {}
-    out: dict[str, dict] = {}
-    for e in entries:
-        if isinstance(e, dict) and isinstance(e.get("name"), str):
-            out[e["name"]] = e
-    return out
-
-
 def _load_role_mcps_by_name() -> dict[str, dict]:
     """Best-effort read of the per-project role-MCP registry, shaped to feed
     `_write_mcp_config`'s by_name lookup directly. Entries are intentionally
-    minimal — role-MCPs don't carry the external-MCP fields (host_port,
-    headers, etc.) and the URL rendering only needs `transport` and `path`,
-    both of which fall back to their MCP-server-contract defaults
+    minimal — the URL rendering uses the MCP-server-contract defaults
     (`http` and `/mcp`). Each entry carries only the shared grant
     description (ROLE_MCP_GRANT_DESCRIPTION) so the worker's CLAUDE.md
     block tells it how to call a role; nothing else from role-mcps.json is
@@ -714,10 +689,11 @@ def _workers_token(servers: dict[str, str]) -> str:
 def _write_mcp_config(
     wdir: Path, requested: list[str],
 ) -> tuple[str, list[tuple[str, str]], str | None]:
-    """Validate ``requested`` against the per-project allowlist + role-MCP
-    registry + Services → MCP's servers for analysis workers, write the worker's
-    .mcp.json (old-path entries pointed at the supervisor's mcp-proxy on
-    rs-inner, Services → MCP entries at the shared gateway), and return
+    """Validate ``requested`` against the project's worker services (role-MCP
+    registry) + Services → MCP's servers for analysis workers, write the
+    worker's .mcp.json (worker-service entries pointed at the supervisor's
+    mcp-proxy on rs-inner, Services → MCP entries at the shared gateway), and
+    return
     ``(label, granted, token)`` where ``granted`` is a list of
     ``(name, description)`` pairs used to render the worker CLAUDE.md block and
     ``token`` is the gateway token the worker container's environment must
@@ -727,12 +703,10 @@ def _write_mcp_config(
     in sync with the actual wiring; a kept gateway entry must still be given to
     analysis workers on Services → MCP.
 
-    The two registries (external in mcp-allow.json, role in role-mcps.json)
-    are merged into one by_name lookup with role-MCPs overlaying — this
-    mirrors `mcp_render_config.py`'s merge policy so the worker's view of
-    "what MCPs exist" matches the proxy's view of "what URLs route". From
-    the worker's POV both are reachable at mcp-proxy:8888/<name>/mcp. A name
-    found both there and among Services → MCP's servers refuses the spawn."""
+    The worker services are exactly what `mcp_render_config.py` routes, so the
+    worker's view of "what MCPs exist" matches the proxy's view of "what URLs
+    route". A name found both there and among Services → MCP's servers refuses
+    the spawn."""
     if not requested:
         existing = wdir / ".mcp.json"
         if not existing.is_file():
@@ -746,10 +720,8 @@ def _write_mcp_config(
         if not names:
             return "", [], None
         # role-MCPs render the shared grant description (async-by-default
-        # rule) via the overlay; external MCPs render their allowlist
-        # description, or a bare bullet when they have none.
-        by_name = _load_allowlist_by_name()
-        by_name.update(_load_role_mcps_by_name())
+        # rule); any other kept name renders as a bare bullet.
+        by_name = _load_role_mcps_by_name()
         kept_gw = [n for n in names if _is_gateway_entry(kept[n])]
         token = None
         gw_desc: dict[str, str] = {}
@@ -767,24 +739,7 @@ def _write_mcp_config(
                     else by_name.get(n, {}).get("description", "")) for n in names]
         return ",".join(names), granted, token
 
-    if not ALLOWLIST_PATH.is_file():
-        die(f"--mcps requested but {ALLOWLIST_PATH} missing; "
-            "this project predates Stage 2.2 — destroy and recreate it.")
-
-    try:
-        allow_entries = json.loads(ALLOWLIST_PATH.read_text())
-    except json.JSONDecodeError as e:
-        die(f"{ALLOWLIST_PATH} invalid JSON: {e}")
-    if not isinstance(allow_entries, list):
-        die(f"{ALLOWLIST_PATH} must be a JSON array")
-
-    by_name: dict[str, dict] = {}
-    for e in allow_entries:
-        if isinstance(e, dict) and isinstance(e.get("name"), str):
-            by_name[e["name"]] = e
-    allow_names = set(by_name)
-    role_by_name = _load_role_mcps_by_name()
-    by_name.update(role_by_name)  # role-MCPs win on name collision
+    by_name = _load_role_mcps_by_name()
 
     gw_servers, gw_desc, gw_problem = _load_workers_set()
     if gw_problem:
@@ -794,36 +749,25 @@ def _write_mcp_config(
 
     clash = [n for n in requested if n in gw_servers and n in by_name]
     if clash:
-        lines = []
-        for n in clash:
-            old = []
-            if n in role_by_name:
-                old.append(f"a {SOURCE_ROLE} (role-mcps.json)")
-            if n in allow_names:
-                old.append(f"the {SOURCE_ALLOWLIST} (mcp-allow.json)")
-            lines.append(f"  {n}: {' and '.join(old)}, and the {SOURCE_GATEWAY} "
-                         "(ticked for Analysis workers)")
+        lines = [f"  {n}: a {SOURCE_ROLE} (role-mcps.json), and the {SOURCE_GATEWAY} "
+                 "(ticked for Analysis workers)" for n in clash]
         die(
             "these MCP names are given to workers by two sources, so the server "
             "meant cannot be told apart:\n" + "\n".join(lines) + "\n"
             "  fix: the PI unticks it for \"Analysis workers\" on the MCP tab "
-            "(Services → MCP), or removes the other registration on the host."
+            "(Services → MCP), or disables that worker service."
         )
 
     unknown = [n for n in requested if n not in by_name and n not in gw_servers]
     if unknown:
-        ext_names = sorted(n for n in by_name if n not in role_by_name)
-        role_names = sorted(role_by_name)
+        role_names = sorted(by_name)
         gw_names = sorted(gw_servers)
         die(
             f"these MCPs are not granted to this project: {', '.join(unknown)}\n"
-            f"  external (mcp-allow.json):  {', '.join(ext_names) or '(none)'}\n"
-            f"  role-MCPs (role-mcps.json): {', '.join(role_names) or '(none)'}\n"
+            f"  worker services (role-mcps.json): {', '.join(role_names) or '(none)'}\n"
             f"  Services → MCP (analysis workers): {', '.join(gw_names) or '(none)'}\n"
-            f"  fix: `research project mcp allow <project> <mcp>` for external MCPs,\n"
-            f"       `research project worker enable <project> <role>` for role-MCPs.\n"
-            f"       Both run on the host. A server on Services → MCP: the PI can\n"
-            f"       tick it for \"Analysis workers\" on the MCP tab (Services → MCP)."
+            f"  fix: the PI enables the worker service for this project, or ticks\n"
+            f"       the server for \"Analysis workers\" on the MCP tab (Services → MCP)."
         )
 
     gw_requested = [n for n in requested if n in gw_servers]
@@ -1050,8 +994,9 @@ def cmd_spawn(args: argparse.Namespace) -> None:
     canonical_plan.parent.mkdir(parents=True, exist_ok=True)
     canonical_plan.write_text(plan_text.rstrip() + "\n")
 
-    # --- mcp wiring: validate requested names against the per-project
-    #     allowlist, write <wdir>/.mcp.json before container start, and
+    # --- mcp wiring: validate requested names against the project's
+    #     worker services and Services → MCP's servers for analysis workers,
+    #     write <wdir>/.mcp.json before container start, and
     #     append the per-worker MCP block to the staged CLAUDE.md so the
     #     worker can see what each granted MCP is for ---
     requested_mcps = _parse_mcps_arg(getattr(args, "mcps", "") or "")
@@ -1213,7 +1158,7 @@ def cmd_spawn(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 # The order `rs-worker mcps` lists a name's sources in.
-_SOURCE_ORDER = (SOURCE_ROLE, SOURCE_ALLOWLIST, SOURCE_GATEWAY)
+_SOURCE_ORDER = (SOURCE_ROLE, SOURCE_GATEWAY)
 
 
 def _grantable() -> tuple[list[dict], list[str]]:
@@ -1236,25 +1181,6 @@ def _grantable() -> tuple[list[dict], list[str]]:
                          for n, e in data.items() if isinstance(e, dict)]
             else:
                 problems.append(f"{ROLE_MCPS_PATH} does not hold a JSON object")
-
-    if not ALLOWLIST_PATH.is_file():
-        problems.append(f"{ALLOWLIST_PATH} is missing, and `spawn --mcps` refuses "
-                        "without it (this project predates the allowlist — destroy "
-                        "and recreate it)")
-    else:
-        try:
-            entries = json.loads(ALLOWLIST_PATH.read_text())
-        except (OSError, ValueError) as e:
-            problems.append(f"{ALLOWLIST_PATH} cannot be read as JSON ({e})")
-        else:
-            if isinstance(entries, list):
-                for e in entries:
-                    if isinstance(e, dict) and isinstance(e.get("name"), str):
-                        d = e.get("description", "")
-                        rows.append({"name": e["name"], "source": SOURCE_ALLOWLIST,
-                                     "description": d if isinstance(d, str) else ""})
-            else:
-                problems.append(f"{ALLOWLIST_PATH} must be a JSON array")
 
     gw_servers, gw_desc, gw_problem = _load_workers_set()
     if gw_problem:

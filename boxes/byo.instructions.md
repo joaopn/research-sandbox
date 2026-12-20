@@ -8,8 +8,8 @@ Read the repo's own `README` / `CLAUDE.md` / setup docs — the box carries no
 project-specific instructions of its own beyond this note. Whatever conventions
 the cloned repo defines are the conventions to follow.
 
-If `/workspace/.tools-inventory.md` exists, read it for any project MCP servers
-wired into this box. MCP servers given to this box under Services → MCP
+If `/workspace/.tools-inventory.md` exists, read it for the MCP servers this
+box's type wires in. MCP servers given to this box under Services → MCP
 are not in that file: they are among your own tools.
 
 This box is disposable and credential-free — sign in inside: `claude` then `/login`

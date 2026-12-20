@@ -23,20 +23,19 @@ Container is `exited`, no `/workspace/DONE` sentinel. Look at the tail of `log.j
 
 ### MCP not reachable
 
-Three places to look, in order:
+A server under Services → MCP: run its Test on the MCP tab (or `python research.py mcp server test <name>`), then check that its row in the wiring table is on for that project, box or the research project's workers, and read the row's line if it shows one. `python research.py mcp wiring` shows the same from the host. A worker gets a ticked server only when the supervisor names it with `rs-worker spawn --mcps`.
+
+A role service (websearcher, wrangler) in a research (legacy) project is reached through the project's MCP proxy:
 
 ```bash
-# (host) is the per-project router rule installed?
-docker exec rs-router iptables -L FORWARD -n | grep <project-subnet>
-
-# (supervisor) is the proxy config rendered correctly?
+# (supervisor) is the proxy config rendered correctly? (one route per worker service)
 docker exec rs-project-<proj> cat /workspace/.orchestrator/mcp-proxy/config.json
 
 # (supervisor) audit log — what does the proxy see?
 docker exec rs-project-<proj> tail /workspace/.orchestrator/logs/mcp-proxy.jsonl
 ```
 
-If the proxy isn't logging the request at all, the worker isn't reaching it (check `.mcp.json` URL). If the proxy is logging requests with a non-2xx status, the upstream MCP is rejecting — most often DNS-rebinding-protection (allowlist `mcp-proxy:8888`) or wrong upstream path (use `--path`).
+If the proxy isn't logging the request at all, the worker isn't reaching it (check `.mcp.json` URL). If the proxy logs a 404, the name is not a worker service of the project (`python research.py project worker list <proj>`).
 
 ### Supervisor itself
 

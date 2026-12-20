@@ -45,8 +45,8 @@ VERSION = 1
 # importable; keep in lockstep with rscore.Substrate if a substrate is added.
 SUBSTRATES = ("docker", "dind-sysbox")
 
-# tabs[].kind mirrors the webui services.py contract; mcp_exports[].transport
-# mirrors cli/mcp_registry.py's TRANSPORTS. Keep both in lockstep with those.
+# tabs[].kind mirrors the webui services.py contract (keep it in lockstep);
+# mcp_exports[].transport names the transports a manifest may declare.
 TAB_KINDS = ("http", "ssh")
 EXPORT_TRANSPORTS = ("http", "sse")
 

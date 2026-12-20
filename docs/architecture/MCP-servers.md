@@ -5,9 +5,9 @@ nav_order: 4
 ---
 # MCP servers
 
-An MCP server gives an agent extra tools (a reference library, a database, a search service). RS keeps two lists of them. The newer one sits behind a shared gateway and is managed and wired in the browser. The older one is per project and managed from the host. Both serve a research project's analysis workers and its wrangler.
+An MCP server gives an agent extra tools (a reference library, a database, a search service). RS keeps one list of them, Services → MCP. It sits behind a shared gateway and is managed and wired in the browser. An agent, a box or a research project's analysis workers reach a server only when it is ticked for them; a new project gets none by itself.
 
-## The gateway list (Services → MCP)
+## The list (Services → MCP)
 
 A server on this list is one of two kinds, each with optional secret request headers such as an API key:
 
@@ -144,10 +144,6 @@ A row of the table shows a line of text only when something needs attention:
 | Stop and Start it first | The project was made before its boxes, or its workers, could be wired; their badges are greyed out until then |
 | Couldn't save | The last save was refused, with the reason |
 
-## The per-project registry (host commands)
-
-Servers registered with `research mcp add` are granted to a project with `research project mcp allow`. Research workers reach them through a small proxy inside the project. This path is unchanged: a research project's workers can be given servers from either list, the supervisor naming which ones per worker. Its wrangler has the servers of both lists; a name on both is the gateway's.
-
 ## What starts and stops the gateway and the servers RS runs
 
 | Event | Effect |
@@ -166,6 +162,7 @@ Servers registered with `research mcp add` are granted to a project with `resear
 
 ## Design decisions
 
+- **One list of MCP servers.** Every server any agent, box or worker can reach is on Services → MCP and reaches it only when ticked for it. Nothing is granted to a project by itself. The only proxy inside a project is a research (legacy) project's, and it routes its workers to its own worker services, never to a server of this list.
 - **One shared gateway, not one proxy per project.** Server addresses and secrets live in one place outside every project, so wiring is a table entry and needs no restart.
 - **Secrets never enter a project and are never shown again.** They are stored on the host in a file only the operator can read. The page shows header names only.
 - **A consumer holds a token, never a server's secret.** The token is useless outside its own project's network.
@@ -174,7 +171,7 @@ Servers registered with `research mcp add` are granted to a project with `resear
 - **One fixed gateway address per project.** It is the last address of the project's network, so nothing is re-configured when the gateway is re-created. This needs Docker 29.0, which is RS's minimum.
 - **RS adds to the agent's own server list and marks its entries.** It never rewrites that list and never touches an entry it did not add. A name already in use is an error, not a replacement.
 - **Each project applies its own wiring.** RS stages a small tool into the project; the tool records what it did for the page.
-- **A worker gets only the servers its supervisor names.** Switching servers on for analysis workers makes them available to the supervisor, not to every worker; the supervisor grants each worker the servers its task needs, the same rule as for the per-project registry.
+- **A worker gets only the servers its supervisor names.** Switching servers on for analysis workers makes them available to the supervisor, not to every worker; the supervisor grants each worker the servers its task needs.
 - **A worker's token is never written to a file.** It reaches the worker, and the wrangler, through its environment, and their server lists refer to it by name. The webui reads every project folder, so a token there would be readable outside the project.
 - **A removed server is refused at once.** Agents' leftover entries are tidied at the next start or wiring change; a box drops it at its own next start.
 - **A server sees its own address as the Host.** The gateway follows no redirect and passes no packets between project networks.

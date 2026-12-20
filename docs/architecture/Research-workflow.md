@@ -28,7 +28,8 @@ flowchart TD
   w2 --> proxy
   proxy --> web
   proxy --> wrg
-  proxy --> ext["Registered MCP servers"]
+  w1 -->|"ticked servers"| gw["Shared MCP gateway (Services → MCP)"]
+  wrg --> gw
   w1 -.->|"outputs, research log"| ws
   sup -.->|"plans, results, logbook"| ws
 ```
@@ -70,11 +71,11 @@ A session ends when the user types `/log`. Each worker writes a short `summary.m
 
 ## Role services and tools
 
-Role services are per-project containers that workers call for specialised jobs. **websearcher** does web research in a headless browser and is on by default; **wrangler** explores and extracts from the databases ticked for the project's analysis workers under Services → MCP, and those the project allows. Each call starts a fresh agent, about a minute of startup, whose only memory is the notes the role keeps in its own folder.
+Role services are per-project containers that workers call for specialised jobs. **websearcher** does web research in a headless browser and is on by default; **wrangler** explores and extracts from the databases ticked for the project's analysis workers under Services → MCP. Each call starts a fresh agent, about a minute of startup, whose only memory is the notes the role keeps in its own folder.
 
 When a site blocks websearcher's browser on the first visit, it retries once with Claude's own fetch tool, or the query with Claude's web search, before calling the site unreachable. It notes which tool the site serves, so later calls go straight to it. A rate limit is backed off, never retried this way.
 
-Workers reach every tool, role services and registered external MCP servers alike, through the project's **MCP proxy**. A worker gets only the tools named at its spawn, none by default.
+Workers reach the role services through the project's **MCP proxy**, and the servers ticked for the project's analysis workers under Services → MCP through the shared MCP gateway. A worker gets only the tools named at its spawn, none by default.
 
 ## What the user reads
 
@@ -100,7 +101,7 @@ Each topic log names the session log it comes from. Logs are never edited after 
 
 **Work lives with the agent that did it.** Each worker writes its own log and summary; the supervisor writes its own logs. No agent re-reads all the others' work, at the cost of several places to look.
 
-**Tools are named per worker, through one proxy.** A worker sees only the tools its approved plan names, which keeps its tools to what the plan needs. Role services start a fresh agent per call: independent calls, about a minute each.
+**Tools are named per worker.** A worker sees only the tools its approved plan names, which keeps its tools to what the plan needs. Role services start a fresh agent per call: independent calls, about a minute each.
 
 **websearcher falls back to a declared agent, never a disguise.** On a bot wall it uses Claude's fetch tool, which names itself to the site as a Claude agent; it never poses as a person's browser. A rate limit means the site wants less traffic, so it gets no fallback.
 

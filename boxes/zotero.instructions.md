@@ -7,7 +7,7 @@ corpus; treat it as the primary source.
 
 If `/workspace/.tools-inventory.md` exists, read it first — it lists the tools
 wired into this box (the zotero server, plus browser tools if this box has the
-Browser toggle, plus any project MCP servers). MCP servers given to this box under Services → MCP
+Browser toggle). MCP servers given to this box under Services → MCP
 are not in that file: they are among your own tools.
 
 The zotero toolset is deliberately trimmed: semantic/vector search, the scite

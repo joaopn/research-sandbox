@@ -42,7 +42,6 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --mount <paths>            Comma-separated host folders (repeatable), each RO at /workspace/mnt/<basename>/
 --egress {open,locked}     Egress policy (default: DEFAULT_EGRESS from .env for research, usually open; locked for the other shipped workflows)
 --enable / --disable <ids> Worker services to (de)activate at create
---mcp <names>              MCPs to auto-allow: 'all-enabled' (default), 'none', or a CSV of registry names
 --memory / --cpus <limit>  Docker resource limits (e.g. 16g / 4)
 --dind {auto,sysbox,privileged}   Container runtime (default: auto)
 --ssh-port <port>          Explicit SSH host port
@@ -50,7 +49,6 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --repo URL --ref SHA       clone repo@ref into /workspace/<name> at create (docker boxes and sandbox-dind supervisors)
 --setup-script <snippet>   Shell snippet run once after checkout (RS_GITHUB_PAT for a private clone)
 --git-user-name / --git-user-email   git commit identity configured in the box at create
---role-mcp-upstream ROLE=CSV   Pin an explicit upstream list for a --enable'd role-mcp (repeatable)
 --harness-mode <mode>      Working mode a dev project's agent starts in (none, direct, doer-checker, checker-doer, planner-doer-checker)
 --doer-agent / --checker-agent <agent>   The agent that runs the doer / the checker of a dev project with both agents:
                            claude or pi (default: the session's own). `project update` takes them too, and
@@ -134,7 +132,7 @@ dev board import <file> [--no-safety-export]
 dev board discard                  Remove the kept backup of Gitea alone
 ```
 
-The browser restores a backup only on a machine without service data ([Restoring](browser-ui.md#restoring)). `services restore` also brings back the older-format list of MCP servers (`mcp add`), which the browser leaves out.
+The browser restores a backup only on a machine without service data ([Restoring](browser-ui.md#restoring)). Neither brings back the older list of MCP servers (`mcp add`), which RS no longer has: a backup that holds it restores without it, and the restore says so.
 
 What a backup holds: [Backup](browser-ui.md#backup).
 
@@ -166,21 +164,27 @@ style remove <name>                Remove one of your own styles (refused while 
 
 Your styles are kept in `~/.research-sandbox/styles/`, one `<name>.json` per style. A change reaches each project and box at its next start.
 
-### `mcp` registry — external tools (reached through the per-project proxy)
+### `mcp` — the MCP servers of Services → MCP (the one list, behind the shared gateway)
 
 ```
-mcp add <name> --kind {external,shared} [--image IMG --port N | --host HOST]
-mcp list | remove | enable | disable | start | stop | test ...
-mcp set-workers <name> <csv>       Which worker services auto-wire this MCP as an upstream
-project mcp allow | deny | list | sync <proj> [<mcp>]
+mcp server list [--json]           The servers (secrets by name only)
+mcp server add <name> --url URL | --image REF | --package npm:NAME@VERSION|pypi:NAME==VERSION --command CMD
+mcp server edit | remove | test <name>
+mcp server start | stop | restart | update | logs <name>   A server RS runs
+mcp server reset                   Replace a DAMAGED server list by an empty one
+mcp wire <proj> [--box NAME | --workers] --set a,b   The servers a project's agent, one of its boxes or its workers have
+mcp wiring [--json]                Who is wired to which server
+mcp wiring-reset                   Replace a DAMAGED wiring table by an empty one
 ```
+
+A server reaches an agent, a box or a research project's workers only when it is wired to them; a new project gets none by itself. The older host list of MCP servers (`mcp add`, `mcp enable`, `project mcp allow`, `project create --mcp`, `--role-mcp-upstream`, `project worker enable --upstream`) is gone; the update procedure is in [Capabilities](capabilities.md#updating-from-the-older-mcp-list).
 
 ### `worker` registry — pipeline agents (analysis worker + service role-MCPs)
 
 ```
 worker list [--json]               Catalog (DEFAULT col = auto-enabled in new projects)
 worker enable | disable <name>     Flag a service for auto-enable in new projects
-project worker enable <proj> <name> [--upstream csv | --auto]
+project worker enable <proj> <name> [--memory M] [--max-concurrent-calls N]
 project worker disable | stop | start | list | status <proj> [<name>]
 ```
 
@@ -189,4 +193,4 @@ project worker disable | stop | start | list | status <proj> [<name>]
 The supervisor's Claude uses these; you rarely call them directly.
 
 - **`rs-worker`** — analysis-worker lifecycle: `spawn --plan`, `list`, `status`, `wait`, `message`, `finalize`/`accept`/`unstage` (the cycle gates), `shutdown`/`destroy`, `attach`/`tail`.
-- **`rs-sandbox`** — (DIND projects) box lifecycle: `create [name] --preset <type> [--agent claude|pi|none] [--editor] [--mcps csv] [--repo URL --ref SHA --setup CMD]`, `list [--json]`, `stop`, `start`, `restart`, `discard [--keep-workspace]`. `<type>` is any box type in the catalog: the eight built-in ones (see [Capabilities](capabilities.md#boxes)) or one the operator registered; default `empty`.
+- **`rs-sandbox`** — (DIND projects) box lifecycle: `create [name] --preset <type> [--agent claude|pi|none] [--editor] [--repo URL --ref SHA --setup CMD]`, `list [--json]`, `stop`, `start`, `restart`, `discard [--keep-workspace]`. `<type>` is any box type in the catalog: the eight built-in ones (see [Capabilities](capabilities.md#boxes)) or one the operator registered; default `empty`.

@@ -67,7 +67,7 @@ ROLE_TEMPLATE_DIR = Path(os.environ.get("RS_ROLE_TEMPLATE_DIR",
 
 # .mcp.json for the spawned claude -p, written by the entrypoint at start
 # from the Services → MCP servers the host passes (wrangler only) and the
-# intersection of role-mcps.json's `upstream_mcps` and mcp-allow.json.
+# image's own baked stdio servers (websearcher's browser).
 # Empty/missing => spawned claude has no MCP wiring (echo's case).
 SPAWN_MCP_CONFIG = Path(os.environ.get("RS_ROLE_SPAWN_MCP_CONFIG",
                                         "/etc/role-mcp/spawn-mcp.json"))

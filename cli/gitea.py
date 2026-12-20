@@ -1,6 +1,6 @@
 """Gitea client + dev-lane host state (STAGE_DEV_GITEA S1).
 
-Stdlib-only satellite module (the ``cli/mcp_registry.py`` precedent): rscore
+Stdlib-only satellite module (like ``cli/mcp_servers.py``): rscore
 imports it, so it must NOT import rscore (that would be circular). It holds:
 
   - the bounded Gitea REST client (`GiteaClient`) + the `GiteaError` channel;

@@ -65,7 +65,7 @@ def container_name(name: str, kind: str | None = None) -> str:
 
 
 def extensions_path(workspace: Path) -> Path:
-    """Sibling to role-mcps.json + mcp-allow.json. Read by the host (this
+    """Sibling to role-mcps.json. Read by the host (this
     module), ``_recreate_supervisor`` (restart loop), and the webui
     (per-project tab filter). The containers don't consult it."""
     return workspace / ".orchestrator" / "extensions.json"

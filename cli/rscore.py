@@ -36,7 +36,6 @@ Two failure channels, deliberately distinct:
 
 from __future__ import annotations
 
-import argparse
 import base64
 import calendar
 import contextlib
@@ -84,7 +83,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import box_catalog  # noqa: E402  (box-preset catalog; staged into the supervisor)
 import defaults  # noqa: E402
 import image_registry  # noqa: E402  (the image shelf's registry client; stdlib only)
-import mcp_registry  # noqa: E402
 import mcp_servers  # noqa: E402  (the MCP gateway's server list; stdlib only)
 import mcp_run  # noqa: E402  (MCP servers RS runs from an image: names, file, argv)
 import mcp_paste  # noqa: E402  (a pasted MCP configuration → drafts of the Add form)
@@ -1420,8 +1418,6 @@ class CreateRequest:
     ssh_port: int | None = None
     enable: tuple[str, ...] = ()
     disable: tuple[str, ...] = ()
-    role_mcp_upstream: tuple[str, ...] = ()
-    mcp: str = "all-enabled"
     # Light-path harness payload (WORKFLOW_TAXONOMY_S4): clone repo@ref into the
     # docker box + run setup. Manifest-preset, explicit-overridable; in-box, not
     # host-shaped (see the boundary note). github_pat is a SECRET — repr=False so
@@ -2032,8 +2028,6 @@ class CreateRequest:
             ssh_port=ssh_port,
             enable=_as_tuple(kw.get("enable")),
             disable=_as_tuple(kw.get("disable")),
-            role_mcp_upstream=_as_tuple(kw.get("role_mcp_upstream")),
-            mcp=kw.get("mcp") if kw.get("mcp") is not None else "all-enabled",
             repo=repo, ref=ref, setup=setup, github_pat=github_pat,
             github_ssh_key=github_ssh_key,
             git_user_name=git_user_name, git_user_email=git_user_email,
@@ -2973,7 +2967,6 @@ class UpdateRequest:
     rebuild: bool = False
     enable: tuple[str, ...] = ()
     disable: tuple[str, ...] = ()
-    role_mcp_upstream: tuple[str, ...] = ()
     # Agent model + effort (STAGE_MODEL_SELECT). ⚠ On THIS request "" means
     # **UNCHANGED** — NOT "apply the type default", which is what it means on the
     # identically-named CreateRequest fields. UpdateRequest has no other scalar
@@ -3263,7 +3256,6 @@ class UpdateRequest:
             rebuild=bool(kw.get("rebuild", False)),
             enable=_as_tuple(kw.get("enable")),
             disable=_as_tuple(kw.get("disable")),
-            role_mcp_upstream=_as_tuple(kw.get("role_mcp_upstream")),
             agents=agents,
             pi_model=pi_model, pi_thinking=pi_thinking,
             **pi_roles,
@@ -3337,7 +3329,6 @@ class CreateResult:
     ssh_port: int
     ssh_password: str                       # in-memory only
     mounts: dict[str, str] = field(default_factory=dict)        # basename → host src
-    mcps: list[str] = field(default_factory=list)               # granted (best-effort)
     workers: list[str] = field(default_factory=list)            # enabled (all-or-abort)
     # Light-path harness result (non-secret; for the report). NEVER github_pat —
     # CreateResult is asdict'd into the broker reply + lingers in webui OP_RUNS.
@@ -5818,9 +5809,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
       • A requested worker or sandbox that won't enable → aborts the whole
         create (fail-explicit; the partial project is left standing so it can
         be inspected or destroyed and retried).
-      • External MCP allow-listing is best-effort: a single MCP that can't be
-        granted prints a warning and creation continues (MCPs are external and
-        can be transient).
 
     Raw progress lines keep printing to stdout (captured into the host-only
     full log). The ``progress`` sink additionally publishes ~5 allowlist-emit
@@ -6031,11 +6019,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if dind_mode == "privileged" and not volume_exists(docker_volume_name_for(project)):
         run_check(["docker", "volume", "create", docker_volume_name_for(project)])
 
-    # 1b. Materialize the MCP bind-mount sources (files, not dirs). dind only —
-    #     the docker substrate has no mcp-proxy / worker layer.
-    if not is_docker:
-        ensure_mcp_files(project, cfg)
-
     # 1c. Project-flavor + substrate + workflow marker on the volume (survives a
     #     supervisor recreate via the bind-mount; "type" is read by the webui off
     #     /projects:ro). "workflow" is provenance — what the user selected; the
@@ -6217,7 +6200,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         _split_enable_tokens(",".join(req.enable))
     disable_services, disable_workers = \
         _split_disable_tokens(",".join(req.disable))
-    role_mcp_explicit: dict[str, list[str]] = {}
     if is_docker:
         if enable_workers or disable_workers:
             print("note: the docker substrate has no worker layer; "
@@ -6234,8 +6216,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         else:
             enable_workers = [w for w in _ordered_union(defaults.enabled("worker"), enable_workers)
                               if w not in _dis_w]
-        role_mcp_explicit = _parse_role_mcp_upstream(
-            list(req.role_mcp_upstream), valid_roles=set(enable_workers))
         for role in enable_workers:
             try:
                 role_mcp.validate_role(role)
@@ -6338,7 +6318,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # 5'. Its SSH port, published by its relay.
     ensure_ssh_relay(project, ssh_port)
 
-    granted: list[str] = []
     workers_enabled: list[str] = []
     history_line = ""
 
@@ -6596,31 +6575,13 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                 _stage_node_dist(container_name,
                                  deploy_local=service_flags.get("node", False))
 
-        # 6b/6c. The MCP proxy/reload/auto-allow cone runs for ALL dind now
-        #        (STAGE_DIND_UNIFY): research AND sandbox-dind get the proxy so
-        #        extensions with proxy-routed upstreams (wrangler-style) work on
-        #        both. rs-sandbox-dind bakes mcp-reload + mcp_render_config.py
-        #        (Dockerfile.sandbox-dind) so the reload exec resolves; the proxy
-        #        image is staged just below. The guard is `not is_docker` (always
-        #        true inside this dind branch) so research's executed statements stay
-        #        byte-identical — only the gate widened from `not is_management`.
-        if not is_docker:
+        # 6b. The MCP proxy, a research (legacy) project's only: it routes the
+        #     workers to the worker services. mcp-reload runs again now that
+        #     its image is staged. Other dind types have no proxy; their boot
+        #     makes the rs-inner network the boxes join.
+        if project_type == PROJECT_TYPE_RESEARCH:
             stage_worker_image(container_name, MCP_PROXY_IMAGE)
-
-            # 6b. Re-run mcp-reload now that the proxy image is staged.
             _run_rs_helper(container_name, "mcp-reload", on_old="skip")
-
-            # 6c. Auto-allow MCPs per --mcp. BEST-EFFORT: external MCPs can be
-            #     transient, so a single failure warns and creation continues.
-            requested = _resolve_create_mcp_arg(req.mcp)
-            for mcp_name in requested:
-                ok, msg = _allow_mcp_for_project(project, cfg, mcp_name, do_reload=False)
-                if ok:
-                    granted.append(mcp_name)
-                else:
-                    print(f"warning: skip auto-allow {mcp_name!r}: {msg}", file=sys.stderr)
-            if granted:
-                _supervisor_mcp_reload(container_name)
 
         # 6d. worker sugar (--enable <worker>). FAIL-EXPLICIT: a worker that
         #     won't enable aborts the create (no swallow). This is the slow tail
@@ -6630,8 +6591,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         #     enabling actually finishes, instead of checking ✓ up front while
         #     the box sits on a silent wait.
         for role in enable_workers:
-            _role_mcp_enable(project, cfg, role, role_mcp_explicit.get(role),
-                             on_old="skip")
+            _role_mcp_enable(project, cfg, role, on_old="skip")
             workers_enabled.append(role)
 
         progress.step("wire", "enabling workers")
@@ -6761,7 +6721,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         ssh_port=int(ssh_port),
         ssh_password=ssh_pass,
         mounts={b: str(src) for b, src in mount_basenames.items()},
-        mcps=granted,
         workers=workers_enabled,
         repo=req.repo,
         clone_dir=clone_dir,
@@ -6799,10 +6758,11 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
     network = project_network_for(project)
 
     # Everything the router holds for the project's range goes before the
-    # container: its egress rules, every per-MCP allow and their records. The
-    # MCP allowlist is NOT read here: it lives in the project's own folder, so
-    # an emptied or replaced file would leave allows behind for the next
-    # project docker hands this range to. A router that is down now, or a
+    # container: its egress rules, every per-MCP allow and their records (an
+    # older RS opened such allows for a project's granted servers). Nothing in
+    # the project's own folder is read for it: an emptied or replaced file
+    # would leave allows behind for the next project docker hands this range
+    # to. A router that is down now, or a
     # purge that fails, is covered where a range is (re)used: create and the
     # reviewer network purge it before applying their own rules.
     progress.step("router", "removing router rules")
@@ -7379,7 +7339,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # from it) — nothing is started.
     if (plan.any() or req.agents is not None or req.model_changes() or pi_analyst_asked
             or pi_referee_asked or pi_editor_asked or pi_roles_asked):
-        others = req.enable or req.disable or req.role_mcp_upstream or req.rebuild
+        others = req.enable or req.disable or req.rebuild
         if not others and not container_running(container):
             agents_added = _validate_agents_update(req, container, workspace_path)
             if agents_added:
@@ -7432,8 +7392,6 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         _split_enable_tokens(",".join(req.enable))
     disable_services, disable_workers = \
         _split_disable_tokens(",".join(req.disable))
-    role_mcp_explicit = _parse_role_mcp_upstream(
-        list(req.role_mcp_upstream), valid_roles=set(enable_workers))
     for role in enable_workers:
         try:
             role_mcp.validate_role(role)
@@ -7464,12 +7422,12 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     if "node" in touched:
         die("node is fixed at create — a project can install node itself if it "
             "needs it later")
-    # A worker enable (or an upstream change) records itself in the project's
+    # A worker enable records itself in the project's
     # settings folder only AFTER the full recreate: refuse a folder the project
     # replaced with a link now, not minutes later.
     # A disable reads the same record: without this it would refuse as "not
     # enabled", the wrong reason, while the worker keeps running.
-    if enable_workers or disable_workers or req.role_mcp_upstream:
+    if enable_workers or disable_workers:
         _require_settings_folder(workspace_path)
     # Agent model/effort changes (STAGE_MODEL_SELECT). Merge them into the marker
     # FIRST — every downstream path (the live toggles, the full recreate, the
@@ -7548,7 +7506,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
                 # The Agent's model too: the subagents without one run on it.
                 _report_warnings(_stage_harness(container, now_local, workspace_path), progress)
         if not (touched or req.rebuild or enable_workers or disable_workers
-                or req.role_mcp_upstream or model_changes or agents_added or plan.removed
+                or model_changes or agents_added or plan.removed
                 or claude_recreate or pi_analyst_asked or pi_referee_asked
                 or pi_editor_asked or pi_roles_asked):
             progress.step("agents", "applied to the project's agents")
@@ -7563,7 +7521,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # supervisor change would not be recreated) — a silent half-application. The
     # same shape for `--agent <other> --enable code-server`.
     live_ok = (not req.rebuild and not enable_workers and not disable_workers
-               and not req.role_mcp_upstream and not model_changes
+               and not model_changes
                and not agents_added and not plan.removed and not claude_recreate
                and not plan.any() and not pi_analyst_asked and not pi_referee_asked
                and not pi_editor_asked and not pi_roles_asked)
@@ -7584,7 +7542,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # Gated on the REQUEST carrying an agent set (not on a delta): a set the
     # project already carries is an idempotent re-stage, never a recreate.
     if (req.agents is not None and not touched and not req.rebuild and not enable_workers
-            and not disable_workers and not req.role_mcp_upstream and not model_changes
+            and not disable_workers and not model_changes
             and not plan.removed and not claude_recreate):
         staged, local = _read_dind_agent_sets(workspace_path)
         progress.step("agents", f"staging {'+'.join(agents_added or staged)} into the project")
@@ -7683,7 +7641,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     if ((model_changes or pi_analyst_asked or pi_referee_asked or pi_editor_asked
             or pi_roles_asked) and not touched
             and not req.rebuild
-            and not enable_workers and not disable_workers and not req.role_mcp_upstream
+            and not enable_workers and not disable_workers
             and not agents_added and not plan.removed and not claude_recreate):
         #   * analyst, surveyor, pi's analyst, and the session roles (Claude's
         #     and pi's) → the kit's installer again, as a working-mode change
@@ -7796,7 +7754,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         progress.step("enable", "applying enables")
     workers_enabled: list[str] = []
     for role in enable_workers:
-        _role_mcp_enable(project, cfg, role, role_mcp_explicit.get(role), on_old="skip")
+        _role_mcp_enable(project, cfg, role, on_old="skip")
         workers_enabled.append(role)
 
     # After the last step, so everything above still ran.
@@ -8044,10 +8002,6 @@ PROJECT_TYPE_SANDBOX_DIND = "sandbox-dind"
 # to dind-sysbox. Also recorded in .orchestrator/project.json for the webui.
 SUBSTRATE_LABEL = "research.substrate"
 AGENT_LABEL = "research.agents"  # comma-joined agent-dist set a docker box deployed (STAGE_MULTI_AGENT)
-MCP_CONTAINER_PREFIX = "rs-mcp-"
-MCP_LABEL = "research.mcp"
-MCP_NAME_LABEL = "research.mcp_name"
-PROBE_IMAGE = "busybox:1.36"
 
 # Image version pins live in a visible root-level manifest, not scattered as
 # Dockerfile ARG defaults. `_build_images` threads them as `docker build
@@ -8985,7 +8939,7 @@ def _stop_infra_container(name: str) -> bool:
     False instead of dying: the operator asked for the whole fleet down, and
     stranding the services behind this one is worse than finishing and
     reporting. The single definition of the primitive — `research stop` and
-    `research mcp stop` both go through it so their behaviour cannot drift."""
+    its other callers go through it so their behaviour cannot drift."""
     if not container_running(name):
         return True
     r = run(["docker", "stop", name], capture_output=True)
@@ -15455,69 +15409,6 @@ def _latest_version(source: dict[str, str]) -> str:
     raise ValueError(f"unknown datasource kind: {kind}")
 
 
-def _start_enabled_mcps() -> None:
-    targets = _shared_mcps(only_enabled=True)
-    for name, entry in targets:
-        try:
-            _spawn_shared_mcp(name, entry)
-        except SystemExit:
-            print(f"warning: failed to start MCP {name!r}; continuing",
-                  file=sys.stderr)
-
-
-def _stop_shared_mcps() -> list[str]:
-    """Stop every RUNNING shared-MCP container — the teardown counterpart of
-    _start_enabled_mcps. Returns the container names that failed to stop.
-
-    Enumerates by the `research.mcp=1` label the spawn applies, NOT by reading
-    the MCP registry. The registry read expands `${VAR}` references and dies on
-    an unset one, which an operator hits whenever a key is not exported — and a
-    teardown that swallowed that would report "no MCPs" while the containers
-    kept running, which is the very bug this whole change exists to fix. The
-    label also catches a container whose registry entry was since renamed or
-    removed, and cannot match a role-MCP (those run on a project's INNER daemon)
-    or a box (`research.box`/`research.sandbox` are different labels).
-
-    Deliberately asymmetric with start, which resumes only ENABLED MCPs: a
-    disabled-but-running MCP is a leftover, so a fleet teardown stops it and a
-    later start does not resurrect it. `research mcp start <name>` brings back
-    a specific one."""
-    r = run(["docker", "ps", "--filter", f"label={MCP_LABEL}=1",
-             "--format", "{{.Names}}"], capture_output=True)
-    if r.returncode != 0:
-        err = (r.stderr or r.stdout or "").strip()
-        print(f"warning: could not list shared MCP containers: {err[-200:]}",
-              file=sys.stderr)
-        return [MCP_CONTAINER_PREFIX + "*"]
-    failed = []
-    for cname in sorted(n for n in r.stdout.strip().splitlines() if n):
-        if not _stop_infra_container(cname):
-            failed.append(cname)
-    return failed
-
-
-def _resolve_create_mcp_arg(value: str | None) -> list[str]:
-    """Resolve ``project create --mcp`` into a list of registry names. The
-    helper validates membership only — enabled-state and reachability are
-    checked per-MCP by ``_allow_mcp_for_project`` so a single misbehaving
-    entry can be skipped without aborting the create."""
-    v = (value or "all-enabled").strip()
-    try:
-        data = mcp_registry.load(expand=False)
-    except mcp_registry.RegistryError as e:
-        die(str(e))
-    if v == "all-enabled":
-        return sorted(n for n, e in data["mcps"].items()
-                      if e.get("enabled", False))
-    if v == "none":
-        return []
-    names = [n.strip() for n in v.split(",") if n.strip()]
-    unknown = [n for n in names if n not in data["mcps"]]
-    if unknown:
-        die(f"--mcp: unknown MCP name(s): {', '.join(unknown)}")
-    return names
-
-
 def _for_containers(op: str, target: str | None) -> None:
     if target == "__ALL__":
         containers = [c["name"] for c in get_supervisor_containers()]
@@ -15567,16 +15458,12 @@ _SUPERVISOR_DIR_MAP: list[tuple[str, str]] = [
     ("container/supervisor/commands", "/opt/claude-templates/commands"),
 ]
 
-# The rs-sandbox-dind leaf has none of the supervisor's agent files — its
-# file-only-update surface is rs-sandbox, the proxy tooling it bakes, the inner
-# guard and its own entrypoint. (code-server / byobu live in the shared base,
+# The rs-sandbox-dind leaf has none of the supervisor's agent files and no MCP
+# proxy — its file-only-update surface is rs-sandbox, the inner guard and its
+# own entrypoint. (code-server / byobu live in the shared base,
 # so changes there are a base rebuild, not a file-copy.)
 _SANDBOX_DIND_FILE_MAP: list[tuple[str, str, bool]] = [
     ("cli/rs_sandbox.py",              "/usr/local/bin/rs-sandbox", True),
-    # The proxy tooling this leaf bakes (Dockerfile.sandbox-dind): mcp-reload
-    # re-runs the inner guard, so a file-only update must carry both.
-    ("container/supervisor/mcp_render_config.py", "/opt/mcp-proxy-tools/mcp_render_config.py", False),
-    ("container/supervisor/mcp-reload.sh", RS_LIB_DIR + "/mcp-reload", True),
     ("container/supervisor/inner-guard.sh", INNER_GUARD_BIN,        True),
     ("agent/entrypoint.sandbox-dind.sh", "/entrypoint.sh",            True),
 ]
@@ -15843,7 +15730,7 @@ def _recreate_supervisor(
 ) -> "list[OldInstructions]":
     """Stash creds → stop+rm → create new container from SUPERVISOR_IMAGE
     → optional post-create hook → start → re-inject route → re-stage inner
-    images → respawn mcp-proxy. The only safe shape on sysbox: stop+start
+    images → respawn mcp-proxy (research only). The only safe shape on sysbox: stop+start
     of the same container ID hits sysbox-mgr's `volume dir for container
     <id> already exists` bug. A fresh container ID gets fresh bindings.
 
@@ -15987,6 +15874,10 @@ def _recreate_supervisor(
     # unless `force_restage` (i.e. images were rebuilt on the host).
     wait_for_inner_dockerd(container)
     _check_inner_cgroup_delegation(container, md["dind_mode"])
+    # The proxy is re-run below from the staged image in a research (legacy)
+    # project; any other type has none, so a proxy an earlier version left in
+    # its inner daemon (which privileged dind keeps across a recreate) goes
+    # here, by name.
     run(["docker", "exec", container, "docker", "rm", "-f", "mcp-proxy"],
         capture_output=True)
     # Sandbox flavor stages the blank box image (no analysis workers); see
@@ -16113,9 +16004,9 @@ def _recreate_supervisor(
         # Node seed re-staged (STAGE_NODE_SEED): survives the recreate; deploy on flag.
         if node_dist_present():
             _stage_node_dist(container, deploy_local=flags.get("node", False))
-    stage_worker_image(container, MCP_PROXY_IMAGE, force=force_restage)
-
-    _run_rs_helper(container, "mcp-reload", on_old="skip")
+    if md_ptype != PROJECT_TYPE_SANDBOX_DIND:
+        stage_worker_image(container, MCP_PROXY_IMAGE, force=force_restage)
+        _run_rs_helper(container, "mcp-reload", on_old="skip")
 
     # Bring previously-enabled role-MCPs back up. The inner dockerd is
     # fresh under sysbox; each role-MCP container is gone and must be
@@ -16510,12 +16401,11 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
     if model_changes:
         die("the agent model is fixed at create on the docker substrate "
             "(a plain runc box); recreate the project to change it")
-    plan_only = plan.any() and not (req.enable or req.disable or req.rebuild
-                                    or req.role_mcp_upstream)
+    plan_only = plan.any() and not (req.enable or req.disable or req.rebuild)
     # Every refusal before anything is written (a refused request leaves the
     # record untouched).
     if not plan_only:
-        if (req.rebuild or enable_workers or disable_workers or req.role_mcp_upstream
+        if (req.rebuild or enable_workers or disable_workers
                 or touched - {"code-server"} or not touched):
             die("`update` on the docker substrate only supports enabling or disabling "
                 "the editor (code-server); destroy + recreate for anything else")
@@ -16873,212 +16763,6 @@ def _live_toggle_reader(project: str, cfg: "Config", container: str,  # type: ig
 # ---------------------------------------------------------------------------
 # Argument parsing
 # ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# MCP registry CLI (Stage 2.1)
-# ---------------------------------------------------------------------------
-
-
-def mcp_container_name_for(name: str) -> str:
-    return f"{MCP_CONTAINER_PREFIX}{name}"
-
-
-def projects_using_mcp(mcp_name: str) -> list[str]:
-    """Scan per-project allowlists for projects that allow this MCP. The
-    allowlist lives at ``<workspace>/.orchestrator/mcp-allow.json`` (see
-    project_allowlist_path) — looking at the project root directly would
-    silently miss every project."""
-    cfg = load_config()
-    root = Path(cfg.projects_dir).expanduser().resolve()
-    if not root.is_dir():
-        return []
-    out: list[str] = []
-    for p in sorted(root.iterdir()):
-        if not p.is_dir():
-            continue
-        try:
-            data = json.loads(orch_files.read_text(
-                workspace_path_for(p.name, cfg), "mcp-allow.json"))
-        # ValueError: bad JSON or a number past Python's digit limit;
-        # RecursionError: nesting deeper than the parser's stack.
-        except (OSError, ValueError, RecursionError):
-            continue
-        if not isinstance(data, list):
-            continue
-        for e in data:
-            if isinstance(e, dict) and e.get("name") == mcp_name:
-                out.append(p.name)
-                break
-    return out
-
-
-def project_allowlist_path(project: str, cfg: "Config") -> Path:
-    """Per-project MCP allowlist. Lives INSIDE the workspace (which is the
-    only thing the supervisor bind-mounts) so atomic-rename writes by
-    research.py are visible to the supervisor immediately. A single-file
-    bind-mount would pin the original inode and silently make replacements
-    invisible to the container."""
-    return workspace_path_for(project, cfg) / ".orchestrator" / "mcp-allow.json"
-
-
-def ensure_mcp_files(project: str, cfg: "Config") -> None:
-    """Initialize the host-side mcp registry (if missing) and an empty
-    per-project allowlist. The registry is host-only state; the supervisor
-    never reads it directly — every datum it needs lives in the allowlist
-    entry written at `project mcp allow` time."""
-    if not mcp_registry.REGISTRY_PATH.is_file():
-        mcp_registry.REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
-        mcp_registry.save_atomic(mcp_registry.empty())
-    ws = workspace_path_for(project, cfg)
-    try:
-        orch_files.check_folder(ws)
-    except orch_files.Unusable as e:
-        die(str(e))
-    try:
-        orch_files.read_bytes(ws, "mcp-allow.json")
-    except FileNotFoundError:
-        try:
-            orch_files.write_text(ws, "mcp-allow.json", "[]\n", create=True)
-        except orch_files.Unusable as e:
-            die(str(e))
-    except OSError:
-        # There but not usable (a link, a non-file): never written through;
-        # the allowlist reads as empty and its next save replaces it.
-        pass
-
-
-def resolve_host_gateway() -> str:
-    """Numeric IP for `host.docker.internal` from a container on the host's
-    docker daemon. Used to translate `external` MCP destinations to numeric
-    IPs in per-project allowlists, so the supervisor's inner-daemon proxy
-    can reach them via the existing rs-router path."""
-    r = run_check([
-        "docker", "run", "--rm",
-        "--add-host=host.docker.internal:host-gateway",
-        "alpine:3.20", "getent", "hosts", "host.docker.internal",
-    ])
-    out = r.stdout.strip()
-    if not out:
-        die("could not resolve host.docker.internal via host-gateway")
-    return out.split()[0]
-
-
-def mcp_container_ip(name: str) -> str:
-    cname = mcp_container_name_for(name)
-    r = run_check([
-        "docker", "inspect", cname, "-f",
-        '{{(index .NetworkSettings.Networks "' + ROUTER_NETWORK + '").IPAddress}}',
-    ])
-    ip = r.stdout.strip()
-    # A crash-looping container reports "running" between restarts but has an
-    # empty IPAddress; docker's template renders that as the literal string
-    # "invalid IP" rather than empty — non-empty would silently propagate to
-    # iptables. Parse with ipaddress to catch both.
-    try:
-        ipaddress.ip_address(ip)
-    except ValueError:
-        die(f"could not resolve {cname}'s IP on {ROUTER_NETWORK} "
-            f"(docker inspect returned {ip!r}); the container may be "
-            f"crash-looping. Check `docker logs {cname}`.")
-    return ip
-
-
-def load_project_allowlist(project: str, cfg: "Config") -> list[dict]:
-    """The project's MCP allowlist; [] when it is absent or not usable (a link
-    at the file or at the settings folder, a non-regular file, bytes that are
-    not UTF-8 — orch_files: never read through a link). Valid UTF-8 that is
-    not a JSON array still refuses. The two corrupt cases differ on purpose:
-    "not usable" reads as empty so a planted link cannot block a caller;
-    the project could empty its own list anyway (which is why destroy never
-    reads it: the router purge clears the range instead)."""
-    p = project_allowlist_path(project, cfg)
-    try:
-        text = orch_files.read_text(workspace_path_for(project, cfg), "mcp-allow.json")
-    except OSError:
-        return []
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as e:
-        die(f"allowlist {orch_files.SHOWN_FOLDER}/mcp-allow.json is invalid JSON: {e}")
-    except (ValueError, RecursionError):
-        # A number past Python's digit limit, or nesting deeper than the
-        # parser's stack. Python's own message is not quoted: this text can
-        # reach the browser, and the digit-limit message names a Python call.
-        die(f"allowlist {orch_files.SHOWN_FOLDER}/mcp-allow.json is invalid JSON")
-    if not isinstance(data, list):
-        die(f"allowlist {orch_files.SHOWN_FOLDER}/mcp-allow.json must be a JSON array")
-    return [e for e in data if isinstance(e, dict)]
-
-
-def save_project_allowlist(project: str, cfg: "Config", entries: list[dict]) -> None:
-    """Replace the allowlist atomically through the no-follow settings folder
-    (a fresh temp name — orch_files); a settings folder that is a link or not
-    a folder refuses (die)."""
-    try:
-        orch_files.write_text(workspace_path_for(project, cfg), "mcp-allow.json",
-                              json.dumps(entries, indent=2, sort_keys=True) + "\n",
-                              create=True)
-    except orch_files.Unusable as e:
-        die(str(e))
-
-
-def _parse_kv(items: list[str], flag: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for item in items:
-        if "=" not in item:
-            die(f"{flag} entry must be K=V, got {item!r}")
-        k, _, v = item.partition("=")
-        if not k:
-            die(f"{flag} entry has empty key: {item!r}")
-        out[k] = v
-    return out
-
-
-def _parse_host_arg(s: str) -> tuple[str, int]:
-    host, sep, port_s = s.rpartition(":")
-    if not sep or not host or not port_s:
-        die(f"--host must be HOST:PORT, got {s!r}")
-    try:
-        port = int(port_s)
-    except ValueError:
-        die(f"--host port must be an integer, got {port_s!r}")
-    return host, port
-
-
-def _build_mcp_entry(args: argparse.Namespace) -> dict:
-    entry: dict = {"kind": args.kind, "transport": args.transport}
-    if args.path and args.path != mcp_registry.DEFAULT_PATH:
-        entry["path"] = args.path
-    if args.kind == "external":
-        if args.host is None:
-            die("--host is required for --kind external")
-        host_addr, host_port = _parse_host_arg(args.host)
-        entry["host_address"] = host_addr
-        entry["host_port"] = host_port
-        if args.header:
-            entry["headers"] = _parse_kv(args.header, "--header")
-    else:  # shared
-        if not args.image:
-            die("--image is required for --kind shared")
-        if args.port is None:
-            die("--port is required for --kind shared")
-        entry["image"] = args.image
-        entry["port"] = args.port
-        if args.env:
-            entry["env"] = _parse_kv(args.env, "--env")
-    desc = (getattr(args, "description", None) or "").strip()
-    if desc:
-        entry["description"] = desc
-    roles = _parse_csv_list(getattr(args, "roles", None))
-    if roles:
-        entry["roles"] = roles
-    return entry
-
-
-def _ensure_router_running() -> None:
-    if not container_running(ROUTER_CONTAINER):
-        die(f"{ROUTER_CONTAINER} is not running. Run `research start` first.")
 
 
 def _registry_role(name: str) -> str:
@@ -24826,101 +24510,16 @@ def _stage_box_catalog(workspace_path: "Path", *, strict: bool) -> list[dict]:
     return catalog
 
 
-def _spawn_shared_mcp(name: str, entry: dict) -> None:
-    """Run the shared MCP container on rs-sandbox. Idempotent: skips if running."""
-    cname = mcp_container_name_for(name)
-    if container_running(cname):
-        return
-    if container_exists(cname):
-        run(["docker", "rm", "-f", cname], capture_output=True)
-    if not run_quiet(["docker", "image", "inspect", entry["image"]]):
-        print(f"pulling {entry['image']}...")
-        run_check(["docker", "pull", entry["image"]])
-    cmd = [
-        "docker", "run", "-d",
-        "--name", cname,
-        "--network", ROUTER_NETWORK,
-        "--restart", "unless-stopped",
-        "--label", f"{MCP_LABEL}=1",
-        "--label", f"{MCP_NAME_LABEL}={name}",
-    ]
-    for k, v in entry.get("env", {}).items():
-        cmd += ["-e", f"{k}={v}"]
-    cmd += [entry["image"]]
-    run_check(cmd)
-    print(f"started {cname}")
-
-
-def _set_enabled(name: str, value: bool) -> dict:
-    with mcp_registry.lock():
-        try:
-            data = mcp_registry.load(expand=False)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-        entry = data["mcps"].get(name)
-        if entry is None:
-            die(f"no MCP named {name!r}")
-        entry["enabled"] = value
-        try:
-            mcp_registry.save_atomic(data)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-    return entry
-
-
-def _shared_mcps(only_enabled: bool = False) -> list[tuple[str, dict]]:
-    try:
-        data = mcp_registry.load()
-    except mcp_registry.RegistryError as e:
-        die(str(e))
-    out = []
-    for name, entry in sorted(data["mcps"].items()):
-        if entry["kind"] != "shared":
-            continue
-        if only_enabled and not entry.get("enabled", False):
-            continue
-        out.append((name, entry))
-    return out
-
-
 def _resolve_mcp_host(host_addr: str) -> str:
-    """An external MCP's `--host` as one IPv4 address: a literal passes through,
-    a name is resolved on the host (the same machine the router and the
-    project's proxy reach it from). Raises OSError when it does not resolve
-    and UnicodeError when the name itself is malformed."""
+    """A destination's host as one IPv4 address: a literal passes through, a
+    name is resolved on the host (the same machine the router reaches it
+    from). Raises OSError when it does not resolve and UnicodeError when the
+    name itself is malformed."""
     try:
         return str(ipaddress.IPv4Address(host_addr))
     except ValueError:
         pass
     return socket.gethostbyname(host_addr)
-
-
-def _probe_mcp(name: str, entry: dict) -> tuple[bool, str]:
-    if entry["kind"] == "external":
-        host = entry.get("host_address", "host.docker.internal")
-        port = entry["host_port"]
-        cmd = [
-            "docker", "run", "--rm",
-            "--network", ROUTER_NETWORK,
-            "--add-host", "host.docker.internal:host-gateway",
-            PROBE_IMAGE,
-            "nc", "-z", "-w", "5", host, str(port),
-        ]
-    else:
-        cname = mcp_container_name_for(name)
-        if not container_running(cname):
-            return False, (f"shared MCP container {cname} not running "
-                           f"(try: research mcp start {name})")
-        cmd = [
-            "docker", "run", "--rm",
-            "--network", ROUTER_NETWORK,
-            PROBE_IMAGE,
-            "nc", "-z", "-w", "5", cname, str(entry["port"]),
-        ]
-    r = run(cmd, capture_output=True)
-    if r.returncode == 0:
-        return True, ""
-    return False, (r.stderr or r.stdout).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -25357,10 +24956,9 @@ def resume_research_viewer_with_fleet(rebuild: bool = False) -> None:
 # The shared MCP gateway (rs-mcpgw) and its server list
 # ---------------------------------------------------------------------------
 # One container beside the router and Gitea that holds the registered MCP
-# servers' addresses and secret headers (cli/mcp_servers.py). It is separate
-# from the older per-project machinery (mcp_registry + the in-project proxy),
-# which it does not read or touch. Named outside the `rs-mcp-<name>` namespace
-# of the older shared servers, and carrying no MCP_LABEL (their sweep keys on it).
+# servers' addresses and secret headers (cli/mcp_servers.py). It is the only
+# list of MCP servers; a research (legacy) project's in-project proxy routes to
+# its worker services only.
 MCP_GATEWAY_CONTAINER = "rs-mcpgw"
 MCP_GATEWAY_IMAGE = "rs-mcpgw:latest"
 MCP_GATEWAY_PROGRAM = "/opt/mcp-gateway/gateway.py"
@@ -30869,167 +30467,11 @@ def _supervisor_mcp_reload(container_name: str) -> None:
               file=sys.stderr)
 
 
-def _allow_mcp_for_project(project: str, cfg: "Config", mcp_name: str,
-                           *, do_reload: bool = True) -> tuple[bool, str]:
-    """Open the router hole, append (or replace) the per-project allowlist
-    entry, and optionally reload the supervisor's mcp-proxy. Returns
-    ``(ok, message)`` so callers can iterate batches without aborting.
-    The caller owns project-existence checks; this helper validates
-    router + registry + (shared) container state."""
-    container_name = container_name_for(project)
-    # The reload below runs RS's helper in the project: refuse before the
-    # router hole and the allowlist write when it cannot run there.
-    if container_running(container_name):
-        state, text = _rs_commands_state(container_name)
-        if state != "ok":
-            return False, text
-
-    if not container_running(ROUTER_CONTAINER):
-        return False, f"{ROUTER_CONTAINER} is not running"
-
-    try:
-        entry = mcp_registry.entry_for(mcp_name)
-    except mcp_registry.RegistryError as e:
-        return False, str(e)
-    if entry is None:
-        return False, f"no MCP named {mcp_name!r}"
-    if not entry.get("enabled", False):
-        return False, f"MCP {mcp_name!r} is not enabled"
-
-    if entry["kind"] == "external":
-        host_addr = entry.get("host_address", "host.docker.internal")
-        if host_addr == "host.docker.internal":
-            ip = resolve_host_gateway()
-        else:
-            # The allowlist carries one ADDRESS every consumer keys on — the
-            # router's allow rule, the proxy's upstream dial and the inner
-            # guard's exception pair. A name registered with `--host` is
-            # resolved here, once, like host.docker.internal is; a name that
-            # does not resolve refuses the allow instead of writing a value
-            # the guard would have to skip (and the proxy then be dropped on).
-            try:
-                ip = _resolve_mcp_host(host_addr)
-            except (OSError, UnicodeError) as e:
-                # gaierror for an unknown name; UnicodeError from the idna
-                # codec for a malformed label (empty, or over 63 characters)
-                return False, f"external MCP host {host_addr!r} does not resolve: {e}"
-        port = entry["host_port"]
-    else:  # shared
-        cname = mcp_container_name_for(mcp_name)
-        if not container_running(cname):
-            return False, f"shared MCP container {cname} not running"
-        ip = mcp_container_ip(mcp_name)
-        port = entry["port"]
-
-    # The allowlist is written below: a settings folder that is a link refuses
-    # before the router opens anything.
-    refusal = _settings_folder_refusal(workspace_path_for(project, cfg))
-    if refusal:
-        return False, refusal
-
-    network = project_network_for(project)
-    subnet = get_network_subnet(network)
-    # A registered MCP is served over HTTP: its allow is TCP (as its deny).
-    r = run(["docker", "exec", ROUTER_CONTAINER,
-             "/scripts/mcp-allow.sh", subnet, ip, str(port), "tcp"],
-            capture_output=True)
-    if r.returncode != 0:
-        return False, (r.stderr or r.stdout).strip() or "mcp-allow.sh failed"
-
-    allowlist = load_project_allowlist(project, cfg)
-    allowlist = [e for e in allowlist if e.get("name") != mcp_name]
-    new_entry = {
-        "name": mcp_name,
-        "kind": entry["kind"],
-        "transport": entry.get("transport", "http"),
-        "ip": ip,
-        "port": port,
-        "path": entry.get("path", mcp_registry.DEFAULT_PATH),
-    }
-    if entry.get("headers"):
-        new_entry["headers"] = entry["headers"]
-    if entry.get("description"):
-        new_entry["description"] = entry["description"]
-    allowlist.append(new_entry)
-    save_project_allowlist(project, cfg, allowlist)
-
-    if do_reload:
-        _supervisor_mcp_reload(container_name)
-    return True, f"-> {ip}:{port}"
-
-
-def _deny_mcp_for_project(project: str, cfg: "Config", mcp_name: str,
-                          *, do_reload: bool = True) -> tuple[bool, str]:
-    """Close the router hole, drop the entry from the per-project
-    allowlist, optionally reload the supervisor's mcp-proxy. Returns
-    ``(ok, message)``. A torn-down project network skips the firewall step
-    (the router's range is purged before reuse); a stopped router or a
-    failed deny refuses and leaves the allowlist as it was, because the
-    router replays its stored rule at its next start. Reached only from the
-    command line, so the refusal may name a command."""
-    container_name = container_name_for(project)
-    # Never refused on an old container: closing the router hole matters more
-    # than the proxy reload, which the gate skips there with a warning.
-
-    allowlist = load_project_allowlist(project, cfg)
-    target = next((e for e in allowlist if e.get("name") == mcp_name), None)
-    if target is None:
-        return False, f"{mcp_name!r} is not currently allowed"
-
-    network = project_network_for(project)
-    if network_exists(network):
-        if not container_running(ROUTER_CONTAINER):
-            return False, ("the router is not running, so the project's access "
-                           "to the MCP was not removed; start RS "
-                           "(`research start`), then deny again")
-        # A router still replaying its stored rules at boot could put this one
-        # back after the deny removed it.
-        _wait_router_ready()
-        subnet = get_network_subnet(network)
-        r = run(["docker", "exec", ROUTER_CONTAINER,
-                 "/scripts/mcp-deny.sh", subnet,
-                 str(target.get("ip", "")), str(target.get("port", "")), "tcp"],
-                capture_output=True)
-        if r.returncode != 0:
-            return False, (r.stderr or r.stdout).strip() or "mcp-deny.sh failed"
-
-    allowlist = [e for e in allowlist if e.get("name") != mcp_name]
-    save_project_allowlist(project, cfg, allowlist)
-
-    if do_reload:
-        _supervisor_mcp_reload(container_name)
-    return True, ""
-
-
 def _require_project(project: str) -> str:
     container_name = container_name_for(project)
     if not container_exists(container_name):
         die(f"project {project!r} does not exist")
     return container_name
-
-
-def _batch_apply(project: str, cfg: "Config", names: list[str],
-                 helper, action: str) -> tuple[list[str], list[str]]:
-    """Run ``helper`` (allow or deny) for each name with reload deferred.
-    Returns ``(succeeded, failed)`` lists. Caller is responsible for the
-    one-shot reload at the end."""
-    succeeded: list[str] = []
-    failed: list[str] = []
-    for name in names:
-        ok, msg = helper(project, cfg, name, do_reload=False)
-        if ok:
-            succeeded.append(name)
-            print(f"{action} {name!r}{(' ' + msg) if msg else ''}")
-        else:
-            failed.append(name)
-            print(f"warning: {action} {name!r} skipped: {msg}",
-                  file=sys.stderr)
-    return succeeded, failed
-
-
-# ---------------------------------------------------------------------------
-# Per-project role-MCP lifecycle (B.0)
-# ---------------------------------------------------------------------------
 
 
 def _role_mcp_stage_creds(supervisor: str, role: str,
@@ -31236,7 +30678,7 @@ def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
     #   /etc/orchestrator           ← <supervisor>/workspace/.orchestrator (RO)
     #     Parent-dir bind-mount so atomic-rename writes by the host stay
     #     visible (single-file-bind-mount rule); entrypoint reads
-    #     role-mcps.json and mcp-allow.json from here.
+    #     role-mcps.json from here.
     ip = entry["ip"]
     # Substrate (B.1-substrate) resource flags + concurrency env. Persisted
     # in role-mcps.json so they survive _recreate_supervisor without
@@ -31430,45 +30872,16 @@ def _role_mcp_park(supervisor: str, role: str) -> None:
         capture_output=True)
 
 
-def _derive_auto_upstreams(role: str, project: str, cfg: "Config") -> list[str]:
-    """Auto-wired upstream set for ``role``: every registered MCP whose
-    ``roles`` field lists ``role`` AND that is currently allowed for the
-    project. Sorted alphabetically so role-mcps.json diffs across sync
-    runs are minimal."""
-    try:
-        registry = mcp_registry.load(expand=False)
-    except mcp_registry.RegistryError as e:
-        die(str(e))
-    allowed = {e.get("name") for e in load_project_allowlist(project, cfg)
-               if e.get("name")}
-    return sorted(
-        name for name, entry in registry["mcps"].items()
-        if role in (entry.get("roles") or [])
-        and name in allowed
-    )
-
-
 def _role_mcp_enable(project: str, cfg: "Config", role: str,
-                     upstreams: list[str] | None,
-                     *, force_auto: bool = False,
-                     memory: str | None = None,
+                     *, memory: str | None = None,
                      max_concurrent_calls: int | None = None,
                      on_old: str = "raise") -> None:
     """Validate + write the per-project role-mcps.json entry + start the
     container + reload the supervisor's mcp-proxy so its config includes
     the role-MCP route. Idempotent. Enables the worker-facing service only;
-    nothing else is started or enabled alongside it.
-
-    Upstream-source state machine:
-      - ``upstreams=list, force_auto=False``: explicit pin. Survives sync.
-      - ``upstreams=None, force_auto=True``: re-derive from registry × allow,
-        write ``upstream_source=auto``. The re-mark path.
-      - ``upstreams=None, force_auto=False``:
-          - if no existing entry: first-time enable — auto-derive, write
-            ``upstream_source=auto``. Empty result warns, unless the role
-            ships image-baked tools (``role_mcp.ROLE_BAKED_MCPS``).
-          - if an entry exists: idempotent re-run — preserve current
-            ``upstream_source`` and ``upstream_mcps``. No silent flips."""
+    nothing else is started or enabled alongside it. A role's MCP servers are
+    the ones ticked for the project's analysis workers under Services → MCP
+    (wrangler, `_role_mcp_gateway_env`), never part of its entry."""
     role_mcp.validate_role(role)
     supervisor = container_name_for(project)
     # The proxy reload this ends with runs RS's helper: refuse first — unless
@@ -31482,43 +30895,6 @@ def _role_mcp_enable(project: str, cfg: "Config", role: str,
     workspace_path = workspace_path_for(project, cfg)
     entries = role_mcp.load_role_mcps(workspace_path)
     existing = entries.get(role)
-
-    if upstreams is not None:
-        chosen_upstreams = list(upstreams)
-        chosen_source = "explicit"
-    elif force_auto or existing is None:
-        chosen_upstreams = _derive_auto_upstreams(role, project, cfg)
-        chosen_source = "auto"
-        # An image-baked role (websearcher) has tools of its own: no
-        # proxy-routed upstream is its normal state, so say nothing. For
-        # any other role it means the worker has no MCP tools at all. The
-        # text names only verbs that parse. A failing operation's reason
-        # in the broker is die()'s own message alone, so this warning
-        # never becomes it; it stays in the CLI output and the full op log.
-        if not chosen_upstreams and role not in role_mcp.ROLE_BAKED_MCPS:
-            print(
-                f"warning: worker {role!r} has no MCP tools: no MCP allowed "
-                f"for project {project!r} claims role {role!r}, and its "
-                f"image bakes none. To wire one, register it with "
-                f"`research mcp add <name> --kind external --host "
-                f"<host:port> --roles {role}` (skip if already registered "
-                f"with that role), enable it with `research mcp enable "
-                f"<name>`, then allow it and re-wire the worker with "
-                f"`research project mcp sync {project}`; or pin MCPs "
-                f"already allowed for the project with `research project "
-                f"worker enable {project} {role} --upstream <csv>`.",
-                file=sys.stderr,
-            )
-    else:
-        # Preserve-on-reenable: idempotent re-run, no silent flips.
-        chosen_upstreams = list(existing.get("upstream_mcps") or [])
-        chosen_source = existing.get("upstream_source") or "explicit"
-
-    allow_entries = load_project_allowlist(project, cfg)
-    try:
-        role_mcp.validate_upstreams(chosen_upstreams, allow_entries)
-    except ValueError as e:
-        die(str(e))
 
     # Resource caps: explicit flag > existing entry > cfg default. The
     # entry always carries a concrete value so _recreate_supervisor and
@@ -31541,14 +30917,13 @@ def _role_mcp_enable(project: str, cfg: "Config", role: str,
         chosen_mcc = cfg.default_role_mcp_max_concurrent_calls
 
     new_entry = role_mcp.build_entry(
-        role, chosen_upstreams, upstream_source=chosen_source,
-        memory=chosen_memory, max_concurrent_calls=chosen_mcc,
+        role, memory=chosen_memory, max_concurrent_calls=chosen_mcc,
     )
-    # Preserve parked state across re-enable / sync re-derive: a worker the
-    # operator deliberately stopped (`project worker stop`) stays parked
-    # until an explicit `project worker start`. build_entry always renders a
-    # running entry, so without this carry-forward a `project mcp sync`
-    # re-derive would silently resurrect a stopped worker.
+    # Preserve parked state across re-enable: a worker the operator
+    # deliberately stopped (`project worker stop`) stays parked until an
+    # explicit `project worker start`. build_entry always renders a running
+    # entry, so without this carry-forward a re-enable would silently
+    # resurrect a stopped worker.
     parked = bool(existing is not None and existing.get("stopped"))
     if parked:
         new_entry["stopped"] = True
@@ -31589,17 +30964,6 @@ def _role_mcp_disable(project: str, cfg: "Config", role: str, *,
     role_mcp.save_role_mcps(workspace_path, entries)
     if container_running(supervisor):
         _supervisor_mcp_reload(supervisor)
-
-
-def _parse_csv_list(value: str | None) -> list[str]:
-    if not value:
-        return []
-    return [t.strip() for t in value.split(",") if t.strip()]
-
-
-# ---------------------------------------------------------------------------
-# Inner-container state (shared helper)
-# ---------------------------------------------------------------------------
 
 
 def _inner_container_states(supervisor: str) -> dict[str, str]:
@@ -31646,32 +31010,6 @@ def _split_enable_tokens(
             services.append(tok)
     svc_csv = ",".join(services) if services else None
     return svc_csv, workers
-
-
-def _parse_role_mcp_upstream(
-    raw: list[str], *, valid_roles: set[str],
-) -> dict[str, list[str]]:
-    """Parse repeated ``--role-mcp-upstream <role>=<csv>`` flags into
-    ``{role: [mcp_name, ...]}``. Each role must appear in the same
-    ``--enable`` set as a role-MCP token, so a typo or stray role-mcp
-    surfaces here rather than as an orphan upstream override.
-
-    An entry with empty CSV (``--role-mcp-upstream wrangler=``) means
-    'explicit empty' — daemon comes up with no upstreams — distinct from
-    the absence of the flag entirely (which falls through to auto-derive)."""
-    out: dict[str, list[str]] = {}
-    for item in raw:
-        if "=" not in item:
-            die(f"--role-mcp-upstream value must be 'role=csv', got {item!r}")
-        role, _, csv = item.partition("=")
-        role = role.strip()
-        if not role:
-            die(f"--role-mcp-upstream missing role name in {item!r}")
-        if role not in valid_roles:
-            die(f"--role-mcp-upstream {role!r} not in --enable role-mcp "
-                f"set {sorted(valid_roles)}")
-        out[role] = _parse_csv_list(csv)
-    return out
 
 
 def _ordered_union(*lists: list[str]) -> list[str]:

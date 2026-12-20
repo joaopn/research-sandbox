@@ -1,20 +1,14 @@
 """role_mcp — host-side helpers for per-project role-MCP lifecycle.
 
 Stdlib only. Used by research.py's `project worker {enable,disable,stop,
-start,list,status}` subgroup. Mirrors the shape of cli/mcp_registry.py +
-research.py's per-project allowlist module.
+start,list,status}` subgroup.
 
 Boundary: writes / reads ``<workspace>/.orchestrator/role-mcps.json``
 (host-visible, supervisor-readable via bind-mount), and shells out to
 ``docker exec <supervisor> docker run|stop|rm ...`` for inner-dockerd
 container management. There is no host-side container ever; the
-role-MCP container lives in the supervisor's inner dockerd.
-
-The "general MCP registry" and the "role-MCP registry" are deliberately
-kept as two separate surfaces — external MCPs are *capabilities the
-project has access to*, role-MCPs are *internal orchestration
-containers*. Both happen to land in the worker's mcp-proxy routing
-table, but their lifecycle and ownership are distinct.
+role-MCP container lives in the supervisor's inner dockerd, and the
+project's mcp-proxy routes workers to it.
 """
 
 from __future__ import annotations
@@ -66,9 +60,9 @@ ROLE_IMAGES: dict[str, str] = {
 }
 
 # The stdio MCP servers each role's image bakes in, by role. A role listed
-# here has tools of its own, so an empty proxy-routed upstream set is its
-# normal state, not a misconfiguration (`_role_mcp_enable` stays silent
-# for it; the container's tools-inventory.md says the same). Source of
+# here has tools of its own, so having no Services → MCP server is its
+# normal state, not a misconfiguration (the container's tools-inventory.md
+# says the same). Source of
 # truth: the `mcpServers:` keys of `container/role-mcp/<role>/extra-mcps.yaml`
 # as COPYed by `agent/Dockerfile.<role>`. Mirrored here because the host
 # CLI is stdlib-only and cannot read the image or parse YAML; a pytest pins
@@ -96,12 +90,11 @@ def role_container_name(role: str) -> str:
 
 
 def role_mcps_path(workspace: Path) -> Path:
-    """Sibling to mcp-allow.json. Read by:
+    """Read by:
        - host (this module) — for enable/disable/list/status orchestration.
        - supervisor's mcp_render_config.py — to add role-MCP routes to the
-         per-supervisor mcp-proxy alongside external MCPs.
-       - role-MCP container entrypoint — to look up its own `upstream_mcps`
-         and render the spawned-claude .mcp.json."""
+         per-supervisor mcp-proxy.
+       - rs-worker — to offer the worker services to `spawn --mcps`."""
     return workspace / ".orchestrator" / "role-mcps.json"
 
 
@@ -149,37 +142,10 @@ def validate_role(role: str) -> None:
         )
 
 
-def validate_upstreams(upstreams: list[str], allow_entries: list[dict]) -> None:
-    """Hard-error if any requested upstream is missing from the project's
-    mcp-allow.json. We deliberately validate at enable time, not at
-    container-start time — so a misconfiguration surfaces to the operator
-    on the host CLI, not as a silent missing-MCP at the spawned claude -p
-    level."""
-    by_name = {e.get("name") for e in allow_entries if isinstance(e, dict)}
-    missing = [u for u in upstreams if u not in by_name]
-    if missing:
-        raise ValueError(
-            "the following upstream MCP(s) are not allowed for this "
-            f"project: {', '.join(missing)}. Run `research project mcp "
-            f"allow <project> {' '.join(missing)}` first, or pick a "
-            "different --upstream set."
-        )
-
-
-UPSTREAM_SOURCES = ("auto", "explicit")
-
-
-def build_entry(role: str, upstreams: list[str], *,
-                upstream_source: str = "auto",
+def build_entry(role: str, *,
                 memory: str = "",
                 max_concurrent_calls: int = 0) -> dict[str, Any]:
     """Render a per-project role-mcps.json entry.
-
-    ``upstream_source`` discriminates how ``upstream_mcps`` was chosen:
-      - ``"auto"``: derived from the registry's ``roles`` field. Re-derived
-        by ``project mcp sync`` whenever the registry/allow set changes.
-      - ``"explicit"``: operator-pinned via ``--upstream <csv>``. Survives
-        sync untouched.
 
     ``memory`` is the per-role-MCP container memory cap (docker syntax,
     e.g. ``"2g"``). Always present in persisted entries so `_recreate_supervisor`
@@ -191,10 +157,6 @@ def build_entry(role: str, upstreams: list[str], *,
     `concurrency_limit` payload immediately. 0 disables the cap. Same
     "captured at enable time" semantics as ``memory``.
 
-    Opaque to the role-MCP container (only ``upstream_mcps`` is read by
-    the entrypoint); the upstream_source field is a registry-management
-    discriminator.
-
     Note: the runtime ``stopped`` field is NOT set here. ``build_entry``
     always renders a *running* (enabled) entry; absence of ``stopped`` (or
     ``stopped=False``) means "should be running". ``research project worker
@@ -202,18 +164,11 @@ def build_entry(role: str, upstreams: list[str], *,
     deregistering it (distinct from ``disable``, which deletes the entry),
     and ``_recreate_supervisor`` skips parked entries on restart. The flag
     is managed by the lifecycle layer in research.py and preserved across
-    ``enable``/``sync`` re-derives."""
-    if upstream_source not in UPSTREAM_SOURCES:
-        raise ValueError(
-            f"upstream_source must be one of {UPSTREAM_SOURCES}, "
-            f"got {upstream_source!r}"
-        )
+    ``enable`` re-runs."""
     return {
         "ip": ROLE_IPS[role],
         "port": ROLE_MCP_PORT,
         "image": ROLE_IMAGES[role],
-        "upstream_mcps": list(upstreams),
-        "upstream_source": upstream_source,
         "memory": memory,
         "max_concurrent_calls": max_concurrent_calls,
     }

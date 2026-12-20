@@ -25,6 +25,6 @@ framing of its own.
 - **Ref** — branch / tag / commit to pin (required once a repo is set).
 - **Setup** — a command run inside the box after the clone.
 
-Add **MCP tools** if the repo's work needs project MCP servers. Boots
+Add **MCP tools** if the repo's work needs servers from Services → MCP. Boots
 credential-free: sign the agent in inside (`claude` then `/login`, or `pi` then
 `/login`). Outputs live in `/workspace` and persist across box stop/start.

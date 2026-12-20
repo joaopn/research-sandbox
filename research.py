@@ -47,7 +47,6 @@ from pathlib import Path
 # Make cli/ helpers importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "cli"))
 import defaults  # noqa: E402  (host-side default-enablement for worker services)
-import mcp_registry  # noqa: E402
 import role_mcp  # noqa: E402
 import extension  # noqa: E402  (per-project box surface)
 import workflow  # noqa: E402  (workflow manifest schema + store catalog; read-only here)
@@ -198,7 +197,6 @@ def cmd_start(args: argparse.Namespace) -> None:
     # Renew a Tailscale certificate the operator staged, restarting a running
     # webui onto it (B58); a self-signed install makes no docker call here.
     rscore.renew_webui_cert_at_start()
-    _start_enabled_mcps()
     # The shared MCP gateway: nothing above or below depends on it, so a
     # failure warns and the start carries on.
     rscore.start_mcp_gateway_with_fleet(rebuild=args.rebuild)
@@ -279,7 +277,6 @@ def cmd_stop(_: argparse.Namespace) -> None:
         failed.append(WEBUI_CONTAINER)
     if not _stop_infra_container(rscore.RESEARCH_VIEWER_CONTAINER):
         failed.append(rscore.RESEARCH_VIEWER_CONTAINER)
-    failed += _stop_shared_mcps()
     failed += _stop_mcp_run_servers()
     if not _stop_infra_container(rscore.MCP_GATEWAY_CONTAINER):
         failed.append(rscore.MCP_GATEWAY_CONTAINER)
@@ -389,7 +386,6 @@ def _call(fn, *args):
 def _print_create_report(res, cfg) -> None:
     """Format rscore.create()'s CreateResult into the terminal report. The
     browser front-end serialises the same dataclass instead."""
-    mcps_line = ", ".join(res.mcps) if res.mcps else "(none)"
     role_mcps_line = ", ".join(res.workers) if res.workers else "(none)"
     if res.mounts:
         mount_lines = "\n".join(
@@ -485,7 +481,6 @@ Project '{res.project}' is running.
 {clone_block}{history_block}{agent_block}  Network:   {res.network} (egress: {res.egress})
   Substrate: {res.substrate}
   DIND mode: {res.dind_mode}
-  MCPs:      {mcps_line}
   Role-MCPs: {role_mcps_line}
 {mount_block}  SSH:       research@localhost -p {res.ssh_port}   password: {res.ssh_password}
 {webui_block}
@@ -540,8 +535,6 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         cpus=args.cpus, ssh_port=args.ssh_port,
         enable=",".join(args.enable) if args.enable else None,
         disable=",".join(args.disable) if args.disable else None,
-        role_mcp_upstream=args.role_mcp_upstream,
-        mcp=args.mcp,
         repo=args.repo, ref=args.ref, setup=args.setup_script,
         fetch=args.fetch,
         history=args.history,
@@ -1164,7 +1157,6 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         # Repeatable flags joined into the comma form (as create does).
         enable=",".join(args.enable) if args.enable else None,
         disable=",".join(args.disable) if args.disable else None,
-        role_mcp_upstream=args.role_mcp_upstream,
         supervisor_model=args.supervisor_model,
         supervisor_effort=args.supervisor_effort,
         worker_model=args.worker_model, worker_effort=args.worker_effort,
@@ -1202,201 +1194,6 @@ def cmd_project_update(args: argparse.Namespace) -> None:
     for ctype in res.effort_dropped:
         print(f"  note: {ctype} effort cleared — the chosen model has no effort levels")
 
-
-def cmd_mcp_add(args: argparse.Namespace) -> None:
-    entry = _build_mcp_entry(args)
-    known_roles = set(role_mcp.ROLE_IMAGES.keys())
-    with mcp_registry.lock():
-        try:
-            data = mcp_registry.load(expand=False, known_roles=known_roles)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-        if args.name in data["mcps"]:
-            die(f"MCP {args.name!r} already registered; remove first")
-        data["mcps"][args.name] = entry
-        try:
-            mcp_registry.save_atomic(data, known_roles=known_roles)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-    print(f"added MCP {args.name!r} ({entry['kind']})")
-    hint = f"  next: `research mcp enable {args.name}`"
-    if entry["kind"] == "shared":
-        hint += f" then `research mcp start {args.name}`"
-    print(hint)
-
-
-def cmd_mcp_describe(args: argparse.Namespace) -> None:
-    new_desc = "" if args.clear else (args.text or "").strip()
-    if not args.clear and not new_desc:
-        die("description text is required (or pass --clear to remove)")
-    with mcp_registry.lock():
-        try:
-            data = mcp_registry.load(expand=False)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-        entry = data["mcps"].get(args.name)
-        if entry is None:
-            die(f"no MCP named {args.name!r}")
-        if new_desc:
-            entry["description"] = new_desc
-        else:
-            entry.pop("description", None)
-        try:
-            mcp_registry.save_atomic(data)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-    if new_desc:
-        print(f"set description for {args.name!r}")
-    else:
-        print(f"cleared description for {args.name!r}")
-
-
-def cmd_mcp_set_roles(args: argparse.Namespace) -> None:
-    """Replace the MCP's roles list. Empty CSV (``""``) clears it. Roles
-    are validated against role_mcp.ROLE_IMAGES at save time, so a typo
-    surfaces here rather than as a silent miss in auto-wire derivation."""
-    new_roles = _parse_csv_list(args.csv)
-    known_roles = set(role_mcp.ROLE_IMAGES.keys())
-    unknown = [r for r in new_roles if r not in known_roles]
-    if unknown:
-        die(f"unknown role(s) {sorted(unknown)}; known: "
-            f"{sorted(known_roles) or '(none)'}")
-    with mcp_registry.lock():
-        try:
-            data = mcp_registry.load(expand=False, known_roles=known_roles)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-        entry = data["mcps"].get(args.name)
-        if entry is None:
-            die(f"no MCP named {args.name!r}")
-        if new_roles:
-            entry["roles"] = new_roles
-        else:
-            entry.pop("roles", None)
-        try:
-            mcp_registry.save_atomic(data, known_roles=known_roles)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-    if new_roles:
-        print(f"set roles for {args.name!r}: {','.join(new_roles)}")
-    else:
-        print(f"cleared roles for {args.name!r}")
-
-
-def cmd_mcp_list(args: argparse.Namespace) -> None:
-    try:
-        data = mcp_registry.load(expand=False)
-    except mcp_registry.RegistryError as e:
-        die(str(e))
-    if args.json:
-        out: dict = {"version": data["version"], "mcps": {}}
-        for name, e in data["mcps"].items():
-            row = dict(e)
-            if e["kind"] == "shared":
-                row["running"] = container_running(mcp_container_name_for(name))
-            out["mcps"][name] = row
-        print(json.dumps(out, indent=2, sort_keys=True))
-        return
-    rows: list[tuple[str, ...]] = []
-    descs: list[str] = []
-    for name, e in sorted(data["mcps"].items()):
-        kind = e["kind"]
-        enabled = "yes" if e.get("enabled", False) else "no"
-        if kind == "external":
-            target = f"{e.get('host_address', 'host.docker.internal')}:{e['host_port']}"
-            status = "-"
-        else:
-            cname = mcp_container_name_for(name)
-            target = f"{cname}:{e['port']}"
-            status = "running" if container_running(cname) else "stopped"
-        roles_cell = ",".join(sorted(e.get("roles") or [])) or "-"
-        rows.append((name, kind, e["transport"], target, enabled, status, roles_cell))
-        descs.append(e.get("description", ""))
-    if not rows:
-        print("(no MCPs registered)")
-        return
-    headers = ("NAME", "KIND", "TRANSPORT", "TARGET", "ENABLED", "STATUS", "ROLES")
-    cols = list(zip(*([headers] + rows)))
-    widths = [max(len(str(v)) for v in col) for col in cols]
-    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
-    print(fmt.format(*headers))
-    for r, d in zip(rows, descs):
-        print(fmt.format(*r))
-        if d:
-            print(f"    {d}")
-
-
-def cmd_mcp_remove(args: argparse.Namespace) -> None:
-    in_use = projects_using_mcp(args.name)
-    if in_use and not args.force:
-        die(f"MCP {args.name!r} is currently allowed for projects: "
-            f"{', '.join(in_use)}.\n"
-            f"  Run `research project mcp deny <proj> {args.name}` for each, "
-            f"or pass --force.")
-    with mcp_registry.lock():
-        try:
-            data = mcp_registry.load(expand=False)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-        if args.name not in data["mcps"]:
-            die(f"no MCP named {args.name!r}")
-        entry = data["mcps"].pop(args.name)
-        try:
-            mcp_registry.save_atomic(data)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-    if entry["kind"] == "shared":
-        cname = mcp_container_name_for(args.name)
-        if container_exists(cname):
-            run(["docker", "rm", "-f", cname], capture_output=True)
-    print(f"removed MCP {args.name!r}")
-
-
-def cmd_mcp_enable(args: argparse.Namespace) -> None:
-    entry = _set_enabled(args.name, True)
-    msg = f"enabled {args.name!r}"
-    if entry["kind"] == "shared":
-        msg += (f" (use `research mcp start {args.name}` "
-                f"or `research start` to launch)")
-    print(msg)
-
-
-def cmd_mcp_disable(args: argparse.Namespace) -> None:
-    cfg = load_config()
-    affected = projects_using_mcp(args.name)
-    if affected and not args.keep_projects:
-        denied: list[str] = []
-        for project in affected:
-            ok, msg = _deny_mcp_for_project(project, cfg, args.name)
-            if ok:
-                denied.append(project)
-            else:
-                print(f"warning: deny {args.name!r} from {project!r}: {msg}",
-                      file=sys.stderr)
-    else:
-        denied = []
-
-    entry = _set_enabled(args.name, False)
-    suffix = ""
-    if entry["kind"] == "shared":
-        cname = mcp_container_name_for(args.name)
-        if container_running(cname):
-            run_check(["docker", "stop", cname])
-            suffix = f"; stopped {cname}"
-
-    if affected:
-        if args.keep_projects:
-            print(f"disabled {args.name!r}{suffix}; --keep-projects: "
-                  f"{len(affected)} project(s) still allow it: "
-                  f"{', '.join(affected)}")
-        else:
-            print(f"disabled {args.name!r}{suffix}; denied from "
-                  f"{len(denied)} project(s): {', '.join(denied)}")
-    else:
-        print(f"disabled {args.name!r}{suffix}")
-
-
-# --- the MCP gateway's server list (`research mcp server ...`) ---------------
 
 MCP_TEST_SENTENCES = {
     "mcp": "answers as an MCP server",
@@ -1939,273 +1736,13 @@ def cmd_worker_default_disable(args: argparse.Namespace) -> None:
           f"projects)")
 
 
-def cmd_mcp_start(args: argparse.Namespace) -> None:
-    _ensure_router_running()
-    if args.name is not None:
-        try:
-            entry = mcp_registry.entry_for(args.name)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-        if entry is None:
-            die(f"no MCP named {args.name!r}")
-        if entry["kind"] != "shared":
-            die(f"`start` only applies to shared MCPs (got kind={entry['kind']!r})")
-        _spawn_shared_mcp(args.name, entry)
-        return
-    targets = _shared_mcps(only_enabled=True)
-    if not targets:
-        try:
-            data = mcp_registry.load()
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-        ext = [n for n, e in data["mcps"].items()
-               if e.get("enabled", False) and e["kind"] == "external"]
-        if ext:
-            print(f"(nothing to start: {len(ext)} enabled MCP(s) are "
-                  f"external and have no container lifecycle)")
-        else:
-            print("(no enabled MCPs)")
-        return
-    for name, entry in targets:
-        _spawn_shared_mcp(name, entry)
-
-
-def cmd_mcp_stop(args: argparse.Namespace) -> None:
-    if args.name is not None:
-        try:
-            entry = mcp_registry.entry_for(args.name, expand=False)
-        except mcp_registry.RegistryError as e:
-            die(str(e))
-        if entry is None:
-            die(f"no MCP named {args.name!r}")
-        if entry["kind"] != "shared":
-            die(f"`stop` only applies to shared MCPs (got kind={entry['kind']!r})")
-        targets = [(args.name, entry)]
-    else:
-        targets = _shared_mcps()
-    stopped_any = False
-    for name, _entry in targets:
-        cname = mcp_container_name_for(name)
-        if not container_running(cname):
-            continue
-        # Shares the fleet teardown's primitive so the two cannot drift, but
-        # keeps this verb's own contract: the container_running pre-check above
-        # still drives the "(no running shared MCPs)" line, and a failed stop is
-        # fatal HERE (the operator named one MCP and it did not stop) where the
-        # fleet teardown deliberately warns and carries on.
-        if not _stop_infra_container(cname):
-            die(f"could not stop {cname}")
-        stopped_any = True
-    if not stopped_any:
-        print("(no running shared MCPs)")
-
-
-def cmd_mcp_test(args: argparse.Namespace) -> None:
-    try:
-        data = mcp_registry.load()
-    except mcp_registry.RegistryError as e:
-        die(str(e))
-    if args.name is not None:
-        entry = data["mcps"].get(args.name)
-        if entry is None:
-            die(f"no MCP named {args.name!r}")
-        names = [args.name]
-    else:
-        names = sorted(data["mcps"].keys())
-        if not names:
-            print("(no MCPs registered)")
-            return
-    _ensure_router_running()
-    failed = False
-    for name in names:
-        ok, err = _probe_mcp(name, data["mcps"][name])
-        if ok:
-            print(f"{name}: reachable")
-        else:
-            print(f"{name}: unreachable" + (f"\n  {err}" if err else ""),
-                  file=sys.stderr)
-            failed = True
-    if failed:
-        sys.exit(1)
-
-
-def cmd_project_mcp_list(args: argparse.Namespace) -> None:
-    cfg = load_config()
-    project = args.project
-    _require_project(project)
-
-    allow_entries = load_project_allowlist(project, cfg)
-    try:
-        registry = mcp_registry.load(expand=False)
-    except mcp_registry.RegistryError as e:
-        die(str(e))
-    reg_mcps = registry["mcps"]
-
-    if args.json:
-        out = []
-        for e in allow_entries:
-            name = e.get("name", "")
-            r = reg_mcps.get(name, {})
-            row = dict(e)
-            row["enabled"] = bool(r.get("enabled", False))
-            row["registered"] = name in reg_mcps
-            if r.get("kind") == "shared":
-                row["running"] = container_running(mcp_container_name_for(name))
-            out.append(row)
-        print(json.dumps(out, indent=2, sort_keys=True))
-        return
-
-    if not allow_entries:
-        print(f"(project {project!r} allows no MCPs)")
-        return
-
-    rows: list[tuple[str, ...]] = []
-    descs: list[str] = []
-    for e in sorted(allow_entries, key=lambda x: x.get("name", "")):
-        name = e.get("name", "")
-        r = reg_mcps.get(name, {})
-        kind = e.get("kind") or r.get("kind") or "?"
-        if name not in reg_mcps:
-            enabled = "missing"
-        else:
-            enabled = "yes" if r.get("enabled", False) else "no"
-        if kind == "shared":
-            running = "yes" if container_running(mcp_container_name_for(name)) else "no"
-        else:
-            running = "-"
-        ok, _err = (False, "") if not container_running(ROUTER_CONTAINER) \
-            else _probe_mcp(name, r) if name in reg_mcps else (False, "")
-        reachable = "yes" if ok else "no"
-        rows.append((name, kind, enabled, running, reachable))
-        descs.append(e.get("description", "") or r.get("description", ""))
-
-    headers = ("NAME", "KIND", "ENABLED", "RUNNING", "REACHABLE")
-    cols = list(zip(*([headers] + rows)))
-    widths = [max(len(str(v)) for v in col) for col in cols]
-    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
-    print(fmt.format(*headers))
-    for r, d in zip(rows, descs):
-        print(fmt.format(*r))
-        if d:
-            print(f"    {d}")
-
-
-def cmd_project_mcp_allow(args: argparse.Namespace) -> None:
-    cfg = load_config()
-    project = args.project
-    container_name = _require_project(project)
-    if not container_running(ROUTER_CONTAINER):
-        die(f"{ROUTER_CONTAINER} is not running. Run `research start` first.")
-    succeeded, failed = _batch_apply(project, cfg, args.mcp,
-                                     _allow_mcp_for_project, "allowed")
-    if succeeded:
-        _supervisor_mcp_reload(container_name)
-    if failed:
-        sys.exit(1)
-
-
-def cmd_project_mcp_deny(args: argparse.Namespace) -> None:
-    cfg = load_config()
-    project = args.project
-    container_name = _require_project(project)
-    succeeded, failed = _batch_apply(project, cfg, args.mcp,
-                                     _deny_mcp_for_project, "denied")
-    if succeeded:
-        _supervisor_mcp_reload(container_name)
-    if failed:
-        sys.exit(1)
-
-
-def cmd_project_mcp_sync(args: argparse.Namespace) -> None:
-    cfg = load_config()
-    project = args.project
-    container_name = _require_project(project)
-    try:
-        registry = mcp_registry.load(expand=False)
-    except mcp_registry.RegistryError as e:
-        die(str(e))
-    reg_mcps = registry["mcps"]
-    enabled = {n for n, e in reg_mcps.items() if e.get("enabled", False)}
-    allowed = {e.get("name") for e in load_project_allowlist(project, cfg)
-               if e.get("name")}
-
-    to_add = sorted(enabled - allowed)
-    # Drop entries that are no longer enabled OR no longer in the registry.
-    to_remove = sorted(n for n in allowed
-                       if n not in enabled or n not in reg_mcps)
-
-    allow_changed = bool(to_add or to_remove)
-
-    if to_add or to_remove:
-        added, _ = _batch_apply(project, cfg, to_add,
-                                _allow_mcp_for_project, "allowed")
-        removed, _ = _batch_apply(project, cfg, to_remove,
-                                  _deny_mcp_for_project, "denied")
-        if added or removed:
-            _supervisor_mcp_reload(container_name)
-
-    # Phase 3 — re-derive auto-wired role-MCP upstreams against the updated
-    # allow list and restart any role-MCP whose upstream set actually
-    # changed. PI mirror (if enabled) restarts in lockstep. Skip entries
-    # marked `upstream_source=explicit` (operator override). Phase runs
-    # AFTER phase 1+2 so _derive_auto_upstreams sees the current allow set.
-    workspace_path = workspace_path_for(project, cfg)
-    role_entries = role_mcp.load_role_mcps(workspace_path)
-    role_changes: list[str] = []
-    for role, entry in list(role_entries.items()):
-        if entry.get("upstream_source") != "auto":
-            continue
-        old = list(entry.get("upstream_mcps") or [])
-        new = _derive_auto_upstreams(role, project, cfg)
-        if set(old) == set(new):
-            continue
-        entry["upstream_mcps"] = new
-        role_mcp.save_role_mcps(workspace_path, role_entries)
-        _role_mcp_start(container_name, project, cfg, role)
-        added_up = sorted(set(new) - set(old))
-        removed_up = sorted(set(old) - set(new))
-        diff = []
-        if added_up:
-            diff.append("+" + ",".join(added_up))
-        if removed_up:
-            diff.append("-" + ",".join(removed_up))
-        role_changes.append(f"restarted worker {role!r} ({' '.join(diff)})")
-
-    if not allow_changed and not role_changes:
-        print(f"(project {project!r} already in sync with the registry)")
-        return
-    if role_changes:
-        # mcp-proxy already routes by role-mcp name; restart doesn't
-        # change the route table, but reload is cheap and re-affirms.
-        _supervisor_mcp_reload(container_name)
-        for line in role_changes:
-            print(line)
-
-
 def cmd_project_role_mcp_enable(args: argparse.Namespace) -> None:
-    """Three-state upstream semantics:
-      --upstream <csv>  → explicit list (survives sync)
-      --upstream ""     → explicit empty (survives sync; daemon comes up
-                          with no DB MCPs)
-      --auto            → re-derive from registry × allow intersection,
-                          mark as ``upstream_source: auto``
-      (no flag)         → first enable: auto-derive; re-enable: preserve
-                          existing source + upstreams (idempotent re-run,
-                          no silent flips)
-    --upstream and --auto are mutually exclusive (argparse-enforced)."""
     cfg = load_config()
     _require_project(args.project)
-    raw_upstream = getattr(args, "upstream", None)
-    force_auto = bool(getattr(args, "auto", False))
-    if raw_upstream is not None:
-        upstreams: list[str] | None = _parse_csv_list(raw_upstream)
-    else:
-        upstreams = None
     memory = getattr(args, "memory", None)
     mcc_raw = getattr(args, "max_concurrent_calls", None)
     max_concurrent_calls = int(mcc_raw) if mcc_raw is not None else None
-    _role_mcp_enable(args.project, cfg, args.role, upstreams,
-                     force_auto=force_auto,
+    _role_mcp_enable(args.project, cfg, args.role,
                      memory=memory,
                      max_concurrent_calls=max_concurrent_calls)
 
@@ -2259,7 +1796,7 @@ def cmd_project_worker_stop(args: argparse.Namespace) -> None:
 
 def cmd_project_worker_start(args: argparse.Namespace) -> None:
     """Restart a parked worker service: respawn the container against its
-    preserved role-mcps.json entry (same upstreams, IP, caps, memory) and
+    preserved role-mcps.json entry (same IP, caps, memory) and
     clear the `stopped` flag. Idempotent on an already-running worker."""
     cfg = load_config()
     supervisor = _require_project(args.project)
@@ -2284,7 +1821,7 @@ def cmd_project_worker_start(args: argparse.Namespace) -> None:
 
 def cmd_project_worker_list(args: argparse.Namespace) -> None:
     """Comprehensive worker listing: the enable-able **services** (role-MCPs,
-    with upstreams + state) AND the spawned **analysis instances** (ephemeral
+    with their state) AND the spawned **analysis instances** (ephemeral
     task containers, any state — running / exited / dead). Reads service config
     from the project's host bind-mount so it renders even with the supervisor
     **down**; enriches with live `docker ps -a` state when it's up. The two
@@ -2338,10 +1875,9 @@ def cmd_project_worker_list(args: argparse.Namespace) -> None:
     if services:
         rows = []
         for role, e in sorted(services.items()):
-            upstreams = ",".join(e.get("upstream_mcps", []) or []) or "-"
             rows.append((role, e.get("ip", "?"), str(e.get("port", "?")),
-                         svc_state(role), upstreams))
-        headers = ("NAME", "IP", "PORT", "STATE", "UPSTREAMS")
+                         svc_state(role)))
+        headers = ("NAME", "IP", "PORT", "STATE")
         cols = list(zip(*([headers] + rows)))
         widths = [max(len(str(v)) for v in col) for col in cols]
         fmt = "  ".join(f"{{:<{w}}}" for w in widths)
@@ -2426,9 +1962,6 @@ def cmd_project_role_mcp_status(args: argparse.Namespace) -> None:
     print(f"ip:          {entry.get('ip')}")
     print(f"port:        {entry.get('port')}")
     print(f"image:       {entry.get('image')}")
-    upstreams = entry.get("upstream_mcps") or []
-    print(f"upstreams:   {', '.join(upstreams) or '(none)'}")
-    print(f"  source:    {entry.get('upstream_source', 'explicit (legacy)')}")
     print(f"watermarks:  {json.dumps(state['watermarks'], sort_keys=True)}")
     print(f"calls:       {json.dumps(state['calls_by_caller'], sort_keys=True)}")
     print(f"publish_dir: {state['publish_dir']}"
@@ -2972,6 +2505,9 @@ def cmd_services_restore(args: argparse.Namespace) -> None:
         print()
         die("aborted; nothing was changed")
     print(f"restored {', '.join(res.services)} from the backup taken {res.created_at}")
+    if res.left_out:
+        print(f"left out: {', '.join(res.left_out)}; a server on it that is still "
+              "needed is added again in Services → MCP")
     if res.safety_backup:
         print(f"what was here before is kept at {res.safety_backup}")
 
@@ -3491,15 +3027,6 @@ def build_parser() -> argparse.ArgumentParser:
                         f"({','.join(sorted(role_mcp.ROLE_IMAGES))}). Worker "
                         f"tokens sugar for `project worker enable`; anything "
                         f"else is treated as a service id.")
-    c.add_argument("--role-mcp-upstream", metavar="ROLE=CSV",
-                   action="append",
-                   help="repeatable: pin an explicit upstream list for a "
-                        "role-mcp activated via `--enable <role>` "
-                        "(e.g. `--role-mcp-upstream wrangler=postgres-mcp"
-                        ",mongo-mcp`). Without this flag, the role-mcp "
-                        "auto-derives upstreams from the registry × allow "
-                        "intersection. Empty CSV (e.g. `wrangler=`) means "
-                        "explicit no-upstreams.")
     c.add_argument("--disable", metavar="IDS", action="append",
                    help="comma-separated tokens (the flag may also be "
                         "repeated) to disable for this project, "
@@ -3510,13 +3037,6 @@ def build_parser() -> argparse.ArgumentParser:
     # Agent model/effort per container type. Unset = the type's default from
     # models/defaults.json ⊕ ~/.research-sandbox/model-defaults.json.
     _add_model_flags(c, unset_note="unset = the type's configured default")
-    c.add_argument("--mcp", metavar="NAMES", default="all-enabled",
-                   help="MCPs to auto-allow at create time: 'all-enabled' "
-                        "(default — every currently-enabled MCP), 'none', or a "
-                        "comma-separated list of registry names. Per-MCP failures "
-                        "(disabled, container not running, host unreachable) print "
-                        "a warning and skip; the project still comes up. Add or "
-                        "remove later with `research project mcp allow|deny|sync`.")
     # Light-path harness — runs on the docker substrate AND on a sandbox-dind
     # supervisor (create() calls it from both branches). These override the
     # selected workflow's manifest presets. The PAT is NOT a flag (a
@@ -3770,11 +3290,6 @@ def build_parser() -> argparse.ArgumentParser:
                         f"name against services ({','.join(KNOWN_SERVICES)}) "
                         f"and workers ({','.join(sorted(role_mcp.ROLE_IMAGES))}). "
                         f"Anything else is treated as a service id.")
-    u.add_argument("--role-mcp-upstream", metavar="ROLE=CSV",
-                   action="append",
-                   help="repeatable: pin an explicit upstream list for a "
-                        "worker activated via `--enable <role>` "
-                        "(see `project create --help` for full semantics).")
     u.add_argument("--disable", metavar="IDS", action="append",
                    help="comma-separated service ids (the flag may also be "
                         "repeated) to disable "
@@ -3947,37 +3462,6 @@ def build_parser() -> argparse.ArgumentParser:
     sh.add_argument("name")
     sh.set_defaults(func=cmd_project_ssh)
 
-    pm = proj_sub.add_parser("mcp",
-                             help="per-project MCP allowlist (list / allow / deny / sync)")
-    pm_sub = pm.add_subparsers(dest="mcp_action", required=True)
-
-    pml = pm_sub.add_parser("list",
-                            help="show every MCP allowed for the project, "
-                                 "with kind / enabled / running / reachable / description")
-    pml.add_argument("project")
-    pml.add_argument("--json", action="store_true")
-    pml.set_defaults(func=cmd_project_mcp_list)
-
-    pma = pm_sub.add_parser("allow",
-                            help="grant the project access to one or more registered MCPs "
-                                 "(per-MCP failures warn + skip; supervisor reload runs once)")
-    pma.add_argument("project")
-    pma.add_argument("mcp", nargs="+")
-    pma.set_defaults(func=cmd_project_mcp_allow)
-
-    pmd = pm_sub.add_parser("deny",
-                            help="revoke the project's access to one or more allowed MCPs")
-    pmd.add_argument("project")
-    pmd.add_argument("mcp", nargs="+")
-    pmd.set_defaults(func=cmd_project_mcp_deny)
-
-    pms = pm_sub.add_parser("sync",
-                            help="reconcile the project's allowlist against the registry: "
-                                 "add every newly-enabled MCP, remove any that are no longer "
-                                 "enabled or have been deregistered")
-    pms.add_argument("project")
-    pms.set_defaults(func=cmd_project_mcp_sync)
-
     # ----- Role-MCP lifecycle (B.0) --------------------------------------
     rm = proj_sub.add_parser(
         "worker",
@@ -3995,22 +3479,6 @@ def build_parser() -> argparse.ArgumentParser:
     rme.add_argument("role",
                      help="worker service name (e.g. echo-mcp, wrangler, "
                           "websearcher) — see `research worker list`.")
-    rme_src = rme.add_mutually_exclusive_group()
-    rme_src.add_argument("--upstream",
-                         help="comma-separated upstream MCP names the role-"
-                              "worker's spawned `claude -p` will see (must "
-                              "already be allowed via `project mcp allow`). "
-                              "Pins the entry as `upstream_source=explicit` "
-                              "so `project mcp sync` leaves it alone. Pass "
-                              "an empty string ('') for an explicit no-"
-                              "upstreams entry.")
-    rme_src.add_argument("--auto", action="store_true",
-                         help="(re-)derive the upstream set from the "
-                              "registry × allow intersection (MCPs with "
-                              "matching `roles`) and mark the entry as "
-                              "`upstream_source=auto` so `project mcp sync` "
-                              "keeps it current. Use this to flip a pinned "
-                              "entry back to auto-derive.")
     rme.add_argument("--memory",
                      help="per-worker-service container memory cap (docker syntax, "
                           "e.g. 4g). Persists in role-mcps.json and survives "
@@ -4052,15 +3520,14 @@ def build_parser() -> argparse.ArgumentParser:
     rmstart = rm_sub.add_parser(
         "start",
         help="restart a PARKED worker service (see `worker stop`). Respawns "
-             "the container against its preserved entry (same upstreams, IP, "
+             "the container against its preserved entry (same IP, "
              "caps) and clears the parked flag.")
     rmstart.add_argument("project")
     rmstart.add_argument("role")
     rmstart.set_defaults(func=cmd_project_worker_start)
 
     rml = rm_sub.add_parser("list",
-                            help="show worker services (running state + "
-                                 "upstreams) AND, with --instances would be "
+                            help="show worker services (running state) AND, with --instances would be "
                                  "implicit, the spawned analysis containers "
                                  "in every state; works supervisor up or down")
     rml.add_argument("project")
@@ -4076,105 +3543,9 @@ def build_parser() -> argparse.ArgumentParser:
     rms.add_argument("--json", action="store_true")
     rms.set_defaults(func=cmd_project_role_mcp_status)
 
-    # ----- MCP registry (Stage 2.1) -------------------------------------
-    mcp = sub.add_parser("mcp", help="MCP registry operations")
+    # ----- MCP servers (the Services → MCP tab's list) --------------------
+    mcp = sub.add_parser("mcp", help="MCP servers: the shared gateway's list and its wiring")
     mcp_sub = mcp.add_subparsers(dest="subcommand", required=True)
-
-    a = mcp_sub.add_parser("add", help="register an MCP in the host registry")
-    a.add_argument("name")
-    a.add_argument("--kind", choices=("external", "shared"), required=True)
-    a.add_argument("--transport", choices=("http", "sse"), default="http")
-    a.add_argument("--host", metavar="HOST:PORT",
-                   help="(external) HOST:PORT the supervisor reaches the MCP at "
-                        "(use host.docker.internal:<port> for a service on the docker host)")
-    a.add_argument("--header", action="append", default=[],
-                   metavar="K=V",
-                   help="(external) HTTP header to inject (repeatable)")
-    a.add_argument("--image",
-                   help="(shared) docker image of the MCP server")
-    a.add_argument("--port", type=int,
-                   help="(shared) port the MCP listens on inside its container")
-    a.add_argument("--env", action="append", default=[],
-                   metavar="K=V",
-                   help="(shared) env var passed to the MCP container (repeatable)")
-    a.add_argument("--path", default=mcp_registry.DEFAULT_PATH,
-                   help=f"upstream URL path the MCP listens on "
-                        f"(default {mcp_registry.DEFAULT_PATH!r}, the SDK convention)")
-    a.add_argument("--description",
-                   help="PI-authored project-level intent for what this MCP "
-                        "gives access to (e.g. 'parsed event aggregates'); "
-                        "propagates into per-project allowlists and into each "
-                        "worker's CLAUDE.md when granted")
-    a.add_argument("--roles", metavar="CSV",
-                   help=f"comma-separated role-MCP affinities — declares "
-                        f"that this MCP serves the named role-MCP(s) as an "
-                        f"upstream. Used by `--enable <role>` (sugar for "
-                        f"`project worker enable`) and `project mcp sync` "
-                        f"to auto-wire the per-project upstream set. Known "
-                        f"roles: "
-                        f"{','.join(sorted(role_mcp.ROLE_IMAGES)) or '(none)'}")
-    a.set_defaults(func=cmd_mcp_add)
-
-    md_d = mcp_sub.add_parser("describe",
-                              help="set or clear an MCP's description")
-    md_d.add_argument("name")
-    g = md_d.add_mutually_exclusive_group(required=True)
-    g.add_argument("text", nargs="?", help="new description text")
-    g.add_argument("--clear", action="store_true",
-                   help="remove the existing description")
-    md_d.set_defaults(func=cmd_mcp_describe)
-
-    sr = mcp_sub.add_parser("set-workers",
-                            help="replace an MCP's worker affinities — which "
-                                 "worker services auto-wire this MCP as an "
-                                 "upstream (comma-separated; empty CSV clears)")
-    sr.add_argument("name")
-    sr.add_argument("csv", help="comma-separated worker service names, or "
-                                "empty string to clear")
-    sr.set_defaults(func=cmd_mcp_set_roles)
-
-    ml = mcp_sub.add_parser("list", help="list registered MCPs")
-    ml.add_argument("--json", action="store_true")
-    ml.set_defaults(func=cmd_mcp_list)
-
-    mr = mcp_sub.add_parser("remove", help="remove MCP from registry (and stop its container)")
-    mr.add_argument("name")
-    mr.add_argument("--force", action="store_true",
-                    help="remove even if projects currently allow it (Stage 2.2 state)")
-    mr.set_defaults(func=cmd_mcp_remove)
-
-    me = mcp_sub.add_parser("enable",
-                            help="mark an MCP as enabled (required for `project mcp allow`; "
-                                 "shared MCPs auto-start on `research start`)")
-    me.add_argument("name")
-    me.set_defaults(func=cmd_mcp_enable)
-
-    md = mcp_sub.add_parser("disable",
-                            help="clear the enabled flag, deny from every project that "
-                                 "currently allows it (a failed deny is named in a "
-                                 "warning), and (if shared and running) stop "
-                                 "the container")
-    md.add_argument("name")
-    md.add_argument("--keep-projects", action="store_true",
-                    help="leave per-project allowlists untouched; project workers "
-                         "keep the stale wiring until you `project mcp deny` or "
-                         "`project mcp sync` them yourself")
-    md.set_defaults(func=cmd_mcp_disable)
-
-    msp = mcp_sub.add_parser("start", help="(shared) start MCP containers (defaults to all enabled)")
-    msp.add_argument("name", nargs="?",
-                     help="MCP name; omit to start every enabled shared MCP")
-    msp.set_defaults(func=cmd_mcp_start)
-
-    mst = mcp_sub.add_parser("stop", help="(shared) stop MCP containers (defaults to all running)")
-    mst.add_argument("name", nargs="?",
-                     help="MCP name; omit to stop every running shared MCP")
-    mst.set_defaults(func=cmd_mcp_stop)
-
-    mts = mcp_sub.add_parser("test", help="probe reachability of MCPs (defaults to every registered MCP)")
-    mts.add_argument("name", nargs="?",
-                     help="MCP name; omit to test every registered MCP")
-    mts.set_defaults(func=cmd_mcp_test)
 
     # ----- the MCP gateway's server list ---------------------------------
     msv = mcp_sub.add_parser(

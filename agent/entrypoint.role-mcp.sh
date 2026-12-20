@@ -4,8 +4,7 @@
 # Expected mounts (set up by the host's `research project worker enable`):
 #   /workspace                    — per-role RW state (jobs/, memories/, global.md, .calls/)
 #   /etc/orchestrator             — RO snapshot of the supervisor's .orchestrator/
-#                                   (we read mcp-allow.json + role-mcps.json from here;
-#                                    parent-dir bind-mount so atomic-rename writes by
+#                                   (parent-dir bind-mount so atomic-rename writes by
 #                                    the host stay visible)
 #
 # Expected environment:
@@ -25,8 +24,8 @@
 #   1. Restore home skel (volume hides image contents).
 #   2. Stage creds from the supervisor's stash mount.
 #   3. Render /etc/role-mcp/spawn-mcp.json from the gateway's servers (above)
-#      plus role-mcps.json ∩ mcp-allow.json (a name in both lists is the
-#      gateway's) — the .mcp.json passed to every spawned `claude -p`.
+#      plus the image-baked stdio servers — the .mcp.json passed to every
+#      spawned `claude -p`.
 #   4. Render /workspace/.tools-inventory.md from the same sources
 #      (human-readable inventory the role-worker reads at call start to
 #      know what tools it has + each one's description).
@@ -89,11 +88,9 @@ fi
 #                                   reads at call start to learn what tools
 #                                   this project gives it + each one's
 #                                   description
-# The gateway's servers come from RS_MCP_GATEWAY_* (see the header). The
-# older list lives in /etc/orchestrator/role-mcps.json under this role's
-# entry; URL/headers/description per upstream live in
-# /etc/orchestrator/mcp-allow.json. The two outputs are derived from the
-# same data so they cannot drift.
+# The gateway's servers come from RS_MCP_GATEWAY_* (see the header), the
+# image-baked ones from /opt/role-mcp/role/extra-mcps.json. The two outputs
+# are derived from the same data so they cannot drift.
 #
 # No server from either source => spawn-mcp.json is "{}" (spawn.sh's
 # empty-config skip), and the inventory writes a configuration-problem note
@@ -106,7 +103,6 @@ import sys
 from pathlib import Path
 
 role = os.environ["RS_ROLE_NAME"]
-orch = Path("/etc/orchestrator")
 spawn_cfg_path = Path("/etc/role-mcp/spawn-mcp.json")
 inventory_path = Path("/workspace/.tools-inventory.md")
 spawn_cfg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -171,32 +167,6 @@ def query_image_baked_tools(command, cmd_args, timeout=5):
     return None, f"no tools/list result (stderr tail: {stderr_tail!r})"
 
 
-role_mcps_path = orch / "role-mcps.json"
-allow_path = orch / "mcp-allow.json"
-
-upstream_names: list[str] = []
-if role_mcps_path.is_file():
-    try:
-        data = json.loads(role_mcps_path.read_text())
-        entry = data.get(role) if isinstance(data, dict) else None
-        if isinstance(entry, dict):
-            up = entry.get("upstream_mcps") or []
-            if isinstance(up, list):
-                upstream_names = [n for n in up if isinstance(n, str)]
-    except json.JSONDecodeError:
-        pass
-
-allow_by_name: dict[str, dict] = {}
-if allow_path.is_file():
-    try:
-        rows = json.loads(allow_path.read_text())
-        if isinstance(rows, list):
-            for e in rows:
-                if isinstance(e, dict) and isinstance(e.get("name"), str):
-                    allow_by_name[e["name"]] = e
-    except json.JSONDecodeError:
-        pass
-
 cfg: dict = {"mcpServers": {}}
 
 # The servers ticked for the project's analysis workers under Services → MCP,
@@ -223,40 +193,13 @@ for name, desc in sorted(gateway_servers.items()):
     gateway_inventory_rows.append(
         (name, desc if isinstance(desc, str) and desc else "(no description)"))
 
-# Every spawned claude -p reaches its proxy-routed upstreams through
-# mcp-proxy:8888, the same path workers use. The /<name>/ prefix is the
-# proxy's routing key; the proxy strips it and forwards. A name the gateway
-# already serves is left out here: the Services → MCP server wins.
-proxy_inventory_rows: list[tuple[str, str, str]] = []  # (name, path, description)
-for name in upstream_names:
-    if name in cfg["mcpServers"]:
-        continue
-    e = allow_by_name.get(name)
-    if not e:
-        # Validation should prevent this at enable time; tolerate at boot
-        # by skipping the entry so the daemon still comes up. Surface the
-        # missing-allow in the inventory so the role-worker can flag it.
-        proxy_inventory_rows.append(
-            (name, "(?)", "(NOT in mcp-allow.json — operator must allow it)")
-        )
-        continue
-    path = e.get("path") or "/mcp"
-    url = f"http://mcp-proxy:8888/{name}{path}"
-    server: dict = {"type": "http", "url": url}
-    headers = e.get("headers")
-    if isinstance(headers, dict) and headers:
-        server["headers"] = headers
-    cfg["mcpServers"][name] = server
-    desc = e.get("description") or "(no description — ask operator to set one)"
-    proxy_inventory_rows.append((name, path, desc))
-
 # --- Image-baked extras (substrate B.1-substrate SB1 + SB2) ----------------
 # /opt/role-mcp/role/extra-mcps.json declares per-role stdio MCPs bundled
 # with the image (e.g. Playwright in B.1's websearcher). Merged into
 # spawn-mcp.json so each spawned claude sees them through the same
-# --mcp-config path as proxy upstreams. Collisions with proxy-routed
-# names are hard-failures — an operator can't silently shadow an image-
-# baked tool with a proxy one. Tool names rendered into the inventory
+# --mcp-config path as the gateway's servers. Collisions with a gateway
+# server's name are hard-failures — an operator can't silently shadow an
+# image-baked tool with a Services → MCP one. Tool names rendered into the inventory
 # come from a live tools/list query (NOT a static template), so they
 # stay current across pre-1.0 MCP server renames.
 extras_path = Path("/opt/role-mcp/role/extra-mcps.json")
@@ -280,10 +223,10 @@ if extras_path.is_file():
     collisions = sorted(n for n in extras_servers if n in cfg["mcpServers"])
     if collisions:
         names_csv = ", ".join(repr(n) for n in collisions)
-        print(f"role-mcp[{role}]: image-baked / proxy-routed name collision: "
-              f"{names_csv} is both image-baked AND proxy-routed; refusing "
-              f"to start. Rename or remove the operator-registered MCP, "
-              f"then re-enable the role-MCP.",
+        print(f"role-mcp[{role}]: image-baked / Services → MCP name collision: "
+              f"{names_csv} is both image-baked AND a Services → MCP server; "
+              f"refusing to start. Rename that server or untick it for the "
+              f"project's analysis workers.",
               file=sys.stderr)
         sys.exit(1)
 
@@ -325,11 +268,10 @@ lines: list[str] = [
     f"# Tools available to {role} in this project",
     "",
     "Rendered at container start by entrypoint.role-mcp.sh from the servers",
-    "ticked for the project's analysis workers under Services → MCP, the",
-    "project's mcp-allow.json and (if present) /opt/role-mcp/role/extra-mcps.json.",
-    "Services → MCP servers reach via RS's MCP gateway; proxy-routed upstreams",
-    "via the supervisor's mcp-proxy; image-baked stdio MCPs are launched",
-    "directly by each spawned claude session.",
+    "ticked for the project's analysis workers under Services → MCP and (if",
+    "present) /opt/role-mcp/role/extra-mcps.json. Services → MCP servers reach",
+    "via RS's MCP gateway; image-baked stdio MCPs are launched directly by",
+    "each spawned claude session.",
     "",
 ]
 
@@ -338,8 +280,7 @@ if gateway_inventory_rows:
         "## Services → MCP servers",
         "",
         "Reached through RS's MCP gateway — your MCP config wires this",
-        "automatically; call by tool name like any MCP. A name here wins",
-        "over the same name in the project allowlist.",
+        "automatically; call by tool name like any MCP.",
         "",
         "| Name | Description |",
         "|---|---|",
@@ -349,47 +290,14 @@ if gateway_inventory_rows:
         lines.append(f"| `{name}` | {safe_desc} |")
     lines.append("")
 
-proxy_header = "## Proxy-routed upstreams"
-if not proxy_inventory_rows:
-    proxy_header += " (none allowlisted)"
-lines += [proxy_header, ""]
-
-if not proxy_inventory_rows:
+if not gateway_inventory_rows and not image_baked_inventory:
     lines += [
-        "No upstream MCPs allowlisted for this role in this project.",
+        "No MCP server is available to you at all. Surface this as a",
+        "configuration problem in your per-call log (`outcome: needs_human`),",
+        "naming the operator action required: tick the servers this role",
+        "needs for the project's analysis workers under Services → MCP.",
         "",
     ]
-    if not image_baked_inventory and not gateway_inventory_rows:
-        lines += [
-            "No MCP server is available to you at all. Surface this as a",
-            "configuration problem in your per-call log (`outcome: needs_human`),",
-            "naming the operator action required: tick the servers this role",
-            "needs for the project's analysis workers under Services → MCP.",
-            "",
-        ]
-    elif gateway_inventory_rows:
-        lines += [
-            "This is normal when your servers are the Services → MCP ones above.",
-            "",
-        ]
-    else:
-        lines += [
-            "This may be normal — if this role's primary tools are image-",
-            "baked (see below), the absence of proxy upstreams is expected.",
-            "",
-        ]
-else:
-    lines += [
-        "Reach each tool via `http://mcp-proxy:8888/<name>/...` — your MCP",
-        "config wires this automatically; call by tool name like any MCP.",
-        "",
-        "| Name | Path | Description |",
-        "|---|---|---|",
-    ]
-    for name, path, desc in proxy_inventory_rows:
-        safe_desc = desc.replace("|", "\\|").replace("\n", " ").strip()
-        lines.append(f"| `{name}` | `{path}` | {safe_desc} |")
-    lines.append("")
 
 if image_baked_inventory:
     lines += [

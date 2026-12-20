@@ -16,7 +16,7 @@ Edits to anything in `cli/`, `container/`, or `agent/` require an image rebuild.
 | `container/analysis/*` | supervisor (stages worker template) | destroy + create |
 | `agent/Dockerfile.supervisor` | supervisor | destroy + create |
 | `agent/Dockerfile.analysis-base` | analysis-base | re-`project create` (worker image is staged into inner daemon at create time) |
-| `agent/Dockerfile.mcp-proxy` | mcp-proxy | destroy + create |
+| `agent/Dockerfile.mcp-proxy` | mcp-proxy (research projects only) | destroy + create |
 | `agent/entrypoint.supervisor.sh` | supervisor | destroy + create |
 | `agent/entrypoint.worker.sh` | analysis-base | re-`project create` |
 

@@ -26,9 +26,8 @@ READY_MARKER="/run/rs-router-ready"
 # keep the two in lockstep. The inner guard (container/supervisor/
 # inner-guard.sh) drops the same ranges for a project's inner containers: the
 # private ones for the neighbours a box reaches without crossing this router,
-# and 100.64.0.0/10 because a granted MCP server's allow (mcp-allow.sh) covers
-# the project's whole range, so this router would let a box reach that server
-# without the project's MCP proxy.
+# and 100.64.0.0/10 so that a named allow on a project's range (mcp-allow.sh)
+# never lets one of its inner containers reach a tailnet address.
 PRIVATE_RANGES="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
 
 rulefile_for() {  # <subnet> -> path of its record

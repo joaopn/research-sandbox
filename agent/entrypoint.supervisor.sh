@@ -267,17 +267,17 @@ fi
 
 # --- MCP proxy: rs-inner bridge + proxy container in the inner dockerd ----
 # Workers spawned by `rs-worker spawn --mcps ...` join rs-inner and resolve
-# the proxy by DNS as `mcp-proxy:8888`. mcp-reload is idempotent: it renders
-# config, ensures rs-inner exists, and either SIGHUPs a running proxy or
-# spawns one. Same script `research project mcp allow` invokes via
-# `docker exec` after a per-project allowlist mutation.
-/usr/local/lib/rs/mcp-reload || echo "WARNING: mcp-reload (or the inner guard it re-runs) failed at boot" >&2
+# the proxy by DNS as `mcp-proxy:8888`, which routes to the project's worker
+# services. mcp-reload is idempotent: it renders config, ensures rs-inner
+# exists, and either SIGHUPs a running proxy or spawns one. The host runs the
+# same script after a worker service is enabled or disabled.
+/usr/local/lib/rs/mcp-reload || echo "WARNING: mcp-reload failed at boot" >&2
 
 # --- Inner-bridge guard (always on) ---------------------------------------
 # Boxes, workers and role services must not reach the project container, the
 # host at the bridge gateway, the registry or any other on-bridge neighbour;
-# they keep the internet, gitea's HTTP port and the proxy's registered
-# upstreams. Re-run by mcp-reload and by the host after dev wiring.
+# they keep the internet, gitea's HTTP port and the shared MCP gateway.
+# Re-run by the host after dev wiring.
 /usr/local/lib/rs/rs-inner-guard || \
     echo "WARNING: inner guard failed to apply" >&2
 

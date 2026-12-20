@@ -5,7 +5,7 @@
 # An isolated box for running un-vetted code / scoped agent work. Deliberately
 # clean: NO artifact-contract (no published/ or internal/ dirs, no manifest verb,
 # no Stop-hook gate), NO credentials. The PI drives the box from the webui tab /
-# `project attach`. The proxy MCP source (.mcp-proxy.json) is pre-staged into
+# `project attach`. The stable MCP source (.mcp-proxy.json, empty) is pre-staged into
 # /workspace and the box's skills into the read-only /opt/rs-box-skills by the
 # project's `rs-sandbox` BEFORE boot (RS's instructions go into the home once
 # the box runs); this entrypoint deploys the agent/editor, copies the skills into
@@ -271,12 +271,13 @@ fi
 # --- Render /workspace/.mcp.json from three sources (STAGE_BOX_EXT_UX) -----
 # Regenerated WHOLESALE every boot — idempotent across reboots (NOT a blind
 # append into an already-merged file, which would re-collide on the second boot).
-#   source-1 = /workspace/.mcp-proxy.json  — proxy MCP servers the host wrote at
-#              create/restart from the project allowlist (may be absent/empty).
+#   source-1 = /workspace/.mcp-proxy.json  — the stable source the host writes
+#              at create/restart, empty (a box's Services → MCP servers live in
+#              its agents' own user lists).
 #   source-2 = /opt/sandbox-box/extra-mcps.json — image-baked stdio MCPs (the
 #              browser box's Playwright); base boxes don't carry the file.
-# A name collision between the two is a hard error (refuse to start) so a project
-# MCP cannot silently shadow the baked browser tooling.
+# A name collision between the two is a hard error (refuse to start) so no other
+# server can silently shadow the baked browser tooling.
 # In a box that deploys pi (RS_PI_AGENT_DIR, set after the dist deploy above),
 # pi reads the SAME servers from its HOME MCP settings (<agent dir>/mcp.json,
 # read in every folder, no trust needed): RS merges its entries there by name,

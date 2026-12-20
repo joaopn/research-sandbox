@@ -10,8 +10,10 @@ paths and RS_PI_AGENT_DIR (set when pi's launcher is present); idempotent
 (regenerates everything from its sources every run). Runs as the box user.
 
 Regenerated WHOLESALE every run from three sources:
-  source-1 = /workspace/.mcp-proxy.json  — proxy MCP servers the host wrote at
-             create/restart from the project allowlist (may be absent/empty).
+  source-1 = /workspace/.mcp-proxy.json  — the stable source the host writes at
+             create/restart; RS writes it empty (a box's Services → MCP
+             servers live in its agents' own user lists), so a server an
+             older RS put there leaves at the box's next start.
   source-2 = /opt/sandbox-box/extra-mcps.json — image-baked stdio MCPs (the
              browser box's Playwright, restricted: started through the
              environment-clearing wrapper); base boxes don't carry the file.
@@ -21,8 +23,8 @@ Regenerated WHOLESALE every run from three sources:
              declaration without the wrapper; with the env but without that
              file (impossible through rs-sandbox) the box stays restricted.
   source-3 = /workspace/.mcp-preset.json — preset-declared stdio MCPs.
-A name collision is a hard error (exit 1: the boot refuses to start) so a
-project MCP cannot silently shadow the baked browser tooling.
+A name collision is a hard error (exit 1: the boot refuses to start) so no
+other server can silently shadow the baked browser tooling.
 
 In a box that deploys pi (RS_PI_AGENT_DIR set), pi reads the same servers from
 its home MCP settings, <agent dir>/mcp.json (read in every folder, no trust
@@ -73,7 +75,7 @@ inv_path = Path("/workspace/.tools-inventory.md")
 
 servers: dict = {}
 
-# Source 1: proxy MCPs (host-resolved, may be absent/empty).
+# Source 1: the host-written stable source (empty from RS; may be absent).
 try:
     data = json.loads(proxy_path.read_text())
     s = data.get("mcpServers") if isinstance(data, dict) else None
@@ -98,9 +100,9 @@ if extras_path.is_file():
         sys.exit(1)
     collisions = sorted(n for n in es if n in servers)
     if collisions:
-        print(f"sandbox-box: image-baked / project MCP name collision: "
+        print(f"sandbox-box: image-baked / .mcp-proxy.json name collision: "
               f"{', '.join(map(repr, collisions))}; refusing to start. "
-              f"Rename or drop the colliding project MCP.", file=sys.stderr)
+              f"Drop the colliding entry of /workspace/.mcp-proxy.json.", file=sys.stderr)
         sys.exit(1)
     for n, cfg in es.items():
         if isinstance(cfg, dict):
@@ -131,7 +133,7 @@ if preset_path.is_file():
         sys.exit(1)
     collisions = sorted(n for n in ps if n in servers)
     if collisions:
-        print(f"sandbox-box: preset / baked-or-project MCP name collision: "
+        print(f"sandbox-box: preset / baked-or-.mcp-proxy.json name collision: "
               f"{', '.join(map(repr, collisions))}; refusing to start. "
               f"Rename the preset's server or drop the colliding source.",
               file=sys.stderr)
@@ -499,7 +501,7 @@ if servers:
     write_atomic(
         inv_path,
         f"# Tools wired into this box\n\n"
-        f"Rendered at boot from .mcp-proxy.json (project MCPs) + image-baked + preset tools.\n"
+        f"Rendered at boot from the image-baked and preset tools.\n"
         f"claude auto-discovers /workspace/.mcp.json"
         + (f"; pi reads the same servers from its own MCP settings in its home "
            f"folder (`mcp.json` in pi's agent folder), where RS's entries carry "

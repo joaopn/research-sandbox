@@ -23,7 +23,7 @@ its own use.
 - **Zotero API key** — create one at zotero.org/settings/keys.
 - **Zotero library ID** — your userID, shown on the same page.
 
-Add **MCP tools** if the work needs other project MCP servers. Boots
+Add **MCP tools** if the work needs other servers from Services → MCP. Boots
 credential-free: sign the agent in inside (`claude` then `/login`, or `pi` then
 `/login`). Outputs live in `/workspace`; egress follows the project's router
 policy.

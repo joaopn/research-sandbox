@@ -25,5 +25,5 @@ of its own beyond a short pointer note.
   `/login`, or `pi` then `/login`).
 - **Editor** — on (code-server), pre-checked under Settings.
 
-Add **MCP tools** if the work needs project MCP servers. Set up the project as its
+Add **MCP tools** if the work needs servers from Services → MCP. Set up the project as its
 README describes (install dependencies, etc.) once you're in.

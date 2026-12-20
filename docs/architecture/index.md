@@ -42,7 +42,7 @@ flowchart TD
 | ↳ [Lab workflow](Lab-workflow.md) | Built: the researcher's way of working with its work in one research record, kept by a service in the project and written through one command, read and steered in the Research tab |
 | ↳ [Collective workflow](Collective-workflow.md) | Planned: several researchers, a board, a meeting, budgets, on the lab type's record and Research tab |
 | [Boxes](Boxes.md) | Box types; what a box can see of its project |
-| [MCP servers](MCP-servers.md) | The shared gateway, its server list, wiring to agents and boxes; the older per-project registry |
+| [MCP servers](MCP-servers.md) | The shared gateway, its server list, wiring to agents, boxes and workers |
 | [Dev lane](Dev-lane.md) | Mirror, one fork per agent, pull requests, landing, collection |
 | ↳ [GitHub mirror](GitHub-mirror.md) | rs-sync: a fork's issues and merged PRs, the wiki and boards when asked, copied to GitHub by hand, reversibly |
 | ↳ [Container commands](Container-commands.md) | rs-wt, rs-land, rs-manifest, rs-board, rs-docs, /rs-mode, /rs-test, /rs-style, rs-fetch, rs-sync, rs-publish, image builds: where each is and how to use it |
@@ -76,7 +76,7 @@ Each page ends with its full list of design decisions and their costs; these are
 
 ### [Research workflow](Research-workflow.md)
 
-- Workers run in the project's own Docker; tools are named per worker, through one proxy.
+- Workers run in the project's own Docker; tools are named per worker.
 - Supervision is enforced by checks: an approved plan before every spawn, no report while a finished worker's log is unread, a shape check on every accepted result.
 - Logs are immutable and read from summary down to source.
 
@@ -164,6 +164,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 
 ### [MCP servers](MCP-servers.md)
 
+- One list of MCP servers (Services → MCP); a server reaches only what it is ticked for, and nothing is granted by itself.
 - MCP servers sit behind one shared gateway, not one proxy per project.
 - A server's secrets stay on the host: never in a project, never shown again.
 - The gateway forwards a call only for a wired consumer, from its own project network.
@@ -174,7 +175,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 
 - Egress is enforced outside the project, by one shared router.
 - Private, LAN and tailnet addresses are blocked in every egress mode.
-- Tools granted by host command are reached through one MCP proxy per project; the servers under Services → MCP, through the shared gateway.
+- MCP servers are reached through the shared gateway, never through a rule of the project's own; a research (legacy) project keeps an MCP proxy for its role services only.
 - RS never touches the host; host hardening is documented for the operator to apply.
 
 ### [Aldine](Aldine.md)

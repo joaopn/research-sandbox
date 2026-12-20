@@ -47,10 +47,11 @@ PROJECT_JSON = ORCH / "project.json"
 # STAGE_BOX_EXT_UX) so this in-supervisor CLI resolves presets offline; refreshed at
 # every box_add (Q1→live: operator-registered types usable on existing projects).
 BOX_CATALOG_JSON = ORCH / "box-catalog.json"
-# The per-project MCP allowlist (rscore.project_allowlist_path) — the supervisor's
-# own .orchestrator/, readable here (rs-sandbox runs in the supervisor). Source for
-# a box's proxy MCP wiring.
-MCP_ALLOW_JSON = ORCH / "mcp-allow.json"
+# The stable MCP source the box entrypoint merges into the box's .mcp.json at
+# every boot (with the image-baked and preset servers). RS no longer puts any
+# server in it: a box's servers are the Services → MCP ones ticked for it,
+# which live in the agents' own user lists.
+EMPTY_MCP_SOURCE = json.dumps({"mcpServers": {}}, indent=2, sort_keys=True) + "\n"
 
 INNER_NETWORK = "rs-inner"
 # Management supervisor stages the dist here at create; RO copy-source the box's
@@ -372,8 +373,7 @@ KIND = "sandbox"
 
 # --- dev-lane constants (STAGE_DEV_GITEA) ------------------------------------
 # A dev box runs on its OWN bridge (one /24 per box — "agent + nothing else":
-# no L2 adjacency between agents, and no path to mcp-proxy on rs-inner, which is
-# why --mcps is rejected for dev boxes). The subnets are explicitly PINNED: the
+# no L2 adjacency between agents). The subnets are explicitly PINNED: the
 # inner daemon's default pools start at 172.17/16 and the OUTER per-project
 # bridge draws from the host daemon's same 172.16/12 default pools — an unpinned
 # dev bridge can land on the outer subnet, and its connected route would then
@@ -421,11 +421,11 @@ CHEATSHEET = """\
 rs-sandbox — isolated boxes for running un-vetted code
 
   rs-sandbox create [name] [--preset TYPE] [--agent claude|none] [--editor]
-                           [--fetch] [--mcps a,b] [--repo URL --ref REF --setup CMD]
+                           [--fetch] [--repo URL --ref REF --setup CMD]
                               spin a box (auto-named box-N). --preset picks the box
                               type (empty, dev, websearcher, data-wrangler, byo, or
                               an operator-registered type); the agent defaults per
-                              preset; --mcps wires project MCPs (forces the agent on);
+                              preset;
                               --repo/--ref/--setup seed a byo box from a repo. A dev
                               box takes --repo <name> (an attached gitea repo) and
                               boots with the fork cloned + hardened.
@@ -1017,39 +1017,6 @@ def _parse_csv(s: str | None) -> list[str]:
     return [t.strip() for t in (s or "").split(",") if t.strip()]
 
 
-def _build_proxy_mcps(mcps: list[str], *, strict: bool) -> dict:
-    """{name: server-cfg} proxy entries for the selected MCPs, resolved against
-    the supervisor's mcp-allow.json — source-1 for the box's .mcp.json. ``strict``
-    (create): die on an MCP not in the allowlist; non-strict (restart re-render):
-    skip it with a warning, so a since-de-allowed MCP can't break a recreate."""
-    allow: dict[str, dict] = {}
-    try:
-        rows = json.loads(MCP_ALLOW_JSON.read_text())
-        if isinstance(rows, list):
-            for e in rows:
-                if isinstance(e, dict) and isinstance(e.get("name"), str):
-                    allow[e["name"]] = e
-    except (OSError, json.JSONDecodeError):
-        pass
-    servers: dict[str, dict] = {}
-    for name in mcps:
-        e = allow.get(name)
-        if not e:
-            if strict:
-                die(f"MCP {name!r} is not allowed for this project; allow it "
-                    f"first (`research project mcp allow ...`) or omit it")
-            print(f"rs-sandbox: warning: MCP {name!r} no longer allowed; "
-                  f"dropping it from the box", file=sys.stderr)
-            continue
-        path = e.get("path") or "/mcp"
-        server: dict = {"type": "http", "url": f"http://mcp-proxy:8888/{name}{path}"}
-        headers = e.get("headers")
-        if isinstance(headers, dict) and headers:
-            server["headers"] = headers
-        servers[name] = server
-    return servers
-
-
 def _reserve_box_paths(ws: Path, share: bool = False) -> None:
     """Create the paths RS reserves inside a box workspace (BOX_SHARE_RESERVED,
     a sharing box only) where nothing sits yet: lstat, then mkdir only when absent — mkdir never
@@ -1215,25 +1182,20 @@ def _name_clashes(name: str) -> str:
     return ""
 
 
-def _stage_box_workspace(name: str, preset: dict, mcps: list[str],
-                         *, strict: bool, share: bool = False) -> None:
-    """Write the box's .mcp-proxy.json (the stable proxy source-1) into the
+def _stage_box_workspace(name: str, preset: dict, *, share: bool = False) -> None:
+    """Write the box's .mcp-proxy.json (the stable source-1, empty) into the
     box's workspace dir BEFORE the container starts — the entrypoint reads it
-    at boot; it is overwritten every create/restart so an allowlist change
-    re-renders. The entrypoint regenerates /workspace/.mcp.json wholesale from
-    .mcp-proxy.json + the image-baked stdio MCPs (idempotent across reboots — a
-    fresh proxy-only source each boot). RS's instructions and skills are NOT
+    at boot; it is overwritten every create/restart, so a box made with servers
+    of an older RS loses them. The entrypoint regenerates /workspace/.mcp.json
+    wholesale from .mcp-proxy.json + the image-baked stdio MCPs + the preset's
+    (idempotent across reboots — a fresh stable source each boot). RS's instructions and skills are NOT
     written here: they go into the box's home (_write_box_instructions, the
     staged skills). RS writes nothing into the box's .claude/ or .pi/ (the
     home settings carry the editor's bypass mode and theme)."""
     ws = WORKSPACE / f"boxes/{name}"
     ws.mkdir(parents=True, exist_ok=True)
     _reserve_box_paths(ws, share)
-    servers = _build_proxy_mcps(mcps, strict=strict)
-    _write_box_file_or_die(
-        ws, ".mcp-proxy.json",
-        json.dumps({"mcpServers": servers}, indent=2, sort_keys=True) + "\n",
-        at_create=True)
+    _write_box_file_or_die(ws, ".mcp-proxy.json", EMPTY_MCP_SOURCE, at_create=True)
     _write_mcp_preset(ws, preset, at_create=True)
     _write_greeting(ws, preset)
 
@@ -3662,20 +3624,15 @@ def _launch_box_forwarders(cname: str, loopback_ports: list[dict]) -> None:
 
 def _rerun_box(name: str, entry: dict) -> list[dict]:
     """Re-run a box from its saved entry (restart/start after a recreate). Re-
-    renders the proxy MCP source (allowlist may have changed) non-strictly, then
-    re-runs from the stored axes; _run_box writes RS's instructions into the
+    writes the stable MCP source (empty: a server an older RS put there goes),
+    then re-runs from the stored axes; _run_box writes RS's instructions into the
     fresh home (the box's coverage is read from the catalog there). A dev entry re-resolves its gitea wiring FRESH (staged file + token) so the
     re-run bakes the CURRENT gitea IP into --add-host — this is the stale-IP heal."""
-    mcps = [m for m in (entry.get("upstream_mcps") or []) if isinstance(m, str)]
     ws = WORKSPACE / f"boxes/{name}"
     ws.mkdir(parents=True, exist_ok=True)
-    servers = _build_proxy_mcps(mcps, strict=False)
-    _write_box_file_or_die(
-        ws, ".mcp-proxy.json",
-        json.dumps({"mcpServers": servers}, indent=2, sort_keys=True) + "\n",
-        at_create=False)
-    # Refresh the preset MCP source alongside the proxy source (write + remove
-    # at BOTH sites): a catalog edit lands at restart, like an allowlist edit.
+    _write_box_file_or_die(ws, ".mcp-proxy.json", EMPTY_MCP_SOURCE, at_create=False)
+    # Refresh the preset MCP source alongside the stable source (write + remove
+    # at BOTH sites): a catalog edit lands at restart.
     # Tolerant — a preset since removed from the catalog keeps the existing
     # staged file rather than failing the restart (today a restart never
     # resolves the preset at all; that must not regress). Only the resolution
@@ -3821,12 +3778,11 @@ def cmd_create(args: argparse.Namespace) -> None:
     # A clone preset may bake its repo URL (e.g. paper-orchestra); an explicit
     # --repo overrides it. ref/setup stay caller-supplied (no baked-ref presets yet).
     # A DEV preset reuses --repo with NAME semantics (an attached gitea repo);
-    # ref/setup/mcps are rejected there — the dev clone is the authed gitea lane
-    # (entrypoint-driven), and the dedicated dev bridge has no path to mcp-proxy.
+    # ref/setup are rejected there — the dev clone is the authed gitea lane
+    # (entrypoint-driven).
     repo = (args.repo or "").strip() or (preset.get("repo") or "").strip()
     ref, setup = (args.ref or "").strip(), (args.setup or "").strip()
     branch = (args.branch or "").strip()
-    mcps = _parse_csv(args.mcps)
     # Read-only folders: the shape is refused here, before any state write; the
     # real-folder check runs at every box run (skip + warn), this one included.
     folders = _parse_folders(args.folders)
@@ -3865,9 +3821,6 @@ def cmd_create(args: argparse.Namespace) -> None:
         if ref or setup:
             die("--ref/--setup are not valid for a dev box (use --branch to "
                 "pick the base branch; setup runs are the agent's own work)")
-        if mcps:
-            die("--mcps is not valid for a dev box (its dedicated bridge has no "
-                "path to mcp-proxy)")
         if args.fetch:
             die("--fetch is not valid for a dev box (it works its own fork; "
                 "the read-only fetch surface is for non-dev boxes)")
@@ -3905,11 +3858,8 @@ def cmd_create(args: argparse.Namespace) -> None:
     elif (repo or setup) and not is_clone:
         die(f"--repo/--setup are only valid for a clone (BYO) preset; "
             f"preset {args.preset!r} does not clone")
-    # Agent: explicit override, else the preset default; selecting any MCP forces
-    # the agent on (nothing else can reach an MCP — STAGE_BOX_EXT_UX D-B).
+    # Agent: explicit override, else the preset default.
     agent = args.agent or ("claude" if preset.get("agent_default") else "none")
-    if mcps and agent == "none":
-        agent = "claude"
     # Only an agent this project staged can reach the box (the merged copy-source
     # is the project's set + claude); refuse by name, before any side effect.
     carried = ["claude", *[a for a in _project_agents() if a != "claude"]]
@@ -3944,10 +3894,6 @@ def cmd_create(args: argparse.Namespace) -> None:
     if clash:
         die(f"preset MCP server name(s) {', '.join(clash)} collide with the "
             f"browser image's baked tools; rename them or drop the browser")
-    clash = sorted(preset_mcp_names & set(mcps))
-    if clash:
-        die(f"preset MCP server name(s) {', '.join(clash)} collide with "
-            f"selected MCP(s); deselect or rename them")
     # Trusted browser: chosen here, recorded, fixed after. Two-gate lockstep
     # with box_add (which refuses the same three first, before any host side
     # effect); this gate covers the in-supervisor path. Before any state write.
@@ -4010,9 +3956,6 @@ def cmd_create(args: argparse.Namespace) -> None:
         ip = allocate_ip(entries)
     # A box editor publishes onto a per-box supervisor-netns port (0 = no editor).
     editor_port = allocate_editor_port(entries) if editor else 0
-    # The last refusal before any write: an MCP outside the project allowlist
-    # (the staging below recomputes this; it is pure).
-    _build_proxy_mcps(mcps, strict=True)
     # A sharing box's mailbox is created where the owner is, before the first
     # run (a bind source must exist); an existing folder of that name is
     # adopted. Before the workspace staging, so a refusal here creates nothing.
@@ -4024,8 +3967,8 @@ def cmd_create(args: argparse.Namespace) -> None:
                 f"be created in this project (something that is not a folder "
                 f"sits at that name)")
     # Stage .mcp-proxy.json BEFORE the run (M2: the entrypoint reads it at
-    # boot). strict=True → die on an MCP not in the project allowlist.
-    _stage_box_workspace(name, preset, mcps, strict=True, share=share)
+    # boot).
+    _stage_box_workspace(name, preset, share=share)
     # The skills this box starts with (its own type's ingest skill, every feed
     # recorded for the project but its own type's) are staged by the run below,
     # before the box starts, and copied into its agents' homes by its boot.
@@ -4046,7 +3989,7 @@ def cmd_create(args: argparse.Namespace) -> None:
              # clone made after this: it is checked until that clone exists.
              **({} if history else {OLD_FILES_FLAG: True}),
              "preset": args.preset, "browser": browser, "agent": agent,
-             "editor": editor, "upstream_mcps": mcps,
+             "editor": editor,
              "model": model, "effort": effort}
     if harness:
         entry["harness"] = harness
@@ -5303,9 +5246,6 @@ def build_parser() -> argparse.ArgumentParser:
                         "dev-lane agent commits from the shared gitea); the "
                         "host box-add path stages the fetch surface this "
                         "copies from — rejected on a dev preset")
-    c.add_argument("--mcps", default="",
-                   help="comma-separated project MCP names to wire into the box "
-                        "(forces the agent on)")
     c.add_argument("--repo", default="",
                    help="(byo preset) git repo URL to clone into the box at boot")
     c.add_argument("--ref", default="",

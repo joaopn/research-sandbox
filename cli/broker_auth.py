@@ -35,7 +35,7 @@ import secrets
 import time
 from pathlib import Path
 
-# Same host-side tree as the broker socket + MCP registry (~/.research-sandbox/).
+# Same host-side tree as the broker socket + MCP server list (~/.research-sandbox/).
 # Computed here, not imported from broker.py, to avoid an import cycle.
 BROKER_DIR = Path.home() / ".research-sandbox"
 PASSWD_FILE = BROKER_DIR / "broker-passwd.json"

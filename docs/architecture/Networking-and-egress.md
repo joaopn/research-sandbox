@@ -5,7 +5,7 @@ nav_order: 7
 ---
 # Networking and egress
 
-Every RS project has its own network. All outbound traffic from a project goes through one shared router, which applies that project's egress rules. The shared services (the box-image registry, Gitea, the web interface) are attached to each project network directly and do not pass through the router. Inside a project, workers and boxes sit on an inner network. They reach their tools through the shared MCP gateway, or through an MCP proxy inside the project for the servers granted by host command.
+Every RS project has its own network. All outbound traffic from a project goes through one shared router, which applies that project's egress rules. The shared services (the box-image registry, Gitea, the web interface) are attached to each project network directly and do not pass through the router. Inside a project, workers and boxes sit on an inner network. They reach their MCP servers through the shared MCP gateway; in a research (legacy) project, workers reach the project's role services through an MCP proxy inside the project.
 
 ```mermaid
 flowchart TD
@@ -56,13 +56,12 @@ A project is created with one of two egress modes. Private and link-local addres
 | DNS | allowed | configured resolvers only |
 | Other ports and protocols | allowed | blocked |
 | Ping (ICMP echo) | allowed | blocked |
-| A granted external MCP (its address and port) | allowed | allowed |
 
-Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private, loopback and tailnet addresses there. A granted external MCP gets its own allow rule for that one address and port, ahead of the block on private and tailnet addresses. Removing that grant needs the router running: the router keeps a record of each rule and restores it at its next start, so with the router stopped the removal is refused and the access stays until it is removed with the router up. Destroying a project removes these MCP rules with its other rules, and creating or reviewing a project clears any MCP rules left on its network range before adding its own.
+Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private, loopback and tailnet addresses there. MCP servers are reached through the shared MCP gateway, never through a rule of the project's own: the router opens a named address and port only for a server RS runs and for the search service's VPN exits, on their own networks. Destroying a project removes every rule the router holds for its network range, and creating or reviewing a project clears whatever is left on its range before adding its own rules.
 
 The egress mode is chosen in the create form. The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
 
-The mode can be changed later from the project's ⚙ window, on its Project tab, whether the project runs or not. The change rewrites the router's record for the project's network range; the router is the only place the mode is stored, so every later start replays the new mode. If a stopped project's network was removed, starting the project makes it again; the mode went with the old network, so the project comes back locked and the start says so, and an MCP granted to it has to be granted again. Switching to locked also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
+The mode can be changed later from the project's ⚙ window, on its Project tab, whether the project runs or not. The change rewrites the router's record for the project's network range; the router is the only place the mode is stored, so every later start replays the new mode. If a stopped project's network was removed, starting the project makes it again; the mode went with the old network, so the project comes back locked and the start says so. Switching to locked also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
 
 ## Shared services
 
@@ -81,7 +80,7 @@ The web interface joins project networks only to open connections into them; it 
 
 ## Inside a project
 
-A project with an inner Docker daemon runs its workers, role services, boxes and the MCP proxy on an inner network. Their traffic leaves through the project container, so it also goes through the router. Single-container projects have no inner network.
+A project with an inner Docker daemon runs its workers, role services and boxes on an inner network, and a research (legacy) project also its MCP proxy. Their traffic leaves through the project container, so it also goes through the router. Single-container projects have no inner network.
 
 ```mermaid
 flowchart TD
@@ -89,31 +88,29 @@ flowchart TD
     agent["Project agent"]
     guard["Inner guard"]
     subgraph inner["Inner network"]
-      proxy["MCP proxy"]
+      proxy["MCP proxy (research legacy)"]
       workers["Workers"]
       roles["Role services"]
       boxes["Boxes"]
     end
     devbox["Dev box (own network)"]
   end
-  workers -->|"tools"| proxy
-  roles -->|"tools"| proxy
-  boxes -->|"tools"| proxy
+  workers -->|"role services"| proxy
+  proxy --> roles
   agent -->|"starts"| workers
   inner --> guard
   devbox --> guard
-  guard -->|"internet, MCP upstreams"| router["Router"]
+  guard -->|"internet"| router["Router"]
   guard -->|"Gitea, MCP gateway"| shared["Shared services on the project's network"]
-  proxy -.->|"MCP servers"| upstream["Granted MCP servers"]
 ```
 
-The **MCP proxy** is the route from workers and boxes to tools, and the only one to a granted server at a private or tailnet address. A granted server at a public address can also be reached directly, and the proxy does not log such a connection. The proxy gives every granted MCP one address, `mcp-proxy:8888/<name>/`, forwards requests to the real server, and logs one line per request in the project's workspace.
+Workers, role services and boxes reach the MCP servers ticked for them under Services → MCP through the shared MCP gateway, which checks every caller's token (see [MCP servers](MCP-servers.md#wiring)).
 
-The grant is per project. A worker is told only of the servers named at its spawn, but the proxy does not check who calls, so any worker or box on the inner network can call every granted server. The router blocks a server that was not granted only at a private or tailnet address; one at a public address is reachable as far as the egress mode allows.
+The **MCP proxy** runs only in a research (legacy) project. It gives each of the project's role services one address, `mcp-proxy:8888/<name>/`, forwards a worker's requests to it, and logs one line per request in the project's workspace. It does not check who calls, so any worker on the inner network can call every role service of the project. Every other project type has no proxy.
 
-The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private and tailnet addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port, the shared MCP gateway's port and the proxy's granted upstreams. Boxes on the same inner network can still reach each other.
+The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private and tailnet addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port and the shared MCP gateway's port. Boxes on the same inner network can still reach each other.
 
-**Dev boxes** each run on their own small network instead of the inner network. A dev box has no route to the project's MCP proxy. It reaches the shared MCP gateway at its fixed address on the project's network, so it can be given the servers under Services → MCP like any other box; see [MCP servers](MCP-servers.md#wiring). It reaches Gitea directly at its project-network address, and the internet through the router; see [Dev lane](Dev-lane.md).
+**Dev boxes** each run on their own small network instead of the inner network. It reaches the shared MCP gateway at its fixed address on the project's network, so it can be given the servers under Services → MCP like any other box; see [MCP servers](MCP-servers.md#wiring). It reaches Gitea directly at its project-network address, and the internet through the router; see [Dev lane](Dev-lane.md).
 
 ## Reaching a project from the browser
 
@@ -129,14 +126,14 @@ It needs no host rule either. A project network has no side on the host, so a pr
 
 **Egress is enforced outside the project, by one shared router, on a network with no host side.** The project's root can change any rule and any route inside its own container, so the policy lives in a container the project does not control, and the project network gives it no other way out: no host address, no route, and shared neighbours that forward nothing. The costs are an SSH relay container per project, because Docker publishes no port on such a network, and that a machine whose Docker cannot make a macvlan network cannot run projects.
 
-**Private, LAN and tailnet addresses are blocked in every egress mode.** The operator's LAN and tailnet, the host and other Docker networks are never reachable through the router. As a consequence shared services have to be attached directly, and an MCP at a private or tailnet address needs its own allow rule.
+**Private, LAN and tailnet addresses are blocked in every egress mode.** The operator's LAN and tailnet, the host and other Docker networks are never reachable through the router. As a consequence shared services have to be attached directly, and an MCP server at a private or tailnet address is reached through the shared MCP gateway.
 
 **Shared services are attached to project networks, not routed.** The registry and Gitea work offline and stay reachable without opening private ranges in the router. The cost is that they are neighbours of every project, so each has forwarding off, and the inner guard limits what boxes and workers can reach on that network.
 
-**Tools granted by host command are reached through one proxy per project.** Workers and boxes get one stable address per MCP. The grant is per project, so every worker and box on the inner network can call every granted server. A server only one worker may use belongs in a project of its own, or on the list under Services → MCP, where the shared gateway checks each caller. Dev boxes, on their own networks, reach the gateway and not the proxy.
+**MCP servers are reached through the shared gateway, never through a rule of the project's own.** The gateway checks each caller, so a server reaches only the agents, boxes and workers it is ticked for, and a project needs no opening in the router for it. A research (legacy) project keeps an MCP proxy for its role services only.
 
 **RS never touches the host.** Host firewall rules, sysctls and services belong to the operator. RS closes the re-route and host-service paths with the kind of network it makes, so it needs no host rule.
 
-**The egress switch is live, not applied at the next start.** Like an MCP grant, the mode lives on the router, so changing it needs no restart of the project; locking a project should not wait for one, which is why the switch also cuts the connections already open.
+**The egress switch is live, not applied at the next start.** The mode lives on the router, so changing it needs no restart of the project; locking a project should not wait for one, which is why the switch also cuts the connections already open.
 
 **Each in-project web surface gets its own browser origin.** Separate ports keep each editor's browser storage apart while one login covers all of them. The cost is a reserved port range on the host.

@@ -14,7 +14,6 @@ Threat model, isolation layers, and what is and isn't enforced.
 [◾ What is not enforced](#-what-is-not-enforced)
 [◾ Isolation layers](#-isolation-layers)
 [◾ Host hardening (operator-applied)](#-host-hardening-operator-applied)
-[◾ MCP server contract](#-mcp-server-contract)
 [◾ Egress modes](#-egress-modes)
 [◾ Inner-bridge guard (always on)](#-inner-bridge-guard-always-on)
 
@@ -53,9 +52,9 @@ These are enforced:
 | Supervisor cannot reach the host's docker socket | None pass-through; inner daemon is its own dockerd |
 | Supervisor cannot reach the host's LAN or tailnet through the router | rs-router DROPs private destinations (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) and the shared range Tailscale uses (100.64.0.0/10) in every egress mode; a project's network has no side on the host, so the router is its only way out ([Host hardening](#-host-hardening-operator-applied)) |
 | Supervisor cannot reach another project's workspace | Per-project bind-mount, per-project network namespace. Not under `--privileged` (see below) |
-| Worker cannot reach an MCP server at a private or tailnet address that its project wasn't granted | The mcp-proxy has no route to it; the inner guard and rs-router drop a direct connection |
-| Worker is told only of the MCP servers named at its spawn | The `--mcps` check and the worker's `.mcp.json`. This is configuration, not a wall: through the mcp-proxy a worker can call any server granted to its project |
-| A box reaches only the Services → MCP servers ticked for it | Each box has its own token; the shared MCP gateway refuses a call without a known token, and one for a server not ticked for that box. This does not cover the servers granted with `project mcp allow`: through the mcp-proxy a box on the inner network can call any of those |
+| Worker cannot reach an MCP server at a private or tailnet address directly | The inner guard and rs-router drop the connection; MCP servers are reached through the shared MCP gateway |
+| Worker is told only of the MCP servers named at its spawn | The `--mcps` check and the worker's `.mcp.json`. For the Services → MCP servers ticked for analysis workers this is configuration, not a wall: the workers share one token. In a research (legacy) project any worker can call every role service of the project through the mcp-proxy |
+| A box reaches only the Services → MCP servers ticked for it | Each box has its own token; the shared MCP gateway refuses a call without a known token, and one for a server not ticked for that box |
 | Worker cannot reach the host filesystem | No host bind-mounts in the worker; only `/workspace/shared/` (RO) from the supervisor |
 | Worker cannot reach another worker's workspace | Each worker's workdir is a separate bind-mount |
 | Worker cannot egress beyond the configured policy | rs-router iptables on the per-project subnet |
@@ -72,9 +71,7 @@ Worth being explicit:
 - **Under `--privileged` the project's root is host-root-equivalent.** Without Sysbox (or with `--dind privileged`), RS runs inner-Docker projects `--privileged`: the project container's root is a real root, so the user-namespace and bind-mount limits in the table above do not hold, and a compromised project can reach the host and every other project's workspace. Install Sysbox, then destroy and recreate each existing inner-Docker project: a project keeps the runtime it was created with.
 - **A GitHub SSH key you give a box is readable by the agent in that box.** The optional key (`RS_GITHUB_SSH_KEY_FILE`, or the create form's Authentication box) is installed at `~/.ssh/github` inside the container. Boxes run their agent under `bypassPermissions`, and that agent reads repo content which may be adversarial — so an account-wide key is a prompt-injection-to-force-push path. RS **cannot** scope the key: unlike a PAT, which GitHub lets you make fine-grained and per-repo, an SSH key carries whatever access its GitHub account has. **Use a per-repo deploy key**, read-only unless the box genuinely needs to push. The create form requires an explicit acknowledgment tick before accepting a key; that is a prompt, not an enforcement. Rotate/revoke on GitHub if a box is compromised — the same "rotate the key, destroy the project" posture as the OAuth token above.
 - **The key and the git identity transit host disk during a container swap.** A sysbox `project start` and a docker-box editor toggle both destroy the container, so `~/.ssh/` and `~/.gitconfig` are moved into the project workspace (`.ssh-stash`, `.gitconfig-stash`) and moved back at next boot — the same mechanism the Claude credentials already use. The window is the swap itself, not the project's running lifetime. `~/.git-credentials` is deliberately *not* carried, so a dev supervisor's gitea token is never parked on host disk.
-- **External-MCP tokens you put in the registry are visible to the supervisor.** `${VAR}` interpolation resolves on registry load; the resolved value is in the supervisor's view. Treat any token in `~/.research-sandbox/mcp-registry.json` as exposed at the supervisor's trust level.
-- **The host port your `external` MCP listens on must be chosen carefully.** rs-router rules are dest-IP-and-port-keyed. If another service runs on the same port the registry pointed at, the project would reach it. Admin discipline, not code-enforced.
-- **Workers can reach the internet, and no setting limits them to MCP servers only.** Workers' internet access is the project's egress mode. A research project takes the operator's configured default, open unless changed. Open lets workers reach anywhere except the private and tailnet ranges the router drops. Locked limits them to web ports (80 and 443) and DNS to the configured resolvers, plus the MCP servers granted to the project. Locked still allows any website. A project's network has no other way out than the router: see [Host hardening](#-host-hardening-operator-applied).
+- **Workers can reach the internet, and no setting limits them to MCP servers only.** Workers' internet access is the project's egress mode. A research project takes the operator's configured default, open unless changed. Open lets workers reach anywhere except the private and tailnet ranges the router drops. Locked limits them to web ports (80 and 443) and DNS to the configured resolvers; the Services → MCP servers ticked for them are reached through the shared gateway. Locked still allows any website. A project's network has no other way out than the router: see [Host hardening](#-host-hardening-operator-applied).
 
 ## ◾ Isolation layers
 
@@ -100,27 +97,27 @@ Each project sits inside multiple boundaries that must all be crossed for a work
   - In every mode: drop private destinations (RFC1918 and link-local: the host's LAN, other docker bridges) and 100.64.0.0/10, the shared range Tailscale uses (the operator's tailnet). A project's network has no other way out, so this holds for all of a project's traffic.
   - `--egress open`: allow everything else.
   - `--egress locked`: allow only TCP/80, TCP/443, and UDP/TCP 53 to the resolvers configured in `SANDBOX_DNS`; no ICMP (errors still arrive as related traffic; echo does not).
-  - Per-MCP allow rules added by `project mcp allow`: ACCEPT specifically for `(project_subnet, mcp_ip, mcp_port)`.
+  - A project's range gets no per-MCP rule: MCP servers are reached through the shared gateway. Per-destination ACCEPT rules exist only on the ranges of the servers RS runs and of the search service's VPN exits.
 - Rules are persisted under `/etc/sandbox/rules/` in the router so they survive a router restart.
 
-### 4. mcp-proxy (in-supervisor)
+### 4. mcp-proxy (research legacy only)
 
-- One per supervisor, listening on `mcp-proxy:8888` on the inner `rs-inner` bridge.
-- Renders config from `/workspace/.orchestrator/mcp-proxy/config.json` (which is in turn rendered from the per-project allowlist).
-- Routes `/<name>/<rest>` → `<upstream-ip>:<port>/<rest>`. Pinning `Host: mcp-proxy:8888` on every upstream request gives MCP servers a stable allowlist value.
+- One per research (legacy) project, listening on `mcp-proxy:8888` on the inner `rs-inner` bridge. No other project type runs one.
+- Renders config from `/workspace/.orchestrator/mcp-proxy/config.json`, which is in turn rendered from the project's worker services (`role-mcps.json`): it routes to the role services only.
+- Routes `/<name>/<rest>` → `<role-ip>:<port>/<rest>`, pinning `Host: mcp-proxy:8888` on every request.
 - Rejects `..` segments (incl. URL-encoded) in the upstream path.
 - Audit log at `/workspace/.orchestrator/logs/mcp-proxy.jsonl` — one JSON line per request, with `{ts, src, mcp, method, path, status, bytes_in, bytes_out}`. A `status` of 499 means the client disconnected before its response was delivered: the proxy shut the upstream connection down, and the record also carries `error` and, when the upstream had answered, `upstream_status`. A success reply the upstream broke off after it began (a failed read, or a body shorter than its stated length) keeps the upstream's `status` and carries an `error` saying the reply was cut short; the proxy closes the client's connection, so the client sees the body end early.
 
 ### 5. Worker config (`.mcp.json`)
 
-- Generated by `rs-worker spawn` from the per-project allowlist + the worker's `--mcps` arg.
+- Generated by `rs-worker spawn` from the worker's `--mcps` arg, which names role services of the project and the Services → MCP servers ticked for its analysis workers.
 - Workers don't know about MCPs not in this file.
-- Through the proxy, a worker can also call a server that is granted to the project but missing from this file. The proxy does not check who calls, and it adds the request headers stored for that server. A name the project wasn't granted gets a 404.
-- Directly, a worker cannot reach a server at a private or tailnet address outside the inner network. The role services are on the inner network and answer any worker or box without a credential. A server at a public address, granted or not, is reachable as far as the [egress mode](#-egress-modes) allows, and the proxy does not log such a call.
+- Through the gateway, a worker can call any server ticked for the project's analysis workers (one token serves them all). Through the proxy, it can call any role service of the project; the proxy does not check who calls.
+- Directly, a worker cannot reach a server at a private or tailnet address outside the inner network. The role services are on the inner network and answer any worker or box without a credential. A server at a public address is reachable as far as the [egress mode](#-egress-modes) allows.
 
 ### 6. Inner-bridge guard (always on)
 
-Every box, worker and role service is a container of the project's *inner* Docker daemon and leaves the project by NAT through the project container, so without a guard it reaches everything one hop from the project: the project container itself (its sshd, its editor), the box registry, Gitea, the webui — none of which the egress router sees. The guard runs in every dind project at boot and drops new connections from the inner bridges toward private and tailnet addresses and toward the project container, keeping exactly what the lanes use: the internet, Gitea's HTTP port at the staged address (dev, fetch and history boxes clone and push through it), the shared MCP gateway's port at its fixed address, and the MCP proxy's registered upstreams. Details under "Inner-bridge guard" below.
+Every box, worker and role service is a container of the project's *inner* Docker daemon and leaves the project by NAT through the project container, so without a guard it reaches everything one hop from the project: the project container itself (its sshd, its editor), the box registry, Gitea, the webui — none of which the egress router sees. The guard runs in every dind project at boot and drops new connections from the inner bridges toward private and tailnet addresses and toward the project container, keeping exactly what the lanes use: the internet, Gitea's HTTP port at the staged address (dev, fetch and history boxes clone and push through it), and the shared MCP gateway's port at its fixed address. Details under "Inner-bridge guard" below.
 
 ### 7. Box images: a read-only registry, pulls pinned by digest
 
@@ -136,7 +133,7 @@ The webui joins every project network so it can open terminals to supervisors, b
 
 A project's agent or a box can use a listed server only when the operator wired it (Services → MCP → Wiring, the box window when a box is added, or `research mcp wire`). Each wired consumer gets its own token, written into that agent's own MCP server list inside its container; the gateway forwards a call only when the token is known, the call arrives from that token's own project network, and the server is on that consumer's list. The token never goes to the server: the gateway replaces it with the server's own secret headers. The host keeps the tokens in a file only the operator can read; the copy the gateway mounts holds their SHA-256 only. A token is readable inside its own project (it is that project's secret, and within a Docker-in-Docker project a box's token is readable by the project's root), and it is refused from any other project's network. Because the gateway makes the outbound call, a project with locked egress can use a wired server it could not reach itself: wiring is the operator's explicit grant.
 
-The gateway is attached to each project's network at one fixed address, the last usable address of that network's range, initiates no connection except to the listed servers, and forwards no packets between networks. A box reaches it through one exception in the inner-bridge guard (that address, TCP 8888), beside the guard's existing Gitea and registered-MCP exceptions; every other private address stays dropped. The gateway follows no redirect, and the page's Test follows one only to the same server. It is separate from the per-project `mcp-proxy` above, which keeps serving the servers registered with `research mcp add`.
+The gateway is attached to each project's network at one fixed address, the last usable address of that network's range, initiates no connection except to the listed servers, and forwards no packets between networks. A box reaches it through one exception in the inner-bridge guard (that address, TCP 8888), beside the guard's Gitea exception; every other private address stays dropped. The gateway follows no redirect, and the page's Test follows one only to the same server. It is the only way to an MCP server of this list; a research (legacy) project's `mcp-proxy` above routes to its role services only.
 
 ### 10. MCP servers RS runs (shared)
 
@@ -163,31 +160,6 @@ Earlier versions of this page asked for two host firewall rules (a `DOCKER-USER`
 
 **sshd.** Bind the host's sshd to the address you actually use (`ListenAddress <LAN address>` in `sshd_config`) rather than every interface. Projects cannot reach it, but anything else on the host's own networks still can.
 
-## ◾ MCP server contract
-
-For an MCP server to integrate cleanly with the research-sandbox proxy:
-
-1. **Speak streamable-HTTP** (JSON-RPC over POST). Stdio MCPs are deferred.
-2. **Listen at `/mcp`** (the Python SDK default), or register with `--path <its-path>`.
-3. **Allowlist `mcp-proxy:8888`** in the server's DNS-rebinding-protection settings. The proxy pins this `Host` value on all upstream requests; without the allowlist entry, the server rejects with `421 Misdirected Request`.
-
-A minimal Python-SDK server that satisfies the contract:
-
-```python
-from mcp.server.fastmcp import FastMCP
-
-mcp = FastMCP("my-mcp")
-mcp.settings.host = "0.0.0.0"
-mcp.settings.port = 8000
-mcp.settings.transport_security.allowed_hosts = ["mcp-proxy:8888"]
-
-@mcp.tool()
-def lookup(query: str) -> str: ...
-
-if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
-```
-
 ## ◾ Egress modes
 
 Set per-project at `project create` (or in the create form). It can be changed later from the project's ⚙ window (Project tab, Egress), and the change takes effect at once. The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
@@ -197,13 +169,13 @@ Set per-project at `project create` (or in the create form). It can be changed l
 | `open` | All TCP/UDP/ICMP outbound except private (RFC1918 and link-local) and tailnet (100.64.0.0/10) destinations |
 | `locked` | TCP/80, TCP/443, and UDP/TCP 53 to the configured resolvers (`SANDBOX_DNS`) only; no ICMP |
 
-Plus per-MCP ACCEPT rules added by `project mcp allow`, which take precedence over the egress policy for the specific destination IP+port. A project's network has no other way out, so this is all of its traffic.
+A project's network has no other way out, so this is all of its traffic.
 
 The egress mode is set at `rs-router` and applies to *all* traffic from the project's subnet, including the supervisor's own outbound (e.g. for Claude Code's own API calls — those need 443 in either mode) and worker traffic.
 
 ## ◾ Inner-bridge guard (always on)
 
-`rs-inner-guard` installs two chains in the project container's own iptables at every boot, re-applies them after every MCP allowlist change (through `mcp-reload`) and after the host stages the project's Gitea wiring. Both are rebuilt in one transaction, so a live jump never points at an empty chain.
+`rs-inner-guard` installs two chains in the project container's own iptables at every boot and re-applies them after the host stages the project's Gitea wiring. Both are rebuilt in one transaction, so a live jump never points at an empty chain.
 
 ```
 RS-INNER-GUARD (jumped to from DOCKER-USER, i.e. FORWARD):
@@ -213,7 +185,6 @@ RS-INNER-GUARD (jumped to from DOCKER-USER, i.e. FORWARD):
   RETURN  ! -o <uplink>               (inner-to-inner: Docker's own isolation decides)
   RETURN  -d <gateway address> -p tcp --dport 8888                               (the shared MCP gateway: the last usable address of the project's network)
   RETURN  -d <gitea address> -p tcp --dport 3000                                 (when the project's Gitea wiring is staged)
-  RETURN  -i <rs-inner bridge> -s 192.168.99.2 -d <ip> -p tcp --dport <port>   (one per upstream in the project's MCP allowlist)
   DROP    -d 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10
 
 RS-INNER-GUARD-IN (jumped to from INPUT):
@@ -223,4 +194,4 @@ RS-INNER-GUARD-IN (jumped to from INPUT):
   DROP
 ```
 
-The uplink is the interface of the project's default route. The MCP gateway's address is computed from the uplink's own network at every boot; the gateway itself decides who may use which server. The Gitea address and the upstream pairs are read from the project's staged wiring and validated as one IPv4 address and one port each; a value that fails validation is announced and skipped, the drops stand regardless. What the guard closes, measured: a box's connection to its project's sshd and editor, to the host's sshd at the bridge gateway, to the registry, and to another box's published port. What it keeps: the internet (a public destination's next hop is the private router, but the rule keys on the destination), Gitea over HTTP, the MCP gateway, the proxy's upstreams, and everything the project initiates toward its boxes. Residuals: boxes on one bridge still reach each other directly (a dev box has its own bridge for that reason); a box's `ping` of its gateway fails; the project's own root can remove the rules, and then reaches what the project itself reaches: its own network's neighbours and the router (see [Host hardening](#-host-hardening-operator-applied)).
+The uplink is the interface of the project's default route. The MCP gateway's address is computed from the uplink's own network at every boot; the gateway itself decides who may use which server. The Gitea address is read from the project's staged wiring and validated as one IPv4 address; a value that fails validation is announced and skipped, the drops stand regardless. What the guard closes, measured: a box's connection to its project's sshd and editor, to the host's sshd at the bridge gateway, to the registry, and to another box's published port. What it keeps: the internet (a public destination's next hop is the private router, but the rule keys on the destination), Gitea over HTTP, the MCP gateway, and everything the project initiates toward its boxes. Residuals: boxes on one bridge still reach each other directly (a dev box has its own bridge for that reason); a box's `ping` of its gateway fails; the project's own root can remove the rules, and then reaches what the project itself reaches: its own network's neighbours and the router (see [Host hardening](#-host-hardening-operator-applied)).
