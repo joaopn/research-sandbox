@@ -1078,8 +1078,9 @@ def _style_action_handler(action: str):
 
 
 # --- the shared Aldine editor (Services → Aldine) ----------------------------
-# Turn on is the build-lane verb `aldine_on` (POST /broker/software/build, in
-# _BUILD_VERBS); the status and Turn off are inline relays. None takes a field.
+# Turn on and Restart are the build-lane verbs `aldine_on` and `aldine_restart`
+# (POST /broker/software/build, in _BUILD_VERBS); the status and Turn off are
+# inline relays. None takes a field.
 
 async def broker_aldine_status_handler(request: web.Request) -> web.Response:
     """GET /broker/aldine — on/off, each container's state, the pinned and
@@ -2037,8 +2038,9 @@ async def broker_offline_handler(request: web.Request) -> web.Response:
 
 
 # --- the search service (Services → Search) ----------------------------------
-# Turn on is the build-lane verb `search_on` (POST /broker/software/build, in
-# _BUILD_VERBS); everything else is an inline relay. Reads are session-gated;
+# Turn on and Restart are the build-lane verbs `search_on` and `search_restart`
+# (POST /broker/software/build, in _BUILD_VERBS); everything else is an inline
+# relay. Reads are session-gated;
 # writes are origin-checked too, and their fields are HAND-PICKED here — the
 # fourth leg of the request-field ↔ SEARCH_*_WEBUI_FIELDS ↔ app.js payload
 # lockstep. The token is a secret: it travels in this request's body to the
@@ -2408,7 +2410,7 @@ _BUILD_VERBS = frozenset({"agent_pull", "editor_pull", "reader_pull", "node_pull
                           "agent_refresh", "editor_refresh", "reader_refresh",
                           "app_pull", "app_refresh",
                           "rebuild", "mcp_gateway_start", "aldine_on",
-                          "search_on"})
+                          "aldine_restart", "search_on", "search_restart"})
 
 
 async def broker_build_handler(request: web.Request) -> web.Response:

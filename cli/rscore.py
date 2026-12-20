@@ -27877,7 +27877,10 @@ ALDINE_HEALTH_POLL_S = 1
 # under load, and a status check (two of them) stays well inside its deadline.
 ALDINE_PROBE_TIMEOUT_S = 5
 
-ALDINE_TURNING_ON = "Aldine is being turned on; try again when that has finished"
+ALDINE_TURNING_ON = ("Aldine is being turned on or restarted; try again when that "
+                     "has finished")
+ALDINE_RESTART_OFF = ("Aldine is off, so there is nothing to restart; turn it on under "
+                      "Services → Aldine")
 
 
 def _aldine_pins() -> dict[str, str]:
@@ -28030,12 +28033,14 @@ def _aldine_write_tab_record() -> None:
                                  f"({e.strerror or 'write failed'})") from None
 
 
-def _aldine_up(progress) -> None:
+def _aldine_up(progress, *, restart: bool = False) -> None:
     """Make Aldine run what the installation pins, healthy, listed on the
     gateway. Idempotent: on a running, current Aldine it only re-checks. A
     container whose labels differ from the pins is replaced (data kept: the
     volumes are named). Unbounded (the build lane and the host command): the
-    first pull is ~2.4 GB. Every refusal is an AldineError."""
+    first pull is ~2.4 GB. Every refusal is an AldineError. `restart`: the
+    running containers are stopped once their images are here, and the
+    gateway's list is left as it is."""
     pins = _aldine_pins()
     try:
         token = aldine.ensure_token()
@@ -28062,7 +28067,7 @@ def _aldine_up(progress) -> None:
                     f"the Aldine image {image} could not be downloaded (the "
                     "operation's log has docker's reason)")
 
-    progress.step("start", "starting Aldine")
+    progress.step("start", "restarting Aldine" if restart else "starting Aldine")
     fresh_network = False
     for name, want, create, why in (
             (aldine.INTERNAL_NETWORK, "internal", aldine.network_create_argv(),
@@ -28084,6 +28089,12 @@ def _aldine_up(progress) -> None:
             ("app", aldine.APP_CONTAINER,
              aldine.app_run_argv(pins, aldine.ENV_FILE_PATH))):
         state, labels = _aldine_container(name, None)
+        if restart and state == "running":
+            print(f"stopping {name}", flush=True)
+            r = _aldine_docker(["docker", "stop", name], None)
+            if r.returncode != 0:
+                raise _aldine_docker_failed(f"{name} could not be stopped", r)
+            state = "stopped"
         # A container from another pin follows the installation; one made
         # against an earlier Aldine network (since removed) could not start.
         if state != "absent" and (fresh_network or not aldine.is_current(labels, pins, role)):
@@ -28111,6 +28122,8 @@ def _aldine_up(progress) -> None:
         raise aldine.AldineError(
             f"Aldine did not answer its health check within {ALDINE_HEALTH_WAIT_S} "
             "seconds of starting")
+    if restart:
+        return                  # the list entry and every connection stay as they are
 
     progress.step("mcp", "listing Aldine on the MCP gateway")
 
@@ -28137,6 +28150,22 @@ def aldine_on(progress=None) -> dict:
         die(str(e))
     print(f"Aldine is on ({aldine.APP_CONTAINER} and {aldine.COMPILER_CONTAINER} "
           "are running and answering)")
+    return {"aldine": "on"}
+
+
+def aldine_restart(progress=None) -> dict:
+    """Stop the shared Aldine and bring it back on the pinned version, its list
+    entry and every connection kept (a build-lane verb: a new pin's pull takes
+    minutes). Refused while Aldine is off. Refusals are die(), as in
+    aldine_on."""
+    progress = progress or _NULL_PROGRESS
+    if not aldine.is_on():
+        die(ALDINE_RESTART_OFF)
+    try:
+        _aldine_up(progress, restart=True)
+    except aldine.AldineError as e:
+        die(str(e))
+    print("Aldine is restarted and answering; every connection to it was kept")
     return {"aldine": "on"}
 
 
@@ -28248,8 +28277,10 @@ SEARCH_BOOT_WAIT_S = 120
 # Between two readiness checks: each is one `docker exec` (~0.1 s).
 SEARCH_POLL_S = 1
 
-SEARCH_TURNING_ON = ("the search service is being turned on; try again when that "
-                     "has finished")
+SEARCH_TURNING_ON = ("the search service is being turned on or restarted; try again "
+                     "when that has finished")
+SEARCH_RESTART_OFF = ("the search service is off, so there is nothing to restart; turn "
+                      "it on under Services → Search")
 SEARCH_NOT_RUNNING = ("the search service is not running (turn it on under "
                       "Services → Search); the change is saved and reaches it "
                       "when it starts")
@@ -28481,7 +28512,7 @@ def _search_build_images(pins: dict) -> None:
         raise search.SearchError(
             "the project images are not built on this computer, and the search "
             "service is built on one of them: Rebuild all on Host → Software, "
-            "then turn the search service on")
+            "then try again")
     for dockerfile, image in search.SEARCH_DOCKERFILES:
         print(f"building {image} ...", flush=True)
         try:
@@ -28751,11 +28782,13 @@ def _search_ensure_searxng() -> None:
                                  + (f" ({ensured.get('searxng')})" if ensured else ""))
 
 
-def _search_up(progress) -> None:
+def _search_up(progress, *, restart: bool = False) -> None:
     """Make the service run this installation's code and pins, answering,
     staged, handed its settings and token, listed on the gateway. Idempotent.
     Unbounded (the build lane, the host command, `research start`). Every
-    refusal is a SearchError."""
+    refusal is a SearchError. `restart`: the running service is stopped once
+    its images are built (it answers until then), and the gateway's list is
+    left as it is."""
     pins = _search_pins()
     _search_settings()                  # a damaged settings file refuses first
     search.read_token_file()            # so does a damaged token file
@@ -28764,8 +28797,7 @@ def _search_up(progress) -> None:
     vpn_wanted = _search_vpn_wanted()
     if not dist_present(DEFAULT_AGENT):
         raise search.SearchError("the Claude download is not on this computer; pull "
-                                 "it under Host → Software, then turn the search "
-                                 "service on")
+                                 "it under Host → Software, then try again")
     _search_list_ready(vpn=vpn_wanted)
     try:
         search.set_on(True)
@@ -28778,13 +28810,20 @@ def _search_up(progress) -> None:
     progress.step("pull", "fetching SearXNG")
     _search_pull_searxng(pins)
 
-    progress.step("start", "starting the search service")
+    progress.step("start", "restarting the search service" if restart
+                  else "starting the search service")
     fresh_network = _search_networks_up()
     _search_conversations_volume_up()
     want_id = _search_image_content(search.SERVICE_IMAGE)
     state, labels = _search_container(None)
     if state != "absent" and labels.get(search.OWNER_LABEL) != search.OWNER_VALUE:
         raise _search_foreign("container", search.SERVICE_CONTAINER)
+    if restart and state == "running":
+        print(f"stopping {search.SERVICE_CONTAINER} (its searches end)", flush=True)
+        r = _search_docker(["docker", "stop", search.SERVICE_CONTAINER], None)
+        if r.returncode != 0:
+            raise _search_failed(f"{search.SERVICE_CONTAINER} could not be stopped", r)
+        state = "stopped"
     if state != "absent" and (fresh_network or labels.get(search.IMAGE_LABEL) != want_id
                               or labels.get(search.SEARXNG_LABEL) != pins["searxng_version"]):
         print(f"replacing {search.SERVICE_CONTAINER} (it runs an earlier version of the "
@@ -28816,6 +28855,8 @@ def _search_up(progress) -> None:
     problems = search_connect_front(None)
     if problems:
         raise search.SearchError("; ".join(problems))
+    if restart:
+        return                  # the list entries and every connection stay as they are
     progress.step("mcp", "listing the search service on the MCP gateway")
 
     def change(data: dict) -> None:
@@ -28843,6 +28884,22 @@ def search_on(progress=None) -> dict:
         die(str(e))
     print(f"the search service is on ({search.SERVICE_CONTAINER} is running and "
           f"answering; agents reach it as the MCP server {search.MCP_SERVER_NAME})")
+    return {"search": "on"}
+
+
+def search_restart(progress=None) -> dict:
+    """Build the search service's images, then stop it and bring it back on
+    them, its list entries and every connection kept (a build-lane verb).
+    Refused while the service is off. Refusals are die(), as in search_on."""
+    progress = progress or _NULL_PROGRESS
+    if not search.is_on():
+        die(SEARCH_RESTART_OFF)
+    try:
+        _search_up(progress, restart=True)
+    except search.SearchError as e:
+        die(str(e))
+    print("the search service is restarted and answering; every connection to it "
+          "was kept")
     return {"search": "on"}
 
 

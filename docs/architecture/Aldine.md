@@ -7,7 +7,7 @@ nav_order: 8
 
 [Aldine](https://github.com/trahloff/Aldine) is a self-hosted LaTeX editor that several people and agents can edit at once. RS can run one Aldine for the whole installation. The operator writes in it from the browser; agents read and write it through the MCP server `aldine`.
 
-It is off until the operator turns it on, in the Aldine tab of the Services page. Turn on downloads Aldine's two images the first time (a few GB), starts them and lists Aldine on the [MCP gateway](MCP-servers.md). The same tab shows Aldine itself once it runs, under a bar with its state, Update when the installation pins a newer version, Open (Aldine in a new browser tab), Turn off and Refresh. `research aldine on | off | status` does the same from the host.
+It is off until the operator turns it on, in the Aldine tab of the Services page. Turn on downloads Aldine's two images the first time (a few GB), starts them and lists Aldine on the [MCP gateway](MCP-servers.md). The same tab shows Aldine itself once it runs, under a bar with its state, Update when the installation pins a newer version, Open (Aldine in a new browser tab), Restart, Turn off and Refresh. `research aldine on | off | status` does the same from the host.
 
 ## How it is reached
 
@@ -86,21 +86,25 @@ The helper has web search and page fetch (Claude Code only), a shell and a file 
 
 ## Turning it off, and the version
 
+On the page, Turn off asks first, because it disconnects projects. To stop and start Aldine without that, use Restart.
+
 | Event | Effect |
 |---|---|
 | Turn on, first time | Downloads the images, starts the app and the compiler, lists `aldine` on the gateway |
 | Turn off | Removes the containers and their networks and the gateway entry, which unwires it everywhere. The papers and Aldine's access key are kept |
-| Turn on again | Finds the kept papers; agents need `aldine` ticked again |
+| Turn on again | Finds the kept papers; every project and box needs `aldine` switched on again under Services → MCP |
+| Restart | Downloads the pinned images when they are missing, then stops Aldine and brings it back on the pinned version. Calls fail until it answers. The papers are kept and every project and box stays connected. It is there only while Aldine is on |
 | `research start` | Brings a turned-on Aldine back; never starts one that was not turned on |
 | `research stop` | Stops it with the rest of the shared services |
-| An RS update that pins a newer Aldine | The row offers Update; the next Turn on or `research start` replaces the containers, keeping the papers |
+| An RS update that pins a newer Aldine | The row offers Update; the next Update, Restart or `research start` replaces the containers, keeping the papers |
 
 ## Design decisions
 
 - **One shared service, not one per project.** Papers are written across projects and by several agents at once, and the images are large. The cost is that every wired agent sees every paper.
 - **Its own networks, with only the webui and the gateway.** The app sits on a network of its own with a route out (for references and templates), shared only with the web interface and the MCP gateway; the compiler, which runs untrusted LaTeX, sits on an internal network with no route out and upstream's resource limits. Aldine is not on the shared network that holds Gitea and the registry.
 - **Aldine's own login is off, behind the webui.** Whoever reaches Aldine edits every paper, so only the web interface (behind its Management sign-in, on a shared origin of its own like Gitea's) and the gateway (behind its per-consumer tokens) can reach it.
-- **Pinned by version and image digest.** The installation pins one Aldine version; the containers follow it at the next Turn on or start, and the papers stay in named volumes across the change.
+- **Pinned by version and image digest.** The installation pins one Aldine version; the containers follow it at the next Turn on, Restart or start, and the papers stay in named volumes across the change.
+- **A restart never disconnects a project.** The maintainer's rule: "A stop-start should never unwire MCPs, they should fail instead." So Restart leaves the server list and every connection alone, and calls fail while Aldine is down. Only Turn off disconnects, and it says so first.
 - **No Git integration yet.** Papers live in Aldine's own store; they are not mirrored to the shared Gitea or GitHub.
 - **The paper check is one skill and one helper role, with no project type or box type of its own.** The task needs only an agent wired to Aldine, so it goes to the agents that already do research work: the researcher and companion projects' agent, and the zotero box's agent, which holds the user's library. The cost is that other agents wired to Aldine cannot run it.
 - **The unit of work is the source, not the citation.** One helper reads a source once and judges every sentence that cites it. The cost is that a source cited many times keeps its helper busy longer than the others.

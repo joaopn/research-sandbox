@@ -80,7 +80,7 @@ A server's README usually says how to configure it in one of a few shapes: a one
 
 Two credentials for the same kind of server (a lab's account and a personal one) are two servers with their own names.
 
-When the shared [Aldine](Aldine.md) LaTeX editor is turned on, RS keeps a server named `aldine` on this list; it is wired like any other server, and Turn off removes it again.
+When the shared [Aldine](Aldine.md) LaTeX editor is turned on, RS keeps a server named `aldine` on this list; it is wired like any other server. Turn off removes it again and disconnects every project and box from it; Restart keeps every connection.
 
 Test asks the server to introduce itself and reports one of four results.
 

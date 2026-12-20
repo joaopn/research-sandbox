@@ -12,7 +12,7 @@ It is off until the operator turns it on, in the Search tab of the Services page
 - **Quick Search** asks the searcher a question directly, in a chat with its own list of conversations (below).
 - **Activity** lists the waiting and running searches with their work so far and a Stop button, and the recent ones with their reports (below).
 - **Agent KB** holds what searches learn: the rules searchers suggested, waiting for the operator's decision, and a table of every site searches met with its rules and where its searches start (below). Its label carries how many suggestions wait.
-- **Settings** turns the service on and off, clears the ended searches nobody collected, signs the service in (a long-lived token, below) with **Test**, stores the operator's provider API keys in the **Provider API keys** box (below), sets the searcher (its name, model and effort, whether it may use the browser tiers, and how many searches run at once, and, with the VPN version on, how many exits a VPN search tries on one site), an optional contact address and how many ended searches Activity's Recent searches list keeps, and holds the box **Enable the VPN version** with the VPN section and its exits it shows (below).
+- **Settings** turns the service on and off, restarts it, clears the ended searches nobody collected, signs the service in (a long-lived token, below) with **Test**, stores the operator's provider API keys in the **Provider API keys** box (below), sets the searcher (its name, model and effort, whether it may use the browser tiers, and how many searches run at once, and, with the VPN version on, how many exits a VPN search tries on one site), an optional contact address and how many ended searches Activity's Recent searches list keeps, and holds the box **Enable the VPN version** with the VPN section and its exits it shows (below).
 
 Turn on builds the service's images, starts its container and stages the search images into it (minutes the first time; the two browser images add about 4.8 GB), and lists it on the [MCP gateway](MCP-servers.md) as the server `search`; while the VPN version is on and at least one VPN exit is stored, it also lists `search-vpn` (below). `research search on | off | status | token | token-clear | key | key-clear | settings | clear` does the same from the host.
 
@@ -106,7 +106,7 @@ Each server is wired on its own on Services → MCP, like any server: a project,
 
 Wiring either server to an agent also makes the service that agent's default route for a search, in every project type and in boxes, under Claude Code and pi alike. RS gives the agent a short rule: a request to search the web or the literature, to look something up or to spawn searches means the service, and the agent's own web search, a page fetch used to search or a subagent that searches the web are for a request that asks for them; reading a page whose address it already has is not a search. The rule follows the wiring: a change reaches the agent's next session, with no restart, and the rule goes when neither server is wired. Where the service is turned off or its server removed while a box runs, the box drops the rule at its next start. In a project that blocks its agent's own web (next section) the rule is stricter: every web question goes to the service.
 
-The box saves at once, with the settings as they are saved. Ticking it shows the VPN section under it, so an exit can be added straight away; until one is, `search-vpn` is not listed. Unticking it takes `search-vpn` off the gateway and stops the VPN gateways; the stored exits stay (Remove deletes one) and show again when the box is ticked.
+The box saves at once, with the settings as they are saved. Ticking it shows the VPN section under it, so an exit can be added straight away; until one is, `search-vpn` is not listed. Unticking it takes `search-vpn` off the gateway and stops the VPN gateways, and it disconnects every project and box from `search-vpn`, so the page asks first; ticking it again does not reconnect them. The stored exits stay (Remove deletes one) and show again when the box is ticked.
 
 ## Blocking the agent's own web
 
@@ -221,15 +221,18 @@ The store (the inbox, the rules and the starts) lives on the service's own disk 
 
 ## Turning it off, and the version
 
+On the page, Turn off and unticking the VPN version ask first, because both disconnect projects. To stop and start the service without that, use Restart.
+
 | Event | Effect |
 |---|---|
 | Turn on, first time | Builds the images, starts the service, stages the search images into its Docker, lists `search` on the gateway |
 | Turn off | Removes the container, its networks and the gateway entries (`search` and `search-vpn`), which unwires them everywhere; every running search ends. A project that blocks its agent's own web keeps the block, so its agent has no web until the service is back or the block is turned off. The sign-in, the searcher, the VPN version's box, the VPN exits and the staged images are kept |
-| Turn on again | Finds them; agents need `search` ticked again |
+| Turn on again | Finds them; every project and box needs `search` and `search-vpn` switched on again under Services → MCP |
+| Restart | Builds the images while the old service still answers, then stops it and brings it back on this installation's code and pins. Running and waiting searches end, and so do ended ones nobody collected; calls fail until it answers. Every project and box stays connected. It is there only while the service is on |
 | `research start` | Brings a turned-on service back on this installation's code and pins; never starts one that was not turned on |
 | `research stop` | Stops it with the rest of the shared services |
 | A change of the sign-in, the searcher or the VPN exits | Saved on the host and handed to a running service at once; a stopped one gets it when it starts. A change of the browser tiers applies to the searches that start after it |
-| Enable the VPN version ticked or unticked | Ticked with an exit stored, `search-vpn` is listed on the gateway; unticked, it is taken off and the VPN gateways stop; the exits are kept |
+| Enable the VPN version ticked or unticked | Ticked with an exit stored, `search-vpn` is listed on the gateway; unticked, it is taken off, which unwires it everywhere, and the VPN gateways stop; the exits are kept |
 
 ## Search in the sidebar
 
@@ -252,6 +255,7 @@ A **Search** entry joins the sidebar's service entries, between New Project and 
 - **The router opens only each exit's UDP port.** The service stays a locked project for the router; each exit adds one UDP destination, resolved once at save. The cost: a provider that moves its server needs that exit saved again.
 - **Each search's browsers are containers on its own network, started with it.** A search's network holds only its agent, its browsers and SearXNG, so one search cannot reach another's browser (a browser's control port is open to anything on its network). The containers start before the agent, rather than at the first browser call, because starting them on demand would need a path from every search into the service, which the service blocks on purpose (searches read hostile pages). The cost: the idle containers' memory per running search, and up to a second more at a search's start.
 - **One shared service with its own inner Docker.** Everything a search starts lives inside the service's container, not in the host's Docker, and the staged images survive a restart. The cost: on hosts without sysbox that inner Docker is privileged, so a search agent that broke out of its container would meet no extra layer before the host.
+- **A restart never disconnects a project.** The maintainer's rule: "A stop-start should never unwire MCPs, they should fail instead." So Restart leaves the server list and every connection alone, and calls fail while the service is down. Only Turn off and unticking the VPN version disconnect, and both say so first.
 - **Disposable searches.** A private network, its containers (the agent and its browsers) and a volume per search, removed by name when collected. A page that fools a search agent finds no project data and no notes to poison for later searches. The cost: a search's files are gone once it is collected, so the caller downloads them first.
 - **SearXNG for the plain web search, with measured engines.** It runs inside the service, needs no key, and reports which engines did not answer. The cost: every search leaves from the host's one address, where engines throttle a caller that asks too often.
 - **The gateway names the caller, for RS's own service only.** The service trusts the header because only the gateway can set it; any other server never sees who called. A project collects only its own searches.

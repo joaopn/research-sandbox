@@ -141,7 +141,7 @@ The broker handles one request at a time, and reads run inside that loop. Work t
 |---|---|---|
 | Lifecycle | Project start, stop, update | One at a time; others queue; refused for a project being created or destroyed |
 | Create | Project create and destroy | One at a time, shared with the lifecycle lane; refused, not queued, while another project action runs |
-| Build | Agent, editor, reader, node and OpenKnowledge downloads; Rebuild all; starting the MCP gateway; adding, editing, starting, restarting and updating an MCP server RS runs; turning Aldine or the search service on; the [backup of the services](#backup-of-the-services), the copy for its download, and the restore of an uploaded one | One at a time; others queue, except the backup and the restore, which are refused while anything on this lane runs or waits |
+| Build | Agent, editor, reader, node and OpenKnowledge downloads; Rebuild all; starting the MCP gateway; adding, editing, starting, restarting and updating an MCP server RS runs; turning Aldine or the search service on, and restarting either; the [backup of the services](#backup-of-the-services), the copy for its download, and the restore of an uploaded one | One at a time; others queue, except the backup and the restore, which are refused while anything on this lane runs or waits |
 | Review | Review of a pull request or commit | Parallel |
 | Dev | Dev box and dev project setup; image builds of repositories; Gitea upgrade and rollback | Parallel; one image build per repository; Gitea actions refused during an upgrade, while a backup copies Gitea and during a restore |
 
@@ -195,6 +195,7 @@ An update to RS's own code (a pull, or agent work collected with rs-fetch) reach
 | The web interface | `research webui start --rebuild`; its pages are built into its image |
 | What an inner-Docker project receives at each start: RS's instructions, the working-mode and test-policy files, the box tool | Stop and start the project |
 | Container images | Host → Software → Rebuild all, then stop and start each project |
+| The search service | Restart under Services → Search → Settings, or `research start`; Rebuild all does not build its images. Projects stay connected |
 
 When it is unclear which parts an update touched, do all of them. The cost is the rebuild time and one restart per project, which interrupts the work running in it.
 

@@ -10164,9 +10164,11 @@ function devGiteaBar(view, g) {
 // ---- the shared Aldine LaTeX editor (Services → Aldine) -------------------
 // One Aldine for the whole installation. Turn on is a background build-lane
 // action (the first one downloads its images, a few GB) tailed like a
-// Software build; Turn off is a plain confirm; Open opens it in a new browser
-// tab on its shared origin. Agents get it as the MCP server "aldine".
+// Software build, and so is Restart, which keeps every connection; Turn off is
+// a plain confirm; Open opens it in a new browser tab on its shared origin.
+// Agents get it as the MCP server "aldine".
 const ALDINE_ON_TITLE = "Turning Aldine on";
+const ALDINE_RESTART_TITLE = "Restarting Aldine";
 const ALDINE_HINT =
     "A shared LaTeX editor for every project's papers. Agents get it as the MCP " +
     "server aldine: tick aldine for them under Services → MCP. A project whose " +
@@ -10225,14 +10227,31 @@ function aldineRowParts(view, a) {
         b.onclick = () => aldineOpen(view, errEl);
         act.appendChild(b);
     }
+    if (a.on && present) {
+        const b = el("button", { class: "btn-small" }, ["Restart"]);
+        b.onclick = () => mgmtBuildDialog(view, {
+            title: "Restart Aldine",
+            tailTitle: ALDINE_RESTART_TITLE,
+            confirmLabel: "Restart",
+            payload: { verb: "aldine_restart" },
+            landing: view.__rsRender || renderAldineInto,
+            body: [el("p", {}, ["Aldine stops and comes back on this installation's "
+                + "version. While it restarts, calls to it fail and its editor does "
+                + "not answer. Every project and box stays connected, and the papers "
+                + "are kept."])],
+        });
+        act.appendChild(b);
+    }
     // Off, too, finishes an earlier Turn off that stopped part way.
     if (a.on || present) {
         const b = el("button", { class: "btn-small" }, ["Turn off"]);
         b.onclick = () => mcpConfirmDialog(view, {
             title: "Turn Aldine off",
             text: "Aldine's containers stop and are removed. The papers are kept, "
-                + "and turning it on again finds them. Every agent loses the MCP "
-                + "server aldine, and the projects' Aldine tabs go.",
+                + "and turning it on again finds them. Every project and box is "
+                + "disconnected from the MCP server aldine, and the projects' Aldine "
+                + "tabs go. Turning it on again does not reconnect them: each is "
+                + "switched on again under Services → MCP. Restart keeps the connections.",
             confirmLabel: "Turn off",
             path: "/broker/aldine/off",
             payload: {},
@@ -10722,11 +10741,13 @@ function researchWatch(view, parts) {
 // One search service for the whole installation: agents hand it a question,
 // go on working and collect the written result later. Turn on is a background
 // build-lane action (the first one builds the service's images and stages
-// them into its own Docker) tailed like Aldine's; everything else answers at
-// once. The sign-in token is a secret: it goes from its field into one POST
-// body and is never put back on the page — the field is emptied after every
-// try, and the page only ever says whether a sign-in is stored.
+// them into its own Docker) tailed like Aldine's, and so is Restart, which
+// keeps every connection; everything else answers at once. The sign-in token is
+// a secret: it goes from its field into one POST body and is never put back on
+// the page — the field is emptied after every try, and the page only ever says
+// whether a sign-in is stored.
 const SEARCH_ON_TITLE = "Turning the search service on";
+const SEARCH_RESTART_TITLE = "Restarting the search service";
 const SEARCH_HINT =
     "Agents hand the search service a question, go on working, and later collect " +
     "a written summary with every source, the files it downloaded and what it " +
@@ -10948,6 +10969,21 @@ function searchBarParts(view, a, refresh) {
         b.onclick = () => searchTurnOn(view, b, errEl);
         act.appendChild(b);
     }
+    if (a.on && present) {
+        const b = el("button", { class: "btn-small" }, ["Restart"]);
+        b.onclick = () => mgmtBuildDialog(view, {
+            title: "Restart the search service",
+            tailTitle: SEARCH_RESTART_TITLE,
+            confirmLabel: "Restart",
+            payload: { verb: "search_restart" },
+            landing: view.__rsRender || renderSearchInto,
+            body: [el("p", {}, ["The service's images are built first, then it stops "
+                + "and comes back on this installation's version. While it restarts, "
+                + "calls to it fail. Running and waiting searches end, and the results "
+                + "nobody collected are lost. Every project and box stays connected."])],
+        });
+        act.appendChild(b);
+    }
     if (a.on || a.container !== "absent") {
         const b = el("button", { class: "btn-small" }, ["Turn off"]);
         b.onclick = () => mcpConfirmDialog(view, {
@@ -10955,7 +10991,9 @@ function searchBarParts(view, a, refresh) {
             text: "Its container and networks are removed, and every running search "
                 + "ends with it. The sign-in, the searcher, the VPN exits and "
                 + "the downloaded images are kept, so turning it on again finds them. "
-                + "Every agent loses the MCP servers search and search-vpn.",
+                + "Every project and box is disconnected from the MCP servers search "
+                + "and search-vpn. Turning it on again does not reconnect them: each is "
+                + "switched on again under Services → MCP. Restart keeps the connections.",
             confirmLabel: "Turn off",
             path: "/broker/search/off",
             payload: {},
@@ -11587,7 +11625,9 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
 // same searcher settings. It saves by itself, at once, with the settings as
 // they are saved (unsaved edits in the form above are not sent), so the VPN
 // section it shows is there to fill in straight away. Unticking hides that
-// section; the stored configuration stays and shows again with the box.
+// section; the stored configuration stays and shows again with the box. It also
+// disconnects search-vpn everywhere, so it asks first, and the box stays
+// ticked until that is confirmed and saved.
 function searchVpnBoxSection(view, cfg, flash) {
     const landing = view.__rsRender || renderSearchInto;
     const cur = cfg.settings || cfg.defaults || {};
@@ -11598,17 +11638,33 @@ function searchVpnBoxSection(view, cfg, flash) {
     box.onchange = async () => {
         if (busy) return;
         const want = box.checked;
+        if (!want) {
+            box.checked = true;
+            mcpConfirmDialog(view, {
+                title: "Turn the VPN version off",
+                text: "Every project and box is disconnected from the MCP server "
+                    + "search-vpn. Ticking the box again does not reconnect them: each "
+                    + "is switched on again under Services → MCP. The VPN exits are kept.",
+                confirmLabel: "Turn off",
+                path: "/broker/search/settings",
+                payload: { ...searchSavedFields(cur), vpn: false },
+                onOk: (body) => {
+                    searchFlash = { where: "vpnbox", text: searchSavedText("Saved.", body.result) };
+                },
+            });
+            return undefined;
+        }
         busy = true;
         box.disabled = true;
         errEl.textContent = "";
         const { status, body } = await mcpPost("/broker/search/settings",
-                                               { ...searchSavedFields(cur), vpn: want });
+                                               { ...searchSavedFields(cur), vpn: true });
         busy = false;
         box.disabled = false;
         const redirect = mgmtStatusRedirect(view, status, landing);
         if (redirect) return redirect();
         if (status !== 200 || !body.ok) {
-            box.checked = !want;
+            box.checked = false;
             errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
             return undefined;
         }
@@ -15230,8 +15286,8 @@ function swTarget(verb, arg) {
     if (verb === "node_pull") return "node";
     if (verb === "rebuild") return "fleet";
     if (verb === "mcp_gateway_start") return "mcp-gateway";
-    if (verb === "aldine_on") return "aldine";
-    if (verb === "search_on") return "search";
+    if (verb === "aldine_on" || verb === "aldine_restart") return "aldine";
+    if (verb === "search_on" || verb === "search_restart") return "search";
     if (verb === "services_backup") return SERVICES_BACKUP_TARGET;
     if (verb === "services_restore") return SERVICES_RESTORE_TARGET;
     return verb;
@@ -15262,6 +15318,7 @@ function swLabel(entry) {
     if (entry.verb === "rebuild") return "rebuilding the image fleet…";
     if (entry.verb === "mcp_gateway_start") return "starting…";
     if (entry.verb === "aldine_on" || entry.verb === "search_on") return "turning on…";
+    if (entry.verb === "aldine_restart" || entry.verb === "search_restart") return "restarting…";
     if (entry.verb === "services_backup") return "backing up…";
     if (entry.verb === "services_restore") return "restoring…";
     return /_refresh$/.test(entry.verb) ? "refreshing…" : "pulling…";
@@ -15362,9 +15419,10 @@ const SERVICES_RESTORE_LABEL = "Restore services from a backup";
 
 // The build-lane targets whose bar sits on a Services tab of their own (the
 // tab key is the target) rather than on Host → Software, with that tab's
-// renderer: where a finished Turn on re-renders and where its box lands. The
-// backup has no tab: its box lands on the page it was opened from, with the
-// backup dialog open again to show the new file. The restore lands there too.
+// renderer: where a finished Turn on or Restart re-renders and where its box
+// lands. The backup has no tab: its box lands on the page it was opened from,
+// with the backup dialog open again to show the new file. The restore lands
+// there too.
 const SW_PAGE_TARGETS = {
     aldine: (view) => renderAldineInto(view),
     search: (view) => renderSearchInto(view),
@@ -15409,7 +15467,9 @@ function softwareTitle(verb, target) {
     if (verb === "rebuild") return "Rebuilding the image fleet";
     if (verb === "mcp_gateway_start") return MCP_GATEWAY_START_TITLE;
     if (verb === "aldine_on") return ALDINE_ON_TITLE;
+    if (verb === "aldine_restart") return ALDINE_RESTART_TITLE;
     if (verb === "search_on") return SEARCH_ON_TITLE;
+    if (verb === "search_restart") return SEARCH_RESTART_TITLE;
     if (verb === "services_backup") return SERVICES_BACKUP_TITLE;
     if (verb === "services_restore") return SERVICES_RESTORE_TITLE;
     return (/_refresh$/.test(verb) ? "Refreshing " : "Pulling ") + swTargetName(target);
@@ -15434,6 +15494,15 @@ function softwareNoticeText(entry, target, outcome) {
         if (outcome.interrupted) return "Turning the search service on was interrupted";
         return outcome.ok ? "The search service is on"
                           : "The search service could not be turned on";
+    }
+    if (entry.verb === "aldine_restart") {
+        if (outcome.interrupted) return "Restarting Aldine was interrupted";
+        return outcome.ok ? "Aldine is restarted" : "Aldine could not be restarted";
+    }
+    if (entry.verb === "search_restart") {
+        if (outcome.interrupted) return "Restarting the search service was interrupted";
+        return outcome.ok ? "The search service is restarted"
+                          : "The search service could not be restarted";
     }
     if (entry.verb === "services_backup") {
         if (outcome.interrupted) return "The backup of the services was interrupted";
@@ -15819,7 +15888,7 @@ async function mgmtTailBuildLog(view, backdrop, card, opId, title, onDone,
 }
 
 // Confirm → POST /broker/software/build → stream. cfg = {title, confirmLabel,
-// body[], payload, tailTitle?}.
+// body[], payload, tailTitle?, landing? (default: the Software tab)}.
 function mgmtBuildDialog(view, cfg) {
     if (document.querySelector(".modal-backdrop")) return null;
     const backdrop = el("div", { class: "modal-backdrop" });
@@ -15847,7 +15916,7 @@ function mgmtBuildDialog(view, cfg) {
             go.disabled = false; cancel.disabled = false; go.textContent = cfg.confirmLabel;
             errEl.textContent = "Broker unreachable."; return;
         }
-        const redirect = mgmtStatusRedirect(view, res.status, renderSoftwareInto);
+        const redirect = mgmtStatusRedirect(view, res.status, cfg.landing || renderSoftwareInto);
         if (redirect) { backdrop.remove(); return redirect(); }
         let body; try { body = await res.json(); } catch (e) { body = {}; }
         if (!body.ok || !body.op_id) {
@@ -15855,7 +15924,7 @@ function mgmtBuildDialog(view, cfg) {
             errEl.textContent = "Failed: " + mgmtErrText(body); return;
         }
         await softwareTail(view, backdrop, card, body.op_id, cfg.tailTitle || cfg.title,
-                           swPayloadTarget(cfg.payload), cfg.payload);
+                           swPayloadTarget(cfg.payload), cfg.payload, cfg.landing);
     };
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);

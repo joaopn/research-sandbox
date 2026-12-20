@@ -490,7 +490,8 @@ SERVICES_RESTORING = "a restore of the services is running; try again when that 
 # while a restore puts the services in place, which would undo it or be undone
 # by it. (What uses Gitea is refused by _gitea_held.)
 _RESTORE_GATED_VERBS = frozenset({
-    "aldine_on", "aldine_off", "search_on", "search_off", "search_token_set",
+    "aldine_on", "aldine_restart", "aldine_off", "search_on", "search_restart",
+    "search_off", "search_token_set",
     "search_token_clear", "search_key_set", "search_key_clear", "search_settings_set",
     "search_vpn_set", "search_vpn_clear", "search_vpn_order",
     "mcp_gateway_start", "mcp_run_add", "mcp_run_edit", "mcp_run_update",
@@ -652,8 +653,8 @@ def _verb_mcp_gateway_start(_args: dict, progress=None) -> dict:
 
 
 # --- the shared Aldine editor (Services → Aldine) ------------------------------
-# Turn on pulls ~2.4 GB the first time, so it is a build-lane verb
-# (BUILD_DISPATCH, target "aldine"). Turn off and the status are inline and
+# Turn on pulls ~2.4 GB the first time, so it is a build-lane verb, and so is
+# Restart (BUILD_DISPATCH, target "aldine"). Turn off and the status are inline and
 # take ONE deadline (rscore.MCP_INLINE_DEADLINE_S) shared by every docker call;
 # the list lock is taken without waiting. None takes a field.
 
@@ -661,6 +662,12 @@ def _verb_aldine_on(_args: dict, progress=None) -> dict:
     """Build-lane only: pulls the pinned images when missing, (re)creates the
     containers, waits for them to answer, lists Aldine on the gateway."""
     return rscore.aldine_on(progress=progress)
+
+
+def _verb_aldine_restart(_args: dict, progress=None) -> dict:
+    """Build-lane only: pulls the pinned images when missing, stops the
+    containers and brings them back; every connection is kept."""
+    return rscore.aldine_restart(progress=progress)
 
 
 def _verb_aldine_off(_args: dict, _progress=None) -> dict:
@@ -678,7 +685,8 @@ def _verb_aldine_status(_args: dict, _progress=None) -> dict:
 
 # --- the search service (Services → Search) -----------------------------------
 # Turn on builds two images and stages them into the service the first time,
-# so it is a build-lane verb (BUILD_DISPATCH, target "search"). Everything
+# so it is a build-lane verb, and so is Restart, which builds them too
+# (BUILD_DISPATCH, target "search"). Everything
 # else is inline and takes ONE deadline (rscore.MCP_INLINE_DEADLINE_S) at its
 # first statement, shared by every docker call; the host-file lock (settings,
 # token) is one non-blocking attempt. The token rides the request body only:
@@ -689,6 +697,12 @@ def _verb_search_on(_args: dict, progress=None) -> dict:
     pinned SearXNG, (re)creates the service, stages the images into it, hands
     it its settings and sign-in, lists `search` on the gateway."""
     return rscore.search_on(progress=progress)
+
+
+def _verb_search_restart(_args: dict, progress=None) -> dict:
+    """Build-lane only: builds the service's images, then stops the service
+    and brings it back on them; every connection is kept."""
+    return rscore.search_restart(progress=progress)
 
 
 def _search_not_turning_on() -> None:
@@ -2524,7 +2538,9 @@ BUILD_DISPATCH = {
     "rebuild": _verb_rebuild,
     "mcp_gateway_start": _verb_mcp_gateway_start,
     "aldine_on": _verb_aldine_on,
+    "aldine_restart": _verb_aldine_restart,
     "search_on": _verb_search_on,
+    "search_restart": _verb_search_restart,
     "mcp_run_add": _verb_mcp_run_add,
     "mcp_run_edit": _verb_mcp_run_edit,
     "mcp_server_start": _verb_mcp_server_start,
@@ -2601,8 +2617,8 @@ _BUILD_TARGETS = {
     "app_pull": "app", "app_refresh": "app",
     "rebuild": "fleet",
     "mcp_gateway_start": "mcp-gateway",
-    "aldine_on": "aldine",
-    "search_on": "search",
+    "aldine_on": "aldine", "aldine_restart": "aldine",
+    "search_on": "search", "search_restart": "search",
     "services_backup": "services-backup",
     "services_backup_copy": "services-download",
     "services_restore": "services-restore",
