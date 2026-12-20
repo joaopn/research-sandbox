@@ -1,8 +1,9 @@
 #!/bin/sh
 # RS's block on handmade subagents for Claude Code: a PreToolUse hook on the
-# tools that start a subagent by type (`Agent`, `Workflow`, `Skill`). RS's
-# installer lays it at ~/.claude/rs/handmade-hook.sh while the project blocks
-# them, and names it in ~/.claude/settings.json.
+# tools that start a subagent by type (`Agent`, `Workflow`, `Skill`) and on
+# those that schedule a prompt (`CronCreate`, `ScheduleWakeup`). RS's installer
+# lays it at ~/.claude/rs/handmade-hook.sh while the project blocks them, and
+# names it in ~/.claude/settings.json.
 #
 # An agent type passes when no agent file defines it (a built-in), or when only
 # files RS installed do: the lines of ~/.claude/rs/handmade-block. A file that
@@ -15,10 +16,15 @@
 #             default.
 #   Skill     the `agent` of a skill or command file with `context: fork`. A
 #             saved workflow run as a skill reaches the Workflow tool.
+#   CronCreate, ScheduleWakeup
+#             the skill or command a prompt runs when it fires, as for Skill.
+#             A built-in command passes; what `/loop` then runs or schedules
+#             reaches these tools.
 # What cannot be read or judged is refused, and so is any failure: the settings
 # entry turns one into exit 2, which blocks the call.
 # Limit: scripts are read as text, so a key or a call put together from pieces,
 # or `workflow` called under another name, is not seen.
+# Limit: a skill made to fork only after its prompt was scheduled is not seen.
 
 LIST="$HOME/.claude/rs/handmade-block"
 export LC_ALL=C
@@ -217,9 +223,36 @@ skill() {
     set +f; unset IFS
 }
 
+# scheduled — the skill or command the call's prompt runs when it fires, ""
+# for a prompt that is only text (measured on 2.1.353): the prompt's very first
+# character is `/`, and the name goes up to the first blank of any kind. A name
+# with a `/` in it is a path, unless what stands before its last colon is a
+# folder with skills of its own (`apps/web:deploy`).
+scheduled() {
+    command=$(printf '%s' "$CALL" | jq -er '.tool_input.prompt // "" | if type == "string" then . else error end
+        | if startswith("/") then .[1:] | match("^[^\\s\ufeff]*").string else "" end') || return 1
+    case $command in
+        *:) return 0 ;;
+        */*:*) ;;
+        */*) return 0 ;;
+        *) printf '%s' "$command"; return 0 ;;
+    esac
+    d=$CLAUDE_PROJECT_DIR
+    while [ "${d#/}" != "$d" ]; do
+        [ ! -d "$d/${command%:*}/.claude" ] || { printf '%s' "$command"; return 0; }
+        d=${d%/*}
+    done
+}
+
 TAB=$(printf '\t')
 CALL=$(cat)
 tool=$(input .tool_name) || no "RS could not read this call."
+case $tool in
+    CronCreate|ScheduleWakeup)
+        name=$(scheduled) || no "RS could not read which prompt this call schedules."
+        [ -n "$name" ] || exit 0
+        ;;
+esac
 [ -r "$LIST" ] || no "RS could not read which subagents it installed here."
 [ "${CLAUDE_PROJECT_DIR#/}" != "$CLAUDE_PROJECT_DIR" ] || no "RS could not tell where this project's agent files are."
 AGENTS=$(headers "$(folders agents)") || no "RS could not read this project's agent files."
@@ -241,5 +274,6 @@ case $tool in
         name=$(input .tool_input.skill) || no "RS could not read which skill this call runs."
         skill "$name"
         ;;
+    CronCreate|ScheduleWakeup) skill "$name" ;;
     *) no "RS does not know the tool \"$tool\"." ;;
 esac

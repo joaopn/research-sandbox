@@ -21,14 +21,15 @@
 #       it holds WebSearch and WebFetch: those RS added are named in
 #       ~/.claude/rs/web-deny.json, and only those are removed again (with the
 #       record) once the block is off
-#     ~/.claude/settings.json's PreToolUse hook on `Agent`, `Workflow` and
-#       `Skill` — with RS_HARNESS_BLOCK_HANDMADE 1, it runs
+#     ~/.claude/settings.json's PreToolUse hook on `Agent`, `Workflow`,
+#       `Skill`, `CronCreate` and `ScheduleWakeup` — with
+#       RS_HARNESS_BLOCK_HANDMADE 1, it runs
 #       ~/.claude/rs/handmade-hook.sh (handmade-hook.sh), which refuses a
 #       subagent that an agent file RS did not install defines, or that a
-#       plugin brings; the script reads the files RS installed from
-#       ~/.claude/rs/handmade-block (their paths, one a line). Without the
-#       block the three are removed, by the hook's exact command and the files'
-#       names
+#       plugin brings, started now or by a scheduled prompt; the script reads
+#       the files RS installed from ~/.claude/rs/handmade-block (their paths,
+#       one a line). Without the block the three are removed, by the hook's
+#       exact command and the files' names
 #     ~/.claude/settings.json's env.CLAUDE_CODE_SUBAGENT_MODEL — the model of
 #       every subagent whose launch and definition name none, so that a model
 #       picked in a session stays that session's — and one PreToolUse hook on
@@ -707,14 +708,15 @@ SUBAGENT_HOOK_DROP='if any(.hooks.PreToolUse[]?.hooks[]?; .command == $c) then
     | if .hooks == {} then del(.hooks) else . end else . end'
 
 # The handmade block's hook on the tools of Claude's that start a subagent by
-# type: the script handmade-hook.sh, laid beside the list of RS's agent files it
-# reads (HANDMADE_LIST). A script that is missing or fails blocks the call (exit
-# 2). The entry's text is constant, so RS finds it by its exact command.
+# type or schedule a prompt that can: the script handmade-hook.sh, laid beside
+# the list of RS's agent files it reads (HANDMADE_LIST). A script that is
+# missing or fails blocks the call (exit 2). The entry's text is constant, so RS
+# finds it by its exact command.
 HANDMADE_LIST="$HOME/.claude/rs/handmade-block"
 HANDMADE_SCRIPT="$HOME/.claude/rs/handmade-hook.sh"
 HANDMADE_HOOK='h="$HOME/.claude/rs/handmade-hook.sh"; [ -r "$h" ] && sh "$h" || { echo "RS could not check this call against the block on handmade subagents." >&2; exit 2; }'
 HANDMADE_HOOK_ADD='if any(.hooks.PreToolUse[]?.hooks[]?; .command == $c) then .
-    else .hooks.PreToolUse += [{matcher: "Agent|Workflow|Skill", hooks: [{type: "command", command: $c}]}] end'
+    else .hooks.PreToolUse += [{matcher: "Agent|Workflow|Skill|CronCreate|ScheduleWakeup", hooks: [{type: "command", command: $c}]}] end'
 
 # handmade_block — the handmade block in Claude's settings: the list of RS's
 # agent files (the roles written, HANDMADE_ROLES) and the script first, then the
