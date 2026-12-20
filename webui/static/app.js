@@ -4597,18 +4597,28 @@ function mcpWiringRows(targets) {
 // as a badge; a click switches that server there and saves. `wiring` is the
 // page's second read ({table, error, projects, targets}); `onWired` draws the
 // server rows' "Wired to" again after a save changed the servers' `wired`.
-function mcpWiringSection(view, servers, wiring, onWired) {
-    const section = el("div", { class: "mgmt-infra" }, [
-        el("h3", { class: "mgmt-infra-title" }, ["Wiring"])]);
+// `one` ({project, onSignedOut}) draws one project's rows for its ⚙ window:
+// a save that finds the sign-in ended calls `onSignedOut` (never the sign-in
+// card, which redraws a whole page view), and a damaged table only says that
+// Services → MCP has the remedy (its reset discards every project's wiring).
+function mcpWiringSection(view, servers, wiring, onWired, one) {
+    const hintClass = one ? "config-hint" : "mgmt-settings-hint";
+    const section = one ? el("div", { class: "config-section" })
+        : el("div", { class: "mgmt-infra" }, [
+            el("h3", { class: "mgmt-infra-title" }, ["Wiring"])]);
     if (!wiring) {
-        section.appendChild(el("div", { class: "mgmt-settings-hint" }, [
-            "The wiring could not be read. Refresh to try again."]));
+        section.appendChild(el("div", { class: hintClass }, [one
+            ? "The wiring could not be read. Open this window again to try again."
+            : "The wiring could not be read. Refresh to try again."]));
         return section;
     }
     if (wiring.error) {
         const warn = el("div", { class: "mcp-list-error" }, [
             el("div", { class: "error" }, [wiring.error])]);
-        if (wiring.table === "damaged") {
+        if (one) {
+            warn.appendChild(el("div", { class: hintClass }, [
+                "Services → MCP offers the remedy."]));
+        } else if (wiring.table === "damaged") {
             const reset = el("button", { class: "btn-small" }, ["Start with no wiring"]);
             reset.onclick = () => mcpConfirmDialog(view, {
                 title: "Start with no wiring",
@@ -4624,18 +4634,30 @@ function mcpWiringSection(view, servers, wiring, onWired) {
         section.appendChild(warn);
         return section;
     }
-    const targets = Array.isArray(wiring.targets) ? wiring.targets : [];
-    section.appendChild(el("div", { class: "mgmt-settings-hint" }, [
-        "Click a server to switch it on or off for a project’s agent, one of "
-        + "its boxes, or a research project’s analysis workers; a highlighted "
-        + "one is on, and each click saves. An agent sees a change in its next "
-        + "session, a worker when it is spawned; a research project’s wrangler "
-        + "service starts again with its workers’ servers."]));
+    const targets = (Array.isArray(wiring.targets) ? wiring.targets : [])
+        .filter((t) => !one || t.project === one.project);
+    section.appendChild(el("div", { class: hintClass }, [
+        !one ? "Click a server to switch it on or off for a project’s agent, one of "
+            + "its boxes, or a research project’s analysis workers; a highlighted "
+            + "one is on, and each click saves. An agent sees a change in its next "
+            + "session, a worker when it is spawned; a research project’s wrangler "
+            + "service starts again with its workers’ servers."
+        : targets.length && !targets[0].agent
+            ? "Click a server to switch it on or off for this project’s analysis "
+            + "workers or one of its boxes; a highlighted one is on, and each click "
+            + "saves. A worker sees a change when it is spawned, and the project’s "
+            + "wrangler service starts again with its workers’ servers; a box’s agent "
+            + "sees it in its next session."
+            : "Click a server to switch it on or off for this project’s agent or one "
+            + "of its boxes; a highlighted one is on, and each click saves. An agent "
+            + "sees a change in its next session."]));
     // What is left of a server no longer on the list has no `run` and cannot be wired.
     const listed = servers.filter((s) => s.kind !== "run" || s.run);
     if (!targets.length || !listed.length) {
-        section.appendChild(el("div", { class: "mgmt-settings-hint" }, [
-            !listed.length ? "Add a server first." : "There is no project to wire yet."]));
+        section.appendChild(el("div", { class: hintClass }, [
+            !listed.length ? "Add a server first."
+            : one ? "This project has no container on the host, so there is nothing to wire."
+            : "There is no project to wire yet."]));
         return section;
     }
     // The last confirmed state: the page's read, then each save's answer.
@@ -4694,7 +4716,10 @@ function mcpWiringSection(view, servers, wiring, onWired) {
                 if (status === 401) {
                     // The clicks still waiting are dropped. Not awaited: the page
                     // the sign-in lands on waits for these saves to end.
-                    if (table.isConnected) renderMgmtLogin(view, view.__rsRender || renderMcpInto);
+                    if (table.isConnected) {
+                        if (one) one.onSignedOut();
+                        else renderMgmtLogin(view, view.__rsRender || renderMcpInto);
+                    }
                     return;
                 }
                 if (status === 200 && body.ok && body.result) {
@@ -4737,7 +4762,12 @@ function mcpWiringSection(view, servers, wiring, onWired) {
                     queue.push({ row, name: srv.name,
                                  on: badge.getAttribute("aria-pressed") !== "true" });
                     paint(row);
-                    if (queue.length === 1) mcpWiringSaves = saveAll();
+                    // One save at a time across every drawing of the table
+                    // (this page's and each ⚙ window's): wait for the saves
+                    // already under way, wherever they were clicked.
+                    if (queue.length === 1) {
+                        mcpWiringSaves = Promise.resolve(mcpWiringSaves).then(saveAll, saveAll);
+                    }
                 };
                 return [srv.name, badge];
             });
@@ -4757,6 +4787,79 @@ function mcpWiringSection(view, servers, wiring, onWired) {
     ]);
     section.appendChild(el("div", { class: "mgmt-ptable-wrap mcp-wire-wrap" }, [table]));
     return section;
+}
+
+// After a save in a ⚙ window: Services → MCP, when it is the page behind,
+// draws its table again (after the save, since its read waits for the saves),
+// so a later click there starts from the saved list instead of undoing it.
+function rerenderMcpTabIfOpen() {
+    const view = hostBody();
+    if (view && state.hostPage === "services" && servicesActiveTab === "mcp"
+            && !mgmtViewHoldsInput(view)) {
+        renderMcpInto(view);
+    }
+}
+
+// As the create's own refusal says it (rscore.MCP_GATEWAY_ABSENT): the New
+// Project window's server list and the ⚙ window's MCP section.
+const MCP_GATEWAY_NOT_STARTED = "The MCP gateway has not been started yet; use Start in "
+    + "Services → MCP first.";
+const MCP_SECTION_SIGNED_OUT = "Your Management sign-in has ended — sign in again under "
+    + "Host, then open this window again.";
+
+// ⚙ MCP: this project's rows of Services → MCP's Wiring table (its agent, or a
+// research project's analysis workers, and its boxes), with the same badges,
+// clicks, saves and notes, in every project state. It reads what the page
+// reads, at open. When nothing can be wired it is one line and no controls:
+// no server on the list, the gateway never started, the Management sign-in
+// ended (a read or a save), or a wiring table that cannot be read. The page's
+// remedies (the sign-in card, Start, the table reset) stay on the page.
+function appendMcpSection(box, project) {
+    // Kept for the window's life: a save that finds the sign-in ended puts
+    // its line here in place of the table.
+    const content = el("div");
+    box.appendChild(content);
+    const line = (...texts) => content.replaceChildren(el("div", { class: "config-section" },
+        texts.map((t) => el("div", { class: "config-empty" }, [t]))));
+    line("Loading…");
+    const signedOut = () => line(MCP_SECTION_SIGNED_OUT);
+    const read = async (url) => {
+        let res;
+        try { res = await fetch(url); } catch (e) { return { status: 0, body: null }; }
+        let body = null;
+        try { body = await res.json(); } catch (e) { /* null */ }
+        return { status: res.status, body };
+    };
+    const failed = (what, r) => line(what + " could not be read: "
+        + (r.status === 200 && r.body ? mgmtErrText(r.body) : "the broker could not be reached."));
+    (async () => {
+        // Saves still under way (here or on Services → MCP) go first, so the
+        // read shows them.
+        await mcpWiringSaves;
+        const s = await read("/broker/mcp/servers");
+        if (s.status === 401) return signedOut();
+        if (s.status !== 200 || !s.body || !s.body.ok || !s.body.result) {
+            return failed("The MCP servers", s);
+        }
+        const r = s.body.result;
+        if (r.list !== "ok") {
+            return line(r.error || "The MCP server list cannot be read.",
+                        "Services → MCP offers the remedy.");
+        }
+        const servers = Array.isArray(r.servers) ? r.servers : [];
+        if (!servers.some((x) => x.kind !== "run" || x.run)) {
+            return line("No MCP servers yet. Add one under Services → MCP first.");
+        }
+        if (r.gateway === "absent" || r.gateway === "image_missing") {
+            return line(MCP_GATEWAY_NOT_STARTED);
+        }
+        const w = await read("/broker/mcp/wiring");
+        if (w.status === 401) return signedOut();
+        const wiring = w.status === 200 && w.body && w.body.ok && w.body.result
+            ? w.body.result : null;
+        content.replaceChildren(mcpWiringSection(null, servers, wiring, rerenderMcpTabIfOpen,
+            { project: project.name, onSignedOut: signedOut }));
+    })();
 }
 
 function renderMcpScreen(view, result, wiring) {
@@ -17039,12 +17142,9 @@ async function readMcpServersToPick() {
     const servers = (Array.isArray(r.servers) ? r.servers : [])
         .filter((x) => x.state !== "leftover")
         .map((x) => ({ name: x.name, description: x.description || "" }));
-    // As the create's own refusal says it (rscore.MCP_GATEWAY_ABSENT).
     const noGateway = servers.length
         && (r.gateway === "absent" || r.gateway === "image_missing");
-    return { listed: true, servers,
-             error: noGateway ? "The MCP gateway has not been started yet; use Start in "
-                                + "Services → MCP first." : "" };
+    return { listed: true, servers, error: noGateway ? MCP_GATEWAY_NOT_STARTED : "" };
 }
 
 function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEnabled) {
@@ -21590,7 +21690,7 @@ function whenInnerDocker(agentsRead, fill) {
 }
 
 // The window's content: the section list and one pane per section, Tabs,
-// Extensions, Agents, Workflow, Sharing, Ports, Alerts and Project in that
+// Extensions, Agents, Workflow, Sharing, MCP, Ports, Alerts and Project in that
 // order, whether the project is stopped, running or opened: a part that needs
 // the tab list says so while it is missing (openFirstText). Workflow's tab
 // shows only on a researcher or lab project, once the agents read says so. It
@@ -21682,6 +21782,7 @@ function makeProjectConfigBox(project) {
                                 agentsRead);
     appendEditorExtensionSection(extensionsBox, project, enabled, stopped, agentsRead);
     appendSharingSection(pane("Sharing", "sharing"), project, enabled, stopped, agentsRead);
+    appendMcpSection(pane("MCP", "mcp"), project);
     const portsBox = pane("Ports", "ports");
     appendExportedPortsSection(portsBox, project, enabled, stopped, agentsRead);
     appendDetectedAppsSection(portsBox, project);
