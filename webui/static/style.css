@@ -2118,6 +2118,33 @@ html.mobile .box-collapse-head { padding: 8px 0; }
     box-shadow: inset 0 0 0 1px var(--accent, #4a9eff);
 }
 .box-opt-name { white-space: nowrap; }
+/* The Security box (New Project window's Settings, the ⚙ Project tab): a
+   bordered box captioned Security holding one single-select .box-opt-card per
+   egress mode, its description wrapping under its name. The cards share the
+   row from an equal basis and stack when the box is too narrow for two. */
+.security-box {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px 10px;
+    margin-bottom: 12px;
+}
+.security-box-caption {
+    display: block;
+    font-size: 12px;
+    color: var(--fg-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 6px;
+}
+.security-card {
+    flex: 1 1 200px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.security-card-desc { font-size: 12px; color: var(--fg-muted); }
+/* In the ⚙ Project tab's Egress row the box takes its own line. */
+.project-config-box .config-box-row > .security-box { flex-basis: 100%; margin-bottom: 0; }
 /* MCP picker checkboxes: undo the .field input/label bleed (width:100%,
    uppercase block label) so the tickbox sits left of its name. */
 .box-settings .config-mcp-picker { display: flex; flex-wrap: wrap; gap: 6px 14px; }

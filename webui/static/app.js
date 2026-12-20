@@ -16389,8 +16389,8 @@ const MGMT_ENABLE_PRESETS = ["websearcher", "wrangler"];
 // are the SAME defaults box_add / create fall back to, so what the browser sends
 // back is by construction what the CLI would have resolved.
 //
-// Rendered as the standard `.field` + <label> + <select> idiom (exactly what
-// Egress uses). Deliberately NOT checkboxes or radio inputs inside a `.field`:
+// Rendered as the standard `.field` + <label> + <select> idiom.
+// Deliberately NOT checkboxes or radio inputs inside a `.field`:
 // `.field input { width:100% }` and `.field label { display:block;
 // text-transform:uppercase }` bleed into any raw input/label nested under a
 // `.field`, which is what distorted the box window's tickboxes. A <select> is
@@ -16537,6 +16537,73 @@ const SUBAGENT_PICKER_SPECS = [
 function createEgressDefault(manifest) {
     const v = manifest ? manifest.default_egress : undefined;
     return (v === "open" || v === "locked") ? v : "locked";
+}
+
+// The egress modes the Security box offers, in badge order: the value sent,
+// the badge's name and its one-line description.
+const SECURITY_MODES = [
+    ["open", "Open", "Anywhere on the internet, never the local network."],
+    ["locked", "Locked",
+     "Web ports only (80 and 443), to any host; names resolve through the configured resolvers."],
+];
+
+// What a key does in the Security box's badge group, as the index of the badge
+// to select from `index` among `count` badges, or null when the key is not the
+// group's (Tab, Escape, letters and any key with a modifier pass through).
+// Left/Up and Right/Down move and wrap; Enter and Space select the focused one.
+// `mods` is anything with altKey/ctrlKey/metaKey/shiftKey (the key event).
+function securityKeyStep(key, index, count, mods) {
+    if (mods && (mods.altKey || mods.ctrlKey || mods.metaKey || mods.shiftKey)) return null;
+    if (key === "ArrowLeft" || key === "ArrowUp") return (index - 1 + count) % count;
+    if (key === "ArrowRight" || key === "ArrowDown") return (index + 1) % count;
+    if (key === "Enter" || key === " ") return index;
+    return null;
+}
+
+// The Security box (New Project window's Settings, ⚙ Project tab): a bordered
+// box captioned Security with one single-select badge per egress mode. Not a
+// `.field` and no <label>/<input> inside (the `.field` bleed). An `initial`
+// that is not a mode selects locked, the stricter side. `onChange` runs after
+// the operator picks a badge (click or key), not on `set`.
+function securityBox(initial, onChange) {
+    const values = SECURITY_MODES.map(([v]) => v);
+    const cards = SECURITY_MODES.map(([, name, desc]) => el("div", {
+        class: "box-opt-card security-card", role: "radio",
+    }, [
+        el("span", { class: "box-opt-name" }, [name]),
+        el("span", { class: "security-card-desc" }, [desc]),
+    ]));
+    let current = null;
+    const mark = (v) => {
+        current = values.includes(v) ? v : "locked";
+        cards.forEach((c, i) => {
+            const on = values[i] === current;
+            c.classList.toggle("selected", on);
+            c.setAttribute("aria-checked", on ? "true" : "false");
+            c.setAttribute("tabindex", on ? "0" : "-1");
+        });
+    };
+    const pick = (i) => {
+        mark(values[i]);
+        if (onChange) onChange(current);
+    };
+    cards.forEach((c, i) => {
+        c.onclick = () => pick(i);
+        c.onkeydown = (ev) => {
+            const next = securityKeyStep(ev.key, i, cards.length, ev);
+            if (next === null) return;
+            ev.preventDefault();
+            pick(next);
+            cards[next].focus();
+        };
+    });
+    mark(initial);
+    const node = el("div", { class: "security-box" }, [
+        el("span", { class: "security-box-caption" }, ["Security"]),
+        el("div", { class: "box-opt-cards security-cards", role: "radiogroup", "aria-label": "Security" },
+           cards),
+    ]);
+    return { node, value: () => current, set: mark };
 }
 
 // The working mode (I33) — dev projects and dev boxes. What the agent is told
@@ -17206,15 +17273,11 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     };
 
     const nameI = el("input", { type: "text", autocomplete: "off" });
-    const egressS = el("select", {}, [
-        el("option", { value: "open" }, ["open"]),
-        el("option", { value: "locked" }, ["locked"]),
-    ]);
     // Starts on the egress the server would resolve for this workflow (locked for
     // dev, sandbox-dind and docker workflows; the configured default on research).
     // Locked still allows 80/443/DNS — pip/apt/LLM work; gitea rides the
     // project bridge directly and is egress-mode-independent.
-    egressS.value = createEgressDefault(manifest);
+    const security = securityBox(createEgressDefault(manifest));
     // Editor (code-server) is universal + on by default (STAGE_BOX_EXT_UX C).
     // Unchecking sends disable:["code-server"]; checked sends nothing (default-on).
     const editorCb = el("input", { type: "checkbox" });
@@ -18011,11 +18074,10 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     ]);
 
     const nameField = el("div", { class: "field" }, [el("label", {}, ["Project name"]), nameI]);
-    const egressField = el("div", { class: "field" }, [el("label", {}, ["Egress"]), egressS]);
     // The agent badges beside the project name (a <span> caption, since a
     // <label> in a .field is forced block and uppercase), with the agents'
     // hint under them; and one folded Settings box holding the writing style
-    // (outside dev, whose hero carries it), egress, the worker
+    // (outside dev, whose hero carries it), the Security box (egress), the worker
     // presets (a workflow with a worker layer), the clone group and the shared
     // folders. Folding only hides: the payload reads the same controls.
     const agentsField = el("div", { class: "field" }, [
@@ -18040,7 +18102,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const importPicked = () => !!(importS && importS.value);
     const settingsBox = collapsibleBox("Settings", [
         ...(styleSw && !isDev ? [styleSw.node] : []),
-        egressField,
+        security.node,
         ...(hasWorkerLayer ? [enableField] : []),
         ...(showClone ? [cloneToggle, cloneGroup] : []),
         mountToggle,
@@ -18223,7 +18285,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     url: devUrlI.value.trim(),
                     // Unconditional — the validator above guarantees non-empty.
                     branch: devBranchI.value.trim(),
-                    egress: egressS.value,
+                    egress: security.value(),
                     // A dev project has no worker layer, so the Claude half yields
                     // supervisor_* only, and the pi half pi_model/pi_thinking —
                     // exactly the fields in DEV_PROJECT_WEBUI_FIELDS. A field
@@ -18268,7 +18330,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             const payload = {
                 name: nameI.value.trim(),
                 workflow: workflow,
-                egress: egressS.value,
+                egress: security.value(),
                 // supervisor_* while Claude is on (always, on research);
                 // worker_*/role_* only where a worker layer exists (from_kwargs
                 // rejects them elsewhere, and the pickers are filtered to match);
@@ -23800,31 +23862,28 @@ async function offlineLibraryPut(project, kind, blob) {
 
 // The Project tab's Egress row: the mode RS's router holds for the project
 // ("…" until the read lands, "unknown" when it failed or the router has no
-// record), the create form's two choices, and Change while the choice differs
-// from the known mode (either choice while it is unknown).
+// record), the New Project window's Security box, and Change while the choice
+// differs from the known mode (either choice while it is unknown). The box
+// starts on open, the first badge, until the read selects the known mode.
 function projectEgressRow(name, agentsRead) {
     let current = null;
     let loaded = false;
     const metaEl = el("span", { class: "config-box-meta" }, ["…"]);
-    const sel = el("select", {}, [
-        el("option", { value: "open" }, ["open"]),
-        el("option", { value: "locked" }, ["locked"]),
-    ]);
     const btn = el("button", { class: "btn btn-secondary" }, ["Change"]);
-    const paint = () => { btn.disabled = !loaded || (current !== null && sel.value === current); };
+    const paint = () => { btn.disabled = !loaded || (current !== null && security.value() === current); };
+    const security = securityBox(SECURITY_MODES[0][0], paint);
     paint();
-    sel.onchange = paint;
-    btn.onclick = () => mgmtEgressSwitch(name, sel.value);
+    btn.onclick = () => mgmtEgressSwitch(name, security.value());
     agentsRead.then(({ res, b }) => {
         const mode = (!b || !res || !res.ok || !b.ok || !b.result) ? null : b.result.egress;
         current = mode === "open" || mode === "locked" ? mode : null;
         metaEl.textContent = current || "unknown";
-        if (current) sel.value = current;
+        if (current) security.set(current);
         loaded = true;
         paint();
     });
     return el("div", { class: "config-box-row" }, [
-        el("span", { class: "config-box-name" }, ["Egress"]), metaEl, sel, btn,
+        el("span", { class: "config-box-name" }, ["Egress"]), metaEl, security.node, btn,
     ]);
 }
 
