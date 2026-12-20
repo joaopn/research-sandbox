@@ -385,7 +385,6 @@ def _call(fn, *args):
 def _print_create_report(res, cfg) -> None:
     """Format rscore.create()'s CreateResult into the terminal report. The
     browser front-end serialises the same dataclass instead."""
-    inner_fw = "on" if res.inner_firewall else "off"
     mcps_line = ", ".join(res.mcps) if res.mcps else "(none)"
     role_mcps_line = ", ".join(res.workers) if res.workers else "(none)"
     if res.mounts:
@@ -482,7 +481,6 @@ Project '{res.project}' is running.
 {clone_block}{history_block}{agent_block}  Network:   {res.network} (egress: {res.egress})
   Substrate: {res.substrate}
   DIND mode: {res.dind_mode}
-  Inner FW:  {inner_fw}
   MCPs:      {mcps_line}
   Role-MCPs: {role_mcps_line}
 {mount_block}  SSH:       research@localhost -p {res.ssh_port}   password: {res.ssh_password}
@@ -536,7 +534,6 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         mount=",".join(args.mount) if args.mount else None,
         memory=args.memory,
         cpus=args.cpus, ssh_port=args.ssh_port,
-        inner_firewall=args.inner_firewall,
         enable=",".join(args.enable) if args.enable else None,
         disable=",".join(args.disable) if args.disable else None,
         role_mcp_upstream=args.role_mcp_upstream,
@@ -3468,9 +3465,6 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--egress", choices=["open", "locked"],
                    help="router egress policy (default from .env, usually open)")
     c.add_argument("--ssh-port", type=int, help="explicit SSH host port")
-    c.add_argument("--inner-firewall", action="store_true",
-                   help="enable defense-in-depth iptables ACL on the supervisor's "
-                        "rs-inner bridge (workers can only reach mcp-proxy + DNS)")
     c.add_argument("--enable", metavar="IDS", action="append",
                    help=f"comma-separated tokens to force-enable (the flag "
                         f"may also be repeated). Tokens "

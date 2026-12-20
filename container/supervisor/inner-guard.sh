@@ -42,19 +42,16 @@
 # uplink, but the router's allow for a granted MCP server covers the project's
 # whole network range: without the drop here, a box would reach a granted
 # server at a tailnet address directly, past the MCP proxy. The proxy pin is
-# RS_INNER_PROXY_IP (inner-firewall.sh's default); the gitea port is
+# RS_INNER_PROXY_IP (the address mcp-reload.sh gives it); the gitea port is
 # cli/gitea.py GITEA_INNER_PORT — a lockstep literal also carried by
 # cli/rs_sandbox.py DEV_GITEA_URL, cli/rs_fetch.py, the dev tools under
 # container/dev/ (rs-wt, rs-land, rs-board, rs-docs, rs-manifest) and the
 # history box script (pytest-pinned here).
 #
-# Composes with the opt-in inner firewall (inner-firewall.sh, RS_INNER_FIREWALL=1),
-# whose chain sits before DOCKER-USER and RETURNs what it lets through.
-#
 # Exit codes: 0 applied; 2 applied but at least one exception entry was
 # rejected (announced on stderr, the drops are in place regardless); 1 not
 # applied (no default route, no firewall access, no daemon) — the callers
-# print a WARNING and continue, the inner firewall's posture.
+# print a WARNING and continue.
 
 set -euo pipefail
 

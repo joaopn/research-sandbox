@@ -1201,8 +1201,8 @@ def _verb_start(args: dict, progress=None) -> list[dict]:
 # The webui-settable subset of CreateRequest fields — the broker's input
 # boundary for `create`. Only these names are forwarded to from_kwargs, so a
 # relayed request can NEVER set a bind-mount source (`mount`), pin a host
-# `ssh_port`, toggle `inner_firewall`, supply a `role_mcp_upstream`, or reach
-# any future path/host-shaped field — those stay CLI-only. Deny-by-default,
+# `ssh_port`, supply a `role_mcp_upstream`, or reach any future
+# path/host-shaped field — those stay CLI-only. Deny-by-default,
 # mirroring OPEN_VERBS: a new CreateRequest field is unreachable from the webui
 # until someone explicitly adds it here. from_kwargs still validates these
 # (name regex, workflow membership, egress enum, enable/disable token lists).

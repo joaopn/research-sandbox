@@ -43,7 +43,6 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --enable / --disable <ids> Worker services to (de)activate at create
 --mcp <names>              MCPs to auto-allow: 'all-enabled' (default), 'none', or a CSV of registry names
 --memory / --cpus <limit>  Docker resource limits (e.g. 16g / 4)
---inner-firewall           Defense-in-depth ACL on the supervisor's inner bridge
 --dind {auto,sysbox,privileged}   Container runtime (default: auto)
 --ssh-port <port>          Explicit SSH host port
 --agent / --agents <a[,b]> agent dist(s) to deploy at boot (docker boxes: the full set; a sandbox-dind or dev supervisor: exactly the set, with claude still offered to its boxes)

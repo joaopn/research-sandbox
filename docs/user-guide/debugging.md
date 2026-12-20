@@ -36,7 +36,7 @@ docker exec rs-project-<proj> cat /workspace/.orchestrator/mcp-proxy/config.json
 docker exec rs-project-<proj> tail /workspace/.orchestrator/logs/mcp-proxy.jsonl
 ```
 
-If the proxy isn't logging the request at all, the worker isn't reaching it (check `.mcp.json` URL, check inner firewall if enabled). If the proxy is logging requests with a non-2xx status, the upstream MCP is rejecting — most often DNS-rebinding-protection (allowlist `mcp-proxy:8888`) or wrong upstream path (use `--path`).
+If the proxy isn't logging the request at all, the worker isn't reaching it (check `.mcp.json` URL). If the proxy is logging requests with a non-2xx status, the upstream MCP is rejecting — most often DNS-rebinding-protection (allowlist `mcp-proxy:8888`) or wrong upstream path (use `--path`).
 
 ### Supervisor itself
 

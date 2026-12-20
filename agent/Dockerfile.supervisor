@@ -2,8 +2,8 @@ FROM rs-substrate-base:latest
 
 # rs-supervisor — research-project substrate. The agent leaf on top of
 # rs-substrate-base: claude + the worker/PI/role-MCP management CLIs + the
-# mcp-proxy tooling + the inner firewall + the supervisor's CLAUDE.md / setup
-# templates. The shared DIND/ssh/byobu/code-server substrate lives in the base.
+# mcp-proxy tooling + the supervisor's CLAUDE.md / setup templates. The shared
+# DIND/ssh/byobu/code-server substrate lives in the base.
 
 # Claude Code is NOT baked — it's deployed at boot via `cp` from the host agent
 # dist (no bake anywhere; STAGE_AGENT_DIST slice 2). We keep ~/.local/bin on PATH
@@ -26,10 +26,6 @@ RUN mkdir -p /opt/mcp-proxy-tools
 COPY container/supervisor/mcp_render_config.py /opt/mcp-proxy-tools/mcp_render_config.py
 COPY container/supervisor/mcp-reload.sh /usr/local/lib/rs/mcp-reload
 RUN chmod +x /usr/local/lib/rs/mcp-reload
-
-# Stage 2.3 inner-netns firewall (opt-in via RS_INNER_FIREWALL=1).
-COPY container/supervisor/inner-firewall.sh /usr/local/lib/rs/rs-inner-firewall
-RUN chmod +x /usr/local/lib/rs/rs-inner-firewall
 
 # role-MCP-side CLI (`list`, `sync-creds`, and the direct client `ping`/`call`/`job`).
 COPY agent/scripts/rs-role-mcp        /usr/local/bin/rs-role-mcp

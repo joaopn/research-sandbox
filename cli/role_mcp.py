@@ -31,11 +31,11 @@ import orch_files  # noqa: E402  (no-follow access to <workspace>/.orchestrator)
 # Registry — names, images, pinned inner-bridge IPs
 # ---------------------------------------------------------------------------
 
-# Pinned IPs on rs-inner (192.168.99.0/24): .2 mcp-proxy, .4-.9 role-MCPs
-# (the inner firewall's role range), .10-.25 boxes (its box range; the box
-# allocator uses .14-.25), .128-.254 analysis workers (rs-worker's pool, never
-# let out). Keep inner-firewall.sh, mcp-reload.sh, rs_sandbox.BOX_IP_* and
-# rs_worker.WORKER_IP_* in step with this table.
+# Pinned IPs on rs-inner (192.168.99.0/24): .2 mcp-proxy, .4-.9 role-MCPs,
+# .10-.25 boxes (the box allocator uses .14-.25), .128-.254 analysis workers
+# (rs-worker's pool). The pools are kept apart so that a container joined
+# without an address never takes a pinned one. Keep mcp-reload.sh,
+# rs_sandbox.BOX_IP_* and rs_worker.WORKER_IP_* in step with this table.
 #
 # Order is the canonical allocation: echo-mcp is .4 (B.0 test target),
 # websearcher .5 (B.1), librarian .6 (B.2), wrangler .7 (B.3). New roles

@@ -77,13 +77,13 @@ LABEL_INTERACTIVE = "research.interactive"
 LABEL_MCPS = "research.mcps"
 
 INNER_NETWORK = "rs-inner"
-# Every worker is pinned to an address in 192.168.99.128-.254. The opt-in
-# inner firewall lets the proxy (.2), the role services (.4-.9) and the boxes
-# (.10-.25) out of rs-inner by SOURCE ADDRESS, so a worker must never sit on
-# any of those; left to docker, a worker takes the lowest free address and
-# lands right in them. Lockstep: mcp-reload.sh creates rs-inner with
-# --ip-range 192.168.99.128/25 (the same pool, for containers joined without
-# --ip), inner-firewall.sh's ranges, role_mcp.ROLE_IPS, rs_sandbox.BOX_IP_*.
+# Every worker is pinned to an address in 192.168.99.128-.254, apart from the
+# pinned addresses of the proxy (.2), the role services (.4-.9) and the boxes
+# (.10-.25), so a worker never takes one of those; left to docker on a network
+# without the pool, a worker takes the lowest free address and lands right in
+# them. Lockstep: mcp-reload.sh creates rs-inner with --ip-range
+# 192.168.99.128/25 (the same pool, for containers joined without --ip),
+# role_mcp.ROLE_IPS, rs_sandbox.BOX_IP_*.
 # The pool is the largest aligned block above every pinned slot (127
 # concurrent workers, far beyond what one project can run), leaving the lower
 # half of the /24 for pinned services.
@@ -317,7 +317,7 @@ def _is_address_conflict(err: APIError) -> bool:
     "failed to set up container networking: Address already in use". If the
     wording ever changes this stops matching and the spawn fails instead of
     retrying (fail closed: no worker is started anywhere, let alone on a
-    let-through address).
+    pinned address).
     """
     return "address already in use" in str(err).lower()
 

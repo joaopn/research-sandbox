@@ -37,10 +37,9 @@ EXT_REGISTRY = "rs-registry:5000"
 # Box flavor (STAGE_SANDBOX_PROJECT.md): blank rs-sandbox-box containers the PI
 # spins up from the in-supervisor `rs-sandbox` CLI for running un-vetted code in
 # isolation. They draw from the .14-.25 inner-bridge pool and reuse the iso-
-# container/tab conventions (see container_name/workspace_subdir), so they need
-# no new firewall rule — the whole .10-.25 PI range is already ACCEPTed by
-# inner-firewall.sh. Egress is NOT gated per box; it is controlled project-wide
-# at the router (a sandbox-dind project defaults to `--egress locked` →
+# container/tab conventions (see container_name/workspace_subdir). Egress is
+# NOT gated per box; it is controlled project-wide at the router (a
+# sandbox-dind project defaults to `--egress locked` →
 # 80/443 + DNS to the configured resolvers only, no ICMP, RFC1918 blocked — usable for an LLM / pip while contained).
 #
 # kind value for boxes (owned by the in-supervisor rs-sandbox CLI). The host

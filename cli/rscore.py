@@ -1418,7 +1418,6 @@ class CreateRequest:
     memory: str = ""                      # "" ⇒ cfg.default_memory
     cpus: str = ""
     ssh_port: int | None = None
-    inner_firewall: bool = False
     enable: tuple[str, ...] = ()
     disable: tuple[str, ...] = ()
     role_mcp_upstream: tuple[str, ...] = ()
@@ -2006,7 +2005,6 @@ class CreateRequest:
             memory=kw.get("memory") or "",
             cpus=kw.get("cpus") or "",
             ssh_port=ssh_port,
-            inner_firewall=bool(kw.get("inner_firewall", False)),
             enable=_as_tuple(kw.get("enable")),
             disable=_as_tuple(kw.get("disable")),
             role_mcp_upstream=_as_tuple(kw.get("role_mcp_upstream")),
@@ -3302,7 +3300,6 @@ class CreateResult:
     network: str
     egress: str
     dind_mode: str
-    inner_firewall: bool
     project_type: str
     substrate: str
     workflow: str
@@ -5901,9 +5898,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     dind_mode = "none" if is_docker else select_dind_mode(
         (req.dind.value if req.dind is not None else None) or cfg.default_dind)
 
-    # No inner dockerd ⇒ no inner-bridge firewall on the docker substrate.
-    inner_firewall = req.inner_firewall and not is_docker
-
     # Egress. Sandbox flavor and the docker substrate default to `locked`;
     # research to cfg default — the shared rule the webui's create form reads too.
     egress = (req.egress.value if req.egress is not None else None) or (
@@ -6210,7 +6204,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         cpus=req.cpus or "",
         image=substrate_image,
         dind_mode=dind_mode,
-        inner_firewall=inner_firewall,
         tracking=req.research_tracking,
         project_type=project_type,
         substrate=substrate.value,
@@ -6701,7 +6694,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         network=network,
         egress=egress,
         dind_mode=dind_mode,
-        inner_firewall=inner_firewall,
         project_type=project_type,
         substrate=substrate.value,
         workflow=req.workflow,
@@ -9855,7 +9847,6 @@ def build_supervisor_docker_args(
     cpus: str,
     image: str,
     dind_mode: str,
-    inner_firewall: bool = False,
     tracking: bool = False,
     project_type: str = PROJECT_TYPE_RESEARCH,
     substrate: str = Substrate.DIND_SYSBOX.value,
@@ -9916,8 +9907,6 @@ def build_supervisor_docker_args(
     # The docker substrate has no inner dockerd — no DIND boot, no runtime flag.
     if not is_docker:
         args += ["-e", "DOCKER_DIND=true"]
-    if inner_firewall:
-        args += ["-e", "RS_INNER_FIREWALL=1"]
     # A lab project: the entrypoint starts the tracking service when it sees
     # this (the caller reads it from the request at create and from the
     # project's record at a recreate). False ⇒ nothing emitted, the container
@@ -15073,7 +15062,6 @@ _SUPERVISOR_FILE_MAP: list[tuple[str, str, bool]] = [
     ("cli/rs_audit_stop.py",                            RS_LIB_DIR + "/rs-audit-stop",                   True),
     ("container/supervisor/mcp_render_config.py",       "/opt/mcp-proxy-tools/mcp_render_config.py",         False),
     ("container/supervisor/mcp-reload.sh",              RS_LIB_DIR + "/mcp-reload",                      True),
-    ("container/supervisor/inner-firewall.sh",          RS_LIB_DIR + "/rs-inner-firewall",               True),
     ("container/supervisor/inner-guard.sh",             INNER_GUARD_BIN,                                     True),
     ("container/supervisor/CLAUDE.md",                  "/opt/claude-templates/CLAUDE.md",                   False),
     ("container/rs-instructions-notice.md",             "/opt/claude-templates/rs-instructions-notice.md",   False),
@@ -15158,7 +15146,7 @@ def _read_supervisor_metadata(container: str) -> dict:
     ssh_b = port_bindings.get("22/tcp") or []
     ssh_port = int(ssh_b[0]["HostPort"]) if ssh_b else 0
 
-    # Env: SSH_PASSWORD, RS_INNER_FIREWALL.
+    # Env: SSH_PASSWORD and a web app's values.
     env: dict[str, str] = {}
     for entry in (data.get("Config") or {}).get("Env") or []:
         if "=" in entry:
@@ -15207,7 +15195,6 @@ def _read_supervisor_metadata(container: str) -> dict:
         "ssh_port": ssh_port,
         "ssh_pass": env.get("SSH_PASSWORD", ""),
         "dind_mode": labels.get(DIND_MODE_LABEL, "privileged"),
-        "inner_firewall": env.get("RS_INNER_FIREWALL") == "1",
         "project_type": labels.get(PROJECT_TYPE_LABEL, PROJECT_TYPE_RESEARCH),
         "substrate": labels.get(SUBSTRATE_LABEL, Substrate.DIND_SYSBOX.value),
         "memory": memory,
@@ -15469,7 +15456,6 @@ def _recreate_supervisor(
         cpus=md["cpus"],
         image=substrate_image,
         dind_mode=md["dind_mode"],
-        inner_firewall=md["inner_firewall"],
         tracking=tracking,
         project_type=md_ptype,
         substrate=md["substrate"],
@@ -16193,7 +16179,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
         ssh_port=_read_marker_ssh_port(workspace_path) or md["ssh_port"],
         ssh_pass=md["ssh_pass"], dns_servers=cfg.sandbox_dns,
         memory=md["memory"], cpus=md["cpus"], image=MINIMAL_IMAGE,
-        dind_mode=md["dind_mode"], inner_firewall=md["inner_firewall"],
+        dind_mode=md["dind_mode"],
         project_type=md["project_type"], substrate=md["substrate"],
         service_flags=service_flags,
         # Marker-sourced, same reasoning as _recreate_supervisor.
@@ -19896,9 +19882,9 @@ RS_COMMANDS_LAYOUT = "1"
 # Helpers RS runs and nobody types; never called by bare name (pinned).
 # rs-track, which a lab project's agents also type, is here for the host's own
 # reads of its record (_track_packages): RS's folder holds a link to it.
-RS_PRIVATE_HELPERS = ("rs-inner-guard", "rs-inner-firewall", "mcp-reload",
-                      "rs-audit-stop", "rs-web-loop", "rs-web-set",
-                      "rs-loopback-fwd", "rs-track")
+RS_PRIVATE_HELPERS = ("rs-inner-guard", "mcp-reload", "rs-audit-stop",
+                      "rs-web-loop", "rs-web-set", "rs-loopback-fwd",
+                      "rs-track")
 RS_COMMANDS_OLD_CONTAINER = (
     "this project is still running from before RS moved its helper commands; "
     "stop the project and start it again")

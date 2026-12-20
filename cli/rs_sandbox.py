@@ -346,8 +346,9 @@ TRUSTED_POLICY_DIR = ".rs-box-policy"
 TRUSTED_POLICY_NAME = "trusted-managed-settings.json"
 TRUSTED_POLICY = {"permissions": {"deny": []}}
 IP_PREFIX = "192.168.99."
-# Box IP pool — the .14-.25 PI sub-range (shared with BYO sandboxes; the whole
-# .10-.25 PI range is ACCEPTed by the inner firewall, so no per-box rule).
+# Box IP pool — .14-.25 of the .10-.25 range kept for boxes (shared with BYO
+# sandboxes), apart from docker's own pool (.128 up), so a container joined
+# without an address never takes a box's.
 BOX_IP_LO = 14
 BOX_IP_HI = 25  # inclusive
 # Per-box editor host-port pool. When a box opts into the editor, the inner

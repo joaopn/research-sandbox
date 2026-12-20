@@ -106,8 +106,6 @@ The grant is per project. A worker is told only of the servers named at its spaw
 
 The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private and tailnet addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port and the proxy's granted upstreams. Boxes on the same inner network can still reach each other.
 
-The **inner firewall** is an opt-in extra for research projects, set at create and not offered in the web interface. It drops every connection a worker opens out of the inner network, the internet included, except to the shared MCP gateway. The MCP proxy is inside that network, so workers still reach it. Role services, boxes and the proxy keep their outbound access.
-
 **Dev boxes** each run on their own small network instead of the inner network. A dev box has no route to the MCP proxy, so it gets no MCP tools. It reaches Gitea directly at its project-network address, and the internet through the router; see [Dev lane](Dev-lane.md).
 
 ## Reaching a project from the browser
