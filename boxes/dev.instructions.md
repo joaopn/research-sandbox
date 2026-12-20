@@ -399,7 +399,7 @@ not `/workspace`, say so in your first reply and suggest restarting there.
    trap, a reusable pattern — add it to that area's rule file (a lesson about how to work
    goes in `/workspace/.claude/CLAUDE.md`). Most landings teach nothing worth a line.
 4. Close the mirrored issues naming the PR — `rs-board done <issue> --pr <N>`, which also
-   removes each card — and re-sync any whose file changed.
+   removes a bug's card and ticks the box in its line — and re-sync any whose file changed.
 5. Check the wiki against what the PR changed and update the pages it touched (see "The
    wiki" below); most landings change nothing there. In a repository with a docs site
    (`docs/_config.yml` on the branch the PR landed on, read as in step 2) there is no wiki
@@ -541,7 +541,7 @@ and ledger files mirrored into issues. Replace each of these before it goes in:
 | Raw logs, environment dumps, config files pasted whole | The relevant lines only, after the substitutions above |
 
 Before the text goes out, read it once for each row of the table, the title included (an
-issue's title is its card on the board), and scrub a log line by line, not skimmed. When you
+issue's title can be a card on a board), and scrub a log line by line, not skimmed. When you
 are unsure whether something is personal, replace it.
 
 When the detail cannot be left out, it goes only into an issue flagged `sync-skip` and the
@@ -692,52 +692,58 @@ a line break, so a paragraph wrapped at 80 columns is shredded on the board. One
 one line; separate paragraphs with a blank line (lists, tables and fenced code keep their own
 lines).
 
-## The area boards
+## The two boards
 
-The maintainer stacks the repository's open issues on Gitea project boards: one board per
-`area:*` label, titled by the bare area (`webui`, `dev-lane`, …); a repository with no area
-label yet has one board titled after the repository. Every board has five columns, Inbox the
-default:
+The maintainer orders the work on two Gitea project boards:
 
-| Column | Meaning |
-|---|---|
-| **Now** | an agent is on it, or its PR is open and waits for review |
-| **Next** | the maintainer's stack, top first |
-| **Decide** | a blocking question waits for the maintainer |
-| **Inbox** | filed, not placed yet |
-| **Backlog** | the maintainer's parking lot |
+- **Improvements** has one card per **line**: an open issue labelled `line` whose body is one
+  sentence for the goal, then a checklist of the steps towards it (`- [ ] #N — title`, or plain
+  text for a step without an issue). A line is something with an agenda, even with one
+  improvement in it; a place in the code or a batch of unrelated fixes is not a line. The
+  maintainer names lines in the session: propose one with its goal and steps, and wait. Close
+  one (`rs-board done <line>`) only when the maintainer says so.
+- **Bugs** has one card per open bug of `severity:high` or `severity:medium`, in a line or not.
 
-Every open issue is a card on its area board; closing an issue removes its card; pull
-requests are never cards (a card shows the PR that references its issue). The card's text is
-the issue title, its tags are the other labels. Never drive the boards by hand: every move
-goes through `rs-board`, on PATH in every dev container (`rs-board --dry-run <verb>` prints
-the writes and makes none).
+Low and cosmetic bugs and improvements in no line stay in the issue list; pull requests are
+never cards. The columns: **Now** (a branch is being worked on, or its PR waits for review),
+**Next** (the maintainer's stack, top first), **Decide** (a question waits for the
+maintainer), **Backlog** (not scheduled; new cards start here).
 
-- **Session start: `rs-board reconcile`.** It creates a missing board or label, adds a card for
-  every open issue without one, removes the cards of closed issues, re-homes a card whose area
-  changed, moves a card carrying `decision:blocking` or `decision:open` from Inbox to Decide,
-  and drops either label from a card the maintainer dragged out of Decide (the column wins
-  over the label). It never touches Now, Next or Backlog otherwise. Read its `report:` lines.
-- **"Work on the next issue" = `rs-board next [--area X]`:** a card the maintainer dragged
-  into Now first, then the top of Next in the maintainer's order (`priority:high` first across
-  boards; a Next card still carrying `decision:blocking` is skipped and named); when several
-  boards tie it lists them and you ask which. Inbox and Backlog are never sources unless the
-  maintainer names the issue. The card it gives you is the next one to plan; building it
-  waits for the maintainer's go.
-- **Start = `rs-board start N --branch agent/<name>`**, only with the maintainer's go (card
-  to Now, the branch commented on the issue; refuses a card another branch is on).
-  **Ask = `rs-board ask N`** after posting a blocking question (label on, card to Decide);
-  **`rs-board answered N`** when the answer is read (label off, card back to Now). **Stop
-  early = `rs-board stop N --reason …`** (card to the bottom of Next). **Landing =
-  `rs-board done N --pr M`**: closes the issue naming the PR and removes its card
-  (idempotent). Put `closes #N` in the body of the PR that finishes issue N, and `refs #N`
+Never move cards by hand: every move goes through `rs-board`, on PATH in every dev container
+(`rs-board --dry-run <verb>` prints the writes and makes none). N is the issue you work on, or
+the line itself for a step without an issue; the bug's card and its line's card both follow.
+
+- **Session start: `rs-board reconcile`.** It creates missing boards and labels, adds and
+  removes cards, ticks the boxes of closed issues, and puts on top of Next a Now card whose
+  branch is gone (in Decide while a blocking question is open) and a Decide card with no
+  decision label left. Read its `report:` lines: fix what is yours, tell the maintainer the
+  rest.
+- **"Work on the next issue" = `rs-board next [--board improvements|bugs]`:** a Now card nobody
+  works on first, then the top of Next (`priority:high` first); when the boards tie, ask the
+  maintainer which. Backlog is a source only when the maintainer names the issue. What it gives
+  you is the next thing to plan; building it waits for the maintainer's go.
+- **`rs-board start N --branch agent/<name>`**, with the maintainer's go and right after
+  `rs-wt new`: cards to Now, the branch commented on the issue. **`ask N`** after posting a
+  blocking question: `decision:blocking` on, cards to Decide (a line with a running branch
+  stays in Now). **`answered N`** when the answer is read (label off), and **`stop N --reason
+  …`** when you stop early: cards to Now if a branch is still running, else to Decide while a
+  blocking question is open, else to the top of Next. **`done N --pr M`** at landing: closes
+  the issue naming the PR, removes the bug's card, ticks the box, and moves a line nothing
+  runs for out of Now the same way. **`place N --column C [--top]`** when the maintainer asks.
+- **`rs-board line "<title>" --goal "<sentence>"`** makes a line the maintainer named, and
+  **`add <line> <N>…`** or **`add <line> --step "<text>"`** fills it. Nothing ticks a step
+  without an issue: the agent that did it edits the line's body and ticks the box.
+- Put `closes #N` in the body of the PR that finishes issue N, and `refs #N`
   in each earlier PR of an issue that takes several: Gitea closes every issue a PR's body
   names with a closing keyword (`closes`, `fixes`, `resolves` and their other forms) when the
   PR lands, whatever branch it targets; either form lists the PR on the issue.
-- **Filing: name the area board in the create call** (`"projects": [<board id>]` alongside
-  `labels`; the ids come from `GET /repos/<owner>/<repo>/projects`), so the card lands in
-  Inbox in the same call; a forgotten one is caught by the next reconcile. Keep titles short:
-  the card is the title.
+- **Filing a bug needs exactly one `severity:*` label in the create call**, chosen from the
+  symptom, never from how hard the fix looks. `severity:high`: data loss, a security hole, or
+  a normal flow with no way round inside the product. `severity:medium`: it breaks a normal
+  flow and there is a way round. `severity:low`: rare or hard to reach. `severity:cosmetic`:
+  looks or wording only. Keep titles short: the title is the card, or the bullet in its line.
+- **A status report goes by line:** where each stands and what is next, then the improvements
+  no line holds, newest first.
 
 <!-- rs-part: work -->
 ## Your shell has no terminal
