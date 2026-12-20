@@ -7933,6 +7933,12 @@ BRIDGE_NAME_OPTION = "com.docker.network.bridge.name"
 # operator's host-hardening rules then drop.
 GATEWAY_PRIORITY = 1
 GATEWAY_NETWORK_RUN_ARG = f"name={ROUTER_NETWORK},gw-priority={GATEWAY_PRIORITY}"
+# Every shared container RS connects to project networks, except the router
+# (the egress path), runs with packet forwarding off: a container forwards by
+# default (measured), so root in a project could set its default route to one
+# and leave through rs-sandbox past the router (B142).
+FORWARDING_SYSCTL = "net.ipv4.ip_forward"
+NO_FORWARDING_RUN_ARGS = ("--sysctl", f"{FORWARDING_SYSCTL}=0")
 ENGINE_VERSION_FLOOR = "29.0.0"
 COMPOSE_VERSION_FLOOR = "2.33.1"
 
@@ -8962,7 +8968,7 @@ def _container_present(name: str) -> bool:
     return run_quiet(["docker", "container", "inspect", name])
 
 
-def _resume_webui() -> bool:
+def _resume_webui(broker_run_dir: Path) -> bool:
     """Bring the browser UI back if `research stop` took it down. EXISTENCE is
     the operator's signal: `research webui stop` REMOVES the container, so "I do
     not want the UI" survives a start while "I stopped the whole system" does
@@ -8985,6 +8991,10 @@ def _resume_webui() -> bool:
     setting holds a value `research webui start` would refuse, or a
     PROJECTS_DIR compose cannot use (warned, never a die: `research start`
     carries on).
+    A webui that passed those checks but forwards packets (created before
+    forwarding was turned off in it, B142) is re-created through the in-place
+    path instead of resumed, running or stopped (`broker_run_dir` is the
+    compose environment's; the caller passes it, rscore cannot import broker).
     Returns False in those cases and when a start failed, True otherwise."""
     # Container-scoped: bare `docker inspect` would match the rs-webui IMAGE and
     # turn a deliberate `research webui stop` into a "could not start" warning on
@@ -9002,6 +9012,9 @@ def _resume_webui() -> bool:
             # the running container listens on (B162).
             state = webui_bind_state()
             if state == "ok":
+                if _forwards_packets(WEBUI_CONTAINER):
+                    return _recreate_webui_without_forwarding(broker_run_dir,
+                                                              running=True)
                 return True
             # "absent" right after the container was seen is a failed read:
             # fail closed, like an unreadable bind
@@ -9046,10 +9059,44 @@ def _resume_webui() -> bool:
               f"environment) say now; not resuming it — run `research webui "
               f"start`, which recreates it", file=sys.stderr)
         return False
+    if _forwards_packets(WEBUI_CONTAINER):
+        return _recreate_webui_without_forwarding(broker_run_dir, running=False)
     if not _start_infra_container(WEBUI_CONTAINER):
         print(f"warning: run `research webui start` to rebind {WEBUI_CONTAINER}",
               file=sys.stderr)
         return False
+    return True
+
+
+def _recreate_webui_without_forwarding(broker_run_dir: Path, *, running: bool) -> bool:
+    """`_resume_webui`'s arm for a webui that forwards packets: re-created in
+    place on the current settings, so it comes back with forwarding off. A
+    running one is first held to the stopped one's settings check (a running
+    webui is otherwise kept as created), so a changed or unusable setting
+    never takes it down. Never dies: a failed re-create warns."""
+    hole = (f"{WEBUI_CONTAINER} forwards packets, so a project's root can route "
+            f"through it past the router")
+    if running:
+        changed, problem = _webui_resume_changes()
+        if problem or changed:
+            why = (f"a webui setting in .env (or the environment) cannot be used "
+                   f"({problem})" if problem else
+                   f"it was created with another {' and '.join(changed)} than the "
+                   f"settings in .env (or the environment) say now")
+            print(f"warning: {hole}, and {why}; not re-creating it — run "
+                  f"`research webui start`, which recreates it", file=sys.stderr)
+            return False
+    try:
+        _webui_recreate_in_place(broker_run_dir)
+    except (SystemExit, Exception) as e:
+        if not isinstance(e, SystemExit):
+            print(f"error: {e}", file=sys.stderr)
+        state = ("it still runs" if container_running(WEBUI_CONTAINER)
+                 else "it is not running")
+        print(f"warning: {hole}, and re-creating it without forwarding failed "
+              f"(above); {state} — run `research webui start`", file=sys.stderr)
+        return False
+    print(f"re-created {WEBUI_CONTAINER} with packet forwarding off")
     return True
 
 
@@ -16843,7 +16890,8 @@ def _run_registry_instance(name: str, role: str, image: str, host_port: str) -> 
             "--label", f"{REGISTRY_ROLE_LABEL}={role}",
             "-v", f"{REGISTRY_CACHE_DIR}:/var/lib/registry"]
     if role == REGISTRY_ROLE_READONLY:
-        args += ["-e", REGISTRY_READONLY_ENV]
+        # It sits on every project's network (the push instance never does).
+        args += ["-e", REGISTRY_READONLY_ENV, *NO_FORWARDING_RUN_ARGS]
     else:
         args += ["-p", f"127.0.0.1:{host_port}:{REGISTRY_INNER_PORT}"]
     r = run(args + [image], capture_output=True)
@@ -17096,6 +17144,8 @@ def _run_gitea_container(image: str, volume: str, version: str,
         "--name", gitea.GITEA_CONTAINER,
         "--network", GATEWAY_NETWORK_RUN_ARG,
         "--restart", GITEA_RESTART_POLICY,
+        # It sits on project networks: it must never pass their packets on.
+        *NO_FORWARDING_RUN_ARGS,
         "--label", f"{GITEA_VERSION_LABEL}={version}",
         "-p", f"127.0.0.1:{host_port}:{gitea.GITEA_INNER_PORT}",
         "-v", f"{volume}:/data",
@@ -38409,6 +38459,130 @@ def pin_shared_gateways() -> list[str]:
     `research start` right after the router is up, before anything else, so a
     later step that dies cannot skip it."""
     return [c for c in shared_gateway_containers() if pin_shared_gateway(c)]
+
+
+def _forwards_packets(container: str) -> bool:
+    """Whether an EXISTING container was created without packet forwarding
+    off (False when it does not exist). A sysctl is fixed at creation, so such
+    a container can only be re-created. The whole HostConfig is read: Docker
+    can leave the key out for a container created without any sysctl, and a
+    template naming `.HostConfig.Sysctls` then fails (measured on 29.5.3)."""
+    r = run(["docker", "container", "inspect", "-f", "{{json .HostConfig}}",
+             container], capture_output=True)
+    if r.returncode != 0:
+        return False
+    try:
+        host_config = json.loads(r.stdout or "null")
+    except ValueError:
+        host_config = None
+    sysctls = host_config.get("Sysctls") if isinstance(host_config, dict) else None
+    return not (isinstance(sysctls, dict) and sysctls.get(FORWARDING_SYSCTL) == "0")
+
+
+def _recreate_registry_without_forwarding() -> bool:
+    """Re-create the read-only registry through its creator when it forwards,
+    leaving it running or stopped as it was. Its storage is the host folder,
+    kept. An old writable registry is left to `_ensure_readonly_registry`,
+    which converts it onto the current shape. Returns whether it re-created."""
+    if (not _forwards_packets(REGISTRY_CONTAINER)
+            or _registry_role(REGISTRY_CONTAINER) != REGISTRY_ROLE_READONLY):
+        return False
+    was_running = container_running(REGISTRY_CONTAINER)
+    image, host_port = _registry_image_and_port()
+    try:
+        _pull_registry_image_if_needed(image)
+        run(["docker", "rm", "-f", REGISTRY_CONTAINER], capture_output=True)
+        _run_registry_instance(REGISTRY_CONTAINER, REGISTRY_ROLE_READONLY,
+                               image, host_port)
+    except RegistryUnavailable as e:
+        print(f"warning: {REGISTRY_CONTAINER} could not be re-created with packet "
+              f"forwarding off ({e.reason}); its images are kept, and the next "
+              f"box delivery or start brings it back", file=sys.stderr)
+        return False
+    if was_running:
+        _attach_registry_to_all_projects()
+    else:
+        run(["docker", "stop", REGISTRY_CONTAINER], capture_output=True)
+    return True
+
+
+def _recreate_gitea_without_forwarding() -> bool:
+    """Re-create the shared gitea through its creator when it forwards, on its
+    own data volume and its own release (never the shipped pin, which would
+    migrate the data forward), the way an upgrade's rollback and a restore
+    replace the container. Under the gitea lock EXCLUSIVE, so no upgrade,
+    restore or start moves the data meanwhile. A running gitea is waited for
+    and the projects re-wired; a stopped one is stopped again once it answered.
+    Every refusal warns and leaves the container as it was. Returns whether it
+    re-created."""
+    if not _forwards_packets(gitea.GITEA_CONTAINER):
+        return False
+    warn = (f"warning: {gitea.GITEA_CONTAINER} still runs with packet forwarding "
+            f"on, so a project's root can route through it past the router: ")
+    host_port = _gitea_host_port()
+    try:
+        with _gitea_lock(exclusive=True, blocking=False):
+            try:
+                rec = _read_upgrade_record()
+            except ValidationError as e:
+                print(warn + str(e), file=sys.stderr)
+                return False
+            if rec is not None and rec["phase"] != "committed":
+                print(warn + "an upgrade did not finish; the start after Recover "
+                      "re-creates it", file=sys.stderr)
+                return False
+            version = _running_gitea_version()
+            volume = _container_data_volume(gitea.GITEA_CONTAINER)
+            if not version or not volume:
+                print(warn + "its release or its data volume cannot be read, so "
+                      "it was not re-created", file=sys.stderr)
+                return False
+            image = "gitea/gitea:" + version
+            # Have the image before the container goes, so an offline host
+            # keeps what it has.
+            if not run_quiet(["docker", "image", "inspect", image]) and run(
+                    ["docker", "pull", image], capture_output=True).returncode != 0:
+                print(warn + f"its image {image} could not be downloaded",
+                      file=sys.stderr)
+                return False
+            was_running = container_running(gitea.GITEA_CONTAINER)
+            try:
+                # Stopped first (gitea closes its database), as a restore does.
+                if was_running:
+                    run_check(["docker", "stop", gitea.GITEA_CONTAINER])
+                run_check(["docker", "rm", gitea.GITEA_CONTAINER])
+                _run_gitea_container(image, volume, version, host_port)
+                _wait_for_gitea(host_port)
+                if not was_running:
+                    run_check(["docker", "stop", gitea.GITEA_CONTAINER])
+            except SystemExit:
+                print(f"warning: {gitea.GITEA_CONTAINER} could not be re-created "
+                      f"with packet forwarding off (above); its data is kept on "
+                      f"{volume}", file=sys.stderr)
+                return False
+    except _GiteaLockBusy:
+        print(warn + "an upgrade, restore or backup holds it; the next start "
+              "re-creates it", file=sys.stderr)
+        return False
+    if was_running:
+        _wire_after_gitea_moved()
+    return True
+
+
+def recreate_forwarding_shared_containers() -> list[str]:
+    """Re-create the registry and gitea when they were created before packet
+    forwarding was turned off in them (B142), each through its one creator,
+    data kept, in the state it was found in; returns the ones re-created. Runs
+    at `research start` beside `pin_shared_gateways`. Not the webui: compose
+    gives it the setting whenever it creates it, and an existing one that
+    forwards is re-created by `_resume_webui` later in the same start and by
+    `research webui start`. The MCP gateway always had it."""
+    out = []
+    if _recreate_registry_without_forwarding():
+        out.append(REGISTRY_CONTAINER)
+    if _recreate_gitea_without_forwarding():
+        out.append(gitea.GITEA_CONTAINER)
+    return out
 
 
 def _version_from_output(r: subprocess.CompletedProcess) -> str | None:

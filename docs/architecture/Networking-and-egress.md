@@ -60,7 +60,7 @@ The mode can be changed later from the project's ⚙ window, on its Project tab,
 
 ## Shared services
 
-The registry, Gitea and the web interface sit on the shared network and are also joined to every project network. A project reaches them by container name over its own bridge, without the router, which would block their private addresses. Each shared container keeps its own default route on the shared network. If one of these networks was removed while RS was stopped, `research start` detaches the shared containers from it and names it.
+The registry, Gitea and the web interface sit on the shared network and are also joined to every project network. A project reaches them by container name over its own bridge, without the router, which would block their private addresses. Each shared container keeps its own default route on the shared network. None of them forwards packets (only the router does), so a project that points its default route at one of them gets nowhere past the router. If one of these networks was removed while RS was stopped, `research start` detaches the shared containers from it and names it.
 
 | Service | How projects reach it | Operator's side |
 |---|---|---|

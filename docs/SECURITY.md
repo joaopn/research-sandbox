@@ -90,6 +90,7 @@ Each project sits inside multiple boundaries that must all be crossed for a work
 - Every project gets its own bridge: `rs-net-<project>` (unique /24).
 - The supervisor's default route is replaced to point at `rs-router` — the only path out.
 - Other projects' subnets are not reachable; docker's default isolation between user-defined bridges holds.
+- Every shared container joined to the project networks (the webui, the box registry, Gitea, the MCP gateway) runs with packet forwarding off, so a project cannot route its traffic through one of them past the router; the router is the only shared container that forwards.
 
 ### 3. rs-router (egress filter)
 

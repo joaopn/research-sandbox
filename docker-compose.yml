@@ -49,6 +49,10 @@ services:
       # The Research viewer's network (no gateway: internal), shared with
       # the viewer alone.
       rs-research-front: {}
+    # It sits on every project's network: it must never pass a project's
+    # packets out past the router (a container forwards by default; measured).
+    sysctls:
+      - net.ipv4.ip_forward=0
     ports:
       # WEBUI_PORT is the *host* port; container always listens on 7777
       # internally (matches EXPOSE in webui/Dockerfile). WEBUI_BIND also

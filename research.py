@@ -169,6 +169,10 @@ def cmd_start(args: argparse.Namespace) -> None:
     # any step below that could die and skip it.
     for c in rscore.pin_shared_gateways():
         print(f"pinned {c}'s default gateway to {rscore.ROUTER_NETWORK}")
+    # Same reason to run first: a shared container on project networks that
+    # still forwards packets lets a project's root route past the router.
+    for c in rscore.recreate_forwarding_shared_containers():
+        print(f"re-created {c} with packet forwarding off")
     # If the router was recreated (compose --build, or simply a fresh `up`
     # after `stop`), it lost its `docker network connect` attachments to
     # every per-project network. Re-attach so subsequent `project update`
@@ -190,7 +194,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     wire_registry_to_projects()
     # Bring the browser UI back if `research stop` took it down (existence is the
     # operator's signal — `research webui stop` removes the container).
-    _resume_webui()
+    _resume_webui(broker.BROKER_RUN_DIR)
     # Renew a Tailscale certificate the operator staged, restarting a running
     # webui onto it (B58); a self-signed install makes no docker call here.
     rscore.renew_webui_cert_at_start()
@@ -2745,19 +2749,23 @@ def cmd_webui(args: argparse.Namespace) -> None:
         # None (compose cannot name a folder) is no change: the refusal stays
         # where it is today (webui_compose_env above, or compose at `up`).
         projects_changed = rscore.webui_projects_changed() is True
+        # A webui created before forwarding was turned off in it would let a
+        # project's root route through it past the router (B142).
+        forwards = rscore._forwards_packets(WEBUI_CONTAINER)
         # A Tailscale certificate the operator staged is renewed here, after
         # every refusal that comes before the old webui is removed (B58); a
         # renewed certificate recreates the webui onto the new files.
         renewed = rscore.refresh_webui_tailscale_cert()
         if (recreate or user_changed or renewed or rebuild or ports_changed
-                or projects_changed) \
+                or projects_changed or forwards) \
                 and rscore._container_present(WEBUI_CONTAINER):
             reason = ("bind/port/listen subnet changed" if recreate
                       else "the webui runs as another user" if user_changed
                       else "the Tailscale certificate was renewed" if renewed
                       else "rebuild requested" if rebuild
                       else "the published ports changed" if ports_changed
-                      else "the projects folder changed")
+                      else "the projects folder changed" if projects_changed
+                      else "the webui forwards packets")
             print(f"{reason}; recreating webui...")
             run(["docker", "rm", "-f", WEBUI_CONTAINER], capture_output=True)
 
