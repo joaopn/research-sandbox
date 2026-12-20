@@ -250,6 +250,7 @@ RS-INNER-FW chain (jumped to from FORWARD for source=192.168.99.0/24):
   RETURN  -s 192.168.99.2        (mcp-proxy's pinned IP — its egress to upstreams)
   RETURN  192.168.99.4-192.168.99.9    (role services)
   RETURN  192.168.99.10-192.168.99.25   (boxes)
+  RETURN  -d <MCP gateway> -p tcp --dport 8888   (the shared MCP gateway, from any inner address)
   LOG     (rate-limited)
   DROP
 ```
@@ -258,6 +259,6 @@ Analysis workers are pinned to 192.168.99.128-192.168.99.254, outside every rang
 
 What the chain lets through RETURNs rather than ACCEPTs, so the always-on inner guard (above) and Docker's own inter-bridge isolation still apply to it.
 
-Worker → mcp-proxy on rs-inner is L2-bridged and bypasses FORWARD entirely (so always allowed). Worker → anywhere off-bridge is L3-routed through the supervisor's netns and hits the chain — DROPped unless from the proxy's IP. This lets the proxy still make its upstream calls while preventing workers from making direct off-bridge connections within the supervisor.
+Worker → mcp-proxy on rs-inner is L2-bridged and bypasses FORWARD entirely (so always allowed). Worker → anywhere off-bridge is L3-routed through the supervisor's netns and hits the chain, which DROPs it, the internet included, unless it goes to the shared MCP gateway on TCP 8888. The proxy, the role services and the boxes are let through by source address, so they keep their own connections.
 
-The firewall is *defense-in-depth* on top of layers 1–5 above, not a replacement for them. It catches the case where a compromised worker tries to bypass the proxy by hardcoding an upstream URL.
+The firewall is *defense-in-depth* on top of layers 1–5 above, not a replacement for them. It stops a compromised worker from connecting directly to a server outside the inner network instead of through the proxy. It does not limit which of the project's servers a worker can call through the proxy.
