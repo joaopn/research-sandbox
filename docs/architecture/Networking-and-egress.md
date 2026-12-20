@@ -100,7 +100,9 @@ flowchart TD
   proxy -.->|"MCP servers"| upstream["Granted MCP servers"]
 ```
 
-The **MCP proxy** is the route from workers and boxes to tools, and the only one to a granted server at a private or tailnet address. A granted server at a public address can also be reached directly, and the proxy does not log such a connection. The proxy gives every granted MCP one address, `mcp-proxy:8888/<name>/`, forwards requests to the real server, and logs one line per request in the project's workspace. A worker knows only the MCPs it was granted, the proxy only the project's allowlist, and the router lets traffic through only to granted destinations.
+The **MCP proxy** is the route from workers and boxes to tools, and the only one to a granted server at a private or tailnet address. A granted server at a public address can also be reached directly, and the proxy does not log such a connection. The proxy gives every granted MCP one address, `mcp-proxy:8888/<name>/`, forwards requests to the real server, and logs one line per request in the project's workspace.
+
+The grant is per project. A worker is told only of the servers named at its spawn, but the proxy does not check who calls, so any worker or box on the inner network can call every granted server. The router blocks a server that was not granted only at a private or tailnet address; one at a public address is reachable as far as the egress mode allows.
 
 The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private and tailnet addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port and the proxy's granted upstreams. Boxes on the same inner network can still reach each other.
 
@@ -126,7 +128,7 @@ Two paths stay open until the operator closes them. A project's root can replace
 
 **Shared services are attached to project networks, not routed.** The registry and Gitea work offline and stay reachable without opening private ranges in the router. The cost is that they are neighbours of every project, so the inner guard limits what boxes and workers can reach on that bridge.
 
-**Tools are reached through one proxy per project.** Workers and boxes get one stable address per MCP, and tool access is gated by the allowlist and the router together. Dev boxes, on their own networks, have no tools.
+**Tools are reached through one proxy per project.** Workers and boxes get one stable address per MCP. The grant is per project, so every worker and box on the inner network can call every granted server. A server only one worker may use belongs in a project of its own. Dev boxes, on their own networks, have no tools.
 
 **RS never touches the host.** Host firewall rules, sysctls and services belong to the operator; RS documents the two rules it needs and keeps working when they are applied. Until then, the re-route and host-service paths stay open.
 

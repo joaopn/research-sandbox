@@ -75,7 +75,7 @@ Each page ends with its full list of design decisions and their costs; these are
 
 ### [Research workflow](Research-workflow.md)
 
-- Workers run in the project's own Docker; tools are granted per worker, through one proxy.
+- Workers run in the project's own Docker; tools are named per worker, through one proxy.
 - Supervision is enforced by checks: an approved plan before every spawn, no report while a finished worker's log is unread, a shape check on every accepted result.
 - Logs are immutable and read from summary down to source.
 

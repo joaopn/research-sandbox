@@ -100,7 +100,7 @@ Each topic log names the session log it comes from. Logs are never edited after 
 
 **Work lives with the agent that did it.** Each worker writes its own log and summary; the supervisor writes its own logs. No agent re-reads all the others' work, at the cost of several places to look.
 
-**Tools are granted per worker, through one proxy.** A worker sees only the tools its approved plan names, which bounds what it can reach. Role services start a fresh agent per call: independent calls, about a minute each.
+**Tools are named per worker, through one proxy.** A worker sees only the tools its approved plan names, which keeps its tools to what the plan needs. Role services start a fresh agent per call: independent calls, about a minute each.
 
 **websearcher falls back to a declared agent, never a disguise.** On a bot wall it uses Claude's fetch tool, which names itself to the site as a Claude agent; it never poses as a person's browser. A rate limit means the site wants less traffic, so it gets no fallback.
 
