@@ -1333,6 +1333,10 @@ CREATE_WEBUI_FIELDS = frozenset({
     # agents' own settings inside the container; from_kwargs refuses them on
     # any other workflow.
     "block_own_web", "block_handmade_subagents",
+    # The MCP servers the project's own agent is connected to: NAMES from the
+    # gateway's list (from_kwargs holds them to the name grammar, create()
+    # refuses one that is not on it), what `mcp_wire` takes from the browser.
+    "mcp_servers",
     # The researcher project a lab project is made from: a project NAME
     # (from_kwargs holds it to the name grammar and refuses it on any other
     # workflow), nothing host-shaped. Its source is only read, inside
@@ -1834,7 +1838,11 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       # The project's two blocks (bools,
                                       # in-box), validated by the same
                                       # delegation.
-                                      "block_own_web", "block_handmade_subagents"})
+                                      "block_own_web", "block_handmade_subagents",
+                                      # The MCP servers of the project's own
+                                      # agent (names from the gateway's list),
+                                      # validated by the same delegation.
+                                      "mcp_servers"})
 # The gitea-password verb's input boundary: ONE field, a SECRET (repr=False on
 # the request, off the Result, never a durable sink). The step-up `proof` is
 # consumed in dispatch and never reaches this filter.

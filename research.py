@@ -591,6 +591,9 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         # operator's own terminal is fine (WORKFLOW_TAXONOMY_S4 rule 4).
         die(f"{e.log_msg}: {e.client_detail}" if e.client_detail else e.log_msg)
     _print_create_report(res, cfg)
+    if req.block_own_web and not req.mcp_servers:
+        print("note: the agent has no web until it is connected to the search service: "
+              f"`research mcp wire {res.project} --set search` (or search-vpn)")
     # The import's end-of-operation error, after the project's details.
     if res.import_error:
         die(res.import_error)

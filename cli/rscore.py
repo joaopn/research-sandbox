@@ -1623,6 +1623,10 @@ class CreateRequest:
     # both are refused.
     block_own_web: bool | None = None
     block_handmade_subagents: bool | None = None
+    # The MCP servers (names on the gateway's list, Services → MCP) the
+    # project's own agent is connected to at the end of the create. Not `mcp`
+    # above, which names servers of the older list.
+    mcp_servers: tuple[str, ...] = ()
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "CreateRequest":
@@ -1954,6 +1958,17 @@ class CreateRequest:
         model_pairs = _model_defaults_checked(catalog)
         has_worker_layer = (project_type is ProjectType.RESEARCH
                             and substrate is Substrate.DIND_SYSBOX)
+        # The MCP servers' shape (mcp_wire's own) and whether this project has
+        # an agent that can be wired. Whether they can be had now is create()'s
+        # to ask (_gate_project_mcps): it takes a docker call.
+        wanted_mcps: tuple[str, ...] = ()
+        if kw.get("mcp_servers") is not None:
+            wanted_mcps = McpWireRequest.from_kwargs(
+                project=_require_name(kw.get("name")), servers=kw["mcp_servers"]).servers
+        if wanted_mcps and has_worker_layer:
+            raise ValidationError(MCP_RESEARCH_AGENT)
+        if wanted_mcps and not agents:
+            raise ValidationError(PROJECT_MCP_NEEDS_AGENT)
         if not has_worker_layer and any(
                 kw.get(f) or "" for f in
                 ("worker_model", "worker_effort", "role_model", "role_effort")):
@@ -2002,6 +2017,7 @@ class CreateRequest:
             status_bar=status_bar,
             block_account_links=block_account_links,
             **agent_limits,
+            mcp_servers=wanted_mcps,
             workflow=workflow_id,
             type=project_type,
             substrate=substrate,
@@ -5373,6 +5389,8 @@ class DevProjectProvisionRequest:
     # The project's two blocks (CreateRequest's, resolved there).
     block_own_web: bool | None = None
     block_handmade_subagents: bool | None = None
+    # The MCP servers of the project's own agent (CreateRequest's).
+    mcp_servers: tuple[str, ...] = ()
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "DevProjectProvisionRequest":
@@ -5419,6 +5437,7 @@ class DevProjectProvisionRequest:
             agents=raw_agents, status_bar=kw.get("status_bar"),
             block_account_links=kw.get("block_account_links"),
             **{f: kw.get(f) for f in AGENT_LIMIT_FIELDS},
+            mcp_servers=kw.get("mcp_servers"),
             dev_repo_preflight=False)
         return cls(name=cr.name, url=url, repo=repo, workflow=workflow,
                    pat=(pat or "").strip(), branch=cr.dev_branch, egress=egress,
@@ -5430,7 +5449,8 @@ class DevProjectProvisionRequest:
                    agents=None if raw_agents is None else cr.agents,
                    mount=mount, status_bar=cr.status_bar,
                    block_account_links=cr.block_account_links,
-                   **{f: getattr(cr, f) for f in AGENT_LIMIT_FIELDS})
+                   **{f: getattr(cr, f) for f in AGENT_LIMIT_FIELDS},
+                   mcp_servers=cr.mcp_servers)
 
 
 @dataclass
@@ -5814,6 +5834,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if container_exists(container_name):
         die(f"project {project!r} already exists (container {container_name}). "
             f"Use destroy first.")
+    # The MCP servers asked for: refused here, before the first side effect.
+    _gate_project_mcps(req.mcp_servers)
     # A reader left of an earlier project of this name (its destroy could not
     # end it) would answer that project's record: ended before anything else.
     not_ended = track_reader_end(project)
@@ -6708,6 +6730,13 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # the project's details still are).
     if import_plan is not None and not import_error:
         import_error = _import_status(import_plan, project, container_name, progress)
+
+    # The MCP servers asked for, after every step that writes the agents' files
+    # or runs the kit's installer: wiring runs the installer again, so that its
+    # search rule and web block name these servers.
+    if req.mcp_servers:
+        progress.step("mcp-servers", "connecting the agent to its MCP servers")
+        _report_warnings(_wire_new_project(project, req.mcp_servers), progress)
 
     # "ready" is the last milestone on both substrates: it follows every step
     # that can still fail or wait (the fetch staging, the editor/reader gates).
@@ -27160,6 +27189,10 @@ MCP_OLD_IMAGE_WORKERS = ("this project was made before its analysis workers coul
                          "all under Host → Software) and wire its workers then")
 MCP_GATEWAY_ABSENT = ("the MCP gateway has not been started yet; use Start in "
                       "Services → MCP first")
+MCP_RESEARCH_AGENT = ("a research project's own agent plans and delegates; MCP servers "
+                      "there are for its workers and its boxes, so it cannot be wired")
+PROJECT_MCP_NEEDS_AGENT = ("a project without an agent has nothing that could use MCP "
+                           "servers; give it an agent, or leave the servers out")
 BOX_MCP_NEEDS_AGENT = ("a box without an agent has nothing that could use MCP "
                        "servers; give it an agent, or leave the servers out")
 
@@ -27538,9 +27571,7 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
         if req.servers and labels.get(MCP_WORKERS_LABEL) != "1":
             raise ValidationError(MCP_OLD_IMAGE_WORKERS)
     elif req.box is None and research:
-        raise ValidationError(
-            "a research project's own agent plans and delegates; MCP servers "
-            "there are for its workers and its boxes, so it cannot be wired")
+        raise ValidationError(MCP_RESEARCH_AGENT)
     if req.box is not None:
         if not dind:
             raise ValidationError(f"project {req.project} has no boxes")
@@ -27625,6 +27656,53 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
     elif running and search_changed:
         _mcp_restage_box_harness(req.project, container, req.box, deadline)
     return {"wiring": mcp_wiring(req.project), "consumer": key, "applied": applied}
+
+
+def _gate_project_mcps(servers: "Sequence[str]") -> None:
+    """Refuse the MCP servers asked for a new project when its agent could not
+    be connected to them, before anything is made: create()'s gate, and the dev
+    project's before its repo is mirrored. Nothing (no read, no docker call)
+    when none is asked for."""
+    if not servers:
+        return
+    try:
+        known = mcp_servers.load()["servers"]
+        mcp_servers.load_grants()
+    except mcp_servers.ServerListError as e:
+        raise _mcp_list_error(e) from None
+    gone = [n for n in servers if n not in known]
+    if gone:
+        raise ValidationError(
+            f"MCP server(s) {', '.join(gone)} are not on the list under Services → MCP; "
+            f"add them there, or leave them out")
+    if _mcp_gateway_container(None)[0] == "absent":
+        raise ValidationError(MCP_GATEWAY_ABSENT)
+
+
+def _wire_new_project(project: str, servers: "Sequence[str]") -> "list[str]":
+    """Connect a project that was just created to its MCP servers. Returns a
+    line naming the ones its agent did not get; never raises: the project
+    exists, and Services → MCP can set its servers."""
+    missing, why = list(servers), "its agent did not take them"
+    try:
+        # The list's lock is waited for and there is no deadline: a create is a
+        # long job of its own, never on the broker's inline thread, and a "busy"
+        # or a cut-off would cost the project its servers.
+        applied = mcp_wire(McpWireRequest.from_kwargs(
+            project=project, servers=list(servers)))["applied"]
+        agents = applied.get("agents") or {}
+        missing = [n for n in servers if not agents
+                   or any(a.get(n) not in ("added", "kept") for a in agents.values())]
+    except ValidationError as e:
+        why = str(e)
+    except Exception as e:  # noqa: BLE001 — nothing here may fail a create whose project exists
+        print(f"warning: wiring project {project}: {type(e).__name__}: {e}", file=sys.stderr)
+        why = "an unexpected error on the host"
+    if not missing:
+        return []
+    return [f"the project was created, but its agent is not connected to the MCP server(s) "
+            f"{', '.join(missing)}: {why}. Tick them for this project under "
+            f"Services → MCP and save"]
 
 
 def _mcp_restage_helpers(project: str, container: str, deadline: float | None) -> None:
@@ -37581,6 +37659,13 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
     construction: CreateResult (ssh_password) is NOT forwarded — the lane has
     no OP_RUNS retention and the webui sidebar JIT-attaches instead."""
     progress = progress or _NULL_PROGRESS
+    # Its MCP servers: create()'s own check, before the mirror. The reason goes
+    # to the log the browser shows, whose ending names none.
+    try:
+        _gate_project_mcps(req.mcp_servers)
+    except ValidationError as e:
+        progress.step("warning", str(e))
+        raise
     progress.step("repo", "mirroring the repo")
     dev_repo_add(DevRepoAddRequest.from_kwargs(url=req.url, pat=req.pat))
     cr = CreateRequest.from_kwargs(
@@ -37593,7 +37678,8 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
         **{f: getattr(req, f) for f in HARNESS_PROJECT_FIELDS},
         agents=req.agents, mount=req.mount, status_bar=req.status_bar,
         block_account_links=req.block_account_links,
-        **{f: getattr(req, f) for f in AGENT_LIMIT_FIELDS})
+        **{f: getattr(req, f) for f in AGENT_LIMIT_FIELDS},
+        mcp_servers=req.mcp_servers)
     create(cr, progress=progress)
     return {"project": req.name, "repo": req.repo}
 
