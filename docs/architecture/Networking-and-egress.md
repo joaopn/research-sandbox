@@ -111,7 +111,7 @@ The **inner guard** is always on in a project with an inner daemon. It drops new
 
 ## Reaching a project from the browser
 
-The web interface relays every in-project web surface (the project's editor, a box's editor, an exported port) on its own **origin port**, so each gets separate browser storage; all of them require the web interface login. An exported port that listens only on the container's loopback address is relayed by a small forwarder. **Pass-through ports** are raw TCP ports a project claims for applications the relay cannot front, such as ones running their own TLS; they are not behind the login, so the application's own authentication protects them. Each project's SSH port is published on the host for remote-SSH editors. See [Browser and broker](Browser-and-broker.md).
+The web interface relays every in-project web surface (the project's editor, a box's editor, an exported port) on its own **origin port**, so each gets separate browser storage; all of them require the web interface login. An exported port whose app listens only on the container's loopback address is relayed by a small forwarder. It takes the port on the container's own address only while such an app listens on it inside the container, and gives it back about a second after the app stops, so a Docker publish of a registered port in the project (`docker run -p`, `docker compose up`) works. **Pass-through ports** are raw TCP ports a project claims for applications the relay cannot front, such as ones running their own TLS; they are not behind the login, so the application's own authentication protects them. Each project's SSH port is published on the host for remote-SSH editors. See [Browser and broker](Browser-and-broker.md).
 
 ## What RS does not do on the host
 

@@ -3640,9 +3640,10 @@ def _mcp_sync_box(name: str) -> None:
 
 def _launch_box_forwarders(cname: str, loopback_ports: list[dict]) -> None:
     """Launch the baked rs-loopback-fwd (root, so any app_port ≥1 binds) for each
-    exposed loopback port. No liveness guard needed: a double launch self-resolves
-    — the second forwarder's eth0 bind fails and it exits 0 with no pidfile
-    (reuse_address=False). Best-effort; a hiccup warns, the box is otherwise fine.
+    exposed loopback port. No liveness guard: a double launch no longer exits —
+    the second process keeps running beside the first, only one of them binds the
+    address at a time, and the pidfile names the last one launched. Best-effort;
+    a hiccup warns, the box is otherwise fine.
     A box from before RS's helper layout has it elsewhere: one warning."""
     if loopback_ports and not _box_rs_commands(cname):
         print(f"warning: loopback forwarders skipped in box {cname!r}: "
