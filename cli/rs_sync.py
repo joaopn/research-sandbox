@@ -34,8 +34,8 @@ What goes over, one way (Gitea -> GitHub):
   * with --wiki, the fork's wiki: the GitHub wiki's tree is replaced by the
     converted Gitea tree, one commit per run whose message ends with a marker
     line;
-  * with --board, the fork's boards: one GitHub project with a Status and an
-    Area field, every open mirrored issue that is a card an item in the same
+  * with --board, the fork's boards: one GitHub project with a Status and a
+    Board field, every open mirrored issue that is a card an item in the same
     column.
 Every mirrored item is locked. Later runs bring GitHub level with Gitea:
 new comments, edits, closes and label changes go over dated at the run.
@@ -2889,7 +2889,9 @@ def wiki_restore(state, gh_token):
 # ============================================================================
 
 STATUS_FIELD = "Status"
-AREA_FIELD = "Area"
+BOARD_FIELD = "Board"
+# What the Board field was called before; used only to rename it.
+OLD_BOARD_FIELD = "Area"
 # The colour of every option rs-sync writes: Gitea columns carry none.
 OPTION_COLOR = "GRAY"
 _BOARD_MARK_RE = re.compile(r"\(rs-sync v1 gitea:(%s)/(%s)\)\s*$" % (NAME_RE, NAME_RE))
@@ -2923,13 +2925,13 @@ def read_gitea_boards(g: Gitea, owner, repo) -> list:
 
 def board_desired(boards, wanted_numbers) -> dict:
     """What the GitHub project should hold: the Status options (the columns'
-    union, in board order), the Area options (the board titles), and the items
+    union, in board order), the Board options (the board titles), and the items
     (an open mirrored issue that is a card), ordered by column, then board,
     then the card's place. A wanted issue on two boards stops the run."""
-    statuses, areas, where = [], [], {}
+    statuses, titles, where = [], [], {}
     for b in boards:
-        if b["title"] not in areas:
-            areas.append(b["title"])
+        if b["title"] not in titles:
+            titles.append(b["title"])
         for c in b["columns"]:
             if c["title"] not in statuses:
                 statuses.append(c["title"])
@@ -2938,12 +2940,12 @@ def board_desired(boards, wanted_numbers) -> dict:
                     continue
                 if n in where and where[n][1] != b["title"]:
                     die(f"Gitea #{n} is a card on two boards ({where[n][1]!r} and "
-                        f"{b['title']!r}); the GitHub project gives an issue one area. "
+                        f"{b['title']!r}); the GitHub project gives an issue one board. "
                         f"Remove one of the cards, then run again")
                 where.setdefault(n, (c["title"], b["title"], k))
     order = sorted(where, key=lambda n: (statuses.index(where[n][0]),
-                                         areas.index(where[n][1]), where[n][2]))
-    return {"statuses": statuses, "areas": areas,
+                                         titles.index(where[n][1]), where[n][2]))
+    return {"statuses": statuses, "titles": titles,
             "items": [(n, where[n][0], where[n][1]) for n in order]}
 
 
@@ -2976,7 +2978,7 @@ M_CREATE = """mutation rsCreateProject($o:ID!,$t:String!){createProjectV2(input:
 M_UPDATE = """mutation rsUpdateProject($p:ID!,$d:String!,$pub:Boolean!){updateProjectV2(input:{projectId:$p,shortDescription:$d,public:$pub}){projectV2{id}}}"""
 M_LINK = """mutation rsLinkProject($p:ID!,$r:ID!){linkProjectV2ToRepository(input:{projectId:$p,repositoryId:$r}){repository{id}}}"""
 M_FIELD_CREATE = """mutation rsCreateField($p:ID!,$n:String!,$o:[ProjectV2SingleSelectFieldOptionInput!]){createProjectV2Field(input:{projectId:$p,dataType:SINGLE_SELECT,name:$n,singleSelectOptions:$o}){projectV2Field{... on ProjectV2FieldCommon{id}}}}"""
-M_FIELD_UPDATE = """mutation rsUpdateField($f:ID!,$o:[ProjectV2SingleSelectFieldOptionInput!]){updateProjectV2Field(input:{fieldId:$f,singleSelectOptions:$o}){projectV2Field{... on ProjectV2FieldCommon{id}}}}"""
+M_FIELD_UPDATE = """mutation rsUpdateField($f:ID!,$n:String,$o:[ProjectV2SingleSelectFieldOptionInput!]){updateProjectV2Field(input:{fieldId:$f,name:$n,singleSelectOptions:$o}){projectV2Field{... on ProjectV2FieldCommon{id}}}}"""
 M_ADD = """mutation rsAddItem($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
 M_SET = """mutation rsSetValue($p:ID!,$i:ID!,$f:ID!,$v:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$v}}){projectV2Item{id}}}"""
 M_DELETE_ITEM = """mutation rsDeleteItem($p:ID!,$i:ID!){deleteProjectV2Item(input:{projectId:$p,itemId:$i}){deletedItemId}}"""
@@ -3044,7 +3046,7 @@ def read_board(gh: GitHub, pid) -> dict:
 
 
 def _check_field_types(cur):
-    for name in (STATUS_FIELD, AREA_FIELD):
+    for name in (STATUS_FIELD, BOARD_FIELD):
         f = cur["fields"].get(name)
         if f is not None and f["type"] != "SINGLE_SELECT":
             die(f"the GitHub project already has a field named {name!r} that is not a "
@@ -3148,19 +3150,28 @@ def board_apply(gh: GitHub, state, owner, repo, target, wanted_numbers, node_of,
             gh.graphql(M_LINK, {"p": pid, "r": state["repo_id"]})
 
     # The two fields, with exactly the Gitea options in order.
-    fields_want = ((STATUS_FIELD, want["statuses"]), (AREA_FIELD, want["areas"]))
+    fields_want = ((STATUS_FIELD, want["statuses"]), (BOARD_FIELD, want["titles"]))
+    old = cur["fields"].get(OLD_BOARD_FIELD)
     changed = False
     for name, opts in fields_want:
         f = cur["fields"].get(name)
+        # A project from before the field was called Board: its Area field is
+        # renamed and given the options in one change.
+        rename = (name == BOARD_FIELD and f is None and old is not None
+                  and old["type"] == "SINGLE_SELECT")
+        if rename:
+            f = old
         if f is None:
             plan["fields"] += 1
             if not dry:
                 gh.graphql(M_FIELD_CREATE, {"p": pid, "n": name, "o": _options(opts)})
             changed = True
-        elif [n for _, n in f["options"]] != opts:
+        elif rename or [n for _, n in f["options"]] != opts:
             plan["fields"] += 1
             if not dry:
-                gh.graphql(M_FIELD_UPDATE, {"f": f["id"], "o": _options(opts)})
+                # Without "n" GitHub keeps the field's name.
+                gh.graphql(M_FIELD_UPDATE, {"f": f["id"], "o": _options(opts),
+                                            **({"n": name} if rename else {})})
             changed = True
     if changed and dry:
         # Option ids may change with the options: every wanted value would be set.
@@ -3179,15 +3190,15 @@ def board_apply(gh: GitHub, state, owner, repo, target, wanted_numbers, node_of,
                 die(f"GitHub did not keep the project's {name} field as rs-sync wrote it "
                     f"(options sent: {opts}); run again, and if this repeats, check the "
                     f"Gitea {'column' if name == STATUS_FIELD else 'board'} titles")
-    sf, af = cur["fields"][STATUS_FIELD], cur["fields"][AREA_FIELD]
+    sf, bf = cur["fields"][STATUS_FIELD], cur["fields"][BOARD_FIELD]
     sopt = {n: i for i, n in sf["options"]}
-    aopt = {n: i for i, n in af["options"]}
+    bopt = {n: i for i, n in bf["options"]}
 
     # Items: the mirrored issues of this repo are rs-sync's; anything else on
     # the project (a person's issue, a draft) is left alone.
     by_content = {i["content"]: i for i in cur["items"] if i["content"] in managed_contents}
     order = []
-    for n, status, area in want["items"]:
+    for n, status, board in want["items"]:
         node = node_of.get(n)
         if not node:
             continue
@@ -3204,7 +3215,7 @@ def board_apply(gh: GitHub, state, owner, repo, target, wanted_numbers, node_of,
             it = {"id": iid, "content": node, "values": {}}
             cur["items"].append(it)
             by_content[node] = it
-        for fid, oid in ((sf["id"], sopt[status]), (af["id"], aopt[area])):
+        for fid, oid in ((sf["id"], sopt[status]), (bf["id"], bopt[board])):
             if it["values"].get(fid) != oid:
                 plan["set"] += 1
                 if not dry:

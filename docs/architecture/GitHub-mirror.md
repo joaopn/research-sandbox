@@ -14,7 +14,7 @@ flowchart TD
   sync -->|"maintainer's GitHub token"| gh["GitHub repository"]
   gh --- issues["Issues and PR records<br/>(real dates, locked)"]
   gh ---|"with --wiki"| wiki["Wiki"]
-  gh ---|"with --board"| project["One project<br/>Status and Area fields"]
+  gh ---|"with --board"| project["One project<br/>Status and Board fields"]
 ```
 
 ## Running it
@@ -44,9 +44,9 @@ Every run ends with a plain summary. After `--apply` it lists what was written. 
 | Issues and merged PRs labelled `sync-skip` | Nothing. A copy already there is deleted first at the next run |
 | Labels in use | The same labels, their descriptions tagged ` (rs-sync)` (`(rs-sync)` alone for a label with no description); a label of the same name already on GitHub is used as it is. Names that differ only in case become one label |
 | The wiki, with `--wiki` | The GitHub wiki's pages and files, one commit per run |
-| The boards, with `--board` | One project: Status from the columns, Area from the board titles |
+| The boards, with `--board` | One project: Status from the columns, Board from the board titles |
 
-Later runs bring GitHub level with Gitea: new items, comments, edits, closes, label changes and deletions. An item already on GitHub keeps syncing, even if it later gains a hold label.
+Later runs bring GitHub level with Gitea: new items, comments, edits, closes, label changes and deletions. An item already on GitHub keeps syncing, even if it later gains a hold label. A project mirrored earlier has its Area field renamed to Board at the next run with `--board`.
 
 The `sync-skip` label works differently from the hold list. It keeps an item off GitHub whether it is open or closed, and it removes a copy that is already there: the next run deletes it before writing anything else. Removing the label brings the item back with its history, under a new GitHub number. Mentions of a flagged item elsewhere are written unlinked. Dev agents set the label on an issue that cannot be written without a secret or a personal detail; `rs-board reconcile` creates it on every dev repository.
 
