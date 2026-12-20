@@ -14952,6 +14952,17 @@ const PROJECT_FOLDERS_SHORT =
     "Paths in RS's data folder, comma-separated. Read-only in the project " +
     "at /workspace/mnt/<name>/.";
 
+// The ⓘ beside both fields that take folders in RS's data folder (New
+// Project's Share folders, ⚙ Project folders). It names a host command, as the
+// refusal of a link does (rscore._data_level_problem): the maintainer's
+// exception to the no-host-command rule, for these texts only (2026-12-20).
+function dataFoldersInfo(dataDir) {
+    return (dataDir ? "RS's data folder is " + dataDir + ". " : "") +
+        "A missing folder is created, a link is refused.\n" +
+        "To use a folder from elsewhere, run in the data folder on the host:\n" +
+        "mkdir my-dataset && sudo mount --bind /path/to/my-dataset my-dataset";
+}
+
 // The one line shown under a box's folder field (box window and ⚙ Box
 // folders); the full explanation below rides the section title's ⓘ.
 const BOX_FOLDERS_SHORT =
@@ -17817,14 +17828,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const mountToggle = el("label", { class: "mgmt-check" }, [mountCb, " Share folders"]);
     const mountI = el("input", { type: "text", autocomplete: "off",
                                 placeholder: "my-dataset, surveys/2024" });
-    const mountInfo = infoIcon(
-        "Comma-separated paths relative to RS's data folder on this host" +
-        (dataDir ? " (" + dataDir + ")" : "") + ", for example my-dataset or " +
-        "surveys/2024. Each is mounted read-only at /workspace/mnt/<last name>/ " +
-        "inside the project: the agent, every worker and every role service " +
-        "see it, and a box when it is given to it. A folder that does not exist " +
-        "yet is created. Put datasets in the data folder, or mount another disk " +
-        "into it on the host; a link pointing out of it is refused.");
+    const mountInfo = infoIcon(dataFoldersInfo(dataDir));
     const mountGroup = el("div", { class: "mgmt-docker-group" }, [
         el("div", { class: "box-opt-caption" }, ["Folders in RS's data folder ", mountInfo.icon]),
         mountInfo.detail,
@@ -24316,8 +24320,8 @@ function appendProjectFoldersSection(box, project) {
             const lines = [];
             if (r.problem) {
                 lines.push(el("div", { class: "config-box-warn" }, [
-                    "⚠ The saved folders cannot be applied: " + r.problem +
-                    ". The project keeps its current folders."]));
+                    "⚠ The project keeps its current folders. The saved ones " +
+                    "cannot be applied: " + r.problem]));
             } else if (r.pending) {
                 lines.push(el("div", { class: "config-box-warn" },
                               ["⚠ " + projectFoldersPendingText(r)]));
@@ -24358,16 +24362,7 @@ function appendProjectFoldersSection(box, project) {
             }
         };
         draw(first);
-        const info = infoIcon(
-            "Comma-separated paths relative to RS's data folder on this host" +
-            (first.data_dir ? " (" + first.data_dir + ")" : "") + ", for example " +
-            "my-dataset or surveys/2024. Each is mounted read-only at " +
-            "/workspace/mnt/<last name>/ inside the project: the agent, every " +
-            "worker and every role service see it, and a box when it is given to " +
-            "it. A folder that does not exist yet is created; a link is refused. " +
-            "Saving does not restart anything: the change applies the next time " +
-            "the project starts, and a folder taken away disappears from the " +
-            "project then.");
+        const info = infoIcon(dataFoldersInfo(first.data_dir));
         label.append(" ", info.icon);
         content.replaceChildren(
             info.detail,

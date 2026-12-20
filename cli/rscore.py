@@ -3976,11 +3976,14 @@ def _data_level_problem(data: Path, parts: Sequence[str]) -> str:
     """Why the path ``parts`` under the data folder cannot be mounted, or "":
     every EXISTING level must be a real folder (lstat only, nothing followed);
     the first missing level ends the walk (create makes the rest). Wording
-    names only the relative path."""
+    names only the relative path. A link's refusal ends with the command that
+    replaces it, on a line of its own with the path whole (it is run), so
+    callers put nothing after the text."""
     cur = data
     for i, c in enumerate(parts):
         cur = cur / c
-        here = "/".join(parts[:i + 1])[:64]
+        rel = "/".join(parts[:i + 1])
+        here = rel[:64]
         try:
             st = os.lstat(cur)
         except FileNotFoundError:
@@ -3988,8 +3991,10 @@ def _data_level_problem(data: Path, parts: Sequence[str]) -> str:
         except OSError:
             return f"folder {here!r} could not be read"
         if stat.S_ISLNK(st.st_mode):
-            return (f"{here!r} is a link; only real folders in RS's data "
-                    f"folder can be mounted")
+            return (f"{here!r} is a link. Bind-mount the folder instead, in "
+                    f"RS's data folder on the host:\n"
+                    f"rm {rel} && mkdir {rel} && "
+                    f"sudo mount --bind /path/to/folder {rel}")
         if not stat.S_ISDIR(st.st_mode):
             return f"{here!r} is not a folder"
     return ""
@@ -4299,9 +4304,8 @@ def _apply_folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
     error leaves the old binds, with a warning line, and nothing else."""
     plan = _folder_plan(workspace_path, extra_mounts)
     if plan.problem:
-        _report_warnings([f"the saved project folders were not applied: "
-                          f"{plan.problem}; the project keeps its current "
-                          f"folders"], progress)
+        _report_warnings([f"the project keeps its current folders; the saved "
+                          f"ones were not applied: {plan.problem}"], progress)
         return list(extra_mounts), []
     if plan.sources is None or not plan.pending:
         return list(extra_mounts), []
@@ -16026,9 +16030,8 @@ def _docker_folders_pending(project: str, cfg: "Config", progress=None) -> bool:
     md = _read_supervisor_metadata(container_name_for(project))
     plan = _folder_plan(workspace_path_for(project, cfg), md["extra_mounts"])
     if plan.problem:
-        _report_warnings([f"the saved project folders were not applied: "
-                          f"{plan.problem}; the project keeps its current "
-                          f"folders"], progress)
+        _report_warnings([f"the project keeps its current folders; the saved "
+                          f"ones were not applied: {plan.problem}"], progress)
         return False
     if not plan.pending:
         return False

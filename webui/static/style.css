@@ -657,6 +657,12 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     font-size: 11px;
     line-height: 1.3;
 }
+/* A refused link's text ends with a command on a line of its own: in ⚙ Project
+   folders, under New Project's Create, and in the ⚠ row of a start that could
+   not apply the saved folders. */
+.project-config-box .config-hint,
+.create-card .error,
+.op-check.warn { white-space: pre-line; }
 /* ⚙ → Project: one block per action (Update, Destroy, Remove from sidebar),
    its button with the line saying what it does under it. */
 .project-config-box .config-action {
