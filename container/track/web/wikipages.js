@@ -23,12 +23,13 @@
    numbered on its page, every table with a caption too (CONTENT.finishPage, run by the frame on the whole page).
 
      article(id)          per type:
-                          a finding: its name as the title; its statement as the opening (unless the name says the
-                            same); Raise or Lower; what it covers and what may limit it; its figures; the box (standing,
-                            question, package, recorded by, when, level); How it was checked (each check: its kind, how
-                            it ended in words, its badge, its text; a re-run's the end of what it printed); What it rests
-                            on (findings with their badges, sources with their file to download); the command that runs
-                            it again; Where it is used (the reports that list it, newest first; what rests on it); what
+                          a finding: its name as the title; under it, when the service replaced its text and the title
+                            was given before that, a line that says so (replacedLine); its statement as the opening
+                            (unless the name says the same); Raise or Lower; what it covers and what may limit it;
+                            its figures; the box (standing, question, package, recorded by, when, level); How it was
+                            checked (each check: its kind, how it ended in words, its badge, its text; a re-run's the end of
+                            what it printed); What it rests on (findings with their badges, sources with their file to
+                            download); the command that runs it again; Where it is used (the reports that list it, newest first; what rests on it); what
                             contradicts it and what it led to
                           a question: its text; Close and Drop; its figures; the box (state, package, what was expected
                             before looking, findings); What answers it (answersHTML: each major finding not withdrawn as
@@ -359,7 +360,7 @@ var WPAGES = (function () {
     var p = DB.work(id), d = p.data || {}, qid = p.question_id && DB.work(p.question_id) ? p.question_id : '', st = str(d.statement);
     var box = infobox(cap(whatIs(id)), [['Standing', badge(id)], qid ? ['Question', link(qid)] : null, pkgRow(id), ['Recorded by', who(DB.actor(id))],
       ['When', esc(C.when(p.made_at))], ['Level', esc(DB.level(id) || 'not recorded')], tagsRow(id)]);
-    var head = subline(esc(cap(whatIs(id))) + where(id)) + (st.trim() && plain(st).trim() !== plain(p.name).trim() ? opening(st) : '') + NEEDS.acts(id, UI) +
+    var head = subline(esc(cap(whatIs(id))) + where(id)) + replacedLine(id) + (st.trim() && plain(st).trim() !== plain(p.name).trim() ? opening(st) : '') + NEEDS.acts(id, UI) +
       field('What it covers', d.covers) + field('What may limit it', d.hedge) + figs(id);
     var cs = only(DB.checks(id)), secs = [sec('How it was checked', cs.length ? '<ul class="checks">' + cs.map(checkHTML).join('') + '</ul>' :
       lack(DB.level(id) === 'major' ? 'No check of it is recorded.' : 'A minor finding is not checked; its checks start when it is raised.'))];
@@ -371,6 +372,26 @@ var WPAGES = (function () {
       (on.length ? '<p>What rests on it:</p>' + windowed(win, 'restsin', on, rests) : '')));
     secs = secs.concat(both(win, id, 'contradicts'), both(win, id, 'led to'));
     return assemble(id, head, box, secs);
+  }
+  /* The line under a finding's title while its text is one the service put in its place and its title was given before
+     that: the latest version of its statement is a second reader's, or is the claim the user chose on a decision about
+     the finding, and no version of its name follows it (the service writes one when the title was the text itself).
+     '' otherwise. */
+  var SECOND_READER = 'second reader', DOES_TAKE = 'take';   // the kind of a second reading's run (checks.py SECOND_RUNNER); what the option that takes a claim does (service.py TAKE)
+  function replacedLine(id) {
+    var es = DB.eventsOf(id), e = es.filter(function (x) { return x.field === 'statement'; }).pop();
+    if (!e || es.some(function (x) { return x.field === 'name' && x.id > e.id; })) return '';
+    if (DB.kind(e.actor_id) !== SECOND_READER && !claimTaken(id, e.after)) return '';
+    return '<div class="wnote">' + esc('The text of this finding was replaced on ' + C.day(e.at) + ', after its title was given, so the title may say something else.') + '</div>';
+  }
+  /* whether a text is the claim the user chose on an answered decision about the finding */
+  function claimTaken(id, text) {
+    return DB.rows('work').some(function (p) {
+      var d = p.data || {};
+      return p.type === 'decision' && p.state === 'answered' && d.finding === id && (d.chosen || []).some(function (n) {
+        var o = (d.options || [])[n - 1]; return !!o && o.does === DOES_TAKE && o.claim === text;
+      });
+    });
   }
   /* reports, newest first by their latest report */
   function reportsOf(ids) { var all = reportsNewest(''); return all.filter(function (r) { return ids.indexOf(r) >= 0; }); }

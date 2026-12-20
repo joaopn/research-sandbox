@@ -3321,6 +3321,9 @@ def _change_line(store, e):
             ' from report %s' % e['other_handle'] if e['other_handle'] else '',
             ' (kept although the check found what it lacks: rs-track show %s lists it)' % e['handle']
             if e['note'] else '')
+    if e['verb'] == KEPT_VERB and e['field'] == KEPT_OVER:
+        return '  %s %s "%s": kept as it reads, over the referee\'s objection, by %s' % (
+            e['handle'], e['type'], e['name'], actor_words(store, e['actor_id']))
     line = '  %s %s "%s": %s' % (e['handle'] or '-', e['type'] or '', e['name'] or '', e['verb'])
     if e['verb'] in LINK_VERBS:
         line += ' %s' % _link_words(e)

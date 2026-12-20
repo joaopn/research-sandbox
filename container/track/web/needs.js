@@ -7,9 +7,11 @@
    the sessions that wait, in DB.waiting()'s order (the order they started, oldest first): each with its waiting mark,
    its name (a link to its record in Sessions), its package, the time of its latest event in the record (the record
    keeps no time of a turn's end), its last message, cut with "more" and "less" (the fold's key in the pane's place),
-   and its Open session button (SHELL.openButton). Empty: "No session is waiting." Under "Needs you" a decision a
-   session asked has that session's Open session button below its line (the line itself is a link, which holds no
-   button). NEEDS.list(door, ui) draws either list.
+   and its Open session button (SHELL.openButton). Empty: "No session is waiting." Under "Needs you" a decision
+   has, below its line (the line itself is a link, which holds no button), the Open session button of the session it is
+   for, the one its `recorded` event names: the session that asked it, or, for a decision the service recorded on a
+   referee's objection, the session that raised the finding; none when the event names no session. NEEDS.list(door, ui)
+   draws either list.
 
    The buttons, drawn on the Wiki's pages of the pieces they act on (wikipages.js passes this module as ui.needs to the
    parts it shares), each sending the words of the same `rs-track` verb with the piece's handle and nothing of the
@@ -111,10 +113,10 @@ var NEEDS = (function () {
     var ds = DB.openDecisions();
     if (!ds.length) return '<article class="card"><h2>Needs you</h2><p class="quiet">Nothing is waiting for a decision.</p></article>';
     return '<article class="card nds"><h2>Needs you</h2>' + ds.map(function (x) {
-      var p = DB.scopeOf(x), a = DB.askedBy(x), sit = plain(situation(x));
+      var p = DB.scopeOf(x), a = DB.askedBy(x), s = (DB.rec(x) || {}).session_id, sit = plain(situation(x));
       var inner = '<span class="dn">' + esc(plain(DB.name(x))) + newMark(x) + '</span><span class="nw">' + (p && DB.row(p) ? '<span class="np">' + esc(plain(DB.name(p))) + '</span> · ' : '') +
         (a && DB.row(a) ? esc(C.whoName(a)) + ' asked, ' : 'Asked ') + esc(C.when(DB.when(x))) + '</span>' + (sit ? '<span class="ns">' + esc(sit) + '</span>' : '');
-      var open = a ? SHELL.openButton(a, 'n-open') : '';
+      var open = s ? SHELL.openButton(s, 'n-open') : '';
       return '<div class="ndw">' + C.go(x, ui, inner, 'ndr') + (open ? '<div class="ndo">' + open + '</div>' : '') + '</div>';
     }).join('') + '</article>';
   }

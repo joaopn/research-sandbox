@@ -11,9 +11,10 @@ table.tb-items th{position:sticky;top:-8px;background:var(--bg);text-align:left;
 table.tb-items th:focus-visible,.tb-row:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 table.tb-items th.n,table.tb-items td.n{text-align:right}
 table.tb-items td{padding:3px 6px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:top;font-size:12px;color:var(--mute)}
-/* the columns' widths: the name takes what is left */
+/* the columns' widths: the name takes what is left; a standing's is its longest words' ("kept over objection": 116px in DejaVu Sans,
+   a wide system font) with the cell's padding */
 .tb-c-kind,.tb-c-outcome{width:110px}.tb-c-state{width:80px}.tb-c-pkg{width:150px}.tb-c-q{width:190px}.tb-c-level{width:60px}
-.tb-c-standing{width:110px}.tb-c-by,.tb-c-parent{width:160px}.tb-c-when{width:64px}.tb-c-n,.tb-c-size{width:72px}
+.tb-c-standing{width:128px}.tb-c-by,.tb-c-parent{width:160px}.tb-c-when{width:64px}.tb-c-n,.tb-c-size{width:72px}
 .tb-c-asked,.tb-c-session{width:190px}.tb-c-on{width:220px}
 .tb-row{cursor:pointer}.tb-row:hover{background:var(--accbg)}.tb-row.tb-none{cursor:default}.tb-row.tb-none:hover{background:none}
 .tb-ct{color:var(--ink)!important;font-size:13px!important}
