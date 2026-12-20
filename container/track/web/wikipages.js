@@ -26,7 +26,9 @@
                           a finding: its name as the title; under it, when the service replaced its text and the title
                             was given before that, a line that says so (replacedLine); its statement as the opening
                             (unless the name says the same); Raise or Lower; what it covers and what may limit it;
-                            its figures; the box (standing, question, package, recorded by, when, level); How it was
+                            its figures, images only; the box (standing, question, package, recorded by, when, level);
+                            Attached files (the other files it shows: name, path, a download when the record keeps the
+                            bytes: attachedOf, attached); How it was
                             checked (each check: its kind, how it ended in words, its badge, its text; a re-run's the end of
                             what it printed); What it rests on (findings with their badges, sources with their file to
                             download); the command that runs it again; Where it is used (the reports that list it, newest first; what rests on it); what
@@ -355,14 +357,23 @@ var WPAGES = (function () {
   function field(label, t) { return str(t).trim() ? '<div class="wfield"><span class="wfl">' + esc(label) + '.</span> ' + txt(t) + '</div>' : ''; }
   /* a piece something rests on: its name, a finding's badge or what it is, a source's file to download */
   function rests(x) { var kf = C.keptFile(x); return '<li>' + link(x) + ' ' + (DB.type(x) === 'finding' ? badge(x) : q(esc(whatIs(x)))) + (kf ? ' <span class="kfile">' + C.fileLink(kf) + '</span>' : '') + '</li>'; }
+  /* the files a finding shows that are not drawn as figures: a file of a type that is no image (CONTENT.isImage), and
+     one the record keeps only by its path (an import's evidence) */
+  function attachedOf(id) { return only(DB.figures(id)).filter(function (x) { var fr = DB.work(x); return fr.type === 'file' && !(fr.blob_hash && C.isImage(fr)); }); }
+  /* an attached file: a download of its bytes when the record keeps them (as a source's file), else its name (no link:
+     a file's place is the page of the finding that shows it, this one); its path */
+  function attached(x) {
+    var fr = DB.work(x), path = str((fr.data || {}).path);
+    return '<li><span class="kfile">' + (fr.blob_hash ? C.fileLink(fr) : esc(plain(fr.name))) + '</span>' + (path.trim() ? ' <code class="path">' + esc(plain(path)) + '</code>' : '') + '</li>';
+  }
   function reportItem(r) { return '<li>' + link(r, esc(title(r))) + ' ' + q(esc(C.day(reportedAt(r) || DB.when(r)))) + '</li>'; }
   function finding(id, win) {
     var p = DB.work(id), d = p.data || {}, qid = p.question_id && DB.work(p.question_id) ? p.question_id : '', st = str(d.statement);
     var box = infobox(cap(whatIs(id)), [['Standing', badge(id)], qid ? ['Question', link(qid)] : null, pkgRow(id), ['Recorded by', who(DB.actor(id))],
       ['When', esc(C.when(p.made_at))], ['Level', esc(DB.level(id) || 'not recorded')], tagsRow(id)]);
     var head = subline(esc(cap(whatIs(id))) + where(id)) + replacedLine(id) + (st.trim() && plain(st).trim() !== plain(p.name).trim() ? opening(st) : '') + NEEDS.acts(id, UI) +
-      field('What it covers', d.covers) + field('What may limit it', d.hedge) + figs(id);
-    var cs = only(DB.checks(id)), secs = [sec('How it was checked', cs.length ? '<ul class="checks">' + cs.map(checkHTML).join('') + '</ul>' :
+      field('What it covers', d.covers) + field('What may limit it', d.hedge) + PANE.images(id, UI);
+    var cs = only(DB.checks(id)), at = attachedOf(id), secs = [sec('Attached files', at.length ? windowed(win, 'attached', at, attached, '<ul class="items attached">') : ''), sec('How it was checked', cs.length ? '<ul class="checks">' + cs.map(checkHTML).join('') + '</ul>' :
       lack(DB.level(id) === 'major' ? 'No check of it is recorded.' : 'A minor finding is not checked; its checks start when it is raised.'))];
     var ro = only(DB.targets(id, 'rests on'));
     secs.push(sec('What it rests on', ro.length ? windowed(win, 'rests', ro, rests) : ''));

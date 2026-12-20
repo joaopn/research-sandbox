@@ -21,6 +21,7 @@
                                      quiet line (on the live page with its download). On a saved page (ui.page) its
                                      image is a data address of the bytes in ui.figs ({<hash>: {media, b64}}); with
                                      ui.want instead (the saving's first pass) it notes the hash it needs and draws nothing
+     isImage(fileRow)                whether figure draws it as an image: its media type is left out or names an image
      expandable(fileRow, img)        a figure's image on the Wiki: img (its HTML) in a button that expands it over the page
                                      (wk-fig <file id>, wiki.js), with its card on pointing
      badge(id, ui)                   the small badge a mark draws: a finding's standing (checked, objected, kept over
@@ -687,12 +688,14 @@ var CONTENT = (function () {
   /* ---------- the page's syntax: a figure, a badge, a page's last pass ---------- */
   var IMAGE_TYPE = /^image\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;   // a media type of an image (type/subtype, as the service sends one)
   var FNUM = '<b class="fnum"></b>', TNUM = '<b class="tnum"></b>';   // where finishPage writes "Figure n." and "Table n."
+  /* a figure drawn as an image: one whose media type the record leaves out or names an image; figure names any other in words */
+  function isImage(fr) { var mt = (fr.data || {}).media_type; return typeof mt !== 'string' || !mt || IMAGE_TYPE.test(mt); }
   function notImage(name, said, media) { return '<p class="nofig">Figure: ' + esc(name) + (said ? ' · ' + said : '') + ' (a file of type ' + esc(media) + ', not an image: it is not shown here)</p>'; }
   function figure(fr, ui, cap) {
     var d = fr.data || {}, name = plain(fr.name), own = typeof d.caption === 'string' && d.caption.trim() && plain(d.caption) !== name ? plain(d.caption) : '';
     var said = cap && cap.trim() ? inline(cap) : esc(name) + (own ? ' · ' + esc(own) : '');   // what its caption says
     var mt = typeof d.media_type === 'string' ? d.media_type : '', page = !!(ui && ui.page), src;
-    if (mt && !IMAGE_TYPE.test(mt)) {   // a file the record says is no image: named, with its download on the live page (it is never read for a saved one)
+    if (!isImage(fr)) {   // a file the record says is no image: named, with its download on the live page (it is never read for a saved one)
       var lead = cap && cap.trim() ? said : own ? esc(own) : '';
       return page || SHELL.offline() ? notImage(name, cap && cap.trim() ? said : '', mt) : '<p class="nofig">' + (lead ? lead + ': ' : '') + fileLink(fr) + '</p>';
     }
@@ -778,7 +781,7 @@ var CONTENT = (function () {
     names: names, plain: plain, unhandle: unhandle, cap: cap, plural: plural, bytes: bytes, dayKey: dayKey, dayLong: dayLong, whoName: whoName,
     sessionAddress: sessionAddress, mark: mark, markOf: markOf, standingHTML: standingHTML, actionHTML: actionHTML, VERBS: VERBS,
     go: go, placeOf: placeOf, whoHTML: whoHTML, text: text, key: key, when: when, updateHTML: updateHTML,
-    reportBody: reportBody, editorPage: editorPage, lineWords: lineWords, keptFile: keptFile, fileLink: fileLink, figure: figure, expandable: expandable, badge: badge, finishPage: finishPage, IMAGE_TYPE: IMAGE_TYPE,
+    reportBody: reportBody, editorPage: editorPage, lineWords: lineWords, keptFile: keptFile, fileLink: fileLink, figure: figure, isImage: isImage, expandable: expandable, badge: badge, finishPage: finishPage, IMAGE_TYPE: IMAGE_TYPE,
     HANDLE: HANDLE, actions: actions, fieldWord: function (f) { return FIELDWORD[f] || String(f || '').replace(/_/g, ' '); }, VALUED: VALUED,
     optionsHTML: optionsHTML };
 })();

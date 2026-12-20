@@ -25,6 +25,7 @@
    hands it to the browser's download; a figure that cannot be read saves nothing, and
    PANE.saveNote(rid) says so under the button; a report no longer in the record is said in the status line.
    For the Wiki: figure(f, ui), a piece's figures at reading width, in the order they were added (CONTENT.figure);
+   images(f, ui), only those drawn as images (CONTENT.isImage: a finding's page lists its other files apart);
    figureRows(f), their rows. */
 var PANE = (function () {
   'use strict';
@@ -263,6 +264,7 @@ var PANE = (function () {
 
   return { page: page, fileName: fileName, save: save, saveNote: saveNote,
     figure: function (f, ui) { return figureHTML(f, { ui: ui }); }, figureRows: figureRows,
+    images: function (f, ui) { return figureRows(f).filter(CONTENT.isImage).map(function (fr) { return oneFigure(fr, { ui: ui }); }).join(''); },
     reportsOf: reportsOf, reportOf: reportOf, currentReport: currentReport, lastReported: lastReported, sessionOfReport: sessionOfReport, bullets: bullets,
     raisedQuestions: raisedQuestions, leftWith: leftWith };
 })();
