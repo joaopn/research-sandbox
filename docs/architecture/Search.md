@@ -63,7 +63,7 @@ The report is a short overview on top of a ranked list of sources, most relevant
 
 ## The plain tier
 
-A search tries the cheapest way first. This first tier has three parts:
+A search tries the cheapest way first. This first tier has five parts:
 
 - **Scholarly APIs:** OpenAlex, Crossref, arXiv and Unpaywall. They give a work's record, its open copies and often its abstract in one plain request. Unpaywall requires an email address and Crossref asks for one: the contact address set on the Search tab, or a generic one when it is empty.
 - **A page fetch**, which saves what it fetched (a page, a PDF) into the search's volume, where the caller can download it, and hands the search agent only its name, its size, a PDF's page count and the opening of its text (a page's first part, a PDF's first page): enough for the title and the abstract. A whole article no longer lands in the search agent's context, where it used to overflow the size Claude Code accepts from one tool and reach the model only as a preview.
