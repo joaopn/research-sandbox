@@ -65,6 +65,7 @@
     label: 'Cards',
     style: 'cards.css',
     arranged: true,
+    phone: true,   // it fits a phone's width (Explore offers it there)
     draw: html,
     keep: function () { return JSON.parse(JSON.stringify({ open: ST.open, all: ST.all })); },
     restore: function (k) { ST.open = k.open || {}; ST.all = k.all || {}; ST.at = ''; },   // not started again for the selection put back

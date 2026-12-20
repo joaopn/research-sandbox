@@ -216,6 +216,7 @@
     name: 'timeline',
     label: 'Timeline',
     style: 'timeline.css',
+    phone: true,   // it fits a phone's width (Explore offers it there)
     lines: shownLines,   // the lines this entry shows (newest first, each its events oldest first), for a reader of it
     keep: function () { return { focus: UI.focus, win: UI.win }; },
     restore: function (k) { UI.focus = k.focus; UI.win = k.win; UI.stamp = FILTER.stamp(); },   // the lines shown as they were, with the selection put back

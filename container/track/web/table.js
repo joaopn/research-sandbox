@@ -96,6 +96,7 @@
     name: 'table',
     label: 'Table',
     style: 'table.css',
+    phone: true,   // it fits a phone's width (Explore offers it there)
     draw: function (sel) { return '<div class="tview">' + html(sel) + '</div>'; },
     keep: function () { return { kind: UI.kind, sort: { key: UI.sort.key, dir: UI.sort.dir }, win: UI.win }; },
     restore: function (k) { UI.kind = k.kind; UI.sort = { key: k.sort.key, dir: k.sort.dir }; UI.win = k.win; UI.stamp = FILTER.stamp(); },   // the rows shown as they were, with the selection put back

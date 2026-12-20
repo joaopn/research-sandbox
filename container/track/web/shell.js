@@ -15,8 +15,9 @@
    addresses visited in this page load, in a list with a position (HIST, POS), kept in memory only. Each change of
    the address the page did not make itself is a visit: the entries after the position are dropped and the new one is
    added. Back and Forward (two buttons at the left of the bar, before the tabs, disabled when there is nothing to go
-   to; and on the line under the bar, before the path, a link "← Back to <where Back leads>") move the position and
-   replace the address without adding an entry, and the place comes back as it was left: before an entry is left,
+   to; and on the line under the bar, before the path, a link "← Back to <where Back leads>", on a phone a ← button
+   before the current place's name) move the position and replace the address without adding an entry, and the
+   place comes back as it was left: before an entry is left,
    its view's own state is taken (the view's keep(), when it gives one) with where each scrolling region was (the
    view area, the left column, the pane, the columns' area on a narrow page); going back or forward to it hands the
    state to the view's restore(state) before its draw, and puts the regions' scroll back after it, again at each draw
@@ -378,11 +379,14 @@ var SHELL = (function () {
     }).join('');
   }
   /* the path: where Back leads ("← Back to <its name>", while there is an entry before this one), then Home and the
-     view's steps */
+     view's steps. On a phone (shell.css, by the window's width, as the bar's other phone rules) the words "Back to
+     <its name>" are not shown, nor the steps before the last: the line is a ← button and the current place's name
+     (the class back on the path says there is a Back). */
   function backHTML() {
     if (POS < 1) return '';
     var e = HIST[POS - 1], nm = e.label || e.addr, sh = CONTENT.cut(nm, BACK_CUT);
-    return '<a class="pback" href="#' + esc(e.addr) + '" data-sa="back"' + (sh !== nm ? ' title="' + esc('Back to ' + nm) + '"' : '') + '>\u2190 Back to ' + esc(sh) + '</a>';
+    return '<a class="pback" href="#' + esc(e.addr) + '" data-sa="back" aria-label="' + esc('Back to ' + nm) + '"' + (sh !== nm ? ' title="' + esc('Back to ' + nm) + '"' : '') + '>' +
+      '\u2190<span class="pbw"> Back to ' + esc(sh) + '</span></a>';
   }
   function pathHTML(steps) {
     var st = [{ label: 'Home', href: '#' + home() }].concat(steps || []);
@@ -423,7 +427,7 @@ var SHELL = (function () {
     var cur = HIST[POS], ls = out.steps && out.steps.length ? out.steps[out.steps.length - 1].label : v ? v.label : '';
     if (cur && cur.addr === r.address && ls) cur.label = ls;   // the name "Back to" gives this place, as its path names it now
     navSync();
-    set('path', pathHTML(out.steps)); fitPath();
+    var pa = set('path', pathHTML(out.steps)); if (pa && pa.classList) pa.classList.toggle('back', POS >= 1); fitPath();
     if (DRAWN !== r.address) { if (area) area.scrollTop = 0; DRAWN = r.address; }   // another place reads from its top
     var was = SIZE; SIZE = viewSize();
     if (v && v.after && DB.loaded()) {
@@ -1069,5 +1073,5 @@ var SHELL = (function () {
 
   return { view: view, alias: alias, styleSheet: styleSheet, draw: function () { draw(null); }, ask: askFor, notice: notice, route: route, replace: replace, LOOK_MS: LOOK_MS,
     send: send, confirm: confirm, stored: stored, store: store, showPane: showPane, openButton: openButton, openSession: openSession,
-    live: live, offline: offline, figureSrc: figureSrc, figureData: figureData, OFFLINE_NO_READ: OFFLINE_NO_READ };
+    live: live, offline: offline, isPhone: isPhone, figureSrc: figureSrc, figureData: figureData, OFFLINE_NO_READ: OFFLINE_NO_READ };
 })();

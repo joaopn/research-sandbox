@@ -180,6 +180,10 @@ body{height:100vh;overflow:hidden}
   .mid{flex:1 1 auto}
   .left:empty{display:none}
   .path{padding-left:4px}
+  /* the path while there is a Back (shell.js): a ← button, then the current place's name alone */
+  .path.back a.ps:not(.cur),.path.back .sep,.path .pbw{display:none}
+  .path a.pback{padding:0 10px;font-size:15px;line-height:20px;border:1px solid var(--line2);border-radius:5px;background:var(--card);color:var(--ink);font-weight:400}
+  .path a.pback:hover,.path a.pback:focus-visible{border-color:var(--acc);color:var(--acc);text-decoration:none}
   .status{padding-left:12px}
   .bar .tabs .tab{padding:3px 7px 0;font-size:15px}   /* five tabs in one row at 390 px */
   .bar .bnav{margin-right:4px}

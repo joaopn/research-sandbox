@@ -4,9 +4,18 @@
    The left column: the search box (words in a piece's name or texts: FILTER's text, set FIND_PAUSE_MS after the last
    key, Escape clears it), "Clear all", the views (one-click selections with their counts; the one the selection is
    drawn pressed, pressed again it clears), then the badges in their groups, each with its count (FILTER.counts: how
-   many pieces the selection would hold with that badge added or kept); a badge with no piece is drawn quiet. On a
-   phone the badges fold behind a button, so the view is on the first screen. What another module adds there (needs.js:
-   Take a backup, behind SHELL.live()) it registers with EXPLORE.under({html(), act(a, x)}).
+   many pieces the selection would hold with that badge added or kept); a badge with no piece is drawn quiet. What
+   another module adds there (needs.js: Take a backup, behind SHELL.live()) it registers with EXPLORE.under({html(),
+   act(a, x)}).
+
+   On a phone (SHELL.isPhone: the columns' area at most PHONE_PAGE wide, shell.js) the filter column is not drawn: a
+   Filters button at the start of the toolbar opens the same column as a sheet over the drawing, inside the view area
+   (never the shell's box, which covers the whole window and the terminal), with the same actions. A dimmed ground
+   under it covers the rest of Explore's area: the sheet closes on its ×, on a tap on that ground (Filters itself is
+   under it), and on Escape (in the search box, once the box is empty). Whether it is open (SHEET) is kept across
+   draws, so the 2-second look neither opens nor closes it, and is handed to the page's history; it changes no
+   address. "Show as" offers there only the entries that fit a phone (phone: true); a choice of another one, kept,
+   is drawn as the first that fits (the Outline) and comes back on a wider page.
 
    The selection is drawn by one of the entries of "Show as" (EXPLORE.drawing, below): Outline (here), Columns
    (columns.js), Branches (branches.js), Cards (cards.js), Table (table.js), Timeline (timeline.js). Above it, a
@@ -54,6 +63,7 @@
      label: 'Table',             // its word in the switch
      style: 'table.css',         // (may be left out) its style sheet (SHELL.styleSheet; the offline copy finds it)
      arranged: false,            // (may be left out) true: drawn from the arrangement ("Arrange by" and "Open to" shown)
+     phone: true,                // (may be left out) true: it fits a phone's width, so it is offered there
      draw: function (sel) { return '<html>'; },   // the selection drawn (sel, below)
      act: function (a, x) { ... },                // (may be left out) its own actions; true: draw again
      after: function () { ... },                  // (may be left out) called after each of its draws (Explore's after)
@@ -99,7 +109,9 @@ var EXPLORE = (function () {
 
   /* ---------- state ---------- */
   var S = { arrange: 'q', show: 'outline', depth: { q: DEPTH0.q, w: DEPTH0.w }, open: {}, all: {} };
-  var READ = null, STAMP = -1, PREFS_FOR = '', PICK = '', SCROLLTO = '', SAID = '', DOOR = '', ENTERED = '', FOLDS = {}, SHOWBADGES = false;
+  var READ = null, STAMP = -1, PREFS_FOR = '', PICK = '', SCROLLTO = '', SAID = '', DOOR = '', ENTERED = '', FOLDS = {}, SHEET = false, SHEET_TOP = 0;
+  /* the phone-ness the latest draw used (SHELL.isPhone): what is offered and what is drawn follow it until the next */
+  var PHONE = false;
   var Q = '', QTIMER = 0, REFOCUS = null, UNDER = null;
   function prefs() {   // what this browser keeps for this record, read once the record is read
     var key = PREFS_KEY + ':' + DB.root(); if (PREFS_FOR === key) return;
@@ -111,7 +123,10 @@ var EXPLORE = (function () {
     if (p.depth && typeof p.depth === 'object') ['q', 'w'].forEach(function (a) { var d = +p.depth[a]; if (d >= 1 && d <= LEVELS[a].length) S.depth[a] = d; });
   }
   function savePrefs() { if (PREFS_FOR) SHELL.store(PREFS_FOR, JSON.stringify({ arrange: S.arrange, show: S.show, depth: S.depth })); }
-  function current() { return DRAW_BY[S.show] ? S.show : DRAWINGS[0]; }
+  /* an entry offered now: every one on a wider page, on a phone those that fit it */
+  function fits(n) { return !PHONE || !!DRAW_BY[n].phone; }
+  /* the entry drawn: the one chosen (kept unchanged when it does not fit a phone: the first that fits is drawn) */
+  function current() { var n = DRAW_BY[S.show] ? S.show : DRAWINGS[0]; return fits(n) ? n : DRAWINGS.filter(fits)[0] || n; }
   /* the selection changed: the rows opened by hand and "+N not matching" start again */
   function followFilter() { if (STAMP !== FILTER.stamp()) { STAMP = FILTER.stamp(); S.open = {}; S.all = {}; if (!picked()) PICK = ''; } }
   function picked() { var f = FILTER.get(); return PICK && f.id.length === 1 && f.id[0] === PICK && FILTER.chips().length === 1 ? PICK : ''; }
@@ -331,7 +346,7 @@ var EXPLORE = (function () {
     if (h) return '<div class="xo">' + h + '</div>';
     return '<p class="empty">' + (sel.active ? 'Nothing in this arrangement matches.' : 'Nothing has been recorded in this project yet.') + '</p>';
   }
-  drawing({ name: 'outline', label: 'Outline', arranged: true, draw: outline });
+  drawing({ name: 'outline', label: 'Outline', arranged: true, phone: true, draw: outline });
 
   /* ---------- the left column ---------- */
   function sideHTML() {
@@ -343,7 +358,6 @@ var EXPLORE = (function () {
       return '<button type="button" class="xv' + (v.on ? ' on' : '') + (v.key === 'needs' ? ' need' : '') + (v.n ? '' : ' zero') + '" data-a="f-view" data-x="' + esc(v.key) + '" aria-pressed="' + v.on + '"><span>' + esc(v.name) + '</span><span class="n">' + v.n + '</span></button>';
     }).join('') + '</div>';
     var c = FILTER.counts(), f = FILTER.get();
-    h += '<button type="button" class="xfold" data-a="x-badges" aria-expanded="' + SHOWBADGES + '">' + (SHOWBADGES ? '▾ ' : '▸ ') + 'Badges</button><div class="xgs' + (SHOWBADGES ? ' shown' : '') + '">';
     FILTER.groups().forEach(function (g) {
       if (!g.values.length) return;
       h += '<h4 class="xh">' + esc(g.label) + '</h4><div class="xbs" role="group" aria-label="' + esc(g.label) + '">' + g.values.map(function (v) {
@@ -352,15 +366,25 @@ var EXPLORE = (function () {
           (g.key === 'kind' ? '<i class="xsw k-' + esc(v[0].replace(/ /g, '-')) + '"></i>' : '') + '<span class="bl">' + esc(v[1]) + '</span><span class="n">' + n + '</span></button>';
       }).join('') + '</div>';
     });
-    return h + '</div>' + (UNDER ? UNDER.html() : '') + '</div>';
+    return h + (UNDER ? UNDER.html() : '') + '</div>';
+  }
+  /* ---------- the filter column as a sheet over the drawing, on a phone ---------- */
+  var SHEET_ID = 'xsheet';
+  function sheetHTML() {
+    var el = typeof document !== 'undefined' ? document.getElementById(SHEET_ID) : null;
+    SHEET_TOP = el ? el.scrollTop : 0;   // drawn again, it is read from where it was (after)
+    return '<div class="xsbg" data-a="x-filters" data-x="close" data-self="1"></div>' +
+      '<div class="xsheet" id="' + SHEET_ID + '" role="dialog" aria-label="Filters"><div class="xsh-h"><b>Filters</b>' +
+      '<button type="button" class="xsh-x" data-a="x-filters" data-x="close" title="Close" aria-label="Close the filters">×</button></div>' + sideHTML() + '</div>';
   }
 
   /* ---------- the toolbar ---------- */
   function seg(a, x, on, label) { return '<button type="button" data-a="' + a + '" data-x="' + esc(x) + '" class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '">' + esc(label) + '</button>'; }
   function toolsHTML(sp, sel) {
     var h = '<div class="xtools">';
+    if (PHONE) h += '<button type="button" class="xfb" data-a="x-filters" aria-expanded="' + SHEET + '">Filters</button>';
     if (sp.arranged) h += '<span class="xgr"><span class="lbl">Arrange by</span><span class="dens">' + ARR.map(function (x) { return seg('x-arr', x[0], S.arrange === x[0], x[1]); }).join('') + '</span></span>';
-    h += '<span class="xgr"><span class="lbl">Show as</span><span class="dens">' + DRAWINGS.map(function (d) { return seg('x-show', d, sp.name === d, DRAW_BY[d].label); }).join('') + '</span></span>';
+    h += '<span class="xgr"><span class="lbl">Show as</span><span class="dens">' + DRAWINGS.filter(fits).map(function (d) { return seg('x-show', d, sp.name === d, DRAW_BY[d].label); }).join('') + '</span></span>';
     if (sp.arranged) h += '<span class="xgr"><span class="lbl">Open to</span><span class="dens">' + LEVELS[S.arrange].map(function (w, i) { return seg('x-depth', String(i + 1), S.depth[S.arrange] === i + 1, w); }).join('') + '</span></span>';
     var cs = FILTER.chips();
     if (cs.length) h += '<span class="chips">' + cs.map(function (c) { return '<span class="chip" title="' + esc(c.label) + '">' + esc(c.label) + '<button type="button" data-a="f-unchip" data-x="' + esc(c.x) + '" aria-label="' + esc('Remove ' + c.label) + '">×</button></span>'; }).join('') + '</span>';
@@ -403,6 +427,7 @@ var EXPLORE = (function () {
   }
   function draw(route) {
     prefs(); FILTER.visit();
+    PHONE = SHELL.isPhone(); if (!PHONE) SHEET = false;   // a wider page has the column: the sheet is closed
     var p = route.parts, entered = route.address !== ENTERED;
     ENTERED = route.address;
     DOOR = p.length === 1 && Object.prototype.hasOwnProperty.call(DOORS, p[0]) ? p[0] : '';
@@ -411,11 +436,17 @@ var EXPLORE = (function () {
     else if (p.length) { if (p.length === 1) show(p[0]); else SAID = 'There is nothing at this address in the record.'; SHELL.replace('explore'); }
     followFilter();
     var sp = DRAW_BY[current()], sel = selection(sp);
-    var main = '<div class="xpl">' + toolsHTML(sp, sel) + '<div class="xbody x-' + esc(sp.name) + '">' + sp.draw(sel) + '</div></div>';
-    return { main: main, side: sideHTML(), pane: paneHTML(), steps: steps(), door: DOOR };
+    var sh = PHONE && SHEET;
+    var main = '<div class="xpl' + (sh ? ' xsh' : '') + '">' + toolsHTML(sp, sel) + (sh ? sheetHTML() : '') + '<div class="xbody x-' + esc(sp.name) + '">' + sp.draw(sel) + '</div></div>';
+    return { main: main, side: PHONE ? '' : sideHTML(), pane: paneHTML(), steps: steps(), door: DOOR };
   }
+  var REDRAW = 0;
   function after() {
     if (typeof document === 'undefined') return;
+    if (PHONE !== SHELL.isPhone()) {   // the columns' area crossed the phone's width after this draw (the terminal opened in it): drawn again for it
+      if (!REDRAW) REDRAW = window.setTimeout(function () { REDRAW = 0; SHELL.draw(); }, 0);
+      return;
+    }
     var r = REFOCUS; REFOCUS = null;
     var q = r && document.getElementById(FIND);
     if (q && document.activeElement !== q) { q.focus({ preventScroll: true }); try { q.setSelectionRange(r.s, r.e); } catch (e) { /* a box with no selection keeps its caret at the end */ } }
@@ -424,19 +455,21 @@ var EXPLORE = (function () {
       var el = document.querySelector('.xr.sel');
       if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' });
     }
+    var sh = document.getElementById(SHEET_ID); if (sh) { fit(sh, 'maxHeight'); sh.scrollTop = SHEET_TOP; }   // the sheet: at most the view area's height below its top, read from where it was
     var pn = document.getElementById('pane'); if (pn && READ !== DOOR) { pn.scrollTop = 0; READ = DOOR; }   // another list reads from its top
     var sp = DRAW_BY[current()]; if (sp && sp.after) sp.after();   // the entry's own: its regions' size, their scroll put back
   }
   var ACT = {
     'x-arr': function (x) { if (x !== 'q' && x !== 'w') return false; S.arrange = x; savePrefs(); return true; },
-    'x-show': function (x) { if (!DRAW_BY[x]) return false; S.show = x; savePrefs(); return true; },
+    'x-show': function (x) { if (!DRAW_BY[x] || !fits(x)) return false; S.show = x; savePrefs(); return true; },
     'x-depth': function (x) { var d = +x; if (!(d >= 1 && d <= LEVELS[S.arrange].length)) return false; S.depth[S.arrange] = d; S.open = {}; S.all = {}; savePrefs(); return true; },
     'x-tog': function (k) { var n = tree(S.arrange).by[k]; if (!n) return false; S.open[k] = !view().open(n); return true; },
     'x-all': function (k) { if (!tree(S.arrange).by[k]) return false; S.all[k] = true; S.open[k] = true; return true; },
-    'x-badges': function () { SHOWBADGES = !SHOWBADGES; return true; },
+    'x-filters': function (x) { if (!PHONE) return false; SHEET = x === 'close' ? false : !SHEET; return true; },   // the Filters button; the sheet's × and its ground: close
     tog: function (k) { FOLDS[k] = !FOLDS[k]; return true; }
   };
   function act(a, x) {
+    if (a === 'esc' && SHEET) { SHEET = false; return true; }   // Escape closes the sheet first
     if (a.slice(0, 2) === 'f-') { var r = FILTER.act(a, x); if (r) { SAID = ''; if (FILTER.text() !== words(Q)) Q = FILTER.text(); } return r; }   // the box says the words that select
     if (a.slice(0, 2) === 'n-') return NEEDS.act(a, x);   // the doors' lists: Open session
     if (ACT[a]) return !!ACT[a](x);
@@ -455,8 +488,9 @@ var EXPLORE = (function () {
     });
     document.addEventListener('keydown', function (ev) {
       var t = ev.target; if (!t || t.id !== FIND || ev.key !== 'Escape') return;
-      window.clearTimeout(QTIMER); Q = ''; t.value = '';
+      window.clearTimeout(QTIMER); var had = !!(Q || t.value); Q = ''; t.value = '';
       if (FILTER.text()) { FILTER.setText(''); SHELL.draw(); }
+      else if (!had && SHEET) { SHEET = false; SHELL.draw(); }   // the box was empty: Escape closes the sheet it is in
     });
   }
   if (typeof document !== 'undefined' && document.addEventListener) listen();
@@ -465,14 +499,14 @@ var EXPLORE = (function () {
   function copy(o) { return JSON.parse(JSON.stringify(o)); }
   function keep() {
     var d = {}; DRAWINGS.forEach(function (n) { if (DRAW_BY[n].keep) d[n] = DRAW_BY[n].keep(); });
-    return { f: FILTER.get(), s: copy({ arrange: S.arrange, show: S.show, depth: S.depth, open: S.open, all: S.all }), pick: PICK, q: Q, badges: SHOWBADGES, said: SAID, draws: d };
+    return { f: FILTER.get(), s: copy({ arrange: S.arrange, show: S.show, depth: S.depth, open: S.open, all: S.all }), pick: PICK, q: Q, sheet: SHEET, said: SAID, draws: d };
   }
   function restore(k) {
     if (!k || !k.s) return;
     if (!FILTER.same(FILTER.get(), k.f)) FILTER.set(k.f);
     STAMP = FILTER.stamp();   // the rows opened as they were, not started again for the filter put back
     var s = copy(k.s); S.arrange = s.arrange; S.show = s.show; S.depth = s.depth; S.open = s.open; S.all = s.all;
-    PICK = k.pick || ''; Q = k.q || ''; SHOWBADGES = !!k.badges; SAID = k.said || ''; SCROLLTO = '';
+    PICK = k.pick || ''; Q = k.q || ''; SHEET = !!k.sheet; SAID = k.said || ''; SCROLLTO = '';
     Object.keys(k.draws || {}).forEach(function (n) { if (DRAW_BY[n] && DRAW_BY[n].restore) DRAW_BY[n].restore(k.draws[n]); });
   }
 
@@ -497,13 +531,17 @@ var EXPLORE = (function () {
      under the view area) still shows several entries; the view area scrolls past it. At half, a phone's box shows two
      or three entries; at ten times, the box would always be taller than a laptop's view area. */
   var STAGE_MIN = 320;
-  /* the box takes the view area's height below its top (the toolbar stays above it), less the drawing's padding below */
-  function fit(el) {
+  /* the box takes the view area's height below its top (the toolbar stays above it), less the drawing's padding below
+     (a box outside the drawing: less its own margin below);
+     prop (may be left out: 'height'): the style it is given as (the phone's sheet: 'maxHeight') */
+  function fit(el, prop) {
+    prop = prop || 'height';
     var vw = typeof document !== 'undefined' ? document.getElementById('view') : null; if (!el || !vw) return;
     var top = el.getBoundingClientRect().top - vw.getBoundingClientRect().top + vw.scrollTop;
-    var body = el.closest ? el.closest('.xbody') : null, pad = body && window.getComputedStyle ? parseFloat(window.getComputedStyle(body).paddingBottom) || 0 : 0;
+    var body = el.closest ? el.closest('.xbody') : null, cs = window.getComputedStyle ? window.getComputedStyle(body || el) : null;
+    var pad = !cs ? 0 : parseFloat(body ? cs.paddingBottom : cs.marginBottom) || 0;   // outside a drawing: its own margin below
     var h = Math.max(STAGE_MIN, Math.floor(vw.clientHeight - top - pad)) + 'px';
-    if (el.style.height !== h) el.style.height = h;
+    if (el.style[prop] !== h) el.style[prop] = h;
   }
 
   return { drawing: drawing, canShow: canShow, under: function (spec) { UNDER = spec; }, selection: function () { return selection(DRAW_BY[current()]); }, fit: fit };

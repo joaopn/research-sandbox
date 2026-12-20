@@ -1,7 +1,8 @@
-/* explore.css: the Explore tab (explore.js). The filter column (the search box, the views, the badges in their groups),
-   the toolbar above the drawing (Arrange by, Show as, Open to: segmented buttons; the chips; the count) and the
-   Outline (one row per piece: its open/close control, its kind, its name and whole text, its badge, counts and marks,
-   "+N not matching", who and when; a row there as context only is quieter). The sizes and colours are the mock's. */
+/* explore.css: the Explore tab (explore.js). The filter column (the search box, the views, the badges in their groups;
+   on a phone a sheet over the drawing, opened by the toolbar's Filters button), the toolbar above the drawing (Arrange
+   by, Show as, Open to: segmented buttons; the chips; the count) and the Outline (one row per piece: its open/close
+   control, its kind, its name and whole text, its badge, counts and marks, "+N not matching", who and when; a row
+   there as context only is quieter). The sizes and colours are the mock's. */
 :root{
   /* a kind's colour: its tag in a row and its swatch on its badge */
   --k-question:#7a5bbf; --k-major:#2f62c9; --k-minor:#7d9fd6; --k-decision:#b65c00; --k-note:#7b7e83; --k-figure:#97773a;
@@ -40,7 +41,6 @@
 .xsw{width:9px;height:9px;border-radius:2px;display:inline-block;background:var(--k);flex:none}
 .xbd.on .xsw{background:var(--card)}
 .xv:focus-visible,.xbd:focus-visible,.xt:focus-visible,.xmore:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
-.xfold{display:none;border:0;padding:6px 0 0;color:var(--mute);font-size:13px;border-radius:0}
 
 /* ---------- the toolbar ---------- */
 .xtools{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:3;background:var(--bg)}
@@ -93,13 +93,27 @@ span.xt{display:inline-block}
   .xtools{padding:6px 8px}
   .xbody{padding:8px 8px 30px}
 }
-/* a phone (shell.css): the badges fold behind their button, so the drawing is on the first screen */
+/* a phone (shell.css): the toolbar's groups wrap, and it scrolls away with the drawing */
 @container page (max-width:640px){
   .xgr,.dens{flex-wrap:wrap;white-space:normal}
-  .xfold{display:block}
-  .xgs:not(.shown){display:none}
   .xtools{position:static}
 }
+/* ---------- the filter column as a sheet, on a phone (explore.js draws it only there) ---------- */
+/* The Filters button, first in the toolbar: pressed while the sheet is open */
+.xfb{font-weight:600}
+.xfb[aria-expanded="true"]{background:var(--accbg);border-color:var(--acc);color:var(--acc)}
+/* Explore's area holds the sheet: at least the view area's height, so that its dimmed ground covers all of it (the
+   toolbar too: a tap anywhere outside the sheet closes it) */
+.xpl.xsh{position:relative;min-height:100%}
+.xsbg{position:absolute;left:0;top:0;right:0;bottom:0;z-index:4;background:rgba(24,26,30,.2)}
+@media (prefers-color-scheme:dark){ .xsbg{background:rgba(0,0,0,.45)} }   /* the shell's box's ground (shell.css .ovl) */
+/* the sheet: under the toolbar, over the drawing, 8 px inside the view area's edges (the toolbar's padding) and its
+   foot; at most the view area's height below its top less that margin (explore.js), scrolling on its own; its heading
+   with the × stays at its top */
+.xsheet{position:absolute;left:8px;right:8px;margin-bottom:8px;z-index:5;overflow:auto;background:var(--panel);border:1px solid var(--line2);border-radius:8px;box-shadow:var(--shadow);padding:0 10px 14px}
+.xsh-h{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 -10px 6px;padding:6px 6px 6px 10px;background:var(--panel);border-bottom:1px solid var(--line)}
+.xsh-x{border:0;font-size:20px;line-height:1;color:var(--mute);padding:2px 8px}
+.xsh-x:hover,.xsh-x:focus-visible{color:var(--acc)}
 /* the pane, where the bar's doors' lists are read (the mock's padding; wider type from 1700 px, where the pane is
    wider) */
 .pane .read{padding:16px 22px 60px}
