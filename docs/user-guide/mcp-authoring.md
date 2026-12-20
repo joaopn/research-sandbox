@@ -18,7 +18,7 @@ A server RS runs from a container image (Add server → a server RS runs) is rea
 From the host:
 
 ```bash
-printf '%s\n' "$API_KEY" | python research.py mcp server add myserver --image ghcr.io/owner/server:1.2 \
+printf '%s\n' "$API_KEY" | python research.py mcp add myserver --image ghcr.io/owner/server:1.2 \
     --port 8080 --path /mcp --setting LIBRARY_ID=123 --secret-stdin API_KEY \
     --destination db.lab.example:5432
 ```
@@ -36,7 +36,7 @@ A server RS runs from an npm or PyPI package is installed once at one exact vers
 From the host:
 
 ```bash
-printf '%s\n' "$ZOTERO_API_KEY" | python research.py mcp server add zotero \
+printf '%s\n' "$ZOTERO_API_KEY" | python research.py mcp add zotero \
     --package pypi:zotero-mcp-server==0.9.0 --command zotero-mcp --arg serve \
     --setting ZOTERO_LIBRARY_ID=123 --setting ZOTERO_LIBRARY_TYPE=user \
     --setting ZOTERO_LOCAL=false --secret-stdin ZOTERO_API_KEY
@@ -55,11 +55,11 @@ A server that already runs somewhere (on this machine, on the LAN or on the inte
 From the host:
 
 ```bash
-printf '%s\n' "Bearer $API_TOKEN" | python research.py mcp server add api \
+printf '%s\n' "Bearer $API_TOKEN" | python research.py mcp add api \
     --url https://mcp.example.org/mcp --header-stdin Authorization
-python research.py mcp server test api
+python research.py mcp test api
 ```
 
 Then tick it for what should use it on the MCP tab, or `python research.py mcp wire myproj --set api` (`--box NAME` for a box, `--workers` for a research project's analysis workers). A server is reached only by what it is ticked for; a new project gets none by itself. A worker gets it when its supervisor names it with `rs-worker spawn --mcps api`.
 
-RS no longer has the older host list of MCP servers (`research mcp add`, `research project mcp allow`); see [Updating from the older MCP list](capabilities.md#updating-from-the-older-mcp-list).
+RS no longer has the older host list of MCP servers (that list had its own `research mcp add` and `research project mcp allow`; today's `research mcp add` adds to the list under Services → MCP); see [Updating from the older MCP list](capabilities.md#updating-from-the-older-mcp-list).

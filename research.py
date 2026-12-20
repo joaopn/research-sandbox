@@ -36,6 +36,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1253,7 +1254,7 @@ def _print_mcp_servers(payload: dict) -> None:
         print("  (no servers)")
 
 
-def cmd_mcp_server_list(args: argparse.Namespace) -> None:
+def cmd_mcp_list(args: argparse.Namespace) -> None:
     payload = _call(rscore.mcp_server_list)
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -1310,7 +1311,7 @@ def _mcp_cli_settings(args: argparse.Namespace) -> dict:
     return settings
 
 
-def cmd_mcp_server_add(args: argparse.Namespace) -> None:
+def cmd_mcp_add(args: argparse.Namespace) -> None:
     if args.package is not None:
         if args.url is not None or args.image is not None:
             die("--package excludes --url and --image: a server RS runs from a package "
@@ -1366,7 +1367,7 @@ def _mcp_cli_is_run(name: str) -> bool:
     return bool(entry) and rscore.mcp_servers.is_run(entry)
 
 
-def cmd_mcp_server_edit(args: argparse.Namespace) -> None:
+def cmd_mcp_edit(args: argparse.Namespace) -> None:
     if not _mcp_cli_is_run(args.name):
         given = _mcp_cli_run_flags_given(args)
         if given:
@@ -1411,24 +1412,24 @@ def cmd_mcp_server_edit(args: argparse.Namespace) -> None:
     print(f"changed MCP server {req.name!r} ({out['state']})")
 
 
-def cmd_mcp_server_start(args: argparse.Namespace) -> None:
+def cmd_mcp_start(args: argparse.Namespace) -> None:
     req = _build(rscore.McpServerNameRequest, name=args.name)
     rscore.mcp_server_start(req)
 
 
-def cmd_mcp_server_restart(args: argparse.Namespace) -> None:
+def cmd_mcp_restart(args: argparse.Namespace) -> None:
     req = _build(rscore.McpServerNameRequest, name=args.name)
     rscore.mcp_server_restart(req)
     print(f"restarted MCP server {req.name!r}")
 
 
-def cmd_mcp_server_stop(args: argparse.Namespace) -> None:
+def cmd_mcp_stop(args: argparse.Namespace) -> None:
     req = _build(rscore.McpServerNameRequest, name=args.name)
     _call(rscore.mcp_server_stop, req)
     print(f"stopped MCP server {req.name!r}")
 
 
-def cmd_mcp_server_update(args: argparse.Namespace) -> None:
+def cmd_mcp_update(args: argparse.Namespace) -> None:
     req = _build(rscore.McpServerNameRequest, name=args.name)
     out = rscore.mcp_run_update(req)
     if "package" in out:
@@ -1441,7 +1442,7 @@ def cmd_mcp_server_update(args: argparse.Namespace) -> None:
           f"MCP server {req.name!r}: image unchanged ({out['state']})")
 
 
-def cmd_mcp_server_logs(args: argparse.Namespace) -> None:
+def cmd_mcp_logs(args: argparse.Namespace) -> None:
     req = _build(rscore.McpServerNameRequest, name=args.name)
     out = _call(rscore.mcp_server_logs, req)
     if out["state"] == "absent":
@@ -1450,7 +1451,7 @@ def cmd_mcp_server_logs(args: argparse.Namespace) -> None:
     sys.stdout.write(out["log"])
 
 
-def cmd_mcp_server_remove(args: argparse.Namespace) -> None:
+def cmd_mcp_remove(args: argparse.Namespace) -> None:
     req = _build(rscore.McpServerNameRequest, name=args.name)
     _call(rscore.mcp_server_remove, req)
     print(f"removed MCP server {req.name!r}")
@@ -1512,8 +1513,38 @@ def cmd_mcp_wire(args: argparse.Namespace) -> None:
     _print_mcp_consumer(out["consumer"], out["applied"], out["consumer"])
 
 
+# A project made before boxes, or its analysis workers, could reach the
+# gateway: what is printed beside such a consumer under "can be given servers".
+MCP_TARGET_OLD = ("made before {what} the MCP gateway: stop and start the project "
+                  "(after `research start --rebuild`)")
+
+
+def _print_mcp_targets(targets: list, project: str | None) -> None:
+    """Who can be given servers (rscore.mcp_targets, the page's Wiring rows):
+    per project its own agent, or a research project's analysis workers, then
+    its boxes, each with the `mcp wire` option that names it."""
+    rows = [t for t in targets if project is None or t["project"] == project]
+    print("can be given servers:")
+    if not rows:
+        print("  (no project)")
+    for t in rows:
+        print(f"  {t['project']} ({'running' if t['running'] else 'stopped'})")
+        if t["agent"]:
+            print("    its agent")
+        else:
+            print("    its analysis workers (--workers)"
+                  + ("" if t["workers_wirable"] else "  [" + MCP_TARGET_OLD.format(
+                      what="its analysis workers could use") + "]"))
+        for box in t["boxes"]:
+            print(f"    box {box} (--box {box})"
+                  + ("" if t["boxes_wirable"] else "  [" + MCP_TARGET_OLD.format(
+                      what="boxes could reach") + "]"))
+
+
 def cmd_mcp_wiring(args: argparse.Namespace) -> None:
     out = _call(rscore.mcp_wiring, args.project)
+    # What can be wired: the same read the page's Wiring table is drawn from.
+    out["targets"] = _call(rscore.mcp_targets, rscore._mcp_deadline())
     if args.json:
         print(json.dumps(out, indent=2, sort_keys=True))
         return
@@ -1526,6 +1557,7 @@ def cmd_mcp_wiring(args: argparse.Namespace) -> None:
         for consumer, row in consumers.items():
             print(f"  {consumer}: {', '.join(row['servers']) or '(nothing)'}")
             _print_mcp_consumer(consumer, row["applied"], "  " + consumer)
+    _print_mcp_targets(out["targets"], args.project)
 
 
 def cmd_mcp_wiring_reset(_args: argparse.Namespace) -> None:
@@ -1533,12 +1565,12 @@ def cmd_mcp_wiring_reset(_args: argparse.Namespace) -> None:
     print("the damaged MCP wiring table was replaced by an empty one")
 
 
-def cmd_mcp_server_reset(_args: argparse.Namespace) -> None:
+def cmd_mcp_reset(_args: argparse.Namespace) -> None:
     _call(rscore.mcp_server_list_reset)
     print("the damaged MCP server list was replaced by an empty one")
 
 
-def cmd_mcp_server_test(args: argparse.Namespace) -> None:
+def cmd_mcp_test(args: argparse.Namespace) -> None:
     if args.name is not None:
         names = [_build(rscore.McpServerNameRequest, name=args.name).name]
     else:
@@ -1558,6 +1590,111 @@ def cmd_mcp_server_test(args: argparse.Namespace) -> None:
         failed = failed or res["outcome"] != "mcp"
     if failed:
         sys.exit(1)
+
+
+MCP_DRAFT_KINDS = {
+    "address": "a server at an address",
+    "package": "a server RS runs from a package",
+    "image": "a server RS runs from an image",
+}
+
+
+def _mcp_draft_line(what: str, name: str, value: str) -> str:
+    """What the operator types for one secret line `add` reads from stdin. The
+    value itself is never printed: only whether the paste held it, a
+    placeholder, or a scheme ("Bearer ") the real value goes after."""
+    if not value:
+        return f"the value of the {what} {name} (your paste held a placeholder or nothing)"
+    # Only the parser's own kept scheme ("Bearer " with the token left out) is
+    # shown; any other value, a real secret with a stray space included, is not.
+    if re.fullmatch(r"(Bearer|Basic|Token) ", value, re.IGNORECASE):
+        return (f"the value of the {what} {name}: {value.strip()!r}, a space, then the "
+                "real value (your paste held a placeholder after it)")
+    return f"the value of the {what} {name}, as in your paste"
+
+
+def _mcp_draft_command(d: dict) -> tuple[list, list, list]:
+    """(the words of the `research mcp add` command for one draft, the lines it
+    reads from stdin in order, the fields left empty). A secret header or
+    setting is given as --header-stdin / --secret-stdin, never on the line; an
+    empty field stays empty, shown as <field>."""
+    words = ["research", "mcp", "add", d["name"]]
+    missing: list = []
+
+    def field(value, label: str) -> str:
+        if value in (None, ""):
+            missing.append(label)
+            return f"<{label}>"
+        return str(value)
+
+    kind = d["kind"]
+    if kind == "address":
+        words += ["--url", field(d.get("url"), "url")]
+    elif kind == "package":
+        version = field(d.get("version"), "version")
+        words += ["--package", (f"npm:{d['package']}@{version}" if d["registry"] == "npm"
+                                else f"pypi:{d['package']}=={version}"),
+                  "--command", field(d.get("command"), "command")]
+    else:
+        words += ["--image", d["image"], "--port", field(d.get("port"), "port")]
+        if d.get("path"):
+            words += ["--path", d["path"]]
+    words += [f"--arg={a}" for a in d.get("args") or []]
+    if d.get("data"):
+        words += ["--data", d["data"]]
+    for dest in d.get("destinations") or []:
+        words += ["--destination", dest]
+    if d.get("description"):
+        words.append(f"--description={d['description']}")
+    lines: list = []
+    # `add` reads every --header-stdin line first, then every --secret-stdin line.
+    for name, value in (d.get("headers") or {}).items():
+        words += ["--header-stdin", name]
+        lines.append(_mcp_draft_line("header", name, value))
+    for name, s in (d.get("settings") or {}).items():
+        if s.get("secret"):
+            words += ["--secret-stdin", name]
+            lines.append(_mcp_draft_line("setting", name, s.get("value", "")))
+        else:
+            words.append(f"--setting={name}={s.get('value', '')}")
+    return words, lines, missing
+
+
+def cmd_mcp_draft(_args: argparse.Namespace) -> None:
+    """Read a pasted configuration from stdin and print, per server in it, the
+    add command that would add it: the drafts of the page's "paste a
+    configuration", from the same function. Adds nothing."""
+    if sys.stdin.isatty():
+        print("Paste the configuration, then press Ctrl-D on a line of its own.",
+              file=sys.stderr)
+    req = _build(rscore.McpServerDraftRequest, text=sys.stdin.read())
+    out = _call(rscore.mcp_server_draft, req)
+    drafts = out["drafts"]
+    for n, d in enumerate(drafts, 1):
+        words, lines, missing = _mcp_draft_command(d)
+        print(f"server {n} of {len(drafts)}: {d['name']} "
+              f"({MCP_DRAFT_KINDS.get(d['kind'], d['kind'])})")
+        print("  " + shlex.join(words))
+        if missing:
+            print("  not ready to run: fill in "
+                  + ", ".join(f"<{m}>" for m in missing) + " first")
+        if lines:
+            print("  it reads these from stdin, one line each, in this order:")
+            for i, text in enumerate(lines, 1):
+                print(f"    {i}. {text}")
+        for note in d.get("notes") or []:
+            print(f"  note: {note['text']}")
+    for note in out["notes"]:
+        print(f"note: {note['text']}")
+    if not drafts:
+        sys.stdout.flush()
+        die("no server's configuration was found in the text")
+
+
+def cmd_mcp_gateway_start(_args: argparse.Namespace) -> None:
+    """The page's Start of the MCP gateway: build its image when it is
+    missing, then start it."""
+    rscore.mcp_gateway_start(progress=_StepPrinter())
 
 
 def cmd_aldine_on(_args: argparse.Namespace) -> None:
@@ -3548,10 +3685,6 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_sub = mcp.add_subparsers(dest="subcommand", required=True)
 
     # ----- the MCP gateway's server list ---------------------------------
-    msv = mcp_sub.add_parser(
-        "server", help="the shared MCP gateway's servers (the Services → MCP tab's list)")
-    msv_sub = msv.add_subparsers(dest="server_command", required=True)
-
     def _mcp_header_flags(p: argparse.ArgumentParser) -> None:
         p.add_argument("--header", action="append", metavar="NAME=VALUE",
                        help="a secret request header the gateway adds (repeatable)")
@@ -3559,9 +3692,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="a secret header whose value is one line read from "
                             "stdin, so it stays out of the shell history (repeatable)")
 
-    msl = msv_sub.add_parser("list", help="list the gateway's servers (secrets by name only)")
+    msl = mcp_sub.add_parser("list", help="list the gateway's servers (secrets by name only)")
     msl.add_argument("--json", action="store_true")
-    msl.set_defaults(func=cmd_mcp_server_list)
+    msl.set_defaults(func=cmd_mcp_list)
 
     def _mcp_run_flags(p: argparse.ArgumentParser, *, add: bool) -> None:
         p.add_argument("--arg", action="append", metavar="ARG",
@@ -3589,7 +3722,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "(repeatable"
                             + ("" if add else "; replaces the destinations") + ")")
 
-    msa = msv_sub.add_parser("add", help="add a server at an http:// or https:// address "
+    msa = mcp_sub.add_parser("add", help="add a server at an http:// or https:// address "
                                          "(--url), or one RS runs from a container "
                                          "image (--image) or a package (--package)")
     msa.add_argument("name")
@@ -3606,10 +3739,10 @@ def build_parser() -> argparse.ArgumentParser:
     msa.add_argument("--description", default=None)
     _mcp_header_flags(msa)
     _mcp_run_flags(msa, add=True)
-    msa.set_defaults(func=cmd_mcp_server_add, no_args=False, no_data=False,
+    msa.set_defaults(func=cmd_mcp_add, no_args=False, no_data=False,
                      no_destinations=False, remove_setting=None)
 
-    mse = msv_sub.add_parser("edit", help="change a server; what is not given stays as it is")
+    mse = mcp_sub.add_parser("edit", help="change a server; what is not given stays as it is")
     mse.add_argument("name")
     mse.add_argument("--url", default=None, metavar="URL")
     mse.add_argument("--image", default=None, help=argparse.SUPPRESS)
@@ -3632,40 +3765,52 @@ def build_parser() -> argparse.ArgumentParser:
                      help="(a server RS runs) allow it no destination")
     mse.add_argument("--remove-setting", action="append", metavar="NAME",
                      help="(a server RS runs) drop a setting (repeatable)")
-    mse.set_defaults(func=cmd_mcp_server_edit)
+    mse.set_defaults(func=cmd_mcp_edit)
 
     for verb, fn, text in (
-            ("start", cmd_mcp_server_start, "start a server RS runs (and bring it back "
+            ("start", cmd_mcp_start, "start a server RS runs (and bring it back "
                                             "with every research start from now on)"),
-            ("stop", cmd_mcp_server_stop, "stop a server RS runs (research start leaves "
+            ("stop", cmd_mcp_stop, "stop a server RS runs (research start leaves "
                                           "it stopped until its start)"),
-            ("restart", cmd_mcp_server_restart, "re-create a server RS runs on its "
+            ("restart", cmd_mcp_restart, "re-create a server RS runs on its "
                                                 "saved settings"),
-            ("update", cmd_mcp_server_update, "fetch a server's image again, pin the "
+            ("update", cmd_mcp_update, "fetch a server's image again, pin the "
                                               "digest it now names and re-create it (a "
                                               "package server: install its version "
                                               "again)"),
-            ("logs", cmd_mcp_server_logs, f"the last {rscore.MCP_RUN_LOG_LINES} lines "
+            ("logs", cmd_mcp_logs, f"the last {rscore.MCP_RUN_LOG_LINES} lines "
                                           "of a server RS runs (it may print its own "
                                           "secrets there)")):
-        mrv = msv_sub.add_parser(verb, help=text)
+        mrv = mcp_sub.add_parser(verb, help=text)
         mrv.add_argument("name")
         mrv.set_defaults(func=fn)
 
-    msr = msv_sub.add_parser("remove", help="take a server off the list")
+    msr = mcp_sub.add_parser("remove", help="take a server off the list")
     msr.add_argument("name")
-    msr.set_defaults(func=cmd_mcp_server_remove)
+    msr.set_defaults(func=cmd_mcp_remove)
 
-    msx = msv_sub.add_parser(
+    msx = mcp_sub.add_parser(
         "reset", help="replace a DAMAGED server list by an empty one (every "
                       "server and secret on it is discarded); refuses a readable list")
-    msx.set_defaults(func=cmd_mcp_server_reset)
+    msx.set_defaults(func=cmd_mcp_reset)
 
-    mst = msv_sub.add_parser(
+    mst = mcp_sub.add_parser(
         "test", help="ask a server (default: every server), from the gateway, "
                      "to introduce itself as an MCP server")
     mst.add_argument("name", nargs="?")
-    mst.set_defaults(func=cmd_mcp_server_test)
+    mst.set_defaults(func=cmd_mcp_test)
+
+    mdr = mcp_sub.add_parser(
+        "draft", help="read a server's configuration as its README gives it (a "
+                      "one-liner or an mcpServers block) from stdin and print the "
+                      "add command for each server in it; adds nothing")
+    mdr.set_defaults(func=cmd_mcp_draft)
+
+    mgw = mcp_sub.add_parser("gateway", help="the shared MCP gateway itself")
+    mgw_sub = mgw.add_subparsers(dest="gateway_command", required=True)
+    mgw_sub.add_parser("start", help="build the gateway's image when it is missing, "
+                                     "then start the gateway"
+                       ).set_defaults(func=cmd_mcp_gateway_start)
 
     ald = sub.add_parser("aldine", help="the shared Aldine LaTeX editor (one for the "
                                         "whole installation, offered to agents as the "
@@ -3730,7 +3875,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the servers it has from now on; '' unwires it")
     mw.set_defaults(func=cmd_mcp_wire)
 
-    mwl = mcp_sub.add_parser("wiring", help="who is wired to which gateway server")
+    mwl = mcp_sub.add_parser("wiring", help="who is wired to which gateway server, "
+                                            "and who can be given servers")
     mwl.add_argument("project", nargs="?")
     mwl.add_argument("--json", action="store_true")
     mwl.set_defaults(func=cmd_mcp_wiring)

@@ -167,17 +167,22 @@ Your styles are kept in `~/.research-sandbox/styles/`, one `<name>.json` per sty
 ### `mcp` — the MCP servers of Services → MCP (the one list, behind the shared gateway)
 
 ```
-mcp server list [--json]           The servers (secrets by name only)
-mcp server add <name> --url URL | --image REF | --package npm:NAME@VERSION|pypi:NAME==VERSION --command CMD
-mcp server edit | remove | test <name>
-mcp server start | stop | restart | update | logs <name>   A server RS runs
-mcp server reset                   Replace a DAMAGED server list by an empty one
+mcp list [--json]                  The servers (secrets by name only)
+mcp add <name> --url URL | --image REF | --package npm:NAME@VERSION|pypi:NAME==VERSION --command CMD
+mcp edit | remove <name>
+mcp test [<name>]                  Ask one server, or every server, to introduce itself
+mcp start | stop | restart | update | logs <name>   A server RS runs
 mcp wire <proj> [--box NAME | --workers] --set a,b   The servers a project's agent, one of its boxes or its workers have
-mcp wiring [--json]                Who is wired to which server
+mcp wiring [<proj>] [--json]       Who is wired to which server, and who can be given servers
+mcp draft < CONFIG                 Print the `mcp add` command for each server in a pasted configuration; adds nothing
+mcp gateway start                  Build the gateway's image when it is missing, then start the gateway
+mcp reset                          Replace a DAMAGED server list by an empty one
 mcp wiring-reset                   Replace a DAMAGED wiring table by an empty one
 ```
 
-A server reaches an agent, a box or a research project's workers only when it is wired to them; a new project gets none by itself. The older host list of MCP servers (`mcp add`, `mcp enable`, `project mcp allow`, `project create --mcp`, `--role-mcp-upstream`, `project worker enable --upstream`) is gone; the update procedure is in [Capabilities](capabilities.md#updating-from-the-older-mcp-list).
+Each command does what the same control on the MCP tab does, through the same code. `mcp draft` reads the configuration a server's README gives (a one-liner such as `npx -y <package>`, or an `mcpServers` block) from stdin and prints the `mcp add` command for each server in it, with its notes. A secret header or setting is never printed: the command takes it with `--header-stdin` or `--secret-stdin`, and the output lists the lines to type, in the order `mcp add` reads them. A field the paste left open (a version the registry did not give, an image's port) is shown as `<version>`, `<port>` and so on, to fill in before running the command.
+
+A server reaches an agent, a box or a research project's workers only when it is wired to them; a new project gets none by itself. The older host list of MCP servers (its `mcp add`, `mcp enable` and `mcp disable`, `project mcp allow`, `project create --mcp`, `--role-mcp-upstream`, `project worker enable --upstream`) is gone; `mcp add` now adds to the list above. The update procedure is in [Capabilities](capabilities.md#updating-from-the-older-mcp-list).
 
 ### `worker` registry — pipeline agents (analysis worker + service role-MCPs)
 

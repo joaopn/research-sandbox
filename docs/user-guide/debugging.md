@@ -23,7 +23,7 @@ Container is `exited`, no `/workspace/DONE` sentinel. Look at the tail of `log.j
 
 ### MCP not reachable
 
-A server under Services → MCP: run its Test on the MCP tab (or `python research.py mcp server test <name>`), then check that its row in the wiring table is on for that project, box or the research project's workers, and read the row's line if it shows one. `python research.py mcp wiring` shows the same from the host. A worker gets a ticked server only when the supervisor names it with `rs-worker spawn --mcps`.
+A server under Services → MCP: run its Test on the MCP tab (or `python research.py mcp test <name>`), then check that its row in the wiring table is on for that project, box or the research project's workers, and read the row's line if it shows one. `python research.py mcp wiring` shows the same from the host. A worker gets a ticked server only when the supervisor names it with `rs-worker spawn --mcps`.
 
 A role service (websearcher, wrangler) in a research (legacy) project is reached through the project's MCP proxy:
 

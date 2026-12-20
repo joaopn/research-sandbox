@@ -14,7 +14,7 @@ A server on this list is one of two kinds, each with optional secret request hea
 - **An address** (`http://` or `https://`) of a server that already runs somewhere.
 - **A server RS runs** from a container image, or from an npm or PyPI package at an exact version: RS starts it in a container of its own on the host, beside the gateway, and gives it its settings. Its address is made from its name, so nothing on the consumer side changes.
 
-The page adds, edits, tests and removes servers. `research mcp server list | add | edit | remove | test | reset` does the same from the host, and `research mcp server start | stop | restart | logs | update` acts on a server RS runs.
+The page adds, edits, tests and removes servers. `research mcp list | add | edit | remove | test | reset` does the same from the host, and `research mcp start | stop | restart | logs | update` acts on a server RS runs; each command calls the same function as the page's control, so the two cannot drift apart.
 
 ## Servers RS runs
 
@@ -45,7 +45,7 @@ flowchart LR
 
 ## Servers RS runs from a package
 
-Instead of an image, the operator can give a package: the registry (npm or PyPI), the package name, one exact version (npm `1.2.3`, PyPI `1.2.3`; never a range, a tag such as `latest` or a wildcard), the command the package installs, and optionally its arguments. Settings, secret headers, destinations and the data folder are as for an image server; there is no port or path, because RS serves the package itself. On the page, Add server → a server RS runs → comes from a package; in Edit the registry and the package are shown but cannot be changed, and a new version is installed again. From the host: `research mcp server add NAME --package npm:NAME@VERSION | pypi:NAME==VERSION --command CMD [--arg A]...`.
+Instead of an image, the operator can give a package: the registry (npm or PyPI), the package name, one exact version (npm `1.2.3`, PyPI `1.2.3`; never a range, a tag such as `latest` or a wildcard), the command the package installs, and optionally its arguments. Settings, secret headers, destinations and the data folder are as for an image server; there is no port or path, because RS serves the package itself. On the page, Add server → a server RS runs → comes from a package; in Edit the registry and the package are shown but cannot be changed, and a new version is installed again. From the host: `research mcp add NAME --package npm:NAME@VERSION | pypi:NAME==VERSION --command CMD [--arg A]...`.
 
 ```mermaid
 flowchart LR
@@ -76,6 +76,7 @@ A server's README usually says how to configure it in one of a few shapes: a one
 - **Settings are secret by default.** Every setting the paste names starts as secret; a value that is a placeholder (`${input:…}`, `<your-token>`, `YOUR_API_KEY`, `$VAR`, …) is left empty to fill in.
 - **A docker line needs an HTTP image.** RS runs an image only when it serves MCP over HTTP; one that speaks only stdio does not run that way. Its port and path are left to fill in, and a host folder it mounts is left out.
 - **What could not be mapped is a note** on the draft: an unknown option, a path on the operator's machine (a server RS runs sees only its own data folder), a program installed on the operator's machine, a failed lookup.
+- **From the host.** `research mcp draft` reads the text from stdin and prints, for each draft, the `research mcp add` command that saves it, with its notes. Secret values are never printed: the command takes each secret header and setting from stdin (`--header-stdin`, `--secret-stdin`), and the output lists what to type, in the order `add` reads it. A field the draft left empty stays empty in the command, shown as `<version>`, `<port>` and so on.
 - **On the page.** Add server opens with a **Paste a config** box. **Fill** opens the form filled from a single draft, with its notes above the fields, or lists several drafts, each with its own Fill. The drafts stay listed, in the open page only and never saved, until the box is cleared or another paste replaces them; a saved draft leaves the list, so a block's servers are added one by one.
 
 Two credentials for the same kind of server (a lab's account and a personal one) are two servers with their own names.
@@ -93,7 +94,7 @@ Test asks the server to introduce itself and reports one of four results.
 
 ## Wiring
 
-Wiring gives one consumer a set of servers. A consumer is a project's own agent, one of its boxes, or a research project's analysis workers. On the page, a table has one row per project, with a row under it for each of its boxes, and every server on the list as a badge in each row. A highlighted badge is on. Clicking one switches that server for that row and saves at once; it is dimmed until the save is confirmed, and goes back, with the reason in the row, when it is refused. Saves are sent one after another, so several clicks in a row are all kept. A research project's own row is for its analysis workers. From the host: `research mcp wire <project> [--box NAME | --workers] --set a,b` and `research mcp wiring`.
+Wiring gives one consumer a set of servers. A consumer is a project's own agent, one of its boxes, or a research project's analysis workers. On the page, a table has one row per project, with a row under it for each of its boxes, and every server on the list as a badge in each row. A highlighted badge is on. Clicking one switches that server for that row and saves at once; it is dimmed until the save is confirmed, and goes back, with the reason in the row, when it is refused. Saves are sent one after another, so several clicks in a row are all kept. A research project's own row is for its analysis workers. From the host: `research mcp wire <project> [--box NAME | --workers] --set a,b`, and `research mcp wiring`, which shows the same rows as the table: what each consumer has, and every project, box and research project's workers that can be given servers.
 
 The New Project window is a second place to choose, for a new project's own agent. Its **Extensions & MCPs** box lists every server on this list, each with its description. None is ticked by itself, except the search servers where the project blocks its agent's own web ([Search service](Search.md#blocking-the-agents-own-web)). A server needs an agent, so with none on nothing can be ticked. The research (legacy) window has no such list, since that project's own agent is not wired. RS checks the choice before it makes anything: the create is refused when a ticked server has left the list or the gateway was never started. The agent has the servers from its first session. If connecting them fails after the project was made, the project stays and the result names the servers to click on this page. On the host, `research mcp wire` connects them after the create.
 
@@ -154,7 +155,7 @@ A row of the table shows a line of text only when something needs attention:
 | Stop on a server's row | Stops it; `research start` leaves it stopped until its Start |
 | Start, Restart on a server's row | Starts it (Restart re-creates it on its saved settings) |
 | Edit, Update on a server's row | Re-creates a running server on the change; a stopped one runs it at its next Start (a package server's Update, or an Edit of its version, installs the package into a fresh volume first) |
-| Start on the page | Starts it; builds the image first if missing; attaches it to every project |
+| Start on the page, or `research mcp gateway start` | Starts it; builds the image first if missing; attaches it to every project |
 | `research start` (package servers' image) | Builds `rs-mcp-runner` (cached); a failure warns and does not stop the start |
 | Software → Rebuild all | Rebuilds the gateway image and moves a running gateway onto it, and rebuilds `rs-mcp-runner`; servers RS runs are not touched (their images are pinned; a package server moves to a changed runner at its Update) |
 | A change to the list or the wiring | A running gateway re-reads both; a stopped one stays stopped |
