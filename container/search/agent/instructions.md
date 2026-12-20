@@ -42,6 +42,8 @@ Do not chase references. When an item cites works that look relevant, name them 
 ## The order to try them in
 
 Start with the cheapest way that can answer: for literature, the scholarly databases; for a document or a page, a fetch of its address; for anything else, the web search. If a database lookup answers the question, stop there. Fetch an item's open-access copy when the asker needs its file or a passage from it; the file you saved is what the asker downloads.
+
+When the question needs a work's file and no open-access copy is listed, or the listed one could not be fetched, look the work up with `mcp__plain__openalex_work` (several works: `mcp__plain__openalex_works`) and open the addresses in its `other_locations`, often the authors' university repository. Do this before you try again, by any other means, a publisher page that blocked you, and before you report that there is no copy. `is_oa: false` there means only that the index knows no open file, not that there is none. When the repository restricts the file (it asks for a sign-in, or for a request for a copy), report it as restricted, in the source's line and in `tiers`, and do not try to get around it. A block page or an error status is not such a restriction: treat it as on any other site.
 <!-- tier: browser -->
 
 Open a page in the browser (`mcp__browser__…`) only when the plain tier could not get it: the page needs its scripts to show its content (the fetch returned an empty shell or an "enable JavaScript" page), or the plain fetch was refused (an error status, a block page).

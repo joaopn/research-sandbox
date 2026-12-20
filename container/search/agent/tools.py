@@ -143,6 +143,14 @@ RESULTS_DEFAULT = 10
 RESULTS_MAX = 50
 # Authors named per record, then "et al.": a citation line, not a roster.
 AUTHORS_SHOWN = 8
+# The other places of one work (its `other_locations`) a record shows, each
+# about 200 characters. In a sample of 200 works none had more than 6
+# locations; of the 100 most cited, half had at most 3, nine in ten at most
+# 9, and the most was 24; a few stray records have over 2,000. At half this,
+# a much-cited work loses places, perhaps the one repository that holds the
+# file; at ten times, one stray record takes half of a reply
+# (REPLY_MAX_CHARS).
+LOCATIONS_SHOWN = 10
 # pdftotext on one saved PDF: a few seconds for a long article.
 PDFTOTEXT_TIMEOUT_S = 60
 # A saved file's name (service.py FILE_NAME_RE — MIRROR): letters, digits,
@@ -460,6 +468,26 @@ def _openalex_record(w: dict) -> dict:
             "abstract": _cut(abstract, ABSTRACT_MAX_CHARS)}
 
 
+def _openalex_lookup_record(w: dict) -> dict:
+    """The record of a looked-up work: _openalex_record's, plus the places
+    OpenAlex lists for it besides the primary one (often a repository)."""
+    primary = w.get("primary_location")
+    listed = w.get("locations") or []
+    others = [l for l in listed if isinstance(l, dict) and l != primary]
+    record = _openalex_record(w)
+    record["other_locations"] = [
+        {"landing_page": l.get("landing_page_url"), "pdf": l.get("pdf_url"),
+         "source": (l.get("source") or {}).get("display_name"),
+         "version": l.get("version"), "is_oa": l.get("is_oa")}
+        for l in others[:LOCATIONS_SHOWN]]
+    if len(others) > LOCATIONS_SHOWN:
+        # A batch reply lists at most 100 of a work's locations; its
+        # locations_count is the true number.
+        unlisted = max(0, (w.get("locations_count") or 0) - len(listed))
+        record["other_locations_total"] = len(others) + unlisted
+    return record
+
+
 def openalex_search(args: dict):
     q = str(args.get("query") or "").strip()
     if not q:
@@ -490,7 +518,7 @@ def openalex_work(args: dict):
         trace("openalex_work", TIER_API, ident, _status_outcome(status), status=status)
         raise Refusal(f"OpenAlex answered HTTP {status}")
     trace("openalex_work", TIER_API, ident, "ok")
-    return _openalex_record(data)
+    return _openalex_lookup_record(data)
 
 
 _W_ID = re.compile(r"^(?:https://openalex\.org/)?(W\d+)$", re.IGNORECASE)
@@ -549,7 +577,7 @@ def openalex_works(args: dict):
             if key in wids:
                 found.setdefault(wids[key], w)
     asked = [*dois.values(), *wids.values()]
-    records = [_openalex_record(found[i]) for i in asked if i in found]
+    records = [_openalex_lookup_record(found[i]) for i in asked if i in found]
     out = {"records": records, "not_found": [i for i in asked if i not in found]}
     if unusable:
         out["not_looked_up"] = unusable
@@ -1071,13 +1099,18 @@ TOOLS = {
                         "abstract and open-access links. `filter` takes OpenAlex filter "
                         "syntax, e.g. publication_year:>2019,is_oa:true.",
                         {"query": _Q, "limit": _LIMIT, "filter": _Q}, ["query"]),
-    "openalex_work": (openalex_work, "One OpenAlex record by DOI or OpenAlex id (W…).",
+    "openalex_work": (openalex_work, "One OpenAlex record by DOI or OpenAlex id (W…). "
+                      "`other_locations` lists the places OpenAlex knows for the work besides "
+                      "its primary one, often the authors' university repository: address, PDF "
+                      "address, source, version and is_oa (false: the index knows no open file "
+                      f"there, not that there is none). At most {LOCATIONS_SHOWN} are shown; "
+                      "`other_locations_total` says how many there are when some are left out.",
                       {"id": _Q}, ["id"]),
     "openalex_works": (openalex_works, f"Up to {OPENALEX_OR_MAX} OpenAlex records at once, "
                        "by DOI or OpenAlex id (W…), in one request per kind: use it whenever "
                        "you have two or more known works to look up. Each record as "
-                       f"{tool_name('openalex_work')} gives it, plus the ids OpenAlex "
-                       "does not have (`not_found`).",
+                       f"{tool_name('openalex_work')} gives it, `other_locations` "
+                       "included, plus the ids OpenAlex does not have (`not_found`).",
                        {"ids": {"type": "array", "items": _Q,
                                 "description": "DOIs (10.…, or a doi.org address) and "
                                                "OpenAlex ids (W…)"}}, ["ids"]),
