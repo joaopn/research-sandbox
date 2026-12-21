@@ -117,6 +117,8 @@ When the user ends the session, the agent runs `close`: a headless run of the sa
 
 The user accepts a finding by saying so in the chat, for example "accept F-3". The front page lists what waits, with the words to say.
 
+When the agent needs a choice from the user, in a researcher or a companion project, it can ask through a picker in the terminal, under Claude Code and pi alike: a few questions, each with options to choose from or an answer to type. A project from before pi had the picker gets it once [pi's download is pulled](../user-guide/after-updating.md) under Host → Software and the project is stopped and started.
+
 ## The companion
 
 A `companion` project is a researcher for one-off and mixed tasks: a draft review, a literature check, a quick analysis, one after another, rather than one line of inquiry for weeks. **Companion** is a project type in the Research group of the New Project window, created like a researcher: Claude, pi or both, at least one of them, the Reader tab always on, egress locked by default. Its agent has the paper check, as a researcher's does, and the same two tickboxes on [what it may do](Projects.md#what-a-projects-agent-may-do): its own web search, and handmade subagents.

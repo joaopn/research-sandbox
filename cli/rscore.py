@@ -13592,15 +13592,24 @@ def _harness_limits_env(marker: dict, servers: "Sequence[str]") -> list[str]:
             if limits[f] for a in ("-e", f"{var}=1")]
 
 
+def _keeps_memory_or_tracking(marker: dict) -> bool:
+    """True when the project's record carries `"memory": true` (the researcher
+    and companion types) or `"tracking": true` (the lab type)."""
+    return (marker.get(MEMORY_RECORD_KEY) is True
+            or marker.get(TRACKING_RECORD_KEY) is True)
+
+
 def _harness_paper_check_env(marker: dict) -> list[str]:
     """`-e` args that give the installer the paper check (its skill and the
-    source-checker role) when the project's record carries `"memory": true`
-    (the researcher and companion types) or `"tracking": true` (the lab
-    type); none otherwise."""
-    if (marker.get(MEMORY_RECORD_KEY) is not True
-            and marker.get(TRACKING_RECORD_KEY) is not True):
-        return []
-    return ["-e", "RS_HARNESS_PAPER_CHECK=1"]
+    source-checker role) where _keeps_memory_or_tracking; none otherwise."""
+    return ["-e", "RS_HARNESS_PAPER_CHECK=1"] if _keeps_memory_or_tracking(marker) else []
+
+
+def _harness_ask_user_env(marker: dict) -> list[str]:
+    """`-e` args that turn on pi's question picker where
+    _keeps_memory_or_tracking; none otherwise. The project's own agent only:
+    no box gets it, unlike the paper check."""
+    return ["-e", "RS_HARNESS_ASK_USER=1"] if _keeps_memory_or_tracking(marker) else []
 
 
 def _harness_agent_models_env(marker: dict) -> list[str]:
@@ -13623,9 +13632,10 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
                            timeout: "float | None" = None) -> list[str]:
     """Run the staged installer in the project container as the agent user,
     with the project's working mode, Agent and doer/checker models, helper
-    roles and paper check from its marker (`workspace_path`; none ⇒ mode none,
-    no models, no helper roles, no paper check, no blocks), its two blocks,
-    and the search servers its own agents are wired to (the search rule).
+    roles, paper check and pi's question picker from its marker
+    (`workspace_path`; none ⇒ mode none, no models, no helper roles, no paper
+    check, no picker, no blocks), its two blocks, and the search servers its
+    own agents are wired to (the search rule).
     A record whose blocks RS cannot read leaves the container as it is. Returns
     the operator-facing warnings; never raises (a timeout is the warning)."""
     marker = _read_marker_dict(workspace_path) if workspace_path is not None else {}
@@ -13643,6 +13653,7 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
                  *limits,
                  *_harness_search_env(servers),
                  *_harness_paper_check_env(marker),
+                 *_harness_ask_user_env(marker),
                  container, "sh", HARNESS_INSTALLER],
                 capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:

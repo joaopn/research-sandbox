@@ -109,6 +109,8 @@ The recommended option follows the second reader's reading: supported, keep; ove
 
 A session that needs the user's choice records it with `rs-track ask`: what is asked, at least two options, each with what it costs and, optionally, the pieces it would change, and the option it recommends. The user sees it under **Needs you** in the Research tab, reads it on the decision's page in the Wiki with what led to it and its options, and answers it there with a button. An answer the user gives in the chat is recorded by the session itself. The service records decisions of its own on a disputed objection of the referee, and carries out the answer to those itself (see [A disputed objection](#a-disputed-objection)).
 
+In the terminal, the agent can put the question to the user through a picker, under Claude Code and pi alike: a few questions, each with options to choose from or an answer to type. The decision is recorded all the same, with the answer the user gave there. A project from before pi had the picker gets it once [pi's download is pulled](../user-guide/after-updating.md) under Host → Software and the project is stopped and started.
+
 An answer given in the browser reaches the session that asked, or the session that continues it: it shows in what others changed at its next call, and an idle session is woken by its own runtime with a line that says to run `rs-track news`. Nothing is typed into a terminal. Where waking fails nothing is sent, and the session is told at its next call. A check's outcome wakes the session that raised the finding the same way.
 
 ## Reports

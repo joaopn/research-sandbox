@@ -90,7 +90,11 @@
 #       and, with RS_HARNESS_BLOCK_HANDMADE 1, ~/.local/share/pi-agent/rs/handmade-block
 #       — the agent files RS installed (their paths, one a line): while it is
 #       there, the extension refuses every other agent but pi's built-in ones.
-#       Without the block it is removed, by name
+#       Without the block it is removed, by name;
+#     and there too, with RS_HARNESS_ASK_USER 1,
+#       ~/.local/share/pi-agent/rs/ask-user — an empty file: while it is there,
+#       the extension gives pi its question picker. Otherwise it is removed, by
+#       name
 #   A doer or checker with a chosen agent (RS_HARNESS_DOER_AGENT /
 #     RS_HARNESS_CHECKER_AGENT) runs on that agent whichever one the session
 #     runs on: that agent's role file is as above, and
@@ -120,9 +124,9 @@
 #     rs-harness.md, the light test policy removes rs-tests.md, the style none
 #     rs-style.md and, without the web block, an agent wired to neither search
 #     server rs-search.md, each that one file, by name; beside them only the
-#     surveyor, a role file and rs-role, RS's own deny entries, hooks and
-#     handmade-block files above and the subagents' model RS wrote are ever
-#     removed.
+#     surveyor, a role file and rs-role, RS's own deny entries, hooks,
+#     handmade-block files and ask-user above and the subagents' model RS wrote
+#     are ever removed.
 #
 # Inputs (environment; each re-checked here against the charset the host
 # validated — a value that fails is dropped with a warning, never used):
@@ -169,6 +173,9 @@
 #                                     source-checker helper role (a researcher
 #                                     project's agent, a zotero box's agent);
 #                                     anything else: neither
+#   RS_HARNESS_ASK_USER               1: pi gets its question picker (the own
+#                                     agent of a researcher, companion or lab
+#                                     project); anything else: it does not
 #   RS_HARNESS_ANALYST_MODEL          Claude tier for the analyst (empty: the
 #                                     subagents' model)
 #   RS_HARNESS_ANALYST_EFFORT         Claude effort level for the analyst (empty: none)
@@ -1093,6 +1100,12 @@ if [ "$HAS_PI" = 1 ]; then
         } | put "$PI_RS_DIR/handmade-block" || FAILED=1
     else
         remove "$PI_RS_DIR/handmade-block"
+    fi
+    # The question picker, for the extension: the file's presence turns it on.
+    if [ "${RS_HARNESS_ASK_USER:-}" = 1 ]; then
+        put "$PI_RS_DIR/ask-user" </dev/null || FAILED=1
+    else
+        remove "$PI_RS_DIR/ask-user"
     fi
     # The deployed extension's version is its first line (`// rs-rules v<ver>`).
     # Absent: pi is not deployed here yet, nothing is reported.
