@@ -197,10 +197,9 @@ def cmd_start(args: argparse.Namespace) -> None:
         print(f"re-applied the router's rules: {len(changed)} bridge(s) now allow DNS "
               f"to {','.join(rscore.load_config().sandbox_dns)} only; a running project "
               f"keeps the resolvers it was started with until recreated")
-    # Every allowlist project's list made again from its layers (what it
-    # carries, the defaults, its bundles, its own entries, its pinned hosts
-    # looked up again) and pushed: the router's replay kept the last list it
-    # was given. One that fails is named; the others still get theirs.
+    # The Allowlist pushed again to every allowlist project, its pinned hosts
+    # looked up again: the router's replay kept the last list it was given.
+    # One that fails is named; the others still get theirs.
     pushed, failed = rscore.push_allowlist_projects()
     if pushed:
         print(f"allowlist re-applied for {len(pushed)} project(s): {', '.join(pushed)}")
@@ -545,8 +544,6 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         rscore.CreateRequest,
         name=args.name, workflow=args.workflow,
         egress=args.egress, dind=args.dind,
-        allowlist=args.allow, allowlist_bundles=args.bundle,
-        allowlist_pins=args.pin,
         # --mount, --enable and --disable are repeatable; join the flags into
         # the comma form so the request sees exactly what one comma-separated
         # flag produces (a list would be taken element-by-element, leaving
@@ -1002,7 +999,7 @@ def cmd_project_start(args: argparse.Namespace) -> None:
 
 # The `research settings` verb of each host setting, by its settings-file key.
 _SETTINGS_VERBS = {"pids_limit": "pids-limit", "release_min_age_days": "release-min-age",
-                   "allowlist_defaults": "allowlist-defaults"}
+                   "allowlist": "allowlist"}
 
 
 def _print_host_settings(s: dict) -> None:
@@ -1024,9 +1021,9 @@ def _print_host_settings(s: dict) -> None:
           + (f"{a['value']} days (saved; off by default" if a["saved"]
              else "off (the default")
           + f"; allowed {a['min']}-{a['max']} days)")
-    d = s["allowlist_defaults"]
-    print("allowlist-defaults: " + (", ".join(d["value"]) if d["value"] else "none")
-          + (" (saved)" if d["saved"] else " (the default)"))
+    d = s["allowlist"]
+    print("allowlist: " + (", ".join(d["value"]) if d["value"] else "empty")
+          + (" (saved)" if d["saved"] else " (the default values)"))
 
 
 def cmd_settings(args: argparse.Namespace) -> None:
@@ -1036,12 +1033,12 @@ def cmd_settings(args: argparse.Namespace) -> None:
     if args.settings_action is None:
         _print_host_settings(rscore.host_settings())
         return
-    if args.settings_action == "allowlist-defaults":
-        hosts = args.hosts
-        if hosts == ["default"]:
-            req = _build(rscore.HostSettingsSetRequest, reset_allowlist_defaults=True)
+    if args.settings_action == "allowlist":
+        lines = args.lines
+        if lines == ["default"]:
+            req = _build(rscore.HostSettingsSetRequest, reset_allowlist=True)
         else:
-            req = _build(rscore.HostSettingsSetRequest, allowlist_defaults=hosts)
+            req = _build(rscore.HostSettingsSetRequest, allowlist=lines)
         out = _call(rscore.host_settings_set, req)
         _print_host_settings(out)
         push = out.get("allowlist_push") or {}
@@ -1051,7 +1048,7 @@ def cmd_settings(args: argparse.Namespace) -> None:
         for row in push.get("failed", []):
             print(f"warning: {row['project']}: {row['error']}", file=sys.stderr)
         if push.get("failed"):
-            die(f"{len(push['failed'])} allowlist project(s) did not get the new defaults")
+            die(f"{len(push['failed'])} allowlist project(s) did not get the new Allowlist")
         return
     age = args.settings_action == "release-min-age"
     raw = args.value.strip().lower()
@@ -1223,9 +1220,6 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
         egress=args.egress,
-        allowlist=args.allow,
-        allowlist_bundles=args.bundle,
-        allowlist_pins=args.pin,
         **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
         **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
     )
@@ -3200,22 +3194,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--cpus", help="cpu limit (e.g. 4)")
     c.add_argument("--egress", choices=["open", "locked", "allowlist"],
                    help="router egress policy (default from .env, usually open); "
-                        "allowlist: only the hosts its agents and workflow need, the "
-                        "operator-wide defaults and what --allow, --bundle and --pin add")
-    c.add_argument("--allow", dest="allow", action="append", default=None,
-                   metavar="HOST",
-                   help="with --egress allowlist: a host the project may reach, an exact "
-                        "name or *.domain for its subdomains (repeatable)")
-    c.add_argument("--bundle", dest="bundle", action="append", default=None,
-                   metavar="NAME", choices=list(rscore.ALLOWLIST_BUNDLES),
-                   help="with --egress allowlist: a named set of hosts to allow "
-                        f"({', '.join(rscore.ALLOWLIST_BUNDLES)}; repeatable)")
-    c.add_argument("--pin", dest="pin", action="append", default=None,
-                   metavar="HOST:PORT",
-                   help="with --egress allowlist: allow that port at the addresses the "
-                        "host resolves to on this machine, for traffic with no host "
-                        "name such as SSH (weaker: anything at those addresses; "
-                        "looked up again at every apply; repeatable)")
+                        "allowlist: only the hosts on the Allowlist (`research "
+                        "settings allowlist`)")
     c.add_argument("--ssh-port", type=int, help="explicit SSH host port")
     c.add_argument("--enable", metavar="IDS", action="append",
                    help=f"comma-separated tokens to force-enable (the flag "
@@ -3626,23 +3606,8 @@ def build_parser() -> argparse.ArgumentParser:
                    choices=("open", "locked", "allowlist"),
                    help="switch the project's egress at once, running or stopped; "
                         "switching to locked or allowlist cuts its open connections "
-                        "(on its own)")
-    u.add_argument("--allow", dest="allow", action="append", default=None,
-                   metavar="HOST",
-                   help="with --egress allowlist: a host the project may reach, an exact "
-                        "name or *.domain for its subdomains (repeatable; the list "
-                        "replaces the saved one; without --allow the saved list is kept)")
-    u.add_argument("--bundle", dest="bundle", action="append", default=None,
-                   metavar="NAME", choices=list(rscore.ALLOWLIST_BUNDLES),
-                   help="with --egress allowlist: a named set of hosts to allow "
-                        f"({', '.join(rscore.ALLOWLIST_BUNDLES)}; repeatable; replaces "
-                        "the saved bundles; without --bundle they are kept)")
-    u.add_argument("--pin", dest="pin", action="append", default=None,
-                   metavar="HOST:PORT",
-                   help="with --egress allowlist: allow that port at the addresses the "
-                        "host resolves to on this machine, for traffic with no host "
-                        "name such as SSH (repeatable; replaces the saved pinned "
-                        "entries; without --pin they are kept)")
+                        "(on its own); allowlist: only the hosts on the Allowlist "
+                        "(`research settings allowlist`)")
     u.add_argument("--block-own-web", dest="block_own_web",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="a dev, researcher, companion or lab project: turn Claude Code's "
@@ -4268,12 +4233,17 @@ def build_parser() -> argparse.ArgumentParser:
                           "or 'default' (off)")
     sta.set_defaults(func=cmd_settings)
     sad = st_sub.add_parser(
-        "allowlist-defaults",
-        help="the hosts every allowlist project reaches besides its own layers; "
-             "a change reaches every allowlist project at once")
-    sad.add_argument("hosts", nargs="+", metavar="HOST|default",
-                     help="exact host names or *.domain entries (the list replaces "
-                          "the saved one), or 'default' (GitHub's hosts)")
+        "allowlist",
+        help="the Allowlist: the hosts every project whose egress is the allowlist "
+             "reaches; a change reaches every such project at once")
+    sad.add_argument("lines", nargs="+", metavar="HOST|default",
+                     help="exact host names, *.domain entries or host:port entries "
+                          "(pinned: that port at the addresses the host resolves to "
+                          "on this machine, for traffic with no host name such as "
+                          "SSH; weaker, anything at those addresses); the list "
+                          "replaces the saved one, or 'default' (back to the "
+                          "default values: the agents' hosts, GitHub and the common "
+                          "package sources)")
     sad.set_defaults(func=cmd_settings)
 
     sty = sub.add_parser(

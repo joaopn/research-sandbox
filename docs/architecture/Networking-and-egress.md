@@ -59,7 +59,7 @@ A project has one of three egress modes, Open, Locked or the allowlist, from its
 
 Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private, loopback and tailnet addresses there. MCP servers are reached through the shared MCP gateway, never through a rule of the project's own: the router opens a named address and port only for a server RS runs and for the search service's VPN exits, on their own networks. Destroying a project removes every rule the router holds for its network range, and creating or reviewing a project clears whatever is left on its range before adding its own rules.
 
-The egress mode is chosen in the create form (the allowlist, for now, with `project create --egress allowlist`). The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
+The egress mode is chosen in the create form (the allowlist, for now, with `project create --egress allowlist`, which brings the installation's one Allowlist). The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
 
 The mode can be changed later from the project's ⚙ window, on its Project tab, whether the project runs or not. The change rewrites the router's record for the project's network range; the router is the only place the mode is stored, so every later start replays the new mode. If a stopped project's network was removed, starting the project makes it again; the mode went with the old network, so the project comes back locked and the start says so. Switching to locked or to the allowlist also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
 
@@ -76,33 +76,22 @@ flowchart LR
   resolver -->|"listed names only"| dns["Configured resolvers"]
 ```
 
-The filter reads the name the client asks for (the TLS server name, or the HTTP Host header) without decrypting anything, checks it against the project's list, and connects to that name itself; a name off the list, or a connection with no name, is refused. The resolver answers listed names only and "no such name" for everything else, so the project cannot even learn other hosts' addresses. Both tell projects apart by the project's own address, which the redirect keeps. Their ports answer only allowlist projects' redirected traffic, on every router address. Each entry is an exact host or `*.domain`, matched without regard to case; an exact entry allows no subdomain, a `*.` entry not the domain itself.
+The filter reads the name the client asks for (the TLS server name, or the HTTP Host header) without decrypting anything, checks it against the Allowlist, and connects to that name itself; a name off the list, or a connection with no name, is refused. The resolver answers listed names only and "no such name" for everything else, so the project cannot even learn other hosts' addresses. Both tell projects apart by the project's own address, which the redirect keeps. Their ports answer only allowlist projects' redirected traffic, on every router address. Each entry is an exact host or `*.domain`, matched without regard to case; an exact entry allows no subdomain, a `*.` entry not the domain itself.
 
-The router receives one flat list per project, made on the host from four layers:
-
-| Layer | Declared in | Changes when |
-|---|---|---|
-| Required | Beside what needs it: each agent's hosts in RS's agent install table (pi's per provider, from the provider its model names), a workflow's in its manifest (`egress_hosts`) | An agent is added or removed, pi's model changes, a box is added or removed (each box's agent counts), the project is switched, `research start` |
-| Defaults | The host settings (Host → Defaults) | The operator saves them: pushed to every allowlist project at once |
-| Bundles | A catalog of named host sets in RS (PyPI, Conda, Docker Hub, GitHub, Hugging Face, CRAN, npm, Debian, Ubuntu); the project stores the names it turned on | The project's update |
-| Own entries | The project's own list | The project's update |
+Every allowlist project gets the same list: the installation's one **Allowlist**, a host setting the operator edits in Host → Defaults. Until the operator saves a list of their own it holds default values (the hosts Claude Code and pi need, GitHub, and the common package sources: PyPI, conda, npm, CRAN, Debian, Ubuntu, Docker Hub, Hugging Face); a saved list, even an empty one, replaces them entirely, and Back to default returns to them. A project only picks its mode.
 
 ```mermaid
 flowchart LR
-  agents["Agents of the project and its boxes"] --> req["Required"]
-  wf["Workflow manifest"] --> req
-  req --> union["Effective list"]
-  defs["Operator-wide defaults"] --> union
-  bundles["Bundles turned on"] --> union
-  own["Own entries"] --> union
-  union -->|"one flat list"| router["Router: filter and resolver"]
-  pins["Pinned host:port"] -->|"looked up on the host"| addrs["Addresses"]
-  addrs -->|"one accept each"| router
+  list["The Allowlist (host settings)"] -->|"host and *.domain lines"| router["Router: filter and resolver, per allowlist range"]
+  list -->|"host:port lines"| look["Looked up on the host"]
+  look -->|"one accept per address"| router
 ```
 
-Pinned entries carry traffic with no host name (SSH to a git server): `host:port`, looked up on the host at every apply (a refusal when an address is private or tailnet), and the router accepts TCP to exactly those addresses on that port, after the private-range drops and before the project's final drop, and exempts them from the redirects. The resolved addresses are recorded with the project for the editor to show.
+The Allowlist is pushed to the router when a project is created on the allowlist or switched to it, to every allowlist project at once when the operator saves it, and to every allowlist project at `research start`. The router stores each range's copy beside the range's record and replays it with the record at every router start.
 
-Everything a project's list is made from, and its pinned entries, are kept on the host in `~/.research-sandbox/egress/` (`<project>.allowlist` for its own entries, `<project>.layers.json` for its bundles and pinned entries with their last addresses), outside the project. Every apply pushes the flat list and the pinned addresses to the router, which stores them beside the range's record and replays them with the record at every router start; `research start` then makes every allowlist project's list again from its layers. Switching away, destroying the project or clearing a range for reuse removes the router's copies, its redirects, its accepts and its pinned allows (each marked with a comment, so the delete finds them whatever the stored file says). If the filter or the resolver is down, allowlist projects are refused at once; their traffic is never forwarded.
+Pinned lines carry traffic with no host name (SSH to a git server): `host:port`, looked up on the host when the list is saved and at every push (a refusal when an address is private or tailnet), and the router accepts TCP to exactly those addresses on that port, after the private-range drops and before the project's final drop, and exempts them from the redirects. The last addresses found are recorded on the host for the panels that show the list.
+
+Switching away, destroying the project or clearing a range for reuse removes the router's copy, its redirects, its accepts and its pinned allows (each marked with a comment, so the delete finds them whatever the stored file says). If the filter or the resolver is down, allowlist projects are refused at once; their traffic is never forwarded.
 
 ## Shared services
 
@@ -179,11 +168,9 @@ It needs no host rule either. A project network has no side on the host, so a pr
 
 **The filter reads the name the client asks for, without decrypting, and connects to that name itself.** Nothing inside the project needs a proxy setting, so every program and every container it starts is covered, and lying about the destination address only reaches the listed site. The cost: a name allows its whole site, a shared CDN can front another site under a listed name, and traffic that carries no host name cannot be allowed by name.
 
-**Required entries are declared beside what needs them.** An agent's hosts sit in RS's agent install table and a workflow's in its manifest, so adding an agent or a workflow brings its hosts with it, and an allowlist project that carries an agent can use it with nothing listed by hand. The list is made from what the project carries each time it is applied, never copied into it, so a box or an agent removed takes its hosts away, and a change of pi's model swaps its provider's hosts at once. The cost: only measured hosts are listed (pi's providers RS has not measured bring nothing), and the agents counted come from the project's records, which live in its workspace; they only select among RS's fixed lists.
+**One Allowlist for the installation, with editable default values, pushed at once.** Every allowlist project reaches exactly the same list, kept in the host settings outside every project, so nothing a project writes can widen it and the operator has one place to look. It starts with the hosts the agents RS installs need and the common package sources, so an allowlist project works with nothing typed; the operator can edit it freely, removing what an agent needs included. A save reaches every allowlist project at once, so what Host → Defaults shows is what every project reaches; a project that cannot take it is named and the others still get it. The costs: one router apply per allowlist project at each save, no project can reach a host the others cannot, and a pi model provider's host is not among the default values (the operator adds it).
 
-**Operator-wide defaults are pushed at once.** A change of the defaults is applied to every allowlist project when it is saved, so what the operator sees in Host → Defaults is what every project reaches; a project that cannot take it is named and the others still get it. The cost is one router apply per allowlist project at each save. Until the operator saves a list of their own, the defaults are GitHub's hosts, so every allowlist project can clone from GitHub and fetch release downloads; the operator removes them there.
-
-**Pinned entries are looked up on the host at each apply.** The project's own resolver answers listed names only and the project must not choose its own addresses, so the name is resolved where the project cannot reach, and again at every apply (a switch, a defaults change, a box or an agent added or removed, a pi model change, `research start`) so a moved service follows. A private or tailnet answer is refused. The cost: between two applies the addresses can go stale, and an address allows everything that answers there on that port, which is why the editor labels a pinned entry as weaker.
+**Pinned lines are looked up on the host at each push.** A project's resolver answers listed names only and a project must not choose its own addresses, so the name is resolved where no project can reach, when the list is saved (a refusal there changes nothing) and again at every push (a save, a switch, a create on the allowlist, `research start`) so a moved service follows. A private or tailnet answer is refused. The cost: between two pushes the addresses can go stale, and an address allows everything that answers there on that port, which is why a pinned line is labelled weaker.
 
 **The router is the only resolver for an allowlist project.** Every lookup, whichever resolver it is aimed at, is answered by the router for listed names only, which closes the lookup channel a locked project still has (data encoded in lookups of a name under a domain someone controls).
 
