@@ -348,21 +348,13 @@ const RSTerminal = (() => {
             const sel = term.getSelection();
             if (sel) navigator.clipboard.writeText(sel).catch(() => {});
         });
-        // OSC 52 — tmux/byobu (with set-clipboard on) emits this after every copy,
-        // which lets users copy from inside mouse mode without bypassing it.
-        term.parser.registerOscHandler(52, (data) => {
-            const semi = data.indexOf(";");
-            if (semi < 0) return false;
-            const payload = data.slice(semi + 1);
-            if (payload === "?") return true; // query — silently ignored for security
-            try {
-                const text = atob(payload);
-                if (text) navigator.clipboard.writeText(text).catch(() => {});
-                return true;
-            } catch (_) {
-                return false;
-            }
-        });
+        // No OSC 52 handler, on purpose: with one, any program printing in a
+        // terminal (an agent's process, or something it was led to run) could
+        // replace the operator's clipboard without a click, and the operator
+        // might paste it into a shell on their own machine. xterm.js ignores
+        // the sequence when nothing handles it. The cost: a copy made inside
+        // the container (tmux copy mode, an editor's yank) stays there; the
+        // selection copy above still works.
         return { term, fitAddon, searchAddon };
     }
 
