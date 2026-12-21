@@ -50,7 +50,7 @@ Later runs bring GitHub level with Gitea: new items, comments, edits, closes, la
 
 The `sync-skip` label works differently from the hold list. It keeps an item off GitHub whether it is open or closed, and it removes a copy that is already there: the next run deletes it before writing anything else. Removing the label brings the item back with its history, under a new GitHub number. Mentions of a flagged item elsewhere are written unlinked. Dev agents set the label on an issue that cannot be written without a secret or a personal detail; `rs-board reconcile` creates it on every dev repository.
 
-References are rewritten through a table of Gitea number to GitHub number, rebuilt on every run. A reference to something not mirrored is written so that GitHub does not link it, and mentions are written so that they ping nobody.
+References are rewritten through a table of Gitea number to GitHub number, rebuilt on every run. A reference to something not mirrored is written so that GitHub does not link it, and mentions are written so that they ping nobody. In a line's checklist, a step whose issue is not mirrored keeps only that unlinked number: its title is left out.
 
 ## Reading Gitea
 

@@ -1689,8 +1689,36 @@ def pr_commit_lines(ctx, item, subjects_index) -> str:
     return "**Commits:**\n\n" + "\n".join(lines)
 
 
+# A line (an issue labelled "line") lists its steps as checklist bullets,
+# `- [ ] #N — title` as rs-board writes them. A step whose issue is not
+# mirrored keeps only its unlinked number: its title beside it would publish
+# what the hold list or the skip label keeps off GitHub.
+LINE_LABEL = "line"
+_LINE_STEP_RE = re.compile(r"^([ \t]*[-*] \[[ xX]\] +#(\d+))[ \t]+—[ \t][^\r\n]*", re.M)
+
+
+def _is_line(item) -> bool:
+    return any((l or "").lower() == LINE_LABEL for l in item.get("labels") or [])
+
+
+def line_steps_held(item, mirrored) -> list:
+    """The Gitea numbers of a line's steps whose title is left out: those not
+    in `mirrored` (the table's Gitea numbers, read as _ref reads them)."""
+    if not _is_line(item):
+        return []
+    return [int(m.group(2)) for m in _LINE_STEP_RE.finditer(item["body"] or "")
+            if int(m.group(2)) not in mirrored]
+
+
+def _line_body(ctx: Ctx, item) -> str:
+    if not _is_line(item):
+        return item["body"]
+    return _LINE_STEP_RE.sub(lambda m: m.group(0) if int(m.group(2)) in ctx.table else m.group(1),
+                             item["body"] or "")
+
+
 def item_text(ctx: Ctx, item, subjects_index) -> str:
-    text = convert(ctx, item["body"])
+    text = convert(ctx, _line_body(ctx, item))
     if item["pr"]:
         commits = pr_commit_lines(ctx, item, subjects_index)
         if commits:
@@ -2167,6 +2195,11 @@ def sync(args, env) -> None:
     for it in new_items:
         plan["import"].append(it["n"])
     REPORT["new_items"] = _item_kinds(new_items)
+    # Mirrored once the run ends: what is there now and what it imports.
+    mirrored = set(table) | {it["n"] for it in new_items}
+    REPORT["line_titles_dropped"] = [[n, steps] for n, steps in
+                                     ((it["n"], line_steps_held(it, mirrored)) for it in items)
+                                     if steps]
     if not apply:
         for it in new_items:
             new_item_payload(ctx, it, rid, env["header"], subjects_index, secrets)
@@ -3444,6 +3477,9 @@ def _checks(r: dict, dry: bool) -> list:
         out.append("Kept off GitHub (sync-skip on Gitea): "
                    + ", ".join(p for p in (_plural(k_i, "issue"), _plural(k_p, "merged PR"))
                                if not p.startswith("0 ")))
+    for n, steps in r.get("line_titles_dropped") or []:
+        out.append(f"Line Gitea #{n}: {_plural(len(steps), 'step title')} left out "
+                   f"(not mirrored: Gitea {_ranges(steps)})")
     pc = r.get("pr_commits") or {}
     missing = r.get("pr_bases_missing") or {}
     def be(n):  # "will be" is also true of the next run after an error: nothing is claimed done
