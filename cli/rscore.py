@@ -10237,14 +10237,14 @@ def read_saved_allowlist(project: str) -> "tuple[str, ...]":
     except FileNotFoundError:
         return ()
     except (OSError, UnicodeDecodeError) as e:
-        raise ValidationError(f"the saved allowlist of project {project!r} ({path}) "
-                              f"cannot be read ({e}); nothing was changed")
+        raise ValidationError(f"the saved allowlist of project {project!r} cannot be "
+                              f"read ({getattr(e, 'strerror', None) or 'not UTF-8 text'}); "
+                              f"nothing was changed")
     try:
         return allowlist_entries([ln for ln in text.splitlines() if ln.strip()])
     except ValidationError as e:
-        raise ValidationError(f"the saved allowlist of project {project!r} ({path}) "
-                              f"holds an entry that is not allowed: {e}; nothing "
-                              f"was changed")
+        raise ValidationError(f"the saved allowlist of project {project!r} holds an "
+                              f"entry that is not allowed: {e}; nothing was changed")
 
 
 def save_allowlist(project: str, entries: "Sequence[str]") -> None:
@@ -10389,8 +10389,9 @@ def allowlist_pins(raw: Any) -> "tuple[str, ...]":
 
 
 def _layers_unusable(project: str, path: Path, why: str) -> ValidationError:
+    # Browser-visible: names the project, never the host path.
     return ValidationError(f"the saved bundles and pinned entries of project "
-                           f"{project!r} ({path}) {why}; nothing was changed")
+                           f"{project!r} {why}; nothing was changed")
 
 
 def read_saved_layers(project: str) -> dict:
@@ -10404,7 +10405,8 @@ def read_saved_layers(project: str) -> dict:
     except FileNotFoundError:
         return {"bundles": (), "pins": (), "resolved": {}}
     except (OSError, UnicodeDecodeError) as e:
-        raise _layers_unusable(project, path, f"cannot be read ({e})")
+        raise _layers_unusable(project, path, "cannot be read ("
+                               f"{getattr(e, 'strerror', None) or 'not UTF-8 text'})")
     try:
         data = json.loads(text)
     except (ValueError, RecursionError):
