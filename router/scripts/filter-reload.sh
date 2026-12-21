@@ -16,6 +16,12 @@
 # name only (never its subdomains); `*.domain` admits every subdomain of the
 # domain, never the domain itself. A range whose list is empty reaches nothing.
 #
+# Every refusal is appended to the refusal log (rules-lib.sh BLOCKED_RAW: the
+# time, the client's address, TLS, HTTP or DNS, and the name asked for, nothing
+# else), which the recorder (blocked-record.sh, started here when it is not
+# running) folds into each range's record of refused names. A reload keeps
+# the records.
+#
 # Fail closed: a client of an allowlist range whose filter or resolver is not
 # running is refused at once (its traffic is redirected to a port nothing
 # answers on; nothing of it is forwarded).
@@ -44,7 +50,7 @@ for f in "$RULES_DIR"/*"$ALLOWLIST_SUFFIX"; do
     fi
 done
 
-mkdir -p "$FILTER_DIR"
+mkdir -p "$FILTER_DIR" "$BLOCKED_DIR"
 NGINX_CONF="$FILTER_DIR/nginx.conf"
 COREFILE="$FILTER_DIR/Corefile"
 NGINX_PID="$FILTER_DIR/nginx.pid"
@@ -61,17 +67,12 @@ fi
 # shellcheck disable=SC2086
 awk -v tls="$FILTER_TLS_PORT" -v http="$FILTER_HTTP_PORT" -v dns="$FILTER_DNS_PORT" \
     -v up="$UPSTREAM" -v nginx_conf="$NGINX_CONF.tmp" -v corefile="$COREFILE.tmp" \
-    -v suffix="$ALLOWLIST_SUFFIX" -v pidfile="$NGINX_PID" '
+    -v suffix="$ALLOWLIST_SUFFIX" -v pidfile="$NGINX_PID" -v refusals="$BLOCKED_RAW" '
 function rx(name) { gsub(/\./, "\\.", name); return name }
+# the same for the resolver: a dot as [.] (no backslash, which its expression
+# strings would read as an escape)
+function dots(name) { gsub(/\./, "[.]", name); return name }
 function key_of(path,   k) { k = path; sub(/.*\//, "", k); sub(suffix "$", "", k); return k }
-# whether a *. entry of range k admits every name ending in "." name
-function covered(k, name,   i, w) {
-    for (i = 1; i <= nw[k]; i++) {
-        w = wild[k, i]
-        if (length(name) > length(w) && substr(name, length(name) - length(w)) == "." w) return 1
-    }
-    return 0
-}
 FNR == 1 {
     k = key_of(FILENAME); nk++; keys[nk] = k
     cidr = k; sub(/_/, "/", cidr); cidrs[k] = cidr
@@ -79,11 +80,10 @@ FNR == 1 {
 }
 NF {
     e = $1
-    if (e ~ /^\*\./) { z = substr(e, 3); alt = "(?:[a-z0-9-]+\\.)+" rx(z); sub_ok[k, z] = 1; nw[k]++; wild[k, nw[k]] = z }
-    else { z = e; alt = rx(z); apex_ok[k, z] = 1 }
-    if (nalt[k]++) alts[k] = alts[k] "|" alt
-    else alts[k] = alt
-    if (!seen[k, z]++) { nz[k]++; zone[k, nz[k]] = z }
+    if (e ~ /^\*\./) { z = substr(e, 3); alt = "(?:[a-z0-9-]+\\.)+" rx(z); dalt = "(?:[a-z0-9-]+[.])+" dots(z) }
+    else { z = e; alt = rx(z); dalt = dots(z) }
+    if (nalt[k]++) { alts[k] = alts[k] "|" alt; dalts[k] = dalts[k] "|" dalt }
+    else { alts[k] = alt; dalts[k] = dalt }
 }
 END {
     # --- nginx ---
@@ -96,7 +96,9 @@ END {
     for (s = 0; s < 2; s++) {
         print (s == 0 ? "stream {" : "http {") > o
         if (up != "") print "  resolver " up " ipv6=off;" > o
-        print "  access_log off;" > o
+        # a refusal: the time, the client, the kind and the name it asked
+        # for (an empty one is "-"), nothing else
+        print "  log_format rs_refused \x27$msec $remote_addr " (s == 0 ? "TLS $ssl_preread_server_name" : "HTTP $host") "\x27;" > o
         # the range a client is in, by its own source address
         print (s == 0 ? "  geo $remote_addr $rs_range {" : "  geo $rs_range {") > o
         print "    default \"\";" > o
@@ -111,6 +113,11 @@ END {
             for (i = 1; i <= nk; i++) if (nalt[keys[i]])
                 print "    \"~*^" tags[keys[i]] " (" alts[keys[i]] ")$\" $ssl_preread_server_name:443;" > o
             print "  }" > o
+            print "  map $rs_upstream $rs_refused {" > o
+            print "    127.0.0.1:9 1;" > o
+            print "    default 0;" > o
+            print "  }" > o
+            print "  access_log " refusals " rs_refused if=$rs_refused;" > o
             print "  server {" > o
             print "    listen " tls ";" > o
             print "    ssl_preread on;" > o
@@ -122,6 +129,11 @@ END {
             for (i = 1; i <= nk; i++) if (nalt[keys[i]])
                 print "    \"~*^" tags[keys[i]] " (" alts[keys[i]] ")$\" 1;" > o
             print "  }" > o
+            print "  map $rs_allowed $rs_refused {" > o
+            print "    0 1;" > o
+            print "    default 0;" > o
+            print "  }" > o
+            print "  access_log " refusals " rs_refused if=$rs_refused;" > o
             print "  server {" > o
             print "    listen " http " default_server;" > o
             print "    location / {" > o
@@ -140,41 +152,23 @@ END {
         print "}" > o
     }
     close(o)
-    # --- CoreDNS: one block per range and zone, chosen by the client range ---
+    # --- CoreDNS: one block per range, chosen by the client range and the
+    # name; whatever no block admits falls through to the last block, which
+    # answers no such name and logs the refusal ---
     c = corefile
     printf "" > c
     for (i = 1; i <= nk; i++) {
         k = keys[i]
-        for (j = 1; j <= nz[k]; j++) {
-            z = zone[k, j]
-            print z ":" dns " {" > c
-            print "    view " tags[k] "_" j " {" > c
-            print "        expr incidr(client_ip(), '\''" cidrs[k] "'\'')" > c
-            print "    }" > c
-            # an exact entry: its subdomains get no such name, and a *. entry:
-            # the domain itself gets none, unless another entry of the range
-            # admits them (CoreDNS answers from the most specific zone, so
-            # this block alone decides for every name under it)
-            if (!sub_ok[k, z] && !covered(k, z)) {
-                print "    template ANY ANY {" > c
-                print "        match \"(?i)\\." rx(z) "\\.$\"" > c
-                print "        rcode NXDOMAIN" > c
-                print "        fallthrough" > c
-                print "    }" > c
-            }
-            if (!apex_ok[k, z] && !covered(k, z)) {
-                print "    template ANY ANY {" > c
-                print "        match \"(?i)^" rx(z) "\\.$\"" > c
-                print "        rcode NXDOMAIN" > c
-                print "        fallthrough" > c
-                print "    }" > c
-            }
-            print "    forward . " up > c
-            print "}" > c
-        }
+        if (!nalt[k]) continue
+        print ".:" dns " {" > c
+        print "    view " tags[k] " {" > c
+        print "        expr incidr(client_ip(), \x27" cidrs[k] "\x27) && name() matches \x27(?i)^(" dalts[k] ")[.]$\x27" > c
+        print "    }" > c
+        print "    forward . " up > c
+        print "}" > c
     }
-    # everything else, from anyone: no such name
     print ".:" dns " {" > c
+    print "    log . \"{remote} DNS {name}\"" > c
     print "    template ANY ANY {" > c
     print "        rcode NXDOMAIN" > c
     print "    }" > c
@@ -196,6 +190,14 @@ running() {  # <pidfile>
 # a daemon left writing to it would die on the closed pipe.
 LOG=/proc/1/fd/2
 
+# The recorder first, so no refusal the filter or the resolver logs from
+# here on goes uncounted.
+if ! running "$BLOCKED_RECORDER_PID"; then
+    rm -f "$BLOCKED_RECORDER_PID"
+    : >> "$BLOCKED_RAW"
+    /scripts/blocked-record.sh </dev/null >/dev/null 2>>"$LOG" &
+fi
+
 if running "$NGINX_PID"; then
     nginx -c "$NGINX_CONF" -s reload 2>>"$LOG"
 else
@@ -207,7 +209,10 @@ if running "$COREDNS_PID"; then
 else
     rm -f "$COREDNS_PID"
     # -pidfile is how a reload finds it; CoreDNS writes it once it serves
-    coredns -conf "$COREFILE" -pidfile "$COREDNS_PID" -quiet >>"$LOG" 2>&1 &
+    # its output is its refusal log (the last block's `log`): appended to
+    # the refusal log, where the recorder passes anything else on to the
+    # router's log
+    coredns -conf "$COREFILE" -pidfile "$COREDNS_PID" -quiet >>"$BLOCKED_RAW" 2>>"$LOG" &
     waited=0
     until running "$COREDNS_PID"; do
         if [ "$waited" -ge "$FILTER_START_WAIT_S" ]; then

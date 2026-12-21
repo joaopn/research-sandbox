@@ -1586,6 +1586,11 @@ PROJECT_AGENTS_WEBUI_FIELDS = frozenset({"project"})
 # field at all (one list for the installation); read-only (the host settings
 # file and the pinned hosts' last resolution).
 ALLOWLIST_WEBUI_FIELDS: frozenset = frozenset()
+# The ⚙ Project tab's "Blocked recently": the names RS's router refused one
+# allowlist project, read from the router's record. The project only;
+# read-only (an entry is added only by a save of the Allowlist, through
+# host_settings_set, which the operator's Allow sends).
+ALLOWLIST_BLOCKED_WEBUI_FIELDS = frozenset({"project"})
 # The ⚙ Workflow section's read of a project's work packages (the planner
 # lock): the project only; read-only, bounded by rscore.WORK_PACKAGES_READ_MAX.
 # A researcher project's are read from its folder on the host; a lab
@@ -1629,6 +1634,12 @@ def _verb_allowlist(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in ALLOWLIST_WEBUI_FIELDS}
     req = rscore.AllowlistReadRequest.from_kwargs(**safe)
     return rscore.allowlist_read(req)
+
+
+def _verb_allowlist_blocked(args: dict, _progress=None) -> dict:
+    safe = {k: v for k, v in args.items() if k in ALLOWLIST_BLOCKED_WEBUI_FIELDS}
+    req = rscore.AllowlistBlockedRequest.from_kwargs(**safe)  # may raise ValidationError
+    return rscore.allowlist_blocked(req)
 
 
 # The reader of a stopped lab project's record (the Research page under
@@ -2385,6 +2396,7 @@ VERBS = {
     "project_folders": _verb_project_folders,
     "project_agents": _verb_project_agents,
     "allowlist": _verb_allowlist,
+    "allowlist_blocked": _verb_allowlist_blocked,
     "project_packages": _verb_project_packages,
     "track_reader": _verb_track_reader,
     "project_folders_set": _verb_project_folders_set,

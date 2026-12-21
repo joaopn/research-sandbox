@@ -5,9 +5,10 @@
 # subnet's record (what was applied) plus the ones passed (the host's current
 # configuration, so a subnet whose record was lost still ends rule-less), and
 # an allowlist range's redirects, INPUT accepts and pinned allows with its
-# stored list (the filter forgets it) and pinned addresses — then removes
-# the record. Per-MCP allows live in their own records and are left;
-# the host purges them separately (purge-mcp-allows.sh, fed over stdin).
+# stored list (the filter forgets it), pinned addresses and record of refused
+# names — then removes the record. Per-MCP allows live in their own records
+# and are left; the host purges them separately (purge-mcp-allows.sh, fed
+# over stdin).
 set -e
 
 SUBNET="$1"
@@ -32,6 +33,8 @@ fi
 
 # Its pinned addresses (their rules went with delete_subnet_rules).
 rm -f "$(pinfile_for "$SUBNET")"
+# Its record of refused names (on the /run tmpfs).
+blocked_forget "$SUBNET"
 
 # Remove the record last: a kill before this line leaves a record that still
 # names the (now deleted) set, which the next apply or reapply simply redoes.

@@ -5,7 +5,7 @@ nav_order: 17
 ---
 # Egress modes
 
-The mode is set at `project create` time with `--egress` (`open`, `locked` or `allowlist`), or Open or Locked in the **Security** box of the New Project window's folded **Settings** (one badge per mode, **Open** or **Locked**, each with a line on what it allows). The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
+The mode is set at `project create` time with `--egress` (`open`, `locked` or `allowlist`), or in the **Security** box of the New Project window's folded **Settings** (one badge per mode, **Open**, **Locked** or **Allowlist**, each with a line on what it allows; picking **Allowlist** shows the Allowlist under the badges, read-only). The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
 
 | Mode | rs-router behavior |
 |---|---|
@@ -75,8 +75,16 @@ research project create <name> --workflow sandbox --agent claude --egress allowl
 research project update <name> --egress allowlist
 ```
 
-A project created this way is on the allowlist from its first moment. The switch takes effect at once, running or stopped, nothing restarts, and it cuts the connections the project has open, as the switch to `locked` does. The ⚙ window's Egress row shows `allowlist` for such a project; its Change button switches it back to Open or Locked.
+In the browser, pick **Allowlist** in the Security box: in the New Project window, or in the ⚙ window's Egress row followed by Change. Either shows the Allowlist under the badges, read-only, with a pointer to Host → Defaults, where it is edited. A project created this way is on the allowlist from its first moment. The switch takes effect at once, running or stopped, nothing restarts, and it cuts the connections the project has open, as the switch to `locked` does. The ⚙ window's Egress row shows `allowlist` for such a project; its Change button switches it back to Open or Locked.
 
 What the project sees: an https or http request to a listed host works with no setting inside the project (pip, git over https, apt, `docker pull` inside the project, curl), and so does every container the project starts. A name that is not on the list does not resolve, whichever resolver the program asks; a connection with no host name (https to a bare address) is refused; SSH and every other port are dropped unless a pinned line opens it. The filter reads the name the program asks for and connects to that name itself, so a program that sends a listed name to another site's address reaches the listed site.
 
 The Allowlist is kept on the host in RS's settings file, outside every project, so nothing inside a project can change it.
+
+### Blocked recently: finding a missing host
+
+When something in an allowlist project fails because a host is not on the list, the ⚙ window shows which one. Under the Egress row of an allowlist project, **Blocked recently** lists the names the router refused the project, newest first: each with how many attempts were refused, how long ago the last one was, and how it was asked for (DNS for a name lookup, TLS for https, HTTP for plain http). For example: `files.pythonhosted.org`, 14 attempts, 2 min ago, DNS, TLS. **Refresh** reads the list again; "Nothing was refused recently" means the router refused nothing, and a line saying the list could not be read (the router not running, for instance) is shown instead when it could not be read.
+
+**Allow** beside a name adds exactly that name to the Allowlist and saves it, as Host → Defaults does: every allowlist project reaches it at once, and the name leaves the list. For a site that needs a whole domain, add `*.domain` in Host → Defaults instead. Refusals with no host name (https to a bare address, http without a Host header) are counted as "(no host name)" and have no Allow; a pinned `host:port` line in Host → Defaults is the way to allow traffic that carries no host name.
+
+What a project does can make a row appear; only the operator, in the browser, turns it into an entry. The router keeps only the name, the count, the time and the kind, never a path or anything the program sent. The list is recent history: it keeps the last 200 names of each project, a restart of the router starts it empty, and switching the project to Open or Locked, or destroying it, clears it.

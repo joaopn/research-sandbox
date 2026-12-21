@@ -103,7 +103,8 @@ Each project sits inside multiple boundaries that must all be crossed for a work
   - In every mode: drop a packet whose source address does not belong to the network it arrived on (strict reverse-path checking), so a project cannot borrow another project's range and leave under that project's rules.
   - A project's range gets no per-MCP rule: MCP servers are reached through the shared gateway. Per-destination ACCEPT rules exist only on the ranges of the servers RS runs and of the search service's VPN exits.
 - The filter's and the resolver's ports (15443, 15080, 15053) accept only redirected traffic from an allowlist range and drop everyone else, on every router address, so another project cannot reach them. The filter's own outgoing connections to private and tailnet addresses are refused, so a listed name that resolves to one leads nowhere. A filter or resolver that is down leaves the allowlist projects refused at once, never forwarded.
-- Rules are persisted under `/etc/sandbox/rules/` in the router so they survive a router restart; an allowlist range's list and pinned addresses are stored beside its record and replayed with it. Removing a range's rules (destroy, and the purge before a range is reused) also removes its nat and INPUT rules, its pinned allows, its list and its pinned addresses.
+- Rules are persisted under `/etc/sandbox/rules/` in the router so they survive a router restart; an allowlist range's list and pinned addresses are stored beside its record and replayed with it. Removing a range's rules (destroy, and the purge before a range is reused) also removes its nat and INPUT rules, its pinned allows, its list, its pinned addresses and its record of refused names.
+- The filter and the resolver log each refusal of an allowlist range: the time, the client's address, the kind (TLS, HTTP or DNS) and the name asked for, never a path, a header other than the name, or anything the client sent. A recorder in the router folds them into one record per range (each distinct name with its attempts, last time and kinds; at most 200 names, the oldest dropped), kept in the router's memory under `/run` only: a router restart empties it, and switching the range away, destroying the project or the purge before a range is reused removes it. The ⚙ Project tab shows it; its Allow saves the Allowlist through the operator's own settings save, so nothing a project does can add an entry.
 
 ### 4. mcp-proxy (research legacy only)
 
@@ -167,7 +168,7 @@ Earlier versions of this page asked for two host firewall rules (a `DOCKER-USER`
 
 ## ◾ Egress modes
 
-The mode is set per-project at `project create` (Open or Locked also in the create form). The mode can be changed later from the project's ⚙ window (Project tab, Egress) or with `project update --egress`, and the change takes effect at once. The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
+The mode is set per-project at `project create` (Open, Locked or Allowlist also in the create form's Security box). The mode can be changed later from the project's ⚙ window (Project tab, Egress) or with `project update --egress`, and the change takes effect at once. The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
 
 | Mode | What's allowed |
 |---|---|

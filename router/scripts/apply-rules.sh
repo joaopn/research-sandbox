@@ -132,8 +132,10 @@ if [ "$MODE" = "allowlist" ]; then
     iptables -I INPUT 1 -s "$SUBNET" -p tcp --dport "$FILTER_DNS_PORT" -m conntrack --ctstate DNAT -j ACCEPT
 else
     # Pinned addresses belong to the allowlist mode only: a stored set goes
-    # (its rules went with delete_subnet_rules above).
+    # (its rules went with delete_subnet_rules above), and so does its record
+    # of refused names.
     rm -f "$PINFILE"
+    blocked_forget "$SUBNET"
 fi
 if [ "$MODE" != "allowlist" ] && [ -f "$ALLOWFILE" ]; then
     # It was an allowlist range: its list goes, and the filter forgets it. A

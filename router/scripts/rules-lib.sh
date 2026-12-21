@@ -1,6 +1,7 @@
 #!/bin/sh
 # rules-lib.sh — shared by apply-rules.sh, remove-rules.sh, reapply-rules.sh,
-# allowlist-set.sh, pins-set.sh, filter-reload.sh and the entrypoint.
+# allowlist-set.sh, pins-set.sh, filter-reload.sh, blocked-record.sh,
+# blocked-names.sh and the entrypoint.
 # Sourced, not executed. Busybox sh.
 #
 # A project's firewall record is /etc/sandbox/rules/<subnet with / as _>,
@@ -173,6 +174,59 @@ delete_subnet_rules() {  # <subnet> [resolvers]
     while iptables -D INPUT -s "$s" -p tcp --dport "$FILTER_DNS_PORT" -m conntrack --ctstate DNAT -j ACCEPT 2>/dev/null; do :; done
     # allowlist: the pinned addresses' allows and their redirect exemptions
     delete_pin_rules "$s"
+}
+
+# The names an allowlist range was refused (the ⚙ Project tab's "Blocked
+# recently"): recent history, not state. The filter (TLS and HTTP) and the
+# resolver (DNS) append one line per refusal to BLOCKED_RAW: the time (none
+# from the resolver), the client's address, the kind and the name the client
+# asked for, nothing else (no path, no payload). The recorder
+# (blocked-record.sh) folds those lines every BLOCKED_FOLD_S into one record per
+# range, BLOCKED_DIR/<the range's key>, one line per distinct name:
+# `NAME ATTEMPTS LAST KINDS` (LAST in epoch seconds, KINDS comma-joined from
+# DNS, HTTP and TLS), newest first; blocked-names.sh prints it. Everything is on
+# the /run tmpfs: a router restart starts with no record, a filter reload keeps
+# them, and a range that stops being an allowlist one (another mode, its
+# removal, the purge) loses its own, so a range handed to the next project
+# carries none.
+BLOCKED_DIR="/run/rs-blocked"
+BLOCKED_RAW="$BLOCKED_DIR/refusals"
+BLOCKED_RECORDER_PID="$BLOCKED_DIR/recorder.pid"
+# A refusal with no usable name (TLS with no server name, HTTP with no Host,
+# a name that cannot be an Allowlist entry) is counted under this label, which
+# no host name can be: the panel shows it and offers no Allow.
+BLOCKED_NO_NAME="-"
+# The distinct names kept per range, the oldest (by last attempt) dropped
+# first. What it bounds is an agent that asks for name after name (random
+# subdomains): without it the record grows with every new name. A real
+# project's refusals are a few dozen distinct names (a client's mirrors and
+# telemetry hosts), so 200 keeps all of them for as long as the project runs
+# while a record is at most 200 lines of at most ~290 bytes (a 253-character
+# name and three short fields), about 58 KB per range. At half, a burst of
+# telemetry names could push out the one name the operator is looking for; at
+# ten times, the panel's list is too long to find it in, and every fold
+# rewrites ten times the lines.
+BLOCKED_NAMES_MAX=200
+# How often the recorder folds new refusals into the records: the most a
+# refusal waits before the panel can show it. One second is below what a
+# person reading the panel notices and costs one wake-up per second of a shell
+# that does nothing when nothing was refused; a longer wait shows a refusal the
+# operator just caused late, a shorter one buys nothing a person sees.
+BLOCKED_FOLD_S=1
+# The raw lines are kept after they are folded until they reach this size,
+# then the file is emptied. Emptying it can lose the lines written in the
+# instant between the last fold and the emptying, so it is done rarely: 1 MiB
+# is at least ~3,600 refusals (lines of at most ~290 bytes) between two
+# emptyings. At half it empties twice as often (twice the chances of losing a
+# line); at ten times, the router holds 10 MiB of lines already counted.
+BLOCKED_RAW_MAX=1048576
+
+blocked_file_for() {  # <subnet> -> path of its record of refused names
+    echo "$BLOCKED_DIR/$(echo "$1" | tr '/' '_')"
+}
+
+blocked_forget() {  # <subnet>: drop the range's record of refused names
+    rm -f "$(blocked_file_for "$1")"
 }
 
 sorted_list() {  # <comma list> -> the same addresses, sorted, comma-joined

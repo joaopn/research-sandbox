@@ -10404,6 +10404,116 @@ def allowlist_read(_req: "AllowlistReadRequest | None" = None, _progress=None) -
                      for p in _allowlist_split(entries)[1]]}
 
 
+# The names an allowlist project was refused, as the router records them
+# (router/scripts/blocked-names.sh: `NAME ATTEMPTS LAST KINDS` per line, newest
+# first, LAST in epoch seconds). The label the router counts a refusal with no
+# usable name under, and the kinds it records — LOCKSTEP with rules-lib.sh
+# BLOCKED_NO_NAME and blocked-record.sh.
+BLOCKED_NO_NAME = "-"
+BLOCKED_KINDS = ("DNS", "HTTP", "TLS")
+# A name as the router keeps it: lower-case letters, digits, hyphens and dots
+# (blocked-record.sh's own check, DNS's length limit included).
+_BLOCKED_NAME_RE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
+
+# Why a read of the refused names has none to show (`state`), in the
+# browser's words; "read" carries no text (an empty list then means nothing
+# was refused).
+BLOCKED_STATE_TEXT = {
+    "not_allowlist": "The project's egress is not the allowlist, so no name is "
+                     "refused or recorded.",
+    "router_down": "RS's router is not running, so the names it refused cannot "
+                   "be read.",
+    "unreadable": "RS's router did not report the names it refused.",
+}
+
+
+@dataclass(frozen=True)
+class AllowlistBlockedRequest:
+    """Read the names a project was refused, for the ⚙ Project tab."""
+    project: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "AllowlistBlockedRequest":
+        return cls(project=_require_name(kw.get("project")))
+
+
+def _blocked_line(line: str) -> "dict | None":
+    """One line of the router's record as the panel's row, or None when it is
+    not one (skipped, never shown)."""
+    fields = line.split()
+    if len(fields) != 4:
+        return None
+    name, attempts, last, kinds = fields
+    if name != BLOCKED_NO_NAME and (len(name) > DNS_NAME_MAX
+                                    or not _BLOCKED_NAME_RE.fullmatch(name)):
+        return None
+    if not (attempts.isascii() and attempts.isdigit() and last.isascii() and last.isdigit()):
+        return None
+    kind_list = kinds.split(",")
+    if not kind_list or any(k not in BLOCKED_KINDS for k in kind_list):
+        return None
+    return {"name": None if name == BLOCKED_NO_NAME else name, "attempts": int(attempts),
+            "last": int(last), "kinds": kind_list}
+
+
+def allowlist_blocked(req: AllowlistBlockedRequest, _progress=None) -> dict:
+    """The names RS's router refused the project, recently (the ⚙ Project
+    tab's "Blocked recently"): {"project", "egress" (the router's mode for it,
+    None when unknown), "blocked": [{"name" (None for refusals with no usable
+    name), "attempts", "last" (epoch seconds), "kinds": ["DNS"|"HTTP"|"TLS"]}]
+    newest first, "now" (epoch seconds, this machine's clock, which the
+    router shares), "state", "message"}. `state` "read" means the record was
+    read (an empty list: nothing refused); "not_allowlist", "router_down" and
+    "unreadable" come with an empty list and `message`, the browser's text.
+    A name the Allowlist admits by now is left out. Only reads: nothing here
+    can add an entry to the Allowlist."""
+    if not container_exists(container_name_for(req.project)):
+        raise ValidationError(f"no project named {req.project!r}")
+    out: dict = {"project": req.project, "egress": None, "blocked": [],
+                 "now": int(time.time()), "state": "read", "message": None}
+
+    def why(state: str) -> dict:
+        out["state"], out["message"] = state, BLOCKED_STATE_TEXT[state]
+        return out
+
+    if not container_running(ROUTER_CONTAINER):
+        return why("router_down")
+    network = project_network_for(req.project)
+    out["egress"] = router_egress_mode(network)
+    if out["egress"] != Egress.ALLOWLIST.value:
+        return why("not_allowlist")
+    try:
+        r = run(["docker", "network", "inspect", network,
+                 "-f", "{{(index .IPAM.Config 0).Subnet}}"], capture_output=True)
+        subnet = (r.stdout or "").strip() if r.returncode == 0 else ""
+        if not subnet:
+            return why("unreadable")
+        r = run(["docker", "exec", ROUTER_CONTAINER, "/scripts/blocked-names.sh", subnet],
+                capture_output=True)
+    except (OSError, UnicodeDecodeError):
+        return why("unreadable")
+    if r.returncode != 0:
+        return why("unreadable")
+    rows = [row for row in map(_blocked_line, (r.stdout or "").splitlines()) if row]
+    # A name the Allowlist admits now (an Allow since it was refused) is no
+    # longer shown; with a list that cannot be read, every row is.
+    try:
+        hosts = _allowlist_split(current_allowlist())[0]
+    except ValidationError:
+        hosts = []
+    out["blocked"] = [row for row in rows if not _allowlist_admits(hosts, row["name"])]
+    return out
+
+
+def _allowlist_admits(hosts: "Sequence[str]", name: "str | None") -> bool:
+    """Whether a host entry of the Allowlist admits `name`, as the router's
+    filter matches (filter-reload.sh): an exact entry that name only, `*.domain`
+    every subdomain of the domain, never the domain itself."""
+    if not name:
+        return False
+    return any(name == e or (e.startswith("*.") and name.endswith(e[1:])) for e in hosts)
+
+
 # Per-project allowlist files that an earlier version of RS kept on the host
 # for a few hours, on its development fork only (`<project>.allowlist` and
 # `<project>.layers.json` in this folder). Nothing reads them any more: a

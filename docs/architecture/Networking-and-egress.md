@@ -59,7 +59,7 @@ A project has one of three egress modes, Open, Locked or the allowlist, from its
 
 Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private, loopback and tailnet addresses there. MCP servers are reached through the shared MCP gateway, never through a rule of the project's own: the router opens a named address and port only for a server RS runs and for the search service's VPN exits, on their own networks. Destroying a project removes every rule the router holds for its network range, and creating or reviewing a project clears whatever is left on its range before adding its own rules.
 
-The egress mode is chosen in the create form (the allowlist, for now, with `project create --egress allowlist`, which brings the installation's one Allowlist). The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
+The egress mode is chosen in the create form's Security box (Open, Locked or Allowlist; the Allowlist brings the installation's one list). The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
 
 The mode can be changed later from the project's ⚙ window, on its Project tab, whether the project runs or not. The change rewrites the router's record for the project's network range; the router is the only place the mode is stored, so every later start replays the new mode. If a stopped project's network was removed, starting the project makes it again; the mode went with the old network, so the project comes back locked and the start says so. Switching to locked or to the allowlist also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
 
@@ -92,6 +92,20 @@ The Allowlist is pushed to the router when a project is created on the allowlist
 Pinned lines carry traffic with no host name (SSH to a git server): `host:port`, looked up on the host when the list is saved and at every push (a refusal when an address is private or tailnet), and the router accepts TCP to exactly those addresses on that port, after the private-range drops and before the project's final drop, and exempts them from the redirects. The last addresses found are recorded on the host for the panels that show the list.
 
 Switching away, destroying the project or clearing a range for reuse removes the router's copy, its redirects, its accepts and its pinned allows (each marked with a comment, so the delete finds them whatever the stored file says). If the filter or the resolver is down, allowlist projects are refused at once; their traffic is never forwarded.
+
+### What was refused
+
+The filter and the resolver write one line for each refusal: the time, the project's address, how the name was asked for (TLS, HTTP or DNS) and the name, nothing else. A recorder in the router folds those lines, every second, into one record per allowlist range: each distinct name with its number of attempts, its last attempt and how it was asked for, at most 200 names, the oldest dropped. A refusal with no usable name (https to a bare address) is counted under one label. The ⚙ Project tab reads the record through the broker and shows it as "Blocked recently", leaving out names the Allowlist admits by now.
+
+```mermaid
+flowchart LR
+  filter["Filter and resolver"] -->|"one line per refusal"| rec["Recorder (in the router)"]
+  rec -->|"per range, 200 names"| record["Record (router memory)"]
+  record -->|"broker read"| panel["⚙ Blocked recently"]
+  panel -->|"Allow: save the Allowlist plus the name"| list["The Allowlist (host settings)"]
+```
+
+The record lives in the router's memory only: a router restart starts it empty, a reload of the filter keeps it, and switching the range away, destroying the project or clearing the range for reuse removes it, so the next project on a range sees none of it. Allow saves the Allowlist with the name added, the same save Host → Defaults makes, so it reaches every allowlist project at once.
 
 ## Shared services
 
@@ -171,6 +185,8 @@ It needs no host rule either. A project network has no side on the host, so a pr
 **One Allowlist for the installation, with editable default values, pushed at once.** Every allowlist project reaches exactly the same list, kept in the host settings outside every project, so nothing a project writes can widen it and the operator has one place to look. It starts with the hosts the agents RS installs need and the common package sources, so an allowlist project works with nothing typed; the operator can edit it freely, removing what an agent needs included. A save reaches every allowlist project at once, so what Host → Defaults shows is what every project reaches; a project that cannot take it is named and the others still get it. The costs: one router apply per allowlist project at each save, no project can reach a host the others cannot, and a pi model provider's host is not among the default values (the operator adds it).
 
 **Pinned lines are looked up on the host at each push.** A project's resolver answers listed names only and a project must not choose its own addresses, so the name is resolved where no project can reach, when the list is saved (a refusal there changes nothing) and again at every push (a save, a switch, a create on the allowlist, `research start`) so a moved service follows. A private or tailnet answer is refused. The cost: between two pushes the addresses can go stale, and an address allows everything that answers there on that port, which is why a pinned line is labelled weaker.
+
+**Refused names are recorded by the router, and only the operator turns one into an entry.** An allowlist is usable only if finding a missing host costs a glance, so the filter records every refused name per project and the ⚙ window lists them with Allow. A project can make a row appear, by asking for any name; the list itself changes only through the operator's save in the browser, so an agent cannot widen what it reaches. The record holds the name and never a path or anything sent, and it is recent history kept in memory, bounded per project, not state. The costs: a router restart forgets it, and Allow adds the exact name (a site that needs a whole domain is added as `*.domain` in Host → Defaults).
 
 **The router is the only resolver for an allowlist project.** Every lookup, whichever resolver it is aimed at, is answered by the router for listed names only, which closes the lookup channel a locked project still has (data encoded in lookups of a name under a domain someone controls).
 

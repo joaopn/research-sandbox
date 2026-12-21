@@ -3042,6 +3042,16 @@ async def broker_allowlist_handler(request: web.Request) -> web.Response:
     return web.json_response(reply, status=status)
 
 
+async def broker_allowlist_blocked_handler(request: web.Request) -> web.Response:
+    """GET /broker/project/{name}/blocked — the names RS's router refused an
+    allowlist project, recently, for the ⚙ Project tab's "Blocked recently"
+    (gated, read-only). Synchronous relay; the broker's
+    ALLOWLIST_BLOCKED_WEBUI_FIELDS is the input boundary."""
+    project = request.match_info.get("name", "")
+    status, reply = await _relay(request, "allowlist_blocked", {"project": project})
+    return web.json_response(reply, status=status)
+
+
 async def broker_project_packages_handler(request: web.Request) -> web.Response:
     """GET /broker/project/{name}/packages — a researcher project's
     work packages, for the planner lock in its ⚙ Workflow section (gated,
@@ -7296,6 +7306,7 @@ def main() -> None:
     app.router.add_get(
         "/broker/project/{name}/agents", broker_project_agents_handler)
     app.router.add_get("/broker/allowlist", broker_allowlist_handler)
+    app.router.add_get("/broker/project/{name}/blocked", broker_allowlist_blocked_handler)
     # The ⚙ Workflow section's read of the work packages (the planner lock).
     app.router.add_get(
         "/broker/project/{name}/packages", broker_project_packages_handler)

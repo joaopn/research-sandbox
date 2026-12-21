@@ -2181,6 +2181,13 @@ html.mobile .box-collapse-head { padding: 8px 0; }
    and so does each line of what a save did to the allowlist projects. */
 .mgmt-settings-row > .mgmt-settings-hosts,
 .mgmt-settings-row > .mgmt-settings-push { flex-basis: 100%; }
+/* "Blocked recently" (the ⚙ Project tab, an allowlist project): its own line
+   under the Egress row, its heading and Refresh on one line, then one
+   .allowlist-row per refused name with its Allow. */
+.project-config-box .config-box-row > .blocked-panel { flex-basis: 100%; margin-top: 6px; }
+.blocked-head { display: flex; align-items: center; gap: 8px; }
+.blocked-head > .allowlist-heading { margin-bottom: 0; }
+.blocked-noname { color: var(--fg-muted); font-size: 13px; font-style: italic; }
 /* MCP picker checkboxes: undo the .field input/label bleed (width:100%,
    uppercase block label) so the tickbox sits left of its name. */
 .box-settings .config-mcp-picker { display: flex; flex-wrap: wrap; gap: 6px 14px; }

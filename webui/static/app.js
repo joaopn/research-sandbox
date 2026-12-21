@@ -16694,10 +16694,10 @@ const SECURITY_MODES = [
 ];
 
 // Whether the Security box shows the Allowlist badge (and with it the
-// Allowlist's read-only view) on both surfaces. Off until the blocked-names
-// panel ships: an allowlist is offered once finding a missing host costs a
-// glance. That panel turns it on; nothing else changes with it.
-const ALLOWLIST_BADGE_SHOWN = false;
+// Allowlist's read-only view) on both surfaces. On since the ⚙ Project tab
+// lists the names an allowlist project was refused, each with Allow (an
+// allowlist is offered once finding a missing host costs a glance).
+const ALLOWLIST_BADGE_SHOWN = true;
 
 // The modes whose badges the Security box draws, in badge order.
 function securityModesShown() {
@@ -16926,6 +16926,139 @@ function allowlistReadError({ res, b }) {
     if (res.status === 403) return "The allowlist read was refused by the web interface.";
     if (res.status === 503) return "The allowlist could not be read: RS's broker is not answering.";
     if (!res.ok || !b.ok || !b.result) return "The allowlist could not be read: " + mgmtErrText(b);
+    return "";
+}
+
+// "Blocked recently" under the ⚙ Project tab's Egress row, for a project whose
+// egress is the allowlist: the names RS's router refused it
+// (GET /broker/project/<name>/blocked), newest first, each with its attempts,
+// how long ago the last one was and how it was asked for (DNS, HTTP, TLS),
+// and Allow, which adds the exact name to the Allowlist (blockedAllow); a
+// refusal with no usable name is shown without Allow. Refresh reads again.
+// A read that failed (the web interface, the broker, the router) says so,
+// apart from "nothing was refused". `onAllowed` runs after an Allow saved the
+// list (the row's read-only view reads it again).
+function blockedPanel(name, onAllowed) {
+    const rowsEl = el("div", { class: "blocked-rows" });
+    const errEl = el("div", { class: "allowlist-err blocked-err" });
+    const refresh = el("button", { type: "button", class: "btn-small" }, ["Refresh"]);
+    let busy = false;
+    const row = (b, now) => {
+        const allow = el("button", { type: "button", class: "btn-small" }, ["Allow"]);
+        allow.onclick = async () => {
+            if (busy) return;
+            busy = true;
+            allow.disabled = true;
+            errEl.textContent = "";
+            const why = await blockedAllow(name, b.name);
+            busy = false;
+            if (why) {
+                errEl.textContent = why;
+                allow.disabled = false;
+                return;
+            }
+            if (onAllowed) onAllowed();
+            await load();
+        };
+        const kinds = Array.isArray(b.kinds) ? b.kinds.join(", ") : "";
+        const n = Number(b.attempts) || 0;
+        return el("div", { class: "allowlist-row blocked-row" }, [
+            b.name ? el("span", { class: "allowlist-entry" }, [b.name])
+                : el("span", { class: "blocked-noname" }, ["(no host name)"]),
+            el("span", { class: "allowlist-source" }, [
+                `${n} attempt${n === 1 ? "" : "s"}, ${blockedAgo(now - Number(b.last))}`
+                + (kinds ? ` · ${kinds}` : "")]),
+            b.name && !allowlistEntryCheck(b.name).error ? allow : null,
+        ]);
+    };
+    const load = async () => {
+        refresh.disabled = true;
+        let res = null, b = null;
+        try {
+            res = await fetch(`/broker/project/${encodeURIComponent(name)}/blocked`);
+            try { b = await res.json(); } catch (e) { b = {}; }
+        } catch (e) { b = null; }
+        refresh.disabled = false;
+        const why = blockedReadError(res, b);
+        if (why) {
+            rowsEl.replaceChildren(el("div", { class: "allowlist-err blocked-unread" }, [why]));
+            return;
+        }
+        const r = b.result;
+        if (r.state !== "read") {
+            rowsEl.replaceChildren(el("div", { class: "allowlist-err blocked-unread" }, [
+                r.message || "The names the router refused could not be read."]));
+            return;
+        }
+        const list = Array.isArray(r.blocked) ? r.blocked : [];
+        rowsEl.replaceChildren(...(list.length
+            ? list.map((x) => row(x, Number(r.now)))
+            : [el("div", { class: "allowlist-none blocked-none" }, ["Nothing was refused recently."])]));
+    };
+    refresh.onclick = () => { errEl.textContent = ""; return load(); };
+    const node = el("div", { class: "blocked-panel" }, [
+        el("div", { class: "blocked-head" }, [
+            el("span", { class: "allowlist-heading" }, ["Blocked recently"]), refresh]),
+        rowsEl, errEl,
+        el("div", { class: "allowlist-note" }, [
+            "Names this project asked for that are not on the Allowlist. Allow adds the exact "
+            + "name to the Allowlist, for every allowlist project."]),
+    ]);
+    return { node, load };
+}
+
+// The line in place of the refused names when the read did not answer a
+// result: the relay's own statuses (401/403/503) apart from the broker's
+// refusal; "" when it did.
+function blockedReadError(res, b) {
+    if (!b || !res) return "The refused names could not be read: the web interface did not answer.";
+    if (res.status === 401) return "Sign in to Management again to read the refused names.";
+    if (res.status === 403) return "The read of the refused names was refused by the web interface.";
+    if (res.status === 503) return "The refused names could not be read: RS's broker is not answering.";
+    if (!res.ok || !b.ok || !b.result) return "The refused names could not be read: " + mgmtErrText(b);
+    return "";
+}
+
+// How long ago a refusal was, from its age in seconds (the server's clock).
+function blockedAgo(sec) {
+    if (typeof sec !== "number" || !Number.isFinite(sec)) return "a while ago";
+    const s = Math.max(0, Math.floor(sec));
+    if (s < 60) return `${s} s ago`;
+    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+    return `${Math.floor(s / 86400)} d ago`;
+}
+
+// Allow from "Blocked recently": read the Allowlist as it is now, then save it
+// with `host` added (POST /broker/settings {allowlist}, the Host → Defaults
+// save, which reaches every allowlist project at once). A host already on it
+// saves nothing. Returns "" when it is on the list, else why not; a save that
+// did not reach `project` says so.
+async function blockedAllow(project, host) {
+    const got = await readAllowlist("/broker/allowlist");
+    const why = allowlistReadError(got);
+    if (why) return why;
+    const cur = got.b.result;
+    if (cur.error || !Array.isArray(cur.entries)) {
+        return cur.error || "The allowlist could not be read.";
+    }
+    if (cur.entries.includes(host)) return "";
+    let res = null, body = null;
+    try {
+        res = await fetch("/broker/settings", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ allowlist: cur.entries.concat([host]) }),
+        });
+        try { body = await res.json(); } catch (e) { body = {}; }
+    } catch (e) { body = null; }
+    if (!body || !res) return `${host} was not added: the web interface did not answer.`;
+    if (res.status === 401) return `Sign in to Management again to add ${host}.`;
+    if (res.status === 403) return `Adding ${host} was refused by the web interface.`;
+    if (res.status === 503) return `${host} was not added: RS's broker is not answering.`;
+    if (!res.ok || !body.ok) return `${host} was not added: ` + mgmtErrText(body);
+    const push = (body.result && body.result.allowlist_push) || {};
+    const failed = (Array.isArray(push.failed) ? push.failed : []).find((f) => f && f.project === project);
+    if (failed) return `${host} is on the Allowlist now, but ${project} did not take it: ${failed.error}`;
     return "";
 }
 
@@ -24237,7 +24370,9 @@ async function offlineLibraryPut(project, kind, blob) {
 // starts on open, the first badge, until the read selects the known mode.
 // With the Allowlist badge shown, the row also reads the Allowlist
 // (GET /broker/allowlist) and shows it, read-only, under the badges while
-// Allowlist is picked; the switch sends the mode alone.
+// Allowlist is picked; the switch sends the mode alone. For a project whose
+// egress is the allowlist, "Blocked recently" (blockedPanel) follows; an
+// Allow there reads the Allowlist again.
 function projectEgressRow(name, agentsRead) {
     let current = null;
     let loaded = false;
@@ -24250,14 +24385,18 @@ function projectEgressRow(name, agentsRead) {
     const security = securityBox(SECURITY_MODES[0][0], paint);
     paint();
     btn.onclick = () => mgmtEgressSwitch(name, security.value());
-    if (ALLOWLIST_BADGE_SHOWN) {
-        security.slot.appendChild(el("div", { class: "allowlist-none" }, ["Loading…"]));
-        readAllowlist("/broker/allowlist").then((read) => {
+    const loadAllowlist = () => {
+        if (!ALLOWLIST_BADGE_SHOWN) return Promise.resolve();
+        security.slot.replaceChildren(el("div", { class: "allowlist-none" }, ["Loading…"]));
+        return readAllowlist("/broker/allowlist").then((read) => {
             const why = allowlistReadError(read);
             security.slot.replaceChildren(why ? el("div", { class: "allowlist-err" }, [why])
                                               : allowlistView(read.b.result));
         });
-    }
+    };
+    loadAllowlist();
+    const blocked = blockedPanel(name, loadAllowlist);
+    blocked.node.style.display = "none";
     agentsRead.then(({ res, b }) => {
         const mode = (!b || !res || !res.ok || !b.ok || !b.result) ? null : b.result.egress;
         current = mode === "open" || mode === "locked" || mode === "allowlist" ? mode : null;
@@ -24268,9 +24407,14 @@ function projectEgressRow(name, agentsRead) {
         if (current && (current !== "allowlist" || ALLOWLIST_BADGE_SHOWN)) security.set(current);
         loaded = true;
         paint();
+        if (current === "allowlist") {
+            blocked.node.style.display = "";
+            blocked.load();
+        }
     });
     return el("div", { class: "config-box-row" }, [
         el("span", { class: "config-box-name" }, ["Egress"]), metaEl, security.node, btn,
+        blocked.node,
     ]);
 }
 

@@ -6,7 +6,8 @@
 # record write; any leftover egress rule), every nat PREROUTING and INPUT rule
 # keyed on it (an allowlist range's redirects to the filter and its accepts
 # there; its pinned allows and their redirect exemptions), and the range's
-# stored allowlist, which the filter then forgets, and pinned addresses.
+# stored allowlist, which the filter then forgets, pinned addresses and
+# record of refused names.
 #
 # The HOST runs this over stdin (`docker exec -i rs-router sh -s -- <subnet>`,
 # purge_router_range in cli/rscore.py): the bytes of the installed RS run
@@ -68,6 +69,11 @@ done
 # Its stored pinned addresses (rules-lib.sh pinfile_for); their allows and
 # redirect exemptions went with the sweep above.
 rm -f "/etc/sandbox/rules/$(echo "$SUBNET" | tr '/' '_').pins"
+
+# Its record of the names it was refused (rules-lib.sh blocked_file_for: on
+# the /run tmpfs, under the range's key), so the next project on the range
+# sees none of them. An older router has none.
+rm -f "/run/rs-blocked/$(echo "$SUBNET" | tr '/' '_')"
 
 # The range's stored allowlist (rules-lib.sh allowfile_for: the record's name
 # plus .allowlist), so a range handed to the next project carries no list.
