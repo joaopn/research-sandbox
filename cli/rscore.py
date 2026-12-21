@@ -17708,6 +17708,34 @@ def _gitea_env(version: str, webui_port: str | None = None) -> dict[str, str]:
     return env
 
 
+# What a restore from the browser wrote down it was about to make, for as long as
+# not all of it is in place (cli/service_backup.py). One that is there while no
+# restore runs is of a restore that was cut off (killed, or a power loss).
+SERVICE_RESTORE_RECORD = Path.home() / ".research-sandbox" / "service-restore-record.json"
+
+
+def _clear_cut_off_restore(progress=None, deadline: float | None = None) -> None:
+    """Remove what a restore that was cut off had left. Before anything that
+    turns a shared service on or makes its data volume: it would start on
+    half-restored data. One file check when there is nothing. Raises
+    ValidationError with the reason when it cannot, a running restore included."""
+    if not os.path.lexists(SERVICE_RESTORE_RECORD):
+        return
+    import service_backup       # not at the top: it imports this module
+    service_backup.clear_cut_off_restore(progress, deadline)
+
+
+def _cut_off_restore_cleared(what: str) -> bool:
+    """_clear_cut_off_restore for `research start`'s steps, which warn and carry
+    on: whether `what` may start."""
+    try:
+        _clear_cut_off_restore()
+        return True
+    except ValidationError as e:
+        print(f"warning: {what} not started: {e}", file=sys.stderr)
+        return False
+
+
 def _run_gitea_container(image: str, volume: str, version: str,
                          host_port: str) -> None:
     """`docker run` the shared gitea on ``volume``. The one place the container's
@@ -25802,6 +25830,7 @@ def start_mcp_gateway_with_fleet(rebuild: bool = False) -> None:
     a start after an upgrade would otherwise keep running the old program.
     `rebuild` is accepted for the caller's symmetry; the build is the same."""
     try:
+        _clear_cut_off_restore()
         if True:
             print(f"building {MCP_GATEWAY_IMAGE}...")
             if not _mcp_gateway_build():
@@ -25832,6 +25861,7 @@ def mcp_gateway_start(progress=None) -> dict:
     ValidationError would end there as a bare "invalid request")."""
     progress = progress or _NULL_PROGRESS
     try:
+        _clear_cut_off_restore(progress)
         if not _mcp_gateway_image_id(None):
             progress.step("build", f"building {MCP_GATEWAY_IMAGE}")
             if not _mcp_gateway_build():
@@ -26021,6 +26051,7 @@ def mcp_server_add(req: McpServerAddRequest, *, blocking: bool = True,
         if req.headers:
             entry["headers"] = dict(req.headers)
         data["servers"][req.name] = entry
+    _clear_cut_off_restore(deadline=deadline)
     _mcp_change(change, blocking=blocking, deadline=deadline)
     return mcp_server_list(deadline)
 
@@ -27238,10 +27269,13 @@ def _mcp_run_apply(name: str, entry: dict) -> str:
     return "running"
 
 
-def _mcp_run_lane(work: Callable[[], dict]) -> dict:
-    """The build-lane verbs' refusal: every one is a die() (the lane shows its
-    line; a ValidationError would end as a bare "invalid request")."""
+def _mcp_run_lane(work: Callable[[], dict], progress) -> dict:
+    """What the build-lane verbs share: each can make a server's data volume, so
+    what a restore that was cut off had left goes first; and every refusal is a
+    die() (the lane shows its line; a ValidationError would end as a bare
+    "invalid request")."""
     try:
+        _clear_cut_off_restore(progress)
         return work()
     except (mcp_run.RunError, mcp_servers.ServerListError, ValidationError) as e:
         die(str(e))
@@ -27317,7 +27351,7 @@ def mcp_run_add(req: McpRunAddRequest, progress=None) -> dict:
         else:
             out["digest"] = pinned
         return out
-    return _mcp_run_lane(work)
+    return _mcp_run_lane(work, progress)
 
 
 def mcp_run_edit(req: McpRunEditRequest, progress=None) -> dict:
@@ -27426,7 +27460,7 @@ def mcp_run_edit(req: McpRunEditRequest, progress=None) -> dict:
                 _mcp_run_forget_volume(req.name, old_install)
         print(f"changed the MCP server {req.name} ({state})", flush=True)
         return {"server": req.name, "state": state}
-    return _mcp_run_lane(work)
+    return _mcp_run_lane(work, progress)
 
 
 def _mcp_run_forget_volume(name: str, install: int) -> None:
@@ -27464,7 +27498,7 @@ def mcp_server_start(req: McpServerNameRequest, progress=None, *,
         _mcp_run_up(req.name, entry, recreate=recreate)
         print(f"the MCP server {req.name} is running", flush=True)
         return {"server": req.name, "state": "running"}
-    return _mcp_run_lane(work)
+    return _mcp_run_lane(work, progress)
 
 
 def mcp_server_restart(req: McpServerNameRequest, progress=None) -> dict:
@@ -27500,7 +27534,7 @@ def mcp_run_update(req: McpServerNameRequest, progress=None) -> dict:
         progress.step("start", f"applying the image to the MCP server {req.name}")
         state = _mcp_run_apply(req.name, entry)
         return {"server": req.name, "state": state, "old": old, "new": new}
-    return _mcp_run_lane(work)
+    return _mcp_run_lane(work, progress)
 
 
 def _mcp_run_reinstall(name: str, entry: dict, progress) -> dict:
@@ -27692,6 +27726,8 @@ def resume_mcp_run_servers_with_fleet() -> None:
     """`research start`'s step, after the gateway: bring every run server not
     marked stopped back up (route re-injected, gateway re-attached, rules
     re-applied), or WARN and carry on."""
+    if not _cut_off_restore_cleared("the MCP servers RS runs"):
+        return
     state, data, _why = mcp_servers.read()
     if state != mcp_servers.OK:
         return                      # the gateway's own step already warned
@@ -28787,8 +28823,9 @@ def aldine_on(progress=None) -> dict:
     where a ValidationError would end as a bare "invalid request"."""
     progress = progress or _NULL_PROGRESS
     try:
+        _clear_cut_off_restore(progress)
         _aldine_up(progress)
-    except aldine.AldineError as e:
+    except (aldine.AldineError, ValidationError) as e:
         die(str(e))
     print(f"Aldine is on ({aldine.APP_CONTAINER} and {aldine.COMPILER_CONTAINER} "
           "are running and answering)")
@@ -28801,6 +28838,10 @@ def aldine_restart(progress=None) -> dict:
     minutes). Refused while Aldine is off. Refusals are die(), as in
     aldine_on."""
     progress = progress or _NULL_PROGRESS
+    try:
+        _clear_cut_off_restore(progress)
+    except ValidationError as e:
+        die(str(e))
     if not aldine.is_on():
         die(ALDINE_RESTART_OFF)
     try:
@@ -28885,7 +28926,7 @@ def resume_aldine_with_fleet() -> None:
     images (replacing containers from another pin, data kept), or WARN and
     carry on — nothing else in the fleet depends on it. Never creates Aldine
     when it was never turned on. The tab record is refreshed either way."""
-    if aldine.is_on():
+    if _cut_off_restore_cleared("Aldine") and aldine.is_on():
         try:
             _aldine_up(_NULL_PROGRESS)
             print(f"{aldine.APP_CONTAINER} is running")
@@ -29521,8 +29562,9 @@ def search_on(progress=None) -> dict:
     line, where a ValidationError would end as a bare "invalid request"."""
     progress = progress or _NULL_PROGRESS
     try:
+        _clear_cut_off_restore(progress)
         _search_up(progress)
-    except search.SearchError as e:
+    except (search.SearchError, ValidationError) as e:
         die(str(e))
     print(f"the search service is on ({search.SERVICE_CONTAINER} is running and "
           f"answering; agents reach it as the MCP server {search.MCP_SERVER_NAME})")
@@ -29534,6 +29576,10 @@ def search_restart(progress=None) -> dict:
     them, its list entries and every connection kept (a build-lane verb).
     Refused while the service is off. Refusals are die(), as in search_on."""
     progress = progress or _NULL_PROGRESS
+    try:
+        _clear_cut_off_restore(progress)
+    except ValidationError as e:
+        die(str(e))
     if not search.is_on():
         die(SEARCH_RESTART_OFF)
     try:
@@ -29690,7 +29736,7 @@ def resume_search_with_fleet() -> None:
     this installation's code and pins (re-created when they changed; the
     staged images are kept), or WARN and carry on — nothing else in the fleet
     depends on it. Never creates it when it was never turned on."""
-    if not search.is_on():
+    if not _cut_off_restore_cleared("the search service") or not search.is_on():
         return
     try:
         _search_up(_NULL_PROGRESS)
@@ -36907,6 +36953,7 @@ def dev_gitea_start(_req: "DevGiteaStartRequest", progress=None) -> DevGiteaStar
     (pull + run + bootstrap) or resumes a stopped one. Runs as a tailed op
     (PROGRESS_VERBS via _start_op, the 600s op timeout) — the one-time image
     pull streams milestones to the view log; the browser tails to completion."""
+    _clear_cut_off_restore(progress)
     _provision_gitea(progress)
     return DevGiteaStartResult(running=True)
 

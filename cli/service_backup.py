@@ -25,7 +25,8 @@ never mounted there. A file a browser sent is restored only onto a machine
 whose services hold nothing (restore_uploaded); the host command (restore)
 replaces what is there.
 
-It imports rscore, like the broker and research.py do; rscore never imports it.
+It imports rscore, like the broker and research.py do; rscore imports it only
+inside _clear_cut_off_restore, once a restore was cut off.
 Refusals and failures are ValidationError / HarnessError, whose texts can reach
 a browser: no host path, no host command.
 """
@@ -36,6 +37,7 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import hashlib
 import io
 import ipaddress
 import json
@@ -268,8 +270,8 @@ def _start(work: Callable[[], Any]) -> str | None:
 
 # --- docker -------------------------------------------------------------------
 
-def _docker(cmd: list[str], what: str) -> None:
-    r = rscore.run(["docker", *cmd], capture_output=True)
+def _docker(cmd: list[str], what: str, deadline: float | None = None) -> None:
+    r = rscore._mcp_docker(["docker", *cmd], deadline)
     if r.returncode != 0:
         print((r.stderr or "").strip(), file=sys.stderr)
         raise HarnessError(what)
@@ -298,20 +300,21 @@ def _helped(what: str, script: str, **kw: Any) -> bytes:
     return r.stdout or b""
 
 
-def _drop_leftovers() -> None:
+def _drop_leftovers(deadline: float | None = None) -> None:
     """Remove the helper container and the copy volume, by their names; one RS
     did not make here is refused."""
     for kind, name, rm in (("container", HELPER_CONTAINER, ["rm", "-f"]),
                            ("volume", COPY_VOLUME, ["volume", "rm"])):
         fmt = "{{json .Config.Labels}}" if kind == "container" else "{{json .Labels}}"
-        r = rscore.run(["docker", kind, "inspect", "-f", fmt, name], capture_output=True)
+        r = rscore._mcp_docker(["docker", kind, "inspect", "-f", fmt, name], deadline)
         if r.returncode != 0:
             continue
         if rscore._mcp_run_labels(r.stdout.strip()).get(OWNER_LABEL) != "1":
             raise ValidationError(f"a {kind} named {name} exists that RS did not make for "
                                   "a backup, so nothing was changed; it has to be removed "
                                   "or renamed on the host first")
-        _docker([*rm, name], f"the {kind} {name} of an earlier backup could not be removed")
+        _docker([*rm, name], f"the {kind} {name} of an earlier backup could not be removed",
+                deadline)
 
 
 @contextlib.contextmanager
@@ -566,17 +569,20 @@ def _empty_record(name: str, path: Path) -> bool:
 def found_here(deadline: float | None = None) -> list[str]:
     """The service data this machine has, one text per service: its data
     volumes, named on a list or not, and its state files that hold something.
-    One Docker call and a few small files: the broker runs it on its accept
-    thread, under its `deadline`."""
+    What a restore that was cut off had left does not count (the next one
+    removes it first). One Docker call and a few small files: the broker runs it
+    on its accept thread, under its `deadline`."""
     out = []
     with _worded():
         r = rscore._mcp_docker(["docker", "volume", "ls", "--format", "{{.Name}}"], deadline)
         if r.returncode != 0:
             raise ValidationError(rscore._MCP_HOST_DOWN)
-        volumes = sorted(r.stdout.split())
+        left = _read_record() or {"volumes": [], "state": {}}
+        volumes = sorted(set(r.stdout.split()) - set(left["volumes"]))
         for s in SERVICES:
             found = [f"the volume {v}" for v in volumes if _data_volume_service(v) == s]
-            records = [n for n in _state_names(s) if not _empty_record(n, STATE_ROOT / n)]
+            records = [n for n in _state_names(s) if not _empty_record(n, STATE_ROOT / n)
+                       and _digest(STATE_ROOT / n) != left["state"].get(n)]
             if records:
                 found.append(f"the record {records[0]}" + (
                     f" and {len(records) - 1} more" if records[1:] else ""))
@@ -592,6 +598,160 @@ def refuse_found(deadline: float | None = None) -> None:
             "this machine already has data of " + "; ".join(found) + ". A restore from the "
             "browser replaces nothing, so nothing was changed. The Backup dialog on the "
             "Services page says how a restore over existing services is done")
+
+
+# --- what a restore that was cut off had left ------------------------------------
+#
+# A restore from the browser that fails removes what it had put in place. One that
+# is killed, or that loses power, cannot: so it first writes down what it is about
+# to make (rscore.SERVICE_RESTORE_RECORD), and the next operation that would meet
+# the leftovers removes them. The record names each state file with the digest of
+# what the restore puts there: a file the operator has stored since, or an empty
+# list the restore had not replaced yet, is not the restore's and stays.
+
+_RECORD_DAMAGED = ("the record of a restore that was cut off, {name} in RS's state, is damaged, "
+                   "so what that restore had left cannot be told from other data; nothing was "
+                   "removed, and the record has to be removed on the host first")
+
+
+def _digest(path: Path) -> str:
+    """The SHA-256 of a plain file's bytes; "" when there is none at that name."""
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return ""
+    except FileNotFoundError:
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _sync_folder(folder: Path) -> None:
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_record(volumes: list[str], files: dict[str, Path]) -> None:
+    """Record what the restore is about to make, on the disk before it makes it."""
+    record = rscore.SERVICE_RESTORE_RECORD
+    part = record.with_name(record.name + ".tmp")
+    with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600),
+              "w") as f:
+        json.dump({"volumes": volumes, "state": {n: _digest(p) for n, p in files.items()}}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(part, record)
+    _sync_folder(record.parent)
+
+
+def _drop_record() -> None:
+    """Everything done so far reaches the disk before the record goes, and the
+    record is gone from the disk before a service starts: one that came back
+    after a power loss would name data in use."""
+    os.sync()
+    rscore.SERVICE_RESTORE_RECORD.unlink()
+    _sync_folder(rscore.SERVICE_RESTORE_RECORD.parent)
+
+
+def _read_record() -> dict | None:
+    """The record, or None without one. It decides what is removed, so one that
+    names anything but data of a service is refused whole."""
+    path = rscore.SERVICE_RESTORE_RECORD
+    try:
+        data = json.loads(path.read_bytes()) if stat.S_ISREG(path.lstat().st_mode) else None
+    except FileNotFoundError:
+        return None
+    except (ValueError, RecursionError):
+        data = None
+    if not (isinstance(data, dict) and set(data) == {"volumes", "state"}
+            and isinstance(data["volumes"], list) and isinstance(data["state"], dict)
+            and all(isinstance(v, str) and _data_volume_service(v) for v in data["volumes"])
+            and all(_state_rule(n) and isinstance(d, str) and re.fullmatch(r"[0-9a-f]{64}", d)
+                    for n, d in data["state"].items())):
+        raise ValidationError(_RECORD_DAMAGED.format(name=path.name))
+    return data
+
+
+def _finish_cut_off(progress, deadline: float | None = None) -> None:
+    """Remove the restore's private folder, what the record names, then the
+    record; nothing while a container uses one of the volumes. The caller holds
+    the lock. Cut off itself, it is finished by running it again."""
+    record = _read_record()
+    if record is None:
+        return
+    r = rscore._mcp_docker(["docker", "volume", "ls", "--format", "{{.Name}}"], deadline)
+    if r.returncode != 0:
+        raise ValidationError(rscore._MCP_HOST_DOWN)
+    volumes = [v for v in record["volumes"] if v in r.stdout.split()]
+    for volume in volumes:
+        r = rscore._mcp_docker(["docker", "ps", "-a", "--filter", f"volume={volume}",
+                                "--format", "{{.Names}}"], deadline)
+        if r.returncode != 0:
+            raise ValidationError(rscore._MCP_HOST_DOWN)
+        users = [c for c in r.stdout.split() if c != HELPER_CONTAINER]
+        if users:
+            raise ValidationError(
+                f"a restore that was cut off had left the volume {volume}, and the container "
+                f"{users[0]} uses it, so nothing was removed; that container has to be removed "
+                "on the host first")
+    progress.step("leftovers", "removing what a restore that was cut off had left")
+    _remove_staged_folders()            # first: it can refuse too
+    _drop_leftovers(deadline)
+    for volume in volumes:
+        _docker(["volume", "rm", volume], f"the volume {volume}, which a restore that did not "
+                                          "finish had left, could not be removed", deadline)
+    for name, digest in record["state"].items():
+        if _digest(STATE_ROOT / name) == digest:
+            (STATE_ROOT / name).unlink()
+    rscore._aldine_write_tab_record()
+    _drop_record()
+
+
+def _remove_staged_folders() -> None:
+    """Remove the folders of restores that were cut off (_Staged; they hold the
+    services' keys): the plain files by name, then the empty folders. Anything
+    else in one refuses before the first is removed."""
+    files, folders = [], []
+
+    def fail(e: OSError) -> None:
+        raise e
+
+    def take(path: Path) -> None:
+        mode = path.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            raise ValidationError(
+                f"{path.relative_to(STATE_ROOT)} in RS's state, left by a restore that was cut "
+                "off, is neither a file nor a folder; RS never puts one there, so nothing was "
+                "removed or changed, and it has to be removed on the host first")
+        (folders if stat.S_ISDIR(mode) else files).append(path)
+
+    for root in sorted(STATE_ROOT.glob(_STAGED_PREFIX + "*")):
+        take(root)
+        for d, dirs, names in os.walk(root, onerror=fail):      # never into a link
+            for name in dirs + names:
+                take(Path(d) / name)
+    for path in files:
+        path.unlink()
+    for folder in reversed(folders):
+        folder.rmdir()
+
+
+def _clear_cut_off(progress) -> None:
+    """What a backup and every restore start with, under the lock."""
+    _finish_cut_off(progress)
+    _remove_staged_folders()            # of one cut off before it had a record
+
+
+def clear_cut_off_restore(progress=None, deadline: float | None = None) -> None:
+    """For rscore, before it turns a service on: finish the clean-up of a restore
+    that was cut off. Why it cannot (a restore that is running included) is a
+    ValidationError."""
+    try:
+        with _worded(), _lock():
+            _finish_cut_off(progress or rscore._NULL_PROGRESS, deadline)
+    except HarnessError as e:
+        raise ValidationError(_reason(e)) from None
 
 
 def _installed_version(service: str) -> str:
@@ -898,6 +1058,7 @@ def backup(req: ServiceBackupRequest, progress=None, *,
     connected to it again."""
     progress = progress or rscore._NULL_PROGRESS
     with _worded(), _lock():
+        _clear_cut_off(progress)
         _drop_leftovers()
         progress.step("wait", "waiting for other Gitea work to finish")
         return _take_backup(SERVICES, req.passphrase, BACKUP_DIR / BACKUP_NAME, progress,
@@ -1084,13 +1245,17 @@ def _folder_service(folder: str) -> str | None:
     return next((s for s, fixed in _FIXED_VOLUMES.items() if folder in fixed), None)
 
 
+# The name of a restore's private folder starts with it.
+_STAGED_PREFIX = "service-restore."
+
+
 class _Staged:
     """The manifest and the state files of a checked backup, unpacked into a
     private folder beside their destinations (so each is put in place by a
     rename). What it made is removed by name at the end."""
 
     def __init__(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="service-restore.", dir=STATE_ROOT))
+        self.root = Path(tempfile.mkdtemp(prefix=_STAGED_PREFIX, dir=STATE_ROOT))
         self.folders = [self.root]
         self.files: dict[str, Path] = {}
         self.manifest: dict = {}
@@ -1134,6 +1299,10 @@ class _Staged:
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
             f.write(data)
             os.fchmod(f.fileno(), mode)
+            # On the disk before it is put in place: after a power loss the
+            # record's digest must still tell it.
+            f.flush()
+            os.fsync(f.fileno())
 
     def leave_out(self, name: str) -> bool:
         """Drop one state file; whether it held anything."""
@@ -1470,8 +1639,9 @@ def _remove_old(service: str, volumes: dict[str, str], staged: _Staged) -> None:
                                           "removed")
 
 
-def _fresh_volume(folder: str) -> str:
-    """Make the empty volume a data folder is unpacked into, as RS makes it."""
+def _new_volume(folder: str) -> tuple[str, list[str]]:
+    """The volume a data folder is unpacked into, and the docker command that
+    makes it as RS makes it."""
     service = _folder_service(folder)
     if service == "mcp":
         name = folder[len(MCP_FOLDER_PREFIX):]
@@ -1483,7 +1653,14 @@ def _fresh_volume(folder: str) -> str:
         volume = (gitea.GITEA_DATA_VOLUME if service == "gitea"
                   else _FIXED_VOLUMES[service][folder])
         argv = ["volume", "create", volume]
-    _docker(argv, f"a volume for the data of {TITLES[service]} could not be created")
+    return volume, argv
+
+
+def _fresh_volume(folder: str) -> str:
+    """Make the empty volume a data folder is unpacked into."""
+    volume, argv = _new_volume(folder)
+    _docker(argv, f"a volume for the data of {TITLES[_folder_service(folder)]} could not be "
+                  "created")
     return volume
 
 
@@ -1500,19 +1677,6 @@ def _put_state(service: str, staged: _Staged, *, uploaded: bool) -> None:
     for name in [] if uploaded else _state_names(service):
         if name not in files:
             (STATE_ROOT / name).unlink()
-
-
-def _undo(volumes: list[str], staged: _Staged) -> str | None:
-    """Take away what an uploaded file's restore had put on a machine that had
-    nothing, each by its name, so that it can be tried again; why not, or None."""
-    def work() -> None:
-        for volume in volumes:
-            _docker(["volume", "rm", volume], f"the volume {volume} could not be removed")
-        for name, path in staged.files.items():
-            if not path.exists():                       # it was put in place
-                (STATE_ROOT / name).unlink(missing_ok=True)
-        rscore._aldine_write_tab_record()
-    return _start(work)
 
 
 def _start_restored_gitea() -> None:
@@ -1585,8 +1749,10 @@ def restore(req: ServiceRestoreRequest, progress=None) -> ServiceRestoreResult:
     if ":" in str(path):
         raise ValidationError("the backup file's path contains ':', which Docker reads as a "
                               "separator; move or rename the file")
+    progress = progress or rscore._NULL_PROGRESS
     with _worded(), _lock():
-        res = _restore(_kept(path), req, progress or rscore._NULL_PROGRESS, uploaded=False)
+        _clear_cut_off(progress)
+        res = _restore(_kept(path), req, progress, uploaded=False)
     if res.failed:
         raise HarnessError(NOT_ALL_STARTED, "; ".join(res.failed))
     return res
@@ -1599,13 +1765,15 @@ def restore_uploaded(req: UploadedRestoreRequest, progress=None) -> ServiceResto
     could: every value is checked as those check it, and the older list of MCP
     servers, which RS no longer has, is left out (as from every restore). The
     uploaded file is removed whatever happens."""
+    progress = progress or rscore._NULL_PROGRESS
     with _worded(), _lock():
         _drop_leftovers()
         _require_transfer_volume()
         try:
+            _clear_cut_off(progress)
             refuse_found()
             return _restore(_UPLOADED, ServiceRestoreRequest("", req.passphrase),
-                            progress or rscore._NULL_PROGRESS, uploaded=True)
+                            progress, uploaded=True)
         finally:
             why = _start(lambda: _transfer("remove", "the uploaded file could not be removed"))
             if why and why != str(sys.exc_info()[1]):           # said already
@@ -1667,7 +1835,10 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
 
     made: list[str] = []
     try:
-        if not uploaded:
+        if uploaded:
+            _write_record([_new_volume(f)[0] for f in folders],
+                          {n: p for s in services for n, p in staged.of(s).items()})
+        else:
             progress.step("replace", "removing the services' old data")
             for s in services:
                 _remove_old(s, here[s], staged)
@@ -1683,9 +1854,11 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
                 _put_state(s, staged, uploaded=uploaded)
         if "aldine" in services:
             rscore._aldine_write_tab_record()
+        if uploaded:
+            _drop_record()
     except BaseException as e:
         if uploaded:
-            why = _undo(made, staged)
+            why = _start(lambda: _finish_cut_off(rscore._NULL_PROGRESS))
             raise HarnessError("the restore stopped part way", _reason(e) + (
                 f"; what it had restored could not all be removed again ({why})" if why else
                 "; what it had restored was removed again, so it can be tried again")) from None

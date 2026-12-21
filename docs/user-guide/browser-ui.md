@@ -75,7 +75,7 @@ One backup is kept, on the machine that runs RS; a new one replaces it. The dial
 
 ### Restoring
 
-On a machine where none of these services has any data, such as a new one, **Restore services from a backup** stands beside **Backup**. Choose the file, type its passphrase and the master password. The file is uploaded, restored and removed again, and the window shows the services coming up, then what was restored, what was left out, and any service that did not start, with its reason. If it is refused, nothing was changed, and it can be tried again. While it runs, projects cannot be created, started or stopped, and the services cannot be changed.
+On a machine where none of these services has any data, such as a new one, **Restore services from a backup** stands beside **Backup**. Choose the file, type its passphrase and the master password. The file is uploaded, restored and removed again, and the window shows the services coming up, then what was restored, what was left out, and any service that did not start, with its reason. If it is refused, nothing was changed, and it can be tried again. If it is cut off, by a power loss for example, the button is still there: the next restore, or turning one of these services on, first removes what the first one had left. While it runs, projects cannot be created, started or stopped, and the services cannot be changed.
 
 A backup holds accounts and keys, so restore only a file you took yourself.
 

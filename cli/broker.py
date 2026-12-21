@@ -2273,7 +2273,8 @@ def _verb_services_restore_check(_args: dict, _progress=None) -> dict:
 def _verb_services_backup_status(_args: dict, _progress=None) -> dict:
     # Where the kept backup is, how big and how old, the same for a backup of
     # Gitea alone, and whether this machine has any service data (`data`; None
-    # when Docker did not say): without, the page offers a restore. File stats
+    # when Docker did not say): without, the page offers a restore. What a
+    # restore that was cut off had left is not data: the next one removes it. File stats
     # and one bounded docker call, no fields. A verb rather than a webui
     # filesystem read because the files sit OUTSIDE the webui's mount, and
     # because only the host knows the host path.

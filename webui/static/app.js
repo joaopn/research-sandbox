@@ -14315,9 +14315,10 @@ const OP_CHECKLISTS = {
         { key: "discard", label: "discarding the box" },
     ],
     // Keys LOCKSTEP with rscore._provision_gitea's progress.step() calls. The
-    // Recover arm's steps (recover / rollback / restored) are deliberately NOT
-    // listed: they happen only when an interrupted upgrade is being finished,
-    // and unlisted keys are appended as they arrive.
+    // Recover arm's steps (recover / rollback / restored) and the clean-up after
+    // a restore that was cut off (leftovers, service_backup._finish_cut_off) are
+    // deliberately NOT listed: they happen only when an interrupted upgrade or
+    // restore is being finished, and unlisted keys are appended as they arrive.
     dev_gitea_start: [
         { key: "pull", label: "pulling the gitea image" },
         { key: "start", label: "starting gitea" },
