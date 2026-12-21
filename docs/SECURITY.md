@@ -99,6 +99,7 @@ Each project sits inside multiple boundaries that must all be crossed for a work
   - In every mode: drop private destinations (RFC1918 and link-local: the host's LAN, other docker bridges) and 100.64.0.0/10, the shared range Tailscale uses (the operator's tailnet). A project's network has no other way out, so this holds for all of a project's traffic.
   - `--egress open`: allow everything else.
   - `--egress locked`: allow only TCP/80, TCP/443, and UDP/TCP 53 to the resolvers configured in `SANDBOX_DNS`; no ICMP (errors still arrive as related traffic; echo does not).
+  - In every mode: drop a packet whose source address does not belong to the network it arrived on (strict reverse-path checking), so a project cannot borrow another project's range and leave under that project's rules.
   - A project's range gets no per-MCP rule: MCP servers are reached through the shared gateway. Per-destination ACCEPT rules exist only on the ranges of the servers RS runs and of the search service's VPN exits.
 - Rules are persisted under `/etc/sandbox/rules/` in the router so they survive a router restart.
 

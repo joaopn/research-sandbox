@@ -13,6 +13,14 @@ services:
       - NET_RAW
     sysctls:
       - net.ipv4.ip_forward=1
+      # The rules key on a packet's source address, so a project must not send
+      # with an address from another project's range (an Open one, say) and
+      # be let out under that project's rules: strict reverse-path checking
+      # drops a packet that arrives on a network its source does not belong
+      # to. The kernel applies the larger of `all` and the interface's own
+      # value, and `default` is what project networks connected later take.
+      - net.ipv4.conf.all.rp_filter=1
+      - net.ipv4.conf.default.rp_filter=1
     volumes:
       - rs-router-rules:/etc/sandbox/rules
     tmpfs:
