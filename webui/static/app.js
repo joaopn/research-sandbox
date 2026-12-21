@@ -5430,9 +5430,9 @@ function renderDefaultsInto(view) {
     view.appendChild(hostRefreshHeader(view));
     view.appendChild(el("div", { class: "hint" }, [
         "Defaults for this whole installation. Nothing running changes when you "
-        + "save one, except the allowlist defaults: new projects start with them, "
+        + "save one, except the Allowlist: new projects start with them, "
         + "the task limit reaches each project at its next start, and the "
-        + "allowlist defaults reach every allowlist project at once."]));
+        + "Allowlist reaches every allowlist project at once."]));
     const rowFor = () => el("div", { class: "mgmt-row mgmt-infra-row" }, [
         el("span", { class: "mgmt-loading" }, ["…"]),
     ]);
@@ -13937,7 +13937,7 @@ function devVersionOlder(a, b) {
 // answers with the whole payload, which re-fills BOTH rows.
 const SETTINGS_PIDS_LABEL = "Task limit per project container";
 const SETTINGS_AGE_LABEL = "Only update to releases at least N days old";
-const SETTINGS_ALLOW_LABEL = "Allowlist defaults";
+const SETTINGS_ALLOW_LABEL = "Allowlist";
 
 // One entry per row: the payload key it reads, its label, what Save and Back
 // to default POST, the notices they leave and the badge it shows.
@@ -13960,17 +13960,18 @@ const SETTINGS_ROWS = {
         resetDone: "Back to the default: no hold. The next Refresh or Pull uses it.",
         badge: (p) => (p.saved ? "saved · off by default" : "off"),
     },
-    // A list of hosts, edited like the allowlist editor's own hosts; a save
-    // or a reset reaches every allowlist project at once (`allowlist_push`).
+    // The Allowlist: a list of lines instead of a number (its value is the
+    // default values while unsaved); a save or a reset reaches every
+    // allowlist project at once (`allowlist_push`).
     allow: {
-        field: "allowlist_defaults",
+        field: "allowlist",
         label: SETTINGS_ALLOW_LABEL,
         hosts: true,
-        save: (list) => ({ allowlist_defaults: list }),
+        save: (list) => ({ allowlist: list }),
         saved: "Saved.",
-        reset: { reset_allowlist_defaults: true },
-        resetDone: "Back to the default: none.",
-        badge: (p) => (p.saved ? "saved · none by default" : "none"),
+        reset: { reset_allowlist: true },
+        resetDone: "Back to the default values.",
+        badge: (p) => (p.saved ? "saved" : "default values"),
     },
 };
 
@@ -14000,12 +14001,15 @@ async function appendSettingsSection(view) {
             + "the hold applies from the next Refresh or Pull."]),
     ]));
     view.appendChild(el("div", { class: "mgmt-infra" }, [
-        el("h3", { class: "mgmt-infra-title" }, ["Allowlist defaults"]),
+        el("h3", { class: "mgmt-infra-title" }, ["Allowlist"]),
         rows.allow,
         el("div", { class: "mgmt-settings-hint" }, [
-            "Hosts every project whose egress is the allowlist may reach, besides "
-            + "its own list: an exact host name or *.domain for its subdomains. "
-            + "Saving reaches every allowlist project at once."]),
+            "Every project whose egress is the allowlist reaches exactly these "
+            + "hosts: an exact host name, *.domain for its subdomains, or "
+            + "host:port, which allows anything at that host's addresses on that "
+            + "port whatever the traffic names (weaker than a host name; for "
+            + "traffic that carries none, such as SSH). Saving reaches every "
+            + "allowlist project at once."]),
     ]));
     const badgeAll = (make) => {
         for (const key of Object.keys(rows)) {
@@ -14051,10 +14055,10 @@ function fillSettingsRow(view, rows, key, settings, notice) {
     const input = el("input", { type: "number", class: "mgmt-settings-num",
                                 min: String(lo), max: String(hi), step: "1" });
     input.value = p.value !== null && p.value !== undefined ? String(p.value) : "";
-    // The allowlist defaults: a list of hosts instead of a number.
+    // The Allowlist: a list of lines instead of a number.
     const hosts = spec.hosts
-        ? allowlistEntryList(Array.isArray(p.value) ? p.value : [], allowlistEntryCheck,
-                             "host name or *.domain, e.g. pypi.org")
+        ? allowlistEntryList(Array.isArray(p.value) ? p.value : [], allowlistLineCheck,
+                             "host name, *.domain or host:port, e.g. pypi.org")
         : null;
     const errEl = el("span", { class: "mgmt-reviewer-err" }, []);
     // Only THIS setting's problem: the whole-file problem, or its own value's.
@@ -14129,7 +14133,7 @@ function fillSettingsRow(view, rows, key, settings, notice) {
     row.replaceChildren(...children);
 }
 
-// What a save of the allowlist defaults did to the allowlist projects (the
+// What a save of the Allowlist did to the allowlist projects (the
 // reply's `allowlist_push`): the projects that have the new list now, and each
 // one that failed with its reason.
 function allowlistPushLines(push) {
@@ -16686,13 +16690,13 @@ const SECURITY_MODES = [
     ["open", "Open", "Anywhere on the internet, never the local network."],
     ["locked", "Locked",
      "Web ports only (80 and 443), to any host; names resolve through the configured resolvers."],
-    ["allowlist", "Allowlist", "Only the hosts on the project's list; nothing else."],
+    ["allowlist", "Allowlist", "Only the hosts on the Allowlist (Host → Defaults); nothing else."],
 ];
 
 // Whether the Security box shows the Allowlist badge (and with it the
-// allowlist editor) on both surfaces. Off until the blocked-names panel ships:
-// an allowlist is offered once finding a missing host costs a glance. That
-// panel turns it on; nothing else changes with it.
+// Allowlist's read-only view) on both surfaces. Off until the blocked-names
+// panel ships: an allowlist is offered once finding a missing host costs a
+// glance. That panel turns it on; nothing else changes with it.
 const ALLOWLIST_BADGE_SHOWN = false;
 
 // The modes whose badges the Security box draws, in badge order.
@@ -16719,7 +16723,7 @@ function securityKeyStep(key, index, count, mods) {
 // that is not a mode shown selects locked, the stricter side. `onChange` runs
 // after the operator picks a badge (click or key), not on `set`. `slot` is an
 // empty holder under the badges, inside the box, where a surface puts what a
-// mode needs (the allowlist editor) and shows or hides it itself.
+// mode needs (the Allowlist's view) and shows or hides it itself.
 function securityBox(initial, onChange) {
     const modes = securityModesShown();
     const values = modes.map(([v]) => v);
@@ -16785,7 +16789,7 @@ function allowlistHostCheck(raw, wildcard) {
         && labels.every((lb) => lb.length <= DNS_LABEL_MAX && DNS_LABEL_RE.test(lb));
     if (!ok) {
         return { error: `${text || "An empty entry"} is not a host name or *.domain (letters, ` +
-                        "digits, hyphens and dots only: no address, port, path or scheme)." };
+                        "digits, hyphens and dots only: no address, path or scheme)." };
     }
     if (/^[0-9]+$/.test(labels[labels.length - 1])) {
         return { error: `${text} is an address, not a host name.` };
@@ -16816,19 +16820,24 @@ function allowlistPinCheck(raw) {
     return { entry: `${host.entry}:${n}` };
 }
 
-// An editable list of entries (the allowlist editor's own hosts and pinned
-// entries, Host → Defaults' allowlist defaults): one row per entry with ✕, a
-// text field and Add. `check(raw)` gives {entry} (the form kept) or {error};
-// an entry already listed is not added twice. `detail(entry)` may give a
-// muted line for a row; `onChange` runs after an add or a removal.
-function allowlistEntryList(initial, check, placeholder, onChange, detail) {
+// One line of the Allowlist as the server checks it (rscore.allowlist_line):
+// a pinned host:port when it has a colon and no slash, else a host entry.
+function allowlistLineCheck(raw) {
+    const text = String(raw || "").trim();
+    return text.includes(":") && !text.includes("/")
+        ? allowlistPinCheck(text) : allowlistEntryCheck(text);
+}
+
+// An editable list of entries (Host → Defaults' Allowlist): one row per entry
+// with ✕, a text field and Add. `check(raw)` gives {entry} (the form kept) or {error};
+// an entry already listed is not added twice.
+function allowlistEntryList(initial, check, placeholder) {
     let entries = [];
     (initial || []).forEach((e) => { if (!entries.includes(e)) entries.push(e); });
     const rowsEl = el("div", { class: "allowlist-rows" });
     const input = el("input", { type: "text", class: "allowlist-input", autocomplete: "off",
                                 spellcheck: "false", placeholder });
     const errEl = el("div", { class: "allowlist-err" });
-    const changed = () => { if (onChange) onChange(); };
     const draw = () => {
         rowsEl.replaceChildren(...entries.map((entry) => {
             const rm = el("button", { type: "button", class: "btn-small allowlist-remove",
@@ -16836,13 +16845,9 @@ function allowlistEntryList(initial, check, placeholder, onChange, detail) {
             rm.onclick = () => {
                 entries = entries.filter((x) => x !== entry);
                 draw();
-                changed();
             };
-            const more = detail ? detail(entry) : "";
             return el("div", { class: "allowlist-row" }, [
-                el("span", { class: "allowlist-entry" }, [entry]),
-                more ? el("span", { class: "allowlist-source" }, [more]) : null,
-                rm,
+                el("span", { class: "allowlist-entry" }, [entry]), rm,
             ]);
         }));
     };
@@ -16855,7 +16860,6 @@ function allowlistEntryList(initial, check, placeholder, onChange, detail) {
         if (entries.includes(r.entry)) return;
         entries.push(r.entry);
         draw();
-        changed();
     };
     input.onkeydown = (ev) => {
         if (ev.key !== "Enter") return;
@@ -16869,117 +16873,44 @@ function allowlistEntryList(initial, check, placeholder, onChange, detail) {
     return { node, value: () => entries.slice() };
 }
 
-// The allowlist editor, under the Allowlist badge of the Security box on the
-// New Project window and the ⚙ Project tab. `data` is a broker allowlist read:
-// {contributed: [{entry, sources}], defaults, bundles: [{name, label,
-// description, hosts, on}]} and, for a project (GET /broker/project/{name}/
-// allowlist), its `own` hosts and `pins` ([{pin, addresses, resolved_at}],
-// whose last resolved addresses each row shows). Sections, in order: the
-// entries what the project carries requires (read-only), the operator-wide
-// defaults (read-only), the bundles as toggles, the project's own hosts, and
-// the pinned host:port entries behind their own toggle. `load(data)` redraws
-// the read-only sections and the bundles from a fresh read (the New Project
-// window, when the workflow's agents or pi's model change), keeping the
-// operator's choices. `value()` is what the create and the switch send;
-// `opts.onChange` runs after any choice changes.
-function allowlistEditor(data, opts) {
-    opts = opts || {};
-    const changed = () => { if (opts.onChange) opts.onChange(); };
-    const heading = (text) => el("span", { class: "allowlist-heading" }, [text]);
-    const noneLine = () => el("div", { class: "allowlist-none" }, ["None."]);
-    const contributedEl = el("div", { class: "allowlist-rows" });
-    const defaultsEl = el("div", { class: "allowlist-rows" });
-    const bundlesEl = el("div", { class: "box-opt-cards allowlist-bundles" });
-    const bundlesOn = new Set((data.bundles || []).filter((b) => b && b.on).map((b) => b.name));
-    const load = (d) => {
-        const contributed = Array.isArray(d.contributed) ? d.contributed : [];
-        contributedEl.replaceChildren(...(contributed.length ? contributed.map((c) =>
-            el("div", { class: "allowlist-row" }, [
-                el("span", { class: "allowlist-entry" }, [c.entry]),
-                el("span", { class: "allowlist-source" },
-                   [(c.sources || []).join(", ")]),
-            ])) : [noneLine()]));
-        const defaults = Array.isArray(d.defaults) ? d.defaults : [];
-        defaultsEl.replaceChildren(...(defaults.length ? defaults.map((e) =>
-            el("div", { class: "allowlist-row" }, [el("span", { class: "allowlist-entry" }, [e])]))
-            : [noneLine()]));
-        const bundles = Array.isArray(d.bundles) ? d.bundles : [];
-        // A bundle the catalog no longer names is not sent.
-        const known = new Set(bundles.map((b) => b.name));
-        Array.from(bundlesOn).forEach((n) => { if (!known.has(n)) bundlesOn.delete(n); });
-        bundlesEl.replaceChildren(...bundles.map((b) => {
-            const card = el("div", { class: "box-opt-card allowlist-bundle" +
-                                            (bundlesOn.has(b.name) ? " selected" : "") }, [
-                el("span", { class: "box-opt-name" }, [b.label || b.name]),
-                el("span", { class: "allowlist-bundle-desc" }, [b.description || ""]),
-                el("span", { class: "allowlist-bundle-hosts" }, [(b.hosts || []).join(", ")]),
-            ]);
-            card.onclick = () => {
-                if (bundlesOn.has(b.name)) bundlesOn.delete(b.name); else bundlesOn.add(b.name);
-                card.classList.toggle("selected", bundlesOn.has(b.name));
-                changed();
-            };
-            return card;
-        }));
-    };
-    load(data);
-    const own = allowlistEntryList(data.own || [], allowlistEntryCheck,
-                                   "host name or *.domain, e.g. pypi.org", changed);
-    // The pinned entries: their last resolved addresses on the ⚙ tab.
+// The Allowlist, read-only, under the Allowlist badge of the Security box on
+// the New Project window and the ⚙ Project tab. `data` is the broker's
+// allowlist read: {entries (null when the saved list is damaged), saved,
+// error, pins: [{pin, addresses, resolved_at}]}. Each line in order, a pinned
+// host:port with the addresses it resolved to last; then where it is edited.
+function allowlistView(data) {
+    const note = el("div", { class: "allowlist-note" }, ["Edit it in Host → Defaults."]);
+    if (data.error || !Array.isArray(data.entries)) {
+        return el("div", { class: "allowlist-view" }, [
+            el("div", { class: "allowlist-err" }, [data.error || "The Allowlist could not be read."]),
+            note]);
+    }
     const resolved = {};
     (data.pins || []).forEach((p) => { if (p && p.pin) resolved[p.pin] = p; });
-    const pinDetail = (pin) => {
-        const p = resolved[pin];
+    const detail = (entry) => {
+        const p = resolved[entry];
         if (!p) return "";
         return p.addresses && p.addresses.length
             ? "resolved to " + p.addresses.join(", ") : "not resolved yet";
     };
-    const pins = allowlistEntryList(Object.keys(resolved), allowlistPinCheck,
-                                    "host:port, e.g. github.com:22", changed, pinDetail);
-    let pinsOn = pins.value().length > 0;
-    const pinsBody = el("div", { class: "allowlist-pins" }, [
-        el("div", { class: "allowlist-warn" }, [
-            "A pinned entry allows anything at that host's addresses on that port, " +
-            "whatever the traffic names: it is weaker than a host entry. Use it only " +
-            "for traffic that carries no host name, such as SSH to a git host."]),
-        pins.node,
+    const rows = data.entries.map((entry) => {
+        const more = detail(entry);
+        return el("div", { class: "allowlist-row" }, [
+            el("span", { class: "allowlist-entry" }, [entry]),
+            more ? el("span", { class: "allowlist-source" }, [more]) : null,
+        ]);
+    });
+    return el("div", { class: "allowlist-view" }, [
+        el("span", { class: "allowlist-heading" },
+           [data.saved ? "The Allowlist" : "The Allowlist (its default values)"]),
+        el("div", { class: "allowlist-rows" },
+           rows.length ? rows : [el("div", { class: "allowlist-none" }, ["Empty: no host is reachable."])]),
+        note,
     ]);
-    const pinsCard = el("div", { class: "box-opt-card allowlist-pins-toggle" },
-                        [el("span", { class: "box-opt-name" }, ["Allow traffic without a host name"])]);
-    const paintPins = () => {
-        pinsCard.classList.toggle("selected", pinsOn);
-        pinsBody.style.display = pinsOn ? "" : "none";
-    };
-    pinsCard.onclick = () => { pinsOn = !pinsOn; paintPins(); changed(); };
-    paintPins();
-    const node = el("div", { class: "allowlist-editor" }, [
-        el("div", { class: "allowlist-section" }, [
-            heading("Required by what the project carries"), contributedEl]),
-        el("div", { class: "allowlist-section" }, [
-            heading("Operator-wide defaults"), defaultsEl,
-            el("div", { class: "allowlist-note" }, ["Set in Host → Defaults."])]),
-        el("div", { class: "allowlist-section" }, [heading("Bundles"), bundlesEl]),
-        el("div", { class: "allowlist-section" }, [
-            heading("This project's hosts"), own.node,
-            el("div", { class: "allowlist-note" }, [
-                "An allowed host is allowed whole: github.com allows every repository on GitHub."])]),
-        el("div", { class: "allowlist-section" }, [
-            heading("Hostless traffic"),
-            el("div", { class: "box-opt-cards" }, [pinsCard]), pinsBody]),
-    ]);
-    return {
-        node,
-        load,
-        value: () => ({
-            allowlist: own.value(),
-            allowlist_bundles: Array.from(bundlesOn),
-            allowlist_pins: pinsOn ? pins.value() : [],
-        }),
-    };
 }
 
 // One broker allowlist read, {res, b} (b null: the fetch itself failed), and
-// the line to show in place of the editor when it did not answer a result:
+// the line to show in place of the Allowlist when it did not answer a result:
 // the relay's own statuses (401/403/503) apart from the broker's refusal.
 async function readAllowlist(url) {
     let res = null, b = null;
@@ -17669,7 +17600,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // dev, sandbox-dind and docker workflows; the configured default on research).
     // Locked still allows 80/443/DNS — pip/apt/LLM work; gitea rides the
     // project bridge directly and is egress-mode-independent.
-    // Picking Allowlist opens its editor under the badges (createAllowlist
+    // Picking Allowlist shows the Allowlist under the badges (createAllowlist
     // below; the badge shows only while ALLOWLIST_BADGE_SHOWN).
     const security = securityBox(createEgressDefault(manifest),
                                  (mode) => createAllowlist.modeChanged(mode));
@@ -18197,54 +18128,30 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (c.name === "claude" && claudeHeld()) return;
             c.cb.checked = !c.cb.checked;
             syncAgents();
-            createAllowlist.reload();
         };
     });
-    // The allowlist editor of this window, in the Security box's slot while
-    // Allowlist is picked: read from GET /broker/allowlist-form with the
-    // window's workflow, the agents ticked (a workflow with no agent choice
-    // sends none: its preset) and pi's model while pi is ticked, and read again
-    // when those change (a click, or pi's model field when it is left). Only
-    // the newest read is drawn; the editor keeps the operator's choices across
-    // reads. `value()` is null until a read has drawn the editor.
+    // The Allowlist, read-only, in the Security box's slot while Allowlist is
+    // picked: read once from GET /broker/allowlist at the first pick (again
+    // at a later pick only when that read did not answer a result). A create
+    // sends the mode alone, so nothing waits for this read.
     const createAllowlist = (() => {
-        let editor = null;
-        let seq = 0;
+        let read = null;
         const holder = el("div", { class: "allowlist-holder" });
         security.slot.appendChild(holder);
-        const query = () => {
-            const q = [`workflow=${encodeURIComponent(workflow)}`];
-            if (!claudeOnlyWorkflow) {
-                q.push("agents=" + encodeURIComponent(
-                    agentChecks.filter((c) => c.cb.checked).map((c) => c.name).join(",")));
-            }
-            const m = piModelI.value.trim();
-            if (agentOn("pi") && PI_MODEL_PATTERN.test(m)) q.push(`pi_model=${encodeURIComponent(m)}`);
-            return q.join("&");
-        };
-        const reload = async () => {
-            if (security.value() !== "allowlist") return;
-            const mine = ++seq;
-            if (!editor) holder.replaceChildren(el("div", { class: "allowlist-none" }, ["Loading…"]));
-            const read = await readAllowlist("/broker/allowlist-form?" + query());
-            if (mine !== seq) return;
-            const why = allowlistReadError(read);
-            if (why) {
-                editor = null;
-                holder.replaceChildren(el("div", { class: "allowlist-err" }, [why]));
-                return;
-            }
-            if (editor) { editor.load(read.b.result); return; }
-            editor = allowlistEditor(read.b.result);
-            holder.replaceChildren(editor.node);
+        const load = async () => {
+            holder.replaceChildren(el("div", { class: "allowlist-none" }, ["Loading…"]));
+            const got = await readAllowlist("/broker/allowlist");
+            const why = allowlistReadError(got);
+            holder.replaceChildren(why ? el("div", { class: "allowlist-err" }, [why])
+                                       : allowlistView(got.b.result));
+            if (why) read = null;
         };
         const modeChanged = (mode) => {
             security.slot.style.display = mode === "allowlist" ? "" : "none";
-            if (mode === "allowlist") reload();
+            if (mode === "allowlist" && !read) read = load();
         };
-        return { reload, modeChanged, value: () => (editor ? editor.value() : null) };
+        return { modeChanged };
     })();
-    piModelI.addEventListener("change", () => createAllowlist.reload());
     // The badges and their hint sit beside the project name (agentsField
     // below); this folded box keeps only the agents' settings: the project's
     // two blocks where its workflow takes them, then one tab per agent that is
@@ -18653,12 +18560,6 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (isLab && !agentChecks.some((c) => c.cb.checked)) {
                 return "A lab project is its research agent: tick Claude or pi.";
             }
-            // An allowlist create sends the editor's lists, so they must have
-            // been read (the editor sits in the folded Settings box).
-            if (security.value() === "allowlist" && !createAllowlist.value()) {
-                return inSettings("The allowlist has not been read yet: wait for it " +
-                                  "under Security, or pick another egress.");
-            }
             // Mirror rscore.PI_MODEL_RE: pi's model id is written provider/model.
             // pi's fields sit in the folded Agent settings box.
             if (agentOn("pi") && piModelI.value.trim()
@@ -18746,9 +18647,6 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     // guarantees it is non-empty.
                     agents: agentChecks.filter((c) => c.cb.checked).map((c) => c.name),
                 };
-                // The allowlist's own hosts, bundles and pinned entries, only
-                // with egress allowlist (DEV_PROJECT_WEBUI_FIELDS carries them).
-                if (security.value() === "allowlist") Object.assign(payload, createAllowlist.value());
                 const pat = devPatI.value.trim();
                 if (pat) payload.pat = pat;
                 // RS's status bar: sent while an agent is on (its card shows).
@@ -18794,9 +18692,6 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 // servers when any is ticked
                 ...limitsAndMcpsPayload(),
             };
-            // The allowlist's own hosts, bundles and pinned entries, only with
-            // egress allowlist (CREATE_WEBUI_FIELDS carries them).
-            if (security.value() === "allowlist") Object.assign(payload, createAllowlist.value());
             // The researcher workflow's switches: only those that differ from
             // the defaults (a create left on them writes no switches, as one
             // made before the box; from_kwargs refuses them on any other
@@ -24340,45 +24235,27 @@ async function offlineLibraryPut(project, kind, blob) {
 // record), the New Project window's Security box, and Change while the choice
 // differs from the known mode (either choice while it is unknown). The box
 // starts on open, the first badge, until the read selects the known mode.
-// With the Allowlist badge shown, the row also reads the project's allowlist
-// (GET /broker/project/{name}/allowlist, running or stopped) and, while
-// Allowlist is picked, shows its editor on the saved layers under the badges;
-// Change is then enabled once that read landed and the mode or the lists
-// differ from what is saved, and sends the editor's lists with the switch.
+// With the Allowlist badge shown, the row also reads the Allowlist
+// (GET /broker/allowlist) and shows it, read-only, under the badges while
+// Allowlist is picked; the switch sends the mode alone.
 function projectEgressRow(name, agentsRead) {
     let current = null;
     let loaded = false;
-    let editor = null;
-    let saved = "";
     const metaEl = el("span", { class: "config-box-meta" }, ["…"]);
     const btn = el("button", { class: "btn btn-secondary" }, ["Change"]);
     const paint = () => {
-        const mode = security.value();
-        security.slot.style.display = mode === "allowlist" ? "" : "none";
-        if (mode === "allowlist") {
-            btn.disabled = !loaded || !editor
-                || (current === "allowlist" && JSON.stringify(editor.value()) === saved);
-            return;
-        }
-        btn.disabled = !loaded || (current !== null && mode === current);
+        security.slot.style.display = security.value() === "allowlist" ? "" : "none";
+        btn.disabled = !loaded || (current !== null && security.value() === current);
     };
     const security = securityBox(SECURITY_MODES[0][0], paint);
     paint();
-    btn.onclick = () => mgmtEgressSwitch(name, security.value(),
-                                         security.value() === "allowlist" && editor
-                                             ? editor.value() : null);
+    btn.onclick = () => mgmtEgressSwitch(name, security.value());
     if (ALLOWLIST_BADGE_SHOWN) {
         security.slot.appendChild(el("div", { class: "allowlist-none" }, ["Loading…"]));
-        readAllowlist(`/broker/project/${encodeURIComponent(name)}/allowlist`).then((read) => {
+        readAllowlist("/broker/allowlist").then((read) => {
             const why = allowlistReadError(read);
-            if (why) {
-                security.slot.replaceChildren(el("div", { class: "allowlist-err" }, [why]));
-                return;
-            }
-            editor = allowlistEditor(read.b.result, { onChange: paint });
-            saved = JSON.stringify(editor.value());
-            security.slot.replaceChildren(editor.node);
-            paint();
+            security.slot.replaceChildren(why ? el("div", { class: "allowlist-err" }, [why])
+                                              : allowlistView(read.b.result));
         });
     }
     agentsRead.then(({ res, b }) => {
@@ -25632,23 +25509,22 @@ function mgmtStatusBarToggle(name, on) {
 
 // The project's egress switch (the ⚙ Project tab): live on RS's router, running
 // or stopped, nothing restarts; locking or the allowlist cuts the connections
-// open now. `lists` (allowlist only) is the editor's value: the project's own
-// hosts, bundles and pinned entries, sent with the mode.
-function mgmtEgressSwitch(name, mode, lists) {
+// open now. The request carries the mode alone: the allowlist is the
+// installation's one Allowlist.
+function mgmtEgressSwitch(name, mode) {
     const lock = mode === "locked";
     const allow = mode === "allowlist";
     mgmtConfirmThenTail(boxOpView(), {
-        title: allow ? `Limit the egress of ${name} to its allowlist`
+        title: allow ? `Limit the egress of ${name} to the Allowlist`
             : lock ? `Lock the egress of ${name}` : `Open the egress of ${name}`,
-        tailTitle: allow ? `Limiting the egress of ${name} to its allowlist`
+        tailTitle: allow ? `Limiting the egress of ${name} to the Allowlist`
             : `${lock ? "Locking" : "Opening"} the egress of ${name}`,
         verb: "update",
         project: name,
         confirmLabel: allow ? "Apply" : lock ? "Lock" : "Open",
         body: [el("p", {}, [allow
-            ? `"${name}" will reach only the hosts on its allowlist (what it carries needs, ` +
-              "the operator-wide defaults, its bundles and its own hosts) and its pinned " +
-              "entries. It takes effect now and nothing restarts. Connections open now are " +
+            ? `"${name}" will reach only the hosts of the Allowlist (Host → Defaults). ` +
+              "It takes effect now and nothing restarts. Connections open now are " +
               "cut: web traffic to a listed host reconnects by itself, anything else stops."
             : lock
             ? `"${name}" will reach only web traffic (ports 80 and 443), name lookups and ` +
@@ -25660,7 +25536,7 @@ function mgmtEgressSwitch(name, mode, lists) {
               "It takes effect now and nothing restarts; its boxes follow."])],
         request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(allow ? { egress: mode, ...(lists || {}) } : { egress: mode }),
+            body: JSON.stringify({ egress: mode }),
         }),
         onDone: async (ok) => {
             if (!ok) return;

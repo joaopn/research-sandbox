@@ -2145,12 +2145,11 @@ html.mobile .box-collapse-head { padding: 8px 0; }
 .security-card-desc { font-size: 12px; color: var(--fg-muted); }
 /* In the ⚙ Project tab's Egress row the box takes its own line. */
 .project-config-box .config-box-row > .security-box { flex-basis: 100%; margin-bottom: 0; }
-/* The allowlist editor, under the Security box's badges (and its entry list,
-   shared with Host → Defaults). Self-scoped classes only: its text field is
-   an .allowlist-input, never a bare input, so a .field around it changes
-   nothing (the .field bleed), and every caption is a <span>. */
+/* The Allowlist's read-only view under the Security box's badges, and its
+   editable list in Host → Defaults. Self-scoped classes only: the list's text
+   field is an .allowlist-input, never a bare input, so a .field around it
+   changes nothing (the .field bleed), and every caption is a <span>. */
 .security-slot { margin-top: 10px; }
-.allowlist-section { margin-top: 10px; }
 .allowlist-heading {
     display: block;
     font-size: 12px;
@@ -2163,7 +2162,6 @@ html.mobile .box-collapse-head { padding: 8px 0; }
 .allowlist-none,
 .allowlist-note { color: var(--fg-muted); font-size: 12px; }
 .allowlist-note { margin-top: 4px; }
-.allowlist-warn { color: var(--warn-fg); font-size: 12px; margin: 6px 0; }
 .allowlist-err { color: var(--error-fg); font-size: 12px; }
 .allowlist-add { display: flex; gap: 6px; margin-top: 4px; }
 .allowlist-list .allowlist-input {
@@ -2179,10 +2177,7 @@ html.mobile .box-collapse-head { padding: 8px 0; }
     font-size: 13px;
 }
 .allowlist-list .allowlist-input:focus { outline: none; border-color: var(--bg-input-focus-border); }
-.allowlist-bundle { flex: 1 1 200px; display: flex; flex-direction: column; gap: 2px; }
-.allowlist-bundle-desc { font-size: 12px; color: var(--fg-muted); }
-.allowlist-bundle-hosts { font-size: 11px; color: var(--fg-muted); overflow-wrap: anywhere; }
-/* Host → Defaults: the allowlist defaults' list takes its own line in the row,
+/* Host → Defaults: the Allowlist's list takes its own line in the row,
    and so does each line of what a save did to the allowlist projects. */
 .mgmt-settings-row > .mgmt-settings-hosts,
 .mgmt-settings-row > .mgmt-settings-push { flex-basis: 100%; }
