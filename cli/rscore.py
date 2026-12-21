@@ -11850,6 +11850,8 @@ _AGENT_INSTALL = {
             # every deploy. APPENDED: an archived pin reads files[0].
             {"path": f"local/share/pi-agent/{_PI_SUBAGENTS_DIR}/package.json", "content": None},  # → _pi_subagents_wrapper
             {"path": f"local/share/pi-agent/{_PI_SETTINGS_HEAL}", "content": None},  # → _pi_settings_heal_source
+            # The question picker, loaded by the rules extension from beside it.
+            {"path": "local/share/pi-agent/rs/rs-ask.ts", "content": None},  # → _rs_ask_source
         ],
         "built_check": [
             "share/pi-agent/pi/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
@@ -12087,12 +12089,26 @@ def _rs_rules_source(pins: dict) -> str:
     return text
 
 
+# The question picker the rules extension loads from beside itself. It has no
+# version of its own: a change to it moves RS_PI_RULES_VERSION.
+_RS_ASK_SRC = SCRIPT_DIR / "container" / "pi" / "rs-ask.ts"
+
+
+def _rs_ask_source(pins: dict) -> str:
+    """The question picker's source, copied into the dist verbatim."""
+    try:
+        return _RS_ASK_SRC.read_text()
+    except OSError as e:
+        die(f"the pi question picker is missing: {_RS_ASK_SRC} ({e})")
+
+
 # Bound by PATH, not list position: a row added or dropped must not shift a
 # callable onto the wrong file (and an unknown path is a KeyError at import).
 _PI_FILE_CONTENT = {"pi/settings.json": _pi_settings_json,
                     "local/share/pi-agent/rs/rs-rules.ts": _rs_rules_source,
                     f"local/share/pi-agent/{_PI_SUBAGENTS_DIR}/package.json": _pi_subagents_wrapper,
-                    f"local/share/pi-agent/{_PI_SETTINGS_HEAL}": _pi_settings_heal_source}
+                    f"local/share/pi-agent/{_PI_SETTINGS_HEAL}": _pi_settings_heal_source,
+                    "local/share/pi-agent/rs/rs-ask.ts": _rs_ask_source}
 for _f in _AGENT_INSTALL["pi"]["files"]:
     _f["content"] = _PI_FILE_CONTENT[_f["path"]]
 del _f   # a module global would ride `from rscore import *`

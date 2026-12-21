@@ -1,4 +1,4 @@
-// rs-rules v0.13.0
+// rs-rules v0.14.0
 //
 // Claude Code's rules capability for pi, one-to-one, as an RS-owned extension.
 // Shipped inside the pi dist (share/pi-agent/rs/rs-rules.ts) and named from the
@@ -89,6 +89,12 @@
 // service through the poster program instead (whether the analyst recorded
 // anything); a record that cannot be read checks nothing and says so once.
 //
+// And Claude Code's question picker, the tool `ask_user_question`, from the file
+// beside this one (ASK_USER_EXTENSION): registered at session start, only while
+// RS's installer has laid the file ASK_USER_MARKER here, and only in the terminal
+// session the user talks to; a subagent, print mode and RPC mode never get it.
+// The file missing or broken warns, and everything else here goes on.
+//
 // Every handler is wrapped: a failure warns and returns nothing (a thrown
 // tool_call handler would BLOCK the tool — the catch is load-bearing). The
 // block on handmade subagents alone refuses the launch when it fails.
@@ -101,7 +107,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const RS_RULES_VERSION = "0.13.0";
+export const RS_RULES_VERSION = "0.14.0";
 
 // The system-prompt SECTION the launch rules ride in (pi wraps it as
 // `<project_rules>…</project_rules>`). A section, never a returned
@@ -138,6 +144,10 @@ export const RESUME_HINT = ' To continue an existing run, use action: "resume" w
 export const CHILD_EXTENSION_ID = "rs-rules";
 export const SUBAGENTS_WRAPPER = path.join("pi-subagents", "package.json");
 export const SUBAGENTS_API = path.join("node_modules", "pi-subagents", "bundle", "required-child-extensions.js");
+// The question picker (see the header): its file, and the file RS's installer lays
+// while the project has it. Both beside this one.
+export const ASK_USER_EXTENSION = "rs-ask.ts";
+export const ASK_USER_MARKER = "ask-user";
 // Set on the process by an instance that has a UI, to a function showing a
 // warning on that UI. A foreground subagent runs inside its parent's process
 // without a UI, and its stderr is the parent's screen: when this is set, an
@@ -1642,6 +1652,17 @@ export default function rsRules(pi: ExtensionAPI) {
     registration = mod.registerRequiredChildExtensions({ sessionId, extensions: [{ id: CHILD_EXTENSION_ID, path: self }] });
   };
 
+  // Each session (/new, resume, reload) starts a new instance of this extension
+  // with no tools of its own, so this registers once per session.
+  const registerAskUser = async (ctx: ExtensionContext) => {
+    const self = selfPath();
+    if (!self || (ctx as any).mode !== "tui") return;
+    const dir = path.dirname(self);
+    if (!isFile(path.join(dir, ASK_USER_MARKER))) return;
+    const mod = await import(path.join(dir, ASK_USER_EXTENSION));
+    mod.default(pi);
+  };
+
   const rediscover = (ctx: ExtensionContext) => {
     const r = findProjectRoot(ctx.cwd, home);
     discoveryRoot = realpathOrNull(r) ?? r;
@@ -1774,6 +1795,7 @@ export default function rsRules(pi: ExtensionAPI) {
     // the await below, so the built-in MCP's own session_start finds them.
     guarded("mcp", () => syncAncestorMcp(ctx));
     await guardedAsync("subagent registration", () => registerForChildren(ctx));
+    await guardedAsync("question picker", () => registerAskUser(ctx));
   });
 
   // pi emits this on the old instance before session_start on the new one
