@@ -8,7 +8,9 @@
 # bridge at the next start. Prints one line per record and, for a bridge whose
 # applied resolver list differs from the new one, `changed SUBNET OLD->NEW`
 # (the host counts those: running projects keep their previous resolvers
-# until recreated). Per-MCP records are not touched.
+# until recreated). An allowlist record is re-applied with its stored list (its
+# filter then looks names up through the new resolvers, at once). Per-MCP
+# records and the stored lists themselves are not touched.
 set -e
 
 RESOLVERS="${1:-}"
@@ -23,7 +25,7 @@ fi
 for rulefile in "$RULES_DIR"/*; do
     [ -f "$rulefile" ] || continue
     case "$(basename "$rulefile")" in
-        mcp-*|*.tmp) continue ;;
+        mcp-*|*.tmp|*"$ALLOWLIST_SUFFIX") continue ;;
     esac
     SUBNET=$(awk '{print $1}' "$rulefile")
     MODE=$(awk '{print $2}' "$rulefile")

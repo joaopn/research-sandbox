@@ -3,7 +3,9 @@
 # Removes every per-MCP allow the router holds for a source subnet, with its
 # record, and then every other FORWARD rule still keyed on that source (a rule
 # whose record was lost, e.g. a kill between mcp-allow.sh's insert and its
-# record write; any leftover egress rule).
+# record write; any leftover egress rule), every nat PREROUTING and INPUT rule
+# keyed on it (an allowlist range's redirects to the filter and its accepts
+# there), and the range's stored allowlist, which the filter then forgets.
 #
 # The HOST runs this over stdin (`docker exec -i rs-router sh -s -- <subnet>`,
 # purge_router_range in cli/rscore.py): the bytes of the installed RS run
@@ -44,17 +46,35 @@ done
 # never streamed into a loop that deletes (no pipe, no subshell: a failing
 # delete exits the script non-zero under set -e). Word-split on purpose: RS
 # rules carry no quoted arguments; set -f keeps the split from globbing.
-rules="$(iptables -S FORWARD)"
-set -f
-while IFS= read -r line; do
-    case "$line" in
-        "-A FORWARD -s $SUBNET "*)
-            iptables -D ${line#-A }
-            ;;
-    esac
-done <<EOF
+# One pass per table and chain a rule of the range can sit in.
+for spec in "filter FORWARD" "nat PREROUTING" "filter INPUT"; do
+    table="${spec% *}"
+    chain="${spec#* }"
+    rules="$(iptables -t "$table" -S "$chain")"
+    set -f
+    while IFS= read -r line; do
+        case "$line" in
+            "-A $chain -s $SUBNET "*)
+                iptables -t "$table" -D ${line#-A }
+                ;;
+        esac
+    done <<EOF
 $rules
 EOF
-set +f
+    set +f
+done
+
+# The range's stored allowlist (rules-lib.sh allowfile_for: the record's name
+# plus .allowlist), so a range handed to the next project carries no list.
+# The filter is reloaded without it when this router has one (an older image
+# has no filter, and no list either).
+ALLOWFILE="/etc/sandbox/rules/$(echo "$SUBNET" | tr '/' '_').allowlist"
+if [ -f "$ALLOWFILE" ]; then
+    rm -f "$ALLOWFILE"
+    if [ -x /scripts/filter-reload.sh ]; then
+        /scripts/filter-reload.sh </dev/null \
+            || echo "WARNING: the filter could not drop $SUBNET's list" >&2
+    fi
+fi
 
 echo "Purged $SUBNET"

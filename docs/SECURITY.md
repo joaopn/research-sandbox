@@ -99,9 +99,11 @@ Each project sits inside multiple boundaries that must all be crossed for a work
   - In every mode: drop private destinations (RFC1918 and link-local: the host's LAN, other docker bridges) and 100.64.0.0/10, the shared range Tailscale uses (the operator's tailnet). A project's network has no other way out, so this holds for all of a project's traffic.
   - `--egress open`: allow everything else.
   - `--egress locked`: allow only TCP/80, TCP/443, and UDP/TCP 53 to the resolvers configured in `SANDBOX_DNS`; no ICMP (errors still arrive as related traffic; echo does not).
+  - `allowlist`: forward nothing. The range's TCP/443, TCP/80 and UDP/TCP 53, whatever address they are aimed at, are redirected (nat PREROUTING) to a filter and a resolver that run inside the router: nginx reads the TLS server name or the HTTP Host header without decrypting anything and, for a name on the project's list, connects to that name itself; CoreDNS answers listed names only, through `SANDBOX_DNS`, and "no such name" for everything else. Everything else from the range is dropped, UDP/443 included.
   - In every mode: drop a packet whose source address does not belong to the network it arrived on (strict reverse-path checking), so a project cannot borrow another project's range and leave under that project's rules.
   - A project's range gets no per-MCP rule: MCP servers are reached through the shared gateway. Per-destination ACCEPT rules exist only on the ranges of the servers RS runs and of the search service's VPN exits.
-- Rules are persisted under `/etc/sandbox/rules/` in the router so they survive a router restart.
+- The filter's and the resolver's ports (15443, 15080, 15053) accept only redirected traffic from an allowlist range and drop everyone else, on every router address, so another project cannot reach them. The filter's own outgoing connections to private and tailnet addresses are refused, so a listed name that resolves to one leads nowhere. A filter or resolver that is down leaves the allowlist projects refused at once, never forwarded.
+- Rules are persisted under `/etc/sandbox/rules/` in the router so they survive a router restart; an allowlist range's list is stored beside its record and replayed with it. Removing a range's rules (destroy, and the purge before a range is reused) also removes its nat and INPUT rules and its list.
 
 ### 4. mcp-proxy (research legacy only)
 
@@ -165,16 +167,19 @@ Earlier versions of this page asked for two host firewall rules (a `DOCKER-USER`
 
 ## ◾ Egress modes
 
-Set per-project at `project create` (or in the create form). It can be changed later from the project's ⚙ window (Project tab, Egress), and the change takes effect at once. The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
+Open or Locked is set per-project at `project create` (or in the create form). The mode can be changed later from the project's ⚙ window (Project tab, Egress) or with `project update --egress`, and the change takes effect at once; the allowlist is set only that way, after create, with its list of hosts. The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
 
 | Mode | What's allowed |
 |---|---|
 | `open` | All TCP/UDP/ICMP outbound except private (RFC1918 and link-local) and tailnet (100.64.0.0/10) destinations |
 | `locked` | TCP/80, TCP/443, and UDP/TCP 53 to the configured resolvers (`SANDBOX_DNS`) only; no ICMP |
+| `allowlist` | TCP/443 and TCP/80 to the hosts on the project's list only, through the router's filter (by the name the client asks for, never the address); name lookups answered by the router for listed names only; nothing else |
 
 A project's network has no other way out, so this is all of its traffic.
 
-The egress mode is set at `rs-router` and applies to *all* traffic from the project's subnet, including the supervisor's own outbound (e.g. for Claude Code's own API calls — those need 443 in either mode) and worker traffic.
+The egress mode is set at `rs-router` and applies to *all* traffic from the project's subnet, including the supervisor's own outbound (e.g. for Claude Code's own API calls — those need 443 in every mode, and `api.anthropic.com` on the list under the allowlist) and worker traffic.
+
+The allowlist's residuals: a host name allows its whole site (`github.com` allows every repository on GitHub); a site behind a shared CDN that serves other sites under a listed name (domain fronting) is reachable through that name; traffic that carries no host name (SSH, a bare-address https request) cannot be allowed at all yet. The project's list is kept on the host in `~/.research-sandbox/egress/`, outside the project.
 
 ## ◾ Inner-bridge guard (always on)
 

@@ -122,6 +122,9 @@ class Substrate(str, enum.Enum):
 class Egress(str, enum.Enum):
     OPEN = "open"
     LOCKED = "locked"
+    # Only the listed hosts, through the filter on RS's router. Never at
+    # create (the list is set after): CreateRequest refuses it.
+    ALLOWLIST = "allowlist"
 
 
 class DindMode(str, enum.Enum):
@@ -1629,6 +1632,8 @@ class CreateRequest:
         ssh_port = kw.get("ssh_port")
         if ssh_port is not None and not isinstance(ssh_port, int):
             raise ValidationError("ssh_port must be an integer")
+        # First, so an allowlist ask is told what to do before any floor below.
+        egress = _create_egress_arg(kw.get("egress"))
         # Resolve the workflow → (manifest, type, substrate) here, the single
         # validation choke point, so create() consumes the same fields as before.
         workflow_id = kw.get("workflow") or DEFAULT_WORKFLOW
@@ -2017,8 +2022,7 @@ class CreateRequest:
             workflow=workflow_id,
             type=project_type,
             substrate=substrate,
-            egress=_as_enum(Egress, kw.get("egress"),
-                            field_name="--egress", default=None),
+            egress=egress,
             dind=_as_enum(DindMode, kw.get("dind"),
                           field_name="--dind", default=None),
             profile=kw.get("profile") or "python",
@@ -3058,10 +3062,14 @@ class UpdateRequest:
     # Written live into a running project's Claude, owed to the next start of
     # a stopped one.
     block_account_links: bool | None = None
-    # The project's egress ("open" or "locked"): None = unchanged. Applied
-    # live on RS's router, on a running or a stopped project, on its own;
-    # switching to locked also cuts the connections the project has open.
+    # The project's egress ("open", "locked" or "allowlist"): None =
+    # unchanged. Applied live on RS's router, on a running or a stopped
+    # project, on its own; switching to locked or allowlist also cuts the
+    # connections the project has open.
     egress: str | None = None
+    # The allowlist's entries (validated, lower-case, duplicates collapsed),
+    # only together with egress="allowlist": None = keep the saved list.
+    allowlist: tuple[str, ...] | None = None
     # The two blocks of a dev, researcher, companion or lab project
     # (AGENT_LIMIT_FIELDS): None = unchanged. Changed on their own: written
     # into the record and applied to a running project's agents at once.
@@ -3251,6 +3259,12 @@ class UpdateRequest:
         both = [r for r in reset if given.get(r)]
         if both:
             raise ValidationError(f"{', '.join(both)} cannot be both set and reset in one change")
+        egress = _egress_arg(kw.get("egress"))
+        allowlist = (None if kw.get("allowlist") is None
+                     else allowlist_entries(kw.get("allowlist")))
+        if allowlist is not None and egress != Egress.ALLOWLIST.value:
+            raise ValidationError("a list of allowed hosts goes only with the allowlist "
+                                  "egress")
         return cls(
             name=_require_name(kw.get("name")),
             rebuild=bool(kw.get("rebuild", False)),
@@ -3262,7 +3276,8 @@ class UpdateRequest:
             reset=tuple(reset),
             status_bar=_status_bar_arg(kw.get("status_bar")),
             block_account_links=_account_links_arg(kw.get("block_account_links")),
-            egress=_egress_arg(kw.get("egress")),
+            egress=egress,
+            allowlist=allowlist,
             **_agent_limit_args(kw),
             **_research_switch_args(kw, None),
             **harness,
@@ -3280,10 +3295,81 @@ def _status_bar_arg(v: Any, default: "bool | None" = None) -> "bool | None":
 
 
 def _egress_arg(v: Any) -> "str | None":
-    """The egress switch from an update request: "open", "locked", or None
-    when absent."""
+    """The egress switch from an update request: "open", "locked",
+    "allowlist", or None when absent."""
     e = _as_enum(Egress, v, field_name="egress", default=None)
     return None if e is None else e.value
+
+
+# What `project create` accepts for its egress: the allowlist is set after
+# create (its list goes with the switch), so it is refused there.
+CREATE_EGRESS_MODES = (Egress.OPEN, Egress.LOCKED)
+EGRESS_ALLOWLIST_AT_CREATE = (
+    "a project cannot be created with the allowlist egress: create it Open or "
+    "Locked, then switch it to the allowlist together with its list of hosts")
+
+
+def _create_egress_arg(v: Any) -> "Egress | None":
+    """The egress of a create request: open, locked, or None (the workflow's
+    default, resolved at run time). The allowlist is refused in plain words."""
+    if v is None:
+        return None
+    value = v.value if isinstance(v, Egress) else v
+    if value == Egress.ALLOWLIST.value:
+        raise ValidationError(EGRESS_ALLOWLIST_AT_CREATE)
+    allowed = [m.value for m in CREATE_EGRESS_MODES]
+    if value not in allowed:
+        raise ValidationError(f"invalid --egress value: {value!r} (expected "
+                              f"{', '.join(allowed)})")
+    return Egress(value)
+
+
+# An allowlist entry: an exact DNS host name, or `*.` and one for every
+# subdomain of it (never the domain itself). Letters, digits and hyphens in
+# labels of 1 to 63 characters, the whole name at most 253: DNS's own limits
+# (RFC 1035, RFC 1123), the ones the router checks again (router/scripts/rules-lib.sh
+# valid_allowlist). Lower-case on save, since names match case-insensitively.
+DNS_LABEL_MAX = 63
+DNS_NAME_MAX = 253
+# A host name's label (RFC 1123): letters, digits and hyphens, never a hyphen
+# at either end.
+_DNS_LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
+
+
+def allowlist_entry(raw: Any) -> str:
+    """One allowlist entry, lower-cased and checked; a ValidationError naming
+    it otherwise. No address, port, path or scheme: the filter sees host
+    names only."""
+    if not isinstance(raw, str):
+        raise ValidationError("an allowed host must be a host name")
+    entry = raw.strip().lower()
+    name = entry[2:] if entry.startswith("*.") else entry
+    labels = name.split(".")
+    ok = (bool(name) and len(name) <= DNS_NAME_MAX
+          and all(_DNS_LABEL_RE.fullmatch(lb) and len(lb) <= DNS_LABEL_MAX
+                  for lb in labels))
+    if not ok:
+        raise ValidationError(
+            f"{raw.strip()!r} is not a host name or *.domain (letters, digits, "
+            f"hyphens and dots only: no address, port, path or scheme)")
+    # A name whose last label is all digits is an address, never a host
+    # name (no top-level domain is numeric).
+    if labels[-1].isdigit():
+        raise ValidationError(f"{raw.strip()!r} is an address, not a host name")
+    return entry
+
+
+def allowlist_entries(raw: Any) -> "tuple[str, ...]":
+    """The allowlist of a request: a list of entries (or one comma-separated
+    string), each checked (allowlist_entry), duplicates collapsed in their
+    first order. An empty list is allowed: the project then reaches no host."""
+    if isinstance(raw, str):
+        items = [p for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        raise ValidationError("the allowed hosts must be a list of host names")
+    return tuple(dict.fromkeys(allowlist_entry(i) for i in items))
 
 
 def _account_links_arg(v: Any, default: "bool | None" = None) -> "bool | None":
@@ -3397,8 +3483,8 @@ class UpdateResult:
     # container's row as it now reads (_account_links_view); None when the
     # update did not touch it.
     account_links: "dict | None" = None
-    # An egress switch: the mode now applied on the router ("open" or
-    # "locked"); None when the update did not touch it.
+    # An egress switch: the mode now applied on the router ("open",
+    # "locked" or "allowlist"); None when the update did not touch it.
     egress: "str | None" = None
 
 
@@ -6775,6 +6861,11 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
         if not purged:
             print(f"warning: {DESTROY_ROUTER_WARNING}", file=sys.stderr)
             progress.step("warning", DESTROY_ROUTER_WARNING)
+    # Its saved allowlist on the host, by its own name.
+    not_removed = remove_saved_allowlist(project)
+    if not_removed:
+        print(f"warning: {not_removed}", file=sys.stderr)
+        progress.step("warning", not_removed)
 
     # The milestone is emitted in both arms: the webui's destroy checklist
     # pre-lists it, so skipping it would leave a stuck pending row.
@@ -8249,7 +8340,7 @@ def run_quiet(cmd: list[str]) -> bool:
 
 DEFAULT_SANDBOX_DNS = "9.9.9.9,149.112.112.112"
 # The address ranges a resolver may NOT sit in: the ranges the router drops for
-# every project in both egress modes (router/scripts/rules-lib.sh
+# every project in every egress mode (router/scripts/rules-lib.sh
 # PRIVATE_RANGES: the private ones and 100.64.0.0/10, which Tailscale uses)
 # plus loopback. A resolver there is unreachable from every project by
 # construction, so it is refused with its reason instead of failing every
@@ -9874,14 +9965,23 @@ def _wait_router_ready() -> bool:
         time.sleep(ROUTER_READY_POLL_S)
 
 
-def apply_firewall_rules(network: str, mode: str, resolvers: "list[str] | None" = None) -> None:
+def apply_firewall_rules(network: str, mode: str, resolvers: "list[str] | None" = None,
+                         *, allowlist: "Sequence[str] | None" = None) -> None:
     """Apply a bridge's egress rules on the router. `resolvers` defaults to the
     configured `SANDBOX_DNS` — resolved here, inside, so the two callers (and
-    their archived pins) stay two-positional."""
+    their archived pins) stay two-positional. The allowlist mode needs its
+    entries (`allowlist`, already checked): they are stored on the router
+    beside the range's record first, and the apply reads them there."""
     if resolvers is None:
         resolvers = load_config().sandbox_dns
+    if mode == Egress.ALLOWLIST.value and allowlist is None:
+        raise ValueError("the allowlist mode is applied with its entries")
     subnet = get_network_subnet(network)
     _wait_router_ready()
+    if mode == Egress.ALLOWLIST.value:
+        run_check(["docker", "exec", "-i", ROUTER_CONTAINER,
+                   "/scripts/allowlist-set.sh", subnet],
+                  input="".join(f"{e}\n" for e in allowlist))
     run_check([
         "docker", "exec", ROUTER_CONTAINER,
         "/scripts/apply-rules.sh", subnet, mode, ",".join(resolvers),
@@ -9945,6 +10045,64 @@ def reapply_firewall_rules(resolvers: "list[str]") -> list[str]:
         # the router's own per-record warnings (a legacy record, a failed apply)
         print(r.stderr.strip(), file=sys.stderr)
     return [ln for ln in (r.stdout or "").splitlines() if ln.startswith("changed ")]
+
+
+# A project's allowlist on the host: one file per project, one entry per line,
+# in the operator's home and never in the project's workspace (the project
+# must not be able to edit its own list). It is the list's source of truth: a
+# switch to the allowlist pushes it to the router (which keeps a copy beside
+# the range's record for its replays). No file is an empty list. Read at call
+# time through the module attribute, so tests can repoint it.
+EGRESS_LIST_DIR = Path.home() / ".research-sandbox" / "egress"
+EGRESS_LIST_SUFFIX = ".allowlist"
+
+
+def egress_list_path(project: str) -> Path:
+    """The file holding `project`'s allowlist (whether or not it exists)."""
+    return EGRESS_LIST_DIR / f"{_require_name(project)}{EGRESS_LIST_SUFFIX}"
+
+
+def read_saved_allowlist(project: str) -> "tuple[str, ...]":
+    """The project's saved allowlist; () when it has none. A file that cannot
+    be read, or holds a line that is not an entry, is refused (nothing is
+    guessed from it)."""
+    path = egress_list_path(project)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValidationError(f"the saved allowlist of project {project!r} ({path}) "
+                              f"cannot be read ({e}); nothing was changed")
+    try:
+        return allowlist_entries([ln for ln in text.splitlines() if ln.strip()])
+    except ValidationError as e:
+        raise ValidationError(f"the saved allowlist of project {project!r} ({path}) "
+                              f"holds an entry that is not allowed: {e}; nothing "
+                              f"was changed")
+
+
+def save_allowlist(project: str, entries: "Sequence[str]") -> None:
+    """Write the project's allowlist (entries already checked): a fresh temp
+    file renamed over the old one, so a reader never sees half a list."""
+    path = egress_list_path(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    tmp.write_text("".join(f"{e}\n" for e in entries), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def remove_saved_allowlist(project: str) -> "str | None":
+    """Remove the project's allowlist file, by its name (destroy). Returns a
+    warning when it exists but could not be removed."""
+    path = egress_list_path(project)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return f"the saved allowlist {path} could not be removed: {e}"
+    return None
 
 
 def ensure_project_network(project: str, mode: str) -> tuple[str, str]:
@@ -22555,20 +22713,27 @@ def _update_status_bar(req: "UpdateRequest", cfg: "Config", project: str,  # typ
 CONNTRACK_NONE_DELETED = " 0 flow entries have been deleted."
 EGRESS_ROUTER_STOPPED = ("RS's router is not running, so the egress cannot be "
                          "changed; nothing was changed")
-EGRESS_NOT_CUT = ("the egress of {project!r} is now Locked, but the connections it "
+EGRESS_NOT_CUT = ("the egress of {project!r} is now {mode}, but the connections it "
                   "already had open were not cut ({why}); stopping and starting "
                   "the project cuts them")
+# How each mode is named in the egress messages.
+EGRESS_LABELS = {Egress.OPEN.value: "Open", Egress.LOCKED.value: "Locked",
+                 Egress.ALLOWLIST.value: "Allowlist"}
 
 
 def _update_egress(req: "UpdateRequest", cfg: "Config", project: str,  # type: ignore[name-defined]
                    container: str, progress) -> "UpdateResult":
     """The project's egress, switched on RS's router, alone in its request:
     the router holds the mode (its rule record), so nothing in the project
-    restarts and a stopped project switches too. Switching to locked then
-    cuts the connections the range has open (the router lets an established
-    one through whatever the rules say); a cut that fails leaves the lock in
-    place and ends the update with an error."""
-    if _dc_replace(req, egress=None) != UpdateRequest(name=req.name):
+    restarts and a stopped project switches too. Switching to locked or to
+    the allowlist then cuts the connections the range has open (the router
+    lets an established one through whatever the rules say); a cut that
+    fails leaves the new mode in place and ends the update with an error.
+
+    The allowlist: the request's list when it carries one (saved on the host
+    first, the source of truth), else the saved one (none saved: an empty
+    list, the project reaches no host), pushed to the router with the mode."""
+    if _dc_replace(req, egress=None, allowlist=None) != UpdateRequest(name=req.name):
         raise ValidationError("change the egress on its own, not together with "
                               "other settings")
     if not container_running(ROUTER_CONTAINER):
@@ -22578,30 +22743,45 @@ def _update_egress(req: "UpdateRequest", cfg: "Config", project: str,  # type: i
         raise ValidationError(f"the network of project {project!r} is missing, so its "
                               f"egress cannot be changed; nothing was changed")
     mode = req.egress
+    entries = None
+    if mode == Egress.ALLOWLIST.value:
+        if req.allowlist is None:
+            entries = read_saved_allowlist(project)
+        else:
+            entries = req.allowlist
+            save_allowlist(project, entries)
     progress.step("egress", f"switching egress to {mode}")
-    apply_firewall_rules(network, mode)
-    if mode == Egress.LOCKED.value:
+    apply_firewall_rules(network, mode, allowlist=entries)
+    if mode in (Egress.LOCKED.value, Egress.ALLOWLIST.value):
         subnet = get_network_subnet(network)
+        label = EGRESS_LABELS[mode]
         try:
             r = run(["docker", "exec", ROUTER_CONTAINER, "conntrack", "-D", "-s", subnet],
                     capture_output=True)
         except (OSError, UnicodeDecodeError) as e:
-            raise ValidationError(EGRESS_NOT_CUT.format(project=project, why=str(e)))
+            raise ValidationError(EGRESS_NOT_CUT.format(project=project, mode=label,
+                                                        why=str(e)))
         err = (r.stderr or "").strip()
         if r.returncode != 0 and not (r.returncode == 1 and CONNTRACK_NONE_DELETED in err):
             raise ValidationError(EGRESS_NOT_CUT.format(
-                project=project, why=err or (r.stdout or "").strip()
+                project=project, mode=label, why=err or (r.stdout or "").strip()
                 or f"exit status {r.returncode}"))
-        print(f"egress of {project!r} is now locked; connections open before the "
-              f"switch were cut.")
+        if mode == Egress.ALLOWLIST.value:
+            reach = (f"it reaches only {', '.join(entries)}" if entries else
+                     "its list is empty, so it reaches no host at all")
+            print(f"egress of {project!r} is now allowlist; {reach}; connections open "
+                  f"before the switch were cut.")
+        else:
+            print(f"egress of {project!r} is now locked; connections open before the "
+                  f"switch were cut.")
     else:
         print(f"egress of {project!r} is now open.")
     return UpdateResult(project=project, rebuilt=False, egress=mode)
 
 
 def router_egress_mode(network: str) -> "str | None":
-    """The egress mode the router holds for a project network ("open" or
-    "locked"), read from its rule record; None when the router is not
+    """The egress mode the router holds for a project network ("open",
+    "locked" or "allowlist"), read from its rule record; None when the router is not
     running, the network does not exist, or the record cannot be read or
     names anything else. A read for a panel: it never raises."""
     try:
@@ -22620,7 +22800,7 @@ def router_egress_mode(network: str) -> "str | None":
             return None
         fields = (r.stdout or "").split()
         mode = fields[1] if len(fields) > 1 else ""
-        return mode if mode in (Egress.OPEN.value, Egress.LOCKED.value) else None
+        return mode if mode in {m.value for m in Egress} else None
     except (OSError, UnicodeDecodeError):
         return None
 

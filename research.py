@@ -1181,6 +1181,7 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
         egress=args.egress,
+        allowlist=args.allow,
         **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
         **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
     )
@@ -3561,9 +3562,16 @@ def build_parser() -> argparse.ArgumentParser:
                         "Control, Claude in Chrome, claude.ai artifacts) for Claude "
                         "sessions started afterwards; a stopped project gets it at "
                         "its next start (on its own)")
-    u.add_argument("--egress", dest="egress", default=None, choices=("open", "locked"),
+    u.add_argument("--egress", dest="egress", default=None,
+                   choices=("open", "locked", "allowlist"),
                    help="switch the project's egress at once, running or stopped; "
-                        "switching to locked cuts its open connections (on its own)")
+                        "switching to locked or allowlist cuts its open connections "
+                        "(on its own)")
+    u.add_argument("--allow", dest="allow", action="append", default=None,
+                   metavar="HOST",
+                   help="with --egress allowlist: a host the project may reach, an exact "
+                        "name or *.domain for its subdomains (repeatable; the list "
+                        "replaces the saved one; without --allow the saved list is kept)")
     u.add_argument("--block-own-web", dest="block_own_web",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="a dev, researcher, companion or lab project: turn Claude Code's "

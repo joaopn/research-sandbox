@@ -1427,10 +1427,14 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # agents' own settings inside the container (update refuses
     # them on any other project and with any other setting).
     "block_own_web", "block_handmade_subagents",
-    # The ⚙ Project tab's Egress switch: "open" or "locked", applied on RS's
-    # router to the project's own range at once, running or stopped (update
-    # refuses it with any other setting).
+    # The ⚙ Project tab's Egress switch: "open", "locked" or "allowlist",
+    # applied on RS's router to the project's own range at once, running or
+    # stopped (update refuses it with any other setting).
     "egress",
+    # The allowlist's hosts, only with egress "allowlist" (a list of host
+    # names or *.domain entries, each checked by UpdateRequest; absent =
+    # keep the saved list).
+    "allowlist",
 })
 
 

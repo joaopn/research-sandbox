@@ -33,6 +33,34 @@ iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 # to Docker's resolver keeps its address.
 iptables -t nat -A POSTROUTING ! -o lo -j MASQUERADE
 
+# --- The Allowlist filter and resolver (filter-reload.sh) ---
+# Their ports answer no one but the allowlist ranges' redirected traffic: each
+# allowlist apply inserts its range's accepts above these drops, so another
+# project reaches them on no router address (all of them are this router's).
+for p in "$FILTER_TLS_PORT" "$FILTER_HTTP_PORT" "$FILTER_DNS_PORT"; do
+    iptables -A INPUT -p tcp --dport "$p" -j DROP
+done
+iptables -A INPUT -p udp --dport "$FILTER_DNS_PORT" -j DROP
+# The filter connects out to the names it was asked for, from this router:
+# never to a private or tailnet address (a listed name could resolve to one),
+# which every mode keeps a project from (PRIVATE_RANGES). Its new connections
+# only: what it answers its clients rides their connection.
+# Both start before the replay (with nothing allowed until a range's list is
+# applied), and only once that guard is in. One that does not start leaves the
+# allowlist ranges refused, never open: warned, and the router comes up for
+# every other project.
+filter_guarded=yes
+for r in $PRIVATE_RANGES; do
+    iptables -A OUTPUT -m owner --uid-owner nginx -m conntrack --ctstate NEW -d "$r" -j REJECT \
+        || filter_guarded=no
+done
+if [ "$filter_guarded" = yes ]; then
+    /scripts/filter-reload.sh \
+        || echo "WARNING: the allowlist filter did not start; allowlist projects reach nothing" >&2
+else
+    echo "WARNING: the allowlist filter's guard could not be set, so it was not started; allowlist projects reach nothing" >&2
+fi
+
 # --- Re-apply persisted per-network rules ---
 # One bad record never takes the router down: each replay is tolerated and
 # announced, the other records still apply (the FORWARD policy stays DROP, so
@@ -44,6 +72,10 @@ if [ -d "$RULES_DIR" ] && [ "$(ls -A "$RULES_DIR" 2>/dev/null)" ]; then
         case "$(basename "$rulefile")" in
             *.tmp)
                 # a record apply-rules.sh was writing when it was killed
+                continue
+                ;;
+            *"$ALLOWLIST_SUFFIX")
+                # an allowlist range's list: its record's replay reads it
                 continue
                 ;;
             mcp-*)

@@ -1,10 +1,12 @@
 #!/bin/sh
-# rules-lib.sh — shared by apply-rules.sh, remove-rules.sh and reapply-rules.sh.
+# rules-lib.sh — shared by apply-rules.sh, remove-rules.sh, reapply-rules.sh,
+# allowlist-set.sh, filter-reload.sh and the entrypoint.
 # Sourced, not executed. Busybox sh.
 #
 # A project's firewall record is /etc/sandbox/rules/<subnet with / as _>,
-# one line: `SUBNET MODE [RESOLVERS]`, RESOLVERS comma-separated (locked mode
-# only). The record names what was APPLIED, so removal deletes exactly that;
+# one line: `SUBNET MODE [RESOLVERS]`, RESOLVERS comma-separated (locked and
+# allowlist modes only; under allowlist the filter and the resolver use them
+# upstream). The record names what was APPLIED, so removal deletes exactly that;
 # a record without resolvers predates the resolver-pinned rules and replays
 # with no 53 rule at all under locked (fail-closed until `research start`
 # re-applies every record with the configured resolvers).
@@ -34,12 +36,56 @@ rulefile_for() {  # <subnet> -> path of its record
     echo "$RULES_DIR/$(echo "$1" | tr '/' '_')"
 }
 
+# The Allowlist filter (nginx: TLS server name and HTTP Host) and resolver
+# (CoreDNS) run inside this router and listen on ports of their own. An
+# allowlist range's 443, 80 and 53 are redirected to them (nat PREROUTING), so
+# the client keeps its own source address and the filter tells the ranges
+# apart by it. Not 443, 80 or 53 themselves: the router must never answer as
+# a web server or a resolver on its own addresses (and 53 would collide with
+# Docker's embedded resolver behind 127.0.0.11), so a project that is not an
+# allowlist one reaches nothing there. Read as 15000 + the service's port, and
+# below Linux's ephemeral range (32768 and up), so no outgoing connection of
+# the router ever holds one of them as its local port.
+FILTER_TLS_PORT=15443
+FILTER_HTTP_PORT=15080
+FILTER_DNS_PORT=15053
+# The configs generated from every allowlist range's list (filter-reload.sh):
+# on the /run tmpfs, rebuilt at every apply and at every boot from the lists.
+FILTER_DIR="/run/rs-filter"
+# How long a start of the resolver may take to serve before it counts as
+# failed. CoreDNS serves within a second (measured); ten covers a loaded host,
+# and one that is not up by then has failed and is reported, not waited on.
+FILTER_START_WAIT_S=10
+# An allowlist range's list: one entry per line (an exact host name, or
+# `*.domain` for its subdomains, lower-case), beside its record and keyed the
+# same way. Written by allowlist-set.sh from what the host pushes; the host
+# keeps the list itself and pushes it at every switch to allowlist.
+ALLOWLIST_SUFFIX=".allowlist"
+
+allowfile_for() {  # <subnet> -> path of its allowlist
+    echo "$(rulefile_for "$1")$ALLOWLIST_SUFFIX"
+}
+
+# An entry: an exact DNS host name (letters, digits and hyphens, labels of 1
+# to 63 characters, DNS's own limits) or `*.` followed by one, lower-case. The
+# host validates the same way (cli/rscore.py allowlist_entry); the router
+# checks again because the configs are generated from these lines.
+valid_allowlist() {  # <file> -> 0 when every line is an entry
+    awk '
+        $0 !~ /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*$/ { bad = 1; exit }
+        { n = $0; sub(/^\*\./, "", n); if (length(n) > 253) { bad = 1; exit } }
+        { k = split(n, l, "."); for (i = 1; i <= k; i++) if (length(l[i]) > 63) { bad = 1; exit } }
+        END { exit bad }
+    ' "$1"
+}
+
 file_resolvers() {  # <subnet> -> the RESOLVERS field of its record, if any
     f="$(rulefile_for "$1")"
     [ -f "$f" ] && awk '{print $3}' "$f"
 }
 
-# Delete every FORWARD rule this router ever emitted for a subnet: the legacy
+# Delete every rule this router ever emitted for a subnet (FORWARD, and an
+# allowlist range's nat PREROUTING redirects and INPUT accepts): the legacy
 # shapes (the pre-resolver bare 53 and ICMP accepts included, so an upgrade
 # cleans them) and the per-resolver shapes for the union of the record's
 # resolvers and the ones passed (what is about to be applied). Literal on
@@ -63,6 +109,16 @@ delete_subnet_rules() {  # <subnet> [resolvers]
     done
     while iptables -D FORWARD -s "$s" -j DROP 2>/dev/null; do :; done
     while iptables -D FORWARD -s "$s" -j ACCEPT 2>/dev/null; do :; done
+    # allowlist: the redirects to the filter and the resolver, and the INPUT
+    # accepts that let the range (and only redirected traffic of it) reach them
+    while iptables -t nat -D PREROUTING -s "$s" -p tcp --dport 443 -j REDIRECT --to-ports "$FILTER_TLS_PORT" 2>/dev/null; do :; done
+    while iptables -t nat -D PREROUTING -s "$s" -p tcp --dport 80 -j REDIRECT --to-ports "$FILTER_HTTP_PORT" 2>/dev/null; do :; done
+    while iptables -t nat -D PREROUTING -s "$s" -p udp --dport 53 -j REDIRECT --to-ports "$FILTER_DNS_PORT" 2>/dev/null; do :; done
+    while iptables -t nat -D PREROUTING -s "$s" -p tcp --dport 53 -j REDIRECT --to-ports "$FILTER_DNS_PORT" 2>/dev/null; do :; done
+    while iptables -D INPUT -s "$s" -p tcp --dport "$FILTER_TLS_PORT" -m conntrack --ctstate DNAT -j ACCEPT 2>/dev/null; do :; done
+    while iptables -D INPUT -s "$s" -p tcp --dport "$FILTER_HTTP_PORT" -m conntrack --ctstate DNAT -j ACCEPT 2>/dev/null; do :; done
+    while iptables -D INPUT -s "$s" -p udp --dport "$FILTER_DNS_PORT" -m conntrack --ctstate DNAT -j ACCEPT 2>/dev/null; do :; done
+    while iptables -D INPUT -s "$s" -p tcp --dport "$FILTER_DNS_PORT" -m conntrack --ctstate DNAT -j ACCEPT 2>/dev/null; do :; done
 }
 
 sorted_list() {  # <comma list> -> the same addresses, sorted, comma-joined

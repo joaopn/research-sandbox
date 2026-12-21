@@ -47,21 +47,38 @@ A project made before this kind of network moves onto one at its next start: RS 
 
 ## Egress modes
 
-A project is created with one of two egress modes. Private and link-local addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) and the shared range Tailscale uses (100.64.0.0/10) are blocked in both, which covers the operator's LAN, other Docker networks and the operator's tailnet.
+A project has one of three egress modes: Open or Locked from its creation, and the allowlist, set after. Private and link-local addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) and the shared range Tailscale uses (100.64.0.0/10) are blocked in all three, which covers the operator's LAN, other Docker networks and the operator's tailnet.
 
-| Traffic | Open | Locked |
-|---|---|---|
-| Private, LAN and tailnet addresses | blocked | blocked |
-| Web (TCP 80, 443) | allowed | allowed |
-| DNS | allowed | configured resolvers only |
-| Other ports and protocols | allowed | blocked |
-| Ping (ICMP echo) | allowed | blocked |
+| Traffic | Open | Locked | Allowlist |
+|---|---|---|---|
+| Private, LAN and tailnet addresses | blocked | blocked | blocked |
+| Web (TCP 80, 443) | allowed | allowed | listed hosts only, through the filter |
+| DNS | allowed | configured resolvers only | answered by the router, listed names only |
+| Other ports and protocols (UDP 443 included) | allowed | blocked | blocked |
+| Ping (ICMP echo) | allowed | blocked | blocked |
 
 Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private, loopback and tailnet addresses there. MCP servers are reached through the shared MCP gateway, never through a rule of the project's own: the router opens a named address and port only for a server RS runs and for the search service's VPN exits, on their own networks. Destroying a project removes every rule the router holds for its network range, and creating or reviewing a project clears whatever is left on its range before adding its own rules.
 
 The egress mode is chosen in the create form. The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
 
-The mode can be changed later from the project's ⚙ window, on its Project tab, whether the project runs or not. The change rewrites the router's record for the project's network range; the router is the only place the mode is stored, so every later start replays the new mode. If a stopped project's network was removed, starting the project makes it again; the mode went with the old network, so the project comes back locked and the start says so. Switching to locked also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
+The mode can be changed later from the project's ⚙ window, on its Project tab, whether the project runs or not. The change rewrites the router's record for the project's network range; the router is the only place the mode is stored, so every later start replays the new mode. If a stopped project's network was removed, starting the project makes it again; the mode went with the old network, so the project comes back locked and the start says so. Switching to locked or to the allowlist also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
+
+## The allowlist filter
+
+An allowlist project's web traffic and name lookups are handled by a **filter** (nginx) and a **resolver** (CoreDNS) that run inside the router, one of each for every allowlist project. The router redirects the project's TCP 443 and 80 and its DNS (port 53, UDP and TCP), whatever address they were aimed at, to them, and forwards nothing else from the project. Nothing inside the project is configured: every program and every container the project starts is covered.
+
+```mermaid
+flowchart LR
+  proj["Allowlist project"] -->|"443, 80"| filter["Filter (in the router)"]
+  proj -->|"DNS, to any resolver"| resolver["Resolver (in the router)"]
+  proj -.->|"anything else: dropped"| router["Router"]
+  filter -->|"listed name: connects to it"| site["Listed host"]
+  resolver -->|"listed names only"| dns["Configured resolvers"]
+```
+
+The filter reads the name the client asks for (the TLS server name, or the HTTP Host header) without decrypting anything, checks it against the project's list, and connects to that name itself; a name off the list, or a connection with no name, is refused. The resolver answers listed names only and "no such name" for everything else, so the project cannot even learn other hosts' addresses. Both tell projects apart by the project's own address, which the redirect keeps. Their ports answer only allowlist projects' redirected traffic, on every router address. Each entry is an exact host or `*.domain`, matched without regard to case; an exact entry allows no subdomain, a `*.` entry not the domain itself.
+
+The list is kept on the host, one file per project in `~/.research-sandbox/egress/`, outside the project. A switch to the allowlist pushes it to the router, which stores it beside the range's record and replays it with the record at every router start. Switching away, destroying the project or clearing a range for reuse removes the router's copy, its redirects and its accepts. If the filter or the resolver is down, allowlist projects are refused at once; their traffic is never forwarded.
 
 ## Shared services
 
@@ -133,6 +150,12 @@ It needs no host rule either. A project network has no side on the host, so a pr
 **MCP servers are reached through the shared gateway, never through a rule of the project's own.** The gateway checks each caller, so a server reaches only the agents, boxes and workers it is ticked for, and a project needs no opening in the router for it. A research (legacy) project keeps an MCP proxy for its role services only.
 
 **RS never touches the host.** Host firewall rules, sysctls and services belong to the operator. RS closes the re-route and host-service paths with the kind of network it makes, so it needs no host rule.
+
+**The allowlist filter runs inside the router, one for every project.** Switching a project to the allowlist is then a rule change, as Open and Locked are, nothing starts per project, and a refusal is immediate. The filter sees each container's own address. The cost: a failure of the filter cuts every allowlist project off at once, and the router image carries nginx and CoreDNS.
+
+**The filter reads the name the client asks for, without decrypting, and connects to that name itself.** Nothing inside the project needs a proxy setting, so every program and every container it starts is covered, and lying about the destination address only reaches the listed site. The cost: a name allows its whole site, a shared CDN can front another site under a listed name, and traffic that carries no host name cannot be allowed by name.
+
+**The router is the only resolver for an allowlist project.** Every lookup, whichever resolver it is aimed at, is answered by the router for listed names only, which closes the lookup channel a locked project still has (data encoded in lookups of a name under a domain someone controls).
 
 **The egress switch is live, not applied at the next start.** The mode lives on the router, so changing it needs no restart of the project; locking a project should not wait for one, which is why the switch also cuts the connections already open.
 

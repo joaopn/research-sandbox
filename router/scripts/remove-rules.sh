@@ -3,8 +3,9 @@
 # Removes every FORWARD rule this router ever emitted for a source subnet — the
 # legacy shapes, and the per-resolver DNS accepts for the resolvers named in the
 # subnet's record (what was applied) plus the ones passed (the host's current
-# configuration, so a subnet whose record was lost still ends rule-less) — then
-# removes the record. Per-MCP allows live in their own records and are left;
+# configuration, so a subnet whose record was lost still ends rule-less), and
+# an allowlist range's redirects and INPUT accepts with its stored list (the
+# filter forgets it) — then removes the record. Per-MCP allows live in their own records and are left;
 # the host purges them separately (purge-mcp-allows.sh, fed over stdin).
 set -e
 
@@ -19,6 +20,14 @@ fi
 . /scripts/rules-lib.sh
 
 delete_subnet_rules "$SUBNET" "$RESOLVERS"
+
+ALLOWFILE="$(allowfile_for "$SUBNET")"
+if [ -f "$ALLOWFILE" ]; then
+    rm -f "$ALLOWFILE"
+    # nothing of the range reaches the filter any more: warned, not fatal
+    /scripts/filter-reload.sh \
+        || echo "WARNING: the filter could not drop $SUBNET's list" >&2
+fi
 
 # Remove the record last: a kill before this line leaves a record that still
 # names the (now deleted) set, which the next apply or reapply simply redoes.

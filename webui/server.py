@@ -2778,8 +2778,9 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       # its two blocks of a dev, researcher, companion or
                       # lab project
                       "block_own_web", "block_handmade_subagents",
-                      # the ⚙ Project tab's Egress switch ("open"/"locked")
-                      "egress"):
+                      # the ⚙ Project tab's Egress switch ("open"/"locked"/
+                      # "allowlist") and the allowlist's hosts
+                      "egress", "allowlist"):
                 if req_body.get(k) is not None:
                     args[k] = req_body[k]
     if action == "destroy":

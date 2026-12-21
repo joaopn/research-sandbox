@@ -23876,9 +23876,11 @@ function projectEgressRow(name, agentsRead) {
     btn.onclick = () => mgmtEgressSwitch(name, security.value());
     agentsRead.then(({ res, b }) => {
         const mode = (!b || !res || !res.ok || !b.ok || !b.result) ? null : b.result.egress;
-        current = mode === "open" || mode === "locked" ? mode : null;
+        current = mode === "open" || mode === "locked" || mode === "allowlist" ? mode : null;
         metaEl.textContent = current || "unknown";
-        if (current) security.set(current);
+        // The allowlist has no badge here yet: the badges keep their default,
+        // and Change stays enabled for either one, to switch back.
+        if (current && current !== "allowlist") security.set(current);
         loaded = true;
         paint();
     });
