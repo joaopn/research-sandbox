@@ -109,6 +109,8 @@ pi reads `.claude/rules/` (path-scoped rules), `.claude/CLAUDE.md`, `CLAUDE.loca
 
 pi also carries subagents: the pi dist ships the `pi-subagents` extension package at the `PI_SUBAGENTS_VERSION` pin (the pi row under Host → Software shows it as `subagents`), named in pi's settings. A project whose pi settings predate it gets the entry added once, the first time pi starts after the project's pi download is redeployed (a dev or sandbox-dind project: its next stop and start, Update or agent Add; a docker project: its next editor toggle; a box: an Update or Add while it runs, or its re-creation); a hand-installed `npm:pi-subagents` entry is replaced by the shipped copy. Removing the entry afterwards sticks on a dev or sandbox-dind project (across a stop and start too); a box or a docker project that is re-created starts from the shipped settings again, entry included.
 
+The pi download also carries `fd` and `rg` (pins `FD_VERSION` and `RIPGREP_VERSION`), which pi's find and grep tools use, so pi needs no GitHub access for them.
+
 ### Browser UI + broker (optional)
 
 ```

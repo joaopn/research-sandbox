@@ -8239,6 +8239,10 @@ VERSION_SOURCES: dict[str, dict[str, str]] = {
     # pi-subagents (npm), shipped inside the pi dist; no refresh lane moves it
     # yet — `images outdated` reports when upstream is ahead of the pin.
     "PI_SUBAGENTS_VERSION": {"kind": "npm", "pkg": _PI_SUBAGENTS_NPM},
+    # fd and ripgrep, shipped inside the pi dist for pi's find and grep tools;
+    # no refresh lane either.
+    "FD_VERSION": {"kind": "github-releases", "repo": "sharkdp/fd"},
+    "RIPGREP_VERSION": {"kind": "github-releases", "repo": "BurntSushi/ripgrep"},
     # OpenKnowledge, an app pin (APP_PINS, which names the same package —
     # pinned equal): the Software card's check and `research app refresh`
     # resolve it here.
@@ -10126,8 +10130,7 @@ ALLOWLIST_DEFAULT: "tuple[str, ...]" = (
     # the changelog and claude.ai (only the install script).
     "api.anthropic.com", "platform.claude.com", "downloads.claude.ai",
     # pi (1.10.0): its version check and model catalogs. A model provider's
-    # own hosts are added by the operator; its one-time fd/rg download comes
-    # from GitHub, below.
+    # own hosts are added by the operator.
     "pi.dev",
     # GitHub: git over https, the API, archives (codeload), raw files,
     # release assets and LFS media (every *.githubusercontent.com name).
@@ -11703,24 +11706,27 @@ _AGENT_INSTALL = {
     # exports pi's two env defaults when unset (the relocated agent dir, telemetry
     # off) and APPENDS the private node's bin/ to PATH — so a copy runs from ANY
     # home with an EMPTY environment (measured: uid 1001, `env -i`). pi runs
-    # ONLINE like a stock install: its self-update, package installs, model-catalog
-    # refresh and fd/rg fetch all need the network, and the first two spawn `npm`
+    # ONLINE like a stock install: its self-update, package installs and
+    # model-catalog refresh all need the network, and the first two spawn `npm`
     # (and npm's `#!/usr/bin/env node`) BY NAME from PATH — hence npm stays in the
     # dist and the private node rides PATH. APPENDED, not prepended, so a box's
     # node seed, a repo's nvm node or conda still win for the agent's own shell
     # commands; pi falls through to its own node only when nothing else provides
-    # one. The PATH default covers a set-but-EMPTY PATH (dash already supplies
+    # one. `fd` and `rg`, which pi's find and grep tools run, sit in the same
+    # bin/, so pi finds them on PATH and never downloads them. The PATH default
+    # covers a set-but-EMPTY PATH (dash already supplies
     # its own when PATH is unset), which a plain append would turn into
     # `:<node/bin>` — the cwd plus node and nothing else. No symlink
     # launcher (`launcher_symlink` False); no companion editor extension (none
     # exists). `extra_pins` are build-time pins beside the agent's own version,
     # resolved through load_versions() at build (an unset one dies), passed as
-    # extra `.format` keys (the recipe uses `node_ver` and `subagents_ver`; the
-    # `files` callables may read any, as the rules extension's header check reads
+    # extra `.format` keys (the recipe uses `node_ver`, `fd_ver`, `rg_ver` and
+    # `subagents_ver`; the `files` callables may read any, as the rules
+    # extension's header check reads
     # `rules_ver` and the pi-subagents wrapper reads `subagents_ver`; `built_check`
     # entries are formatted with them too) and recorded in the sidecar, so
-    # software_status can tell a stale node / rules extension / pi-subagents from
-    # a current one. `layout_ver` is the one extra pin NOTHING
+    # software_status can tell a stale node / rules extension / pi-subagents / fd /
+    # rg from a current one. `layout_ver` is the one extra pin NOTHING
     # reads at build: it versions the dist's TREE LAYOUT (RS_PI_DIST_LAYOUT,
     # bumped whenever a deploy site starts depending on a new path in the dist)
     # and exists only to be recorded, so a download built before a layout change
@@ -11744,7 +11750,8 @@ _AGENT_INSTALL = {
         # order, and archived pins index the first three.
         "extra_pins": {"node_ver": "NODE_VERSION", "rules_ver": "RS_PI_RULES_VERSION",
                        "layout_ver": "RS_PI_DIST_LAYOUT",
-                       "subagents_ver": "PI_SUBAGENTS_VERSION"},
+                       "subagents_ver": "PI_SUBAGENTS_VERSION",
+                       "fd_ver": "FD_VERSION", "rg_ver": "RIPGREP_VERSION"},
         "install": (
             "mkdir -p ~/.local/bin ~/.local/share/pi-agent/node ~/.local/share/pi-agent/pi"
             " ~/.local/share/pi-agent/agent/extensions"
@@ -11752,6 +11759,17 @@ _AGENT_INSTALL = {
             " https://nodejs.org/dist/v{node_ver}/node-v{node_ver}-linux-x64.tar.gz"
             " | tar -xz --strip-components=1 -C ~/.local/share/pi-agent/node"
             " --exclude=CHANGELOG.md --exclude=LICENSE --exclude=README.md"
+            # fd and rg for pi's find and grep tools: only the binary of each.
+            " && curl -fsSL --max-time 300"
+            " https://github.com/sharkdp/fd/releases/download/v{fd_ver}/"
+            "fd-v{fd_ver}-x86_64-unknown-linux-musl.tar.gz"
+            " | tar -xz --strip-components=1 -C ~/.local/share/pi-agent/node/bin"
+            " fd-v{fd_ver}-x86_64-unknown-linux-musl/fd"
+            " && curl -fsSL --max-time 300"
+            " https://github.com/BurntSushi/ripgrep/releases/download/{rg_ver}/"
+            "ripgrep-{rg_ver}-x86_64-unknown-linux-musl.tar.gz"
+            " | tar -xz --strip-components=1 -C ~/.local/share/pi-agent/node/bin"
+            " ripgrep-{rg_ver}-x86_64-unknown-linux-musl/rg"
             " && export PATH=~/.local/share/pi-agent/node/bin:$PATH"
             " && npm install -g --ignore-scripts --prefix ~/.local/share/pi-agent/pi"
             " --no-fund --no-audit --loglevel=error"
@@ -11839,6 +11857,8 @@ _AGENT_INSTALL = {
             # is_file follows the in-tree relative link: an npm-less dist (a
             # failed or truncated node extract) is never cached.
             "share/pi-agent/node/bin/npm",
+            "share/pi-agent/node/bin/fd",
+            "share/pi-agent/node/bin/rg",
             # The pinned pi-subagents' extension entry: `.format`-ed with the
             # extra pins by _agent_build_dist (a dist whose npm install of it
             # silently failed is never cached).
@@ -11872,8 +11892,8 @@ def _agent_env(agent: str, home: str) -> list[tuple[str, str]]:
     the SAME two defaults its launcher exports when unset, emitted here so the
     container's record (`docker inspect`) states the posture and an operator
     override is possible. Deliberately NO PI_OFFLINE / PI_SKIP_VERSION_CHECK: pi
-    runs online like a stock install (self-update, packages, model catalogs, the
-    fd/rg fetch); an operator opts into offline per shell or with `--offline`.
+    runs online like a stock install (self-update, packages, model catalogs); an
+    operator opts into offline per shell or with `--offline`.
     MIRRORED by rs_sandbox._AGENT_BOX_ENV for boxes (staged standalone;
     pytest-pinned equal after home substitution)."""
     if agent == "pi":
