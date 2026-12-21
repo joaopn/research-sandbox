@@ -89,4 +89,4 @@ research settings allowlist-defaults example.org '*.example.net'
 research settings allowlist-defaults default
 ```
 
-The list replaces the saved one; `default` removes it. A change reaches every allowlist project at once, running or stopped, without cutting its connections (a host taken off the defaults is refused for new connections; one already open stays until it closes). A project that could not get the change is named with the reason, and the others still get it.
+Until you save a list of your own, the defaults are GitHub's hosts: `github.com`, `api.github.com`, `codeload.github.com` and `*.githubusercontent.com`, so every allowlist project can clone from GitHub and fetch its release downloads (pi fetches its file-search tools there at its first start). The list replaces the saved one, an empty list gives none, and `default` brings GitHub's hosts back. A change reaches every allowlist project at once, running or stopped, without cutting its connections (a host taken off the defaults is refused for new connections; one already open stays until it closes). A project that could not get the change is named with the reason, and the others still get it.

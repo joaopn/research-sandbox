@@ -4273,7 +4273,7 @@ def build_parser() -> argparse.ArgumentParser:
              "a change reaches every allowlist project at once")
     sad.add_argument("hosts", nargs="+", metavar="HOST|default",
                      help="exact host names or *.domain entries (the list replaces "
-                          "the saved one), or 'default' (none)")
+                          "the saved one), or 'default' (GitHub's hosts)")
     sad.set_defaults(func=cmd_settings)
 
     sty = sub.add_parser(

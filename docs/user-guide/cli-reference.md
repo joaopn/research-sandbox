@@ -156,7 +156,7 @@ settings pids-limit <N|default>    The task limit (threads + processes) of every
 settings release-min-age <DAYS|default>
                                    The hold on new releases (off by default): only releases at least DAYS days old
 settings allowlist-defaults <HOST ...|default>
-                                   The hosts every allowlist project reaches besides its own layers (none by default);
+                                   The hosts every allowlist project reaches besides its own layers (GitHub's by default);
                                    a change reaches every allowlist project at once and names any that did not get it
 ```
 

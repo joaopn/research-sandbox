@@ -8700,9 +8700,10 @@ def host_settings() -> dict:
             "max": RELEASE_MIN_AGE_DAYS_MAX,
             "error": own_error("release_min_age_days"),
         },
-        # The operator-wide allowlist entries (none by default).
+        # The operator-wide allowlist entries (GitHub's hosts by default).
         "allowlist_defaults": {
-            "value": list(data.get("allowlist_defaults", [])) if defaults_ok else None,
+            "value": (list(data.get("allowlist_defaults", ALLOWLIST_DEFAULTS_BUILTIN))
+                      if defaults_ok else None),
             "saved": defaults_ok and "allowlist_defaults" in data,
             "error": own_error("allowlist_defaults"),
         },
@@ -8717,7 +8718,8 @@ class HostSettingsSetRequest:
     cap (`pids_limit` / `reset`), the hold on new releases
     (`release_min_age_days` / `reset_release_min_age`, whose default is off)
     or the allowlist defaults (`allowlist_defaults`, a list of entries /
-    `reset_allowlist_defaults`, whose default is none). Exactly one per
+    `reset_allowlist_defaults`, whose default is GitHub's hosts,
+    ALLOWLIST_DEFAULTS_BUILTIN). Exactly one per
     request. The cap is a whole number in 1..PROJECT_PIDS_LIMIT_MAX (no
     "unlimited" — maintainer decision on B175); the hold a whole number of
     days in 1..RELEASE_MIN_AGE_DAYS_MAX."""
@@ -10327,6 +10329,13 @@ ALLOWLIST_BUNDLES: dict[str, dict] = {
                "hosts": ("archive.ubuntu.com", "security.ubuntu.com")},
 }
 
+# The operator-wide allowlist defaults until the operator saves a list of
+# their own (Host → Defaults, where they can remove it; Back to default brings
+# it back): GitHub's hosts, the GitHub bundle's, so every allowlist project
+# can clone, fetch release downloads and let pi fetch its search tools from
+# the start (maintainer ruling).
+ALLOWLIST_DEFAULTS_BUILTIN = tuple(ALLOWLIST_BUNDLES["github"]["hosts"])
+
 # A project's turned-on bundles, its pinned entries and what each pinned host
 # was last resolved to, beside its `.allowlist` file (the same folder, the
 # same project-name key): one JSON object, {"bundles": [names], "pins":
@@ -10494,7 +10503,8 @@ def resolve_pins(pins: "Sequence[str]") -> "dict[str, list[str]]":
 
 
 def allowlist_defaults() -> "tuple[str, ...]":
-    """The operator-wide allowlist defaults (Host → Defaults), () when none.
+    """The operator-wide allowlist defaults (Host → Defaults): the saved list,
+    else ALLOWLIST_DEFAULTS_BUILTIN.
     Fail-closed: a damaged settings file, or a damaged value of this setting,
     refuses (the Back-to-default remedy), never an empty list in its place."""
     data, file_problem, problems = _read_host_settings()
@@ -10502,7 +10512,7 @@ def allowlist_defaults() -> "tuple[str, ...]":
     if problem:
         raise ValidationError(f"the RS settings file on the host {problem}; "
                               f"{_HOST_SETTINGS_REMEDY}")
-    return tuple(data.get("allowlist_defaults", ()))
+    return tuple(data.get("allowlist_defaults", ALLOWLIST_DEFAULTS_BUILTIN))
 
 
 def _pi_provider(marker: dict) -> str:
