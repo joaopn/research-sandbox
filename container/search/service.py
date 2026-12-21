@@ -41,9 +41,14 @@ once the inner Docker answers), and does two things:
     routes nothing (`unreachable`); with none up, a VPN search fails before
     it starts.
 
+The search agent is Claude Code or pi, as the delivered settings say when the
+search is submitted (AGENTS); a search never changes agent. Both get the same
+tool servers, instructions and site notes (agent/run.sh); Claude Code signs in
+with the service's token, pi with the API key stored for its model's provider.
+
 `service.py put NAME` / `drop NAME` (the host, over `docker exec -i`) write or
-remove one of the files the host hands over (settings, token, provider API
-keys, VPN configuration) in RUN_DIR;
+remove one of the files the host hands over (settings, token, pi's API keys,
+provider API keys, VPN configuration) in RUN_DIR;
 `service.py admin status|clear|ensure|vpn|vpn-apply|list|test`, `admin
 vpn-renew FINGERPRINT` (an exit's, exit_fingerprint) and `admin view|stop ID` ask
 the running server from inside the container (the admin routes answer
@@ -70,6 +75,7 @@ Stdlib only (the dind image's conda Python).
 from __future__ import annotations
 
 import collections
+import contextlib
 import copy
 import errno
 import hashlib
@@ -116,8 +122,27 @@ VPN_PATH = os.path.join(RUN_DIR, "vpn.json")
 PROVIDERS_PATH = os.path.join(RUN_DIR, "provider-keys.env")
 PROVIDERS_ENV = "RS_SEARCH_PROVIDERS"          # search.PROVIDERS_ENV
 PROVIDERS_VERSION = 1                          # search.PROVIDER_KEYS_VERSION
-DELIVERED = ("settings.json", "claude.env", "vpn.json", "provider-keys.env")
-CLAUDE_DIST = "/opt/agent-dist/claude"        # search.SERVICE_AGENT_DIST + /claude
+# The API keys of the model providers searches on pi sign in to
+# (cli/search.py writes the file — MIRROR): {"version": PI_KEYS_VERSION,
+# "keys": {provider: key}}, a provider being the part of a pi model before its
+# first `/`. A search gets the one key of its model's provider
+# (agent_sign_in). Absent while no key is stored.
+PI_KEYS_PATH = os.path.join(RUN_DIR, "pi-keys.json")
+PI_KEYS_VERSION = 1
+DELIVERED = ("settings.json", "claude.env", "vpn.json", "provider-keys.env", "pi-keys.json")
+# The agents a search can run on (cli/search.py — MIRROR; /admin/status names
+# them, and the host saves none that is not there): each one's name in a text,
+# its download on the host (search.SERVICE_AGENT_DIST + /<agent>), where it is
+# mounted in the agent's container and its launcher in it (agent/run.sh —
+# MIRRORS).
+CLAUDE, PI = "claude", "pi"
+AGENTS = (CLAUDE, PI)
+AGENT_SHOWN = {CLAUDE: "Claude", PI: "pi"}
+AGENT_DIST = {a: f"/opt/agent-dist/{a}" for a in AGENTS}
+AGENT_MOUNT = {a: f"/opt/{a}" for a in AGENTS}
+AGENT_LAUNCHER = {a: f"local/bin/{a}" for a in AGENTS}
+# pi's thinking levels (cli/search.py — MIRROR); "" is pi's own default.
+PI_THINKING = ("", "off", "minimal", "low", "medium", "high", "xhigh", "max")
 STATE_DIR = "/var/lib/rs-search"              # this container's own disk
 SEARXNG_DIR = os.path.join(STATE_DIR, "searxng")
 
@@ -173,7 +198,8 @@ PLAIN_TIER = "plain"
 PLAIN_SIDECAR_CMD = ["python3", "/opt/rs-search-agent/tools.py", "--http"]
 # The browser tools that act outside a page, refused on every browser tier's
 # server a search lists (agent_settings; agent/managed-settings.json denies
-# them by the normal search's names — MIRROR): browser_install fetches a
+# them by the normal search's names, agent/run.sh PI_DENIED on pi —
+# MIRRORS): browser_install fetches a
 # browser binary into the sidecar, browser_file_upload and browser_drop hand
 # the sidecar's own files to a page, browser_run_code_unsafe runs code in the
 # tool server's process.
@@ -320,9 +346,10 @@ QUESTION_MAX_CHARS = 32 * 1024
 # thousands of calls, far past any search inside SEARCH_MAX_S.
 REPORT_MAX_BYTES = 1024 * 1024
 TRACE_MAX_BYTES = 4 * 1024 * 1024
-# The search agent's last output lines read back at its end: its final
-# `result` event is the last stdout line, and the few lines before it carry a
-# sign-in or start-up failure. More only costs memory.
+# The search agent's last output lines read back at its end: Claude Code's
+# final `result` event is the last stdout line, and the few lines before it
+# carry a sign-in or start-up failure (pi's is on stderr; how a run of pi's
+# ended is read live, AgentStream.pi_end). More only costs memory.
 AGENT_LOG_TAIL_LINES = 200
 # One result text quoted back (an error message of the agent): enough for a
 # sentence or two of the agent's own words.
@@ -333,7 +360,7 @@ DELIVERY_MAX_BYTES = 64 * 1024
 # A file download is streamed in pieces of this size (a buffer, not a limit).
 PIECE = 65536
 # The admin client's own bound (inside the container): one local request. The
-# longest is the sign-in test (SIGN_IN_TEST_S for Claude's answer plus its few
+# longest is the sign-in test (SIGN_IN_TEST_S for the agent's answer plus its few
 # docker calls, a second or two each); every other request answers in well
 # under a second. The host's own deadline (25 s, cli/rscore.py
 # MCP_INLINE_DEADLINE_S) is the shorter bound and ends the exec first.
@@ -387,6 +414,10 @@ BROWSER_DETAIL_MAX_CHARS = TRACE_TARGET_MAX_CHARS
 # hundred bytes, so a result of that length is a page's content: its calls
 # are recorded as ok.
 _TOOL_USE_ID_RE = re.compile(rb'"tool_use_id"\s*:\s*"([A-Za-z0-9_-]{1,100})"')
+# The same of pi's stream, whose line for a call that returned starts so (its
+# ids are the provider's, of no fixed length or alphabet); its other lines
+# that name a call come after that one.
+_PI_CALL_END_RE = re.compile(rb'\{"type":"tool_execution_end","toolCallId":"([^"]+)"')
 NO_RESULT = "the search ended before the call returned"
 # Why a file in the files folder is not offered (FILE_NAME_RE refuses its
 # name; the browser saves a download under the page's own name, made safe
@@ -398,12 +429,15 @@ DROPPED_WHY = ("its name is not one the service offers for download (letters, di
 # --- the agent's live output and the operator's view ------------------------------
 
 # One line of the search agent's output stream as it is read live. The lines
-# wanted are the `assistant` events (one model message: its text, thinking and
-# tool calls — tens of KB, a few hundred at the largest output settings) and
-# the final `result`. Tool results ride `user` events (the plain tier's up to
-# its REPLY_MAX_CHARS, 40k characters; a browser snapshot of a long page more;
-# Claude Code saves one past 25,000 tokens to a file), which are not needed;
-# a line past this cap is skipped as it streams, never held whole.
+# wanted are Claude Code's `assistant` events and pi's assistant `message_end`
+# (one model message: its text, thinking and tool calls — tens of KB, a few
+# hundred at the largest output settings) and Claude Code's final `result`.
+# Tool results ride `user` events, and pi's `tool_execution_end` (the plain
+# tier's up to its REPLY_MAX_CHARS, 40k characters; a browser snapshot of a
+# long page more; past 25,000 tokens Claude Code saves one to a file and pi's
+# stays cut, agent/pi_tool_hooks.ts), of which only an error is needed; pi's
+# last lines repeat the whole run, and nothing is read from them. A line past
+# this cap is skipped as it streams, never held whole.
 # At half, a long final answer could be skipped (the count then keeps the sum
 # per message instead of the result's totals); at ten times one search's
 # reader could hold 10 MiB at once.
@@ -551,15 +585,18 @@ NO_SUCH_SITE = "the Agent KB holds nothing about that site"
 
 # --- the sign-in test -----------------------------------------------------------------
 
-# The cheapest model: the test proves that the stored token signs in, not what
-# a model can do (measured: ~2 s and $0.0006 for the call below).
+# Claude's cheapest model: the test proves that the stored token signs in, not
+# what a model can do (measured: ~2 s and $0.0006 for the call below). pi's
+# test calls the configured model: which models a key reaches is the
+# provider's to say.
 SIGN_IN_TEST_MODEL = "haiku"
 SIGN_IN_TEST_PROMPT = "Reply with the single word ok."
-# How long the test waits for Claude's answer. Measured: ~2 s signed in, a few
-# seconds to its error with a refused token (Claude Code's own start included).
+# How long the test waits for the agent's answer. Measured: ~2 s signed in, a few
+# seconds to its error with a refused token (Claude Code's own start included);
+# pi, against a stand-in provider, 2 to 7 s for either.
 # It must fit inside the host's 25 s inline deadline with the docker calls
 # around it (network and container made and removed, the exec itself: a few
-# seconds on a loaded host). At half a cold Claude Code start on a busy machine
+# seconds on a loaded host). At half a cold start of the agent on a busy machine
 # could be cut off; much longer and the host gives up before the answer.
 SIGN_IN_TEST_S = 15
 
@@ -620,7 +657,9 @@ def read_settings() -> dict | None:
     """The settings the host delivered, or None (not delivered, or unusable:
     the host writes only valid ones). `vpn`: whether the VPN version is
     ticked (an older host sends none: off); `exits_per_site`: how many exits
-    a VPN search tries on one site (an older host sends none: the default)."""
+    a VPN search tries on one site (an older host sends none: the default).
+    The searcher's `agent` (an older host sends none: Claude), with `model`
+    and `effort` Claude's and `pi_model` and `pi_thinking` pi's."""
     try:
         with open(SETTINGS_PATH, "rb") as f:
             data = json.loads(f.read(DELIVERY_MAX_BYTES + 1))
@@ -629,6 +668,12 @@ def read_settings() -> dict | None:
                 and isinstance(s["effort"], str) and isinstance(s["at_once"], int)
                 and isinstance(data["contact"], str)):
             return None
+        if s.setdefault("agent", CLAUDE) not in AGENTS \
+                or not isinstance(s.setdefault("pi_model", ""), str) \
+                or s.setdefault("pi_thinking", "") not in PI_THINKING:
+            return None
+        if (s["pi_model"] or s["agent"] == PI) and not all(s["pi_model"].partition("/")):
+            return None                         # not `provider/model`
         r = data.get("recent")
         if isinstance(r, bool) or not isinstance(r, int) or not 0 <= r <= RECENT_MAX:
             data["recent"] = DEFAULT_RECENT     # missing (an older host) or bad
@@ -729,6 +774,62 @@ def token_present() -> bool:
         return stat.S_ISREG(os.stat(TOKEN_PATH).st_mode)
     except OSError:
         return False
+
+
+def pi_provider(model: str) -> str:
+    """The provider of a pi model (`provider/model`)."""
+    return model.partition("/")[0]
+
+
+def pi_key(provider: str) -> tuple[str | None, str | None]:
+    """(the API key stored for a provider of pi's, None), or (None, why there
+    is none to use). A key is one line of visible ASCII (it goes through an
+    env file) that does not start with `!` (pi would run it as a command)."""
+    try:
+        with open(PI_KEYS_PATH, "rb") as f:
+            data = json.loads(f.read(DELIVERY_MAX_BYTES + 1))
+        keys = data["keys"] if data["version"] == PI_KEYS_VERSION else None
+        key = keys.get(provider)
+        if key is not None and not re.fullmatch(r"(?!!)[!-~]+", key):
+            raise ValueError
+    except FileNotFoundError:
+        key = None
+    except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        return None, ("the API keys for pi that the host handed the search service cannot "
+                      "be read; the operator stores them again on the Search page")
+    if key is None:
+        return None, (f"the search service has no API key for {provider}: the operator "
+                      "stores one on the Search page")
+    return key, None
+
+
+def agent_dist_problem(agent: str) -> str | None:
+    """Why an agent's download cannot be used, or None (it is there)."""
+    launcher = os.path.join(AGENT_DIST[agent], AGENT_LAUNCHER[agent])
+    if os.path.exists(launcher) or os.path.islink(launcher):
+        return None
+    return f"the {AGENT_SHOWN[agent]} download is missing on the host"
+
+
+@contextlib.contextmanager
+def agent_sign_in(sid: str, key: str | None):
+    """The docker arguments that hand a search's agent its sign-in, for the
+    one docker call made inside the `with`: through an env file the docker
+    client reads, never on a command line. Claude's (`key` None) is the token
+    file the host delivered; pi's is written here for this search with the one
+    key it gets (RUN_DIR: a tmpfs only root reads) and removed as soon as the
+    call returned, also when it failed."""
+    if key is None:
+        yield ["--env-file", TOKEN_PATH]
+        return
+    path = os.path.join(RUN_DIR, f"pi-key-{sid}.env")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(f"RS_SEARCH_PI_KEY={key}\n")
+        yield ["--env-file", path]
+    finally:
+        os.unlink(path)
 
 
 # --- reading a search's volume (untrusted: the agent writes it) --------------------
@@ -1511,6 +1612,15 @@ def usage_prompt(usage) -> int:
                                                 "cache_read_input_tokens"))
 
 
+def pi_usage(usage) -> tuple[int, int]:
+    """(tokens, prompt) of one usage record of pi's, counted as usage_tokens
+    and usage_prompt count Claude Code's."""
+    if not isinstance(usage, dict):
+        return 0, 0
+    prompt = sum(_count(usage.get(k)) for k in ("input", "cacheRead", "cacheWrite"))
+    return prompt + _count(usage.get("output")), prompt
+
+
 # A normal search's browser tiers' tool servers: {server name: (tier, exit)}.
 BROWSER_SERVERS = {t: (t, None) for t in TIER_NAMES}
 
@@ -1518,8 +1628,10 @@ BROWSER_SERVERS = {t: (t, None) for t in TIER_NAMES}
 def server_name(tier: str, lane: int | None) -> str:
     """A tier's tool server as the agent's tool list names it: the tier, and
     in a VPN search the tier and the exit's position in the search
-    (`plain-<n>`, `browser-<n>`, `stealth-<n>`; LANE_LABEL)."""
-    return tier if lane is None else f"{tier}-{lane}"
+    (`plain_<n>`, `browser_<n>`, `stealth_<n>`; LANE_LABEL). An underscore: pi
+    writes any other sign in a tool's name as one, and both agents get the
+    same instructions."""
+    return tier if lane is None else f"{tier}_{lane}"
 
 
 def _browser_call(name, args, servers: dict) -> tuple[str, str | None, str, str] | None:
@@ -1578,7 +1690,17 @@ class AgentStream:
     exit) in an assistant event, completed by its `tool_result`'s error flag
     in a later user event, as a work entry of the trace's shape (kept up to
     BROWSER_CALLS_MAX; every call counted per tier, tool and outcome).
-    `exits`: a VPN search's exits it ran on, in order (set at its start)."""
+    `exits`: a VPN search's exits it ran on, in order (set at its start).
+
+    It reads either agent's stream; the two share no event type. pi's gives
+    the same: tokens, context, cost and texts of each assistant `message_end`
+    (final, one per message; the cost, theirs summed), a compaction per
+    `compaction_end` with a result (its own model call's tokens and cost
+    counted too, its prompt not in the context), and the browser tiers' calls
+    from `tool_execution_start` and `tool_execution_end`. pi says only there
+    how a run ended (its exit code is 0 after a refused key too), so the end
+    of the last assistant message is kept (`pi_end`): pi retries by itself,
+    and an earlier message's error is not the run's."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -1596,6 +1718,7 @@ class AgentStream:
         self.calls: list[dict] = []
         self.calls_dropped = 0
         self.counts: dict = {}
+        self.last_pi: dict | None = None
 
     def set_exits(self, servers: dict, exits: list) -> None:
         """A VPN search's start: its browser tiers' servers and its exits."""
@@ -1657,9 +1780,10 @@ class AgentStream:
         """A line past STREAM_LINE_MAX_BYTES, skipped: the calls whose ids its
         first piece names returned a result that long, so they succeeded."""
         now = time.time()
+        pi = _PI_CALL_END_RE.match(head)
         with self.lock:
-            for m in _TOOL_USE_ID_RE.finditer(head):
-                uid = m.group(1).decode()
+            for m in [pi] if pi else _TOOL_USE_ID_RE.finditer(head):
+                uid = m.group(1).decode("utf-8", "replace")
                 if uid in self.pending:
                     self._complete(uid, False, "", now)
 
@@ -1678,14 +1802,76 @@ class AgentStream:
         event (each id once; pending ones bounded like the kept calls)."""
         content = msg.get("content")
         for b in content if isinstance(content, list) else []:
-            if not (isinstance(b, dict) and b.get("type") == "tool_use"
-                    and isinstance(b.get("id"), str) and b["id"] not in self.seen):
+            if (isinstance(b, dict) and b.get("type") == "tool_use"
+                    and isinstance(b.get("id"), str) and b["id"] not in self.seen
+                    and self._feed_use(b["id"], b.get("name"), b.get("input"))):
+                self.seen.add(b["id"])
+
+    def _feed_use(self, uid: str, name, args) -> bool:
+        """Under the lock: one tool call the agent made; whether it is a
+        browser tier's and kept as pending."""
+        call = _browser_call(name, args, self.servers)
+        if call is None or len(self.pending) >= BROWSER_CALLS_MAX:
+            return False
+        self.pending[uid] = call
+        return True
+
+    def _feed_texts(self, msg: dict, now: float) -> None:
+        """Under the lock: the text blocks of an assistant message."""
+        content = msg.get("content")
+        for b in content if isinstance(content, list) else []:
+            if not (isinstance(b, dict) and b.get("type") == "text"
+                    and isinstance(b.get("text"), str) and b["text"].strip()):
                 continue
-            call = _browser_call(b.get("name"), b.get("input"), self.servers)
-            if call is None or len(self.pending) >= BROWSER_CALLS_MAX:
-                continue
-            self.seen.add(b["id"])
-            self.pending[b["id"]] = call
+            if len(self.texts) == self.texts.maxlen:
+                self.dropped += 1
+            self.texts.append({"ts": now, "kind": "text",
+                               "text": b["text"][:AGENT_TEXT_MAX_CHARS]})
+
+    def _feed_pi_usage(self, usage) -> str:
+        """Under the lock: the tokens and cost of one of pi's model calls (none
+        without a usage), under a number of its own, which it returns: pi's
+        calls carry no id."""
+        n = str(len(self.per_message))
+        self.per_message[n] = pi_usage(usage)[0]
+        cost = usage.get("cost") if isinstance(usage, dict) else None
+        cost = cost.get("total") if isinstance(cost, dict) else None
+        if _is_num(cost) and cost >= 0:
+            self.cost_usd = (self.cost_usd or 0) + cost
+        return n
+
+    def _feed_pi(self, ev: dict, now: float) -> None:
+        """Under the lock: one event of pi's stream (any other is ignored)."""
+        kind, msg = ev.get("type"), ev.get("message")
+        if kind == "tool_execution_start" and isinstance(ev.get("toolCallId"), str):
+            self._feed_use(ev["toolCallId"], ev.get("toolName"), ev.get("args"))
+        elif kind == "tool_execution_end" and isinstance(ev.get("toolCallId"), str) \
+                and ev["toolCallId"] in self.pending:
+            error, result = ev.get("isError") is True, ev.get("result")
+            self._complete(ev["toolCallId"], error,
+                           _result_first_line(result.get("content"))
+                           if error and isinstance(result, dict) else "", now)
+        elif kind == "compaction_end" and isinstance(ev.get("result"), dict):
+            self.compactions += 1
+            self._feed_pi_usage(ev["result"].get("usage"))
+        elif kind == "message_end" and isinstance(msg, dict) and msg.get("role") == "assistant":
+            if isinstance(msg.get("usage"), dict):
+                n = self._feed_pi_usage(msg["usage"])
+                self.prompts[n] = pi_usage(msg["usage"])[1]
+            self._feed_texts(msg, now)
+            error = msg.get("stopReason") in ("error", "aborted")
+            texts = [b["text"] for b in msg.get("content") or [] if isinstance(b, dict)
+                     and b.get("type") == "text" and isinstance(b.get("text"), str)]
+            self.last_pi = {"is_error": error,
+                            "text": str(msg.get("errorMessage") or msg["stopReason"] if error
+                                        else "\n".join(texts))}
+
+    def pi_end(self) -> dict | None:
+        """How a run of pi's ended, by its last assistant message:
+        {"is_error", "text"} (the provider's error, else the message's text);
+        None when the model never answered."""
+        with self.lock:
+            return dict(self.last_pi) if self.last_pi is not None else None
 
     def tokens(self) -> int:
         with self.lock:
@@ -1725,20 +1911,16 @@ class AgentStream:
                 self._feed_results(ev["message"], now)
             return
         if ev.get("type") != "assistant" or not isinstance(ev.get("message"), dict):
+            with self.lock:
+                self._feed_pi(ev, now)
             return
         msg = ev["message"]
-        texts = [b["text"][:AGENT_TEXT_MAX_CHARS] for b in msg.get("content") or []
-                 if isinstance(b, dict) and b.get("type") == "text"
-                 and isinstance(b.get("text"), str) and b["text"].strip()]
         with self.lock:
             self._feed_uses(msg)
             if isinstance(msg.get("id"), str) and isinstance(msg.get("usage"), dict):
                 self.per_message[msg["id"]] = usage_tokens(msg["usage"])
                 self.prompts[msg["id"]] = usage_prompt(msg["usage"])
-            for t in texts:
-                if len(self.texts) == self.texts.maxlen:
-                    self.dropped += 1
-                self.texts.append({"ts": now, "kind": "text", "text": t})
+            self._feed_texts(msg, now)
 
 
 def follow(name: str, stream: AgentStream) -> tuple[threading.Thread, subprocess.Popen | None]:
@@ -1883,10 +2065,12 @@ class Searches:
         conversation); `vpn` whether it is a VPN search; `conversation` is an
         ask's conversation id."""
         s = settings["searcher"]
+        model, effort = ((s["pi_model"], s["pi_thinking"]) if s["agent"] == PI
+                         else (s["model"], s["effort"]))
         self.table[sid] = {
             "id": sid, "project": project, "consumer": consumer,
             "question": question, "prompt": prompt, "conversation": conversation,
-            "searcher": s["name"], "model": s["model"], "effort": s["effort"],
+            "searcher": s["name"], "agent": s["agent"], "model": model, "effort": effort,
             "tiers": dict(s["tiers"]), "vpn": vpn, "contact": settings["contact"],
             "exits_per_site": settings["exits_per_site"],
             "state": "queued", "submitted_at": time.time(),
@@ -3393,14 +3577,38 @@ def remove_leftovers() -> None:
         log(f"removed leftover search {sid}" + (f" ({'; '.join(problems)})" if problems else ""))
 
 
-# The search agent's own failure words for a refused sign-in (Claude Code's
-# result text and its first error lines).
+# Claude Code's own failure words for a refused sign-in (its result text and
+# its first error lines).
 _SIGN_IN_MARKERS = ("invalid api key", "oauth", "401", "authentication", "not logged in",
                     "please run /login", "unauthorized", "invalid bearer", "credential")
+# A provider's refusal of the API key pi sent it, in pi's words for it (the
+# HTTP status and the provider's own text; Google answers 400).
+_PI_KEY_REFUSED_RE = re.compile(r"\b401\b|unauthorized|api key not valid|"
+                                r"(?:invalid|incorrect) (?:x-)?api[ -]key", re.IGNORECASE)
+
+
+def _pi_agent_end(name: str, stream: AgentStream, key: str) -> dict:
+    """_agent_end for a search on pi: the end of its last assistant message,
+    as its stream was read (pi's lines after that message repeat the whole run,
+    so the tail of the output may not reach back to it). Without one, pi never
+    got an answer and its reason is on stderr. A provider's or pi's error
+    could quote the key it was sent, so the key is cut out of both."""
+    r = docker("logs", "--tail", str(AGENT_LOG_TAIL_LINES), name)
+    lines = [l.strip().replace(key, "[the key]")[:AGENT_TEXT_MAX_CHARS]
+             for l in r.stderr.decode("utf-8", "replace").splitlines() if l.strip()]
+    out = stream.pi_end()
+    if out is None:
+        # pi's reason comes before its advice, and after any warning.
+        out = {"is_error": True, "no_answer": True,
+               "text": next((l for l in lines if not l.startswith("Warning:")), "")}
+    out["text"] = out["text"].replace(key, "[the key]")[:AGENT_TEXT_MAX_CHARS]
+    if lines:
+        out["last_lines"] = lines[-5:]
+    return out
 
 
 def _agent_end(name: str) -> dict:
-    """The agent's own account of how it ended: its final `result` event and
+    """Claude Code's own account of how it ended: its final `result` event and
     the last error lines (bounded tail of its output)."""
     r = docker("logs", "--tail", str(AGENT_LOG_TAIL_LINES), name)
     text = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace")
@@ -3684,10 +3892,10 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict],
 
 def agent_tools(up: dict, vpn: bool) -> str:
     """The agent's tool list for this search (Claude Code's --mcp-config
-    JSON): each tool server that is up (`up`: {server name: its URL}), over
-    HTTP at the sidecar's name on the search's network (of that exit, in a
-    VPN search), and a normal search's plain tier over stdio in the agent's
-    own container."""
+    JSON; agent/run.sh writes pi's from it): each tool server that is up
+    (`up`: {server name: its URL}), over HTTP at the sidecar's name on the
+    search's network (of that exit, in a VPN search), and a normal search's
+    plain tier over stdio in the agent's own container."""
     servers: dict = {} if vpn else {PLAIN_TIER: PLAIN_SERVER}
     for server, url in up.items():
         servers[server] = {"type": "http", "url": url}
@@ -3695,10 +3903,11 @@ def agent_tools(up: dict, vpn: bool) -> str:
 
 
 def agent_settings(up: dict, lanes: list) -> str:
-    """The agent's per-search settings (Claude Code's --settings JSON, inline):
+    """Claude Code's per-search settings (its --settings JSON, inline; pi's
+    launch refuses the same tools by name on every server, agent/run.sh):
     a deny rule for each of BROWSER_DENIED_TOOLS on each browser tier's server
     in its tool list (`up`, as agent_tools takes it), whatever the server is
-    named (`browser`, or `browser-<n>` in a VPN search). A deny rule binds in
+    named (`browser`, or `browser_<n>` in a VPN search). A deny rule binds in
     every permission mode, bypassPermissions included. It rides the agent's
     environment, not a file: the agent's volume is its own to rewrite, and a
     settings file is re-read when it changes."""
@@ -3905,22 +4114,38 @@ def learn_from(rec: dict, root: str | None, report, trace_raw: bytes | None,
         log(f"search {rec['id']}: what it learned could not be kept ({type(e).__name__})")
 
 
+def pi_failure(agent: dict, model: str) -> str:
+    """Why a run of pi's failed (`agent`: _pi_agent_end), for the operator."""
+    provider, said = pi_provider(model), agent["text"] or "nothing"
+    if agent.get("no_answer"):
+        return f"pi could not start on the model {model}. pi said: {said}"
+    if _PI_KEY_REFUSED_RE.search(said):
+        return (f"{provider} refused the API key stored for it on the Search page (store a "
+                f"working one there). pi said: {said}")
+    return f"the call to the model {model} ended with an error. pi said: {said}"
+
+
 def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     """Create the search's networks, volume and container, follow and wait for
     the agent, and read back its report. `stopped()` says whether the operator
     stopped it. Returns (state, outcome)."""
     sid = rec["id"]
     name = SEARCH_PREFIX + sid
-    if not token_present():
+    agent_id = rec["agent"]
+    key = None
+    if agent_id == PI:
+        key, problem = pi_key(pi_provider(rec["model"]))
+        if problem:
+            return "failed", {"reason": problem}
+    elif not token_present():
         return "failed", {"reason": "the search service has no sign-in: the operator "
                                     "stores a long-lived Claude token on the Search page"}
     if not image_present(AGENT_IMAGE):
         return "failed", {"reason": "the search agent's image is not staged in the "
                                     "search service; the operator turns the service on again"}
-    if not os.path.exists(os.path.join(CLAUDE_DIST, "local", "bin", "claude")) and \
-            not os.path.islink(os.path.join(CLAUDE_DIST, "local", "bin", "claude")):
-        return "failed", {"reason": "the Claude download is missing on the host; the "
-                                    "operator pulls it under Host → Software"}
+    problem = agent_dist_problem(agent_id)
+    if problem:
+        return "failed", {"reason": f"{problem}; the operator pulls it under Host → Software"}
     # The provider API keys reach only the plain tier (a normal search's
     # agent container, where it runs over stdio; each VPN exit's plain
     # sidecar), through the env file the docker client reads; the searcher is
@@ -4064,7 +4289,7 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     if vpn:
         note = exits_instructions(ran, left_out, rec["exits_per_site"],
                                   web=ran[0]["exit"] == stored_first and searxng_problem is None)
-        env_vpn = ["-e", f"RS_SEARCH_SERVER_SUFFIX=-{first_n}", "-e",
+        env_vpn = ["-e", f"RS_SEARCH_SERVER_SUFFIX=_{first_n}", "-e",
                    f"RS_SEARCH_EXITS_NOTE={note}",
                    # Each exit's position in this search, which names its
                    # servers (agent/kb_hook.py LANES — MIRROR).
@@ -4078,36 +4303,38 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     # joined to the SearXNG network, then started, so SearXNG answers from its
     # first call. A VPN search's agent is on its exits' internal networks
     # (their sidecars) and its own network instead of SearXNG's: its default
-    # route, to its model provider. The token (and, for a normal search,
-    # whose plain tier runs in this container, the provider API keys) reaches
-    # it through an env file read by the docker client here, never on this
-    # command line.
+    # route, to its model provider. Its sign-in (agent_sign_in) and, for a
+    # normal search, whose plain tier runs in this container, the provider API
+    # keys reach it through env files read by the docker client here, never on
+    # this command line.
     if stopped():
         drop_sidecars()
         return "failed", {"reason": STOPPED_NO_REPORT}
     agent_nets = ([exit_net_name(sid, r["n"]) for r in ran] + [out_net_name(sid)] if vpn
                   else [name, sx])
-    r = docker("create", "--name", name, *labels,
-               "--network", agent_nets[0], "--restart", "no",
-               "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-               "--user", RUN_AS,
-               "--env-file", TOKEN_PATH,
-               *([] if vpn else keys_env),
-               *note_env,
-               "-e", f"RS_SEARCH_ID={sid}",
-               "-e", f"RS_SEARCH_MODEL={rec['model']}",
-               "-e", f"RS_SEARCH_EFFORT={rec['effort']}",
-               "-e", f"RS_SEARCH_CONTACT={rec['contact']}",
-               "-e", f"RS_SEARCH_SEARXNG={'' if searxng_problem else 'on'}",
-               "-e", f"RS_SEARCH_KB={'' if vpn else 'on'}",
-               "-e", f"RS_SEARCH_QUESTION={rec['prompt']}",
-               "-e", f"RS_SEARCH_MCP_CONFIG={agent_tools(up, vpn)}",
-               "-e", f"RS_SEARCH_SETTINGS={agent_settings(up, lanes)}",
-               "-e", f"RS_SEARCH_TIERS={' '.join(tiers_up)}",
-               *env_vpn,
-               "-v", f"{name}:{AGENT_VOLUME_MOUNT}",
-               "-v", f"{CLAUDE_DIST}:/opt/claude:ro",
-               AGENT_IMAGE)
+    with agent_sign_in(sid, key) as sign_in:
+        r = docker("create", "--name", name, *labels,
+                   "--network", agent_nets[0], "--restart", "no",
+                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                   "--user", RUN_AS,
+                   *sign_in,
+                   *([] if vpn else keys_env),
+                   *note_env,
+                   "-e", f"RS_SEARCH_ID={sid}",
+                   "-e", f"RS_SEARCH_AGENT={agent_id}",
+                   "-e", f"RS_SEARCH_MODEL={rec['model']}",
+                   "-e", f"RS_SEARCH_EFFORT={rec['effort']}",
+                   "-e", f"RS_SEARCH_CONTACT={rec['contact']}",
+                   "-e", f"RS_SEARCH_SEARXNG={'' if searxng_problem else 'on'}",
+                   "-e", f"RS_SEARCH_KB={'' if vpn else 'on'}",
+                   "-e", f"RS_SEARCH_QUESTION={rec['prompt']}",
+                   "-e", f"RS_SEARCH_MCP_CONFIG={agent_tools(up, vpn)}",
+                   "-e", f"RS_SEARCH_SETTINGS={agent_settings(up, lanes)}",
+                   "-e", f"RS_SEARCH_TIERS={' '.join(tiers_up)}",
+                   *env_vpn,
+                   "-v", f"{name}:{AGENT_VOLUME_MOUNT}",
+                   "-v", f"{AGENT_DIST[agent_id]}:{AGENT_MOUNT[agent_id]}:ro",
+                   AGENT_IMAGE)
     # A normal search's agent calls SearXNG itself; a VPN search's agent
     # only reaches its sidecars and, by its own network, its model.
     for net in agent_nets[1:]:
@@ -4140,7 +4367,7 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
         exit_code = int(w.stdout.decode().strip())
     except ValueError:
         pass
-    agent = _agent_end(name)
+    agent = _pi_agent_end(name, rec["stream"], key) if agent_id == PI else _agent_end(name)
     if exit_code is not None:
         agent["exit_code"] = exit_code
     root = volume_root(name)
@@ -4191,6 +4418,8 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     elif timed_out:
         outcome["reason"] = (f"the search ran past {SEARCH_MAX_S} seconds and was stopped "
                              "before it wrote a report")
+    elif agent_id == PI and agent.get("is_error"):
+        outcome["reason"] = pi_failure(agent, rec["model"])
     elif agent.get("is_error") and any(m in words for m in _SIGN_IN_MARKERS):
         outcome["reason"] = ("the search agent could not sign in to Claude: the token "
                              "stored on the Search page was refused (mint a new one with "
@@ -4205,12 +4434,25 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
 
 
 def sign_in_test() -> dict:
-    """The operator's Test of the stored token: one throwaway agent container
-    makes one minimal call to the cheapest model, hardened like a search's
-    and on a network of its own, both named and labelled as a search (so a
-    crash leaves nothing remove_leftovers misses) and removed afterwards. It
-    never enters the searches table."""
-    if not token_present():
+    """The operator's Test of the configured agent's sign-in: one throwaway
+    agent container makes one minimal call, hardened like a search's and on a
+    network of its own, both named and labelled as a search (so a crash leaves
+    nothing remove_leftovers misses) and removed afterwards. It never enters
+    the searches table. Claude Code calls its cheapest model with
+    the stored token; pi calls the configured model with the key stored for
+    its provider."""
+    settings = read_settings()
+    searcher = settings["searcher"] if settings else {"agent": CLAUDE}
+    agent_id = searcher["agent"]
+    shown = AGENT_SHOWN[agent_id]
+    key = None
+    if agent_id == PI:
+        model = searcher["pi_model"]
+        key, problem = pi_key(pi_provider(model))
+        if problem:
+            log("sign-in test: no API key to use for pi's provider")
+            return {"ok": False, "text": problem}
+    elif not token_present():
         log("sign-in test: no token is stored")
         return {"ok": False, "text": "no token is stored in the search service; store "
                                      "a long-lived Claude token on the Search page"}
@@ -4218,45 +4460,57 @@ def sign_in_test() -> dict:
         log("sign-in test: the search agent's image is not staged")
         return {"ok": False, "text": "the search agent's image is not staged in the search "
                                      "service; turning the service on again stages it"}
-    if not os.path.exists(os.path.join(CLAUDE_DIST, "local", "bin", "claude")) and \
-            not os.path.islink(os.path.join(CLAUDE_DIST, "local", "bin", "claude")):
-        log("sign-in test: the Claude download is missing")
-        return {"ok": False, "text": "the Claude download is missing on the host; pull it "
-                                     "under Host → Software"}
+    problem = agent_dist_problem(agent_id)
+    if problem:
+        log(f"sign-in test: the {shown} download is missing")
+        return {"ok": False, "text": f"{problem}; pull it under Host → Software"}
     sid = secrets.token_hex(8)
     name = SEARCH_PREFIX + sid
     labels = ["--label", f"{ID_LABEL}={sid}"]
+    if agent_id == PI:
+        # The image's launcher signs pi in and makes the one call (run.sh).
+        launch = ["-e", f"RS_SEARCH_AGENT={PI}", "-e", f"RS_SEARCH_MODEL={model}",
+                  "-e", f"RS_SEARCH_SIGN_IN_TEST={SIGN_IN_TEST_PROMPT}", AGENT_IMAGE]
+    else:
+        # Claude itself is the entrypoint (the image's launcher needs a question).
+        launch = ["--entrypoint", f"{AGENT_MOUNT[CLAUDE]}/{AGENT_LAUNCHER[CLAUDE]}",
+                  AGENT_IMAGE,
+                  "-p", SIGN_IN_TEST_PROMPT, "--model", SIGN_IN_TEST_MODEL,
+                  "--tools", "", "--strict-mcp-config",
+                  "--output-format", "stream-json", "--verbose"]
     try:
         r = docker("network", "create", *labels, name)
         if r.returncode != 0:
             log("sign-in test: its network could not be created")
             return {"ok": False, "text": f"the test's network could not be created "
                                          f"({first_line(r)})"}
-        # Hardened as a search's container (run_search); Claude itself is the
-        # entrypoint (the image's launcher needs a question).
-        r = docker("run", "-d", "--name", name, *labels,
-                   "--network", name, "--restart", "no",
-                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                   "--user", "1000:1000",
-                   "--env-file", TOKEN_PATH,
-                   "-v", f"{CLAUDE_DIST}:/opt/claude:ro",
-                   "--entrypoint", "/opt/claude/local/bin/claude",
-                   AGENT_IMAGE,
-                   "-p", SIGN_IN_TEST_PROMPT, "--model", SIGN_IN_TEST_MODEL,
-                   "--tools", "", "--strict-mcp-config",
-                   "--output-format", "stream-json", "--verbose")
+        # Hardened as a search's container (run_search).
+        with agent_sign_in(sid, key) as sign_in:
+            r = docker("run", "-d", "--name", name, *labels,
+                       "--network", name, "--restart", "no",
+                       "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                       "--user", "1000:1000",
+                       *sign_in,
+                       "-v", f"{AGENT_DIST[agent_id]}:{AGENT_MOUNT[agent_id]}:ro",
+                       *launch)
         if r.returncode != 0:
             # Docker's own words are in the reply; the log keeps the outcome.
             log("sign-in test: the test agent could not be started")
             return {"ok": False, "text": f"the test agent could not be started ({first_line(r)})"}
+        stream = AgentStream()
+        follower = follow(name, stream) if agent_id == PI else None
         w = docker("wait", name, timeout=SIGN_IN_TEST_S)
         if w.returncode == 124:
             docker("kill", name)
-            log("sign-in test: Claude did not answer in time")
-            return {"ok": False, "text": f"Claude did not answer within {SIGN_IN_TEST_S} "
+        if follower is not None:
+            end_follow(follower)
+        if w.returncode == 124:
+            log(f"sign-in test: {shown} did not answer in time")
+            who = f"{pi_provider(model)} (through pi)" if agent_id == PI else shown
+            return {"ok": False, "text": f"{who} did not answer within {SIGN_IN_TEST_S} "
                                          "seconds, so the sign-in could not be tested; "
                                          "testing again retries"}
-        agent = _agent_end(name)
+        agent = _pi_agent_end(name, stream, key) if agent_id == PI else _agent_end(name)
     finally:
         problems = remove_search(sid)
         if problems:
@@ -4266,7 +4520,11 @@ def sign_in_test() -> dict:
     words = (agent.get("text", "") + " " + " ".join(agent.get("last_lines", []))).lower()
     if "is_error" in agent and not agent["is_error"]:
         log("sign-in test: the sign-in works")
-        return {"ok": True, "text": "the sign-in works"}
+        return {"ok": True, "text": (f"the sign-in to {pi_provider(model)} works"
+                                     if agent_id == PI else "the sign-in works")}
+    if agent_id == PI:
+        log("sign-in test: the test call on pi ended with an error")
+        return {"ok": False, "text": pi_failure(agent, model)}
     if any(m in words for m in _SIGN_IN_MARKERS):
         log("sign-in test: the token was refused")
         return {"ok": False, "text": "the stored token was refused: Claude did not accept "
@@ -4638,6 +4896,7 @@ class Handler(BaseHTTPRequestHandler):
                            **{t: image_present(SIDECAR_IMAGES[t]) for t in TIER_NAMES},
                            "vpn": image_present(VPN_IMAGE)},
                 "settings": read_settings() is not None,
+                "agents": list(AGENTS),
                 "token": token_present(),
                 "kb_inbox": KB.inbox_count()})
         if path == "/admin/ensure" and post:

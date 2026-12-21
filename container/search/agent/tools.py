@@ -2,7 +2,7 @@
 """The plain tier: the search agent's tool server (MCP over stdio, or over
 HTTP with --http).
 
-One process per search: started by the search agent's Claude Code from the
+One process per search: started by the search agent from the
 tool list the service generates per search (stdio), or, in a VPN search, as
 a sidecar of its own on the VPN's route that the agent calls over HTTP
 (`--http`: JSON replies on HTTP_PORT, the same tools). Tools: the scholarly APIs
@@ -75,10 +75,10 @@ EXIT = os.environ.get("RS_SEARCH_EXIT", "")
 # parameter, never to the other sites a search reads.
 USER_AGENT = "research-sandbox-search/1"
 # This server's name in the agent's tool list (`plain`; in a VPN search the
-# exit's own, `plain-<n>`, which the service sets: service.py server_name —
-# MIRROR), so that its texts name its tools in full, as Claude Code calls them.
+# exit's own, `plain_<n>`, which the service sets: service.py server_name —
+# MIRROR), so that its texts name its tools in full, as the agent calls them.
 SERVER = os.environ.get("RS_SEARCH_SERVER", "")
-SERVER = SERVER if re.match(r"^plain(?:-[1-9][0-9]*)?$", SERVER) else "plain"
+SERVER = SERVER if re.match(r"^plain(?:_[1-9][0-9]*)?$", SERVER) else "plain"
 
 
 def tool_name(tool: str) -> str:
@@ -96,7 +96,9 @@ FETCH_MAX_BYTES = 64 * 1024 * 1024
 # What one reply of this server may carry, in characters. Claude Code caps an
 # MCP tool's result at 25,000 tokens by default (MAX_MCP_OUTPUT_TOKENS, its
 # documented default); a larger one is saved to a file and the model gets
-# only a preview, and the searcher has no tool to read that file. Prose runs
+# only a preview, and the searcher has no tool to read that file. (pi cuts
+# one past 20 KB; RS's extension gives it whole up to Claude Code's cap,
+# pi_tool_hooks.ts RESULT_MAX_CHARS.) Prose runs
 # about 4 characters a token, JSON with DOIs, addresses and non-Latin text
 # nearer 3, so 40,000 characters is 10-13k tokens: half the cap, with room
 # for the denser text. At twice this a reply of dense text reaches the cap;

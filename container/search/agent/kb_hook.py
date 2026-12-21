@@ -3,9 +3,10 @@
 site, given on the first call that opens one of its pages.
 
 Claude Code runs it (the managed settings the image bakes,
-managed-settings.d/rs-kb-hook.json) before every call of a tool that opens
+managed-settings.d/rs-kb-hook.json), and in a search on pi RS's extension
+does (pi_tool_hooks.ts), before every call of a tool that opens
 a page by its address — `fetch_page`, `browser_navigate`, `browser_tabs` —
-on a plain, browser or stealth server of any exit (`plain`, `stealth-2`, …),
+on a plain, browser or stealth server of any exit (`plain`, `stealth_2`, …),
 with the call as JSON on stdin. On the FIRST such call to a site in this
 search (the site: the address's host, lower case, without a leading `www.`,
 as tools.site_of keys it) it reads the site's entry from the knowledge file
@@ -47,17 +48,17 @@ sys.path.insert(0, AGENT_DIR)
 import tools  # noqa: E402  — site_of, KNOWLEDGE_PATH, OUT_DIR (the plain tier's own)
 
 GIVEN_PATH = os.path.join(tools.OUT_DIR, "kb-given.txt")
-# A tool the hook is called for, as Claude Code names it: the server (a tier,
+# A tool the hook is called for, as the agent names it: the server (a tier,
 # and in a VPN search the exit's position) and the tool (the managed
-# settings' matcher — MIRROR).
-CALL_RE = re.compile(r"^mcp__(plain|browser|stealth)(?:-([1-9][0-9]*))?__"
+# settings' matcher and pi_tool_hooks.ts OPENS_A_PAGE — MIRRORS).
+CALL_RE = re.compile(r"^mcp__(plain|browser|stealth)(?:_([1-9][0-9]*))?__"
                      r"(fetch_page|browser_navigate|browser_tabs)$")
 TIER_RANK = {"plain": 0, "browser": 1, "stealth": 2}
 # The tool that opens a page on each tier.
 OPENER = {"plain": "fetch_page", "browser": "browser_navigate", "stealth": "browser_navigate"}
 TIER_SHOWN = {"plain": "the plain fetch", "browser": "the browser", "stealth": "the stealth browser"}
-# What the service tells the agent (its environment, which Claude Code hands
-# its hooks): the browser tiers this search has (run.sh's RS_SEARCH_TIERS; the
+# What the service tells the agent (its environment, which both agents
+# hand their hooks): the browser tiers this search has (run.sh's RS_SEARCH_TIERS; the
 # plain tier always), and in a VPN search each of its exits' position, which
 # names its servers (RS_SEARCH_LANES, a JSON object; service.py — MIRROR).
 TIERS_UP = {"plain", *os.environ.get("RS_SEARCH_TIERS", "").split()}
@@ -76,7 +77,7 @@ def exit_text(name) -> str:
 
 def _given(site: str) -> bool:
     """Whether the site's notes were given already in this search; marks it
-    given. One lock over the list (Claude Code may run calls side by side)."""
+    given. One lock over the list (the agent may run calls side by side)."""
     os.makedirs(tools.OUT_DIR, exist_ok=True)
     fd = os.open(GIVEN_PATH, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+") as f:
@@ -143,7 +144,7 @@ def decide(call: dict) -> dict | None:
         # has it, else this call's exit's (in a normal search, the tier's).
         n = LANES.get(start.get("exit")) if lane else None
         n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else lane
-        server = want + (f"-{n}" if lane else "")
+        server = want + (f"_{n}" if lane else "")
         return {"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny",
             "permissionDecisionReason": (text + f"\nThis call was not run: open {site}'s first page "

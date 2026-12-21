@@ -1,37 +1,90 @@
 #!/bin/sh
-# run.sh — one search: Claude Code headless, signed in with the service's
-# long-lived token (CLAUDE_CODE_OAUTH_TOKEN, from the env file the service
-# hands docker), its only tools those of the tool servers the service lists
-# for this search in RS_SEARCH_MCP_CONFIG (the plain tier's, always, and the
-# browser sidecars that came up), its instructions RS's with only the tiers
-# named in RS_SEARCH_TIERS (space-separated: browser, stealth) kept. In a
-# search through the VPN, every tool server is one exit's, named by the exit's
-# position in the search: RS_SEARCH_SERVER_SUFFIX (`-<the first exit's
-# position>`) renames the servers the instructions name to the first exit's, and RS_SEARCH_EXITS_NOTE (the service's text: the exits in
-# order, each with its servers, and how to go from one to the next) follows
-# them. RS_SEARCH_KEYS_NOTE (the service's text, when the operator stored
-# provider API keys: those providers by name and host, never a key) follows
-# the instructions too. RS_SEARCH_SETTINGS is the service's per-search settings (inline JSON:
+# run.sh — one search: the searcher's agent headless (RS_SEARCH_AGENT: Claude
+# Code, `claude`, or pi, `pi`), its only tools those of the tool servers the
+# service lists for this search in RS_SEARCH_MCP_CONFIG (the plain tier's,
+# always, and the browser sidecars that came up), its instructions RS's with
+# only the tiers named in RS_SEARCH_TIERS (space-separated: browser, stealth)
+# kept. In a search through the VPN, every tool server is one exit's, named by
+# the exit's position in the search: RS_SEARCH_SERVER_SUFFIX (`_<the first
+# exit's position>`) renames the servers the instructions name to the first
+# exit's, and RS_SEARCH_EXITS_NOTE (the service's text: the exits in order,
+# each with its servers, and how to go from one to the next) follows them.
+# RS_SEARCH_KEYS_NOTE (the service's text, when the operator stored provider
+# API keys: those providers by name and host, never a key) follows the
+# instructions too. The question arrives in RS_SEARCH_QUESTION; model and
+# effort (pi: its thinking level) come from the searcher. Both agents get the
+# same instructions and tool servers; their JSON output is the container's
+# log, which the service follows.
+#
+# Claude Code signs in with the service's long-lived token
+# (CLAUDE_CODE_OAUTH_TOKEN, from the env file the service hands docker).
+# RS_SEARCH_SETTINGS is the service's per-search settings for it (inline JSON:
 # the browser tools denied on every browser server it lists, whatever the
-# server is named), handed to Claude as they are. The question arrives in
-# RS_SEARCH_QUESTION; model and effort come from the searcher (aliases the
-# host checked against the model catalog). Its stream-json output is the
-# container's log, which the service follows.
+# server is named), handed over as they are.
+#
+# pi signs in with the API key of its model's provider (RS_SEARCH_PI_KEY, from
+# an env file too), written into pi's own folder and taken out of the
+# environment before pi starts, so that no tool server inherits it. With
+# RS_SEARCH_SIGN_IN_TEST set (the service's Test: a prompt), pi makes that one
+# call, without tools, and no search runs.
 set -eu
 
-: "${RS_SEARCH_QUESTION:?}"
-: "${RS_SEARCH_MODEL:?}"
-: "${RS_SEARCH_MCP_CONFIG:?}"
-: "${RS_SEARCH_SETTINGS:?}"
 AGENT_DIR=/opt/rs-search-agent
 CLAUDE=/opt/claude/local/bin/claude
+PI=/opt/pi/local/bin/pi
+# The browser tools no search gets, on every tool server (service.py
+# BROWSER_DENIED_TOOLS — MIRROR), as pi's --exclude-tools takes them.
+PI_DENIED='mcp__*__browser_install,mcp__*__browser_file_upload,mcp__*__browser_drop,mcp__*__browser_run_code_unsafe'
+
+: "${RS_SEARCH_MODEL:?}"
+
+case "${RS_SEARCH_AGENT:-claude}" in
+    claude)
+        if [ ! -x "$CLAUDE" ]; then
+            echo "rs-search-agent: Claude Code is not mounted at /opt/claude" >&2
+            exit 3
+        fi ;;
+    pi)
+        if [ ! -x "$PI" ]; then
+            echo "rs-search-agent: pi is not mounted at /opt/pi" >&2
+            exit 3
+        fi
+        : "${RS_SEARCH_PI_KEY:?}"
+        # pi's own folder (the download is read-only): its sign-in, and the
+        # mark that RS's launcher has nothing to add to its settings (it
+        # would add the subagents package, once per folder).
+        export PI_CODING_AGENT_DIR="$HOME/pi-agent"
+        mkdir -p "$PI_CODING_AGENT_DIR/.rs-heal"
+        : > "$PI_CODING_AGENT_DIR/.rs-heal/pi-subagents-package"
+        # A `$` in a stored key would name an environment variable; `$$` is
+        # pi's way to write the character itself.
+        python3 -I -c '
+import json, os
+d = os.environ["PI_CODING_AGENT_DIR"]
+key = os.environ["RS_SEARCH_PI_KEY"].replace("$", "$$")
+provider = os.environ["RS_SEARCH_MODEL"].partition("/")[0]
+fd = os.open(os.path.join(d, "auth.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump({provider: {"type": "api_key", "key": key}}, f)'
+        unset RS_SEARCH_PI_KEY
+        # No start-up network call but the model's, and no telemetry.
+        export PI_OFFLINE=1 PI_TELEMETRY=0
+        if [ -n "${RS_SEARCH_SIGN_IN_TEST:-}" ]; then
+            exec "$PI" --mode json -p "$RS_SEARCH_SIGN_IN_TEST" \
+                --model "$RS_SEARCH_MODEL" --thinking off \
+                --no-session --no-tools --no-extensions --no-skills \
+                --no-prompt-templates --no-context-files --no-approve \
+                < /dev/null
+        fi ;;
+    *)
+        echo "rs-search-agent: the agent is not one RS names" >&2
+        exit 3 ;;
+esac
+
+: "${RS_SEARCH_QUESTION:?}"
+: "${RS_SEARCH_MCP_CONFIG:?}"
 
 mkdir -p /search/files /search/out
-
-if [ ! -x "$CLAUDE" ]; then
-    echo "rs-search-agent: Claude Code is not mounted at /opt/claude" >&2
-    exit 3
-fi
 
 # The instructions with each `<!-- tier: NAME -->` … `<!-- end tier -->`
 # block kept only when NAME is one of this search's tiers (a tier that is off
@@ -39,7 +92,7 @@ fi
 SUFFIX=${RS_SEARCH_SERVER_SUFFIX:-}
 case "$SUFFIX" in
     '') ;;
-    -[1-9]*) case "${SUFFIX#-}" in *[!0-9]*) SUFFIX=bad ;; esac ;;
+    _[1-9]*) case "${SUFFIX#_}" in *[!0-9]*) SUFFIX=bad ;; esac ;;
     *) SUFFIX=bad ;;
 esac
 if [ "$SUFFIX" = bad ]; then
@@ -67,6 +120,34 @@ PROMPT="The question to search for:
 
 $RS_SEARCH_QUESTION"
 
+if [ "${RS_SEARCH_AGENT:-claude}" = pi ]; then
+    # The same tool servers, each one's tools declared to the model directly
+    # (pi's default offers them through a tool of its own).
+    python3 -I -c '
+import json, os
+servers = json.loads(os.environ["RS_SEARCH_MCP_CONFIG"])["mcpServers"]
+for s in servers.values():
+    s["exposure"] = "direct"
+with open(os.path.join(os.environ["PI_CODING_AGENT_DIR"], "mcp.json"), "x") as f:
+    json.dump({"mcpServers": servers}, f)'
+    if [ -n "${RS_SEARCH_EFFORT:-}" ]; then
+        set -- --thinking "$RS_SEARCH_EFFORT"
+    else
+        set --
+    fi
+    # No tool, extension, skill or context file but RS's: the tool servers'
+    # client (pi's own) and RS's hooks around their calls.
+    exec "$PI" --mode json -p "$PROMPT" \
+        --model "$RS_SEARCH_MODEL" "$@" \
+        --no-session --no-builtin-tools \
+        --no-extensions -e builtin:mcp -e "$AGENT_DIR/pi_tool_hooks.ts" \
+        --no-skills --no-prompt-templates --no-context-files --no-approve \
+        --exclude-tools "$PI_DENIED" \
+        --system-prompt "$INSTRUCTIONS" \
+        < /dev/null
+fi
+
+: "${RS_SEARCH_SETTINGS:?}"
 if [ -n "${RS_SEARCH_EFFORT:-}" ]; then
     set -- --effort "$RS_SEARCH_EFFORT"
 else
