@@ -396,10 +396,13 @@ def _verb_host_settings(_args: dict, _progress=None) -> dict:
 
 
 def _verb_host_settings_set(args: dict, _progress=None) -> dict:
-    """Save the task cap or the hold on new releases, or reset one. Token-gated,
-    inline (a validated sub-ms file write). Projects pick it up at their next
-    start or re-creation; nothing running is touched. Every failure is a
-    ValidationError (the request and the writer map their own)."""
+    """Save the task cap, the hold on new releases or the allowlist defaults,
+    or reset one. Token-gated, inline (a validated file write). Projects pick
+    the first two up at their next start or re-creation; a change of the
+    allowlist defaults is pushed to every allowlist project's router rules
+    before the reply (one router apply each; the reply's `allowlist_push`
+    names the projects that got it and those that did not). Every failure is
+    a ValidationError (the request and the writer map their own)."""
     safe = {k: v for k, v in args.items() if k in HOST_SETTINGS_SET_WEBUI_FIELDS}
     req = rscore.HostSettingsSetRequest.from_kwargs(**safe)
     return rscore.host_settings_set(req)
@@ -1356,6 +1359,11 @@ CREATE_WEBUI_FIELDS = frozenset({
     # throwaway containers (no sign-in is copied). Like every relayed create,
     # it runs in the detached create-lane child (dispatch).
     "import_from",
+    # With egress "allowlist": its own hosts, bundles (names from RS's
+    # catalog) and pinned entries (host:port, looked up on the host), each
+    # checked in from_kwargs and refused with any other egress; saved
+    # outside the project, by its name.
+    "allowlist", "allowlist_bundles", "allowlist_pins",
 })
 
 # The webui-settable subset of UpdateRequest fields. `rebuild` is
@@ -1433,8 +1441,10 @@ UPDATE_WEBUI_FIELDS = frozenset({
     "egress",
     # The allowlist's hosts, only with egress "allowlist" (a list of host
     # names or *.domain entries, each checked by UpdateRequest; absent =
-    # keep the saved list).
-    "allowlist",
+    # keep the saved list), its bundles (names from RS's catalog) and its
+    # pinned entries (host:port, each looked up on the host at the apply):
+    # all three saved outside the project, by its name.
+    "allowlist", "allowlist_bundles", "allowlist_pins",
 })
 
 
@@ -1582,6 +1592,12 @@ BOX_REMOVE_WEBUI_FIELDS = BOX_TARGET_WEBUI_FIELDS | {"keep_workspace"}
 PROJECT_FOLDERS_WEBUI_FIELDS = frozenset({"project"})
 # The ⚙ Agents box's read (I33 slice 3): the project only; read-only.
 PROJECT_AGENTS_WEBUI_FIELDS = frozenset({"project"})
+# The egress editor's read of a project's allowlist, layer by layer: the
+# project only; read-only (host files, the project's record, one router read).
+ALLOWLIST_LAYERS_WEBUI_FIELDS = frozenset({"project"})
+# The New Project window's allowlist read: the workflow, the agents it has
+# ticked and pi's model (each checked in AllowlistFormRequest); read-only.
+ALLOWLIST_FORM_WEBUI_FIELDS = frozenset({"workflow", "agents", "pi_model"})
 # The ⚙ Workflow section's read of a project's work packages (the planner
 # lock): the project only; read-only, bounded by rscore.WORK_PACKAGES_READ_MAX.
 # A researcher project's are read from its folder on the host; a lab
@@ -1619,6 +1635,18 @@ def _verb_project_agents(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in PROJECT_AGENTS_WEBUI_FIELDS}
     req = rscore.ProjectAgentsRequest.from_kwargs(**safe)  # may raise ValidationError
     return rscore.project_agents(req)
+
+
+def _verb_allowlist_layers(args: dict, _progress=None) -> dict:
+    safe = {k: v for k, v in args.items() if k in ALLOWLIST_LAYERS_WEBUI_FIELDS}
+    req = rscore.AllowlistLayersRequest.from_kwargs(**safe)  # may raise ValidationError
+    return rscore.allowlist_layers(req)
+
+
+def _verb_allowlist_form(args: dict, _progress=None) -> dict:
+    safe = {k: v for k, v in args.items() if k in ALLOWLIST_FORM_WEBUI_FIELDS}
+    req = rscore.AllowlistFormRequest.from_kwargs(**safe)  # may raise ValidationError
+    return rscore.allowlist_form(req)
 
 
 # The reader of a stopped lab project's record (the Research page under
@@ -1859,7 +1887,12 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       # The MCP servers of the project's own
                                       # agent (names from the gateway's list),
                                       # validated by the same delegation.
-                                      "mcp_servers"})
+                                      "mcp_servers",
+                                      # With egress "allowlist": its own
+                                      # hosts, bundles and pinned entries,
+                                      # validated by the same delegation.
+                                      "allowlist", "allowlist_bundles",
+                                      "allowlist_pins"})
 # The gitea-password verb's input boundary: ONE field, a SECRET (repr=False on
 # the request, off the Result, never a durable sink). The step-up `proof` is
 # consumed in dispatch and never reaches this filter.
@@ -1882,7 +1915,11 @@ MODEL_DEFAULT_WEBUI_FIELDS = frozenset({"type", "model", "effort", "clear"})
 # reset bool, one of the four per request — nothing host-shaped.
 HOST_SETTINGS_SET_WEBUI_FIELDS = frozenset({"pids_limit", "reset",
                                             "release_min_age_days",
-                                            "reset_release_min_age"})
+                                            "reset_release_min_age",
+                                            # a list of entries; pushed to
+                                            # every allowlist project at once
+                                            "allowlist_defaults",
+                                            "reset_allowlist_defaults"})
 # The user's own writing styles (Host → Writing styles): a name checked against
 # the style-name pattern (the only value a file path is built from), a one-line
 # description and a text that are only ever stored as JSON values.
@@ -2371,6 +2408,8 @@ VERBS = {
     "box_settings": _verb_box_settings,
     "project_folders": _verb_project_folders,
     "project_agents": _verb_project_agents,
+    "allowlist_layers": _verb_allowlist_layers,
+    "allowlist_form": _verb_allowlist_form,
     "project_packages": _verb_project_packages,
     "track_reader": _verb_track_reader,
     "project_folders_set": _verb_project_folders_set,

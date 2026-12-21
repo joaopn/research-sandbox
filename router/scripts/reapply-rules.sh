@@ -9,8 +9,9 @@
 # applied resolver list differs from the new one, `changed SUBNET OLD->NEW`
 # (the host counts those: running projects keep their previous resolvers
 # until recreated). An allowlist record is re-applied with its stored list (its
-# filter then looks names up through the new resolvers, at once). Per-MCP
-# records and the stored lists themselves are not touched.
+# filter then looks names up through the new resolvers, at once) and pinned
+# addresses. Per-MCP records and the stored lists and pinned addresses
+# themselves are not touched.
 set -e
 
 RESOLVERS="${1:-}"
@@ -25,7 +26,7 @@ fi
 for rulefile in "$RULES_DIR"/*; do
     [ -f "$rulefile" ] || continue
     case "$(basename "$rulefile")" in
-        mcp-*|*.tmp|*"$ALLOWLIST_SUFFIX") continue ;;
+        mcp-*|*.tmp|*"$ALLOWLIST_SUFFIX"|*"$PINS_SUFFIX") continue ;;
     esac
     SUBNET=$(awk '{print $1}' "$rulefile")
     MODE=$(awk '{print $2}' "$rulefile")

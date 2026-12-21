@@ -80,7 +80,7 @@ _ALLOWED_KEYS = {"name", "substrate", "image_overlay", "repo", "ref", "setup",
                  "tabs", "mcp_exports", "resources", "services", "description",
                  "greeting", "title", "group", "tags", "agents", "dev", "web",
                  "instructions", "gitea_history", "memory", "subagents",
-                 "companion", "tracking", "tagline"}
+                 "companion", "tracking", "tagline", "egress_hosts"}
 _WEB_KEYS = {"port", "label", "start"}
 # MIRROR of rscore's top-level exported-port rule (_EXPORT_RESERVED_PORTS and
 # the box editor + box loopback bands, _EXPORT_BOX_EDITOR_PORT_LO ..
@@ -89,6 +89,30 @@ _WEB_KEYS = {"port", "label", "start"}
 # importable without rscore, hence the copy (pytest-pinned to the original).
 WEB_RESERVED_PORTS = frozenset({22, 8443, 8444, 8445, 8446})
 WEB_RESERVED_BAND = (8500, 8699)  # inclusive
+# An `egress_hosts` entry: a host the workflow's project needs under the
+# allowlist egress (an exact DNS name, or `*.` and one for its subdomains).
+# MIRROR of rscore.allowlist_entry's rule (labels of letters, digits and
+# hyphens, 1 to 63 characters each, at most 253 in all: DNS's own limits; the
+# last label not all digits), lower-case as manifests are written; this module
+# stays importable without rscore, hence the copy (pytest-pinned to the
+# original).
+EGRESS_HOST_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+EGRESS_HOST_LABEL_MAX = 63
+EGRESS_HOST_NAME_MAX = 253
+
+
+def valid_egress_host(v: Any) -> bool:
+    """Whether `v` is one allowlist entry as a manifest writes it."""
+    if not isinstance(v, str):
+        return False
+    name = v[2:] if v.startswith("*.") else v
+    labels = name.split(".")
+    return (bool(name) and len(name) <= EGRESS_HOST_NAME_MAX
+            and all(EGRESS_HOST_LABEL_RE.match(lb) and len(lb) <= EGRESS_HOST_LABEL_MAX
+                    for lb in labels)
+            and not labels[-1].isdigit())
+
+
 _TAB_KEYS = {"name", "port", "kind", "path"}
 _EXPORT_KEYS = {"name", "port", "transport"}
 _RESOURCE_KEYS = {"memory", "cpus"}
@@ -391,6 +415,16 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
                 out.append(p("tracking applies only to dind-sysbox with the rs-sandbox-dind image"))
             if m.get("dev"):
                 out.append(p("tracking and dev cannot be set together"))
+
+    # egress_hosts — the hosts a project of this workflow needs when its
+    # egress is the allowlist (what the workflow itself fetches: a repo it
+    # clones at create), shown in the project's list as "required by
+    # workflow <name>". A list of entries, each an exact host or *.domain.
+    if "egress_hosts" in m:
+        hosts = m["egress_hosts"]
+        if not (isinstance(hosts, list) and all(valid_egress_host(h) for h in hosts)):
+            out.append(p(f"egress_hosts must be a list of lower-case host names or "
+                         f"*.domain entries, got {hosts!r}"))
 
     extras = set(m) - _ALLOWED_KEYS
     if extras:

@@ -74,8 +74,9 @@ if [ -d "$RULES_DIR" ] && [ "$(ls -A "$RULES_DIR" 2>/dev/null)" ]; then
                 # a record apply-rules.sh was writing when it was killed
                 continue
                 ;;
-            *"$ALLOWLIST_SUFFIX")
-                # an allowlist range's list: its record's replay reads it
+            *"$ALLOWLIST_SUFFIX"|*"$PINS_SUFFIX")
+                # an allowlist range's list and pinned addresses: its
+                # record's replay reads them
                 continue
                 ;;
             mcp-*)

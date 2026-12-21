@@ -19,8 +19,12 @@
 # them; everything else it sends is dropped (UDP 443 included). The list must
 # already be stored (allowlist-set.sh, which the host runs first; every replay
 # finds it there), and the resolvers are required: the filter and the resolver
-# look the listed names up through them. A range that stops being an
-# allowlist one loses its stored list, and the filter forgets it.
+# look the listed names up through them. Its pinned addresses, when stored
+# (pins-set.sh), are the one direct way out: each `ADDRESS PORT` is accepted
+# after the private-range drops and before the range's final drop, and
+# exempted from the redirects so the filter never takes it. A range that
+# stops being an allowlist one loses its stored list and pinned addresses,
+# and the filter forgets it.
 set -e
 
 SUBNET="$1"
@@ -42,6 +46,7 @@ esac
 . /scripts/rules-lib.sh
 
 ALLOWFILE="$(allowfile_for "$SUBNET")"
+PINFILE="$(pinfile_for "$SUBNET")"
 # Refusals come before any rule is touched: the range keeps what it had.
 if [ "$MODE" = "allowlist" ]; then
     if [ -z "$RESOLVERS" ]; then
@@ -54,6 +59,10 @@ if [ "$MODE" = "allowlist" ]; then
     fi
     if ! valid_allowlist "$ALLOWFILE"; then
         echo "apply-rules.sh: the stored allowlist of $SUBNET has a line that is not a host name or *.domain" >&2
+        exit 1
+    fi
+    if [ -f "$PINFILE" ] && ! valid_pins "$PINFILE"; then
+        echo "apply-rules.sh: the stored pinned addresses of $SUBNET have a line that is not an IPv4 address and a port" >&2
         exit 1
     fi
 fi
@@ -88,12 +97,29 @@ if [ "$MODE" = "open" ]; then
 fi
 
 if [ "$MODE" = "allowlist" ]; then
-    # Nothing of the range is forwarded: what it may reach, it reaches through
-    # the filter and the resolver below, which connect out themselves.
+    # Nothing of the range is forwarded but its pinned addresses: what else
+    # it may reach, it reaches through the filter and the resolver below,
+    # which connect out themselves.
+    if [ -f "$PINFILE" ]; then
+        while read -r pin_addr pin_port; do
+            [ -n "$pin_addr" ] || continue
+            iptables -A FORWARD -s "$SUBNET" -d "$pin_addr" -p tcp --dport "$pin_port" \
+                -m comment --comment "$PIN_COMMENT" -j ACCEPT
+        done < "$PINFILE"
+    fi
     iptables -A FORWARD -s "$SUBNET" -j DROP
     # The filter and the resolver learn this range's list first, so the
     # redirects never reach a filter that does not know it yet.
     /scripts/filter-reload.sh "$RESOLVERS"
+    # A pinned address and port leaves as it is, never redirected (ahead of
+    # the redirects; a no-op for ports the redirects do not take).
+    if [ -f "$PINFILE" ]; then
+        while read -r pin_addr pin_port; do
+            [ -n "$pin_addr" ] || continue
+            iptables -t nat -A PREROUTING -s "$SUBNET" -d "$pin_addr" -p tcp --dport "$pin_port" \
+                -m comment --comment "$PIN_COMMENT" -j RETURN
+        done < "$PINFILE"
+    fi
     iptables -t nat -A PREROUTING -s "$SUBNET" -p tcp --dport 443 -j REDIRECT --to-ports "$FILTER_TLS_PORT"
     iptables -t nat -A PREROUTING -s "$SUBNET" -p tcp --dport 80 -j REDIRECT --to-ports "$FILTER_HTTP_PORT"
     iptables -t nat -A PREROUTING -s "$SUBNET" -p udp --dport 53 -j REDIRECT --to-ports "$FILTER_DNS_PORT"
@@ -104,7 +130,12 @@ if [ "$MODE" = "allowlist" ]; then
     iptables -I INPUT 1 -s "$SUBNET" -p tcp --dport "$FILTER_HTTP_PORT" -m conntrack --ctstate DNAT -j ACCEPT
     iptables -I INPUT 1 -s "$SUBNET" -p udp --dport "$FILTER_DNS_PORT" -m conntrack --ctstate DNAT -j ACCEPT
     iptables -I INPUT 1 -s "$SUBNET" -p tcp --dport "$FILTER_DNS_PORT" -m conntrack --ctstate DNAT -j ACCEPT
-elif [ -f "$ALLOWFILE" ]; then
+else
+    # Pinned addresses belong to the allowlist mode only: a stored set goes
+    # (its rules went with delete_subnet_rules above).
+    rm -f "$PINFILE"
+fi
+if [ "$MODE" != "allowlist" ] && [ -f "$ALLOWFILE" ]; then
     # It was an allowlist range: its list goes, and the filter forgets it. A
     # filter that cannot reload keeps a list nothing reaches any more (the
     # redirects are gone): warned, never a refusal of the new mode.

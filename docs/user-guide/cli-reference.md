@@ -30,7 +30,7 @@ project status <name>              Detailed state + worker summary
 project stop  <name|--all>         Stop the supervisor without destroying
 project start <name|--all>         Start a stopped supervisor
 project update <name> [--rebuild] [--enable IDS] [--disable IDS]
-               [--egress open|locked|allowlist [--allow HOST ...]]
+               [--egress open|locked|allowlist [--allow HOST ...] [--bundle NAME ...] [--pin HOST:PORT ...]]
                [--[no-]block-own-web] [--[no-]block-handmade-subagents]
 project update-agent <name>        Deploy the cached agents into a running project + its running boxes (live)
 project destroy <name|--all>       Remove container + workspace + network + creds (multiple names ok)
@@ -41,7 +41,12 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 ```
 --workflow <name>          Workflow selector (default: research). See `workflow list`.
 --mount <paths>            Comma-separated host folders (repeatable), each RO at /workspace/mnt/<basename>/
---egress {open,locked}     Egress policy (default: DEFAULT_EGRESS from .env for research, usually open; locked for the other shipped workflows)
+--egress {open,locked,allowlist}   Egress policy (default: DEFAULT_EGRESS from .env for research, usually open; locked for the other shipped workflows)
+--allow HOST               (allowlist) A host the project may reach: an exact name or *.domain (repeatable)
+--bundle NAME              (allowlist) A named set of hosts: pypi, conda, docker-hub, github, hugging-face, cran, npm,
+                           debian, ubuntu (repeatable)
+--pin HOST:PORT            (allowlist) That TCP port at the addresses HOST resolves to on the host, for traffic with no
+                           host name such as SSH; weaker than a host entry (repeatable)
 --enable / --disable <ids> Worker services to (de)activate at create
 --memory / --cpus <limit>  Docker resource limits (e.g. 16g / 4)
 --dind {auto,sysbox,privileged}   Container runtime (default: auto)
@@ -150,6 +155,9 @@ settings                           Show the host settings
 settings pids-limit <N|default>    The task limit (threads + processes) of every project container
 settings release-min-age <DAYS|default>
                                    The hold on new releases (off by default): only releases at least DAYS days old
+settings allowlist-defaults <HOST ...|default>
+                                   The hosts every allowlist project reaches besides its own layers (none by default);
+                                   a change reaches every allowlist project at once and names any that did not get it
 ```
 
 While the hold is on, every Refresh (`agent`, `editor`, `reader`, `app refresh`, and Refresh under Host → Software) moves a download only to the newest release published at least that many days ago, never to a pre-release, and names the newer release it held back; the pi, OpenKnowledge and reader downloads also take only dependencies at least that old at every Pull and Refresh, and their Pull stops with an error when the version set for them is younger than the hold. A damaged settings file makes them refuse until **Back to default** (or `settings … default`) replaces it.

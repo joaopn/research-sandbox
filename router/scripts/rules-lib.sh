@@ -1,6 +1,6 @@
 #!/bin/sh
 # rules-lib.sh — shared by apply-rules.sh, remove-rules.sh, reapply-rules.sh,
-# allowlist-set.sh, filter-reload.sh and the entrypoint.
+# allowlist-set.sh, pins-set.sh, filter-reload.sh and the entrypoint.
 # Sourced, not executed. Busybox sh.
 #
 # A project's firewall record is /etc/sandbox/rules/<subnet with / as _>,
@@ -66,6 +66,57 @@ allowfile_for() {  # <subnet> -> path of its allowlist
     echo "$(rulefile_for "$1")$ALLOWLIST_SUFFIX"
 }
 
+# An allowlist range's pinned addresses (traffic with no host name, such as
+# SSH): one `ADDRESS PORT` per line (an IPv4 address the host resolved a
+# pinned name to, a TCP port), beside its record like the list. Written by
+# pins-set.sh from what the host pushes; apply-rules.sh lets the range reach
+# exactly those addresses on those ports, after the private-range drops and
+# before the range's final drop (and past the filter's redirects, so a pinned
+# 443 or 80 is not taken by the filter). Every such rule carries this
+# comment, which is how the deletes below find them whatever the file says.
+PINS_SUFFIX=".pins"
+PIN_COMMENT="rs-allowlist-pin"
+
+pinfile_for() {  # <subnet> -> path of its pinned addresses
+    echo "$(rulefile_for "$1")$PINS_SUFFIX"
+}
+
+# A pinned line: an IPv4 address (four numbers to 255) and a port (1 to
+# 65535), one space between. The host checks the same and more (public
+# addresses only, cli/rscore.py resolve_pins); the router checks again
+# because rules are made from these lines.
+valid_pins() {  # <file> -> 0 when every line is a pinned address
+    awk '
+        $0 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ [0-9]+$/ { bad = 1; exit }
+        { k = split($1, o, "."); for (i = 1; i <= k; i++) if (o[i] + 0 > 255) { bad = 1; exit } }
+        { if ($2 + 0 < 1 || $2 + 0 > 65535) { bad = 1; exit } }
+        END { exit bad }
+    ' "$1"
+}
+
+# Delete every pinned allow of a range (FORWARD) and its exemption from the
+# redirects (nat PREROUTING), found by their comment. The listing is captured
+# first and walked from a here-document (no pipe: no subshell); word-split on
+# purpose (RS rules carry no quoted argument), set -f keeps it from globbing.
+delete_pin_rules() {  # <subnet>
+    for pin_spec in "filter FORWARD" "nat PREROUTING"; do
+        pin_table="${pin_spec% *}"
+        pin_chain="${pin_spec#* }"
+        pin_rules="$(iptables -t "$pin_table" -S "$pin_chain" 2>/dev/null)" || continue
+        set -f
+        while IFS= read -r pin_line; do
+            case "$pin_line" in
+                "-A $pin_chain -s $1 "*"--comment $PIN_COMMENT "*)
+                    iptables -t "$pin_table" -D ${pin_line#-A } 2>/dev/null || :
+                    ;;
+            esac
+        done <<PINS_EOF
+$pin_rules
+PINS_EOF
+        set +f
+    done
+}
+
 # An entry: an exact DNS host name (letters, digits and hyphens, labels of 1
 # to 63 characters, DNS's own limits) or `*.` followed by one, lower-case. The
 # host validates the same way (cli/rscore.py allowlist_entry); the router
@@ -85,7 +136,8 @@ file_resolvers() {  # <subnet> -> the RESOLVERS field of its record, if any
 }
 
 # Delete every rule this router ever emitted for a subnet (FORWARD, and an
-# allowlist range's nat PREROUTING redirects and INPUT accepts): the legacy
+# allowlist range's nat PREROUTING redirects, INPUT accepts and pinned
+# allows with their redirect exemptions): the legacy
 # shapes (the pre-resolver bare 53 and ICMP accepts included, so an upgrade
 # cleans them) and the per-resolver shapes for the union of the record's
 # resolvers and the ones passed (what is about to be applied). Literal on
@@ -119,6 +171,8 @@ delete_subnet_rules() {  # <subnet> [resolvers]
     while iptables -D INPUT -s "$s" -p tcp --dport "$FILTER_HTTP_PORT" -m conntrack --ctstate DNAT -j ACCEPT 2>/dev/null; do :; done
     while iptables -D INPUT -s "$s" -p udp --dport "$FILTER_DNS_PORT" -m conntrack --ctstate DNAT -j ACCEPT 2>/dev/null; do :; done
     while iptables -D INPUT -s "$s" -p tcp --dport "$FILTER_DNS_PORT" -m conntrack --ctstate DNAT -j ACCEPT 2>/dev/null; do :; done
+    # allowlist: the pinned addresses' allows and their redirect exemptions
+    delete_pin_rules "$s"
 }
 
 sorted_list() {  # <comma list> -> the same addresses, sorted, comma-joined

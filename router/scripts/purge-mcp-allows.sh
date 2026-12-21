@@ -5,7 +5,8 @@
 # whose record was lost, e.g. a kill between mcp-allow.sh's insert and its
 # record write; any leftover egress rule), every nat PREROUTING and INPUT rule
 # keyed on it (an allowlist range's redirects to the filter and its accepts
-# there), and the range's stored allowlist, which the filter then forgets.
+# there; its pinned allows and their redirect exemptions), and the range's
+# stored allowlist, which the filter then forgets, and pinned addresses.
 #
 # The HOST runs this over stdin (`docker exec -i rs-router sh -s -- <subnet>`,
 # purge_router_range in cli/rscore.py): the bytes of the installed RS run
@@ -63,6 +64,10 @@ $rules
 EOF
     set +f
 done
+
+# Its stored pinned addresses (rules-lib.sh pinfile_for); their allows and
+# redirect exemptions went with the sweep above.
+rm -f "/etc/sandbox/rules/$(echo "$SUBNET" | tr '/' '_').pins"
 
 # The range's stored allowlist (rules-lib.sh allowfile_for: the record's name
 # plus .allowlist), so a range handed to the next project carries no list.

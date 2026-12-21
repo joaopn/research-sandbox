@@ -933,7 +933,8 @@ async def broker_settings_set_handler(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         body = {}
     args = {k: body[k] for k in ("pids_limit", "reset", "release_min_age_days",
-                                 "reset_release_min_age") if k in body}
+                                 "reset_release_min_age", "allowlist_defaults",
+                                 "reset_allowlist_defaults") if k in body}
     status, reply = await _relay(request, "host_settings_set", args)
     return web.json_response(reply, status=status)
 
@@ -2779,8 +2780,10 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       # lab project
                       "block_own_web", "block_handmade_subagents",
                       # the ⚙ Project tab's Egress switch ("open"/"locked"/
-                      # "allowlist") and the allowlist's hosts
-                      "egress", "allowlist"):
+                      # "allowlist"), the allowlist's hosts, its bundles and
+                      # its pinned entries
+                      "egress", "allowlist", "allowlist_bundles",
+                      "allowlist_pins"):
                 if req_body.get(k) is not None:
                     args[k] = req_body[k]
     if action == "destroy":
@@ -3029,6 +3032,30 @@ async def broker_project_agents_handler(request: web.Request) -> web.Response:
     PROJECT_AGENTS_WEBUI_FIELDS is the input boundary."""
     project = request.match_info.get("name", "")
     status, reply = await _relay(request, "project_agents", {"project": project})
+    return web.json_response(reply, status=status)
+
+
+async def broker_project_allowlist_handler(request: web.Request) -> web.Response:
+    """GET /broker/project/{name}/allowlist — the egress editor's read (gated,
+    read-only): the project's allowlist layer by layer. Synchronous relay; the
+    broker's ALLOWLIST_LAYERS_WEBUI_FIELDS is the input boundary."""
+    project = request.match_info.get("name", "")
+    status, reply = await _relay(request, "allowlist_layers", {"project": project})
+    return web.json_response(reply, status=status)
+
+
+async def broker_allowlist_form_handler(request: web.Request) -> web.Response:
+    """GET /broker/allowlist-form?workflow=W&agents=a,b&pi_model=P — the New
+    Project window's allowlist read (gated, read-only): the entries a project
+    with these choices would be given, the defaults and the bundle catalog.
+    An absent `agents` relays as absent (the workflow's preset), an empty one
+    as no agent. Synchronous relay; ALLOWLIST_FORM_WEBUI_FIELDS is the input
+    boundary."""
+    q = request.query
+    args = {"workflow": q.get("workflow", ""), "pi_model": q.get("pi_model", "")}
+    if "agents" in q:
+        args["agents"] = [a for a in q.get("agents", "").split(",") if a]
+    status, reply = await _relay(request, "allowlist_form", args)
     return web.json_response(reply, status=status)
 
 
@@ -4136,7 +4163,12 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
             # and the MCP servers of its agent (a list of names).
             "block_own_web": body.get("block_own_web"),
             "block_handmade_subagents": body.get("block_handmade_subagents"),
-            "mcp_servers": body.get("mcp_servers")}
+            "mcp_servers": body.get("mcp_servers"),
+            # With egress "allowlist": its own hosts, bundles and pinned
+            # entries (lockstep with DEV_PROJECT_WEBUI_FIELDS).
+            "allowlist": body.get("allowlist"),
+            "allowlist_bundles": body.get("allowlist_bundles"),
+            "allowlist_pins": body.get("allowlist_pins")}
     op_id = _mint_op_id(name if isinstance(name, str) and name else "dev",
                         "dev-project")
     try:
@@ -7285,6 +7317,9 @@ def main() -> None:
     # The ⚙ Agents box's read (I33 slice 3).
     app.router.add_get(
         "/broker/project/{name}/agents", broker_project_agents_handler)
+    app.router.add_get(
+        "/broker/project/{name}/allowlist", broker_project_allowlist_handler)
+    app.router.add_get("/broker/allowlist-form", broker_allowlist_form_handler)
     # The ⚙ Workflow section's read of the work packages (the planner lock).
     app.router.add_get(
         "/broker/project/{name}/packages", broker_project_packages_handler)

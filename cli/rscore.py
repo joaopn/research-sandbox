@@ -1413,6 +1413,12 @@ class CreateRequest:
     type: ProjectType = ProjectType.RESEARCH   # DERIVED from workflow (internal flavor)
     substrate: Substrate | None = None    # DERIVED from workflow (internal); never a flag
     egress: Egress | None = None          # None ⇒ config/flavor default at run time
+    # With egress allowlist only: the project's own entries, the bundles it
+    # turns on and its pinned entries (host:port), each checked; its agents'
+    # and workflow's hosts and the operator-wide defaults join them at create.
+    allowlist: tuple[str, ...] = ()
+    allowlist_bundles: tuple[str, ...] = ()
+    allowlist_pins: tuple[str, ...] = ()
     dind: DindMode | None = None          # None ⇒ cfg.default_dind at run time
     profile: str = "python"               # accepted for CLI parity; currently unused
     mount: tuple[str, ...] = ()
@@ -1632,8 +1638,17 @@ class CreateRequest:
         ssh_port = kw.get("ssh_port")
         if ssh_port is not None and not isinstance(ssh_port, int):
             raise ValidationError("ssh_port must be an integer")
-        # First, so an allowlist ask is told what to do before any floor below.
         egress = _create_egress_arg(kw.get("egress"))
+        allowlist = (() if kw.get("allowlist") is None
+                     else allowlist_entries(kw.get("allowlist")))
+        allowlist_bundles = (() if kw.get("allowlist_bundles") is None
+                             else allowlist_bundle_names(kw.get("allowlist_bundles")))
+        allowlist_pins_ = (() if kw.get("allowlist_pins") is None
+                           else allowlist_pins(kw.get("allowlist_pins")))
+        if ((allowlist or allowlist_bundles or allowlist_pins_)
+                and egress is not Egress.ALLOWLIST):
+            raise ValidationError("allowed hosts, bundles and pinned entries go only "
+                                  "with the allowlist egress")
         # Resolve the workflow → (manifest, type, substrate) here, the single
         # validation choke point, so create() consumes the same fields as before.
         workflow_id = kw.get("workflow") or DEFAULT_WORKFLOW
@@ -2023,6 +2038,9 @@ class CreateRequest:
             type=project_type,
             substrate=substrate,
             egress=egress,
+            allowlist=allowlist,
+            allowlist_bundles=allowlist_bundles,
+            allowlist_pins=allowlist_pins_,
             dind=_as_enum(DindMode, kw.get("dind"),
                           field_name="--dind", default=None),
             profile=kw.get("profile") or "python",
@@ -3070,6 +3088,11 @@ class UpdateRequest:
     # The allowlist's entries (validated, lower-case, duplicates collapsed),
     # only together with egress="allowlist": None = keep the saved list.
     allowlist: tuple[str, ...] | None = None
+    # The bundles it turns on (names from ALLOWLIST_BUNDLES) and its pinned
+    # entries (host:port), the same way: only with egress="allowlist", None =
+    # keep the saved ones.
+    allowlist_bundles: tuple[str, ...] | None = None
+    allowlist_pins: tuple[str, ...] | None = None
     # The two blocks of a dev, researcher, companion or lab project
     # (AGENT_LIMIT_FIELDS): None = unchanged. Changed on their own: written
     # into the record and applied to a running project's agents at once.
@@ -3262,9 +3285,14 @@ class UpdateRequest:
         egress = _egress_arg(kw.get("egress"))
         allowlist = (None if kw.get("allowlist") is None
                      else allowlist_entries(kw.get("allowlist")))
-        if allowlist is not None and egress != Egress.ALLOWLIST.value:
-            raise ValidationError("a list of allowed hosts goes only with the allowlist "
-                                  "egress")
+        bundles = (None if kw.get("allowlist_bundles") is None
+                   else allowlist_bundle_names(kw.get("allowlist_bundles")))
+        pins = (None if kw.get("allowlist_pins") is None
+                else allowlist_pins(kw.get("allowlist_pins")))
+        if ((allowlist is not None or bundles is not None or pins is not None)
+                and egress != Egress.ALLOWLIST.value):
+            raise ValidationError("allowed hosts, bundles and pinned entries go only "
+                                  "with the allowlist egress")
         return cls(
             name=_require_name(kw.get("name")),
             rebuild=bool(kw.get("rebuild", False)),
@@ -3278,6 +3306,8 @@ class UpdateRequest:
             block_account_links=_account_links_arg(kw.get("block_account_links")),
             egress=egress,
             allowlist=allowlist,
+            allowlist_bundles=bundles,
+            allowlist_pins=pins,
             **_agent_limit_args(kw),
             **_research_switch_args(kw, None),
             **harness,
@@ -3301,22 +3331,17 @@ def _egress_arg(v: Any) -> "str | None":
     return None if e is None else e.value
 
 
-# What `project create` accepts for its egress: the allowlist is set after
-# create (its list goes with the switch), so it is refused there.
-CREATE_EGRESS_MODES = (Egress.OPEN, Egress.LOCKED)
-EGRESS_ALLOWLIST_AT_CREATE = (
-    "a project cannot be created with the allowlist egress: create it Open or "
-    "Locked, then switch it to the allowlist together with its list of hosts")
+# What `project create` accepts for its egress: every mode (the allowlist with
+# its own entries, bundles and pinned entries in the same request).
+CREATE_EGRESS_MODES = (Egress.OPEN, Egress.LOCKED, Egress.ALLOWLIST)
 
 
 def _create_egress_arg(v: Any) -> "Egress | None":
-    """The egress of a create request: open, locked, or None (the workflow's
-    default, resolved at run time). The allowlist is refused in plain words."""
+    """The egress of a create request: open, locked, allowlist, or None (the
+    workflow's default, resolved at run time)."""
     if v is None:
         return None
     value = v.value if isinstance(v, Egress) else v
-    if value == Egress.ALLOWLIST.value:
-        raise ValidationError(EGRESS_ALLOWLIST_AT_CREATE)
     allowed = [m.value for m in CREATE_EGRESS_MODES]
     if value not in allowed:
         raise ValidationError(f"invalid --egress value: {value!r} (expected "
@@ -3486,6 +3511,9 @@ class UpdateResult:
     # An egress switch: the mode now applied on the router ("open",
     # "locked" or "allowlist"); None when the update did not touch it.
     egress: "str | None" = None
+    # What the update could not bring up to date though its change stands
+    # (an allowlist project's list after an agent or pi model change).
+    warnings: list = field(default_factory=list)
 
 
 @dataclass
@@ -5472,6 +5500,11 @@ class DevProjectProvisionRequest:
     block_handmade_subagents: bool | None = None
     # The MCP servers of the project's own agent (CreateRequest's).
     mcp_servers: tuple[str, ...] = ()
+    # With egress allowlist: its own hosts, bundles and pinned entries
+    # (CreateRequest's, checked there).
+    allowlist: tuple[str, ...] = ()
+    allowlist_bundles: tuple[str, ...] = ()
+    allowlist_pins: tuple[str, ...] = ()
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "DevProjectProvisionRequest":
@@ -5519,6 +5552,9 @@ class DevProjectProvisionRequest:
             block_account_links=kw.get("block_account_links"),
             **{f: kw.get(f) for f in AGENT_LIMIT_FIELDS},
             mcp_servers=kw.get("mcp_servers"),
+            allowlist=kw.get("allowlist"),
+            allowlist_bundles=kw.get("allowlist_bundles"),
+            allowlist_pins=kw.get("allowlist_pins"),
             dev_repo_preflight=False)
         return cls(name=cr.name, url=url, repo=repo, workflow=workflow,
                    pat=(pat or "").strip(), branch=cr.dev_branch, egress=egress,
@@ -5531,7 +5567,9 @@ class DevProjectProvisionRequest:
                    mount=mount, status_bar=cr.status_bar,
                    block_account_links=cr.block_account_links,
                    **{f: getattr(cr, f) for f in AGENT_LIMIT_FIELDS},
-                   mcp_servers=cr.mcp_servers)
+                   mcp_servers=cr.mcp_servers,
+                   allowlist=cr.allowlist, allowlist_bundles=cr.allowlist_bundles,
+                   allowlist_pins=cr.allowlist_pins)
 
 
 @dataclass
@@ -5888,6 +5926,28 @@ _NULL_PROGRESS = _NullProgress()
 
 def create(req: CreateRequest, cfg: "Config" | None = None,
            progress=None) -> CreateResult:  # type: ignore[name-defined]
+    """Create a project (_create_project). An allowlist create that fails after
+    it saved the project's own entries, bundles and pinned entries on the host
+    removes those two files, by name, before the failure goes on: they are
+    keyed by the project's name only, so a later project of that name would
+    otherwise inherit them. Only files THIS create wrote are removed (a
+    refusal before the save, such as a same-named project that exists,
+    leaves that project's files alone)."""
+    saved: list[str] = []
+    try:
+        return _create_project(req, cfg, progress, egress_saved=saved)
+    except BaseException:
+        if saved:
+            for not_removed in (remove_saved_allowlist(req.name),
+                                remove_saved_layers(req.name)):
+                if not_removed:
+                    print(f"warning: {not_removed}", file=sys.stderr)
+        raise
+
+
+def _create_project(req: CreateRequest, cfg: "Config" | None = None,
+                    progress=None, *, egress_saved: "list[str] | None" = None
+                    ) -> CreateResult:  # type: ignore[name-defined]
     """Create a project. ``req`` is already validated (no name re-check).
 
     Failure policy:
@@ -6025,8 +6085,16 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # research to cfg default — the shared rule the webui's create form reads too.
     egress = (req.egress.value if req.egress is not None else None) or (
         default_egress_for(project_type, substrate, cfg.default_egress))
-    if egress not in ("open", "locked"):
+    # The allowlist only when asked for (it comes with its layers); a
+    # configured default is open or locked, as before.
+    if req.egress is None and egress not in ("open", "locked"):
         die(f"invalid --egress value: {egress!r} (expected open|locked)")
+    if egress == Egress.ALLOWLIST.value:
+        # Before any side effect: the defaults must be readable and each
+        # pinned host must look up to public addresses (looked up again when
+        # the list is pushed, at the network step).
+        allowlist_defaults()
+        resolve_pins(req.allowlist_pins)
 
     # Optional host-folder bind-mounts (the CLI's --mount, or the webui's
     # `mount` field after the broker's data-folder gate — resolve_data_mount_paths
@@ -6273,7 +6341,15 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                      pids_limit, progress)
         _import_write_request(import_plan, workspace_path)
 
-    # 2. Per-project network + router wiring.
+    # 2. Per-project network + router wiring. An allowlist project's own
+    #    layers are saved first (outside its workspace, by its name): the
+    #    network step pushes them with what its record says it carries.
+    if egress == Egress.ALLOWLIST.value:
+        if egress_saved is not None:
+            # Recorded first: a write that fails half-way is cleaned too.
+            egress_saved.append(project)
+        save_allowlist(project, req.allowlist)
+        save_layers(project, req.allowlist_bundles, req.allowlist_pins, {})
     progress.step("network", "creating project network")
     network, router_ip = ensure_project_network(project, egress)
     wire_webui_to_projects()
@@ -6861,11 +6937,12 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
         if not purged:
             print(f"warning: {DESTROY_ROUTER_WARNING}", file=sys.stderr)
             progress.step("warning", DESTROY_ROUTER_WARNING)
-    # Its saved allowlist on the host, by its own name.
-    not_removed = remove_saved_allowlist(project)
-    if not_removed:
-        print(f"warning: {not_removed}", file=sys.stderr)
-        progress.step("warning", not_removed)
+    # Its saved allowlist, bundles and pinned entries on the host, each file
+    # by its own name.
+    for not_removed in (remove_saved_allowlist(project), remove_saved_layers(project)):
+        if not_removed:
+            print(f"warning: {not_removed}", file=sys.stderr)
+            progress.step("warning", not_removed)
 
     # The milestone is emitted in both arms: the webui's destroy checklist
     # pre-lists it, so skipping it would leave a stuck pending row.
@@ -7329,8 +7406,41 @@ def status(req: StatusRequest, cfg: "Config" | None = None) -> ProjectStatus:  #
         inner_workers=inner, registry_count=reg_count)
 
 
+def _changes_required_hosts(req: UpdateRequest) -> bool:
+    """Whether an update can change what a project carries, and so the hosts
+    its allowlist requires: its agent set, or pi's model (set or reset), whose
+    provider brings its hosts."""
+    return req.agents is not None or bool(req.pi_model) or "pi_model" in req.reset
+
+
 def update(req: UpdateRequest, cfg: "Config" | None = None,
            progress=None) -> UpdateResult:  # type: ignore[name-defined]
+    """Update a project (_update_project). When the request can change what the
+    project carries (its agents, pi's model), an allowlist project's list is
+    made again once the change is written, on every path (Docker-in-Docker
+    or the docker substrate, running or stopped): its new agents' and
+    provider's hosts are reachable at once, a removed one's are not. A push
+    that fails is a warning (the change itself stands). An update that fails
+    after it may have written the record (a mid-operation SystemExit) still
+    gets the push before the failure goes on; a refusal (ValidationError,
+    raised before any write) does not."""
+    if not _changes_required_hosts(req):
+        return _update_project(req, cfg, progress)
+    progress = progress or _NULL_PROGRESS
+    try:
+        result = _update_project(req, cfg, progress)
+    except SystemExit:
+        _report_warnings([w for w in [repush_allowlist_if_on(req.name)] if w], progress)
+        raise
+    warning = repush_allowlist_if_on(req.name)
+    if warning:
+        _report_warnings([warning], progress)
+        result.warnings.append(warning)
+    return result
+
+
+def _update_project(req: UpdateRequest, cfg: "Config" | None = None,
+                    progress=None) -> UpdateResult:  # type: ignore[name-defined]
     """Push edited code into a running project. Always recreates the supervisor
     (the only safe shape on sysbox): file-only mode docker-cp's edited files
     into the fresh container before first start; --rebuild rebuilds images
@@ -8478,6 +8588,17 @@ def _valid_release_min_age(value: Any) -> bool:
             and 1 <= value <= RELEASE_MIN_AGE_DAYS_MAX)
 
 
+def _valid_allowlist_defaults(value: Any) -> bool:
+    # A list of entries as they are saved: each one checked and already in its
+    # saved form (lower-case, stripped), none twice.
+    if not isinstance(value, list) or len(set(map(repr, value))) != len(value):
+        return False
+    try:
+        return all(isinstance(e, str) and allowlist_entry(e) == e for e in value)
+    except ValidationError:
+        return False
+
+
 # Each known key: its validator and the problem text of an invalid value.
 _HOST_SETTINGS_KEYS = {
     "pids_limit": (_valid_pids_limit,
@@ -8487,6 +8608,10 @@ _HOST_SETTINGS_KEYS = {
                              "holds an invalid hold on new releases (a whole "
                              f"number of days from 1 to {RELEASE_MIN_AGE_DAYS_MAX} "
                              "is expected)"),
+    # The hosts every allowlist project reaches besides its own layers.
+    "allowlist_defaults": (_valid_allowlist_defaults,
+                           "holds invalid allowlist defaults (a list of host "
+                           "names or *.domain entries is expected)"),
 }
 
 
@@ -8550,6 +8675,7 @@ def host_settings() -> dict:
     data, file_problem, problems = _read_host_settings()
     pids_ok = not file_problem and "pids_limit" not in problems
     age_ok = not file_problem and "release_min_age_days" not in problems
+    defaults_ok = not file_problem and "allowlist_defaults" not in problems
     texts = [file_problem] if file_problem else list(problems.values())
 
     def own_error(key: str) -> str | None:
@@ -8574,6 +8700,12 @@ def host_settings() -> dict:
             "max": RELEASE_MIN_AGE_DAYS_MAX,
             "error": own_error("release_min_age_days"),
         },
+        # The operator-wide allowlist entries (none by default).
+        "allowlist_defaults": {
+            "value": list(data.get("allowlist_defaults", [])) if defaults_ok else None,
+            "saved": defaults_ok and "allowlist_defaults" in data,
+            "error": own_error("allowlist_defaults"),
+        },
         "error": ("; ".join(f"the RS settings file on the host {t}" for t in texts)
                   or None),
     }
@@ -8582,20 +8714,24 @@ def host_settings() -> dict:
 @dataclass(frozen=True)
 class HostSettingsSetRequest:
     """Save one host setting, or put it back to its default: the project task
-    cap (`pids_limit` / `reset`) or the hold on new releases
-    (`release_min_age_days` / `reset_release_min_age`, whose default is off).
-    Exactly one of the four per request. The cap is a whole number in
-    1..PROJECT_PIDS_LIMIT_MAX (no "unlimited" — maintainer decision on B175);
-    the hold a whole number of days in 1..RELEASE_MIN_AGE_DAYS_MAX."""
+    cap (`pids_limit` / `reset`), the hold on new releases
+    (`release_min_age_days` / `reset_release_min_age`, whose default is off)
+    or the allowlist defaults (`allowlist_defaults`, a list of entries /
+    `reset_allowlist_defaults`, whose default is none). Exactly one per
+    request. The cap is a whole number in 1..PROJECT_PIDS_LIMIT_MAX (no
+    "unlimited" — maintainer decision on B175); the hold a whole number of
+    days in 1..RELEASE_MIN_AGE_DAYS_MAX."""
     pids_limit: int | None = None
     reset: bool = False
     release_min_age_days: int | None = None
     reset_release_min_age: bool = False
+    allowlist_defaults: tuple[str, ...] | None = None
+    reset_allowlist_defaults: bool = False
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "HostSettingsSetRequest":
         flags = {}
-        for name in ("reset", "reset_release_min_age"):
+        for name in ("reset", "reset_release_min_age", "reset_allowlist_defaults"):
             value = kw.get(name)
             if value is None:
                 value = False
@@ -8604,15 +8740,22 @@ class HostSettingsSetRequest:
             flags[name] = value
         limit = kw.get("pids_limit")
         age = kw.get("release_min_age_days")
+        hosts = kw.get("allowlist_defaults")
         given = [limit is not None, flags["reset"],
-                 age is not None, flags["reset_release_min_age"]]
+                 age is not None, flags["reset_release_min_age"],
+                 hosts is not None, flags["reset_allowlist_defaults"]]
         if sum(given) > 1:
             raise ValidationError("send one setting at a time: a task limit, a "
-                                  "hold on new releases, or a reset of one of them")
+                                  "hold on new releases, the allowlist defaults, "
+                                  "or a reset of one of them")
         if flags["reset"]:
             return cls(reset=True)
         if flags["reset_release_min_age"]:
             return cls(reset_release_min_age=True)
+        if flags["reset_allowlist_defaults"]:
+            return cls(reset_allowlist_defaults=True)
+        if hosts is not None:
+            return cls(allowlist_defaults=allowlist_entries(hosts))
         if age is not None:
             if not _valid_release_min_age(age):
                 raise ValidationError("the hold on new releases must be a whole "
@@ -8633,9 +8776,19 @@ def host_settings_set(req: HostSettingsSetRequest) -> dict:
     no other remedy, and only what cannot be read is lost — an object keeps its
     other keys as they were (a damaged value of another setting included).
     Atomic tmp + replace; only host processes read the file (nothing
-    bind-mounts it)."""
+    bind-mounts it).
+
+    A change of the allowlist defaults is pushed at once to every project
+    whose egress is the allowlist; the payload then carries
+    `allowlist_push`: {"pushed": [names], "failed": [{"project", "error"}]}
+    (one that fails is named, the others still get theirs)."""
     data, _file_problem, _problems = _read_host_settings()
-    if req.reset:
+    defaults_change = req.allowlist_defaults is not None or req.reset_allowlist_defaults
+    if req.reset_allowlist_defaults:
+        data.pop("allowlist_defaults", None)
+    elif req.allowlist_defaults is not None:
+        data["allowlist_defaults"] = list(req.allowlist_defaults)
+    elif req.reset:
         data.pop("pids_limit", None)
     elif req.reset_release_min_age:
         data.pop("release_min_age_days", None)
@@ -8660,7 +8813,13 @@ def host_settings_set(req: HostSettingsSetRequest) -> dict:
                 pass
         raise ValidationError("cannot save the RS settings file on the host "
                               f"({e.strerror or 'write failed'})") from e
-    return host_settings()
+    payload = host_settings()
+    if defaults_change:
+        pushed, failed = push_allowlist_projects()
+        payload["allowlist_push"] = {
+            "pushed": pushed,
+            "failed": [{"project": p, "error": why} for p, why in failed]}
+    return payload
 
 
 def read_env_value(key: str) -> str:
@@ -9966,12 +10125,15 @@ def _wait_router_ready() -> bool:
 
 
 def apply_firewall_rules(network: str, mode: str, resolvers: "list[str] | None" = None,
-                         *, allowlist: "Sequence[str] | None" = None) -> None:
+                         *, allowlist: "Sequence[str] | None" = None,
+                         pins: "Sequence[tuple[str, int]]" = ()) -> None:
     """Apply a bridge's egress rules on the router. `resolvers` defaults to the
     configured `SANDBOX_DNS` — resolved here, inside, so the two callers (and
     their archived pins) stay two-positional. The allowlist mode needs its
-    entries (`allowlist`, already checked): they are stored on the router
-    beside the range's record first, and the apply reads them there."""
+    entries (`allowlist`, already checked) and takes its pinned addresses
+    (`pins`, (IPv4 address, port) pairs already resolved and checked; none =
+    no pinned allow): both are stored on the router beside the range's record
+    first, and the apply reads them there."""
     if resolvers is None:
         resolvers = load_config().sandbox_dns
     if mode == Egress.ALLOWLIST.value and allowlist is None:
@@ -9982,6 +10144,9 @@ def apply_firewall_rules(network: str, mode: str, resolvers: "list[str] | None" 
         run_check(["docker", "exec", "-i", ROUTER_CONTAINER,
                    "/scripts/allowlist-set.sh", subnet],
                   input="".join(f"{e}\n" for e in allowlist))
+        run_check(["docker", "exec", "-i", ROUTER_CONTAINER,
+                   "/scripts/pins-set.sh", subnet],
+                  input="".join(f"{a} {p}\n" for a, p in pins))
     run_check([
         "docker", "exec", ROUTER_CONTAINER,
         "/scripts/apply-rules.sh", subnet, mode, ",".join(resolvers),
@@ -10105,6 +10270,415 @@ def remove_saved_allowlist(project: str) -> "str | None":
     return None
 
 
+
+# ---------------------------------------------------------------------------
+# The allowlist in layers. An allowlist project reaches the union of four
+# layers, its effective list: the hosts CONTRIBUTED by what it carries (its
+# agents' and its boxes' agents, declared in _AGENT_INSTALL; its workflow's,
+# declared in the manifest's `egress_hosts`), the operator-wide DEFAULTS (a
+# host setting), the hosts of the BUNDLES it turned on, and its OWN entries
+# (the `.allowlist` file above). The router receives that one flat list. The
+# project also keeps ADDRESS-PINNED entries (`host:port`) for traffic that
+# carries no host name: each is looked up on this machine at every apply, and
+# the router allows exactly those addresses on that port.
+# ---------------------------------------------------------------------------
+
+# Named host sets for services that span several hosts, each measured
+# 2026-12-21 with the client named (the list that worked when only it was
+# allowed). A project stores the NAMES it turned on; an unknown name is refused.
+ALLOWLIST_BUNDLES: dict[str, dict] = {
+    # pip install / pip download: the index and the files host (pip 25).
+    "pypi": {"label": "PyPI", "description": "Python packages with pip",
+             "hosts": ("pypi.org", "files.pythonhosted.org")},
+    # conda 26.7 and micromamba: conda-forge from conda.anaconda.org, the
+    # Anaconda defaults channel from repo.anaconda.com (repo.anaconda.cloud
+    # was contacted but not needed).
+    "conda": {"label": "Conda", "description": "conda packages (conda-forge and Anaconda's defaults)",
+              "hosts": ("conda.anaconda.org", "repo.anaconda.com")},
+    # docker pull from Docker Hub (docker 29): the registry, its token
+    # service and the two CDNs the image layers come from.
+    "docker-hub": {"label": "Docker Hub", "description": "pulling images from Docker Hub",
+                   "hosts": ("registry-1.docker.io", "auth.docker.io",
+                             "production.cloudfront.docker.com",
+                             "production.cloudflare.docker.com")},
+    # git clone over https, the API, archives (codeload) and raw files,
+    # release assets and LFS media (every *.githubusercontent.com name).
+    "github": {"label": "GitHub",
+               "description": "git over https, the GitHub API, archives, raw files and release downloads",
+               "hosts": ("github.com", "api.github.com", "codeload.github.com",
+                         "*.githubusercontent.com")},
+    # huggingface_hub 2.8 with hf-xet: the hub, and the Xet and CDN hosts
+    # under hf.co (cas-server.xethub.hf.co and us.aws.cdn.hf.co measured;
+    # other regions use other names there).
+    "hugging-face": {"label": "Hugging Face",
+                     "description": "models and datasets from the Hugging Face hub",
+                     "hosts": ("huggingface.co", "*.hf.co")},
+    # install.packages() with R's default repository.
+    "cran": {"label": "CRAN", "description": "R packages from CRAN",
+             "hosts": ("cloud.r-project.org",)},
+    # npm install (npm 11).
+    "npm": {"label": "npm", "description": "JavaScript packages with npm",
+            "hosts": ("registry.npmjs.org",)},
+    # apt on Debian trixie, the security suite included (port 80).
+    "debian": {"label": "Debian", "description": "apt packages on Debian",
+               "hosts": ("deb.debian.org",)},
+    # apt on Ubuntu 24.04, amd64 (port 80).
+    "ubuntu": {"label": "Ubuntu", "description": "apt packages on Ubuntu",
+               "hosts": ("archive.ubuntu.com", "security.ubuntu.com")},
+}
+
+# A project's turned-on bundles, its pinned entries and what each pinned host
+# was last resolved to, beside its `.allowlist` file (the same folder, the
+# same project-name key): one JSON object, {"bundles": [names], "pins":
+# ["host:port"], "resolved": {"host:port": {"addresses": [...], "at": ISO}}}.
+EGRESS_LAYERS_SUFFIX = ".layers.json"
+
+
+def egress_layers_path(project: str) -> Path:
+    """The file holding `project`'s bundles and pins (whether or not it exists)."""
+    return EGRESS_LIST_DIR / f"{_require_name(project)}{EGRESS_LAYERS_SUFFIX}"
+
+
+def allowlist_bundle_names(raw: Any) -> "tuple[str, ...]":
+    """The bundles of a request: a list of names (or one comma-separated
+    string), each one of ALLOWLIST_BUNDLES, duplicates collapsed in order."""
+    if isinstance(raw, str):
+        items = [p.strip() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        raise ValidationError("the bundles must be a list of bundle names")
+    for b in items:
+        if not isinstance(b, str) or b not in ALLOWLIST_BUNDLES:
+            raise ValidationError(f"unknown bundle {b!r} (known: "
+                                  f"{', '.join(ALLOWLIST_BUNDLES)})")
+    return tuple(dict.fromkeys(items))
+
+
+def allowlist_pin(raw: Any) -> str:
+    """One address-pinned entry, `host:port`, normalized (lower-case host, the
+    port without leading zeros); a ValidationError naming it otherwise. The
+    host is one exact name (an entry, never *.domain): its addresses are what
+    the router allows."""
+    if not isinstance(raw, str):
+        raise ValidationError("a pinned entry must be host:port")
+    text = raw.strip()
+    host, sep, port = text.rpartition(":")
+    if not sep or not host or not port.isascii() or not port.isdigit():
+        raise ValidationError(f"{text!r} is not host:port (a host name, a colon "
+                              f"and a port number)")
+    if host.startswith("*."):
+        raise ValidationError(f"{text!r}: a pinned entry names one host, not *.domain")
+    host = allowlist_entry(host)
+    n = int(port)
+    if not _PORT_MIN <= n <= _PORT_MAX:
+        raise ValidationError(f"{text!r}: the port must be from {_PORT_MIN} to {_PORT_MAX}")
+    return f"{host}:{n}"
+
+
+def allowlist_pins(raw: Any) -> "tuple[str, ...]":
+    """The pinned entries of a request: a list (or one comma-separated
+    string), each checked (allowlist_pin), duplicates collapsed in order."""
+    if isinstance(raw, str):
+        items = [p for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        raise ValidationError("the pinned entries must be a list of host:port")
+    return tuple(dict.fromkeys(allowlist_pin(i) for i in items))
+
+
+def _layers_unusable(project: str, path: Path, why: str) -> ValidationError:
+    return ValidationError(f"the saved bundles and pinned entries of project "
+                           f"{project!r} ({path}) {why}; nothing was changed")
+
+
+def read_saved_layers(project: str) -> dict:
+    """The project's saved bundles, pinned entries and their last resolution:
+    {"bundles": tuple, "pins": tuple, "resolved": {pin: {"addresses": [...],
+    "at": str}}}; all empty when it has none. A file that cannot be read or
+    holds anything else is refused (nothing is guessed from it)."""
+    path = egress_layers_path(project)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"bundles": (), "pins": (), "resolved": {}}
+    except (OSError, UnicodeDecodeError) as e:
+        raise _layers_unusable(project, path, f"cannot be read ({e})")
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        raise _layers_unusable(project, path, "is not valid JSON")
+    if not isinstance(data, dict) or set(data) - {"bundles", "pins", "resolved"}:
+        raise _layers_unusable(project, path, "does not hold bundles, pins and resolved")
+    try:
+        bundles = allowlist_bundle_names(data.get("bundles", []))
+        pins = allowlist_pins(data.get("pins", []))
+    except ValidationError as e:
+        raise _layers_unusable(project, path, f"holds an entry that is not allowed: {e}")
+    resolved = data.get("resolved", {})
+    ok = isinstance(resolved, dict) and all(
+        isinstance(v, dict) and isinstance(v.get("at"), str)
+        and isinstance(v.get("addresses"), list)
+        and all(isinstance(a, str) for a in v["addresses"])
+        for v in resolved.values())
+    if not ok:
+        raise _layers_unusable(project, path,
+                               "holds a resolution that is not addresses and a time")
+    return {"bundles": bundles, "pins": pins, "resolved": resolved}
+
+
+def save_layers(project: str, bundles: "Sequence[str]", pins: "Sequence[str]",
+                resolved: dict) -> None:
+    """Write the project's bundles, pins and resolution (already checked): a
+    fresh temp file renamed over the old one."""
+    path = egress_layers_path(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    tmp.write_text(json.dumps({"bundles": list(bundles), "pins": list(pins),
+                               "resolved": resolved}, indent=2, sort_keys=True) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def remove_saved_layers(project: str) -> "str | None":
+    """Remove the project's bundles-and-pins file, by its name (destroy).
+    Returns a warning when it exists but could not be removed."""
+    path = egress_layers_path(project)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return f"the saved bundles and pinned entries {path} could not be removed: {e}"
+    return None
+
+
+def _resolve_ipv4(host: str) -> "list[str]":
+    """The IPv4 addresses `host` resolves to on this machine (the operator's
+    resolver, never the project's). Raises OSError when it cannot be looked up."""
+    infos = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
+    return list(dict.fromkeys(str(i[4][0]) for i in infos))
+
+
+def resolve_pins(pins: "Sequence[str]") -> "dict[str, list[str]]":
+    """Each pinned entry's addresses, looked up on this machine now. A host
+    that cannot be looked up, has no IPv4 address, or resolves to a private,
+    tailnet or other non-public address is refused, naming it: the router
+    drops those ranges for every project, and a pin is never a way into the
+    operator's own network."""
+    private = [ipaddress.ip_network(r) for r in PRIVATE_RESOLVER_RANGES]
+    out: dict[str, list[str]] = {}
+    for pin in pins:
+        host = pin.rpartition(":")[0]
+        try:
+            addrs = _resolve_ipv4(host)
+        except (OSError, UnicodeError) as e:
+            raise ValidationError(f"the pinned host {host} could not be looked up "
+                                  f"({getattr(e, 'strerror', None) or e}); nothing "
+                                  f"was changed")
+        if not addrs:
+            raise ValidationError(f"the pinned host {host} has no IPv4 address; "
+                                  f"nothing was changed")
+        for a in addrs:
+            ip = ipaddress.ip_address(a)
+            if any(ip in n for n in private) or not ip.is_global or ip.is_multicast:
+                raise ValidationError(
+                    f"the pinned host {host} resolves to {a}, a private, tailnet or "
+                    f"other non-public address, which a pinned entry may not open; "
+                    f"nothing was changed")
+        out[pin] = addrs
+    return out
+
+
+def allowlist_defaults() -> "tuple[str, ...]":
+    """The operator-wide allowlist defaults (Host → Defaults), () when none.
+    Fail-closed: a damaged settings file, or a damaged value of this setting,
+    refuses (the Back-to-default remedy), never an empty list in its place."""
+    data, file_problem, problems = _read_host_settings()
+    problem = file_problem or problems.get("allowlist_defaults")
+    if problem:
+        raise ValidationError(f"the RS settings file on the host {problem}; "
+                              f"{_HOST_SETTINGS_REMEDY}")
+    return tuple(data.get("allowlist_defaults", ()))
+
+
+def _pi_provider(marker: dict) -> str:
+    """The provider the project's pi model names (`provider/model`), "" when
+    it has none."""
+    blk = marker.get("pi_models") if isinstance(marker.get("pi_models"), dict) else {}
+    rec = blk.get("agent") if isinstance(blk.get("agent"), dict) else {}
+    m = rec.get("model")
+    return m.partition("/")[0] if isinstance(m, str) and PI_MODEL_RE.match(m) else ""
+
+
+def contributed_entries(marker: dict, box_agents: "Sequence[str]" = ()) -> "list[dict]":
+    """The hosts what a project carries needs, each with its sources:
+    [{"entry", "sources": ["required by Claude Code", ...]}], in first-seen
+    order. The agents are those in the project's own container (from its
+    record) and every box's agent; each brings its egress_hosts, and pi the
+    hosts of the provider its model names. The workflow brings its manifest's
+    egress_hosts; a workflow no longer in the catalog is refused by name."""
+    sources: dict[str, list[str]] = {}
+
+    def add(entries: "Sequence[str]", source: str) -> None:
+        for e in entries:
+            row = sources.setdefault(e, [])
+            if source not in row:
+                row.append(source)
+
+    agents = dict.fromkeys([*_marker_local_agents(marker),
+                            *(a for a in box_agents if a in KNOWN_AGENTS)])
+    for agent in agents:
+        spec = _AGENT_INSTALL.get(agent) or {}
+        source = f"required by {_ROLE_AGENT_NAMES.get(agent, agent)}"
+        add(spec.get("egress_hosts", ()), source)
+        by_provider = spec.get("egress_provider_hosts")
+        if by_provider:
+            add(by_provider.get(_pi_provider(marker), ()), source)
+    wf = marker.get("workflow")
+    if isinstance(wf, str) and wf:
+        try:
+            manifest = _resolve_workflow(wf)[0]
+        except ValidationError as e:
+            raise ValidationError(f"the hosts the workflow {wf!r} needs cannot be read "
+                                  f"({e}); nothing was changed")
+        add(manifest.get("egress_hosts", ()), f"required by workflow {wf}")
+    return [{"entry": e, "sources": s} for e, s in sources.items()]
+
+
+def _project_box_agents(workspace_path: Path) -> "list[str]":
+    """The agents of the project's boxes, from their records on the host."""
+    entries = extension.load(workspace_path)
+    if not isinstance(entries, dict):
+        return []
+    return [e["agent"] for e in entries.values()
+            if isinstance(e, dict) and e.get("agent") in KNOWN_AGENTS]
+
+
+def effective_allowlist(contributed: "Sequence[dict]", defaults: "Sequence[str]",
+                        bundles: "Sequence[str]", own: "Sequence[str]") -> "list[str]":
+    """The one flat list the router gets: the four layers' entries, each once,
+    in layer order (every entry is already checked and lower-case)."""
+    out = dict.fromkeys(c["entry"] for c in contributed)
+    out.update(dict.fromkeys(defaults))
+    for b in bundles:
+        out.update(dict.fromkeys(ALLOWLIST_BUNDLES[b]["hosts"]))
+    out.update(dict.fromkeys(own))
+    return list(out)
+
+
+def _bundle_rows(on: "Sequence[str]") -> "list[dict]":
+    """The bundle catalog for a panel, each marked on or off."""
+    return [{"name": n, "label": b["label"], "description": b["description"],
+             "hosts": list(b["hosts"]), "on": n in on}
+            for n, b in ALLOWLIST_BUNDLES.items()]
+
+
+def _project_layers(project: str, cfg: "Config", *, own=None, bundles=None,
+                    pins=None) -> dict:
+    """Every layer of `project`'s list; the request's own entries, bundles and
+    pins in place of the saved ones where given (None = the saved one)."""
+    ws = workspace_path_for(project, cfg)
+    saved = read_saved_layers(project)
+    contributed = contributed_entries(_read_marker_dict(ws), _project_box_agents(ws))
+    defaults = allowlist_defaults()
+    own = read_saved_allowlist(project) if own is None else tuple(own)
+    bundles = saved["bundles"] if bundles is None else tuple(bundles)
+    pins = saved["pins"] if pins is None else tuple(pins)
+    return {"contributed": contributed, "defaults": list(defaults),
+            "bundles": bundles, "own": list(own), "pins": pins,
+            "resolved": saved["resolved"],
+            "effective": effective_allowlist(contributed, defaults, bundles, own)}
+
+
+def push_project_allowlist(project: str, *, own=None, bundles=None, pins=None,
+                           cfg: "Config | None" = None) -> dict:
+    """Compute `project`'s effective list and its pinned addresses and push
+    them to the router with the allowlist mode. The request's own entries,
+    bundles and pins (each None = keep the saved one) are saved only once
+    every check passed (the defaults, the workflow, each pin's lookup), so a
+    refusal changes nothing. What each pin resolved to is recorded once the
+    router took it. Returns {"effective": [...], "resolved": {pin: [addrs]}}."""
+    cfg = cfg or load_config()
+    network = project_network_for(project)
+    if not network_exists(network):
+        raise ValidationError(f"the network of project {project!r} is missing, so its "
+                              f"allowlist cannot be applied; nothing was changed")
+    layers = _project_layers(project, cfg, own=own, bundles=bundles, pins=pins)
+    resolved = resolve_pins(layers["pins"])
+    if own is not None:
+        save_allowlist(project, layers["own"])
+    if bundles is not None or pins is not None:
+        save_layers(project, layers["bundles"], layers["pins"], layers["resolved"])
+    apply_firewall_rules(network, Egress.ALLOWLIST.value, allowlist=layers["effective"],
+                         pins=[(a, int(p.rpartition(":")[2]))
+                               for p in layers["pins"] for a in resolved[p]])
+    at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    save_layers(project, layers["bundles"], layers["pins"],
+                {p: {"addresses": a, "at": at} for p, a in resolved.items()})
+    return {"effective": layers["effective"], "resolved": resolved}
+
+
+def allowlist_projects() -> "list[str]":
+    """The projects whose egress the router holds as the allowlist (from its
+    rule records, the one place the mode lives), by name. [] when the router
+    is not running."""
+    if not container_running(ROUTER_CONTAINER):
+        return []
+    r = run(["docker", "network", "ls", "--filter", f"name=^{PROJECT_NETWORK_PREFIX}",
+             "--format", "{{.Name}}"], capture_output=True)
+    out = []
+    for net in (r.stdout or "").split():
+        project = net[len(PROJECT_NETWORK_PREFIX):]
+        if (net.startswith(PROJECT_NETWORK_PREFIX) and valid_project_name(project)
+                and router_egress_mode(net) == Egress.ALLOWLIST.value):
+            out.append(project)
+    return sorted(out)
+
+
+def _push_failure_text(e: BaseException) -> str:
+    """A push failure in words for a per-project report: the refusal's text,
+    or for a failed router command the router's own words (never the docker
+    command line)."""
+    if isinstance(e, SystemExit):
+        msg = getattr(e, "die_message", "") or ""
+        tail = msg.partition("\n")[2].strip()
+        return f"the router refused the list ({tail})" if tail else "the router refused the list"
+    return str(e)
+
+
+def push_allowlist_projects() -> "tuple[list[str], list[tuple[str, str]]]":
+    """Recompute and push the effective list of every allowlist project (a
+    change of the defaults, `research start`). One that fails is named with
+    its reason and the others still get theirs. Returns (pushed, failed)."""
+    cfg = load_config()
+    pushed: list[str] = []
+    failed: list[tuple[str, str]] = []
+    for project in allowlist_projects():
+        try:
+            push_project_allowlist(project, cfg=cfg)
+        except (ValidationError, SystemExit) as e:
+            failed.append((project, _push_failure_text(e)))
+        else:
+            pushed.append(project)
+    return pushed, failed
+
+
+def repush_allowlist_if_on(project: str) -> "str | None":
+    """After a change to what a project carries (a box added or removed): when
+    its egress is the allowlist, its list is recomputed and pushed. Returns a
+    warning when that fails (the change itself stands), None otherwise."""
+    if router_egress_mode(project_network_for(project)) != Egress.ALLOWLIST.value:
+        return None
+    try:
+        push_project_allowlist(project)
+    except (ValidationError, SystemExit) as e:
+        return (f"the allowlist of project {project!r} could not be brought up to "
+                f"date: {_push_failure_text(e)}")
+    return None
+
+
 def ensure_project_network(project: str, mode: str) -> tuple[str, str]:
     """Create the per-project network (hostless: HOSTLESS_NETWORK_DRIVER);
     connect router; purge whatever the router still holds for its range;
@@ -10136,7 +10710,12 @@ def ensure_project_network(project: str, mode: str) -> tuple[str, str]:
     # Before the apply (the purge's sweep would take the fresh rules): whatever
     # an earlier network on this range left on the router goes first.
     purge_router_range(network, strict=True)
-    apply_firewall_rules(network, mode)
+    if mode == Egress.ALLOWLIST.value:
+        # Its layers (saved by the create before this step) made one list,
+        # with the agents and the workflow its record names.
+        push_project_allowlist(project)
+    else:
+        apply_firewall_rules(network, mode)
     return network, router_ip
 
 
@@ -11203,9 +11782,71 @@ AGENT_DIST_MOUNT_ARGS = ["-v", f"{AGENT_DIST_MOUNT}:{AGENT_DIST_MOUNT}:ro"]
 # presence, no launcher check. code-server-deploy.sh step 3b globs this dir.
 AGENT_EXT_SUBDIR = "share/rs-agent-ext"
 
+# The hosts pi needs per provider, under the allowlist egress (beside pi's
+# entry below, which names it): the provider is the first part of the
+# project's pi model (`provider/model`). Measured 2026-12-21 with pi 1.10.0:
+# each provider run once with a fake key, its first request's host recorded
+# (an authentication error from that host); a provider whose sign-in was
+# measured adds its sign-in host (anthropic: the code exchange on
+# platform.claude.com). Only measured hosts: a provider not run here (azure,
+# whose host is per customer; openai-codex, typesafe, google-ai-ultra) has
+# no entry, so it contributes nothing beyond pi's own host. google-vertex's
+# per-region host and amazon-bedrock's other regions were read, not run.
+PI_PROVIDER_EGRESS_HOSTS: dict[str, tuple[str, ...]] = {
+    "openrouter": ("openrouter.ai",),
+    "anthropic": ("api.anthropic.com", "platform.claude.com"),
+    "openai": ("api.openai.com",),
+    "google": ("generativelanguage.googleapis.com",),
+    "google-vertex": ("aiplatform.googleapis.com",),
+    "amazon-bedrock": ("bedrock-runtime.us-east-1.amazonaws.com",),
+    "github-copilot": ("api.individual.githubcopilot.com",),
+    "mistral": ("api.mistral.ai",),
+    "groq": ("api.groq.com",),
+    "xai": ("api.x.ai",),
+    "deepseek": ("api.deepseek.com",),
+    "cerebras": ("api.cerebras.ai",),
+    "together": ("api.together.ai",),
+    "fireworks": ("api.fireworks.ai",),
+    "huggingface": ("router.huggingface.co",),
+    "nvidia": ("integrate.api.nvidia.com",),
+    "vercel-ai-gateway": ("ai-gateway.vercel.sh",),
+    "cloudflare-ai-gateway": ("gateway.ai.cloudflare.com",),
+    "cloudflare-workers-ai": ("api.cloudflare.com",),
+    "baseten": ("inference.baseten.co",),
+    "meta": ("api.meta.ai",),
+    "moonshotai": ("api.moonshot.ai",),
+    "moonshotai-cn": ("api.moonshot.cn",),
+    "kimi-coding": ("api.kimi.com",),
+    "minimax": ("api.minimax.io",),
+    "minimax-cn": ("api.minimaxi.com",),
+    "zai": ("api.z.ai",),
+    "zai-coding-cn": ("open.bigmodel.cn",),
+    "opencode": ("opencode.ai",),
+    "opencode-go": ("opencode.ai",),
+    "qwen-token-plan": ("token-plan.maas.qwencloudapi.com",),
+    "qwen-token-plan-individual": ("token-plan.maas.qwencloudapi.com",),
+    "qwen-token-plan-cn": ("token-plan.maas.qianwenaiapi.com",),
+    "qwen-token-plan-individual-cn": ("token-plan.maas.qianwenaiapi.com",),
+    "xiaomi": ("api.xiaomimimo.com",),
+    "xiaomi-token-plan-ams": ("token-plan-ams.xiaomimimo.com",),
+    "xiaomi-token-plan-cn": ("token-plan-cn.xiaomimimo.com",),
+    "xiaomi-token-plan-sgp": ("token-plan-sgp.xiaomimimo.com",),
+    "ant-ling": ("api.ant-ling.com",),
+    "radius": ("radius.pi.dev",),
+}
+
 _AGENT_INSTALL = {
     "claude": {
         "version_key": "CLAUDE_CODE_VERSION",
+        # The hosts the agent needs under the allowlist egress, contributed to
+        # the list of every allowlist project that carries it (in its own
+        # container or in a box). Measured 2026-12-21 with Claude Code
+        # 2.1.353: the API (and its feature flags and event logs), the sign-in's
+        # code exchange and token refresh, the model catalog and updates. Left
+        # out, measured as refused silently with no error: the error logs
+        # (a datadoghq host), the changelog (raw.githubusercontent.com) and
+        # claude.ai (only the install script).
+        "egress_hosts": ("api.anthropic.com", "platform.claude.com", "downloads.claude.ai"),
         "install": "curl -fsSL https://claude.ai/install.sh | bash -s -- {ver}",
         "bin": "claude",
         # Upstream version-resolve endpoint: a bare semver body. `agent refresh`
@@ -11361,6 +12002,15 @@ _AGENT_INSTALL = {
             " ~/.local/share/pi-agent/node/bin/npx ~/.local/share/pi-agent/node/bin/corepack"
         ),
         "bin": "pi",
+        # Under the allowlist egress (see claude's): pi's version check and
+        # model catalogs, measured 2026-12-21 with pi 1.10.0, plus the hosts of
+        # the provider the project's pi model names (egress_provider_hosts,
+        # PI_PROVIDER_EGRESS_HOSTS above). Not here: the one-time fd/rg
+        # download (github.com, release-assets.githubusercontent.com: without
+        # them pi starts and its find and grep tools lack the two programs)
+        # and registry.npmjs.org (self-update and `pi install` only).
+        "egress_hosts": ("pi.dev",),
+        "egress_provider_hosts": PI_PROVIDER_EGRESS_HOSTS,
         "launcher_symlink": False,
         "latest_url": _PI_LATEST_URL,
         "latest_json_key": "version",
@@ -22730,10 +23380,14 @@ def _update_egress(req: "UpdateRequest", cfg: "Config", project: str,  # type: i
     lets an established one through whatever the rules say); a cut that
     fails leaves the new mode in place and ends the update with an error.
 
-    The allowlist: the request's list when it carries one (saved on the host
-    first, the source of truth), else the saved one (none saved: an empty
-    list, the project reaches no host), pushed to the router with the mode."""
-    if _dc_replace(req, egress=None, allowlist=None) != UpdateRequest(name=req.name):
+    The allowlist: the request's own entries, bundles and pins where it
+    carries them (saved on the host, the source of truth, once every check
+    passed), else the saved ones; with the contributed entries and the
+    operator-wide defaults they make the effective list, pushed to the router
+    with the mode, and each pinned host is looked up again
+    (push_project_allowlist)."""
+    if _dc_replace(req, egress=None, allowlist=None, allowlist_bundles=None,
+                   allowlist_pins=None) != UpdateRequest(name=req.name):
         raise ValidationError("change the egress on its own, not together with "
                               "other settings")
     if not container_running(ROUTER_CONTAINER):
@@ -22744,14 +23398,13 @@ def _update_egress(req: "UpdateRequest", cfg: "Config", project: str,  # type: i
                               f"egress cannot be changed; nothing was changed")
     mode = req.egress
     entries = None
-    if mode == Egress.ALLOWLIST.value:
-        if req.allowlist is None:
-            entries = read_saved_allowlist(project)
-        else:
-            entries = req.allowlist
-            save_allowlist(project, entries)
     progress.step("egress", f"switching egress to {mode}")
-    apply_firewall_rules(network, mode, allowlist=entries)
+    if mode == Egress.ALLOWLIST.value:
+        entries = push_project_allowlist(project, own=req.allowlist,
+                                         bundles=req.allowlist_bundles,
+                                         pins=req.allowlist_pins)["effective"]
+    else:
+        apply_firewall_rules(network, mode)
     if mode in (Egress.LOCKED.value, Egress.ALLOWLIST.value):
         subnet = get_network_subnet(network)
         label = EGRESS_LABELS[mode]
@@ -23804,6 +24457,89 @@ def _agent_settings_commit(plan: _AgentSettingsPlan, workspace_path: "Path") -> 
         if owed:
             _add_pending(d, owed)
     _marker_rmw(workspace_path, mutate, "change the agents")
+
+
+@dataclass(frozen=True)
+class AllowlistLayersRequest:
+    """Read a project's allowlist in its layers, for its egress editor."""
+    project: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "AllowlistLayersRequest":
+        return cls(project=_require_name(kw.get("project")))
+
+
+def allowlist_layers(req: AllowlistLayersRequest, _progress=None) -> dict:
+    """A project's allowlist, layer by layer, running or stopped, whatever its
+    egress is now: {"project", "egress", "contributed": [{"entry",
+    "sources"}], "defaults": [...], "bundles": [{"name", "label",
+    "description", "hosts", "on"}], "own": [...], "pins": [{"pin", "host",
+    "port", "addresses", "resolved_at"}], "effective": [...]}. A pin's
+    addresses are those it resolved to at the last apply ([] and None before
+    one). A damaged layer is refused with its own text."""
+    cfg = load_config()
+    if not container_exists(container_name_for(req.project)):
+        raise ValidationError(f"no project named {req.project!r}")
+    layers = _project_layers(req.project, cfg)
+    pins = []
+    for pin in layers["pins"]:
+        host, _, port = pin.rpartition(":")
+        last = layers["resolved"].get(pin) or {}
+        pins.append({"pin": pin, "host": host, "port": int(port),
+                     "addresses": list(last.get("addresses", [])),
+                     "resolved_at": last.get("at")})
+    return {"project": req.project,
+            "egress": router_egress_mode(project_network_for(req.project)),
+            "contributed": layers["contributed"], "defaults": layers["defaults"],
+            "bundles": _bundle_rows(layers["bundles"]), "own": layers["own"],
+            "pins": pins, "effective": layers["effective"]}
+
+
+@dataclass(frozen=True)
+class AllowlistFormRequest:
+    """Read what a new project's allowlist starts with, for the create form:
+    the workflow, the agents the form has ticked (None = the workflow's
+    preset) and pi's model (provider/model, "" = none)."""
+    workflow: str
+    agents: tuple[str, ...] | None = None
+    pi_model: str = ""
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "AllowlistFormRequest":
+        wf = kw.get("workflow")
+        if not isinstance(wf, str) or not wf:
+            raise ValidationError("a workflow is required")
+        raw = kw.get("agents")
+        agents = None
+        if raw is not None:
+            agents = _as_tuple(raw)
+            for a in agents:
+                if a not in KNOWN_AGENTS:
+                    raise ValidationError(f"unknown agent {a!r} (known: "
+                                          f"{', '.join(KNOWN_AGENTS)})")
+        pi_model = kw.get("pi_model") or ""
+        if not isinstance(pi_model, str) or (pi_model and not PI_MODEL_RE.match(pi_model)):
+            raise ValidationError("pi's model must be provider/model")
+        return cls(workflow=wf, agents=agents, pi_model=pi_model)
+
+
+def allowlist_form(req: AllowlistFormRequest, _progress=None) -> dict:
+    """The New Project window's allowlist read: {"contributed": [{"entry",
+    "sources"}], "defaults": [...], "bundles": [{"name", "label",
+    "description", "hosts", "on": false}]}. The contributed entries are those
+    a project created with these choices would get (create records the same
+    agents, workflow and pi model, and the list is made from the record)."""
+    manifest, ptype, substrate = _resolve_workflow(req.workflow)
+    agents = (list(req.agents) if req.agents is not None
+              else [a for a in manifest.get("agents", []) if a in KNOWN_AGENTS])
+    marker = {"type": (PROJECT_TYPE_SANDBOX_DIND if ptype is ProjectType.SANDBOX_DIND
+                       else PROJECT_TYPE_RESEARCH),
+              "substrate": substrate.value, "workflow": req.workflow,
+              "agents": agents, "agents_exact": True,
+              "pi_models": {"agent": {"model": req.pi_model}} if req.pi_model else {}}
+    return {"contributed": contributed_entries(marker),
+            "defaults": list(allowlist_defaults()),
+            "bundles": _bundle_rows(())}
 
 
 @dataclass(frozen=True)
@@ -33270,6 +34006,11 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         mcp_warnings = _wire_new_box(req.project, info["name"], req.mcps)
         for line in mcp_warnings:
             progress.step("warning", line)
+    # An allowlist project reaches what the box's agent needs from now on.
+    egress_warning = repush_allowlist_if_on(req.project)
+    if egress_warning:
+        progress.step("warning", egress_warning)
+        mcp_warnings.append(egress_warning)
     _raise_old_instructions(create_old)
     progress.step("ready", "box ready")
     return BoxAddResult(project=req.project, name=info["name"], ip=info["ip"],
@@ -33372,6 +34113,12 @@ def box_remove(req: "BoxRemoveRequest", progress=None) -> BoxRemoveResult:  # ty
         run(["docker", "exec", "-u", "research", container, "sh", "-c",
              'rm -f "$HOME/.rs-box-env/$1"', "sh", f"{req.name}.env"],
             capture_output=True)
+    # An allowlist project no longer reaches what only the removed box's
+    # agent needed.
+    egress_warning = repush_allowlist_if_on(req.project)
+    if egress_warning:
+        progress.step("warning", egress_warning)
+        warnings.append(egress_warning)
     return BoxRemoveResult(project=req.project, name=req.name, warnings=warnings)
 
 
@@ -37687,7 +38434,9 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
         agents=req.agents, mount=req.mount, status_bar=req.status_bar,
         block_account_links=req.block_account_links,
         **{f: getattr(req, f) for f in AGENT_LIMIT_FIELDS},
-        mcp_servers=req.mcp_servers)
+        mcp_servers=req.mcp_servers,
+        allowlist=req.allowlist, allowlist_bundles=req.allowlist_bundles,
+        allowlist_pins=req.allowlist_pins)
     create(cr, progress=progress)
     return {"project": req.name, "repo": req.repo}
 
