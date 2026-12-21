@@ -67,9 +67,19 @@ The agent's next base sync rebases its fork's `dev` onto the mirror. Collected c
 
 ## Reviews
 
-An optional reviewer reads the diff of a pull request or a commit in a locked-down container with no Gitea access and no tools beyond reading files. Its verdict is stored on the host and never written to Gitea. It shows next to the pull request or commit on the Services page's Fetch tab, and on Security review.
+An optional reviewer reads the diff of a pull request or a commit in a locked-down container with no Gitea access. Its verdict is stored on the host and never written to Gitea. It shows next to the pull request or commit on the Services page's Fetch tab, and on Security review.
 
 **Security review**, a Services tab that can also have its own sidebar entry, has a card for each live fork with every commit on any of its branches, newest first. Each row shows the commit's id on GitHub and its review. A review started there reads that project's own fork; one started on the Fetch tab reads the repository's active fork, the one its card there shows. Every recorded review, pull requests included, stays under Past reviews after its row or its fork is gone.
+
+The reviewer is Claude Code or pi, one choice for the whole machine, made at the top of Security review. Claude Code is the default. Both get the same criteria and answer in the same form, and each review records the agent and model that gave it.
+
+| | Claude Code | pi |
+|---|---|---|
+| Model | Picked from RS's list, with an effort | Any `provider/model`, with a thinking level |
+| Signs in with | The reviewer token, stored on the host | An API key for the model's provider, saved on Security review. No account sign-in, and no provider that needs more than a key |
+| Reads the diff | With its file-reading tools | In its message, whole. It has no tools |
+
+Before a review starts, RS checks that the chosen agent is downloaded and has its token or key. If something is missing, the review is refused with the reason.
 
 A commit gets a new id when the maintainer collects it. RS looks for its copy in the mirror and compares the two: they are the same commit when both touch the same files and each file has the same mode and content before and after. The row then shows GitHub's id and keeps the review made under the old id. A commit without such a copy shows "not on GitHub yet".
 
@@ -196,6 +206,12 @@ The commands are on [Container commands](Container-commands.md).
 **The maintainer carries the work to GitHub.** RS holds no GitHub write credentials, and nothing reaches GitHub without the maintainer pushing it. Collection erases agent authorship and neutralises issue references, so a fork's `#12` cannot close the real repository's issue 12. The fork's issues, merged PRs, wiki and boards reach GitHub only through [rs-sync](GitHub-mirror.md), run by hand with the maintainer's own token.
 
 **A review follows a commit to GitHub only on identical files.** The code comes from an untrusted agent, so a review must never land on content the reviewer did not read. Comparing only the changes can be fooled: the same lines added in another place of a file make the same change and can do something else. RS therefore compares every touched file whole, before and after. The cost is a second review whenever a file also changed on GitHub in between, or several commits were squashed into one.
+
+**pi's reviewer has no tools and gets the whole diff in its message.** A diff is untrusted text and can carry instructions. A reviewer that can read files could be talked into copying its own key into the verdict; without tools, pi has nothing to read it with. The cost is that the diff must fit the model's context: a model with a small context fails on a large diff, and the review says that it failed.
+
+**A review key belongs to one provider.** Keys are stored per provider, and only the key of the chosen model's provider enters the reviewer's container. So changing to another provider's model never sends that provider the old key. The cost is one key to save for each provider used.
+
+**A review never falls back to the other agent.** When the chosen agent cannot review, the review fails with the reason. A silent replacement would hide who gave the verdict, and with pi it decides which company sees the code.
 
 **Rebase, never merge.** Merging the mirror into the fork's `dev` would leave merge commits that break per-commit collection. Rebasing keeps the fork a straight line on the mirror; the agent may rewrite its own fork history, never the mirror.
 

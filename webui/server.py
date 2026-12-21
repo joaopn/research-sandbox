@@ -882,7 +882,7 @@ async def broker_models_handler(request: web.Request) -> web.Response:
 async def broker_models_default_handler(request: web.Request) -> web.Response:
     """POST /broker/models/default {type, model, effort} | {type, clear:true} —
     set or clear one container type's default pair in the operator's untracked
-    override file (the reviewer's control on Services → Security review; the
+    override file (Claude Code's review model on Services → Security review; the
     broker verb accepts any catalog type). Origin-checked because it POSTs and
     writes host state. Args are HAND-PICKED — this handler is the fourth leg of
     the request-field ↔ MODEL_DEFAULT_WEBUI_FIELDS ↔ app.js payload lockstep,
@@ -2177,7 +2177,8 @@ def _search_fields_post(verb: str, fields: tuple[str, ...]):
     a model provider, {provider, key} — a secret, relayed and never logged —
     and its removal {provider},
     a VPN exit's removal {name}, the exits' order {names}, the Agent KB's
-    reject, rule-edit, rule-remove and forget). An absent field is sent as absent, so the broker
+    reject, rule-edit, rule-remove and forget; the security review's reviewer
+    and its keys). An absent field is sent as absent, so the broker
     refuses it cleanly."""
     async def handler(request: web.Request) -> web.Response:
         if not origin_ok(request):
@@ -3343,6 +3344,23 @@ async def broker_dev_reviews_handler(request: web.Request) -> web.Response:
     against."""
     status, reply = await _relay(request, "dev_reviews", {})
     return web.json_response(reply, status=status)
+
+
+# The security review's reviewer (Security review, at the top): the choice, and
+# pi's API key for one provider, a secret like the search service's keys
+# (relayed to the broker and nowhere else; no reply carries it). The links of
+# the REVIEWER_*_WEBUI_FIELDS lockstep.
+_REVIEWER_FIELDS = ("agent", "model", "thinking")
+_REVIEWER_KEY_FIELDS = ("provider", "key")
+_REVIEWER_KEY_CLEAR_FIELDS = ("provider",)
+
+
+async def broker_dev_reviewer_handler(request: web.Request) -> web.Response:
+    """GET /broker/dev/reviewer — which agent reviews, pi's model and thinking
+    level, the providers a key is stored for (never a key), what each agent has
+    and lacks, and what is wrong with a damaged file."""
+    status, body = await _relay(request, "reviewer_settings")
+    return web.json_response(body, status=status)
 
 
 async def broker_dev_active_fork_handler(request: web.Request) -> web.Response:
@@ -7349,6 +7367,13 @@ def main() -> None:
                        broker_dev_review_commits_handler)
     app.router.add_get("/broker/dev/repo-status", broker_dev_repo_status_handler)
     app.router.add_get("/broker/dev/reviews", broker_dev_reviews_handler)
+    app.router.add_get("/broker/dev/reviewer", broker_dev_reviewer_handler)
+    app.router.add_post("/broker/dev/reviewer",
+                        _search_fields_post("reviewer_set", _REVIEWER_FIELDS))
+    app.router.add_post("/broker/dev/reviewer/key",
+                        _search_fields_post("reviewer_key_set", _REVIEWER_KEY_FIELDS))
+    app.router.add_post("/broker/dev/reviewer/key-clear",
+                        _search_fields_post("reviewer_key_clear", _REVIEWER_KEY_CLEAR_FIELDS))
     app.router.add_post("/broker/dev/sync", broker_dev_sync_handler)
     app.router.add_post("/broker/dev/active-fork", broker_dev_active_fork_handler)
     app.router.add_post("/broker/dev/fetch-enabled",

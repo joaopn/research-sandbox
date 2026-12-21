@@ -2779,9 +2779,14 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
    rides .hint, the warning arm gets the error color. */
 .dev-reviewer-line { margin: 6px 0; }
 .dev-reviewer-warn { color: var(--error-fg); font-size: 13px; }
-/* Security review: the review model's row above the commit list. */
+/* Security review: the reviewer above the commit list, its parts per agent and
+   the line that says which one is in use (it can hold a long model name). */
 .dev-reviewer-default { margin-bottom: 16px; }
-/* Security review: the line saying Gitea is off, above the review model. */
+.dev-reviewer-default > div > :empty { display: none; }
+.dev-reviewer-part { margin-top: 8px; }
+.dev-reviewer-part > .mgmt-infra-row + .mgmt-infra-row { margin-top: 4px; }
+.dev-reviewer-now { min-width: 0; overflow-wrap: anywhere; }
+/* Security review: the line saying Gitea is off, above the reviewer. */
 .dev-reviews-gitea-off { margin-bottom: 12px; }
 .dev-reviewer-default > .mgmt-infra-sub:first-child { margin-top: 0; }
 /* Security review: the toolbar over the project cards (the project dropdown and

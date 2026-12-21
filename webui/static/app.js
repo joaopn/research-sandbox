@@ -6939,16 +6939,16 @@ function servicesBackupDiscardDialog(view, back, which, name) {
 }
 
 // Security review, the same on Services and on its own sidebar page: the
-// reviewer's model, a card per project with its commits, their GitHub standing
+// reviewer, a card per project with its commits, their GitHub standing
 // and their reviews, and the past reviews in a card of their own. Each part
 // makes its own read, so one that fails leaves the others on screen.
 function renderSecurityReviewInto(view) {
     view.innerHTML = "";
     const giteaNote = el("div", { class: "mgmt-empty dev-reviews-gitea-off" });
     giteaNote.hidden = true;
-    const reviewerRow = el("div", { class: "mgmt-row mgmt-infra-row" }, [
-        el("span", { class: "mgmt-loading" }, ["…"]),
-    ]);
+    const reviewerBox = el("div", {}, [el("span", { class: "mgmt-loading" }, ["…"])]);
+    const kept = reviewerKept;
+    reviewerKept = null;
     const list = el("div", { class: "dev-body dev-review-page" });
     const pastBtn = el("button", { class: "btn-small dev-commits-btn", title: "show past reviews" });
     const pastMeta = el("span", { class: "dev-repo-meta" });
@@ -6963,7 +6963,7 @@ function renderSecurityReviewInto(view) {
         giteaNote,
         el("div", { class: "dev-reviewer-default" }, [
             el("div", { class: "mgmt-infra-sub" }, ["Reviewer"]),
-            reviewerRow,
+            reviewerBox,
         ]),
         list,
         el("div", { class: "card dev-repo-card dev-review-page" }, [
@@ -6972,12 +6972,235 @@ function renderSecurityReviewInto(view) {
             pastBody,
         ]),
     ]) view.appendChild(part);
-    appendDefaultModelRow(view, reviewerRow, "reviewer", "Review model");
+    fillReviewer(view, reviewerBox, kept);
     renderPastReviews(view, pastMeta, pastBody);
     return renderReviewCards(view, list, () => {
         foldPast(false);
         fillReviewsGiteaNote(giteaNote);
     });
+}
+
+// The agents that can review, as the page names them.
+const REVIEWER_NAMES = { claude: "Claude Code", pi: "pi" };
+// The Reviewer block's fields as they stood, and a note, across the redraw of
+// the page that follows a removed key: {agent, model, thinking, note}.
+let reviewerKept = null;
+
+// The provider of pi's model, which its API key is for: the part before the
+// first "/" ("" while there is none).
+function reviewerProvider(model) {
+    const m = /^([A-Za-z0-9._-]+)\//.exec(model);
+    return m ? m[1] : "";
+}
+
+// What a review on this agent and model still lacks; `s` is the host's answer.
+function reviewerMissing(s, agent, model) {
+    const out = [];
+    const provider = reviewerProvider(model);
+    if (agent === "claude") {
+        if (!s.token.present) out.push("its reviewer token");
+    } else if (!provider) out.push("a model");
+    else if (s.keys_problem) out.push("a usable API key (the stored ones are damaged)");
+    else if (!s.keys.includes(provider)) out.push(`an API key for ${provider}`);
+    if (!s.downloads[agent]) out.push("its download (Host → Software)");
+    return out;
+}
+
+// The Reviewer block of Security review. A broker from before the choice of
+// reviewer does not know the read: Claude Code's model row alone.
+async function fillReviewer(view, box, kept) {
+    const { status, data } = await devReadJson("/broker/dev/reviewer");
+    if (!box.isConnected) return undefined;
+    if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
+    if (data && data.error && data.error.kind === "unknown_verb") {
+        const row = el("div", { class: "mgmt-row mgmt-infra-row" });
+        box.replaceChildren(row);
+        return appendDefaultModelRow(view, row, "reviewer", "Review model");
+    }
+    if (status !== 200 || !data || !data.ok || !data.result) {
+        const retry = el("button", { class: "btn-small" }, ["Retry"]);
+        retry.onclick = () => fillReviewer(view, box, kept);
+        return box.replaceChildren(el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
+            el("span", { class: "mgmt-reviewer-err" }, [status === 200 && data
+                ? mgmtErrText(data) : "Could not read the reviewer: the host did not answer."]),
+            retry,
+        ]));
+    }
+    return box.replaceChildren(...reviewerParts(view, data.result, kept));
+}
+
+// Which agent reviews, for the whole machine: the choice, what is in use now
+// and what it lacks; for Claude Code its model row; for pi its model, its
+// thinking level and the API key of the model's provider. Picking an agent only
+// changes what is shown; a button stores it. Every answer of the host carries
+// the new state, so a save repaints in place and keeps what was typed.
+function reviewerParts(view, settings, kept) {
+    const landing = view.__rsRender || renderServicesInto;
+    let s = settings;
+    let busy = false;
+    let claudeFilled = false;
+    let keyFor = "";         // the provider the typed key is for
+    const start = kept || s;
+
+    const choose = el("option", { value: "" }, ["Choose…"]);
+    const agentS = el("select", { class: "searchsvc-input", "aria-label": "Reviewer" }, [
+        choose,
+        ...Object.entries(REVIEWER_NAMES).map(([id, name]) => el("option", { value: id }, [name])),
+    ]);
+    agentS.value = start.agent;
+    const useClaude = el("button", { class: "btn-small" }, ["Use Claude Code"]);
+    const inUse = el("span", {}, []);
+    const pending = el("div", { class: "mgmt-settings-hint" }, []);
+    const said = el("div", { class: "searchsvc-flash" }, [kept ? kept.note : ""]);
+
+    const claudeRow = el("div", { class: "mgmt-row mgmt-infra-row" });
+    const claudePart = el("div", { class: "dev-reviewer-part" }, [claudeRow]);
+
+    const modelI = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
+                                 autocomplete: "off", spellcheck: "false", "aria-label": "Model",
+                                 placeholder: "openrouter/z-ai/glm-5.3" });
+    modelI.value = start.model;
+    const thinkS = el("select", { class: "searchsvc-input", "aria-label": "Thinking level" }, [
+        el("option", { value: "" }, ["the model's default"]),
+        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
+    ]);
+    thinkS.value = start.thinking;
+    const apply = el("button", { class: "btn-small" }, ["Apply"]);
+
+    const keyState = el("span", {}, []);
+    const keyI = el("input", { type: "password", class: "searchsvc-input searchsvc-input-wide",
+                               // Never the browser's saved master password.
+                               autocomplete: "new-password", spellcheck: "false",
+                               "aria-label": "API key", placeholder: "paste the API key" });
+    const save = el("button", { class: "btn-small" }, ["Save key"]);
+    const remove = el("button", { class: "btn-small" }, ["Remove key"]);
+    const keyRow = el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" },
+                      [keyState, keyI, save, remove]);
+    const damaged = el("span", { class: "mgmt-reviewer-err" }, []);
+    const removeAll = el("button", { class: "btn-small" }, ["Remove all keys"]);
+    const damagedRow = el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" },
+                          [damaged, removeAll]);
+    const hint = el("div", { class: "mgmt-settings-hint" }, []);
+    const cell = (caption, node, wide) => el("div", { class: "model-cell" + (wide ? " agent-pi-model" : "") },
+                                             [el("span", { class: "model-cap" }, [caption]), node]);
+    const piPart = el("div", { class: "dev-reviewer-part" }, [
+        el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" },
+           [cell("model, as provider/model", modelI, true), cell("thinking", thinkS), apply]),
+        keyRow, damagedRow, hint,
+    ]);
+
+    const say = (text, bad) => {
+        said.textContent = text;
+        said.classList.toggle("mcp-test-bad", !!bad);
+    };
+    const paint = () => {
+        const agent = agentS.value;
+        const model = modelI.value.trim();
+        const provider = reviewerProvider(model);
+        choose.hidden = choose.disabled = !!s.agent;
+
+        const lacks = s.agent ? reviewerMissing(s, s.agent, s.model) : [];
+        inUse.className = "dev-reviewer-now" + (!s.agent || lacks.length ? " dev-reviewer-warn" : "");
+        inUse.textContent = !s.agent ? `No review can start: ${s.choice_problem}.`
+            : `In use now: ${REVIEWER_NAMES[s.agent]}`
+              + (s.agent === "pi" ? ` on ${s.model}` + (s.thinking ? `, thinking ${s.thinking}` : "") : "") + "."
+              + (lacks.length ? ` No review can start. Missing: ${lacks.join(", ")}.` : "");
+        const changed = agent !== s.agent
+            || (agent === "pi" && (model !== s.model || thinkS.value !== s.thinking));
+        const needs = agent && changed ? reviewerMissing(s, agent, model) : [];
+        pending.textContent = !agent || !changed ? ""
+            : `Not in use until you click ${agent === "pi" ? "Apply" : "Use Claude Code"}.`
+              + (needs.length ? ` Still missing: ${needs.join(", ")}.` : "");
+        useClaude.style.display = agent === "claude" && changed ? "" : "none";
+
+        // Claude Code's own row, with its own Apply, once it is in use.
+        claudePart.hidden = agent !== "claude" || changed;
+        if (!claudePart.hidden && !claudeFilled) {
+            claudeFilled = true;
+            appendDefaultModelRow(view, claudeRow, "reviewer", "Review model");
+        }
+
+        piPart.hidden = agent !== "pi";
+        if (provider !== keyFor) {           // a key typed for another provider
+            keyI.value = "";
+            keyFor = provider;
+        }
+        const stored = s.keys.includes(provider);
+        keyState.className = stored ? "state-running" : "state-stopped";
+        keyState.textContent = provider
+            ? `API key for ${provider}: ${stored ? "stored" : "not stored"}`
+            : "API key: enter the model first, its provider is the part before the first /";
+        remove.style.display = stored ? "" : "none";
+        keyRow.style.display = s.keys_problem ? "none" : "";
+        damagedRow.style.display = s.keys_problem ? "" : "none";
+        damaged.textContent = s.keys_problem ? s.keys_problem + "." : "";
+        hint.textContent = `The diff under review is sent to ${provider || "the model's provider"}, `
+            + "private code included.";
+        keyI.disabled = busy || !provider;
+        save.disabled = busy || !provider;
+        for (const b of [useClaude, apply, remove, removeAll]) b.disabled = busy;
+    };
+
+    const send = async (path, payload, note) => {
+        if (busy) return undefined;
+        busy = true;
+        say("");
+        paint();
+        const { status, body } = await mcpPost(path, payload);
+        busy = false;
+        const redirect = mgmtStatusRedirect(view, status, landing);
+        if (redirect) return redirect();
+        if (status !== 200 || !body.ok || !body.result) {
+            say(status === 200 ? mgmtErrText(body) : "Connection failed.", true);
+        } else {
+            s = body.result;
+            say(note);
+        }
+        return paint();
+    };
+    const removeKey = (provider, title, text, note) => mcpConfirmDialog(view, {
+        title, text, confirmLabel: "Remove",
+        path: "/broker/dev/reviewer/key-clear",
+        payload: { provider },
+        onOk: () => {
+            reviewerKept = { agent: agentS.value, model: modelI.value, thinking: thinkS.value, note };
+        },
+    });
+
+    agentS.onchange = () => { say(""); paint(); };
+    modelI.oninput = paint;
+    thinkS.onchange = paint;
+    useClaude.onclick = () => send("/broker/dev/reviewer", { agent: "claude" },
+                                   "Saved. The next review uses it.");
+    apply.onclick = () => send("/broker/dev/reviewer",
+                               { agent: "pi", model: modelI.value.trim(), thinking: thinkS.value },
+                               "Saved. The next review uses it.");
+    modelI.onkeydown = (ev) => { if (ev.key === "Enter") apply.onclick(); };
+    save.onclick = () => {
+        const key = keyI.value.trim();
+        if (busy) return undefined;
+        if (!key) return say("Paste the key first.", true);
+        keyI.value = "";
+        return send("/broker/dev/reviewer/key", { provider: keyFor, key },
+                    `The API key for ${keyFor} is stored.`);
+    };
+    keyI.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
+    remove.onclick = () => removeKey(
+        keyFor, `Remove the API key for ${keyFor}`,
+        `The key is deleted from this machine. No review can start on a model of ${keyFor} `
+        + "until a key is saved again.",
+        `The API key for ${keyFor} is removed.`);
+    // Of a damaged file the host removes every key, whichever provider is named.
+    removeAll.onclick = () => removeKey(
+        "all", "Remove all API keys of pi's reviewer",
+        "The stored keys are damaged and none can be used. All of them are deleted from this "
+        + "machine; save the ones you need again.",
+        "The API keys are removed.");
+    paint();
+    return [
+        el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [agentS, useClaude, inUse]),
+        pending, said, claudePart, piPart,
+    ];
 }
 
 // One GET: its status (0 = unreachable) and its JSON, or null for none.
@@ -8628,9 +8851,11 @@ async function renderDevFetchTab(view, body) {
     renderDevFetchScreen(view, body, data.result);
 }
 
-// The reviewer's token state on the Fetch surfaces — the sandboxed reviewer
-// authenticates from a long-lived setup-token stored host-side as one-time
-// setup (it never rotates; nothing credential-shaped ever returns from the
+// The reviewer on the Fetch surfaces, by the agent chosen on Security review.
+// pi: its model, or that its provider's key is missing; a damaged choice ("")
+// says so. Claude Code (also an older broker, which names no agent): its
+// token's state — the sandboxed reviewer authenticates from a long-lived
+// setup-token stored host-side as one-time setup (it never rotates; nothing credential-shaped ever returns from the
 // reviewer container). Absent FIELD (an older broker) → null, render nothing
 // (silent degradation); token present → a quiet hint line; token missing →
 // a warning that reviews will fail, carrying the two-step bootstrap remedy —
@@ -8639,6 +8864,18 @@ async function renderDevFetchTab(view, body) {
 // terminal, which is already a browser surface).
 function devReviewerLine(reviewer) {
     if (!reviewer || typeof reviewer !== "object") return null;
+    const warn = (text) => el("div", { class: "dev-reviewer-line dev-reviewer-warn" }, [text]);
+    if (reviewer.agent === "") {
+        return warn("the stored choice of reviewer is damaged — reviews will fail. "
+                    + "Choose the reviewer again under Services → Security review.");
+    }
+    if (reviewer.agent === "pi") {
+        return reviewer.key
+            ? el("div", { class: "hint dev-reviewer-line" }, [`reviews run on pi, ${reviewer.model}`])
+            : warn(`no usable API key for ${reviewerProvider(reviewer.model)}, which the review model `
+                   + `${reviewer.model} needs — reviews will fail. Save one under `
+                   + "Services → Security review.");
+    }
     if (reviewer.present) {
         return el("div", { class: "hint dev-reviewer-line" },
                   ["reviewer token set"
