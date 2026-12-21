@@ -206,6 +206,10 @@ def cmd_start(args: argparse.Namespace) -> None:
     for project, reason in failed:
         print(f"warning: {project}: its allowlist could not be re-applied: {reason}",
               file=sys.stderr)
+    # The port lists an earlier RS kept in the projects' workspaces, taken over
+    # once, before the browser UI and anything that bridges a project's ports
+    # reads them. What is not taken over is warned about.
+    _call(rscore.take_over_port_lists, rscore.load_config())
     # Re-attach the image registry to existing projects after a restart that
     # recreated it. LAZY: no-op until a project has stood the registry up (first
     # box delivery — sandbox-dind create or research box_add). STAGE_FEATURE_STAGING C1.
@@ -2470,6 +2474,9 @@ def cmd_webui(args: argparse.Namespace) -> None:
         # every refusal that comes before the old webui is removed (B58); a
         # renewed certificate recreates the webui onto the new files.
         renewed = rscore.refresh_webui_tailscale_cert()
+        # The webui reads each project's port list beside its workspace: the
+        # ones an earlier RS kept inside it are taken over before it starts.
+        _call(rscore.take_over_port_lists, rscore.load_config())
         if (recreate or user_changed or renewed or rebuild or ports_changed
                 or projects_changed or forwards) \
                 and rscore._container_present(WEBUI_CONTAINER):

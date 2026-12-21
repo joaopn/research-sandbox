@@ -5,7 +5,7 @@ nav_order: 6
 ---
 # What you get on disk
 
-Everything lives under `container_volumes/<proj>/workspace/`. The bits you'll actually open:
+The project's files live under `container_volumes/<proj>/workspace/`. RS keeps its own records of the project beside that folder, where the agents cannot reach them: `exported-ports.json` (its app tabs and pass-through ports) and, once you change its shared folders, `folders.json`. Change those in the project's ⚙ window, not by hand. The bits you'll actually open, in `workspace/`:
 
 - **`results/<worker>/<NNN>_<slug>/`** — every accepted cycle, numbered. Notebook(s), data, figures, + a snapshot of the plan that produced it.
 - **`logbook/pi/<date>-<slug>.md`** — executive summaries for you, one per topic per session, with `**Source:**` links down to the supervisor's log.

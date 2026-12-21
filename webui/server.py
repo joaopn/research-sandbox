@@ -5328,8 +5328,7 @@ def _detection_sweep() -> None:
 
 def _page_ports_and_spans(registry: list[dict]) -> tuple[set[int], list[tuple[int, int]]]:
     """Hand-added page ports, and each pass-through claim's project-side span as
-    (first port, count) — kept as ranges, never expanded: the registry is
-    writable from inside the container, so a count is not trusted to be small."""
+    (first port, count) — kept as ranges, never expanded."""
     page = {int(e["port"]) for e in registry if not e.get("passthrough")}
     spans = [(int(e["port"]), int(e.get("count", 1)))
              for e in registry if e.get("passthrough")]
@@ -5362,11 +5361,10 @@ def _load_port_registry(f):
     """The JSON list in the port registry file `f`; [] when `f` is absent;
     None when it is there but unusable: not a regular file (a FIFO, a
     directory, a symlink), larger than EXPORTED_PORTS_MAX_BYTES, not UTF-8,
-    not JSON, or not a list. The file is writable from inside the project's
-    container, so the open never blocks, never follows a link, and reads at
-    most one byte past the cap. MIRRORED in cli/rscore.py — keep the two
-    identical except the `dir_fd` rscore's copy takes (the host opens the
-    settings folder without following a link; this copy does not yet: B213)."""
+    not JSON, or not a list. The open never blocks, never follows a link, and
+    reads at most one byte past the cap. MIRRORED in cli/rscore.py — keep the
+    two identical except the `dir_fd` rscore's copy takes (the host also reads
+    the lists an earlier RS kept in the workspaces, once)."""
     try:
         fd = os.open(f, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -5386,10 +5384,17 @@ def _load_port_registry(f):
     return data if isinstance(data, list) else None
 
 
+def _exported_ports_file(workspace: Path) -> Path:
+    """The project's port registry: beside its workspace, which is all of the
+    project's folder its container sees, so nothing in there can write it.
+    MIRROR of rscore.exported_ports_path."""
+    return workspace.parent / "exported-ports.json"
+
+
 def _registry_readable(project: str) -> bool:
     """False when the project's port registry exists but cannot be parsed. The
-    tolerant reader then returns [], indistinguishable from "no ports" — and
-    the file is writable from inside the container. Listing opened apps,
+    tolerant reader then returns [], indistinguishable from "no ports".
+    Listing opened apps,
     Remove and switch-off all decide "hand-added or not" from it, so they
     refuse (or skip) instead of freeing a hand-added port's address. It
     applies the same bounded, non-blocking load as _read_exported_ports, so
@@ -5397,8 +5402,7 @@ def _registry_readable(project: str) -> bool:
     workspace = _project_workspace(project)
     if workspace is None:
         return False
-    return _load_port_registry(
-        workspace / ".orchestrator" / "exported-ports.json") is not None
+    return _load_port_registry(_exported_ports_file(workspace)) is not None
 
 
 def _detection_forget(project: str, release: bool = True) -> None:
@@ -5772,7 +5776,7 @@ def _read_dev_gitea(project: str) -> list[dict]:
 
 def _read_exported_ports(project: str) -> list[dict]:
     """Return ``[{port:int, label:str}]`` for the ports the operator registered for
-    ``project``, read from its `.orchestrator/exported-ports.json` off the
+    ``project``, read from the `exported-ports.json` beside its workspace off the
     `/projects:ro` bind-mount (STAGE_EXPORTED_PORTS). Tolerant like
     _read_project_extensions; no cache — `project_services_handler` probes each on
     every load, and `origin_proxy_handler` re-reads per request so a removed port stops
@@ -5784,9 +5788,9 @@ def _read_exported_ports(project: str) -> list[dict]:
     count:int non-bool >=1 (key absent == 1)}, and both of its spans
     (host_port..host_port+count-1 and port..port+count-1) must be TCP ports
     (1-65535); any malformed member or out-of-range span DEGRADES the entry to
-    a plain {port,label} — never dropped, never trusted. The file is
-    container-writable and the relay does arithmetic over these spans, so a
-    hand-written count must never reach it unbounded; the bound is the
+    a plain {port,label} — never dropped, never trusted. The relay does
+    arithmetic over these spans, so a damaged count must never reach it
+    unbounded; the bound is the
     protocol's, not the configured block's, so no claim the port verb wrote
     ever degrades here. {web:true} survives on a valid
     box entry, and on a top-level entry whose raw keys carry none of
@@ -5799,7 +5803,7 @@ def _read_exported_ports(project: str) -> list[dict]:
     workspace = _project_workspace(project)
     if workspace is None:
         return []
-    data = _load_port_registry(workspace / ".orchestrator" / "exported-ports.json")
+    data = _load_port_registry(_exported_ports_file(workspace))
     if not data:
         return []
     out: list[dict] = []
@@ -6593,7 +6597,7 @@ def _passthrough_rows() -> list[tuple[str, dict]]:
     routing key). Box-bearing rows are never claims: the verb refuses the
     combination, and a hand-crafted row is skipped here exactly like the
     reconcile skips it. Costs one pass over the rows; nothing here expands a
-    claim's count (the registry is container-writable)."""
+    claim's count."""
     rows: list[tuple[str, dict]] = []
     try:
         names = sorted(d.name for d in PROJECTS_ROOT.iterdir() if d.is_dir())

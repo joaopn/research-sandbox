@@ -576,9 +576,8 @@ def detected_outcome_cacheable(outcome: str, row: dict,
 
 def span_membership(spans: list[tuple[int, int]]):
     """`member(port)` → True when `port` lies in any (first port, count) span, in
-    O(log n): the registry the spans come from is writable from inside the
-    project container, so neither the number of spans nor a count is trusted
-    to be small, and nothing is expanded."""
+    O(log n): neither the number of spans nor a count is assumed to be small,
+    and nothing is expanded."""
     import bisect
     rs = sorted((lo, lo + max(int(n), 1) - 1) for lo, n in spans)
     los, reach, best = [lo for lo, _ in rs], [], None

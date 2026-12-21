@@ -6092,6 +6092,9 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     workspace_path.mkdir(parents=True, exist_ok=True)
     os.chmod(workspace_path, 0o2770)
     _refuse_leftover_settings(project, workspace_path, unopenable_ok=False)
+    # Its port list, before its container can write anything: an empty one, or
+    # what a kept folder from before the list moved out of the workspace holds.
+    take_over_port_lists(cfg, progress)
     (workspace_path / "shared").mkdir(parents=True, exist_ok=True)
     # The mounted folders' mountpoints, made by the operator now so docker does
     # not create them (and mnt/) root-owned inside the workspace bind.
@@ -18941,12 +18944,11 @@ def _reconcile_loopback_bridges(project: str, cfg: "Config", *, on_old: str) -> 
     # (F3 Slice 2b) is published + forwarded by rs-sandbox inside the box; binding
     # its pub_super on the supervisor's eth0 here would double-bind against the -p
     # publish (N2). A pass-through claim expands to its whole project-side span —
-    # the forwarder bridges every port the webui relay dials. The registry is
-    # container-writable, so the spans are MERGED as intervals before anything
-    # is expanded: many overlapping rows cost one sort, never rows x count, and
-    # each port is produced once. A claim's span is bounded to 1-65535 by
-    # read_exported_ports, so the merged expansion is too. Same result as the
-    # sorted set of every row's ports.
+    # the forwarder bridges every port the webui relay dials. The spans are
+    # MERGED as intervals before anything is expanded: many overlapping rows
+    # cost one sort, never rows x count, and each port is produced once. A
+    # claim's span is bounded to 1-65535 by read_exported_ports, so the merged
+    # expansion is too. Same result as the sorted set of every row's ports.
     intervals: list[tuple[int, int]] = []
     for e in read_exported_ports(workspace_path_for(project, cfg)):
         if e.get("box"):
@@ -32162,7 +32164,7 @@ _APP_PINS_NO_WORKFLOW_SWITCH = (
 
 
 def _builtin_project_web(project: str, cfg: "Config") -> "dict | None":  # type: ignore[name-defined]
-    """The app ({start, setup}) of the BUILT-IN store workflow the project's
+    """The app ({start, setup, label}) of the BUILT-IN store workflow the project's
     record names — built-ins only, never the custom registry (a web app is a
     built-in-only key, so a broken custom file can never block this). None
     when the record names none with an app, or the built-ins cannot be read.
@@ -32181,7 +32183,7 @@ def _builtin_project_web(project: str, cfg: "Config") -> "dict | None":  # type:
     if not (isinstance(web, dict) and isinstance(web.get("start"), str)
             and isinstance(setup, str) and setup.strip()):
         return None
-    return {"start": web["start"], "setup": setup.strip()}
+    return {"start": web["start"], "setup": setup.strip(), "label": web.get("label")}
 
 
 def _app_pins_rebuild_owed(project: str, cfg: "Config", container: str,  # type: ignore[name-defined]
@@ -34224,15 +34226,17 @@ def box_presets(req: "BoxPresetsRequest", _progress=None) -> BoxPresetsResult:  
 # --- exported-port registry (STAGE_EXPORTED_PORTS) --------------------------
 # A per-project list of {port,label} the webui surfaces as http tabs. The broker
 # writes it (the webui mount is RO); project_services_handler reads it off the same
-# /projects:ro bind-mount as the box registry. No container action — the tab only
-# appears once the PI is actually listening on the port (webui probe-gated).
+# /projects:ro bind-mount as the box registry. It sits in the project's folder
+# BESIDE the workspace (as folders.json does): only the workspace is mounted in
+# the project, so nothing in there can reach it. No container action — the tab
+# only appears once the PI is actually listening on the port (webui probe-gated).
 
 
 EXPORTED_PORTS_NAME = "exported-ports.json"
 
 
 def exported_ports_path(workspace_path: "Path") -> "Path":  # type: ignore[name-defined]
-    return workspace_path / ".orchestrator" / EXPORTED_PORTS_NAME
+    return workspace_path.parent / EXPORTED_PORTS_NAME
 
 
 # The registry is broker-written with indent=2: one entry is ~60-150 bytes plus
@@ -34241,8 +34245,8 @@ def exported_ports_path(workspace_path: "Path") -> "Path":  # type: ignore[name-
 # the serial broker thread (port_detect, polled every 15 s per open browser) and
 # on the webui event loop (every tab listing / origin request) can afford; at 10x
 # it is tens of ms per call per poll on both, and at half it is still thousands
-# of entries, so the value is not tight. The file is writable from inside the
-# project's container, so the cap is what bounds a forged one. A registry past
+# of entries, so the value is not tight. It also bounds the list the takeover
+# reads from the workspace, which the project can write. A registry past
 # it reads as empty, and the next broker write replaces it — the same as an
 # unparseable file. Same magnitude as PORT_DETECT_MAX_OUTPUT_BYTES. Mirrored in
 # webui/server.py (that image cannot import this module).
@@ -34253,13 +34257,12 @@ def _load_port_registry(f, dir_fd=None):
     """The JSON list in the port registry file `f`; [] when `f` is absent;
     None when it is there but unusable: not a regular file (a FIFO, a
     directory, a symlink), larger than EXPORTED_PORTS_MAX_BYTES, not UTF-8,
-    not JSON, or not a list. The file is writable from inside the project's
-    container, so the open never blocks, never follows a link, and reads at
-    most one byte past the cap. MIRRORED in webui/server.py — keep the two
-    identical except the `dir_fd` this copy takes: rscore opens `f` relative
-    to the settings folder it opened without following a link (orch_files),
-    so a container that replaces `.orchestrator` itself redirects nothing;
-    the webui copy still opens by path (its reads are B213)."""
+    not JSON, or not a list. The open never blocks, never follows a link, and
+    reads at most one byte past the cap. MIRRORED in webui/server.py — keep the
+    two identical except the `dir_fd` this copy takes: the takeover
+    (_old_port_list) also reads the old list in the workspace, which the
+    project can write, relative to the settings folder it opened without
+    following a link (orch_files)."""
     try:
         fd = os.open(f, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
                      dir_fd=dir_fd)
@@ -34298,9 +34301,8 @@ def read_exported_ports(workspace_path: "Path") -> list[dict]:  # type: ignore[n
     when ALL of those hold AND both spans, host_port..host_port+count-1 and
     port..port+count-1, are TCP ports (1-65535); else the entry DEGRADES to a
     plain {port,label} (never dropped, never trusted). The span bound exists
-    because the file sits in the workspace, which the project container can
-    rewrite, and every consumer does arithmetic over these spans: without it a
-    hand-written count would be expanded port by port. It is the protocol bound,
+    because every consumer does arithmetic over these spans: without it a
+    damaged count would be expanded port by port. It is the protocol bound,
     not the configured pass-through block, so every claim the port verb could
     have written under ANY block reads back unchanged whatever the operator
     later does to the block. It is not exactly the verb's set: the verb also
@@ -34310,21 +34312,16 @@ def read_exported_ports(workspace_path: "Path") -> list[dict]:  # type: ignore[n
     and its password-less upstream, the reader), or an accepted claim whose
     project-side span crosses one, is SKIPPED, box entry or not (RS's own box
     entries sit in 8600-8699). Such an entry was registered before the verb
-    refused it, or written by the project itself; nothing may forward it, and
-    the start/update/port/box verbs drop it from the file with a warning
-    (_drop_reserved_port_entries). The check is a set lookup plus at most four
-    comparisons, never an expansion of the span.
+    refused it; nothing may forward it, and the start/update/port/box verbs
+    drop it from the file with a warning (_drop_reserved_port_entries). The
+    check is a set lookup plus at most four comparisons, never an expansion of
+    the span.
     webui/server.py::_read_exported_ports is the MIRROR of this rule (the
     webui image can't import this module) — keep the two acceptance blocks
-    and the two skip lines byte-identical. Host-written but webui-read, and
-    container-writable, so never trust the shape."""
-    try:
-        with orch_files.open_folder(workspace_path) as dfd:
-            data = _load_port_registry(EXPORTED_PORTS_NAME, dir_fd=dfd)
-    except FileNotFoundError:
-        data = []
-    except OSError:
-        data = None             # the settings folder is a link or not a folder
+    and the two skip lines byte-identical. The file is the host's own
+    (exported_ports_path); a project from before it moved there has none until
+    take_over_port_lists makes it."""
+    data = _load_port_registry(exported_ports_path(workspace_path))
     if not data:
         return []
     out: list[dict] = []
@@ -34361,29 +34358,31 @@ def read_exported_ports(workspace_path: "Path") -> list[dict]:  # type: ignore[n
 
 
 def _write_exported_ports(workspace_path: "Path", ports: list[dict]) -> None:  # type: ignore[name-defined]
-    """Replace the registry with `ports`, atomically. The directory is
-    writable from inside the project's container, so the temp file is a
-    fresh, uniquely named one (O_CREAT|O_EXCL|O_NOFOLLOW) — a link
-    or file the project planted at any fixed temp path can never redirect or
-    block this host-side write. Serialised before the temp exists, so a
-    failure to serialise leaves nothing behind; a failed write unlinks its
-    own temp by name and re-raises. Mode 0644, as the file always had. The
-    settings folder itself is opened without following a link
-    (orch_files): a container that replaces `.orchestrator` with a link
-    refuses the write (die) instead of redirecting it."""
+    """Replace the registry with `ports`, atomically. A failed write leaves
+    the list as it was and die()s with a text that names no path."""
     try:
         _write_port_registry_text(
             workspace_path, json.dumps(ports, indent=2, sort_keys=True) + "\n")
-    except orch_files.Unusable as e:
-        die(str(e))
+    except OSError as e:
+        die(f"the project's port list could not be saved ({e.strerror or 'I/O error'})")
 
 
 def _write_port_registry_text(workspace_path: "Path", text: str) -> None:  # type: ignore[name-defined]
-    """The atomic write behind _write_exported_ports (see there): a fresh
-    temp name inside the no-follow settings folder (orch_files.write_text).
-    Raises orch_files.Unusable when the folder is a link or not a folder."""
-    orch_files.write_text(workspace_path, EXPORTED_PORTS_NAME, text,
-                          mode=0o644, create=True)
+    """The atomic write behind _write_exported_ports: a fresh temp name beside
+    the registry, renamed over it, mode 0644. A failed write unlinks its own
+    temp by name and re-raises."""
+    path = exported_ports_path(workspace_path)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 # What each reserved project-side port is, for the warning that drops an entry
@@ -34434,21 +34433,15 @@ def _sweep_reserved_port_entries(workspace_path: "Path") -> list[dict]:  # type:
     registry (_reserved_port_row) and return the dropped rows. Every other
     row is written back as it was read, in order. Writes nothing when nothing
     is dropped, when the file is absent, and when it is unusable (the readers
-    already treat that as empty). The rows kept are the project's own bytes,
-    so they are written compact and as UTF-8: an indented rewrite of a deeply
-    nested row can grow many times over and push a readable file past
+    already treat that as empty). The rows kept are written compact and as
+    UTF-8: an indented rewrite can grow and push a readable file past
     EXPORTED_PORTS_MAX_BYTES, where every reader would see an empty list — a
     rewrite still over the cap is refused (ValueError) and the file stays as
     it was. The read and the write are adjacent — no exec between them — so a
     concurrent registry write (the dev-box lane has no busy check against
     this) has the smallest window. Raises what the write raises (OSError,
-    ValueError, RecursionError). A settings folder that is a link reads as
-    unusable (orch_files), so nothing is written."""
-    try:
-        with orch_files.open_folder(workspace_path) as dfd:
-            raw = _load_port_registry(EXPORTED_PORTS_NAME, dir_fd=dfd)
-    except OSError:
-        raw = None
+    ValueError, RecursionError)."""
+    raw = _load_port_registry(exported_ports_path(workspace_path))
     if not raw:
         return []
     keep, dropped = [], []
@@ -34478,14 +34471,17 @@ def _reserved_port_line(project: str, e: dict) -> str:
 
 def _drop_reserved_port_entries(project: str, cfg: "Config",  # type: ignore[name-defined]
                                 progress=None) -> list[str]:
-    """Run the sweep for `project` and report each dropped row once: one
-    `warning:` line on stderr each, and a `warning` progress step when the
+    """Take over the port lists still in a workspace (take_over_port_lists;
+    every verb that starts a project or changes a port list comes through
+    here), then run the sweep for `project` and report each dropped row once:
+    one `warning:` line on stderr each, and a `warning` progress step when the
     verb has a progress sink (the webui's op box). Returns the lines (the port
     verbs carry them in their result's warnings). When something was dropped,
     reconcile the loopback forwarders, so a forwarder already running on a
     reserved port is reaped now (the reconcile self-gates on a running
     container). Best-effort: a failure to rewrite the file is a warning,
     never the end of the verb — the readers skip those rows anyway."""
+    taken = take_over_port_lists(cfg, progress)
     ws = workspace_path_for(project, cfg)
     try:
         dropped = _sweep_reserved_port_entries(ws)
@@ -34495,7 +34491,7 @@ def _drop_reserved_port_entries(project: str, cfg: "Config",  # type: ignore[nam
         print(f"warning: {line} ({e})", file=sys.stderr)
         if progress is not None:
             progress.step("warning", line)
-        return [line]
+        return [*taken, line]
     lines: list[str] = []
     for e in dropped:
         line = _reserved_port_line(project, e)
@@ -34507,11 +34503,230 @@ def _drop_reserved_port_entries(project: str, cfg: "Config",  # type: ignore[nam
             progress.step("warning", line)
     if dropped:
         _reconcile_loopback_bridges(project, cfg, on_old="skip")
-    return lines
+    return [*taken, *lines]
+
+
+# --- the one-time takeover of the port lists kept in the workspaces ---------
+# The list used to be <workspace>/.orchestrator/exported-ports.json, which the
+# project's container can write. A project without a list beside its workspace
+# gets one from that file, once; the old file stays there and is never read
+# again. The new file is written even when nothing is taken over: its presence
+# is what makes this happen once.
+PORT_LISTS_LOCK_PATH = Path.home() / ".research-sandbox" / "port-lists.lock"
+# Warnings one project's old list can cause; the rest are counted in one more
+# line. Each reaches the browser. A list RS wrote holds at most the origin
+# ports and the pass-through block (165 by default), nearly all of which pass,
+# while a list the project forged can hold tens of thousands of refused rows.
+PORT_TAKEOVER_LINES_MAX = 100
+
+
+@contextlib.contextmanager
+def _port_lists_lock():
+    """Hold PORT_LISTS_LOCK_PATH, waiting for it. The wait is one takeover long
+    and only a host with a list still to take over comes here. Its own lock,
+    not the lifecycle one: a project's start already holds that."""
+    try:
+        PORT_LISTS_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        lock_f = open(PORT_LISTS_LOCK_PATH, "a")
+    except OSError as e:
+        die(f"the port lists could not be locked ({e.strerror or 'I/O error'})")
+    try:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_EX)
+        except OSError as e:
+            die(f"the port lists could not be locked ({e.strerror or 'I/O error'})")
+        yield
+    finally:
+        lock_f.close()
+
+
+def _projects_by_port_list(cfg: "Config") -> tuple[list[str], list[str]]:  # type: ignore[name-defined]
+    """(projects without a port list beside their workspace, projects with
+    one), by name. Two stats per project."""
+    root = Path(cfg.projects_dir).expanduser().resolve()
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return [], []
+    without: list[str] = []
+    having: list[str] = []
+    for n in names:
+        if valid_project_name(n) and _has_workspace_dir(root / n):
+            has = os.path.lexists(exported_ports_path(root / n / "workspace"))
+            (having if has else without).append(n)
+    return without, having
+
+
+def _is_port(value: Any) -> bool:
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and _PORT_MIN <= value <= _PORT_MAX)
+
+
+def _rs_page_tabs(project: str, cfg: "Config",  # type: ignore[name-defined]
+                  boxes: dict, published: dict) -> list[dict]:
+    """RS's own page tabs of `project`, made as a create or a box add makes
+    them: the project's web app (its workflow names the label, its container
+    the port it was created with) and each web-app box's."""
+    tabs: list[dict] = []
+    builtin = _builtin_project_web(project, cfg)
+    web = _project_web(container_name_for(project)) if builtin else None
+    if web:
+        tabs.append({"port": web["port"], "label": builtin["label"], "web": True})
+    for (box, app_port), pub in published.items():
+        own = boxes[box].get("web")
+        if isinstance(own, dict) and own.get("port") == app_port \
+                and isinstance(own.get("label"), str) and own["label"].strip():
+            tabs.append({"port": pub, "label": own["label"], "box": box,
+                         "app_port": app_port, "web": True})
+    return tabs
+
+
+def _old_port_list(project: str, cfg: "Config"  # type: ignore[name-defined]
+                   ) -> tuple[list[dict], list[str]]:
+    """What the takeover keeps of `project`'s list in its workspace, judged on
+    its own, and a line for each entry it does not keep. The project can write
+    the file, so every row is untrusted: it is kept when the checks of a new
+    port (PortAddRequest) pass, and a box's when the box record also publishes
+    it on that port. That record is in the workspace too, so it shows only that
+    the row points at a box of this very project."""
+    ws = workspace_path_for(project, cfg)
+    boxes = {n: e for n, e in extension.load(ws).items()
+             if _BOX_NAME_RE.match(n) and isinstance(e, dict)
+             and e.get("kind") == extension.SANDBOX_KIND}
+    published = {
+        (n, lp["app_port"]): lp["pub_super"]
+        for n, e in boxes.items()
+        for lp in (e.get("loopback_ports") if isinstance(e.get("loopback_ports"), list) else [])
+        if isinstance(lp, dict) and _is_port(lp.get("app_port")) and _is_port(lp.get("pub_super"))
+        and _EXPORT_BOX_LOOPBACK_PORT_LO <= lp["pub_super"] <= _EXPORT_BOX_LOOPBACK_PORT_HI}
+    kept = _rs_page_tabs(project, cfg, boxes, published)
+    own = {t["port"] for t in kept}
+    try:
+        with orch_files.open_folder(ws) as dfd:
+            rows = _load_port_registry(EXPORTED_PORTS_NAME, dir_fd=dfd)
+    except FileNotFoundError:
+        rows = []
+    except OSError:
+        rows = None             # the settings folder is a link or not a folder
+    if rows is None:
+        return kept, [f"the port list of project {project} could not be read, so the ports "
+                      f"added to it are no longer registered; add them again in the "
+                      f"project's Ports section"]
+    lines: list[str] = []
+    seen: set = set()
+    for e in rows:
+        port = e.get("port") if isinstance(e, dict) else None
+        if not _is_port(port):
+            lines.append(f"an entry in the port list of project {project} names no port; "
+                         f"it is no longer registered")
+            continue
+        claim, box = e.get("passthrough", False), e.get("box")
+        if port in own and not claim:
+            continue                            # RS's own tab, made again above
+        host_port = e.get("host_port")
+        what = (f"pass-through port {host_port}" if claim and _is_port(host_port)
+                else f"port {port}")
+        try:
+            if e.get("web") is True:
+                raise ValidationError("it is marked as the tab of an app RS runs, and "
+                                      "there is no such app on this port")
+            if box and not (isinstance(box, str) and _is_port(e.get("app_port"))
+                            and published.get((box, e["app_port"])) == port):
+                raise ValidationError("the project has no box that publishes it")
+            req = PortAddRequest.from_kwargs(
+                project=project, port=e["app_port"] if box else port, label=e.get("label"),
+                box=box, passthrough=claim, host_port=host_port, count=e.get("count", 1))
+            key = (req.host_port, req.count, req.port) if req.passthrough else port
+            if key in seen:
+                raise ValidationError("it is listed more than once")
+        except ValueError as err:
+            # Any other ValueError is int() on a planted text: not repeated.
+            why = str(err) if isinstance(err, ValidationError) else "it is not a port entry"
+            lines.append(f"{what} of project {project} is no longer registered: {why}")
+            continue
+        seen.add(key)
+        entry: dict = {"port": port, "label": req.label}
+        if req.box:
+            entry.update({"box": req.box, "app_port": req.port})
+        if req.passthrough:
+            entry.update({"passthrough": True, "host_port": req.host_port})
+            if req.count > 1:
+                entry["count"] = req.count
+        kept.append(entry)
+    return kept, lines
+
+
+def take_over_port_lists(cfg: "Config", progress=None) -> list[str]:  # type: ignore[name-defined]
+    """Give every project without a port list beside its workspace one, from
+    the list in its workspace (_old_port_list). A host port that two entries
+    claim, in one project or in two, is kept for none of them: RS cannot tell
+    which is genuine. All old lists are judged together, so the outcome does
+    not depend on which project's action ran this. Every entry not taken over
+    is named in a warning (stderr, and a `warning` progress step); returns
+    those lines. A project whose list cannot be written keeps none and is
+    tried again next time. Raises ValidationError, before anything is written,
+    when the configured pass-through block is unusable: no claim could be
+    judged."""
+    if not _projects_by_port_list(cfg)[0]:
+        return []
+    out: list[str] = []
+    with _port_lists_lock():
+        without, having = _projects_by_port_list(cfg)
+        if without:
+            webui_passthrough_port_range()
+        lists = {p: _old_port_list(p, cfg) for p in without}
+        # Per host port: how many entries claim it, and which projects'.
+        count: dict[int, int] = {}
+        who: dict[int, set[str]] = {}
+
+        def _span(e: dict) -> range:
+            return range(e["host_port"], e["host_port"] + e.get("count", 1))
+
+        for p, entries in [*((p, lists[p][0]) for p in without),
+                           *((p, read_exported_ports(workspace_path_for(p, cfg)))
+                             for p in having)]:
+            for e in entries:
+                if e.get("passthrough"):
+                    for hp in _span(e):
+                        count[hp] = count.get(hp, 0) + 1
+                        who.setdefault(hp, set()).add(p)
+        for p in without:
+            entries, lines = lists[p]
+            kept = []
+            for e in entries:
+                hit = next((hp for hp in _span(e) if count[hp] > 1), None) \
+                    if e.get("passthrough") else None
+                if hit is None:
+                    kept.append(e)
+                    continue
+                others = ", ".join(sorted(who[hit] - {p}))
+                lines.append(
+                    f"pass-through port {e['host_port']} of project {p} is no longer "
+                    f"registered: host port {hit} is also claimed by "
+                    + (f"project {others}" if others else "another entry of its list")
+                    + "; add it again in the Ports section of the project it belongs to")
+            lines = list(dict.fromkeys(lines))
+            if len(lines) > PORT_TAKEOVER_LINES_MAX:
+                more = len(lines) - PORT_TAKEOVER_LINES_MAX
+                lines = [*lines[:PORT_TAKEOVER_LINES_MAX],
+                         f"{more} more entries in the port list of project {p} are no "
+                         f"longer registered"]
+            kept.sort(key=lambda e: e["port"])
+            try:
+                # Compact: a large list must not grow past the readers' cap.
+                _write_port_registry_text(workspace_path_for(p, cfg), json.dumps(
+                    kept, separators=(",", ":"), sort_keys=True) + "\n")
+            except OSError as err:
+                lines = [f"the port list of project {p} could not be saved "
+                         f"({err.strerror or 'I/O error'}), so none of its ports is "
+                         f"registered; RS tries again at the project's next start"]
+            _report_warnings(lines, progress)
+            out += lines
+    return out
 
 
 def port_add(req: "PortAddRequest", _progress=None) -> PortAddResult:  # type: ignore[name-defined]
-    """Register an exported port for a project (writes the workspace registry).
+    """Register an exported port for a project (writes its port registry).
     Idempotent — a re-add updates the label. THREE shapes:
     - req.box == "" (F3 Slice 1/2a): the top-level supervisor/docker container. The
       port is ASSUMED bound on 127.0.0.1, so registering it stands up an in-box
@@ -34523,7 +34738,7 @@ def port_add(req: "PortAddRequest", _progress=None) -> PortAddResult:  # type: i
     - req.passthrough (STAGE_PASSTHROUGH_PORTS): a raw-TCP claim of
       host_port..host_port+count-1 in the webui's reserved block, relaying to
       port..port+count-1 on this project's container. FAIL-CLOSED global gate: a
-      block port is claimable ONCE across ALL projects (walk every workspace
+      block port is claimable ONCE across ALL projects (walk every project's
       registry; the one pass is this project re-claiming the IDENTICAL
       (host_port, count, port) triple — the idempotent label update). The result
       `port` is host_port (the claim's identity + the tab key)."""
@@ -34531,9 +34746,6 @@ def port_add(req: "PortAddRequest", _progress=None) -> PortAddResult:  # type: i
     ws = workspace_path_for(req.project, cfg)
     if not ws.is_dir():
         die(f"project {req.project!r} has no workspace; create it first")
-    # The registry is written below, after the box tool may have run: refuse
-    # a settings folder that is a link before anything happens.
-    _require_settings_folder(ws)
     # A port on the project container itself is bridged by RS's forwarder:
     # refuse before any write when the container cannot run RS's helpers. A
     # box's port goes through the project's own box tool, which serves its
@@ -34649,6 +34861,8 @@ def port_remove(req: "PortRemoveRequest", _progress=None) -> PortRemoveResult:  
     if not ws.is_dir():
         # Nothing to remove and never auto-create a workspace from a remove.
         return PortRemoveResult(project=req.project, port=req.port, ports=[])
+    # Before the first read: a project whose list is still in its workspace.
+    taken = take_over_port_lists(cfg)
     # Before the read: a reserved row is dropped (and said) here, so removing
     # one succeeds — it is simply gone already.
     # Matcher split by req.passthrough: a pass-through claim's identity is its
@@ -34668,7 +34882,7 @@ def port_remove(req: "PortRemoveRequest", _progress=None) -> PortRemoveResult:  
     # (A web-app tab is refused below in any case, without running anything.)
     if before and not before.get("box") and before.get("web") is not True:
         _require_rs_commands(container_name_for(req.project))
-    swept = _drop_reserved_port_entries(req.project, cfg)
+    swept = taken + _drop_reserved_port_entries(req.project, cfg)
     existing = read_exported_ports(ws)
     gone = next((e for e in existing if _match(e)), None)
     # A box type's own web-app tab belongs to the box (the box keeps running
@@ -35122,8 +35336,7 @@ def port_detect(req: "PortDetectRequest", _progress=None) -> PortDetectResult:  
         # instead of escaping the verb.
         return PortDetectResult(running=True, partial=True, **empty)
     page_ports = {int(e["port"]) for e in registry if not e.get("passthrough")}
-    # Spans as ranges, never expanded: the registry file is writable from
-    # inside the container, so a claim's count is not trusted to be small.
+    # Spans as ranges, never expanded.
     in_span = _range_lookup([(int(e["port"]), int(e["port"]) + int(e.get("count", 1)) - 1, True)
                              for e in registry if e.get("passthrough")])
     by_port: dict[int, set[int]] = {}
