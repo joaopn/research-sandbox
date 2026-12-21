@@ -96,6 +96,10 @@ REVIEWS_DIR = Path.home() / ".research-sandbox" / "reviews"
 # is inert residue).
 REVIEWER_CRED_DIR = DEV_DIR / "reviewer"
 REVIEWER_TOKEN_PATH = REVIEWER_CRED_DIR / "token"
+# Which agent reviews (absent = Claude Code), and pi's API key per provider.
+# Read, checked and written in rscore (read_reviewer_choice, read_reviewer_keys).
+REVIEWER_CHOICE_PATH = REVIEWER_CRED_DIR / "choice.json"
+REVIEWER_KEYS_PATH = REVIEWER_CRED_DIR / "pi-keys.json"
 
 
 def reviewer_token_state() -> dict:

@@ -136,7 +136,10 @@ def _judged_problem(judge: Callable[[bytes], tuple]) -> Callable[[Path], "str | 
 def _read_problem(read: Callable[[Path], Any]) -> Callable[[Path], "str | None"]:
     """The check of a file whose own reader raises a worded refusal."""
     def check(path: Path) -> str | None:
-        read(path)
+        try:
+            read(path)
+        except ValidationError as e:    # a ValueError, which _check_state words as damage
+            return str(e)
         return None
     return check
 
@@ -151,6 +154,8 @@ _STATE_FILES = tuple((service, re.compile(name), problem) for service, name, pro
     ("gitea", r"dev/(?:admin|operator|issue-reader|image-reader)\.token", _token_problem),
     ("gitea", rf"dev/tokens/{_NAME}\.token", _token_problem),
     ("gitea", r"dev/reviewer/token", _token_problem),
+    ("gitea", r"dev/reviewer/choice\.json", _read_problem(rscore.read_reviewer_choice)),
+    ("gitea", r"dev/reviewer/pi-keys\.json", _read_problem(rscore.read_reviewer_keys)),
     ("gitea", rf"dev/mirrors/{_NAME}", _empty_problem),
     ("gitea", r"dev/attachments\.json", _json_problem(list)),
     ("gitea", r"dev/(?:active-forks|fetch-repos|image-dockerfiles)\.json",
@@ -1568,7 +1573,9 @@ _UPLOAD_CHECKS = tuple((re.compile(name), check) for name, check in (
     (r"search/vpn\.json", _exits_problem),
     (r"mcp-servers\.json", _servers_problem),
     (r"mcp-grants\.json", _grants_problem),
-    (r"dev/mirrors/.+|aldine/on|aldine/app\.env|search/on|search/claude\.env|mcp-run/.+",
+    (r"dev/mirrors/.+|aldine/on|aldine/app\.env|search/on|search/claude\.env|mcp-run/.+"
+     # held by their reader to the very rules of the actions that write them
+     r"|dev/reviewer/(?:choice|pi-keys)\.json",
      _reader_is_enough),
 ))
 

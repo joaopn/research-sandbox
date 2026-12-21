@@ -70,7 +70,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rscore  # noqa: E402
 import broker_auth  # noqa: E402
-import gitea  # noqa: E402  (S4: the reviewer-stash path for pre-spawn checks)
+import gitea  # noqa: E402  (the dev lane's host file checks before a spawn)
 import workflow  # noqa: E402
 import model_catalog  # noqa: E402  (agent model/effort catalog + per-type defaults)
 import service_backup  # noqa: E402
@@ -503,6 +503,8 @@ _RESTORE_GATED_VERBS = frozenset({
     "mcp_server_start", "mcp_server_restart", "mcp_server_stop", "mcp_server_add",
     "mcp_server_edit", "mcp_server_remove", "mcp_server_list_reset", "mcp_wire",
     "mcp_grants_reset",
+    # The reviewer's files are among Gitea's state files.
+    "reviewer_set", "reviewer_key_set", "reviewer_key_clear",
 })
 
 
@@ -983,6 +985,30 @@ def _verb_model_default_set(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in MODEL_DEFAULT_WEBUI_FIELDS}
     req = rscore.ModelDefaultSetRequest.from_kwargs(**safe)
     return rscore.model_default_set(req)
+
+
+def _verb_reviewer_settings(_args: dict, _progress=None) -> dict:
+    """Which agent reviews, what it has and lacks. File reads only, never a key."""
+    return rscore.reviewer_settings()
+
+
+def _verb_reviewer_set(args: dict, _progress=None) -> dict:
+    """Choose the reviewer (`agent`, for pi `model` and `thinking`). A file write."""
+    safe = {k: v for k, v in args.items() if k in REVIEWER_SET_WEBUI_FIELDS}
+    return rscore.reviewer_set(rscore.ReviewerSetRequest.from_kwargs(**safe))
+
+
+def _verb_reviewer_key_set(args: dict, _progress=None) -> dict:
+    """Store pi's API key for one provider (`provider`, `key`): a file write,
+    not tried on the provider. The key rides the request body only."""
+    safe = {k: v for k, v in args.items() if k in REVIEWER_KEY_WEBUI_FIELDS}
+    return rscore.reviewer_key_set(rscore.ReviewerKeyRequest.from_kwargs(**safe))
+
+
+def _verb_reviewer_key_clear(args: dict, _progress=None) -> dict:
+    """Remove pi's API key for one provider (`provider`)."""
+    safe = {k: v for k, v in args.items() if k in REVIEWER_KEY_NAME_WEBUI_FIELDS}
+    return rscore.reviewer_key_clear(rscore.ReviewerKeyNameRequest.from_kwargs(**safe))
 
 
 def _verb_pin_reset(args: dict, _progress=None) -> dict:
@@ -1917,6 +1943,13 @@ SERVICES_BACKUP_DISCARD_WEBUI_FIELDS = frozenset({"name"})
 # the Referee, Analyst and Surveyor controls on Host → Defaults). Name-shaped catalog tokens + a bool only — nothing host-shaped;
 # the contract is full-pair-or-clear (no partial writes).
 MODEL_DEFAULT_WEBUI_FIELDS = frozenset({"type", "model", "effort", "clear"})
+# The agent that reviews: one of two, for pi a model held to PI_MODEL_RE and a
+# thinking level from its list. pi's API key per provider (a SECRET: repr=False
+# on the request, never in a result or a log) is held to characters pi neither
+# runs nor expands; its removal names the provider only.
+REVIEWER_SET_WEBUI_FIELDS = frozenset({"agent", "model", "thinking"})
+REVIEWER_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
+REVIEWER_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
 # Save one host setting or put it back to its default (Host → Defaults: the
 # task limit, the hold on new releases, the Allowlist): each setting's value
 # and its own reset bool, one per request — nothing host-shaped.
@@ -2349,6 +2382,10 @@ VERBS = {
     "working_modes": _verb_working_modes,
     "test_policies": _verb_test_policies,
     "model_default_set": _verb_model_default_set,
+    "reviewer_settings": _verb_reviewer_settings,
+    "reviewer_set": _verb_reviewer_set,
+    "reviewer_key_set": _verb_reviewer_key_set,
+    "reviewer_key_clear": _verb_reviewer_key_clear,
     "host_settings": _verb_host_settings,
     "host_settings_set": _verb_host_settings_set,
     "style_list": _verb_style_list,
@@ -4120,28 +4157,15 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
             return _audited(principal, "busy", _err("busy", held))
         # Pre-spawn validation: a bad request must NOT spawn a child — the
         # client already holds started:true and would never see a child-side
-        # failure. Shape via from_kwargs + two sub-ms host file gates.
+        # failure. Shape via from_kwargs + the review's own sub-ms host file
+        # gates (the chosen agent has its token or key, and its download).
         safe = {k: v for k, v in args.items() if k in REVIEW_WEBUI_FIELDS}
         try:
             rscore.ReviewRequest.from_kwargs(**safe)
+            rscore.reviewer_for_run()
         except rscore.ValidationError as e:
             return _audited(principal, "validation",
                             _err("validation", str(e)))
-        # The CLI mention below is a SANCTIONED bootstrap exemption (PI
-        # ruling: the token store is one-time initial setup, the broker-passwd
-        # tier) — the one class of remedy the webui-never-names-CLI rule
-        # permits a browser-reachable string to carry.
-        if not gitea.REVIEWER_TOKEN_PATH.is_file():
-            return _audited(principal, "validation",
-                            _err("validation",
-                                 "no reviewer token — mint one with `claude "
-                                 "setup-token` (any project terminal) and "
-                                 "store it with `research dev reviewer-token` "
-                                 "(one-time setup)"))
-        if not rscore.dist_present(rscore.DEFAULT_AGENT):
-            return _audited(principal, "validation",
-                            _err("validation",
-                                 "no cached agent dist — pull it under Host → Software first"))
         if spawn_review is None:            # tests: gate + validate, never spawn
             return _audited(principal, "ok",
                             {"ok": True, "result": {"op_id": op_id, "started": True}})
