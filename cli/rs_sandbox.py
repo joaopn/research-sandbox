@@ -267,11 +267,9 @@ def skills_json() -> Path:
     return ORCH / SKILLS_JSON_NAME
 # The agents a skill is staged for, and the skills folder each reads in its
 # HOME (never the workspace: a workspace's .claude/ and .pi/ are the user's).
-# A feed skill goes to both; an ingest skill is for the agent OpenKnowledge's
-# tools are registered with, Claude Code only. pi's folder is under its
-# relocated agent dir (MIRROR of rscore.PI_AGENT_DIR_REL, pinned).
+# Feed and ingest skills both go to both. pi's folder is under its relocated
+# agent dir (MIRROR of rscore.PI_AGENT_DIR_REL, pinned).
 SKILL_AGENTS = ("claude", "pi")
-INGEST_SKILL_AGENTS = ("claude",)
 PI_AGENT_DIR_REL = ".local/share/pi-agent/agent"
 AGENT_HOME_SKILLS = {"claude": ".claude/skills", "pi": f"{PI_AGENT_DIR_REL}/skills"}
 SKILL_FILE = "SKILL.md"
@@ -1426,9 +1424,9 @@ def _recorded_feeds(exclude: str = "") -> "tuple[list[tuple[str, str]], list[dic
 def _box_skill_set(name: str, entry: dict
                    ) -> "tuple[list[tuple[str, str, tuple[str, ...]]], list[dict]]":
     """The skills a box's agents get, as [(skill, text, agents)], and the
-    warnings: a box that shares files gets its own type's ingest skill (Claude
-    Code only) and every recorded feed but its own type's (both agents); a box
-    that does not share gets none (both are about the mailboxes)."""
+    warnings: a box that shares files gets its own type's ingest skill and
+    every recorded feed but its own type's, each for both agents; a box that
+    does not share gets none (both are about the mailboxes)."""
     if not _entry_share(entry):
         return [], []
     preset_name = entry.get("preset") or "empty"
@@ -1438,7 +1436,7 @@ def _box_skill_set(name: str, entry: dict
     if ingest:
         skill = _skill_name(ingest)
         if _NAME_RE.match(skill):
-            out.append((skill, _skill_for(ingest, name), INGEST_SKILL_AGENTS))
+            out.append((skill, _skill_for(ingest, name), SKILL_AGENTS))
         else:
             warnings.append({"kind": "skill", "preset": preset_name, "box": name,
                              "reason": "no-text"})

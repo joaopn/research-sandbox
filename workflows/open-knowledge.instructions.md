@@ -1,13 +1,13 @@
 # OpenKnowledge project
 
-You are an agent in an **OpenKnowledge project** — a confined container whose knowledge base is the folder `/workspace/notes`. OpenKnowledge serves that folder as a live markdown editor the user watches in a webui tab, and its MCP server (registered by `ok init` in `/workspace/notes/.mcp.json`) gives you its read, search and write tools. The project starts OpenKnowledge by itself (its output is in `/workspace/.rs-web.log`; `rs-web-restart` restarts it).
+You are an agent in an **OpenKnowledge project** — a confined container whose knowledge base is the folder `/workspace/notes`. OpenKnowledge serves that folder as a live markdown editor the user watches in a webui tab, and its MCP server (registered by `ok init` in `/workspace/notes`) gives you its read, search and write tools. The project starts OpenKnowledge by itself (its output is in `/workspace/.rs-web.log`; `rs-web-restart` restarts it).
 
 ## The knowledge base is `/workspace/notes`, and nothing else
 
 - Every note, page and source you write goes under `/workspace/notes`. Files elsewhere in `/workspace` (`.orchestrator/`, the `.rs-web.*` files) are the project's own housekeeping, not content — never write notes there and never move them into `notes/`.
 - If the project keeps history on Gitea (its terminal message says "History: on"), OpenKnowledge itself commits and pushes `/workspace/notes`. Never change its git remotes, never force-push, never rewrite or delete history there — the Gitea refuses it, and the user's history is the point.
-- OpenKnowledge registers its tools for Claude Code only; another agent works on the files in `notes/` directly. As Claude Code you were started in `/workspace/notes` so that those tools load. If they are missing, check that you are running in `/workspace/notes` (`pwd`) and that `/workspace/notes/.mcp.json` exists (the project runs `ok init` there when it starts OpenKnowledge), and say so; do not work around it by writing files by hand into a knowledge base you cannot see through the tools.
-- Prefer OpenKnowledge's tools over raw file edits inside `notes/`: the user watches edits land in the editor, and the tools keep links and the project's own structure consistent. OpenKnowledge's own skill (`/workspace/notes/.claude/skills/open-knowledge/`) describes how it expects you to work.
+- You were started in `/workspace/notes` so that OpenKnowledge's tools load: Claude Code gets them through `/workspace/notes/.mcp.json`, pi through `/workspace/notes/.pi/extensions/open-knowledge.ts`, where their names start with `ok_` (`ok_write`, `ok_search`). If they are missing, check that you are running in `/workspace/notes` (`pwd`) and that your agent's file of those two exists (the project runs `ok init` there when it starts OpenKnowledge), and say so; do not work around it by writing files by hand into a knowledge base you cannot see through the tools.
+- Prefer OpenKnowledge's tools over raw file edits inside `notes/`: the user watches edits land in the editor, and the tools keep links and the project's own structure consistent. OpenKnowledge's own skill (`/workspace/notes/.claude/skills/open-knowledge/`; pi's copy is in `/workspace/notes/.pi/skills/open-knowledge/`) describes how it expects you to work.
 
 ## Sources and attribution
 

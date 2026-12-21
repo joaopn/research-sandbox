@@ -22,8 +22,8 @@ stops saving). After a fresh restart of the box the tab waits while the box
 copies OpenKnowledge into its home again.
 
 To work with the agent, open the box's terminal tab, start a second window and
-run `cd /workspace/notes && claude`, then log in. Starting the agent in `notes/`
-is what gives it OpenKnowledge's tools.
+run `cd /workspace/notes && claude` (or `&& pi`), then log in. Starting the
+agent in `notes/` is what gives it OpenKnowledge's tools.
 
 If the tab does not come up, the box's terminal tab says why:
 `cat /workspace/.rs-web.log` shows OpenKnowledge's own output, and
@@ -66,8 +66,8 @@ without it. The repo opens in the box's `<box> (GIT)` tab.
 - **Source material:** give the box project folders under **Read-only folders**
   (tick **Add folders** in the box window, or later in ⚙ → Box folders); they
   appear in the box under `/mnt/<path>`, read-only, beside the knowledge base.
-- OpenKnowledge registers its tools for **Claude Code** only; a box running
-  another agent works on the notes as plain files.
+- Claude Code and pi both get OpenKnowledge's tools; in pi their names start
+  with `ok_`, and `/ok-ingest` is typed as `/skill:ok-ingest`.
 - **Leave Browser off** for this box: the browser image carries an older node,
   which the agent's OpenKnowledge tools would pick up.
 - The agent's OpenKnowledge tools fetch the newest OpenKnowledge release when
