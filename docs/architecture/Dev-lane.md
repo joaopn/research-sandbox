@@ -17,6 +17,8 @@ The **mirror** is a private, read-only copy of the GitHub repository, refreshed 
 
 A mirror is named after the repository alone, without its GitHub owner. Adding a repository whose name another owner's mirror already holds is refused with an error naming both; the existing mirror has to be removed on the Services page first.
 
+A repository whose first copy does not finish within two minutes, typically a much-forked one (a mirror also downloads every pull request ever opened on it), cannot be added: the add fails with the reason and leaves nothing in Gitea.
+
 A **fork** is one agent's working copy of the mirror. Every agent gets its own Gitea account and its own private fork: a dev project's agent is `agent-<project>`, and each dev box is `agent-<project>.<box>`. The fork holds the agent's branches and pull requests, plus its issues, board and wiki.
 
 A container works exactly one repository. A dev project's agent and its dev boxes each have their own fork, even when they work the same repository.

@@ -35507,8 +35507,9 @@ def _gitea_host_port() -> str:
 def dev_repo_add(req: "DevRepoAddRequest", _progress=None) -> DevRepoAddResult:  # type: ignore[name-defined]
     """Mirror a GitHub repo into shared gitea — MIRROR-ONLY (per-consumer
     identities are minted at the point that needs an agent: dev-workflow
-    create, the box dev path, an explicit attach). Resumable/idempotent (a
-    mid-migrate timeout heals on re-run)."""
+    create, the box dev path, an explicit attach). Resumable/idempotent; a
+    migrate that does not finish in time is refused and leaves nothing (see
+    GiteaClient.migrate_mirror)."""
     _resume_gitea(require=True)         # resume an enabled gitea; never create
     host_port = _gitea_host_port()
     # Private source ⇔ the caller supplied a per-repo PAT (RS stores no PAT).

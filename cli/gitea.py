@@ -123,8 +123,11 @@ API_TIMEOUT_S = 15
 # `POST /repos/migrate` BLOCKS until gitea finishes the initial git clone + the
 # GitHub metadata fetch (api.github.com), so it needs a bound matched to a clone,
 # not to a metadata GET — bounding it at API_TIMEOUT_S made even a tiny repo
-# fail-then-resume on every add. 120s covers a normal code repo comfortably; a
-# multi-GB repo still exceeds it and heals on re-run (the D2 resume posture). At
+# fail-then-resume on every add. 120s covers a normal code repo comfortably. A
+# repo that exceeds it is refused and its half-made copy deleted
+# (GiteaClient.migrate_mirror): typically a much-forked one, since a mirror
+# downloads every pull-request reference (measured: 65,352 of them, 1.93 GiB
+# and 56 minutes for a tree of 16 objects). At
 # 60s a medium repo on a slow link false-fails; at 1200s a wedged clone would hold
 # the caller 20 min. This bound applies on the CLI path (research.py calls rscore
 # directly) and inside the broker's DETACHED dev-box child — the only broker-side
@@ -269,11 +272,18 @@ class GiteaError(Exception):
 
     NOTE: only _api sets it. The two inline urllib blocks (pull_diff /
     commit_diff) raise with status=None, which under the branch_exists rule
-    means re-raise — the safe default."""
+    means re-raise — the safe default.
 
-    def __init__(self, msg: str, status: int | None = None) -> None:
+    ``timed_out`` is True only when Gitea took the request and gave no answer
+    within the call's bound (a refused or unreachable connection is not one):
+    the work it asked for may still be running server-side. Also set only by
+    _api."""
+
+    def __init__(self, msg: str, status: int | None = None,
+                 timed_out: bool = False) -> None:
         super().__init__(msg)
         self.status = status
+        self.timed_out = timed_out
 
 
 # --- paths / identity -------------------------------------------------------
@@ -414,6 +424,41 @@ def _gitea_admin(argv: list[str]) -> subprocess.CompletedProcess:
 # folders are lower-case. An install that moved them fails closed: the
 # question below cannot be asked and the build is refused.
 REPO_ROOT_IN_CONTAINER = "/data/git/repositories"
+
+
+# Bound for counting a repository's pull-request references when its first
+# copy did not finish within MIGRATE_TIMEOUT_S. The count only names the cause
+# in an error the add is already raising, so a miss costs the number, never
+# the add. Measured: about 5 seconds for 65,352 references over a link of
+# about one megabyte per second. At half this a link three times slower loses
+# the number for such a repository (the generic sentence is said instead); at
+# ten times a GitHub that does not answer would hold the already failed add
+# five more minutes.
+PULL_REF_COUNT_TIMEOUT_S = 30
+
+
+def pull_ref_count(url: str, timeout: int = PULL_REF_COUNT_TIMEOUT_S) -> int | None:
+    """How many pull-request references (`refs/pull/*`) GitHub lists for the
+    PUBLIC repository at `url`, asked with one `git ls-remote` inside the Gitea
+    container (where `source_refs` runs git too), or None when they cannot be
+    counted. Never called for a private repository: its token would have to
+    go on a command line."""
+    try:
+        r = subprocess.run(
+            ["docker", "exec", "-u", "git", "-e", "GIT_TERMINAL_PROMPT=0",
+             GITEA_CONTAINER, "git", "ls-remote", url, "refs/pull/*"],
+            capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    count = 0
+    for line in r.stdout.splitlines():
+        sha, _, name = line.partition("\t")
+        if not (valid_sha(sha) and name.startswith("refs/pull/")):
+            return None
+        count += 1
+    return count
 
 
 def source_refs(repo: str, timeout: int = MIGRATE_TIMEOUT_S) -> dict[str, str]:
@@ -1382,8 +1427,12 @@ class GiteaClient:
                              status=e.code) from None
         except urllib.error.URLError as e:
             raise GiteaError(f"gitea {method} {path} unreachable: {e.reason}") from None
-        except OSError as e:                    # timeout surfaces here
-            raise GiteaError(f"gitea {method} {path} failed: {e}") from None
+        except OSError as e:
+            # A connection that is refused, or not made within the bound,
+            # arrives above as a URLError. A bare TimeoutError here means the
+            # request was sent and the answer did not come in time.
+            raise GiteaError(f"gitea {method} {path} failed: {e}",
+                             timed_out=isinstance(e, TimeoutError)) from None
         except http.client.HTTPException as e:
             # A torn body (IncompleteRead) or a malformed status line
             # (BadStatusLine): urllib wraps neither. AFTER OSError so
@@ -1467,7 +1516,9 @@ class GiteaClient:
         path above returns before the migrate): refresh = repo remove + re-add.
         It never appears in a GiteaError. An existing mirror is reused or
         replaced only when its recorded source is the requested repository
-        (_mirror_source_error) — the name alone can belong to another owner's."""
+        (_mirror_source_error) — the name alone can belong to another owner's.
+        A migrate Gitea does not answer within MIGRATE_TIMEOUT_S is refused,
+        with its half-made copy deleted (_migrate_timed_out)."""
         if self.repo_exists(ADMIN_USER, repo):
             info = self._api("GET", f"/repos/{ADMIN_USER}/{repo}") or {}
             if info.get("mirror"):
@@ -1489,8 +1540,9 @@ class GiteaClient:
             # An EMPTY repo carries no data, so the stub-heal deletes + re-migrates.
             # Two in-model quirks (converge, harmless): a zero-commit GitHub source
             # stays empty after a SUCCESSFUL migrate, so each re-add re-migrates it;
-            # and a re-add after a migrate that OUTRAN MIGRATE_TIMEOUT_S (still
-            # cloning server-side) sees empty and restarts from zero. Concurrent
+            # and a migrate that OUTRAN MIGRATE_TIMEOUT_S deletes its own copy
+            # below, so one is met here only when that deletion failed (Gitea's
+            # API reads a running import and a failed one alike). Concurrent
             # adds on this host never reach here mid-clone: add_repo serialises
             # them on the per-repo lock.
             self.delete_repo(ADMIN_USER, repo)
@@ -1551,12 +1603,15 @@ class GiteaClient:
             # that fails (no such GitHub repo, a bad PAT on a private source)
             # leaves a data-free mirror stub that `dev repo list` shows forever
             # while every consumer path correctly treats the repo as not added
-            # (the stamp is never written). Sweep it — but ONLY when gitea
-            # ANSWERED (a status-bearing error): a status-less error is a
-            # timeout or an outage, and the clone may still be running
-            # server-side, where deleting would kill a large migration that
-            # merely outran MIGRATE_TIMEOUT_S; the resume path above heals that
-            # stub on the next add instead.
+            # (the stamp is never written). Sweep it when gitea ANSWERED (a
+            # status-bearing error). A migrate that took the request but did
+            # not answer within MIGRATE_TIMEOUT_S is still cloning server-side,
+            # and a re-add could only delete it and start from zero (Gitea's
+            # API reads it like a failed one), so it is refused clearly and its
+            # record deleted. Any other status-less error is an outage that
+            # never reached Gitea: nothing to sweep.
+            if e.timed_out:
+                raise self._migrate_timed_out(url, repo, pat) from None
             if e.status is not None:
                 self._sweep_empty_stub(repo)
             if e.status == 500:
@@ -1566,6 +1621,42 @@ class GiteaClient:
                 raise GiteaError(f"{e}{_migrate_500_hint(bool(pat))}",
                                  status=e.status) from None
             raise
+
+    def _migrate_timed_out(self, url: str, repo: str,
+                           pat: str | None) -> GiteaError:
+        """Delete the copy a migrate that outran MIGRATE_TIMEOUT_S is still
+        making, and return the error that says why the add failed. The delete
+        does not stop Gitea's clone: measured on 28.2.0, it keeps downloading
+        into the deleted folder until Gitea's own migrate limit ends it (600 s
+        by default), then fails and leaves nothing. The record is this add's
+        own: anything else of that name made the migrate answer
+        409, and add_repo holds the per-repo lock. The text reaches the
+        browser, and never carries the PAT (a private repository is not
+        counted: its token would have to go on a command line)."""
+        try:
+            self._api("DELETE", f"/repos/{ADMIN_USER}/{repo}")
+            delete_err = None
+        except GiteaError as e:
+            delete_err = None if e.status == 404 else e  # 404: nothing was left
+        head = f"{repo} did not finish copying within {MIGRATE_TIMEOUT_S} seconds"
+        count = None if pat else pull_ref_count(url)
+        if count:
+            msg = (f"{head}: GitHub lists {count:,} pull-request references "
+                   f"for it, and a Gitea mirror downloads everything they "
+                   f"point to.")
+        else:
+            msg = (f"{head}; the usual cause is a repository with very many "
+                   f"pull requests or a very large history.")
+        if delete_err is None:
+            msg += " Nothing was kept"
+            msg += "; such a repository cannot be added." if count else "."
+        else:
+            msg += (f" Removing the unfinished copy failed ({delete_err}), so its "
+                    f"record may remain in Gitea; it can be removed from the "
+                    f"Gitea tab.")
+            if count:
+                msg += " Such a repository cannot be added."
+        return GiteaError(msg)
 
     def _sweep_empty_stub(self, repo: str) -> None:
         """Delete admin/<repo> if it exists and reads `empty` (the failed-migrate
