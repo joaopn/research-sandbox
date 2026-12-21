@@ -915,6 +915,43 @@ function pruneProjectOrder(name) {
     s.project_order = s.project_order.filter((n) => n !== name);
 }
 
+// ---- removed from the sidebar (vault settings.sidebar_hidden) ----------------
+// The projects the operator removed from the sidebar in this browser, kept as a
+// plain list of NAMES beside project_order — the set-level shape. Remembered so
+// that a removed project does not come back at the next page load, running or
+// stopped: syncSidebarFromBroker neither attaches nor folds a listed name. It
+// comes back with Attach under Host → Projects (mgmtAttach forgets the removal)
+// or when it is destroyed in this browser (projectDestroyedCleanup prunes it).
+// Only a project this sandbox runs is listed; a bookmark entered by hand is
+// deleted outright by its removal. The read is a tolerant NON-creating probe:
+// it runs on every sync, and a read must never touch saved state.
+function readSidebarHidden() {
+    const s = state.vault && state.vault.settings;
+    const raw = s && s.sidebar_hidden;
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const n of raw) {
+        if (typeof n === "string" && n && !out.includes(n)) out.push(n);
+    }
+    return out;
+}
+
+// The one writer that adds a name (removeProjectFromSidebar).
+function hideFromSidebar(name) {
+    const list = readSidebarHidden().filter((n) => n !== name);
+    list.push(name);
+    vaultSettings().sidebar_hidden = list;
+}
+
+// Forget a removal (Attach, destroy). True when the name was listed, so a
+// caller saves only a real change.
+function pruneSidebarHidden(name) {
+    const s = state.vault && state.vault.settings;
+    if (!s || !Array.isArray(s.sidebar_hidden) || !s.sidebar_hidden.includes(name)) return false;
+    s.sidebar_hidden = s.sidebar_hidden.filter((n) => n !== name);
+    return true;
+}
+
 // ---- the last project open (vault settings.last_project) --------------------
 // The name of the project most recently activated, for Settings → General →
 // "After unlocking, show: The last project open". The set-level shape: the
@@ -1639,7 +1676,8 @@ async function attachIntoVault(name) {
 // stop finish (lifecycleFinish → railMoveToFold). `seq` orders overlapping
 // syncs: the fold is replaced only by a list newer than the last one applied.
 // A caller that fetched the list itself takes its number BEFORE that fetch
-// (nextSidebarSyncSeq) and passes it in.
+// (nextSidebarSyncSeq) and passes it in. A project removed from the sidebar
+// in this browser (readSidebarHidden) is neither attached nor folded.
 async function syncSidebarFromBroker(prefetched, seq) {
     if (seq === undefined) seq = nextSidebarSyncSeq();
     let list = prefetched;
@@ -1652,7 +1690,8 @@ async function syncSidebarFromBroker(prefetched, seq) {
         list = body.result;
     }
     if (!state.vault) return;                    // locked before the list arrived
-    const running = list.filter((p) => p.state === "running");
+    const hidden = readSidebarHidden();
+    const running = list.filter((p) => p.state === "running" && !hidden.includes(p.project));
     let added = 0;
     await Promise.all(running.map(async (p) => {
         if (state.vault.projects.some((v) => v.name === p.project)) return;
@@ -1683,14 +1722,17 @@ function nextSidebarSyncSeq() {
 // no action in flight, plus every name ALREADY in the fold that is being
 // started or destroyed — taken from the fold, not the list, because
 // mid-recreate the list reports it `orphaned` or omits it (mid-destroy, omits
-// it), and its row must keep its spinner.
+// it), and its row must keep its spinner. A project removed from the sidebar
+// in this browser is never listed.
 function computeStoppedProjects(list) {
     const rows = new Set(state.vault.projects.map((p) => p.name));
+    const hidden = readSidebarHidden();
     const busy = (n) => lifecycleInFlight.has(n) || railPending.has(n);
     const out = [];
     for (const p of list) {
         if (!p || typeof p.project !== "string" || p.state !== "exited") continue;
         if (rows.has(p.project) || busy(p.project) || out.includes(p.project)) continue;
+        if (hidden.includes(p.project)) continue;
         out.push(p.project);
     }
     for (const n of state.stoppedProjects || []) {
@@ -1989,7 +2031,8 @@ async function railLifecycle(name, verb) {
 // A stop this page saw finish: the project leaves the list for the fold. Its
 // saved tabs, its place in the order and its alert setting are KEPT — this is
 // a state change, not a removal, so it comes back where it was. Bookmarks
-// (rows the operator entered by hand) are never dropped.
+// (rows the operator entered by hand) are never dropped, and a project removed
+// from the sidebar in this browser does not enter the fold.
 function railMoveToFold(name) {
     if (!state.vault) return;                   // locked meanwhile
     const row = state.vault.projects.find((p) => p.name === name);
@@ -2001,7 +2044,8 @@ function railMoveToFold(name) {
         if (wasActive) showWelcome(true);
     }
     if (!state.vault.projects.some((p) => p.name === name)
-            && !(state.stoppedProjects || []).includes(name)) {
+            && !(state.stoppedProjects || []).includes(name)
+            && !readSidebarHidden().includes(name)) {
         state.stoppedProjects = (state.stoppedProjects || []).concat([name]);
     }
     refreshProjectRail();
@@ -5857,7 +5901,9 @@ function mgmtCompare(a, b, key, dir) {
 
 // The host's project inventory: what is here, in what state, how big. It
 // acts on a project only where nothing else can: Attach puts a running
-// project back in the sidebar, and Destroy is offered on a row the sidebar
+// project back in the sidebar, and a stopped one this browser removed from it
+// back in the sidebar's Stopped fold (mgmtAttachStopped); Destroy is offered
+// on a row the sidebar
 // cannot show — orphaned (its container is gone) or a container in another
 // state than running or exited — so it has no sidebar row and no ⚙. Creating is New
 // Project's job; Start and Stop are on each project's sidebar row; Update and
@@ -5929,7 +5975,10 @@ function renderMgmtTable(view, projects) {
         const sizeEl = el("span", { class: "mgmt-size" }, ["—"]);   // filled by Measure sizes
         fill[p.project] = { badge, size: sizeEl };
         // Attach needs a live supervisor (its bridge endpoint), so only a
-        // running row has it. Destroy only on a row the sidebar cannot show
+        // running row has it — except a stopped project removed from this
+        // browser's sidebar, whose Attach only forgets the removal (a stopped
+        // project that was not removed is already in the fold, and gets no
+        // button). Destroy only on a row the sidebar cannot show
         // (orphaned, or a container stuck created, paused, restarting or
         // dead): a running or stopped project is destroyed from its ⚙ → Project.
         const noSidebarRow = !running && p.state !== "exited";
@@ -5937,6 +5986,10 @@ function renderMgmtTable(view, projects) {
         if (running) {
             const attach = el("button", { class: "btn-small" }, ["Attach"]);
             attach.onclick = () => mgmtAttach(view, p.project, attach);
+            actions.push(attach);
+        } else if (p.state === "exited" && readSidebarHidden().includes(p.project)) {
+            const attach = el("button", { class: "btn-small" }, ["Attach"]);
+            attach.onclick = () => mgmtAttachStopped(p.project, attach);
             actions.push(attach);
         }
         if (noSidebarRow) {
@@ -5979,7 +6032,8 @@ function renderMgmtTable(view, projects) {
     ]));
     view.appendChild(el("div", { class: "hint mgmt-ptable-hint" }, [
         "Start and stop a project on its row in the sidebar; update or destroy it "
-        + "in its ⚙ → Project.",
+        + "in its ⚙ → Project. Attach brings back a project you removed from the "
+        + "sidebar.",
     ]));
     applySort();
     paintLifecycleLabels();   // rows with an action in flight: label + disabled buttons
@@ -14939,9 +14993,9 @@ async function projectCreatedJoin(name, background) {
 // A destroy that succeeded: tear down the gone project's open terminals and
 // websockets (no dead reconnect spam), drop it from the sidebar and the
 // persisted vault — including its saved tab arrangement, its place in the
-// order, its alert setting and the last-project memory, so a reused name
-// starts fresh — take it out of the fold and forget its badge label, then
-// refresh the rail so the row disappears.
+// order, its alert setting, the last-project memory and a removal from the
+// sidebar, so a reused name starts fresh — take it out of the fold and forget
+// its badge label, then refresh the rail so the row disappears.
 async function projectDestroyedCleanup(name) {
     if (!state.vault) return;                    // locked meanwhile
     teardownProjectState(name);
@@ -14950,6 +15004,7 @@ async function projectDestroyedCleanup(name) {
     pruneProjectOrder(name);
     pruneArmedProject(name);
     pruneLastProject(name);
+    pruneSidebarHidden(name);
     // A destroyed stopped project leaves the rail's fold at once.
     state.stoppedProjects = (state.stoppedProjects || []).filter((n) => n !== name);
     // and its badge label, so a reused name never shows the old workflow
@@ -18739,9 +18794,35 @@ async function mgmtAttach(view, name, btn) {
         rehydrateProjectUiState(row);
         state.vault.projects.push(row);
     }
+    // Attach is the way back for a project removed from the sidebar: forget
+    // the removal and save it, since attach saves nothing else and the
+    // forgetting would otherwise be lost at the next page load.
+    if (pruneSidebarHidden(info.name)) {
+        try { await persistVault(); } catch (e) { /* best-effort */ }
+    }
     closeManagement();
     await renderDashboard();
     await activateProject(info.name);
+}
+
+// Attach on a stopped row this browser removed from the sidebar: forget the
+// removal (saved, best-effort, as mgmtAttach does) and put the project back in
+// the sidebar's Stopped fold, by the fold's own rule (no sidebar row). Nothing
+// is started and no SSH coordinates are fetched — a stopped project has none;
+// it starts from its fold row. The button goes: the row is in the fold now.
+async function mgmtAttachStopped(name, btn) {
+    if (!state.vault) return;                    // locked: no list to change
+    btn.disabled = true;
+    if (pruneSidebarHidden(name)) {
+        try { await persistVault(); } catch (e) { /* best-effort */ }
+    }
+    if (!state.vault) return;                    // locked during the save
+    if (!state.vault.projects.some((p) => p.name === name)
+            && !(state.stoppedProjects || []).includes(name)) {
+        state.stoppedProjects = (state.stoppedProjects || []).concat([name]);
+    }
+    refreshProjectRail();
+    btn.remove();
 }
 
 // ---- update (file-only recreate) -------------------------------------------
@@ -23696,7 +23777,7 @@ function appendAlertsSection(box, project) {
 // The "Project" section (⚙ → Project): what the sidebar row's Start and Stop
 // leave out — Update, Destroy, and Remove from sidebar, each a button with one
 // line saying what it does. `stopped` = the project sits in the rail's
-// "Stopped" fold: Update and Remove are then disabled, their line saying why.
+// "Stopped" fold: Update is then disabled, its line saying why.
 //
 // Update and Destroy go only to a project this sandbox runs: a row the broker
 // minted (`_jit`) or a fold row. A bookmark entered by hand (a box run
@@ -23710,9 +23791,9 @@ function appendAlertsSection(box, project) {
 // container is gone while its workspace, network or volume remain (an
 // orphaned row, Destroy only), but a project with NOTHING left on this host —
 // destroyed elsewhere, or a box on another host entered by hand — is in no
-// table at all and has only this exit. It is disabled for a stopped project
-// because a removal is not remembered: it would only wipe the project's saved
-// layout and leave its fold row in place.
+// table at all and has only this exit. For a project this sandbox runs, the
+// removal is remembered in this browser (sidebar_hidden), so it works the same
+// on a stopped project: its fold row goes and does not come back.
 function appendProjectSection(box, project, stopped, agentsRead) {
     // `box` is the window's Project pane, the last section (makeProjectConfigBox);
     // `agentsRead` is the window's one read of the project's agents, {res, b}.
@@ -23783,13 +23864,9 @@ function appendProjectSection(box, project, stopped, agentsRead) {
             + "volume and network.");
     }
     const remove = el("button", { class: "btn-small btn-danger" }, ["Remove from sidebar"]);
-    remove.disabled = stopped;
     remove.onclick = () => removeProjectFromSidebar(project);
-    action(remove, stopped
-        ? "A stopped project stays in the sidebar's Stopped list. Start it to remove "
-          + "its entry from this browser."
-        : "Removes the bookmark from this browser only — nothing on the "
-          + "sandbox is created, changed or destroyed.");
+    action(remove, "Removes the bookmark from this browser only — nothing on the "
+        + "sandbox is created, changed or destroyed.");
     box.appendChild(section);
 }
 
@@ -23918,7 +23995,10 @@ function projectEgressRow(name, agentsRead) {
 // Confirm, then forget the row. This performs EXACTLY the browser-state half of
 // the destroy hook (teardown, drop the row, prune the three saved per-project
 // surfaces, persist, repaint) and issues NO request of any kind: removing a
-// bookmark must never be confusable with destroying a project.
+// bookmark must never be confusable with destroying a project. A project this
+// sandbox runs (a row the broker minted, or a fold row) is also remembered as
+// removed (sidebar_hidden), so the next sync does not bring it back; a bookmark
+// entered by hand is simply deleted.
 function removeProjectFromSidebar(project) {
     // A dialog is already open — the guard every other confirm here uses.
     if (document.querySelector(".modal-backdrop")) return;
@@ -23936,12 +24016,16 @@ function removeProjectFromSidebar(project) {
         backdrop.remove();
         // Capture before the teardown: it nulls state.activeProject itself.
         const wasActive = state.activeProject === name;
+        const row = state.vault.projects.find((p) => p.name === name);
+        const runsHere = row ? !!row._jit : (state.stoppedProjects || []).includes(name);
         teardownProjectState(name);
         state.vault.projects = state.vault.projects.filter((p) => p.name !== name);
+        if (runsHere) hideFromSidebar(name);
+        state.stoppedProjects = (state.stoppedProjects || []).filter((n) => n !== name);
         // Same prune as destroy: a project that later arrives under this name
-        // starts with the default tab arrangement and at the tail of the list,
-        // rather than inheriting a stranger's. The confirm says so, since for a
-        // project that is still running here the row itself comes back.
+        // (this one brought back by Attach included) starts with the default
+        // tab arrangement and at the tail of the list, rather than inheriting
+        // a stranger's. The confirm says so.
         delete projectUiMap()[name];
         pruneProjectOrder(name);
         pruneArmedProject(name);
@@ -23966,8 +24050,8 @@ function removeProjectFromSidebar(project) {
         el("p", {}, [
             "Its tab arrangement, its position in the list and its alert setting are "
             + "forgotten too. A "
-            + "project on this sandbox comes back on its own once it is running — on "
-            + "the next page load, or as soon as you open Host. A box you run "
+            + "project on this sandbox stays out of this browser's sidebar, running "
+            + "or stopped, until you Attach it under Host → Projects. A box you run "
             + "elsewhere, entered by hand under New Project, is known only to this "
             + "browser: it comes back only by entering it again, with its host, port, "
             + "user and password.",
