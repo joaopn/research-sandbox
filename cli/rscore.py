@@ -38604,6 +38604,80 @@ def wire_router_to_projects() -> None:
                 capture_output=True)
 
 
+# Run in a project's network namespace with the router's address as $1: reads
+# the default route's gateway and, when it is not the router, points the route
+# at the router. Prints "ok", or "fixed <old gateway>" ("none" when there was
+# no default route).
+_HEAL_ROUTE_SCRIPT = (
+    'old=$(ip route show | awk \'$1 == "default" { for (i = 2; i < NF; i++) '
+    'if ($i == "via") { print $(i + 1); exit } }\'); '
+    'if [ "$old" = "$1" ]; then echo ok; exit 0; fi; '
+    'ip route replace default via "$1" || exit 1; '
+    'echo "fixed ${old:-none}"'
+)
+
+
+def heal_project_routes() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Point every running project's default route at the router's current
+    address on its network. A recreated router can come back on a project's
+    network at another address (wire_router_to_projects re-attaches it, and
+    Docker picks the address), while the running project's route still names
+    the old one: the project has no way out until it is stopped and started.
+
+    Returns (fixed, failed): fixed is (project, old address) for each route
+    that was replaced; failed is (project, reason) for each project whose
+    route could not be checked or set, including a project whose network the
+    router is not on. Never dies; a route that is already right is in
+    neither list. No-op when the router isn't running."""
+    if not container_running(ROUTER_CONTAINER):
+        return [], []
+    r = run(["docker", "ps", "--filter", f"label={PROJECT_LABEL}",
+             "--format", "{{.Names}}\t{{.Label \"" + PROJECT_LABEL + "\"}}"],
+            capture_output=True)
+    if r.returncode != 0:
+        why = (r.stderr or "").strip().splitlines()[-1:] or ["no output"]
+        return [], [("running projects", "their routes to the internet could not "
+                                         f"be checked: {why[0]}")]
+    running = r.stdout.splitlines()
+    r = run(["docker", "container", "inspect", ROUTER_CONTAINER, "-f",
+             "{{json .NetworkSettings.Networks}}"], capture_output=True)
+    try:
+        router_nets = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        router_nets = None
+    fixed: list[tuple[str, str]] = []
+    failed: list[tuple[str, str]] = []
+    for line in running:
+        container, _, project = line.partition("\t")
+        if not project or container != container_name_for(project):
+            continue
+        network = project_network_for(project)
+        if not isinstance(router_nets, dict):
+            failed.append((project, f"the address of {ROUTER_CONTAINER} could not be "
+                                    f"read, so its route was not checked"))
+            continue
+        router_ip = (router_nets.get(network) or {}).get("IPAddress") or ""
+        if not router_ip:
+            failed.append((project, f"{ROUTER_CONTAINER} is not on its network "
+                                    f"{network}, so its route was not checked"))
+            continue
+        h = run(["docker", "run", "--rm", "--privileged",
+                 "--network", f"container:{container}",
+                 "--entrypoint", "sh", "alpine:3.20",
+                 "-c", _HEAL_ROUTE_SCRIPT, "sh", router_ip],
+                capture_output=True)
+        out = h.stdout.strip().split()
+        if h.returncode == 0 and out[:1] == ["ok"]:
+            continue
+        if h.returncode == 0 and len(out) == 2 and out[0] == "fixed":
+            fixed.append((project, out[1]))
+            continue
+        why = (h.stderr or "").strip().splitlines()[-1:] or ["no output"]
+        failed.append((project, f"its route to the internet could not be checked "
+                                f"or set: {why[0]}"))
+    return fixed, failed
+
+
 def wire_registry_to_projects() -> None:
     """Re-attach rs-registry to every per-project network after a host
     `start` / registry recreate (mirror of wire_router_to_projects). LAZY: if the

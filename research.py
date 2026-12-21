@@ -178,6 +178,15 @@ def cmd_start(args: argparse.Namespace) -> None:
     # every per-project network. Re-attach so subsequent `project update`
     # calls find rs-router on rs-net-<project>.
     wire_router_to_projects()
+    # A recreated router can come back on a project's network at another
+    # address; a running project's route still names the old one. Point each
+    # running project at the router's current address. A failure warns.
+    fixed, failed = rscore.heal_project_routes()
+    for project, _old in fixed:
+        print(f"{project}: its route to the internet named an old address of the "
+              f"router; fixed")
+    for project, reason in failed:
+        print(f"warning: {project}: {reason}", file=sys.stderr)
     # Every bridge's rules re-applied with the configured resolvers (the
     # router keeps each bridge's mode in its own records): a SANDBOX_DNS
     # change, or an upgrade whose records predate the resolver-pinned rules,
