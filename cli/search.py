@@ -34,9 +34,10 @@ on to these two (CALLER_HEADER) and to no other server.
 
 Host state lives under ``~/.research-sandbox/search/`` (never mounted into a
 container): the "on" record, the searcher's settings, the long-lived Claude
-token (0600), the operator's provider API keys (0600) and the VPN's exits
+token (0600), the API keys of pi's model providers (0600), the operator's
+provider API keys for the scholarly databases (0600) and the VPN's exits
 (0600, an ordered list of named WireGuard configurations: they hold the
-tunnels' private keys). The settings, the token, the provider keys and (while
+tunnels' private keys). The settings, the token, both kinds of keys and (while
 the VPN version is on) the exits reach the service over a `docker exec`
 stdin, into a tmpfs only root in the service reads, at every start and at
 every change; each exit's configuration goes on from there only to that
@@ -162,8 +163,11 @@ VPN_FILE_NAME = "vpn.json"
 # PROVIDERS_PATH — MIRROR): an env file of one line, PROVIDERS_ENV, which the
 # service gives each search's plain tier through `docker run --env-file`.
 PROVIDERS_FILE_NAME = "provider-keys.env"
+# The API keys of pi's model providers as the service is handed them
+# (service.py PI_KEYS_PATH — MIRROR): the record write_pi_keys stores.
+PI_KEYS_FILE_NAME = "pi-keys.json"
 # The host's agent bundles, read-only, so each search agent runs the Claude
-# Code the operator pulled (a MIRROR of service.py AGENT_DIST_DIR).
+# Code or pi the operator pulled (a MIRROR of service.py AGENT_DIST).
 SERVICE_AGENT_DIST = "/opt/agent-dist"
 
 # The inner image names the service runs (handed to it in its environment).
@@ -229,6 +233,11 @@ VPN_PATH = STATE_DIR / "vpn.json"
 # 0600, like the token): handed to the service over stdin, never mounted,
 # never on a command line, never in an answer.
 PROVIDER_KEYS_PATH = STATE_DIR / "provider-keys.json"
+# The API keys searches on pi sign in to their model's provider with
+# ({"version", "keys": {provider: key}}, 0600, like the token), a provider
+# being the part of a pi model before its first `/`. Not the scholarly
+# databases' keys above.
+PI_KEYS_PATH = STATE_DIR / "pi-keys.json"
 # Serializes the writers of the host files (settings, token, VPN, keys) between the
 # broker and the host command. One non-blocking attempt on the broker.
 LOCK_PATH = STATE_DIR / "settings.lock"
@@ -245,6 +254,11 @@ SETTINGS_VERSION = 1
 # (a lowercase letter, then lowercase letters, digits and dashes).
 SEARCHER_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 DEFAULT_SEARCHER_NAME = "general"
+# The agents a searcher can run on (service.py AGENTS — MIRROR). `model` and
+# `effort` are Claude Code's, `pi_model` and `pi_thinking` pi's ("" = pi's own
+# default level), so a switch keeps the other agent's.
+AGENTS = ("claude", "pi")
+DEFAULT_AGENT = "claude"
 # Sonnet at high effort: the setting RS's other helper that searches the web
 # (the surveyor) ships with, measured adequate for a literature survey and
 # several times cheaper than Opus at the same effort.
@@ -479,9 +493,10 @@ def default_tiers() -> dict[str, bool]:
 
 def default_settings() -> dict[str, Any]:
     return {"version": SETTINGS_VERSION,
-            "searcher": {"name": DEFAULT_SEARCHER_NAME, "model": DEFAULT_MODEL,
-                         "effort": DEFAULT_EFFORT, "at_once": DEFAULT_AT_ONCE,
-                         "tiers": default_tiers()},
+            "searcher": {"name": DEFAULT_SEARCHER_NAME, "agent": DEFAULT_AGENT,
+                         "model": DEFAULT_MODEL, "effort": DEFAULT_EFFORT,
+                         "pi_model": "", "pi_thinking": "",
+                         "at_once": DEFAULT_AT_ONCE, "tiers": default_tiers()},
             "contact": "", "recent": DEFAULT_RECENT, "sidebar": False, "vpn": False,
             "exits_per_site": DEFAULT_EXITS_PER_SITE}
 
@@ -575,12 +590,14 @@ def contact_problem(value: Any) -> str | None:
     return None
 
 
-def settings_problem(data: Any, model_ok) -> str | None:
+def settings_problem(data: Any, model_ok, agent_ok) -> str | None:
     """Why `data` is not a valid settings record, or None. `model_ok(model,
-    effort)` is the catalog's check (rscore passes it in: this module does
-    not import the model catalog). A record without `recent`, `sidebar`,
-    `vpn` or `exits_per_site`, or a searcher without `tiers`, is valid: it was
-    saved before that setting existed (read_settings fills the default)."""
+    effort)` is the catalog's check and `agent_ok(agent, pi_model,
+    pi_thinking)` the rules of pi's models (rscore passes both in: this
+    module imports neither). A record without `recent`, `sidebar`, `vpn` or
+    `exits_per_site`, or a searcher without `tiers`, `agent`, `pi_model` or
+    `pi_thinking`, is valid: it was saved before that setting existed
+    (read_settings fills the default)."""
     if not isinstance(data, dict) \
             or set(data) - {"recent", "sidebar", "vpn", "exits_per_site"} \
             != {"version", "searcher", "contact"}:
@@ -588,7 +605,8 @@ def settings_problem(data: Any, model_ok) -> str | None:
     if data["version"] != SETTINGS_VERSION or isinstance(data["version"], bool):
         return "it was written by another version of RS"
     s = data["searcher"]
-    if not isinstance(s, dict) or set(s) - {"tiers"} != {"name", "model", "effort", "at_once"}:
+    if not isinstance(s, dict) or set(s) - {"tiers", "agent", "pi_model", "pi_thinking"} \
+            != {"name", "model", "effort", "at_once"}:
         return "its searcher does not have the expected shape"
     for problem in (searcher_name_problem(s["name"]), at_once_problem(s["at_once"]),
                     tiers_problem(s["tiers"]) if "tiers" in s else None,
@@ -597,7 +615,9 @@ def settings_problem(data: Any, model_ok) -> str | None:
                     sidebar_problem(data["sidebar"]) if "sidebar" in data else None,
                     vpn_problem(data["vpn"]) if "vpn" in data else None,
                     exits_per_site_problem(data["exits_per_site"])
-                    if "exits_per_site" in data else None):
+                    if "exits_per_site" in data else None,
+                    agent_ok(s.get("agent", DEFAULT_AGENT), s.get("pi_model", ""),
+                             s.get("pi_thinking", ""))):
         if problem:
             return problem
     if not isinstance(s["model"], str) or not isinstance(s["effort"], str):
@@ -609,9 +629,10 @@ SETTINGS_DAMAGED = ("the search settings kept on the host cannot be used ({why})
                     "save the searcher again on the Search page to replace them")
 
 
-def read_settings(model_ok, path: Path | None = None) -> dict[str, Any]:
-    """The settings (the defaults when none were saved). SearchError when the
-    file is there but unreadable or not one RS wrote."""
+def read_settings(model_ok, agent_ok, path: Path | None = None) -> dict[str, Any]:
+    """The settings (the defaults when none were saved); `model_ok` and
+    `agent_ok` as in settings_problem. SearchError when the file is there but
+    unreadable or not one RS wrote."""
     path = SETTINGS_PATH if path is None else path
     try:
         raw = path.read_bytes()
@@ -624,7 +645,7 @@ def read_settings(model_ok, path: Path | None = None) -> dict[str, Any]:
         data = json.loads(raw)
     except (ValueError, RecursionError):
         raise SearchError(SETTINGS_DAMAGED.format(why="it is not valid JSON")) from None
-    problem = settings_problem(data, model_ok)
+    problem = settings_problem(data, model_ok, agent_ok)
     if problem:
         raise SearchError(SETTINGS_DAMAGED.format(why=problem))
     data.setdefault("recent", DEFAULT_RECENT)       # saved before the setting existed
@@ -632,12 +653,16 @@ def read_settings(model_ok, path: Path | None = None) -> dict[str, Any]:
     data.setdefault("vpn", False)                   # likewise
     data.setdefault("exits_per_site", DEFAULT_EXITS_PER_SITE)     # likewise
     data["searcher"].setdefault("tiers", default_tiers())     # likewise
+    data["searcher"].setdefault("agent", DEFAULT_AGENT)       # likewise
+    data["searcher"].setdefault("pi_model", "")               # likewise
+    data["searcher"].setdefault("pi_thinking", "")            # likewise
     return data
 
 
 def service_settings(data: dict[str, Any]) -> dict[str, Any]:
     """What the service is handed: the settings with the contact filled (the
-    searcher carries its `tiers`, filled by read_settings), whether the
+    searcher carries its `tiers`, its `agent` and pi's model and thinking
+    level, filled by read_settings), whether the
     VPN version is on and how many exits a VPN search tries on one site."""
     return {"version": SETTINGS_VERSION, "searcher": dict(data["searcher"]),
             "contact": data["contact"] or GENERIC_CONTACT, "recent": data["recent"],
@@ -952,6 +977,89 @@ def provider_keys_env(keys: dict[str, str]) -> str | None:
          **({"about": p["about"]} if p.get("about") else {})}
         for p in PROVIDERS if p["id"] in keys]}
     return f"{PROVIDERS_ENV}={json.dumps(record, separators=(',', ':'))}\n"
+
+
+# --- the API keys of pi's model providers ----------------------------------------------
+# What a search on pi signs in with: one key per model provider. Kept apart
+# from the scholarly databases' keys above.
+PI_KEYS_VERSION = 1
+# The part of a pi model before its first `/` (rscore PI_MODEL_RE — MIRROR).
+_PI_PROVIDER_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
+# pi runs a stored key that starts with `!` as a shell command and expands
+# `$NAME` in one, so a key is held to the characters of a bearer token
+# (RFC 6750), which have neither.
+_PI_KEY_RE = re.compile(r"\A[A-Za-z0-9._~+/=-]+\Z")
+PI_PROVIDER_BAD = "the provider must be the part of pi's model before the first /"
+PI_KEY_BAD = ("that is not an API key pi can use (one line of letters, digits, ., _, ~, "
+              "+, /, = and -); nothing was stored")
+PI_KEYS_DAMAGED = ("the API keys for pi kept on the host are not a record RS wrote, so "
+                   "none of them is used; Remove under Search → Settings → Sign-in "
+                   "removes them all, then store each key again")
+
+
+def pi_provider(model: str) -> str:
+    return model.partition("/")[0]
+
+
+def pi_provider_problem(name: Any) -> str | None:
+    if not isinstance(name, str) or not _PI_PROVIDER_RE.match(name):
+        return PI_PROVIDER_BAD
+    return None
+
+
+def pi_key_problem(key: Any) -> str | None:
+    if not isinstance(key, str) or not _PI_KEY_RE.match(key.strip()):
+        return PI_KEY_BAD
+    return None
+
+
+def read_pi_keys(path: Path | None = None) -> dict[str, str]:
+    """The stored keys ({provider: key}; {} when none is stored). SearchError
+    when the file is there but not one RS wrote."""
+    path = PI_KEYS_PATH if path is None else path
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise SearchError(PI_KEYS_DAMAGED) from None
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise SearchError(PI_KEYS_DAMAGED) from None
+    if not (isinstance(data, dict) and set(data) == {"version", "keys"}
+            and not isinstance(data["version"], bool)
+            and data["version"] == PI_KEYS_VERSION
+            and isinstance(data["keys"], dict) and data["keys"]
+            and all(pi_provider_problem(p) is None and isinstance(k, str)
+                    and _PI_KEY_RE.match(k) for p, k in data["keys"].items())):
+        raise SearchError(PI_KEYS_DAMAGED)
+    return dict(data["keys"])
+
+
+def pi_keys_record(keys: dict[str, str]) -> str:
+    """The keys as the host stores them and as the service is handed them
+    (service.py pi_key — MIRROR)."""
+    return json.dumps({"version": PI_KEYS_VERSION, "keys": keys},
+                      indent=2, sort_keys=True) + "\n"
+
+
+def write_pi_keys(keys: dict[str, str], path: Path | None = None) -> None:
+    """Store the keys; none left removes the file. Raises OSError (the
+    caller words it). 0600, through a fresh temp."""
+    path = PI_KEYS_PATH if path is None else path
+    if not keys:
+        clear_pi_keys(path)
+        return
+    _write_atomic(path, pi_keys_record(keys))
+
+
+def clear_pi_keys(path: Path | None = None) -> None:
+    path = PI_KEYS_PATH if path is None else path
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def is_on(path: Path | None = None) -> bool:

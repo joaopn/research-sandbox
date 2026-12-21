@@ -10948,7 +10948,8 @@ function researchWatch(view, parts) {
 // go on working and collect the written result later. Turn on is a background
 // build-lane action (the first one builds the service's images and stages
 // them into its own Docker) tailed like Aldine's, and so is Restart, which
-// keeps every connection; everything else answers at once. The sign-in token is
+// keeps every connection; everything else answers at once. The sign-in (the
+// Claude token, or the API key of pi's model provider) is
 // a secret: it goes from its field into one POST body and is never put back on
 // the page — the field is emptied after every try, and the page only ever says
 // whether a sign-in is stored.
@@ -10967,6 +10968,17 @@ const SEARCH_TOKEN_HINT =
     "To get a token, open a terminal tab of any project, run claude setup-token " +
     "there, signed in to the Claude account the searches should use, and paste " +
     "what it prints here. Every search uses this one sign-in, whichever project asked.";
+// The agents a searcher can run on (cli/search.py AGENTS — MIRROR), as the
+// page names them.
+const SEARCH_AGENT_NAMES = { claude: "Claude Code", pi: "pi" };
+// Under pi's fields in the searcher form.
+const SEARCH_PI_HINT =
+    "pi signs in with an API key of the model's provider, the part of the model " +
+    "before the first /. Once the searcher is saved, Sign-in above takes that key.";
+// Sign-in for a searcher on pi: what the key is for and where the text goes.
+const SEARCH_PI_KEY_HINT = (provider) =>
+    `Every search uses this one key, whichever project asked. Questions and the pages ` +
+    `searches read are sent to ${provider}.`;
 // Shown on the contact address's question mark (a mouseover title).
 const SEARCH_CONTACT_HINT =
     "Optional. The scholarly databases ask callers to identify themselves by " +
@@ -11051,7 +11063,8 @@ const SEARCH_VPN_ENTRY_TEXT = {
 // on the page (the field is emptied after every Save, never filled from an
 // answer); the page only ever says whether a key is stored.
 const SEARCH_KEYS_HINT =
-    "Some scholarly databases give anyone a free API key, which lifts the small " +
+    "For scholarly databases, not for the model a search runs on (that is Sign-in). " +
+    "Some databases give anyone a free API key, which lifts the small " +
     "daily budget they share between every caller without one on the same " +
     "address. Get a key from the provider's page and store it here: searches then " +
     "send it to that provider only, and it is never shown again.";
@@ -11069,9 +11082,17 @@ const SEARCH_CREDENTIAL_TEXT = {
     absent: "no sign-in stored: searches cannot start",
     damaged: "the stored sign-in cannot be used: save the token again",
 };
+// The same for a searcher on pi, whose sign-in is its model provider's API key.
+const SEARCH_PI_KEY_TEXT = {
+    set: "stored",
+    absent: "not stored: searches cannot start",
+    damaged: "the stored API keys for pi cannot be used: Remove deletes them all",
+};
 // Beside the sign-in's Test button.
 const SEARCH_TEST_HINT =
     "A test makes one tiny model call with the stored sign-in; it costs a fraction of a cent.";
+const SEARCH_PI_TEST_HINT =
+    "A test makes one tiny call to the searcher's model with the stored key.";
 // A search's state as the table and the work box say it.
 const SEARCH_RUN_STATE_TEXT = {
     queued: "waiting", starting: "starting", running: "running", done: "done", failed: "failed",
@@ -11409,27 +11430,98 @@ function searchSettingsPane(view, a, settings, settingsErr, flash, vpn, vpnErr) 
     paintSoftwareLabels();
 }
 
-// Sign-in: whether a credential is stored (never its value), a field to paste
-// the long-lived token with Save, and Remove.
+// One agent's sign-in as the Sign-in section shows and writes it: the
+// long-lived Claude token, or the API key of the provider of pi's saved model.
+function searchSignIn(a, agent) {
+    if (agent !== "pi") {
+        return {
+            state: a.credential,
+            text: SEARCH_CREDENTIAL_TEXT[a.credential] || String(a.credential),
+            what: "token",
+            path: "/broker/search/token", payload: (token) => ({ token }),
+            stored: "The token is stored.",
+            hint: SEARCH_TOKEN_HINT, testHint: SEARCH_TEST_HINT,
+            remove: {
+                title: "Remove the search service's sign-in",
+                text: "The stored token is deleted from this machine and from the running "
+                    + "service. Searches cannot start until a token is saved again.",
+                path: "/broker/search/token-clear", payload: {},
+                done: "The sign-in is removed.",
+            },
+        };
+    }
+    // Of a damaged file the host removes every key, whichever provider is
+    // named: "pi" stands in while the searcher names no model.
+    const s = (a.settings && a.settings.searcher) || {};
+    const damaged = a.pi_keys === null;
+    const provider = String(s.pi_model || "").split("/")[0] || "pi";
+    const state = damaged ? "damaged"
+        : (Array.isArray(a.pi_keys) && a.pi_keys.includes(provider) ? "set" : "absent");
+    return {
+        state,
+        text: SEARCH_PI_KEY_TEXT[state],
+        what: "API key",
+        label: `API key for ${provider}`,
+        path: "/broker/search/pi-key", payload: (key) => ({ provider, key }),
+        stored: `The API key for ${provider} is stored.`,
+        hint: SEARCH_PI_KEY_HINT(provider), testHint: SEARCH_PI_TEST_HINT,
+        remove: {
+            title: damaged ? "Remove the API keys for pi" : `Remove the API key for ${provider}`,
+            text: damaged
+                ? "The stored API keys for pi are damaged and none can be used. All of them "
+                    + "are deleted from this machine; save the ones you need again."
+                : "The stored key is deleted from this machine and from the running service. "
+                    + `Searches on a model of ${provider} cannot start until a key is saved again.`,
+            path: "/broker/search/pi-key-clear", payload: { provider },
+            done: damaged ? "The API keys for pi are removed."
+                : `The API key for ${provider} is removed.`,
+        },
+    };
+}
+
+// The Remove button of one sign-in: it asks first.
+function searchSignInRemove(view, signIn) {
+    const remove = el("button", { class: "btn-small" }, ["Remove"]);
+    remove.onclick = () => mcpConfirmDialog(view, {
+        title: signIn.remove.title,
+        text: signIn.remove.text,
+        confirmLabel: "Remove",
+        path: signIn.remove.path,
+        payload: signIn.remove.payload,
+        onOk: (body) => {
+            searchFlash = { where: "token",
+                            text: searchSavedText(signIn.remove.done, body.result) };
+        },
+    });
+    return remove;
+}
+
+// Sign-in of the SAVED searcher's agent: whether a credential is stored (never
+// its value), a field to paste it with Save, and Remove. A damaged file of
+// pi's keys stops every hand-over to the service, so it is said, with its
+// Remove, while Claude Code is saved too.
 function searchSignInSection(view, a, flash) {
     const landing = view.__rsRender || renderSearchInto;
+    const agent = a.settings && a.settings.searcher ? a.settings.searcher.agent : "claude";
+    const signIn = searchSignIn(a, agent);
+    const piDamaged = agent !== "pi" && a.pi_keys === null ? searchSignIn(a, "pi") : null;
     const input = el("input", {
         type: "password", class: "searchsvc-input searchsvc-input-wide",
         // "new-password": the browser must not fill in a saved password
         // (the master password) here, where Save would store it as the token.
-        autocomplete: "new-password", spellcheck: "false", placeholder: "paste the token",
+        autocomplete: "new-password", spellcheck: "false", placeholder: `paste the ${signIn.what}`,
     });
     const errEl = el("span", { class: "mgmt-reviewer-err" }, []);
     const save = el("button", { class: "btn-small" }, ["Save"]);
     let busy = false;
     save.onclick = async () => {
         if (busy) return;
-        const token = input.value.trim();
-        if (!token) { errEl.textContent = "Paste the token first."; return; }
+        const secret = input.value.trim();
+        if (!secret) { errEl.textContent = `Paste the ${signIn.what} first.`; return; }
         busy = true;
         save.disabled = true;
         errEl.textContent = "";
-        const { status, body } = await mcpPost("/broker/search/token", { token });
+        const { status, body } = await mcpPost(signIn.path, signIn.payload(secret));
         input.value = "";
         busy = false;
         save.disabled = false;
@@ -11440,38 +11532,29 @@ function searchSignInSection(view, a, flash) {
             return;
         }
         searchFlash = { where: "token",
-                        text: searchSavedText("The token is stored.", body.result) };
+                        text: searchSavedText(signIn.stored, body.result) };
         rerenderView(view);
     };
     input.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
     const row = el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
-        el("span", { class: a.credential === "set" ? "state-running" : "state-stopped" },
-           [SEARCH_CREDENTIAL_TEXT[a.credential] || String(a.credential)]),
+        signIn.label ? el("span", {}, [signIn.label]) : null,
+        el("span", { class: signIn.state === "set" ? "state-running" : "state-stopped" },
+           [signIn.text]),
         input, save,
     ]);
-    if (a.credential !== "absent") {
-        const remove = el("button", { class: "btn-small" }, ["Remove"]);
-        remove.onclick = () => mcpConfirmDialog(view, {
-            title: "Remove the search service's sign-in",
-            text: "The stored token is deleted from this machine and from the running "
-                + "service. Searches cannot start until a token is saved again.",
-            confirmLabel: "Remove",
-            path: "/broker/search/token-clear",
-            payload: {},
-            onOk: (body) => {
-                searchFlash = { where: "token",
-                                text: searchSavedText("The sign-in is removed.", body.result) };
-            },
-        });
-        row.appendChild(remove);
-    }
+    if (signIn.state !== "absent") row.appendChild(searchSignInRemove(view, signIn));
     row.appendChild(errEl);
     return el("div", { class: "mgmt-infra" }, [
         el("h3", { class: "mgmt-infra-title" }, ["Sign-in"]),
         row,
+        piDamaged ? el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
+            el("span", { class: "state-stopped" }, [piDamaged.text]),
+            searchSignInRemove(view, piDamaged),
+        ]) : null,
         searchFlashEl("token", flash),
-        a.credential === "set" && a.container === "running" ? searchTestRow(view) : null,
-        el("div", { class: "mgmt-settings-hint" }, [SEARCH_TOKEN_HINT]),
+        signIn.state === "set" && a.container === "running"
+            ? searchTestRow(view, signIn.testHint) : null,
+        el("div", { class: "mgmt-settings-hint" }, [signIn.hint]),
     ]);
 }
 
@@ -11496,7 +11579,7 @@ function searchKeysSection(view, a) {
     open.onclick = () => searchKeysBox(view, null);
     const stored = providers.filter((p) => p.key === "set").length;
     return el("div", { class: "mgmt-infra" }, [
-        el("h3", { class: "mgmt-infra-title" }, ["API keys"]),
+        el("h3", { class: "mgmt-infra-title" }, ["API keys for scholarly databases"]),
         el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
             open,
             el("span", { class: "mgmt-settings-note" },
@@ -11615,7 +11698,7 @@ async function searchKeysInto(box, view, focus) {
 // Test: one tiny model call with the stored sign-in, its answer on a line
 // under the button. A session that ended lands on the sign-in; every other
 // failure is that line, never the page-wide card.
-function searchTestRow(view) {
+function searchTestRow(view, hint) {
     const landing = view.__rsRender || renderSearchInto;
     const out = el("span", { class: "mcp-test" }, []);
     const test = el("button", { class: "btn-small" }, ["Test"]);
@@ -11642,7 +11725,7 @@ function searchTestRow(view) {
         return undefined;
     };
     return el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
-        test, el("span", { class: "mgmt-settings-note" }, [SEARCH_TEST_HINT]), out,
+        test, el("span", { class: "mgmt-settings-note" }, [hint]), out,
     ]);
 }
 
@@ -11679,7 +11762,8 @@ function searchTiers(s) {
 function searchSavedFields(cur) {
     const s = (cur && cur.searcher) || {};
     return {
-        name: s.name, model: s.model, effort: s.effort, at_once: s.at_once,
+        name: s.name, agent: s.agent, model: s.model, effort: s.effort,
+        pi_model: s.pi_model, pi_thinking: s.pi_thinking, at_once: s.at_once,
         tiers: searchTiers(s), contact: (cur && cur.contact) || "",
         recent: cur ? cur.recent : undefined,
         exits_per_site: cur ? cur.exits_per_site : undefined,
@@ -11687,7 +11771,8 @@ function searchSavedFields(cur) {
     };
 }
 
-// Searcher: the one searcher's name, model and effort, searches at once, the
+// Searcher: the one searcher's name, its agent with that agent's model and
+// effort (Claude Code) or model and thinking level (pi), searches at once, the
 // contact address, the browser tiers and (with the VPN version on) the exits
 // tried per site, saved together (the broker replaces
 // the whole file, so the saved `sidebar` field and VPN box go with them). The
@@ -11712,6 +11797,34 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
         models: cfg.models || [], efforts: cfg.efforts || [],
         defaults: { search: { model: s.model || "", effort: s.effort || "" } },
     }, "search", "", "", {});
+    // The agent: it shows its own model fields; Save sends the other agent's
+    // as saved. pi's model is free text, as in the New Project window. A
+    // broker from before pi names no agent and would drop the choice: no pi.
+    const knowsPi = !!((cfg.defaults || {}).searcher || {}).agent;
+    const agentS = el("select", { class: "searchsvc-input", "aria-label": "agent" },
+        Object.entries(SEARCH_AGENT_NAMES).filter(([id]) => id !== "pi" || knowsPi)
+            .map(([id, label]) => el("option", { value: id }, [label])));
+    agentS.value = s.agent === "pi" ? "pi" : "claude";
+    const piModel = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
+                                  autocomplete: "off", spellcheck: "false",
+                                  placeholder: "provider/model, e.g. openrouter/z-ai/glm-5.3" });
+    piModel.value = s.pi_model || "";
+    const piThinking = el("select", {}, [
+        el("option", { value: "" }, ["pi's default"]),
+        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
+    ]);
+    piThinking.value = s.pi_thinking || "";
+    const piRow = el("div", { class: "model-row agent-pi-row" }, [
+        searchCell("model", piModel), searchCell("thinking", piThinking),
+    ]);
+    const piHint = el("div", { class: "mgmt-settings-hint" }, [SEARCH_PI_HINT]);
+    const showAgent = () => {
+        const pi = agentS.value === "pi";
+        picker.row.style.display = pi ? "none" : "";
+        piRow.style.display = piHint.style.display = pi ? "" : "none";
+    };
+    agentS.onchange = showAgent;
+    showAgent();
     const max = Number.isSafeInteger(cfg.max_at_once) ? cfg.max_at_once : 0;
     const atOnce = el("input", { type: "number", class: "searchsvc-input searchsvc-input-num",
                                  min: "1", max: String(max), step: "1" });
@@ -11781,12 +11894,21 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
                 return;
             }
         }
-        const v = picker.value();
+        const pi = agentS.value === "pi";
+        const typed = piModel.value.trim();
+        // The host's rule for a pi model (cli/rscore.py PI_MODEL_RE); it refuses
+        // anything else.
+        if (pi && !HARNESS_PI_MODEL_PATTERN.test(typed)) {
+            errEl.textContent = "Write pi's model as provider/model, e.g. openrouter/z-ai/glm-5.3.";
+            return;
+        }
+        const v = pi ? { model: s.model, effort: s.effort } : picker.value();
         busy = true;
         save.disabled = true;
         errEl.textContent = "";
         const { status, body } = await mcpPost("/broker/search/settings", {
-            name: name.value.trim(), model: v.model, effort: v.effort,
+            name: name.value.trim(), agent: agentS.value, model: v.model, effort: v.effort,
+            pi_model: pi ? typed : s.pi_model, pi_thinking: pi ? piThinking.value : s.pi_thinking,
             at_once: n, contact: contact.value.trim(), recent: kept,
             tiers: { browser: tierBoxes.browser.checked, stealth: tierBoxes.stealth.checked },
             exits_per_site: exits,
@@ -11810,7 +11932,9 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
     };
     wrap.appendChild(el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" }, [
         searchCell("name", name),
+        searchCell("agent", agentS),
         picker.row,
+        piRow,
         searchCell("searches at once", atOnce),
         searchCell("recent searches kept", recent),
         searchCell("contact address", contact, SEARCH_CONTACT_HINT),
@@ -11821,6 +11945,7 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
     ]));
     const saved = searchFlashEl("searcher", flash);
     if (saved) wrap.appendChild(saved);
+    wrap.appendChild(piHint);
     wrap.appendChild(el("div", { class: "mgmt-settings-hint" }, [
         "Agents name the searcher when they submit a question; with one searcher "
         + "they can leave it out. More searches than this wait their turn."]));
@@ -12299,8 +12424,9 @@ function searchEndedAt(ts) {
 
 // What the Context and Cost columns mean, under the recent searches.
 const SEARCH_METRICS_HINT =
-    "Context is the largest prompt one round of the search sent. Cost is Claude " +
-    "Code's own estimate at API list price, not what a subscription is billed.";
+    "Context is the largest prompt one round of the search sent. Cost is the " +
+    "agent's own estimate at API list price: with a Claude subscription it is not " +
+    "what you are billed.";
 
 // Who asked a search: "project/consumer", or "operator" for the operator's own
 // asks from Quick Search (the reserved identity -operator-/webui, a name no
@@ -13081,7 +13207,7 @@ function searchAskPane(view, settings, flash, vpn) {
         const parts = [];
         // "waiting, 2 ahead" | "running · 0:38 · context 21,406" |
         // "done in 0:11 · context 12,776 · cost $0.04" | "stopped · 0:13 · …" |
-        // "failed · …" (an ended search's cost, when Claude Code reported one)
+        // "failed · …" (an ended search's cost, when its agent reported one)
         const head = [];
         if (st === "queued") {
             head.push(Number.isSafeInteger(a.ahead) ? `waiting, ${a.ahead} ahead` : "waiting");

@@ -496,7 +496,8 @@ SERVICES_RESTORING = "a restore of the services is running; try again when that 
 _RESTORE_GATED_VERBS = frozenset({
     "aldine_on", "aldine_restart", "aldine_off", "search_on", "search_restart",
     "search_off", "search_token_set",
-    "search_token_clear", "search_key_set", "search_key_clear", "search_settings_set",
+    "search_token_clear", "search_key_set", "search_key_clear", "search_pi_key_set",
+    "search_pi_key_clear", "search_settings_set",
     "search_vpn_set", "search_vpn_clear", "search_vpn_order",
     "mcp_gateway_start", "mcp_run_add", "mcp_run_edit", "mcp_run_update",
     "mcp_server_start", "mcp_server_restart", "mcp_server_stop", "mcp_server_add",
@@ -752,6 +753,24 @@ def _verb_search_key_clear(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in SEARCH_KEY_NAME_WEBUI_FIELDS}
     req = rscore.SearchKeyNameRequest.from_kwargs(**safe)
     return rscore.search_key_clear(req, blocking=False, deadline=deadline)
+
+
+def _verb_search_pi_key_set(args: dict, _progress=None) -> dict:
+    """Store the API key searches on pi use for one model provider
+    (`provider`, `key`): a file write and, to a running service, one delivery.
+    The key rides the request body only."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in SEARCH_PI_KEY_WEBUI_FIELDS}
+    req = rscore.SearchPiKeyRequest.from_kwargs(**safe)
+    return rscore.search_pi_key_set(req, blocking=False, deadline=deadline)
+
+
+def _verb_search_pi_key_clear(args: dict, _progress=None) -> dict:
+    """Remove pi's API key for one model provider (`provider`)."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in SEARCH_PI_KEY_NAME_WEBUI_FIELDS}
+    req = rscore.SearchPiKeyNameRequest.from_kwargs(**safe)
+    return rscore.search_pi_key_clear(req, blocking=False, deadline=deadline)
 
 
 def _verb_search_settings(_args: dict, _progress=None) -> dict:
@@ -1951,12 +1970,19 @@ SEARCH_TOKEN_WEBUI_FIELDS = frozenset({"token"})
 # removal names the provider only.
 SEARCH_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
 SEARCH_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
-# The one searcher, the contact address, the recent list, the sidebar switch,
+# The API key searches on pi use for one model provider (the part of pi's
+# model before the first `/`) and the key (a SECRET: repr=False on the
+# request, never in a result or a log), held to characters pi neither runs
+# nor expands; its removal names the provider only.
+SEARCH_PI_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
+SEARCH_PI_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
+# The one searcher (its agent, Claude's model and effort, pi's model, held to
+# PI_MODEL_RE, and thinking level, from pi's list), the contact address, the recent list, the sidebar switch,
 # the VPN version's tick and how many exits a VPN search tries on one site,
 # saved whole.
-SEARCH_SETTINGS_WEBUI_FIELDS = frozenset({"name", "model", "effort", "at_once", "contact",
-                                          "recent", "sidebar", "tiers", "vpn",
-                                          "exits_per_site"})
+SEARCH_SETTINGS_WEBUI_FIELDS = frozenset({"name", "agent", "model", "effort", "pi_model",
+                                          "pi_thinking", "at_once", "contact", "recent",
+                                          "sidebar", "tiers", "vpn", "exits_per_site"})
 # One VPN exit: its name, and its configuration as the provider's file as
 # text, OR its fields typed by hand (an object). Both hold the tunnel's
 # private key (a SECRET: repr=False on the request, never in a result or a
@@ -2337,6 +2363,8 @@ VERBS = {
     "search_token_clear": _verb_search_token_clear,
     "search_key_set": _verb_search_key_set,
     "search_key_clear": _verb_search_key_clear,
+    "search_pi_key_set": _verb_search_pi_key_set,
+    "search_pi_key_clear": _verb_search_pi_key_clear,
     "search_settings": _verb_search_settings,
     "search_settings_set": _verb_search_settings_set,
     "search_vpn": _verb_search_vpn,

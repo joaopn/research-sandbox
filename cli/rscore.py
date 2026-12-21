@@ -28968,6 +28968,13 @@ SEARCH_NOT_RUNNING = ("the search service is not running (turn it on under "
                       "Services → Search); the change is saved and reaches it "
                       "when it starts")
 SEARCH_BUSY = "the search settings are being changed, try again"
+SEARCH_NO_PI = ("the running search service is from before searches on pi: restart it "
+                "first (Restart under Services → Search → Settings)")
+SEARCH_NO_STATUS = ("the search service is running but did not answer, so whether it can "
+                    "run searches on pi is not known and nothing was saved; try again, or "
+                    "restart it (Restart under Services → Search → Settings)")
+# What the service says of a file it does not take (service.py put, drop — MIRROR).
+_SEARCH_UNKNOWN_FILE = "unknown file"
 _SEARCH_PY = ["/opt/conda/bin/python3", "/opt/rs-search/service.py"]
 # The two RS containers each search network may hold besides the service.
 _SEARCH_NET_PEERS = {search.EGRESS_NETWORK: (search.SERVICE_CONTAINER, ROUTER_CONTAINER),
@@ -29068,14 +29075,33 @@ def _search_model_ok(model: str, effort: str) -> str | None:
     return None
 
 
+def _search_agent_ok(agent: Any, pi_model: Any, pi_thinking: Any) -> str | None:
+    """Why (agent, pi's model, pi's thinking level) is not a searcher's, or
+    None: the model and the level by the rules of a project's create."""
+    if agent not in search.AGENTS:
+        return f"the searcher's agent must be one of {', '.join(search.AGENTS)}"
+    if not isinstance(pi_model, str) or not isinstance(pi_thinking, str):
+        return "pi's model and thinking level must be text"
+    if agent == "pi" and not pi_model:
+        return ("a searcher on pi needs a pi model, written provider/model, e.g. "
+                "openrouter/z-ai/glm-5.3")
+    if pi_model and not PI_MODEL_RE.match(pi_model):
+        return (f"pi model {pi_model!r} must be written provider/model, e.g. "
+                "openrouter/anthropic/claude-opus-latest")
+    if pi_thinking and pi_thinking not in PI_THINKING_LEVELS:
+        return (f"pi thinking level {pi_thinking!r} is not one of "
+                f"{', '.join(PI_THINKING_LEVELS)}")
+    return None
+
+
 def _search_settings() -> dict:
-    return search.read_settings(_search_model_ok)
+    return search.read_settings(_search_model_ok, _search_agent_ok)
 
 
 @contextlib.contextmanager
 def _search_lock(blocking: bool):
     """Serialize the writers of the host files (settings, token, provider
-    keys, VPN exits). Holders do
+    keys, pi's keys, VPN exits). Holders do
     FILE work only. On the broker one non-blocking attempt; every OSError of
     the lock itself is a refusal that names no path."""
     try:
@@ -29415,15 +29441,18 @@ def _search_stage(pins: dict) -> None:
 _SEARCH_DELIVERED_WHAT = {search.SETTINGS_FILE_NAME: "settings",
                           search.TOKEN_FILE_NAME: "sign-in",
                           search.PROVIDERS_FILE_NAME: "provider API keys",
+                          search.PI_KEYS_FILE_NAME: "API keys for pi",
                           search.VPN_FILE_NAME: "VPN exits"}
 
 
 def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
     """Hand the running service its settings, its token, the provider API
-    keys and the VPN's exits (or take the token, the keys or the exits away),
-    over stdin into its tmpfs — never on a command line. The exits go only while the VPN version is ticked
-    (unticked, the service holds no key and runs no gateway). `only_vpn`:
-    the exits alone (a change of them)."""
+    keys, pi's API keys and the VPN's exits (or take the token, the keys or
+    the exits away), over stdin into its tmpfs — never on a command line. The
+    exits go only while the VPN version is ticked (unticked, the service holds
+    no key and runs no gateway). `only_vpn`: the exits alone (a change of
+    them). A service from before pi holds no keys for it, so there is nothing
+    to take away from it; handed one, it is refused with what helps."""
     vpn = search.read_exits_file() or None
     current = _search_settings() if vpn is not None or not only_vpn else None
     if current is not None and not current["vpn"]:
@@ -29438,12 +29467,21 @@ def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
                      else (["drop", search.TOKEN_FILE_NAME], None))
         steps.append((["put", search.PROVIDERS_FILE_NAME], keys) if keys is not None
                      else (["drop", search.PROVIDERS_FILE_NAME], None))
+        pi_keys = search.read_pi_keys()
+        steps.append((["put", search.PI_KEYS_FILE_NAME], search.pi_keys_record(pi_keys))
+                     if pi_keys else (["drop", search.PI_KEYS_FILE_NAME], None))
     steps.append((["put", search.VPN_FILE_NAME],
                   json.dumps(search.vpn_service_record(vpn)) + "\n") if vpn is not None
                  else (["drop", search.VPN_FILE_NAME], None))
     for args, data in steps:
         r = _search_docker(["docker", "exec", "-i", "-u", "0", search.SERVICE_CONTAINER,
                             *_SEARCH_PY, *args], deadline, input=data if data is not None else "")
+        if (r.returncode != 0 and args[1] == search.PI_KEYS_FILE_NAME
+                and _SEARCH_UNKNOWN_FILE in r.stderr):
+            if args[0] == "drop":
+                continue
+            raise search.SearchError(SEARCH_NO_PI + "; the API keys for pi are kept on "
+                                     "the host and reach it then")
         if r.returncode != 0:
             raise search.SearchError("the search service could not be handed its "
                                      f"{_SEARCH_DELIVERED_WHAT[args[1]]}")
@@ -29473,14 +29511,16 @@ def _search_up(progress, *, restart: bool = False) -> None:
     its images are built (it answers until then), and the gateway's list is
     left as it is."""
     pins = _search_pins()
-    _search_settings()                  # a damaged settings file refuses first
+    agent = _search_settings()["searcher"]["agent"]     # a damaged settings file refuses first
     search.read_token_file()            # so does a damaged token file
     search.read_provider_keys()         # and a damaged provider keys file
+    search.read_pi_keys()               # and a damaged file of pi's keys
     search.read_exits_file()            # and a damaged exits file
     vpn_wanted = _search_vpn_wanted()
-    if not dist_present(DEFAULT_AGENT):
-        raise search.SearchError("the Claude download is not on this computer; pull "
-                                 "it under Host → Software, then try again")
+    if not dist_present(agent):
+        raise search.SearchError(f"the {'pi' if agent == 'pi' else 'Claude'} download is not "
+                                 "on this computer; pull it under Host → Software, then "
+                                 "try again")
     _search_list_ready(vpn=vpn_wanted)
     try:
         search.set_on(True)
@@ -29655,16 +29695,18 @@ def search_status(deadline: float | None = None) -> dict:
     """What the Search page shows: on or off, the container's state and
     whether it runs this installation's version, the gateway entries (`search`
     as mcp_entry, `search-vpn` as vpn_entry), whether a
-    sign-in is stored (never its value), each provider with whether its API
-    key is stored (never the key: search.providers_public), the settings, the staged images, the
-    searches by state. Cheap and bounded: ONE deadline, taken first, shared by
+    Claude sign-in is stored (never its value), each provider with whether its
+    API key is stored (never the key: search.providers_public), the model
+    providers with a stored API key for pi (`pi_keys`: their names, None when
+    the file is damaged), the settings, the staged images, the searches by
+    state. Cheap and bounded: ONE deadline, taken first, shared by
     every docker call. Never raises for a state it can name."""
     deadline = _mcp_deadline() if deadline is None else deadline
     out: dict[str, Any] = {"on": search.is_on(), "container": "absent", "current": False,
                            "searxng_version": None, "mcp_entry": "absent",
                            "vpn_entry": "absent", "credential": "absent",
-                           "providers": search.providers_public({}), "settings": None,
-                           "answering": None,
+                           "providers": search.providers_public({}), "pi_keys": [],
+                           "settings": None, "answering": None,
                            "images": None, "searxng": None, "searches": None,
                            "kb_inbox": None, "error": None}
     errors: list[str] = []
@@ -29683,6 +29725,11 @@ def search_status(deadline: float | None = None) -> dict:
         out["providers"] = search.providers_public(search.read_provider_keys())
     except search.SearchError as e:
         out["providers"] = search.providers_public(None)
+        errors.append(str(e))
+    try:
+        out["pi_keys"] = sorted(search.read_pi_keys())
+    except search.SearchError as e:
+        out["pi_keys"] = None
         errors.append(str(e))
     try:
         out["settings"] = _search_settings()
@@ -29745,6 +29792,27 @@ def resume_search_with_fleet() -> None:
         print(f"warning: the search service could not be resumed: {e}", file=sys.stderr)
 
 
+def _search_runs_pi(admin: dict) -> bool:
+    """Whether the service that gave this status can run searches on pi (one
+    from before pi names no agents)."""
+    agents = admin.get("agents")
+    return isinstance(agents, list) and "pi" in agents
+
+
+def _search_pi_ready(deadline: float | None) -> None:
+    """Refuse pi while the running service cannot run it: it would go on
+    searching with Claude. A stopped service comes back on this
+    installation's version, which can."""
+    state, labels = _search_container(deadline)
+    if state != "running" or labels.get(search.OWNER_LABEL) != search.OWNER_VALUE:
+        return
+    admin = _search_admin("status", deadline)
+    if admin is None:
+        raise search.SearchError(SEARCH_NO_STATUS)
+    if not _search_runs_pi(admin):
+        raise search.SearchError(SEARCH_NO_PI + "; nothing was saved")
+
+
 def _search_deliver_if_running(deadline: float | None) -> dict:
     """After a change of the host files: hand it to a running service."""
     state, labels = _search_container(deadline)
@@ -29772,8 +29840,13 @@ class SearchTokenRequest:
 @dataclass(frozen=True)
 class SearchSettingsRequest:
     name: str
+    # search.AGENTS: what searches run on. `model` and `effort` are Claude
+    # Code's, `pi_model` and `pi_thinking` pi's; both are kept whichever runs.
+    agent: str
     model: str
     effort: str
+    pi_model: str
+    pi_thinking: str
     at_once: int
     contact: str
     recent: int
@@ -29787,8 +29860,9 @@ class SearchSettingsRequest:
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "SearchSettingsRequest":
-        missing = [k for k in ("name", "model", "effort", "at_once", "contact", "recent",
-                               "sidebar", "tiers", "vpn", "exits_per_site") if k not in kw]
+        missing = [k for k in ("name", "agent", "model", "effort", "pi_model", "pi_thinking",
+                               "at_once", "contact", "recent", "sidebar", "tiers", "vpn",
+                               "exits_per_site") if k not in kw]
         if missing:
             raise ValidationError(f"the searcher needs {', '.join(missing)}")
         for problem in (search.searcher_name_problem(kw["name"]),
@@ -29804,10 +29878,13 @@ class SearchSettingsRequest:
         model, effort = kw["model"], kw["effort"]
         if not isinstance(model, str) or not isinstance(effort, str):
             raise ValidationError("the model and the effort must be text")
-        problem = _search_model_ok(model, effort)
+        problem = (_search_model_ok(model, effort)
+                   or _search_agent_ok(kw["agent"], kw["pi_model"], kw["pi_thinking"]))
         if problem:
             raise ValidationError(problem)
-        return cls(name=kw["name"], model=model, effort=effort, at_once=kw["at_once"],
+        return cls(name=kw["name"], agent=kw["agent"], model=model, effort=effort,
+                   pi_model=kw["pi_model"], pi_thinking=kw["pi_thinking"],
+                   at_once=kw["at_once"],
                    contact=kw["contact"].strip(), recent=kw["recent"],
                    sidebar=kw["sidebar"],
                    tiers={t: kw["tiers"][t] for t in search.TIER_NAMES}, vpn=kw["vpn"],
@@ -29932,6 +30009,80 @@ def search_key_clear(req: SearchKeyNameRequest, *, blocking: bool = True,
     return {"provider": req.provider, "key": "absent", "cleared": cleared, **out}
 
 
+@dataclass(frozen=True)
+class SearchPiKeyRequest:
+    # The API key of one of pi's model providers: a secret, so off the repr,
+    # off every result, and never on a command line.
+    provider: str
+    key: str = field(repr=False)
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SearchPiKeyRequest":
+        problem = (search.pi_provider_problem(kw.get("provider"))
+                   or search.pi_key_problem(kw.get("key")))
+        if problem:
+            raise ValidationError(problem)
+        return cls(provider=kw["provider"], key=kw["key"].strip())
+
+
+@dataclass(frozen=True)
+class SearchPiKeyNameRequest:
+    provider: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SearchPiKeyNameRequest":
+        problem = search.pi_provider_problem(kw.get("provider"))
+        if problem:
+            raise ValidationError(problem)
+        return cls(provider=kw["provider"])
+
+
+def search_pi_key_set(req: SearchPiKeyRequest, *, blocking: bool = True,
+                      deadline: float | None = None) -> dict:
+    """Store the API key searches on pi use for one model provider (0600,
+    beside the token) and hand the keys to a running service. It is not tried
+    on the provider: Test does that. A damaged keys file is refused with its
+    remedy (Remove), never overwritten. The answer never carries a key."""
+    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
+    try:
+        with _search_lock(blocking):
+            keys = search.read_pi_keys()
+            keys[req.provider] = req.key
+            try:
+                search.write_pi_keys(keys)
+            except OSError as e:
+                raise search.SearchError("cannot store the API key on the host "
+                                         f"({e.strerror or 'write failed'})") from None
+        out = _search_deliver_if_running(deadline)
+    except search.SearchError as e:
+        raise ValidationError(str(e)) from None
+    return {"provider": req.provider, "key": "set", **out}
+
+
+def search_pi_key_clear(req: SearchPiKeyNameRequest, *, blocking: bool = True,
+                        deadline: float | None = None) -> dict:
+    """Remove one model provider's key from the host and from a running
+    service. On a damaged keys file (nothing in it is usable) the whole file
+    goes, as its error says."""
+    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
+    try:
+        with _search_lock(blocking):
+            try:
+                keys = search.read_pi_keys()
+            except search.SearchError:
+                keys = {}
+            keys.pop(req.provider, None)
+            try:
+                search.write_pi_keys(keys)
+            except OSError as e:
+                raise search.SearchError("cannot remove the API key on the host "
+                                         f"({e.strerror or 'remove failed'})") from None
+        out = _search_deliver_if_running(deadline)
+    except search.SearchError as e:
+        raise ValidationError(str(e)) from None
+    return {"provider": req.provider, "key": "absent", **out}
+
+
 def search_settings_get() -> dict:
     """The saved searcher (or the defaults) and the choices the page offers.
     A damaged settings file is reported with its remedy, never replaced."""
@@ -29959,14 +30110,19 @@ def search_settings_set(req: SearchSettingsRequest, *, blocking: bool = True,
     the tick: ticked with an exit stored (and the service on), `search-vpn`
     is listed and the service runs the exits' gateways; unticked, both go.
     Ticking it with no exit stored is saved as it is (the page then asks for
-    one)."""
+    one). pi is refused, before anything is saved, while the running service
+    is from before pi."""
     deadline = _mcp_deadline() if deadline is None and not blocking else deadline
     data = {"version": search.SETTINGS_VERSION,
-            "searcher": {"name": req.name, "model": req.model, "effort": req.effort,
-                         "at_once": req.at_once, "tiers": dict(req.tiers)},
+            "searcher": {"name": req.name, "agent": req.agent, "model": req.model,
+                         "effort": req.effort, "pi_model": req.pi_model,
+                         "pi_thinking": req.pi_thinking, "at_once": req.at_once,
+                         "tiers": dict(req.tiers)},
             "contact": req.contact, "recent": req.recent, "sidebar": req.sidebar,
             "vpn": req.vpn, "exits_per_site": req.exits_per_site}
     try:
+        if req.agent == "pi":
+            _search_pi_ready(deadline)
         with _search_lock(blocking):
             try:
                 was_vpn = _search_settings()["vpn"]
@@ -30348,6 +30504,7 @@ SEARCH_NOT_IN_SERVICE = "no search with that id is in the search service"
 SEARCH_NO_REPORT = "no report is kept for that search"
 SEARCH_NO_TOKEN = ("no token is stored for the search service; store a long-lived "
                    "Claude token first")
+SEARCH_NO_PI_KEY = "no API key for {provider} is stored for the search service; store one first"
 
 
 @dataclass(frozen=True)
@@ -30441,8 +30598,9 @@ def _search_reply_bool(value: Any) -> bool:
 def _search_reply_metrics(d: dict) -> dict:
     """A search's size and cost as the service reports them: `context` (the
     largest prompt one round sent; null before the first round), the number
-    of `compactions`, and `cost_usd` (Claude Code's own figure at its end;
-    null until then, and for a search that ended without it). A service from
+    of `compactions`, and `cost_usd` (the agent's own figure: Claude
+    Code's at its end, pi's after every round; null until then, and for a
+    search that ended without it). A service from
     before these fields existed sends none of them: they read as unknown."""
     context, cost = d.get("context"), d.get("cost_usd")
     if cost is not None and not (isinstance(cost, (int, float)) and not isinstance(cost, bool)
@@ -30654,11 +30812,17 @@ def search_stop(req: SearchIdRequest, deadline: float | None = None) -> dict:
 
 
 def search_test(deadline: float | None = None) -> dict:
-    """The operator's Test of the stored sign-in: one minimal call to the
-    cheapest model with the token the service holds. {"ok", "text"}."""
+    """The operator's Test of the searcher's sign-in: one minimal call, to
+    Claude's cheapest model with the token the service holds, or to pi's
+    chosen model with the key of its provider. {"ok", "text"}."""
     deadline = _mcp_deadline() if deadline is None else deadline
     try:
-        if search.read_token_file() is None:
+        searcher = _search_settings()["searcher"]
+        if searcher["agent"] == "pi":
+            provider = search.pi_provider(searcher["pi_model"])
+            if provider not in search.read_pi_keys():
+                raise ValidationError(SEARCH_NO_PI_KEY.format(provider=provider))
+        elif search.read_token_file() is None:
             raise ValidationError(SEARCH_NO_TOKEN)
     except search.SearchError as e:
         raise ValidationError(str(e)) from None

@@ -2050,8 +2050,9 @@ async def broker_offline_handler(request: web.Request) -> web.Response:
 # fourth leg of the request-field ↔ SEARCH_*_WEBUI_FIELDS ↔ app.js payload
 # lockstep. The token is a secret: it travels in this request's body to the
 # broker and nowhere else (no log line, no reply carries it).
-_SEARCH_SETTINGS_FIELDS = ("name", "model", "effort", "at_once", "tiers", "contact",
-                           "recent", "sidebar", "vpn", "exits_per_site")
+_SEARCH_SETTINGS_FIELDS = ("name", "agent", "model", "effort", "pi_model", "pi_thinking",
+                           "at_once", "tiers", "contact", "recent", "sidebar", "vpn",
+                           "exits_per_site")
 # The operator's own ask (Services → Search → Quick Search): the question, the
 # conversation it belongs to (null = a new one), whether the conversation's
 # earlier questions and answers go with it, and whether it is searched through
@@ -2070,6 +2071,11 @@ _SEARCH_VPN_ORDER_FIELDS = ("names",)
 # and nowhere else; no reply carries it); its removal names the provider.
 _SEARCH_KEY_FIELDS = ("provider", "key")
 _SEARCH_KEY_CLEAR_FIELDS = ("provider",)
+# The API key searches on pi use for one model provider (Search → Settings →
+# Sign-in): the provider's name and the key, a secret like the token; its
+# removal names the provider.
+_SEARCH_PI_KEY_FIELDS = ("provider", "key")
+_SEARCH_PI_KEY_CLEAR_FIELDS = ("provider",)
 # The Agent KB (Search → Agent KB): a suggestion is approved or rejected by its
 # id, an approval may carry the operator's edit (exactly these four fields of
 # it are relayed); an approved rule is edited or removed by its id; a site's
@@ -2091,8 +2097,9 @@ async def _search_body(request: web.Request) -> dict:
 
 async def broker_search_status_handler(request: web.Request) -> web.Response:
     """GET /broker/search — on/off, the container's state, the gateway entry,
-    whether a sign-in is stored (never its value), each provider with whether
-    its API key is stored (never the key), the searches by state."""
+    whether a Claude sign-in is stored (never its value), each provider with
+    whether its API key is stored (never the key), the model providers with a
+    stored API key for pi (their names), the searches by state."""
     status, body = await _relay(request, "search_status")
     return web.json_response(body, status=status)
 
@@ -2105,12 +2112,13 @@ async def broker_search_settings_handler(request: web.Request) -> web.Response:
 
 
 async def broker_search_settings_set_handler(request: web.Request) -> web.Response:
-    """POST /broker/search/settings {name, model, effort, at_once, tiers,
-    contact, recent, sidebar, vpn, exits_per_site} — save the searcher (with
+    """POST /broker/search/settings {name, agent, model, effort, pi_model,
+    pi_thinking, at_once, tiers, contact, recent, sidebar, vpn,
+    exits_per_site} — save the searcher (its agent, both agents' models and
     its browser tiers), the contact address, how many ended searches the page
     lists, whether the sidebar shows Search, whether the VPN version (the
     search-vpn server) is on and how many exits a VPN search tries on one site
-    (all ten; saving replaces the file). An absent key is sent as absent, so
+    (all thirteen; saving replaces the file). An absent key is sent as absent, so
     the broker refuses it cleanly."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")
@@ -2122,7 +2130,7 @@ async def broker_search_settings_set_handler(request: web.Request) -> web.Respon
 
 async def broker_search_token_handler(request: web.Request) -> web.Response:
     """POST /broker/search/token {token} — store the service's long-lived
-    sign-in. The answer says only that one is stored."""
+    Claude sign-in. The answer says only that one is stored."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")
     body = await _search_body(request)
@@ -2165,8 +2173,9 @@ def _search_plain_post(verb: str):
 
 
 def _search_fields_post(verb: str, fields: tuple[str, ...]):
-    """A POST whose fields are hand-picked (a provider API key {provider,
-    key} — a secret, relayed and never logged — and its removal {provider},
+    """A POST whose fields are hand-picked (a provider API key, or pi's key for
+    a model provider, {provider, key} — a secret, relayed and never logged —
+    and its removal {provider},
     a VPN exit's removal {name}, the exits' order {names}, the Agent KB's
     reject, rule-edit, rule-remove and forget). An absent field is sent as absent, so the broker
     refuses it cleanly."""
@@ -7241,6 +7250,11 @@ def main() -> None:
                         _search_fields_post("search_key_set", _SEARCH_KEY_FIELDS))
     app.router.add_post("/broker/search/key-clear",
                         _search_fields_post("search_key_clear", _SEARCH_KEY_CLEAR_FIELDS))
+    app.router.add_post("/broker/search/pi-key",
+                        _search_fields_post("search_pi_key_set", _SEARCH_PI_KEY_FIELDS))
+    app.router.add_post("/broker/search/pi-key-clear",
+                        _search_fields_post("search_pi_key_clear",
+                                            _SEARCH_PI_KEY_CLEAR_FIELDS))
     app.router.add_get("/broker/search/vpn", broker_search_vpn_handler)
     app.router.add_post("/broker/search/vpn", broker_search_vpn_set_handler)
     app.router.add_post("/broker/search/vpn-clear",

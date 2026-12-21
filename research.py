@@ -1790,15 +1790,19 @@ def cmd_search_status(args: argparse.Namespace) -> None:
               f"SearXNG {'yes' if out['images']['searxng'] else 'no'}   SearXNG: {out['searxng']}")
     if out["searches"] is not None:
         print("  searches: " + ", ".join(f"{k} {v}" for k, v in out["searches"].items()))
-    print(f"  sign-in: {out['credential']}   MCP gateway entry: {out['mcp_entry']}"
+    print(f"  Claude sign-in: {out['credential']}   API keys for pi: "
+          + ("damaged" if out["pi_keys"] is None else ", ".join(out["pi_keys"]) or "none"))
+    print(f"  MCP gateway entry: {out['mcp_entry']}"
           f"   VPN version's entry: {out['vpn_entry']}")
     print("  provider API keys: " + ", ".join(
         f"{p['id']} {'stored' if p['key'] == 'set' else 'none' if p['key'] == 'absent' else p['key']}"
         for p in out.get("providers") or []))
     if out["settings"]:
         sr = out["settings"]["searcher"]
-        print(f"  searcher: {sr['name']} ({sr['model']}"
-              + (f" {sr['effort']}" if sr["effort"] else "")
+        model, level = ((sr["pi_model"], sr["pi_thinking"]) if sr["agent"] == "pi"
+                        else (sr["model"], sr["effort"]))
+        print(f"  searcher: {sr['name']} ({'pi' if sr['agent'] == 'pi' else 'Claude Code'}, "
+              f"{model}" + (f" {level}" if level else "")
               + f", {sr['at_once']} at once)   contact: "
               + (out["settings"]["contact"] or f"(generic: {search.GENERIC_CONTACT})")
               + f"   VPN version: {'on' if out['settings']['vpn'] else 'off'}")
@@ -1853,8 +1857,10 @@ def cmd_search_settings(args: argparse.Namespace) -> None:
     sr = base["searcher"]
     req = _build(rscore.SearchSettingsRequest,
                  name=sr["name"] if args.name is None else args.name,
+                 agent=sr["agent"],
                  model=sr["model"] if args.model is None else args.model,
                  effort=sr["effort"] if args.effort is None else args.effort,
+                 pi_model=sr["pi_model"], pi_thinking=sr["pi_thinking"],
                  at_once=sr["at_once"] if args.at_once is None else args.at_once,
                  contact=base["contact"] if args.contact is None else args.contact,
                  recent=base["recent"], sidebar=base["sidebar"], tiers=sr["tiers"],
