@@ -43,11 +43,11 @@ Some agents can check the citations of a paper in Aldine and leave review commen
 
 | Where | Who has the check |
 |---|---|
-| A `researcher` or `companion` project | The project's own agent |
+| A `researcher`, `companion` or `lab` project | The project's own agent |
 | A zotero box | The box's agent, in every project type that holds boxes except `research` |
 | A `research` project, other project types, other box types | No one |
 
-The agent must be ticked for Aldine on Services → MCP. The user asks it to check a paper: `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. Existing researcher and companion projects and zotero boxes get the check after **Rebuild all** on **Host → Software** and a stop and start of the project.
+The agent must be ticked for Aldine on Services → MCP. The user asks it to check a paper: `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. Existing researcher, companion and lab projects and zotero boxes get the check, and later changes to it, after **Rebuild all** on **Host → Software**, a **Pull** on pi's row there, and a stop and start of the project.
 
 ### What comes back
 
@@ -74,7 +74,18 @@ flowchart TD
 
 A bibliography pass runs first, with no agent: it looks every entry up in an open scholarly index and reports retracted works, entries that match no record, wrong years or venues, open copies and abstracts. The agent then hands each cited source to one `source-checker` helper. The helpers run in parallel, in the background; each reads its source and judges every sentence that cites it. In a zotero box the agent first looks each source up in the user's library and hands the library's full text to the helper.
 
-The helper has web search and page fetch (Claude Code only), a shell and a file reader. It has no MCP servers, so no Aldine tools. Under pi the helper has no web search: it reads sources through the open indexes and the addresses it knows, and looks for references in the indexes only. The project image and the box image carry the PDF text tool `pdftotext`, which also lets Claude Code's file reader read a PDF.
+The helper has a shell and a file reader, and no Aldine tools. How it reaches the web depends on whether the agent is connected to the [search service](Search.md), and on the project's tickbox **Block the agent's own web search**:
+
+| | Helper under Claude Code | Helper under pi |
+|---|---|---|
+| Block off, not connected | Claude's own web search and page fetch | No web search: it reads sources through the open indexes and the addresses it knows, and looks for references in the indexes only |
+| Block off, connected | Claude's own web search and page fetch | The open indexes first, with the search service as its web search |
+| Block on, connected | The search service only | The search service only |
+| Block on, not connected | No web: it judges from the copies it already has and marks the rest as not checkable | No web: it judges from the copies it already has and marks the rest as not checkable |
+
+A zotero box has no such tickbox; its helper works as with the block off.
+
+The helper starts with its own instructions and its brief only, under Claude Code and pi alike: it does not receive RS's instructions, the user's rules or the project's instruction files. The project image and the box image carry the PDF text tool `pdftotext`, which also lets Claude Code's file reader read a PDF.
 
 ### Limits
 
@@ -82,7 +93,7 @@ The helper has web search and page fetch (Claude Code only), a shell and a file 
 - A bibliography entry with no DOI or arXiv id is looked up by its title, and the open index allows only a limited number of title searches a day from one network address. Past that, the entry is left to its helper.
 - No disguised browser is used: the helpers fetch as a declared agent, and a site that refuses them stays unread.
 - Comment-only is an instruction to the agent, not a lock. Every wired agent has full edit rights in Aldine.
-- Under pi the helper also receives the project's instruction files; under Claude Code it starts without them.
+- Under pi, when the agent is connected to the search service and the service is down, no helper starts, and pi says why.
 
 ## Turning it off, and the version
 
@@ -106,9 +117,9 @@ On the page, Turn off asks first, because it disconnects projects. To stop and s
 - **Pinned by version and image digest.** The installation pins one Aldine version; the containers follow it at the next Turn on, Restart or start, and the papers stay in named volumes across the change.
 - **A restart never disconnects a project.** The maintainer's rule: "A stop-start should never unwire MCPs, they should fail instead." So Restart leaves the server list and every connection alone, and calls fail while Aldine is down. Only Turn off disconnects, and it says so first.
 - **No Git integration yet.** Papers live in Aldine's own store; they are not mirrored to the shared Gitea or GitHub.
-- **The paper check is one skill and one helper role, with no project type or box type of its own.** The task needs only an agent wired to Aldine, so it goes to the agents that already do research work: the researcher and companion projects' agent, and the zotero box's agent, which holds the user's library. The cost is that other agents wired to Aldine cannot run it.
+- **The paper check is one skill and one helper role, with no project type or box type of its own.** The task needs only an agent wired to Aldine, so it goes to the agents that already do research work: the researcher, companion and lab projects' agent, and the zotero box's agent, which holds the user's library. The cost is that other agents wired to Aldine cannot run it.
 - **The unit of work is the source, not the citation.** One helper reads a source once and judges every sentence that cites it. The cost is that a source cited many times keeps its helper busy longer than the others.
 - **A verdict always says how the source was read.** Full text, an abstract and someone else's description are different grounds, and the user must know which one a verdict stands on. The cost is that a paper with no open copy often gets only an abstract-only verdict.
 - **The agent comments and does not edit unless asked.** Every change to the paper stays the user's, through a suggested rewording accepted with one click. The cost is that this is an instruction, not a lock: the agent keeps full edit rights.
-- **Open scholarly indexes before general web search.** An index gives a work's record, retraction status, open copy and abstract in one plain request, under Claude Code and pi alike. The cost is that a work the indexes lack is found only by web search, which pi's helper does not have.
+- **Open scholarly indexes before general web search.** An index gives a work's record, retraction status, open copy and abstract in one plain request, under Claude Code and pi alike. The cost is that a work the indexes lack is found only by web search, which pi's helper has only through the search service.
 - **A declared agent, never a disguised browser.** The helpers fetch as what they are, from the publisher, a repository or the author's own page. The cost is that a site that refuses agents stays unread, and its source ends as abstract only or not read.

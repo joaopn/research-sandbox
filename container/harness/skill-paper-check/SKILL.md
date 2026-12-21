@@ -54,7 +54,7 @@ Group the citing sentences by source. Each source goes to one `source-checker` h
 Each place the user marked as needing a reference (a `[CITE]` in the text, or a sentence the user names) goes to one `source-checker` too, with the sentence, one line on what the paper is about, and its own folder under `/workspace/paper-check/<paper>/sources/`.
 
 - Under Claude Code: several `Agent` calls with `subagent_type: source-checker` in one turn. They run in the background; you are told as each finishes.
-- Under pi: one `subagent` call per helper with `agent: source-checker`. Tell the user once that under pi the helpers have no web search: they read sources through the open scholarly indexes and the addresses they know, and look for references in the indexes only.
+- Under pi: one `subagent` call per helper with `agent: source-checker`. The helpers search through RS's search service when you are connected to it. When you are not (you have no `search_submit` tool), tell the user once that the helpers have no web search: they read sources through the open scholarly indexes and the addresses they know, and look for references in the indexes only.
 
 ## 5. Post the comments
 

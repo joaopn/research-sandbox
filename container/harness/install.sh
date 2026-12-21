@@ -78,8 +78,9 @@
 #     web search of its own), with the search service's line under
 #     RS_HARNESS_BLOCK_WEB 1 as for Claude;
 #     agents/source-checker.md and skills/paper-check/{SKILL.md,bibpass.py}
-#     only when RS_HARNESS_PAPER_CHECK is 1 (its text gains
-#     agents/source-checker-search-none.md as Claude's does);
+#     only when RS_HARNESS_PAPER_CHECK is 1 (the role names each wired search
+#     server beside pi's file reader and shell, with or without the web block;
+#     with RS_HARNESS_BLOCK_WEB 1 its text gains what Claude's does);
 #     skills/rs-plan/SKILL.md, skills/rs-work/SKILL.md (pi's skills take no
 #     model) and ~/.local/bin/pi-plan, ~/.local/bin/pi-work (they carry pi's
 #     model and thinking level of the role) only when RS_HARNESS_SUBAGENTS is 1
@@ -210,7 +211,8 @@
 #                                     separated; any other name is dropped):
 #                                     what the web block's texts and tools name,
 #                                     and without the block the general search
-#                                     rule
+#                                     rule; pi's source-checker names them
+#                                     either way
 #   RS_HARNESS_ANALYST_MCP            the MCP servers the project's own agents
 #                                     are wired to (space separated), which pi's
 #                                     analyst names (pi gives a child no MCP
@@ -453,10 +455,11 @@ for s in ${RS_HARNESS_ANALYST_MCP:-}; do
     esac
 done
 set +f
-# RS's search servers this agent is wired to, for the search rules and the web
-# block's texts and tools: only the two names count (MIRROR of search.MCP_SERVER_NAME and
-# search.MCP_VPN_SERVER_NAME), anything else is dropped with a warning. Split
-# the same way as the list above; the rule names them in a fixed order.
+# RS's search servers this agent is wired to, for the search rules, the web
+# block's texts and tools and pi's source-checker: only the two names count
+# (MIRROR of search.MCP_SERVER_NAME and search.MCP_VPN_SERVER_NAME), anything
+# else is dropped with a warning. Split the same way as the list above; the
+# rule names them in a fixed order.
 SEARCH_ON=0
 SEARCH_VPN_ON=0
 set -f
@@ -1057,17 +1060,19 @@ if [ "$HAS_PI" = 1 ]; then
         } | put "$PI_DIR/agents/analyst.md" || FAILED=1
     fi
     if [ "$PAPER_CHECK" = 1 ]; then
-        # pi's source-checker: pi's file reader and shell, no MCP server and
-        # no web search (pi has none), in the background, with pi's own
-        # project context off (its text is all it needs). RS's rules
-        # extension still hands a child of this name the session's rules:
-        # it builds a lean section for the doer, checker and analyst only.
+        # pi's source-checker: pi's file reader and shell, and the wired
+        # search servers (pi has no web search of its own, and gives a child
+        # no MCP server it does not name), in the background, with pi's own
+        # project context off: its text is all it needs, and RS's rules
+        # extension hands a child of this name none of the session's rules.
+        PI_SC_MCP=
+        [ "$SEARCH_ON" != 1 ] || PI_SC_MCP=", mcp:search"
+        [ "$SEARCH_VPN_ON" != 1 ] || PI_SC_MCP="$PI_SC_MCP, mcp:search-vpn"
         {
             printf '%s\n' '---' 'name: source-checker' "description: $SOURCE_CHECKER_DESC" \
-                'tools: read, bash' 'inheritProjectContext: false' 'async: true' '---' ''
+                "tools: read, bash$PI_SC_MCP" 'inheritProjectContext: false' 'async: true' '---' ''
             cat "$SRC/agents/source-checker.md"
-            # Wired to neither search server, the web block leaves no web.
-            [ "$BLOCK_WEB" != 1 ] || [ -n "$SEARCH_NAMES" ] || search_text "$SC_SEARCH_SRC"
+            [ "$BLOCK_WEB" != 1 ] || search_text "$SC_SEARCH_SRC"
         } | put "$PI_DIR/agents/source-checker.md" || FAILED=1
         skill_paper_check "$PI_DIR/skills/paper-check"
     fi

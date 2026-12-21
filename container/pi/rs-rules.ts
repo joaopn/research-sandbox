@@ -1,4 +1,4 @@
-// rs-rules v0.14.0
+// rs-rules v0.15.0
 //
 // Claude Code's rules capability for pi, one-to-one, as an RS-owned extension.
 // Shipped inside the pi dist (share/pi-agent/rs/rs-rules.ts) and named from the
@@ -39,9 +39,10 @@
 // session — foreground and background — loads it too and gets the same launch
 // rules, scoped rules and read-before-edit refusal (a Claude Code subagent gets
 // the project's instructions; a foreground pi-subagents child otherwise loads no
-// extension at all). Agents on pi-subagents' external-CLI runners (claude-code,
-// codex-exec, …) are other programs and load nothing of pi's; a launch whose
-// capability ceiling denies extensions is refused by pi-subagents.
+// extension at all). RS's own roles get fewer launch rules, or none ("Lean
+// subagent roles" below). Agents on pi-subagents' external-CLI runners
+// (claude-code, codex-exec, …) are other programs and load nothing of pi's; a
+// launch whose capability ceiling denies extensions is refused by pi-subagents.
 // Not reproduced, by decision: `claudeMdExcludes`, `@path` imports,
 // `--setting-sources`.
 //
@@ -107,7 +108,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const RS_RULES_VERSION = "0.14.0";
+export const RS_RULES_VERSION = "0.15.0";
 
 // The system-prompt SECTION the launch rules ride in (pi wraps it as
 // `<project_rules>…</project_rules>`). A section, never a returned
@@ -673,8 +674,10 @@ function loadRule(file: string, kind: RuleKind, scope: RuleScope, base: string, 
 // text into, or one without RS's installer, keeps today's section. Claude
 // Code gets the same through the role's own definition (it starts without the
 // instruction files and preloads the role's part and the workspace's two
-// instruction files), so both agents hand a child the same thing. Path-scoped
-// rules still attach on reads, as always.
+// instruction files), so both agents hand a child the same thing. RS's
+// `source-checker` (the paper check's helper) starts with no launch rules at
+// all: its own text is all it needs, so it has no role part and needs no link.
+// Path-scoped rules still attach on reads, as always.
 // ---------------------------------------------------------------------------
 
 // The workspace's instruction files, where RS's notice says they live
@@ -688,15 +691,17 @@ export const LEAN_PROJECT_DIR = "/workspace";
 // a fork child, whose tag sits in the user message).
 export function leanRole(customPrompt: unknown): string | null {
   if (typeof customPrompt !== "string") return null;
-  const m = /^<active_agent name="(doer|checker|analyst)"\/>/.exec(customPrompt);
+  const m = /^<active_agent name="(doer|checker|analyst|source-checker)"\/>/.exec(customPrompt);
   return m ? m[1] : null;
 }
 
-// The rules of a lean child: the role's part, then the workspace's two
-// instruction files, each unless pi already carries it (`already`: real
-// paths; pi's own context loading may hand a child `CLAUDE.md`). null when
-// the role has no part here (no link, unreadable, empty): not lean.
+// The rules of a lean child: none for the source-checker; for the others the
+// role's part, then the workspace's two instruction files, each unless pi
+// already carries it (`already`: real paths; pi's own context loading may hand
+// a child `CLAUDE.md`). null when the role has no part here (no link,
+// unreadable, empty): not lean.
 export function leanRules(role: string, home: string, projectDir: string, already: Set<string>): Rule[] | null {
+  if (role === "source-checker") return [];
   const quiet = () => {};
   const link = path.join(home, ".local", "share", "pi-agent", "rs", "roles", role + ".md");
   if (!isFile(link)) return null;
