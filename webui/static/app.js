@@ -6535,12 +6535,14 @@ async function servicesBackupFill(view, backdrop, panel) {
         return undefined;
     }
     const running = softwareInFlight.has(SERVICES_BACKUP_TARGET);
-    const { backup, gitea_only: older } = body.result;
+    const { backup, gitea_only: older, kept_by_restores: copies } = body.result;
     const when = (f) => el("strong", {}, [new Date(f.created_at).toLocaleString()]);
     const path = (f) => el("p", { class: "dev-backup-path" }, [f.path]);
-    const discardBtn = (which) => {
+    const discardBtn = (which, name) => {
         const b = el("button", { class: "btn-small btn-danger" }, ["Discard"]);
-        b.onclick = () => { backdrop.remove(); servicesBackupDiscardDialog(view, again, which); };
+        b.onclick = () => {
+            backdrop.remove(); servicesBackupDiscardDialog(view, again, which, name);
+        };
         return b;
     };
 
@@ -6574,6 +6576,23 @@ async function servicesBackupFill(view, backdrop, panel) {
         ]));
         kids.push(path(older));
         kids.push(el("div", { class: "btn-row left" }, [discardBtn("gitea")]));
+    }
+    // The copies restores took of what they replaced, newest first; each its
+    // own Discard, by file name.
+    if (copies && copies.length) {
+        kids.push(el("h3", {}, ["Kept by restores"]));
+        kids.push(el("p", {}, [
+            "Each restore first saves what the services held to a file of its own. "
+            + "These stay until you discard them. Each holds every key of the services "
+            + "it covers.",
+        ]));
+        for (const c of copies) {
+            kids.push(el("p", {}, [
+                "Taken by a restore ", when(c), ` (${servicesBackupBytes(c.size)}), at:`,
+            ]));
+            kids.push(path(c));
+            kids.push(el("div", { class: "btn-row left" }, [discardBtn("copy", c.name)]));
+        }
     }
 
     kids.push(el("p", {}, ["A backup holds:"]));
@@ -6824,21 +6843,26 @@ function servicesRestoreDialog(view) {
     return backdrop;
 }
 
-// `which`: "services" (the kept backup) or "gitea" (the older one of Gitea alone).
-function servicesBackupDiscardDialog(view, back, which) {
+// `which`: "services" (the kept backup), "gitea" (the older one of Gitea alone)
+// or "copy" (one a restore kept, by its file `name`).
+function servicesBackupDiscardDialog(view, back, which, name) {
     const masterI = el("input", { type: "password", autocomplete: "current-password" });
     const older = which === "gitea";
+    const copy = which === "copy";
     mgmtConfirmThenTail(view, {
-        title: older ? "Discard the older Gitea backup" : "Discard this backup",
+        title: older ? "Discard the older Gitea backup"
+            : copy ? "Discard this copy" : "Discard this backup",
         tailTitle: "Discarding backup",
         verb: older ? "dev_board_discard" : "services_backup_discard",
         confirmLabel: "Discard",
         danger: true,
         body: [
-            el("p", {}, [
-                "Deletes the backup kept here. If you have not copied it elsewhere, it "
-                + "is gone, and with it anything that was deleted from the services "
-                + "since it was taken.",
+            el("p", {}, [copy
+                ? "This copy is what the services held before that restore. Once "
+                  + "discarded, it is gone."
+                : "Deletes the backup kept here. If you have not copied it elsewhere, it "
+                  + "is gone, and with it anything that was deleted from the services "
+                  + "since it was taken.",
             ]),
             el("div", { class: "field" }, [
                 el("label", {}, ["Re-enter your master password"]), masterI,
@@ -6848,7 +6872,9 @@ function servicesBackupDiscardDialog(view, back, which) {
         request: async () => fetch(older ? "/broker/dev/board-discard"
                                          : "/broker/services/backup-discard", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ proof: await deriveLoginProof(masterI.value) }),
+            body: JSON.stringify(copy
+                ? { proof: await deriveLoginProof(masterI.value), name }
+                : { proof: await deriveLoginProof(masterI.value) }),
         }),
         onCancel: back,
         onClose: back,

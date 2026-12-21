@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import fcntl
 import io
 import ipaddress
@@ -916,23 +917,90 @@ def _file_facts(path: Path) -> dict:
                 st.st_mtime, datetime.timezone.utc).isoformat(timespec="seconds")}
 
 
+def _safety_dir_fd() -> int | None:
+    """SAFETY_DIR opened as a folder, never through a link; None when there is
+    no such folder."""
+    try:
+        return os.open(SAFETY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as e:
+        if e.errno == errno.ELOOP:      # SAFETY_DIR is a link
+            return None
+        raise
+
+
+def _kept_by_restores() -> list[dict]:
+    """The copies restores took of what they replaced: each regular file
+    directly in SAFETY_DIR, newest first. A link, a folder or anything else is
+    left out."""
+    fd = _safety_dir_fd()
+    if fd is None:
+        return []
+    copies = []
+    try:
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                st = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                copies.append({"name": entry.name, "path": str(SAFETY_DIR / entry.name),
+                               "size": st.st_size, "mtime": st.st_mtime})
+    finally:
+        os.close(fd)
+    copies.sort(key=lambda c: (c["mtime"], c["name"]), reverse=True)
+    for c in copies:
+        c["created_at"] = datetime.datetime.fromtimestamp(
+            c.pop("mtime"), datetime.timezone.utc).isoformat(timespec="seconds")
+    return copies
+
+
 def status() -> dict:
-    """The kept backup, and the backup of Gitea alone an earlier RS took. File
-    stats only: the broker runs this on its one accept thread."""
+    """The kept backup, the backup of Gitea alone an earlier RS took, and the
+    copies restores kept. File stats only: the broker runs this on its one
+    accept thread."""
     return {"backup": _file_facts(BACKUP_DIR / BACKUP_NAME),
-            "gitea_only": _file_facts(BACKUP_DIR / rscore.BOARD_EXPORT_NAME)}
+            "gitea_only": _file_facts(BACKUP_DIR / rscore.BOARD_EXPORT_NAME),
+            "kept_by_restores": _kept_by_restores()}
 
 
-def discard(progress=None) -> dict:
-    """Remove the kept backup and a stale part of one. Refused while a backup
-    or a restore runs."""
+_GONE = "that copy is no longer here"
+
+
+def _discard_copy(name: Any) -> None:
+    """Remove one copy a restore kept: `name` is a plain file name of a regular
+    file directly in SAFETY_DIR, anything else is refused."""
+    if (not isinstance(name, str) or not name or "/" in name or "\0" in name
+            or name.startswith(".")):
+        raise ValidationError(_GONE)
+    fd = _safety_dir_fd()
+    if fd is None:
+        raise ValidationError(_GONE)
+    try:
+        try:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            raise ValidationError(_GONE) from None
+        if not stat.S_ISREG(st.st_mode):
+            raise ValidationError(_GONE)
+        os.unlink(name, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def discard(progress=None, name: Any = None) -> dict:
+    """Remove the kept backup and a stale part of one; with `name`, only that
+    copy a restore kept. Refused while a backup or a restore runs."""
     progress = progress or rscore._NULL_PROGRESS
     progress.step("discard", "removing the backup")
     removed = 0
     with _worded(), _lock():
-        for name in (BACKUP_NAME, BACKUP_NAME + ".part"):
+        if name is not None:
+            _discard_copy(name)
+            return {"removed": 1}
+        for kept in (BACKUP_NAME, BACKUP_NAME + ".part"):
             with contextlib.suppress(FileNotFoundError):
-                (BACKUP_DIR / name).unlink()
+                (BACKUP_DIR / kept).unlink()
                 removed += 1
     return {"removed": removed}
 

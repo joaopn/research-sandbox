@@ -3477,7 +3477,8 @@ async def broker_services_backup_handler(request: web.Request) -> web.Response:
 
 
 async def broker_backup_discard_handler(request: web.Request) -> web.Response:
-    """POST /broker/services/backup-discard {proof} — remove the kept backup —
+    """POST /broker/services/backup-discard {proof, name?} — remove the kept
+    backup, or with `name` one copy a restore kept —
     and POST /broker/dev/board-discard {proof} — remove a kept backup of Gitea
     alone (gated, origin-checked, STEP-UP).
 
@@ -3506,6 +3507,10 @@ async def broker_backup_discard_handler(request: web.Request) -> web.Response:
     args = {"proof": body.get("proof")}
     verb = ("dev_board_discard" if request.path == "/broker/dev/board-discard"
             else "services_backup_discard")
+    # `name`, forwarded the same way: one copy a restore kept, by file name
+    # (the broker's service_backup checks it); absent = the kept backup.
+    if verb == "services_backup_discard" and "name" in body:
+        args["name"] = body.get("name")
     return await _start_op(request, verb, args, BROKER_OP_TIMEOUT_S, op_seed="services")
 
 

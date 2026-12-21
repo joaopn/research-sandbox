@@ -71,7 +71,7 @@ Each service pauses for a short while as its data is copied. Running searches en
 
 You choose a passphrase for the file. It is not the master password, and a lost one cannot be recovered. Whoever has the file and the passphrase has every key of the services.
 
-One backup is kept, on the machine that runs RS; a new one replaces it. The dialog shows its path, size and date; **Download** saves it through the browser, still encrypted, and **Discard** removes it. It does not survive the loss of that machine, so keep a downloaded copy elsewhere. The download link works once; a download that broke off is started again from the dialog. A backup of Gitea alone, taken by an earlier RS, is listed in the same dialog with its own **Discard**.
+One backup is kept, on the machine that runs RS; a new one replaces it. The dialog shows its path, size and date; **Download** saves it through the browser, still encrypted, and **Discard** removes it. It does not survive the loss of that machine, so keep a downloaded copy elsewhere. The download link works once; a download that broke off is started again from the dialog. A backup of Gitea alone, taken by an earlier RS, is listed in the same dialog with its own **Discard**. Each restore first saves what the services held to a file of its own; the dialog lists these under **Kept by restores**, newest first, each with its date, size, path and its own **Discard**.
 
 ### Restoring
 

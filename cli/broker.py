@@ -1868,6 +1868,10 @@ DEV_PASSWD_WEBUI_FIELDS = frozenset({"password"})
 # is the ONLY relayable field: where the file is or goes is the engine's own, so
 # no browser value can steer the read or the write.
 SERVICES_BACKUP_WEBUI_FIELDS = frozenset({"passphrase"})
+# Discard: without `name` the kept backup; with it, one copy a restore kept,
+# by its plain file name (service_backup checks it names a file directly in its
+# folder for those copies; never a path).
+SERVICES_BACKUP_DISCARD_WEBUI_FIELDS = frozenset({"name"})
 # Set/clear one container type's model+effort default in the operator's
 # untracked override file (the reviewer's control on Services → Security review and
 # the Referee, Analyst and Surveyor controls on Host → Defaults). Name-shaped catalog tokens + a bool only — nothing host-shaped;
@@ -2256,9 +2260,10 @@ def _verb_services_backup_status(_args: dict, _progress=None) -> dict:
     return {**service_backup.status(), "data": data}
 
 
-def _verb_services_backup_discard(_args: dict, progress=None) -> dict:
+def _verb_services_backup_discard(args: dict, progress=None) -> dict:
     # STEP-UP gated and a progress verb, for dev_board_discard's reasons (below).
-    return service_backup.discard(progress)
+    safe = {k: v for k, v in args.items() if k in SERVICES_BACKUP_DISCARD_WEBUI_FIELDS}
+    return service_backup.discard(progress, **safe)
 
 
 def _verb_dev_board_discard(args: dict, progress=None) -> dict:
