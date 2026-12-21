@@ -1845,8 +1845,9 @@ function makeRailPowerButton(name, idle = "stop") {
 // A rail row's power button asks inside the row (answers 2a + 3b: both verbs
 // confirm), then posts the same lifecycle verb Management does and follows it
 // with the lane's background watcher. The row moving is the feedback: a
-// sidebar action posts a corner notice only when it fails, is interrupted, or
-// its watcher stalls (lifecycleFinish / lifecycleWatch, `fromRail`).
+// sidebar action posts a corner notice only when it fails, is interrupted,
+// finishes with warnings, or its watcher stalls (lifecycleFinish /
+// lifecycleWatch, `fromRail`, `warned`).
 
 // Requests sent but not answered yet (name → verb): the button is disabled
 // from the click, so a second click cannot send a second request.
@@ -14933,10 +14934,12 @@ function lifecycleFinish(project, opId, outcome, background) {
     lifecycleFinished.add(opId);
     lifecycleInFlight.delete(project);
     paintLifecycleLabels();
-    // A sidebar action that succeeded is told by its row moving; every other
-    // background outcome keeps its notice.
-    if (background && !(entry.fromRail && outcome.ok)) {
-        showLifecycleNotice(project, entry.verb, opId, outcome, entry.checklist);
+    // A sidebar action that succeeded is told by its row moving, unless its
+    // log carried a warning: then a notice says so, and its click replays the
+    // log. Every other background outcome keeps its notice.
+    const railWarned = !!(entry.fromRail && outcome.ok && entry.warned);
+    if (background && (!(entry.fromRail && outcome.ok) || railWarned)) {
+        showLifecycleNotice(project, entry.verb, opId, outcome, entry.checklist, railWarned);
     }
     // The rail follows the outcome: a seen stop moves the project to the fold;
     // a seen start takes it off (the sync below brings its row back). A failed
@@ -15029,7 +15032,9 @@ function mgmtViewHoldsInput(view) {
 // `watching`, set before the first await. It stands down while a box is open
 // for the entry (a reopened one): the box sees the end and finishes it without
 // a notice, and its dismissal starts a watcher again — which is why every exit
-// clears `watching`.
+// clears `watching`. A warning record (the one the op box shows) marks the
+// entry `warned`; a restarted watcher reads the log from its start, so a
+// warning shown in a box dismissed later still counts.
 async function lifecycleWatch(project) {
     const entry = lifecycleInFlight.get(project);
     if (!entry || entry.watching || entry.modal) return;
@@ -15039,7 +15044,10 @@ async function lifecycleWatch(project) {
     const st = { opId, from: 0, terminal: null };
     const res = await lifecyclePoll(
         st,
-        (rec) => lifecycleSetQueued(project, opId, rec.step === "queue"),
+        (rec) => {
+            if (rec.step === "warning" && rec.msg) entry.warned = true;
+            lifecycleSetQueued(project, opId, rec.step === "queue");
+        },
         () => lifecycleInFlight.get(project) !== entry || entry.modal);
     entry.watching = false;
     if (res === null || entry.modal) {          // superseded, or a box took over
@@ -15115,7 +15123,9 @@ function showOpNotice(text, ok, onOpen) {
     host.appendChild(notice);
 }
 
-function showLifecycleNotice(project, verb, opId, outcome, checklist) {
+// `warned`: a success whose log carried warnings (a sidebar action's only
+// notice on success); the click's replay shows them.
+function showLifecycleNotice(project, verb, opId, outcome, checklist, warned) {
     const past = { start: "started", stop: "stopped", update: "updated",
                    agents_update: "agents updated", create: "created",
                    destroy: "destroyed" }[verb] || "finished";
@@ -15124,7 +15134,7 @@ function showLifecycleNotice(project, verb, opId, outcome, checklist) {
                                              : `${project} failed to ${verb}`;
     const text = outcome.interrupted
         ? `${project}: the ${noun} was interrupted`
-        : outcome.ok ? `${project} ${past}` : failed;
+        : outcome.ok ? `${project} ${past}${warned ? ", with warnings" : ""}` : failed;
     showOpNotice(text, outcome.ok, () => {
         const backdrop = el("div", { class: "modal-backdrop" });
         const card = el("div", { class: "card" });
