@@ -1,0 +1,12 @@
+<div class="vs">
+<div class="vs-act" aria-hidden="true"><i class="on"></i><i></i><i></i><i></i></div>
+<div class="vs-ex"><small>EXPLORER</small><b>WORKSPACE</b><p>▸ corpus-tagger</p><p>▾ wt</p><p class="in">▾ hyphenated-tokens</p><p class="in2">▸ docs</p><p class="in2">▾ tagger</p><p class="in2 sel">tokenize.py</p><p class="in2">▸ tests</p></div>
+<div class="vs-ed"><div class="vs-tab"><span>tokenize.py</span></div><pre class="code"><i>1</i><s>"""Split a text into words."""</s>
+<i>2</i><k>import</k> re
+<i>3</i>
+<i>4</i><c># a hyphen inside a word joins it: well-known, x-ray</c>
+<i>5</i>WORD = re.<f>compile</f>(r<s>"\w+(?:-\w+)*"</s>)
+<i>6</i>
+<i>7</i><k>def</k> <f>tokens</f>(text):
+<i>8</i>    <k>return</k> [m.<f>group</f>() <k>for</k> m <k>in</k> WORD.<f>finditer</f>(text)]</pre></div>
+<div class="vs-st"><span>Ln 5, Col 38</span><span>Spaces: 4</span><span>UTF-8</span><span>Python</span><span>✻ Claude Code</span></div></div>

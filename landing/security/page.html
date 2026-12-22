@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Security: how Research Sandbox contains an agent</title>
+<meta name="description" content="What limits an agent that runs with every permission prompt off in Research Sandbox: the container, its network and the router, what each stops and where it ends.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'%3E%3Crect x='6' y='6' width='84' height='84' rx='18' fill='%231f2a3a'/%3E%3Crect x='20' y='22' width='56' height='52' rx='8' fill='none' stroke='%238ab4f8' stroke-width='4'/%3E%3Crect x='30' y='34' width='16' height='14' rx='3' fill='%23d97757'/%3E%3Crect x='50' y='34' width='16' height='14' rx='3' fill='%238ab4f8'/%3E%3Crect x='30' y='52' width='36' height='10' rx='3' fill='%236fcf97'/%3E%3C/svg%3E">
+@THEMEHEAD@
+<style>
+@BASE@
+@THEME@
+@CSS@
+</style></head><body>
+<header class="nav"><div class="wrap"><a class="brand" href="./" aria-label="Research Sandbox, main page">@LOGO@<span>Research Sandbox</span></a><nav aria-label="Main"><a href="docs/">Docs</a><a href="security.html" aria-current="page">Security</a><a href="https://github.com/joaopn/research-sandbox">GitHub</a><button type="button" class="tgl" id="theme" aria-label="Switch to the white theme"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M5 5l1.7 1.7M17.3 17.3L19 19M19 5l-1.7 1.7M6.7 17.3L5 19"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500z"/></svg></button><a class="btn small" href="./#install">Install</a></nav></div></header>
+<main id="top">
+<header class="head wrap"><h1>How Research Sandbox contains an agent</h1>
+<p>Agents in Research Sandbox (RS) run with every permission prompt off, as root in their own container. This page describes what limits them, what each limit stops, and where it ends.</p></header>
+
+<section class="sec first wrap" id="plan-s"><h2>What an agent can reach</h2>
+<p class="in-t">The plan shows one project with its own Docker on your machine. Pick an attempt to see where it ends; the two switches are the settings that change outcomes.</p>
+<div class="machine" id="machine">
+<div class="m-bar">
+<div class="sw"><span id="lb-e">Egress</span><span class="seg" role="group" aria-labelledby="lb-e" data-k="egress"><button type="button" data-v="locked" aria-pressed="true">Locked</button><button type="button" data-v="allowlist" aria-pressed="false">Allowlist</button><button type="button" data-v="open" aria-pressed="false">Open</button></span></div>
+<div class="sw"><span id="lb-r">Container runtime</span><span class="seg" role="group" aria-labelledby="lb-r" data-k="runtime"><button type="button" data-v="sysbox" aria-pressed="true">Sysbox</button><button type="button" data-v="privileged" aria-pressed="false">--privileged</button></span></div>
+<button type="button" class="m-play">Pause</button></div>
+<div class="m-draw"><svg id="plan" role="img" aria-label="Plan of Research Sandbox on your machine: one project container with the agent and an inner Docker, the shared services beside it, a router on the only way to the internet, and the internet, GitHub, your LAN and your tailnet outside."></svg></div>
+<div class="m-out"><p class="head2"><span class="st"></span><span class="what"></span></p><p class="why"></p><p class="lim"></p></div>
+<div class="m-step"><button type="button" class="m-prev">Previous</button><span class="m-n"></span><button type="button" class="m-next">Next</button></div>
+<div class="m-list" id="tries"></div>
+</div></section>
+
+<section class="sec wrap" id="why"><h2>Why the agent runs without prompts</h2>
+<div class="why-g"><div>
+<p>An agent that works for hours asks for permission many times. Each request stops the work until someone answers it, and the check is only as good as the attention given to it.</p>
+<p>RS therefore runs Claude Code and pi with every permission prompt off (“yolo”). In that mode Claude Code normally keeps one prompt, before an <code>rm</code> aimed at the root, the home or the working folder. RS turns it off as well.</p>
+<p>The limits are set outside the agent: by the container, its network and the router. An instruction hidden in a web page or a data file can change what the agent tries. It does not change these limits.</p></div>
+<div><div class="tm" role="img" aria-label="A project's terminal: Claude Code starts, a line says that the removal prompt is off, and the agent removes a folder without asking.">
+<div class="strip"><span class="st-pj">station-logs</span><span class="stab">Shell (CLI)</span></div>
+<div class="tb"><p><span class="g">research@station-logs</span>:/workspace$ claude</p>
+<p class="o">The removal prompt is off: rm runs without asking.</p>
+<p></p><p class="hang">&gt; The parsed files are wrong. Start over.</p>
+<p></p><p class="hang">● I’ll remove the parsed files and parse the logs again.</p>
+<p></p><p class="hang"><span class="g">●</span> Bash(rm -rf /workspace/parsed)</p><p class="rs d1">(No content)</p>
+<p></p><p class="hang"><span class="g">●</span> Bash(python parse.py)</p><p class="rs d1">parsed 214 files</p>
+<p class="in">&gt; </p><p class="d1 mode"><span class="o">bypass permissions on</span> (shift+tab to cycle)</p></div>
+<div class="byo"><b>0:claude*</b><span>2026-12-22 14:32:08</span></div></div>
+<p class="cap">Drawn, with example content. The orange line at the top stands for the notice each Claude Code start prints.</p></div></div></section>
+
+<section class="sec wrap" id="walls"><h2>The walls, one by one</h2>
+<p class="in-t">RS writes no firewall rule and no system setting on your machine. Its broker is a small daemon there; everything else it runs is a container.</p>
+<ol class="walls" id="wall-list">@WALLS@</ol>
+<div class="side"><h3>Do I need Sysbox?</h3><p>Only projects with their own Docker use it, and for those it is strongly recommended. A project keeps the runtime it was created with: after installing Sysbox, destroy and recreate the projects made without it. Sysbox exists for Linux only.</p></div></section>
+
+<section class="sec wrap" id="limits"><h2>What the walls do not stop</h2>
+<p class="in-t">These cases remain with all of the above in place, except the second, which applies only without Sysbox.</p>
+<table class="tbl"><thead><tr><th scope="col">What can still happen</th><th scope="col">What it reaches</th><th scope="col">What you can do</th></tr></thead><tbody>
+@ROWS@
+</tbody></table>
+<p class="close">The docs’ <a class="in" href="docs/SECURITY.html">Security page</a> holds the full threat model, the router’s rules and the complete list of what is and is not enforced.</p></section>
+</main>
+<footer><div class="wrap"><div class="f0"><a class="brand" href="./">@LOGO@<span>Research Sandbox</span></a><p>Version 0.9.0, AGPL-3.0</p></div>
+<div><h3>Product</h3><a href="./#tour">The lab</a><a href="./#tour">Git</a><a href="./#tour">Search</a><a href="./#tour">Aldine</a><a href="#walls">The walls</a></div>
+<div><h3>Docs</h3><a href="docs/user-guide/quick-start.html">Quick start</a><a href="docs/user-guide/">User guide</a><a href="docs/architecture/">Architecture</a><a href="docs/SECURITY.html">Security</a><a href="docs/user-guide/cli-reference.html">CLI reference</a></div>
+<div><h3>Project</h3><a href="https://github.com/joaopn/research-sandbox">GitHub</a><a href="https://github.com/joaopn/research-sandbox/issues">Issues</a><a href="https://github.com/joaopn/research-sandbox/blob/main/LICENSE">Licence</a><a href="./#install">Install</a></div></div></footer>
+<script>
+@JS@
+</script></body></html>

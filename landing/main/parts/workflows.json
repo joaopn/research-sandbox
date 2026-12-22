@@ -1,0 +1,74 @@
+[
+ {
+  "n": "lab",
+  "t": "lab",
+  "g": "research",
+  "d": "One research agent whose work is kept in a research record: its questions, what was found, your decisions and each session's report. You read it in the Research tab, with every session's full record in its Sessions view. The agent hands analyses to helpers that record their own findings, each finding it raises is re-run and read by a referee, and the project can split its work into packages; all three are switches in the project's settings.",
+  "l": "For long-running projects, with a research record you read in its own tab.",
+  "x": [
+   "research",
+   "dind"
+  ]
+ },
+ {
+  "n": "researcher",
+  "t": "researcher",
+  "g": "research",
+  "d": "The research agent with a memory. By default it hands analyses to parallel helpers and has every finding it stages re-run and refereed before you accept it; both are switches, and a planner splits the work into packages when you turn it on.",
+  "l": "For smaller-scale projects.",
+  "x": [
+   "research",
+   "dind"
+  ]
+ },
+ {
+  "n": "companion",
+  "t": "companion",
+  "g": "research",
+  "d": "One research agent for one-off and mixed tasks that keeps a light memory (a journal, what is in flight, your standing preferences) and writes pages you read in the Reader tab, with one folder per task, and claims only when you ask.",
+  "l": "For one-off and mixed tasks, with a light memory.",
+  "x": [
+   "research",
+   "dind"
+  ]
+ },
+ {
+  "n": "research",
+  "t": "research (legacy)",
+  "g": "research",
+  "d": "The full research workflow: supervisor agent + analysis workers + specialized workers.",
+  "l": "",
+  "x": [
+   "research"
+  ]
+ },
+ {
+  "n": "dev",
+  "t": "dev",
+  "g": "base",
+  "d": "A dedicated software-dev project wired to the shared Gitea: the agent works your repo's fork via PRs, with its own inner Docker for test containers.",
+  "l": "",
+  "x": [
+   "dind",
+   "code"
+  ]
+ },
+ {
+  "n": "sandbox",
+  "t": "sandbox",
+  "g": "base",
+  "d": "A bare sandbox box. Use for any generic usecase that doesn't need docker.",
+  "l": "",
+  "x": []
+ },
+ {
+  "n": "sandbox-dind",
+  "t": "sandbox-dind",
+  "g": "base",
+  "d": "A Docker-In-Docker (DIND) sandbox. Useful for workflows that use isolated internal containers.",
+  "l": "",
+  "x": [
+   "dind"
+  ]
+ }
+]

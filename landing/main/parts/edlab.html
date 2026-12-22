@@ -1,0 +1,24 @@
+<div class="vs">
+<div class="vs-act" aria-hidden="true"><i class="on"></i><i></i><i></i><i></i></div>
+<div class="vs-ex"><small>EXPLORER</small><b>WORKSPACE</b><p>▸ .rs</p><p>▾ analyses</p><p class="in">▾ gaps</p><p class="in2">after_visit.py</p><p class="in2 sel">by_month.py</p><p class="in">▸ inventory</p><p class="in">▸ sensors</p><p>▾ mnt</p><p class="in">▸ logs</p><p>▸ shared</p><p>requirements.txt</p></div>
+<div class="vs-ed"><div class="vs-tab"><span>by_month.py</span></div><pre class="code"><i>1</i><s>"""Share of the missing hours in each month."""</s>
+<i>2</i><k>import</k> argparse
+<i>3</i><k>import</k> pandas <k>as</k> pd
+<i>4</i>
+<i>5</i>LOGS = <s>"/workspace/mnt/logs/hourly.parquet"</s>
+<i>6</i>
+<i>7</i><k>def</k> <f>missing</f>(df):
+<i>8</i>    <c># every hour each station should have logged</c>
+<i>9</i>    full = pd.MultiIndex.<f>from_product</f>(
+<i>10</i>        [df.station.<f>unique</f>(),
+<i>11</i>         pd.<f>date_range</f>(df.time.<f>min</f>(), df.time.<f>max</f>(), freq=<s>"h"</s>)])
+<i>12</i>    seen = pd.MultiIndex.<f>from_frame</f>(df[[<s>"station"</s>, <s>"time"</s>]])
+<i>13</i>    <k>return</k> full.<f>difference</f>(seen)
+<i>14</i>
+<i>15</i><k>if</k> __name__ == <s>"__main__"</s>:
+<i>16</i>    p = argparse.<f>ArgumentParser</f>()
+<i>17</i>    p.<f>add_argument</f>(<s>"--years"</s>)
+<i>18</i>    gone = <f>missing</f>(<f>read_years</f>(LOGS, p.<f>parse_args</f>().years))
+<i>19</i>    month = gone.<f>get_level_values</f>(1).month
+<i>20</i>    <f>print</f>(pd.<f>Series</f>(month).<f>value_counts</f>(normalize=<k>True</k>))</pre></div>
+<div class="vs-st"><span>Ln 13, Col 32</span><span>Spaces: 4</span><span>UTF-8</span><span>Python</span><span>✻ Claude Code</span></div></div>

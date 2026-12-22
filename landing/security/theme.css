@@ -1,0 +1,15 @@
+/* ---- the landing page's white theme. The dark tokens are the :root block at the top of base.css; these are the same properties ---- */
+:root[data-theme="light"]{
+color-scheme:light;
+--bg:#fbfcfd;--s1:#ffffff;--s2:#f4f6f9;--s3:#e6ebf2;--band:#f1f4f8;
+--ln:#10203a1a;--ln2:#10203a30;
+--tx:#14181f;--mu:#4c545f;--fa:#666e7a;
+--ac:#1f5fbf;--acr:31 95 191;--ach:#184d9d;--aci:#ffffff;
+--ag:#b04d29;--ok:#1b7542;--no:#bd3636;
+--navb:#fbfcfde8;--scrim:#1a243566;--shw:#1b2b4a40}
+/* ---- the theme toggle in the navigation bar: it shows the sun in dark and the moon in white ---- */
+.tgl{width:36px;height:36px;margin:0 -8px;border-radius:8px;display:grid;place-items:center;color:var(--mu)}.tgl:hover{color:var(--tx);background:var(--s2)}
+.tgl svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tgl .moon,:root[data-theme="light"] .tgl .sun{display:none}:root[data-theme="light"] .tgl .moon{display:block}
+@media (max-width:780px){.tgl{width:40px;height:44px}}
+@media (max-width:370px){.nav nav{gap:9px}.nav .btn.small{padding:0 10px}}

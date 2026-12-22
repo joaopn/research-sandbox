@@ -1,0 +1,9 @@
+/* ---- the drawn pages in both themes. Their colours are written light-dark(white, dark) and follow the color-scheme of the page’s theme ---- */
+:root{--sl:light-dark(#fafafa,#2f3542);--sl2:light-dark(#ececec,#3a4150);--slt:light-dark(#1f1f1f,#e0e0e0);--slm:light-dark(#555,#aab1bf)}
+/* the terminals keep their dark palette */
+.tbox,.byo{color-scheme:dark;--ag:#e58a69;--ac:#8ab4f8}.tbox{background:var(--sl);color:var(--slt)}
+/* the full name of OK, on hover and on keyboard focus */
+[data-tip]{position:relative;overflow:visible!important}[data-tip]:after{content:attr(data-tip);position:absolute;left:50%;top:calc(100% + 7px);transform:translateX(-50%);z-index:20;background:#000;color:#fff;border:1px solid #ffffff40;border-radius:6px;padding:3px 10px;font-size:12.5px;font-weight:400;line-height:1.5;white-space:nowrap;visibility:hidden;pointer-events:none}[data-tip]:hover:after,[data-tip]:focus-visible:after{visibility:visible}.dwin .stage>.strip{position:relative;z-index:3}.hero-tabs{position:relative;z-index:9}
+.dv>.box,.sx>.box,.tw{color:var(--slt)}.abx .ag2 .s{color:var(--slt)}
+.ht.us{background:none;border:0}
+@media (min-width:781px) and (max-width:1240px){.svtabs{min-width:0;overflow-x:auto;scrollbar-width:none}.svtabs>*{flex:none}}
