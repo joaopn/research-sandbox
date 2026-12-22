@@ -3080,12 +3080,16 @@ def _box_carried_agents() -> list[str]:
 # RS's search servers, in the installer's order — MIRROR of
 # rscore.HARNESS_SEARCH_SERVERS (search.MCP_SERVER_NAME, MCP_VPN_SERVER_NAME).
 HARNESS_SEARCH_SERVERS = ("search", "search-vpn")
+# Every server whose wiring the installer writes a rule for: those and Aldine
+# (aldine.MCP_SERVER_NAME) — MIRROR of rscore.HARNESS_RULE_SERVERS.
+ALDINE_SERVER = "aldine"
+HARNESS_RULE_SERVERS = (*HARNESS_SEARCH_SERVERS, ALDINE_SERVER)
 
 
-def _box_search_servers(name: str) -> list[str]:
-    """RS's search servers box `name` is wired to, from the wanted sets the
-    host staged for the sync tool (the same file the box's MCP servers come
-    from; read for its server names only). None staged: the project has no
+def _box_rule_servers(name: str) -> list[str]:
+    """RS's search servers and Aldine, where box `name` is wired to them, from
+    the wanted sets the host staged for the sync tool (the same file the box's
+    MCP servers come from; read for its server names only). None staged: the project has no
     wiring. An unreadable file is a warning and reads as none."""
     # MIRROR of rscore.MCP_SYNC_HOME_DIR and the file its staging writes.
     try:
@@ -3094,14 +3098,14 @@ def _box_search_servers(name: str) -> list[str]:
         return []
     except (OSError, ValueError, RecursionError):
         print(f"warning: the MCP wiring staged for box {name!r} could not be read; "
-              f"it runs without its search rule", file=sys.stderr)
+              f"it runs without its rules on the search service and Aldine", file=sys.stderr)
         return []
     boxes = wanted.get("boxes") if isinstance(wanted, dict) else None
     entry = boxes.get(name) if isinstance(boxes, dict) else None
     servers = entry.get("servers") if isinstance(entry, dict) else None
     if not isinstance(servers, dict):
         return []
-    return [n for n in HARNESS_SEARCH_SERVERS if n in servers]
+    return [n for n in HARNESS_RULE_SERVERS if n in servers]
 
 
 def _harness_installer_env(name: str, agent: str, model: str) -> list[str]:
@@ -3110,16 +3114,18 @@ def _harness_installer_env(name: str, agent: str, model: str) -> list[str]:
     model) in box `name`; its mode and pairs come from the box's own
     environment (set at `docker run` from its entry). Given here: the agents
     the box carries (the shared copy deploys the project's whole set); the
-    search servers it is wired to (its search rule), from the staged wiring,
-    which can change while the box runs (the host then runs the installer
-    again); and the box's Agent model, which can change while it runs too and
+    search servers and Aldine where it is wired to them (their rules), from the
+    staged wiring, which can change while the box runs (the host then runs the
+    installer again); and the box's Agent model, which can change while it runs too and
     so is never in the container's environment, where a difference re-runs the
     box (_harness_env_pairs). RS records no Agent model for a pi box."""
-    search = _box_search_servers(name)
+    servers = _box_rule_servers(name)
+    search = [n for n in HARNESS_SEARCH_SERVERS if n in servers]
     return ["-e", f"RS_HARNESS_AGENTS={' '.join(_box_carried_agents())}",
             "-e", f"RS_HARNESS_AGENT_MODEL={model if agent == 'claude' else ''}",
             "-e", "RS_HARNESS_PI_AGENT_MODEL=",
-            *(["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(search)}"] if search else [])]
+            *(["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(search)}"] if search else []),
+            *(["-e", "RS_HARNESS_ALDINE=1"] if ALDINE_SERVER in servers else [])]
 
 
 def _install_harness_now(name: str, cname: str, entry: dict) -> str:

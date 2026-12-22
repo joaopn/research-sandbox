@@ -37,6 +37,8 @@ A project gets an **Aldine** tab when Aldine is on and at least one of its consu
 
 There is one Aldine and one set of papers. Every operator tab and every wired agent sees every paper, whichever project it comes from. Wiring decides who reaches Aldine, not which papers it sees.
 
+The links Aldine's tools return do not open in a browser, so a wired agent is given a short rule, under Claude Code and pi alike: name the paper, say to open it in the Aldine tab, and pass on no link. Single-container projects and a research project's boxes and workers do not get it.
+
 ## Checking a paper's citations
 
 Some agents can check the citations of a paper in Aldine and leave review comments on it. The check exists for Claude Code and pi alike.
@@ -72,18 +74,18 @@ flowchart TD
   library["Zotero library, in a zotero box"] -->|"full text"| agent
 ```
 
-A bibliography pass runs first, with no agent: it looks every entry up in an open scholarly index and reports retracted works, entries that match no record, wrong years or venues, open copies and abstracts. The agent then hands each cited source to one `source-checker` helper. The helpers run in parallel, in the background; each reads its source and judges every sentence that cites it. In a zotero box the agent first looks each source up in the user's library and hands the library's full text to the helper.
+A bibliography pass runs first, with no agent: it looks every entry up in an open scholarly index and reports retracted works, entries that match no record, wrong years or venues, open copies and abstracts. In a project that blocks the agent's own web search the pass does not run, and the agent says in its report that the bibliography entries were not looked up. The agent then hands each cited source to one `source-checker` helper. The helpers run in parallel, in the background; each reads its source and judges every sentence that cites it. In a zotero box the agent first looks each source up in the user's library and hands the library's full text to the helper.
 
-The helper has a shell and a file reader, and no Aldine tools. How it reaches the web depends on whether the agent is connected to the [search service](Search.md), and on the project's tickbox **Block the agent's own web search**:
+The helper has a shell and a file reader, and no Aldine tools. How the check reaches the web depends on whether the agent is connected to the [search service](Search.md), and on the project's tickbox **Block the agent's own web search**:
 
-| | Helper under Claude Code | Helper under pi |
-|---|---|---|
-| Block off, not connected | Claude's own web search and page fetch | No web search: it reads sources through the open indexes and the addresses it knows, and looks for references in the indexes only |
-| Block off, connected | Claude's own web search and page fetch | The open indexes first, with the search service as its web search |
-| Block on, connected | The search service only | The search service only |
-| Block on, not connected | No web: it judges from the copies it already has and marks the rest as not checkable | No web: it judges from the copies it already has and marks the rest as not checkable |
+| | Bibliography pass | Helper under Claude Code | Helper under pi |
+|---|---|---|---|
+| Block off, not connected | Runs, on the open index | Claude's own web search and page fetch | No web search: it reads sources through the open indexes and the addresses it knows, and looks for references in the indexes only |
+| Block off, connected | Runs, on the open index | Claude's own web search and page fetch | The open indexes first, with the search service as its web search |
+| Block on, connected | Does not run | The search service only | The search service only |
+| Block on, not connected | Does not run | No web: it judges from the copies it already has and marks the rest as not checkable | No web: it judges from the copies it already has and marks the rest as not checkable |
 
-A zotero box has no such tickbox; its helper works as with the block off.
+A zotero box has no such tickbox; its check works as with the block off.
 
 The helper starts with its own instructions and its brief only, under Claude Code and pi alike: it does not receive RS's instructions, the user's rules or the project's instruction files. The project image and the box image carry the PDF text tool `pdftotext`, which also lets Claude Code's file reader read a PDF.
 

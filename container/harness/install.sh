@@ -43,7 +43,8 @@
 #       self-contained); with RS_HARNESS_BLOCK_WEB 1 its web tools are the
 #       four of each wired search server instead of Claude's own, and its text
 #       gains agents/source-checker-search.md; wired to neither, it has no web
-#       tools and gains agents/source-checker-search-none.md
+#       tools and gains agents/source-checker-search-none.md; the skill gains
+#       skill-paper-check/SKILL-search.md (no bibliography lookup) either way
 #     ~/.claude/skills/rs-<role>-rules/SKILL.md — a link, made for a lean role;
 #     ~/.claude/skills/rs-project-instructions/SKILL.md and
 #       rs-workspace-instructions/SKILL.md — links, made when a role can be lean
@@ -80,7 +81,8 @@
 #     agents/source-checker.md and skills/paper-check/{SKILL.md,bibpass.py}
 #     only when RS_HARNESS_PAPER_CHECK is 1 (the role names each wired search
 #     server beside pi's file reader and shell, with or without the web block;
-#     with RS_HARNESS_BLOCK_WEB 1 its text gains what Claude's does);
+#     with RS_HARNESS_BLOCK_WEB 1 its text and the skill's gain what Claude's
+#     do);
 #     skills/rs-plan/SKILL.md, skills/rs-work/SKILL.md (pi's skills take no
 #     model) and ~/.local/bin/pi-plan, ~/.local/bin/pi-work (they carry pi's
 #     model and thinking level of the role) only when RS_HARNESS_SUBAGENTS is 1
@@ -119,15 +121,16 @@
 #     the search service as the default route for a search: a heading and a
 #     line naming the wired servers, then rules/search-default.md. With a style
 #     other than none, the analyst's text (both agents) also ends with that
-#     style.
+#     style. And ~/.claude/rules/rs-aldine.md, for an agent wired to Aldine
+#     (RS_HARNESS_ALDINE 1): the links its tools return open for no one.
 #     Claude Code loads every ~/.claude/rules/*.md at session start; pi loads
 #     the same folder through RS's rules extension (rs-rules). Mode none removes
 #     rs-harness.md, the light test policy removes rs-tests.md, the style none
-#     rs-style.md and, without the web block, an agent wired to neither search
-#     server rs-search.md, each that one file, by name; beside them only the
-#     surveyor, a role file and rs-role, RS's own deny entries, hooks,
-#     handmade-block files and ask-user above and the subagents' model RS wrote
-#     are ever removed.
+#     rs-style.md, an agent not wired to Aldine rs-aldine.md and, without the
+#     web block, an agent wired to neither search server rs-search.md, each
+#     that one file, by name; beside them only the surveyor, a role file and
+#     rs-role, RS's own deny entries, hooks, handmade-block files and
+#     ask-user above and the subagents' model RS wrote are ever removed.
 #
 # Inputs (environment; each re-checked here against the charset the host
 # validated — a value that fails is dropped with a warning, never used):
@@ -213,6 +216,9 @@
 #                                     and without the block the general search
 #                                     rule; pi's source-checker names them
 #                                     either way
+#   RS_HARNESS_ALDINE                 1: this agent is wired to Aldine, the
+#                                     shared LaTeX editor (its rule); anything
+#                                     else: it is not
 #   RS_HARNESS_ANALYST_MCP            the MCP servers the project's own agents
 #                                     are wired to (space separated), which pi's
 #                                     analyst names (pi gives a child no MCP
@@ -355,7 +361,7 @@ checked() {
 # it is chosen, below.
 for f in rs-role.py handmade-hook.sh agents/doer.md agents/checker.md agents/analyst.md agents/surveyor.md skill/SKILL.md modes/LIST skill-test/SKILL.md policies/LIST \
         skill-style/SKILL.md styles/LIST \
-        skill-research/SKILL.md agents/source-checker.md skill-paper-check/SKILL.md skill-paper-check/bibpass.py \
+        skill-research/SKILL.md agents/source-checker.md skill-paper-check/SKILL.md skill-paper-check/SKILL-search.md skill-paper-check/bibpass.py \
         skill-roles/rs-plan.md skill-roles/rs-work.md skill-roles/shortcut.sh \
         agents/analyst-search.md agents/source-checker-search.md rules/search.md rules/search-default.md \
         agents/analyst-search-none.md agents/source-checker-search-none.md rules/search-only.md rules/search-none.md \
@@ -617,9 +623,13 @@ skill_style() {
     done
 }
 
-# skill_paper_check DIR — the paper-check skill with its bibliography pass.
+# skill_paper_check DIR — the paper-check skill with its bibliography pass; under
+# the web block the skill's text also says not to run that pass.
 skill_paper_check() {
-    put "$1/SKILL.md" < "$SRC/skill-paper-check/SKILL.md" || FAILED=1
+    {
+        cat "$SRC/skill-paper-check/SKILL.md"
+        [ "$BLOCK_WEB" != 1 ] || cat "$SRC/skill-paper-check/SKILL-search.md"
+    } | put "$1/SKILL.md" || FAILED=1
     put "$1/bibpass.py" < "$SRC/skill-paper-check/bibpass.py" || FAILED=1
 }
 
@@ -1211,6 +1221,17 @@ if [ "$HAS_CLAUDE" = 1 ] || [ "$HAS_PI" = 1 ]; then
     elif [ -e "$SEARCH_RULE" ] && ! rm -f "$SEARCH_RULE"; then
         warn "could not remove $SEARCH_RULE"
         FAILED=1
+    fi
+    # Aldine's links: Aldine knows only its address on RS's own network, so no
+    # link its tools return opens in a browser. An agent not wired to it: that
+    # one file is removed, by name.
+    ALDINE_RULE="$HOME/.claude/rules/rs-aldine.md"
+    if [ "${RS_HARNESS_ALDINE:-}" = 1 ]; then
+        printf '%s\n' '# Aldine: name the paper, pass on no link (set by RS for this project)' '' \
+            "This container is wired to Aldine, the user's LaTeX editor. The links its tools return (\`http://rs-aldine:3000/…\`) open neither for the user nor from here. Name the paper and tell the user to open it in the Aldine tab; pass on no link." \
+            | put "$ALDINE_RULE" || FAILED=1
+    else
+        remove "$ALDINE_RULE"
     fi
 fi
 

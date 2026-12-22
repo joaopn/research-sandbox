@@ -6817,7 +6817,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
 
     # The MCP servers asked for, after every step that writes the agents' files
     # or runs the kit's installer: wiring runs the installer again, so that its
-    # search rule and web block name these servers.
+    # rules and web block follow these servers.
     if req.mcp_servers:
         progress.step("mcp-servers", "connecting the agent to its MCP servers")
         _report_warnings(_wire_new_project(project, req.mcp_servers), progress)
@@ -12992,6 +12992,9 @@ HARNESS_FILES = ("install.sh", "rs-role.py",
                  "agents/analyst.md", "agents/surveyor.md",
                  "agents/source-checker.md", "skill-paper-check/SKILL.md",
                  "skill-paper-check/bibpass.py",
+                 # What the paper check's skill gains in a project that blocks
+                 # its agents' own web: no bibliography lookup.
+                 "skill-paper-check/SKILL-search.md",
                  # A researcher project's session roles: the text of
                  # the rs-plan and rs-work skills (the installer writes their
                  # frontmatter, with the role's model) and the body of their
@@ -13643,8 +13646,9 @@ def _harness_wired_servers(container: str,
     """The MCP servers one consumer of a project is wired to (the project's own
     agents by default, or one of its boxes under its consumer key), from the
     wiring table (the gateway's truth): for pi's analyst to name, and for the
-    installer's search rule. `container` is the project container. [] for a
-    table that cannot be read or a container that is not a project's."""
+    installer's rules on the search service and Aldine. `container` is the
+    project container. [] for a table that cannot be read or a container that
+    is not a project's."""
     if not container.startswith(CONTAINER_PREFIX):
         return []
     try:
@@ -13661,15 +13665,19 @@ def _harness_wired_servers(container: str,
 # RS's search servers, in the order the installer's general search rule names
 # them (its MIRROR is the installer's check of RS_HARNESS_SEARCH_SERVERS).
 HARNESS_SEARCH_SERVERS = (search.MCP_SERVER_NAME, search.MCP_VPN_SERVER_NAME)
+# Every server whose wiring the installer writes a rule for: those and Aldine.
+HARNESS_RULE_SERVERS = (*HARNESS_SEARCH_SERVERS, aldine.MCP_SERVER_NAME)
 
 
-def _harness_search_env(servers: "Sequence[str]") -> list[str]:
-    """`-e` arg naming RS's search servers among `servers` (what the agent is
-    wired to), for the installer's search rules and the web block's tools;
-    none when it is wired to neither. Every installer run passes it: without
-    the web block, a run without it removes the rule."""
+def _harness_servers_env(servers: "Sequence[str]") -> list[str]:
+    """`-e` args for what the agent is wired to (`servers`): RS's search servers
+    among them, for the installer's search rules and the web block's tools, and
+    whether Aldine is, for its rule; none for what it is not wired to. Every
+    installer run passes them: a run without Aldine's removes its rule, and,
+    without the web block, one without the search servers' the search rule."""
     names = [n for n in HARNESS_SEARCH_SERVERS if n in servers]
-    return ["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(names)}"] if names else []
+    return [*(["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(names)}"] if names else []),
+            *(["-e", "RS_HARNESS_ALDINE=1"] if aldine.MCP_SERVER_NAME in servers else [])]
 
 
 def _harness_helper_pairs(marker: dict) -> dict[str, str]:
@@ -13776,7 +13784,7 @@ def _harness_installer_env(container: str, local: "Sequence[str]",
             *_harness_agent_models_env(marker),
             *_harness_subagents_env(marker, servers),
             *_harness_limits_env(marker, servers),
-            *_harness_search_env(servers),
+            *_harness_servers_env(servers),
             *_harness_paper_check_env(marker),
             *_harness_ask_user_env(marker)]
 
@@ -13788,8 +13796,8 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
     with the project's working mode, Agent and doer/checker models, helper
     roles, paper check and pi's question picker from its marker
     (`workspace_path`; none ⇒ mode none, no models, no helper roles, no paper
-    check, no picker, no blocks), its two blocks, and the search servers its
-    own agents are wired to (the search rule).
+    check, no picker, no blocks), its two blocks, and the search servers and
+    Aldine where its own agents are wired to them (their rules).
     A record whose blocks RS cannot read leaves the container as it is. What it
     ran with is kept in the container for the next Start (APPLIED_KIT). Returns
     the operator-facing warnings; never raises (a timeout is the warning)."""
@@ -14027,8 +14035,8 @@ def _box_harness_cmd(supervisor: str, box: str, agents: "Sequence[str]") -> list
     """The host's run of the working-mode installer inside a running box
     (`box` is its container name, rs-box-<name>), as the box user: the box's
     mode and pairs come from its own container environment, the agent set it
-    carries and the search servers it is wired to (the box's consumer in the
-    wiring table) are given here. The box's Agent model, on its
+    carries and the search servers and Aldine it is wired to (the box's consumer
+    in the wiring table) are given here. The box's Agent model, on its
     entry, is not known here and not given: without a Doer model the installer
     then leaves the subagents' model as the box's last run or start wrote it.
     Nothing where the shared copy has no
@@ -14037,7 +14045,7 @@ def _box_harness_cmd(supervisor: str, box: str, agents: "Sequence[str]") -> list
     servers = (_harness_wired_servers(supervisor, mcp_servers.consumer_key(box[len(prefix):]))
                if box.startswith(prefix) else [])
     return ["docker", "exec", supervisor, "docker", "exec", "-u", "1000",
-            "-e", f"HOME={_BOX_HOME}", *_harness_env(agents), *_harness_search_env(servers),
+            "-e", f"HOME={_BOX_HOME}", *_harness_env(agents), *_harness_servers_env(servers),
             box, "sh", "-c", f"[ ! -f {HARNESS_INSTALLER} ] || sh {HARNESS_INSTALLER}"]
 
 
@@ -26770,8 +26778,8 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
     the list at exactly that address, and otherwise change nothing — an
     absent one included — instead of refusing. A running project whose own
     agent it unwired has the kit's installer run again at once, as a wiring
-    change does (_mcp_restage_unwired): the search rule follows the search
-    service's wiring without a start. A running project whose boxes it
+    change does (_mcp_restage_unwired): the rules on the search service and
+    Aldine follow the wiring without a start. A running project whose boxes it
     unwired has its wanted sets staged again (_mcp_restage_boxes), the file a
     box reads when it starts, so the box drops the server at its next start;
     a running box is left as it is until then. A running project whose
@@ -26878,8 +26886,8 @@ def _mcp_restage_unwired(projects: "set[str]", deadline: float | None) -> None:
     """A removal took servers from these projects' own agents: in each one
     that is RUNNING, run the kit's installer again (_mcp_restage_helpers, a
     no-op for a project it does not run in), as a wiring change does, so the
-    search rule, and what a project that blocks its agents' own web names,
-    follow the search service's wiring at once.
+    rules on the search service and Aldine, and what a project that blocks its
+    agents' own web names, follow the wiring at once.
     A stopped project gets it at its next start. Never raises: the removal is
     already done, and one project's failure is a warning naming it."""
     for project in sorted(projects):
@@ -28814,12 +28822,12 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
                 req.project, {"subnet": subnet, "consumers": {}})
             row["subnet"] = subnet
             consumer = row["consumers"].get(key)
-            # Whether this change touches RS's search servers (a box's search
-            # rule follows them; a consumer that did not exist had none).
-            search_before = {n for n in (consumer or {}).get("servers") or []
-                             if n in HARNESS_SEARCH_SERVERS}
-            search_changed = search_before != {n for n in req.servers
-                                               if n in HARNESS_SEARCH_SERVERS}
+            # Whether this change touches RS's search servers or Aldine (a box's
+            # rules follow them; a consumer that did not exist had none).
+            rules_before = {n for n in (consumer or {}).get("servers") or []
+                            if n in HARNESS_RULE_SERVERS}
+            rules_changed = rules_before != {n for n in req.servers
+                                             if n in HARNESS_RULE_SERVERS}
             # Whether the workers' servers change (the project's wrangler has them).
             workers_changed = req.workers and set(
                 (consumer or {}).get("servers") or []) != set(req.servers)
@@ -28870,7 +28878,7 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
             pass
     if running and req.box is None:
         _mcp_restage_helpers(req.project, container, deadline)
-    elif running and search_changed:
+    elif running and rules_changed:
         _mcp_restage_box_harness(req.project, container, req.box, deadline)
     return {"wiring": mcp_wiring(req.project), "consumer": key, "applied": applied}
 
@@ -28980,10 +28988,10 @@ def _mcp_restage_helpers(project: str, container: str, deadline: float | None) -
     """The project's own agents' servers changed: in a project the kit's
     installer runs in (Docker-in-Docker, not research), run it again so that
     the search rule follows the wiring of the search service (wired to
-    `search` and/or `search-vpn`: the general rule; to neither: none), and,
-    where the record gives the project the helper roles, pi's analyst names
-    the servers it has now (Claude's inherits them). In a project that blocks
-    its agents' own web, the block stays and its texts and tools name the
+    `search` and/or `search-vpn`: the general rule; to neither: none) and
+    Aldine's rule that of Aldine, and, where the record gives the project the
+    helper roles, pi's analyst names the servers it has now (Claude's inherits
+    them). In a project that blocks its agents' own web, the block stays and its texts and tools name the
     search servers wired now. Nothing for any other project.
     Its warnings are printed, never raised: the wiring is already applied."""
     labels = _container_layout_labels(container)
@@ -29005,13 +29013,13 @@ def _mcp_restage_helpers(project: str, container: str, deadline: float | None) -
 
 def _mcp_restage_box_harness(project: str, container: str, box: str,
                              deadline: float | None) -> None:
-    """One box's RS search servers changed and the project's sync tool rewrote
-    its agents' server lists in place: run the kit's installer in that box
-    again, as the host's box refresh does (_box_harness_cmd), so that its
-    search rule follows the wiring at the same moment. A box that is not
-    running (or does not exist) is left alone: it computes its rule at its
+    """One box's RS search servers or Aldine changed and the project's sync
+    tool rewrote its agents' server lists in place: run the kit's installer in
+    that box again, as the host's box refresh does (_box_harness_cmd), so that its
+    rules follow the wiring at the same moment. A box that is not
+    running (or does not exist) is left alone: it computes its rules at its
     next start from the staged wiring. A running box still booting gets the
-    rule its own start computed; it is told so. Nothing where the box carries
+    rules its own start computed; it is told so. Nothing where the box carries
     no agent or the project has no installer. Its warnings are printed, never
     raised: the wiring is already applied."""
     staged = _read_dind_agent_sets(workspace_path_for(project, load_config()))[0]
@@ -29032,8 +29040,9 @@ def _mcp_restage_box_harness(project: str, container: str, box: str,
         booted = run(["docker", "exec", container, "docker", "exec", box_c, "test", "-e",
                       f"{_BOX_HOME}/.rs-role"], capture_output=True, timeout=left)
         if booted.returncode != 0:
-            _report_warnings([f"box {box} is still starting: its search rule follows "
-                              "this wiring at the box's next start"])
+            _report_warnings([f"box {box} is still starting: its agent's rules on the "
+                              "search service and Aldine follow this wiring at the box's "
+                              "next start"])
             return
         left = None if deadline is None else deadline - time.monotonic()
         if left is not None and left <= 0:
