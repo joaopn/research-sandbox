@@ -9,9 +9,10 @@ Beside the list, the second reading of a referee's objection runs as a check doe
 
 Each check runs as a process that leads a session and process group of its own, started through `WRAPPER`, in the
 workspace's top folder, with the service's environment minus the variables that name a session plus the marker
-`CHECK_MARKER`. Its folder, `checks/<the check's id>/` under the data folder, holds what it was given (`TASK_FILE`,
-`FINDING_FILE`, the figures' files, the other files attached to the finding whose bytes the record holds, the files of
-the sources it rests on), its output (`OUT_FILE`, `ERR_FILE`) and, once it ended, its exit status (`EXIT_FILE`). The
+`CHECK_MARKER`. Its folder, `checks/<the check's id>/` under the data folder, holds its output (`OUT_FILE`,
+`ERR_FILE`), once it ended its exit status (`EXIT_FILE`), and in a folder of its own, `GIVEN_DIR`, what it was given
+(`TASK_FILE`, `FINDING_FILE`, the figures' files, the other files attached to the finding whose bytes the record holds,
+the files of the sources it rests on): its task names that folder only, so that no reader is given its own log. The
 service (service.py) starts, waits for, ends and records the checks; this file knows no store.
 
 `mark` is the one rule that turns a finding's checks, its amendments and the referee's checks the user kept it over
@@ -29,6 +30,7 @@ from pathlib import Path
 # ------------------------------------------------------------------ a check's run and its folder
 
 CHECKS_DIR = 'checks'                   # under the data folder: one folder per check, named by the check's id
+GIVEN_DIR = 'given'                     # inside a check's folder: what the check is given, its task text among it
 TASK_FILE = 'referee.md'                # the task text, its {folder} filled in (an entry with a task)
 FINDING_FILE = 'finding.md'             # the finding as recorded when it was raised
 FIGURE_STEM = 'figure'                  # a figure's file: this name (one figure) or this name, -1, -2, ...
@@ -311,12 +313,12 @@ def first_finding(findings):
 
 
 def _reading_argv(job, task, system):
-    """The command line of a reading run that is given the task file `task` of its folder and the system prompt
+    """The command line of a reading run that is given the task file `task` of its GIVEN_DIR and the system prompt
     `system`, under the job's runtime with the referee's model, or NoResult: no runtime to run it under, no model
     recorded."""
     if job['runtime'] not in ('claude', 'pi'):
         raise NoResult("no session's runtime to run it under (the user recorded the finding and raised it)")
-    prompt = REFEREE_PROMPT % (Path(job['folder']) / task)
+    prompt = REFEREE_PROMPT % (Path(job['folder']) / GIVEN_DIR / task)
     return referee_argv(job['runtime'], prompt, referee_model(job['record'], job['runtime']), system=system), False
 
 
@@ -386,7 +388,7 @@ def rerun_reason(outcome, body, status, second=''):
 # Every objection of the referee to a major finding gets a second reading: another run that only reads, started as the
 # referee's is (its command line, its model, the runtime of the session that raised the finding), with another task
 # (SECOND_TASK): it checks the referee's findings where they point, looks for what the referee missed, and for an
-# overreaches verdict checks the narrower claim. Its folder holds what the referee was given (FINDING_FILE, the
+# overreaches verdict checks the narrower claim. Its GIVEN_DIR holds what the referee was given (FINDING_FILE, the
 # figures', the attached and the sources' files) and the referee's whole answer (OBJECTION_FILE). It is not an entry of
 # `CHECKS`: a raise does not start it, the referee's objection does (service.py, `Checker`), and it never counts for a
 # finding's mark by itself; the mark's line of reason says what it is or concluded. A confirmed narrower claim is
@@ -398,24 +400,24 @@ SECOND_RUNNER = 'second reader'             # the worker kind of its run
 SECOND_NAME = 'the second reader'           # its run's worker row's name
 SECOND_WORDS = "a second reader's run that reads a referee's objection to a raised finding against the files"
 SECOND_TASK = 'second-reader.md'            # the task text of this folder, its {folder} filled in, under this name
-OBJECTION_FILE = 'objection.md'             # the referee's whole answer, in the second reading's folder
+OBJECTION_FILE = 'objection.md'             # the referee's whole answer, in the second reading's GIVEN_DIR
 SECOND_SYSTEM = ("You are an independent second reader of a referee's objection to a research finding. Use only the "
                  'file-reading tools you are given, and answer in plain text.')
 REVIEWS = ('agrees', 'reworded', 'disagrees')
 REVIEW_RE = re.compile(r'\AREVIEW: (%s)\Z' % '|'.join(REVIEWS))
 CLAIM_MARK = 'Claim:'
 READING_MARK = 'Reading:'
-# A figure's, an attached file's or a source's file in a check's folder (FIGURE_STEM, ATTACHED_STEM, SOURCE_STEM):
-# what the second reader is given of the referee's folder beside FINDING_FILE.
+# A figure's, an attached file's or a source's file in a check's GIVEN_DIR (FIGURE_STEM, ATTACHED_STEM, SOURCE_STEM):
+# what the second reader is given of the referee's beside FINDING_FILE.
 GIVEN_FILE = re.compile(r'\A(?:%s)(?:-[0-9]+)?(?:\.[^/]*)?\Z'
                         % '|'.join(re.escape(x) for x in (FIGURE_STEM, ATTACHED_STEM, SOURCE_STEM)))
 
 
 def referee_given(folder):
-    """What the referee was given, as its folder holds it, for the second reader: [(name, bytes)], the finding's file
-    first, then the figures', the attached and the sources' files by name; or NoResult when the folder cannot be
-    read."""
-    folder = Path(folder)
+    """What the referee whose check's folder is `folder` was given, as its GIVEN_DIR holds it, for the second reader:
+    [(name, bytes)], the finding's file first, then the figures', the attached and the sources' files by name; or
+    NoResult when that folder cannot be read."""
+    folder = Path(folder) / GIVEN_DIR
     try:
         names = sorted(n for n in os.listdir(folder) if GIVEN_FILE.match(n))
         return [(n, (folder / n).read_bytes()) for n in [FINDING_FILE] + names]

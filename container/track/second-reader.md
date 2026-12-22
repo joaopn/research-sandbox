@@ -20,6 +20,8 @@ The folder `{folder}` holds what you are given:
 Then read, in the project's files, what the finding, its re-run command and
 the referee's findings point at. Your working folder is the project's top
 folder; paths are read from there unless they are absolute.
+`/workspace/.rs/track`, which holds that folder, is not part of the
+project's files: read nothing else in it.
 
 Use only the reading tools you are given. Do not run any code, and do not
 write or change any file. If something you would need is not there, say so

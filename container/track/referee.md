@@ -20,6 +20,8 @@ Then read, in the project's files, what the finding and its re-run command
 name: the scripts, notebooks, data and outputs they point at, and what those
 in turn read. Your working folder is the project's top folder; paths in the
 finding and in its command are read from there unless they are absolute.
+`/workspace/.rs/track`, which holds that folder, is not part of the
+project's files: read nothing else in it.
 
 Use only the reading tools you are given. Do not run any code, and do not
 write or change any file. If something you would need is not there, say so

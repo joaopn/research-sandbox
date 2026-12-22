@@ -743,6 +743,22 @@ def _name(a, text):
     return a.get('name') or text.split('\n')[0]
 
 
+# The types of the pieces `_name` names: recorded without a name, one is named by its main text's first line.
+NAMED_BY_TEXT = ('finding', 'question', 'note', 'reference', 'decision')
+
+
+def rename_with_text(s, actor_id, p, text, *, verb, note):
+    """After the main text of the piece `p` (as it was before) became `text`: when its name was the first line of the
+    earlier text, its name becomes the first line of the new one, so that its title does not go on stating the text
+    that was changed, on every page and in every line that names the piece. A name that was given stays."""
+    if p['type'] not in NAMED_BY_TEXT:
+        return
+    before = p['data'].get(s.type_row(p['type'])['main']) or ''
+    name = text.split('\n')[0]
+    if p['name'] == before.split('\n')[0] and name not in ('', p['name']):
+        s.edit(actor_id, p['id'], 'name', name, verb=verb, note=note)
+
+
 def _piece(ctx, handle, want=None, verb=None):
     p = ctx.store.piece(ctx.store.resolve(handle))
     if want and p['type'] != want:
@@ -1065,7 +1081,7 @@ def source_files(store, finding_id):
 
 
 def finding_text(store, p, figure_names, source_names=None, attached_names=None):
-    """The finding as recorded, as its checks are given it (FINDING_FILE in each check's folder). `figure_names`: the
+    """The finding as recorded, as its checks are given it (FINDING_FILE in each check's GIVEN_DIR). `figure_names`: the
     files of its figures in that folder; `source_names`: {a source's id: the file of that source in that folder};
     `attached_names`: {the id of a file joined to it that is no figure: its file in that folder}. A line of their own
     names the files joined to it that are no figures, each with its file in that folder, or with its path when it has
@@ -1415,6 +1431,8 @@ def v_amend(ctx, a):
             raise Refused('amend does not change the field %r of a %s%s. amend changes: %s.'
                           % (field, p['type'], ' (%s)' % own if own else '', ', '.join(amendable)))
         n = s.edit(ctx.me, p['id'], field, a['text'], verb=AMENDED, note=reason)
+        if field == main:
+            rename_with_text(s, ctx.me, p, a['text'], verb=AMENDED, note=reason)
         if p['type'] == 'finding' and field == main:
             append_report_lines(ctx, p['id'], 'had its statement amended')
         if p['type'] == 'check':
@@ -1813,6 +1831,9 @@ def v_restore(ctx, a):
             targets = dict({'page_problems': then}, **targets)
     for field, value in targets.items():
         last = s.edit(ctx.me, p['id'], field, value, verb=RESTORED, note='back to version %d' % n)
+    main = s.type_row(p['type'])['main']
+    if version['verb'] != 'recorded' and main in targets:       # back to `recorded`, the name is put back as it was
+        rename_with_text(s, ctx.me, p, targets[main], verb=RESTORED, note='back to version %d' % n)
     if p['type'] == 'finding' and s.type_row('finding')['main'] in targets:
         append_report_lines(ctx, p['id'], 'had its statement restored')
     if p['type'] == 'finding' and targets.get('question', p['question_id']) != p['question_id']:
@@ -3662,8 +3683,9 @@ class Checker:
         if not self._write(lambda: self.store.piece(job['check'])['state'] == checks.RUNNING):
             return
         entry, folder = checks.ENTRIES[job['kind']], Path(job['folder'])
+        given_folder = folder / checks.GIVEN_DIR    # apart from the run's output, which its task never names
         if job['kind'] == checks.SECOND_KIND:
-            # What the referee was given, as its folder holds it, and the referee's whole answer.
+            # What the referee was given, as its own folder holds it, and the referee's whole answer.
             try:
                 given = checks.referee_given(job['objected'])
             except checks.NoResult as e:
@@ -3674,16 +3696,17 @@ class Checker:
         try:
             self.folder.mkdir(exist_ok=True)
             folder.mkdir()
+            given_folder.mkdir()
             for name, content in given:
-                self._new_file(folder / name, content)
+                self._new_file(given_folder / name, content)
             if entry.task:
-                task = Path(__file__).with_name(entry.task).read_text().replace('{folder}', str(folder))
-                self._new_file(folder / entry.task, task.encode())
+                task = Path(__file__).with_name(entry.task).read_text().replace('{folder}', str(given_folder))
+                self._new_file(given_folder / entry.task, task.encode())
             for digest, name in job.get('files', ()):     # the figures, the attached files, the sources' files
                 found = self._write(lambda: self.store.figure(digest))
                 if found is not None:
                     packing, content, _media = found
-                    self._new_file(folder / name, zlib.decompress(content) if packing == 'zlib' else content)
+                    self._new_file(given_folder / name, zlib.decompress(content) if packing == 'zlib' else content)
         except OSError as e:
             return self._record(job, checks.NoResult('its folder %s could not be written (%s)' % (folder, e.strerror)))
         try:
@@ -3832,10 +3855,7 @@ class Checker:
         starts them once the transaction is kept."""
         s = self.store
         s.edit(actor_id, p['id'], 'statement', claim, verb=AMENDED, note=note)
-        if p['name'] == p['data'].get('statement', '').split('\n')[0]:
-            # A finding recorded without a name is named by its statement: its name would go on stating the text that
-            # was replaced, on every page and in every line that names the finding. A name that was given stays.
-            s.edit(actor_id, p['id'], 'name', claim.split('\n')[0], verb=AMENDED, note=note)
+        rename_with_text(s, actor_id, p, claim, verb=AMENDED, note=note)
         report_lines(s, actor_id, p['id'], 'had its statement amended')
         return self.record_checks(launcher_id, launcher_id, p['id'], runtime, replaced=True)
 

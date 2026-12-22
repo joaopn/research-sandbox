@@ -168,7 +168,10 @@ session started by a role shortcut (RS_SESSION_ROLE, "plan" or
 A hold whose recorded agent process (pid and start time) is this
 session's own, under an earlier session id (Claude Code's /clear, pi's
 /new), is this session's: its start takes it again under the new id, and
-`take` and `plan` treat it as this session's. A plain `open` of a session
+`take` and `plan` treat it as this session's. A hold recorded under this
+session's own id whose agent process has ended (the session was resumed in
+a new one) is recorded under the new process at its start (`open --hook`),
+unless another session took it meanwhile. A plain `open` of a session
 that holds nothing lists the packages the same way and takes nothing;
 `open` of a session that holds something names its role (the planning
 session: the skill to invoke again when its text is not in context, after
@@ -1540,8 +1543,8 @@ def binding(sid: str) -> "tuple[tuple[str, str | None] | None, str | None]":
         if h is not None and h["session"] == sid:
             return ("top", None), None
         return None, ("this session planned, but "
-                      + (f"session {h['session']} took the project's top after this session's "
-                         "agent ended" if h else "it gave the project's top back")
+                      + (f"session {h['session']} has taken the project's top since" if h
+                         else "it gave the project's top back")
                       + "; take it again with rs-memory plan")
     name = holds[HOLDS_PACKAGE]
     try:
@@ -1551,8 +1554,7 @@ def binding(sid: str) -> "tuple[tuple[str, str | None] | None, str | None]":
     if h is not None and h["session"] == sid:
         return ("package", name), None
     return None, (f"this session held package {name}, but "
-                  + (f"session {h['session']} took it after this session's agent ended"
-                     if h else "it was given back")
+                  + (f"session {h['session']} has taken it since" if h else "it was given back")
                   + "; take a package again (rs-memory take <package>)")
 
 
@@ -4802,9 +4804,39 @@ def hook_output(agent: "str | None", line: "str | None", text: str) -> str:
     return text
 
 
+def hold_again(src: "tuple[str, str]") -> None:
+    """At a session's start: what this session holds, recorded under its agent's
+    process now, when the recorded one has ended (the session was resumed in a
+    new process); otherwise it reads as free and another session takes it. A
+    hold another session took meanwhile is lost, as binding() says."""
+    sid, held = src[1], SESSION["binding"]
+
+    def ended(h: "dict | None") -> bool:
+        return h is not None and h["session"] == sid and not holder_alive(h)
+
+    top = held[0] == "top"
+    if not ended(read_planning() if top else read_status(held[1])["holder"]):
+        return
+    holder = holder_record(src)
+    with Lock():                        # the memory in use: the package's, or the top
+        if top:
+            if ended(read_planning()):
+                write_planning(holder)
+        else:
+            st = read_status(held[1])
+            if ended(st["holder"]):
+                st["holder"], st["changed"] = holder, now()
+                write_status(held[1], st)
+        SESSION["binding"], SESSION["lost"] = binding(sid)
+    if SESSION["binding"] is None:
+        _CURRENT["dir"] = None          # it holds nothing now: it reads the top
+
+
 def cmd_open(a) -> None:
     if a.hook and under_guard():
         return
+    if a.hook and SESSION["binding"] is not None:
+        hold_again(session_source())
     # With the planner on, a session that holds nothing is a work session
     # without a package: its start takes the only free one, or lists them;
     # a plain open lists them. Its memory is not chosen before a take, so
