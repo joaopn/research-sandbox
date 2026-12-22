@@ -8002,19 +8002,18 @@ ROUTER_NETWORK = "rs-sandbox"
 # Local extension-image registry (STAGE_FEATURE_STAGING C1). The in-container
 # listen port is FIXED at 5000 — it is baked into the inner daemon's
 # insecure-registries entry (agent/Dockerfile.substrate-base) AND into
-# extension.EXT_REGISTRY ("rs-registry:5000"), the pull locator. ONLY the HOST
-# loopback publish port is configurable (REGISTRY_HOST_PORT in versions.env), used
-# for the host push (loopback = insecure-by-default, no host daemon.json change).
+# extension.EXT_REGISTRY ("rs-registry:5000"), the pull locator. The HOST
+# loopback port of the push is a free one Docker picks at each start, read back
+# with _push_port (loopback = insecure-by-default, no host daemon.json change).
 REGISTRY_CONTAINER = "rs-registry"
 REGISTRY_INNER_PORT = "5000"
 DEFAULT_REGISTRY_VERSION = "2.8.3"
-DEFAULT_REGISTRY_HOST_PORT = "5000"
 REGISTRY_CACHE_DIR = Path.home() / ".research-sandbox" / "registry"
 # Two registry instances over the one storage directory (B155): `rs-registry`
 # is READ-ONLY — the instance every project's inner daemon pulls from, on
 # rs-sandbox and every project network, publishing nothing — and
 # `rs-registry-push` is the writable one the host pushes through, on rs-sandbox
-# only, published on the loopback port. A project, or anything inside it, can
+# only, published on a loopback port. A project, or anything inside it, can
 # therefore never write a box image the fleet pulls. The role label tells an
 # instance from the single writable registry older versions ran (converted at
 # the next `research start` or box delivery).
@@ -9102,19 +9101,15 @@ def _recorded_container_ports() -> dict[str, int]:
 
 
 def _reserved_host_ports() -> set[int]:
-    """Host ports the product itself publishes (versions.env: the dev-lane
-    gitea, the box registry) — never handed to a project even when that
-    service is not running at create time, or a later `dev gitea-enable` would
-    find its port owned by a project."""
-    v = load_versions()
-    out: set[int] = set()
-    for key, default in (("GITEA_HOST_PORT", gitea.DEFAULT_GITEA_HOST_PORT),
-                         ("REGISTRY_HOST_PORT", DEFAULT_REGISTRY_HOST_PORT)):
-        try:
-            out.add(int(v.get(key) or default))
-        except ValueError:
-            continue
-    return out
+    """The fixed host port the product itself publishes (versions.env: the
+    dev-lane gitea) — never handed to a project even when that service is not
+    running at create time, or a later `dev gitea-enable` would find its port
+    owned by a project."""
+    try:
+        return {int(load_versions().get("GITEA_HOST_PORT")
+                    or gitea.DEFAULT_GITEA_HOST_PORT)}
+    except ValueError:
+        return set()
 
 
 def allocate_ssh_port(cfg: "Config", explicit: int | None = None, *,
@@ -14488,8 +14483,8 @@ def _set_version_pin(key: str, value: str) -> None:
 
 # Pins the webui's "Use repo version" button (the `pin_reset` verb) never resets,
 # even when versions.local.env overrides them:
-#   - host-port keys (REGISTRY_HOST_PORT, GITEA_HOST_PORT) live in the same files
-#     but are host configuration, not versions. A local value is the operator's
+#   - host-port keys (GITEA_HOST_PORT) live in the same files but are host
+#     configuration, not versions. A local value is the operator's
 #     answer to a port collision on their machine, so putting the repo value back
 #     would recreate the collision at the next start. Host-shaped settings stay
 #     off the browser surface. The match is by SUFFIX on purpose: a future
@@ -18041,19 +18036,11 @@ class RegistryUnavailable(Exception):
         self.reason = reason
 
 
-def _registry_port_held(host_port: str) -> RegistryUnavailable:
-    return RegistryUnavailable(f"the box image registry's port {host_port} on this "
-                               f"computer is held by another program")
-
-
-def _run_registry_instance(name: str, role: str, image: str, host_port: str) -> bool:
+def _run_registry_instance(name: str, role: str, image: str) -> bool:
     """`docker run` one registry instance over the shared storage directory;
     True when this call created it. The read-only role gets the maintenance
-    switch and no published port; the push role gets the loopback publish and
-    no switch. A held loopback port is classified FIRST: docker leaves a
-    `created` container behind such a failure (measured), which a later
-    `docker start` would bring up WITHOUT the port — so that leftover is
-    removed by name and the cause is named. A run that fails because a sibling
+    switch and no published port; the push role gets a loopback publish on
+    a free port Docker picks, and no switch. A run that fails because a sibling
     caller created the same name meanwhile is accepted only when that
     container is RUNNING."""
     args = ["docker", "run", "-d", "--name", name,
@@ -18065,36 +18052,34 @@ def _run_registry_instance(name: str, role: str, image: str, host_port: str) -> 
         # It sits on every project's network (the push instance never does).
         args += ["-e", REGISTRY_READONLY_ENV, *NO_FORWARDING_RUN_ARGS]
     else:
-        args += ["-p", f"127.0.0.1:{host_port}:{REGISTRY_INNER_PORT}"]
+        args += ["-p", f"127.0.0.1::{REGISTRY_INNER_PORT}"]
     r = run(args + [image], capture_output=True)
     if r.returncode == 0:
         return True
-    err = (r.stderr or r.stdout or "").strip()
-    if "already allocated" in err or "address already in use" in err:
-        if _registry_instance_status(name) == "created":
-            run(["docker", "rm", name], capture_output=True)
-        raise _registry_port_held(host_port)
     if _registry_instance_status(name) == "running":
         # a concurrent caller won the creation race; its container serves
         return False
     raise RegistryUnavailable(f"the box image registry ({name}) could not be started")
 
 
-def _push_port_bound() -> bool:
-    r = run(["docker", "port", REGISTRY_PUSH_CONTAINER], capture_output=True)
-    return r.returncode == 0 and bool(r.stdout.strip())
+def _push_port() -> str:
+    """The loopback port the push instance is published on now ("" when it
+    has none). Docker picks another at each start, so it is read, never kept."""
+    r = run(["docker", "port", REGISTRY_PUSH_CONTAINER, REGISTRY_INNER_PORT],
+            capture_output=True)
+    return r.stdout.strip().rpartition(":")[2] if r.returncode == 0 else ""
 
 
-def _check_push_port(host_port: str) -> None:
-    """Raise RegistryUnavailable naming the cause when the push instance runs without its loopback
-    port (a `docker start` of a container whose port was taken meanwhile
-    succeeds port-less — measured); the backstop after every arm. An instance
+def _check_push_port() -> None:
+    """Raise RegistryUnavailable naming the cause when the push instance runs
+    without its loopback port; the backstop after every arm. An instance
     that is not running at all (crashed at boot) is a different failure."""
     if not container_running(REGISTRY_PUSH_CONTAINER):
         raise RegistryUnavailable(f"the box image registry ({REGISTRY_PUSH_CONTAINER}) "
                                   f"stopped right after its start")
-    if not _push_port_bound():
-        raise _registry_port_held(host_port)
+    if not _push_port():
+        raise RegistryUnavailable(f"the box image registry ({REGISTRY_PUSH_CONTAINER}) "
+                                  f"runs without a port on this computer")
 
 
 def _attach_registry_to_all_projects() -> None:
@@ -18111,10 +18096,8 @@ def _attach_registry_to_all_projects() -> None:
                 capture_output=True)
 
 
-def _registry_image_and_port() -> tuple[str, str]:
-    pins = load_versions()
-    return ("registry:" + pins.get("REGISTRY_VERSION", DEFAULT_REGISTRY_VERSION),
-            pins.get("REGISTRY_HOST_PORT", DEFAULT_REGISTRY_HOST_PORT))
+def _registry_image() -> str:
+    return "registry:" + load_versions().get("REGISTRY_VERSION", DEFAULT_REGISTRY_VERSION)
 
 
 def _pull_registry_image_if_needed(image: str) -> None:
@@ -18137,14 +18120,13 @@ def _ensure_readonly_registry() -> None:
     older version ran: it is removed (its storage is the shared host directory,
     nothing is lost) and recreated read-only, then re-attached to EVERY project
     network — never only the caller's — so no other running project loses its
-    pulls until its next delivery. The old container holds the loopback port,
-    so removing it first is what lets the push instance come up later."""
-    image, host_port = _registry_image_and_port()
+    pulls until its next delivery."""
+    image = _registry_image()
     converted = False
     if container_exists(REGISTRY_CONTAINER) \
             and _registry_role(REGISTRY_CONTAINER) != REGISTRY_ROLE_READONLY:
         print(f"converting {REGISTRY_CONTAINER} to a read-only instance "
-              f"(writes move to {REGISTRY_PUSH_CONTAINER} on the loopback port)")
+              f"(writes move to {REGISTRY_PUSH_CONTAINER} on a loopback port)")
         # tolerant: a concurrent first caller may have removed it already
         run(["docker", "rm", "-f", REGISTRY_CONTAINER], capture_output=True)
         converted = True
@@ -18160,7 +18142,7 @@ def _ensure_readonly_registry() -> None:
                                       f"could not be started")
     else:
         created = _run_registry_instance(REGISTRY_CONTAINER, REGISTRY_ROLE_READONLY,
-                                         image, host_port)
+                                         image)
         if created:
             print(f"started {REGISTRY_CONTAINER} ({REGISTRY_ROLE_READONLY} box-image "
                   f"registry on {ROUTER_NETWORK})")
@@ -18169,48 +18151,45 @@ def _ensure_readonly_registry() -> None:
 
 
 def _ensure_push_registry() -> None:
-    """The writable instance on the loopback port — what a PUSH needs (create,
+    """The writable instance on a loopback port — what a PUSH needs (create,
     research's first box of a kind, a start that moves a project to a new box
     image build) and what
-    `research start` brings up for the operator. Triad as above; a held
-    loopback port is named at every arm: at the run (the cause, the `created`
-    leftover removed), at a failed `docker start` of the stopped instance
-    (docker refuses the bind), and after a start that succeeded without the
-    port (docker lets that happen on a second attempt — measured)."""
-    image, host_port = _registry_image_and_port()
+    `research start` brings up for the operator. Triad as above. An instance
+    created with a fixed loopback port that something else holds is removed and
+    run again, once, on a free port (its storage is the shared host directory,
+    nothing is lost): docker refuses its `docker start`, or, on a second
+    attempt, brings it up without the port (measured)."""
+    image = _registry_image()
     _pull_registry_image_if_needed(image)
     REGISTRY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    if container_running(REGISTRY_PUSH_CONTAINER) and not _push_port_bound():
-        # docker brought it up without the port on a retry while something
-        # held it (measured); it can never regain the port in place, so it is
-        # recreated — the port may be free now, and if not the run names the cause
-        print(f"recreating {REGISTRY_PUSH_CONTAINER}: it runs without its loopback port")
-        run(["docker", "rm", "-f", REGISTRY_PUSH_CONTAINER], capture_output=True)
-    if container_running(REGISTRY_PUSH_CONTAINER):
-        pass
-    elif container_exists(REGISTRY_PUSH_CONTAINER):
+    port_held = False
+    if (container_exists(REGISTRY_PUSH_CONTAINER)
+            and not container_running(REGISTRY_PUSH_CONTAINER)):
         r = run(["docker", "start", REGISTRY_PUSH_CONTAINER], capture_output=True)
         if r.returncode != 0:
             err = (r.stderr or r.stdout or "").strip()
-            if "already allocated" in err or "address already in use" in err:
-                raise _registry_port_held(host_port)
-            raise RegistryUnavailable(f"the box image registry "
-                                      f"({REGISTRY_PUSH_CONTAINER}) could not be started")
-    else:
-        if _run_registry_instance(REGISTRY_PUSH_CONTAINER, REGISTRY_ROLE_PUSH,
-                                  image, host_port):
+            port_held = "already allocated" in err or "address already in use" in err
+            if not port_held:
+                raise RegistryUnavailable(f"the box image registry "
+                                          f"({REGISTRY_PUSH_CONTAINER}) could not be started")
+    if port_held or (container_running(REGISTRY_PUSH_CONTAINER) and not _push_port()):
+        print(f"recreating {REGISTRY_PUSH_CONTAINER}: its loopback port is held by "
+              f"another program")
+        run(["docker", "rm", "-f", REGISTRY_PUSH_CONTAINER], capture_output=True)
+    if not container_exists(REGISTRY_PUSH_CONTAINER):
+        if _run_registry_instance(REGISTRY_PUSH_CONTAINER, REGISTRY_ROLE_PUSH, image):
             print(f"started {REGISTRY_PUSH_CONTAINER} ({REGISTRY_ROLE_PUSH} box-image "
                   f"registry on {ROUTER_NETWORK})")
-    _check_push_port(host_port)
+    _check_push_port()
 
 
 def _ensure_registry_running() -> None:
     """Both instances (B155): the read-only `rs-registry` every inner daemon
     pulls from, then the writable `rs-registry-push` the host pushes through,
-    over one storage directory. Order is load-bearing: the read-only instance,
-    which cannot fail on a port, comes back first, so a held loopback port
-    leaves every pull-only delivery working and only the host's push lane
-    missing until the next attempt. Pull-side callers use
+    over one storage directory. Order is load-bearing: the read-only instance
+    comes back first, so a push instance that cannot start leaves every
+    pull-only delivery working and only the host's push lane missing until the
+    next attempt. Pull-side callers use
     `_ensure_readonly_registry` alone; this is for the push callers (create,
     research's lazy box delivery, a start that publishes a new box image build) and for
     `research start`."""
@@ -18222,10 +18201,10 @@ def _connect_registry_to_project_network(network: str) -> None:
     """Attach the READ-ONLY registry to a per-project network so the project's
     inner dockerd pulls rs-registry:5000 by container DNS over its OWN subnet
     (L2) — never crossing the router's RFC1918 DROP. Ensures that instance
-    exists first (lazy stand-up; the push instance is not needed to pull, so a
-    held loopback port never fails a pull-only delivery — a re-creation whose
-    box images are current; a delivery that PUSHES needs the pair and names
-    the cause).
+    exists first (lazy stand-up; the push instance is not needed to pull, so
+    its failure never fails a pull-only delivery — a re-creation whose box
+    images are current; a delivery that PUSHES needs the pair and names the
+    cause).
     Idempotent (a re-connect exits non-zero silently)."""
     _ensure_readonly_registry()
     run(["docker", "network", "connect", network, REGISTRY_CONTAINER],
@@ -20185,7 +20164,7 @@ def _bring_box_image(container: str, network: str, workspace_path: "Path",
         _ensure_registry_running()
     except RegistryUnavailable as e:
         return BoxImageResult(pull_failed or e.reason)
-    host_port = load_versions().get("REGISTRY_HOST_PORT", DEFAULT_REGISTRY_HOST_PORT)
+    host_port = _push_port()
     tag = f"{host_id[len('sha256:'):][:12]}-{secrets.token_hex(4)}"
     push_ref = f"127.0.0.1:{host_port}/{repo}:{tag}"
     if not run_quiet(["docker", "tag", host_id, push_ref]):
@@ -40274,12 +40253,11 @@ def _recreate_registry_without_forwarding() -> bool:
             or _registry_role(REGISTRY_CONTAINER) != REGISTRY_ROLE_READONLY):
         return False
     was_running = container_running(REGISTRY_CONTAINER)
-    image, host_port = _registry_image_and_port()
+    image = _registry_image()
     try:
         _pull_registry_image_if_needed(image)
         run(["docker", "rm", "-f", REGISTRY_CONTAINER], capture_output=True)
-        _run_registry_instance(REGISTRY_CONTAINER, REGISTRY_ROLE_READONLY,
-                               image, host_port)
+        _run_registry_instance(REGISTRY_CONTAINER, REGISTRY_ROLE_READONLY, image)
     except RegistryUnavailable as e:
         print(f"warning: {REGISTRY_CONTAINER} could not be re-created with packet "
               f"forwarding off ({e.reason}); its images are kept, and the next "
