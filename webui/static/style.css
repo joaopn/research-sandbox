@@ -2841,6 +2841,12 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
 .mgmt-settings-num:focus { outline: none; border-color: var(--bg-input-focus-border); }
 .mgmt-settings-note { color: var(--fg-muted); font-size: 12px; }
 .mgmt-settings-hint { color: var(--fg-muted); font-size: 12px; margin: 6px 10px 0; }
+/* Services → Accounts: a row per account, whose fields each stay with their
+   button; everything wraps on a phone, and a provider's own words break
+   anywhere. */
+.accounts-row, .accounts-earlier { overflow-wrap: anywhere; }
+.accounts-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.accounts-earlier { font-size: 13px; }
 /* Services → Search: its bar, the sign-in field and the searcher form.
    Self-scoped classes only (no bare input rule — the .field-bleed
    discipline); the form's captions reuse the model picker's cells. */

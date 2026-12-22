@@ -2651,8 +2651,8 @@ const HOST_TAB_DIVIDER = "divider";
 
 // The Services tabs that act on Gitea: the strip hides them while Gitea is not
 // running. Gitea itself (its bar enables it), Security review (its past reviews
-// need no Gitea; it says when Gitea is off), MCP, Aldine, Search and Research always
-// show.
+// need no Gitea; it says when Gitea is off), MCP, Aldine, Accounts, Search and
+// Research always show.
 const SERVICES_GITEA_TABS = ["repos", "fetch"];
 // Whether Gitea runs, from the newest /broker/dev answer the Services page
 // read (noteServicesGitea): null until the first one, and then every tab shows,
@@ -2665,8 +2665,8 @@ const HOST_PAGES = {
         landing: "gitea",
         tabs: [["gitea", "Gitea"], ["repos", "Repos"], ["fetch", "Fetch"],
                ["reviews", "Security review"], HOST_TAB_DIVIDER,
-               ["mcp", "MCP"], ["aldine", "Aldine"], ["search", "Search"],
-               ["research", "Research"]],
+               ["mcp", "MCP"], ["aldine", "Aldine"], ["accounts", "Accounts"],
+               ["search", "Search"], ["research", "Research"]],
         shown: (k) => servicesGiteaRunning !== false || !SERVICES_GITEA_TABS.includes(k),
         action: () => servicesBackupAction(),
         get: () => servicesActiveTab,
@@ -2802,8 +2802,8 @@ function noteServicesGitea(gitea) {
 }
 
 // The one /broker/dev read Services makes for itself, when it opens on a tab
-// that does not read it (MCP, Aldine, Search, Research): it only settles which tabs the strip
-// shows. A failure changes nothing — the tabs on screen say what is wrong.
+// that does not read it (MCP, Aldine, Accounts, Search, Research): it only settles which
+// tabs the strip shows. A failure changes nothing — the tabs on screen say what is wrong.
 async function servicesGiteaProbe() {
     let gitea = null;
     try {
@@ -2973,8 +2973,8 @@ function openHostPage(page, tab) {
     if (!view) return;
     setActiveNavEntry(page + "-entry");
     renderHostPage();
-    // MCP, Aldine, Search and Research do not read Gitea's state; one read settles which tabs
-    // the strip shows (the other tabs, Security review included, learn it from
+    // MCP, Aldine, Accounts, Search and Research do not read Gitea's state; one read settles
+    // which tabs the strip shows (the other tabs, Security review included, learn it from
     // their own read).
     if (page === "services" && !SERVICES_GITEA_TABS.includes(servicesActiveTab)
             && servicesActiveTab !== "gitea" && servicesActiveTab !== "reviews") {
@@ -6420,8 +6420,9 @@ function setTypeBadge(elm, label) {
 // Gitea is off.)
 //
 // Past a divider, the shared services that are not Gitea: "MCP" (the MCP
-// gateway), "Aldine" (the shared LaTeX editor) and "Search" (the search
-// service agents hand questions to).
+// gateway), "Aldine" (the shared LaTeX editor), "Accounts" (what the security
+// review and the search service sign in with) and "Search" (the search service
+// agents hand questions to).
 
 // Open Services, on `tab` when given (a project pane's link to Gitea or Repos).
 function openServices(tab) { openHostPage("services", tab); }
@@ -6478,6 +6479,7 @@ function renderServicesInto(view) {
         seedSoftwareFromBroker();
         return renderAldineInto(view);
     }
+    if (tab === "accounts") return renderAccountsInto(view);
     if (tab === "search") {
         // Its bar is a build-lane target too.
         seedSoftwareFromBroker();
@@ -10613,6 +10615,322 @@ function devGiteaBar(view, g) {
         row.appendChild(upBtn);
     }
     return row;
+}
+
+// ---- the accounts (Services → Accounts) ------------------------------------
+// What the security review and the search service sign their agents in with:
+// the long-lived Claude token, and one API key per model provider for pi. A
+// credential is a secret: it goes from its field into one POST body and is
+// never put back on the page, and the field is emptied at every try. An
+// account's name is always the host's `label`.
+const ACCOUNTS_HINT =
+    "The security review and the search service sign their agents in with these " +
+    "accounts. Each is entered here once.";
+const ACCOUNTS_AT_ONCE_HINT =
+    "The number of runs at once is stored but not applied yet: searches still follow " +
+    "the number under Search → Settings, and reviews are not limited.";
+const ACCOUNTS_TEST_HINT =
+    "A test makes one tiny model call on the account: a fraction of a cent for Claude " +
+    "Code, and for pi what the model named costs.";
+const ACCOUNTS_TOKEN_HINT =
+    "Claude Code takes a token: open a terminal tab of any project, run claude " +
+    "setup-token there, signed in to the Claude account the reviews and searches " +
+    "should use, and paste what it prints here.";
+const ACCOUNTS_KEY_HINT =
+    "pi takes an API key of a provider, which is the part of pi's model before the " +
+    "first /, e.g. openrouter.";
+const ACCOUNTS_EARLIER_TEXT =
+    "These files hold copies of tokens and keys from before there were accounts. " +
+    "They are no longer used:";
+// What an account of each harness is entered as.
+const ACCOUNT_SECRET = { claude: "token", pi: "API key" };
+// An account's state in words; "limit" gets the provider's own (accountStateText).
+const ACCOUNT_STATE_TEXT = {
+    ready: "ready",
+    refused: "refused: the provider did not accept the credential",
+    limit: "limit reached",
+    sign_in_again: "sign in again",
+};
+// What the last change reported, shown once by the render that follows it:
+// {id, text}, on that account's row, or under the list when `id` is null.
+let accountsFlash = null;
+
+function accountStateText(state, limit) {
+    let text = ACCOUNT_STATE_TEXT[state] || String(state);
+    if (limit && limit.text) text += ": " + limit.text;
+    if (limit && limit.until !== null) {
+        text += ` (until ${new Date(limit.until * 1000).toLocaleString()})`;
+    }
+    return text;
+}
+
+// POST one action of the page: its result, or null when there is none. A
+// session that ended lands on the sign-in; every other failure (a busy or slow
+// broker included) is a line where the action is, never the page-wide card.
+async function accountPost(view, action, payload, say) {
+    const { status, body } = await mcpPost("/broker/accounts/" + action, payload);
+    if (!view.isConnected) return null;
+    if (status === 401) {
+        renderMgmtLogin(view, view.__rsRender || renderAccountsInto);
+        return null;
+    }
+    if (status === 200 && body.ok && body.result) return body.result;
+    say(status === 200 ? mgmtErrText(body) : "Connection failed.", "bad");
+    return null;
+}
+
+// A line that says what an action came to; `kind`: "ok", "bad" or none.
+function accountLine() {
+    const line = el("div", { class: "mcp-test" }, []);
+    const say = (text, kind) => {
+        line.className = "mcp-test" + (kind ? " mcp-test-" + kind : "");
+        line.textContent = text;
+    };
+    return { line, say };
+}
+
+function accountSecretInput(label) {
+    return el("input", {
+        type: "password", class: "searchsvc-input searchsvc-input-wide",
+        // "new-password": the browser must not fill in a saved password (the
+        // master password) here, where it would be stored as the credential.
+        autocomplete: "new-password", spellcheck: "false", "aria-label": label,
+    });
+}
+
+// Add and Replace: store the credential typed in `input`, then read the page
+// again with `done` on the account's row.
+async function accountStore(view, harness, provider, input, btn, say, done) {
+    if (btn.disabled) return;
+    const credential = input.value.trim();
+    input.value = "";
+    if (!credential) { say(`Paste the ${ACCOUNT_SECRET[harness]} first.`, "bad"); return; }
+    btn.disabled = true;
+    say("");
+    const r = await accountPost(view, "set", { harness, provider, credential }, say);
+    btn.disabled = false;
+    if (!r) return;
+    accountsFlash = { id: r.id, text: searchSavedText(done, r) };
+    rerenderView(view);
+}
+
+// The number of an account's runs at once, saved when it changes. One save at
+// a time: a change made meanwhile is sent after it.
+function accountAtOnce(view, a, max) {
+    const input = el("input", { type: "number", class: "searchsvc-input searchsvc-input-num",
+                                min: "1", max: String(max), step: "1",
+                                "aria-label": `runs at once on ${a.label}` });
+    input.value = String(a.at_once);
+    const note = el("span", { class: "mgmt-settings-note" }, []);
+    const say = (text, kind) => {
+        note.className = kind === "bad" ? "mgmt-reviewer-err" : "mgmt-settings-note";
+        note.textContent = text;
+    };
+    let saved = a.at_once, saving = false, again = false;
+    const save = async () => {
+        if (saving) { again = true; return; }
+        const n = Number(input.value);
+        if (n === saved) { say(""); return; }
+        saving = true;
+        say("");
+        const r = await accountPost(view, "at-once", { id: a.id, at_once: n }, say);
+        saving = false;
+        if (r) { saved = r.at_once; say("saved"); }
+        const more = again && Number(input.value) !== saved;
+        again = false;
+        if (more) await save();
+    };
+    input.onchange = save;
+    input.onkeydown = (ev) => { if (ev.key === "Enter") save(); };
+    return el("div", { class: "accounts-act" }, [
+        el("span", { class: "mgmt-settings-note" }, ["runs at once"]), input, note]);
+}
+
+// One account's row. Returns {row, model}: `model` is pi's field for the model
+// a test calls, null for Claude Code.
+function accountRow(view, a, max, flash) {
+    const stateEl = el("span", {}, []);
+    const paintState = (state, limit) => {
+        stateEl.className = state === "ready" ? "state-running" : "state-stopped";
+        stateEl.textContent = accountStateText(state, limit);
+    };
+    if (a.problem) {
+        stateEl.className = "mgmt-reviewer-err";
+        stateEl.textContent = a.problem;
+    } else paintState(a.state, a.limit);
+    const { line, say } = accountLine();
+    if (flash) say(flash.text);
+
+    const model = a.harness === "pi" ? el("input", {
+        type: "text", class: "searchsvc-input searchsvc-input-wide", spellcheck: "false",
+        placeholder: `${a.provider}/<model>`, "aria-label": `model for the test of ${a.label}`,
+    }) : null;
+    const test = el("button", { class: "btn-small" }, ["Test"]);
+    test.onclick = async () => {
+        test.disabled = true;
+        say("Testing the sign-in…");
+        const r = await accountPost(view, "test",
+            model ? { id: a.id, model: model.value.trim() } : { id: a.id }, say);
+        test.disabled = false;
+        if (!r) return;
+        // A test that worked or was refused is the account's state on the host too.
+        if (r.ok || r.refused) paintState(r.ok ? "ready" : "refused", null);
+        const said = String(r.text || "");
+        say(r.ok ? "The sign-in works." : said.charAt(0).toUpperCase() + said.slice(1),
+            r.ok ? "ok" : "bad");
+    };
+
+    const what = ACCOUNT_SECRET[a.harness];
+    const secret = accountSecretInput(`new ${what} for ${a.label}`);
+    secret.placeholder = `paste a new ${what}`;
+    const replace = el("button", { class: "btn-small" }, ["Replace"]);
+    replace.onclick = () => accountStore(view, a.harness, a.provider, secret, replace, say,
+                                         `The ${what} is replaced.`);
+    secret.onkeydown = (ev) => { if (ev.key === "Enter") replace.onclick(); };
+
+    const remove = el("button", { class: "btn-small" }, ["Remove"]);
+    remove.onclick = () => mcpConfirmDialog(view, {
+        title: `Remove ${a.label}`,
+        text: `The stored ${what} is deleted. Reviews and searches that use this account `
+            + "cannot start until it is added again.",
+        confirmLabel: "Remove",
+        path: "/broker/accounts/remove",
+        payload: { id: a.id },
+        onOk: (body) => {
+            accountsFlash = { id: null, text: searchSavedText(`${a.label} is removed.`, body.result) };
+        },
+    });
+
+    return { model, row: el("div", {
+        class: "mgmt-row mgmt-infra-row mgmt-settings-row accounts-row", "data-account": a.id,
+    }, [
+        el("span", { class: "mcp-server-name" }, [a.label]),
+        stateEl,
+        accountAtOnce(view, a, max),
+        el("div", { class: "accounts-act" }, [model, test]),
+        el("div", { class: "accounts-act" }, [secret, replace]),
+        remove,
+        line,
+    ]) };
+}
+
+// Fill the empty model fields (`fields`: [provider, input] of pi's accounts)
+// with the model the review runs on now, else the one searches run on, where
+// it is of that provider. A read that fails leaves them empty.
+async function accountsPrefillModels(fields) {
+    const reads = [
+        ["/broker/dev/reviewer", (r) => [r.agent, r.model]],
+        ["/broker/search", (r) => {
+            const s = (r.settings && r.settings.searcher) || {};
+            return [s.agent, s.pi_model];
+        }],
+    ];
+    for (const [path, pick] of reads) {
+        const empty = fields.filter(([, input]) => input.isConnected && !input.value);
+        if (!empty.length) return;
+        const { status, body } = await searchGet(path);
+        if (status !== 200 || !body.ok || !body.result) continue;
+        const [agent, model] = pick(body.result);
+        if (agent !== "pi" || !model) continue;
+        for (const [provider, input] of empty) {
+            if (!input.value && model.startsWith(provider + "/")) input.value = model;
+        }
+    }
+}
+
+// Add: the harness (Claude Code only while it has no account), for pi the
+// provider, and the credential. An account there is already is left alone.
+function accountsAddSection(view, accounts) {
+    const agentS = el("select", { class: "searchsvc-input", "aria-label": "agent" },
+        Object.entries(SEARCH_AGENT_NAMES)
+            .filter(([id]) => id !== "claude" || !accounts.some((a) => a.harness === "claude"))
+            .map(([id, name]) => el("option", { value: id }, [name])));
+    const provider = el("input", { type: "text", class: "searchsvc-input", spellcheck: "false",
+                                   placeholder: "openrouter", "aria-label": "provider" });
+    const secret = accountSecretInput("token or API key");
+    const providerCell = searchCell("provider", provider);
+    const showAgent = () => {
+        providerCell.style.display = agentS.value === "pi" ? "" : "none";
+        secret.placeholder = `paste the ${ACCOUNT_SECRET[agentS.value]}`;
+    };
+    agentS.onchange = showAgent;
+    showAgent();
+    const { line, say } = accountLine();
+    const add = el("button", { class: "btn-small" }, ["Add"]);
+    add.onclick = () => {
+        const harness = agentS.value;
+        const name = harness === "pi" ? provider.value.trim() : undefined;
+        const there = accounts.find((a) => a.harness === harness
+                                           && (harness === "claude" || a.provider === name));
+        if (there) {
+            secret.value = "";
+            say(`${there.label} is already there: use Replace on its row.`, "bad");
+            return undefined;
+        }
+        return accountStore(view, harness, name, secret, add, say, "The account is added.");
+    };
+    secret.onkeydown = (ev) => { if (ev.key === "Enter") add.onclick(); };
+    return el("div", { class: "mgmt-infra" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["Add an account"]),
+        el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" }, [
+            searchCell("agent", agentS), providerCell,
+            searchCell("token or API key", secret), add, line,
+        ]),
+        el("div", { class: "mgmt-settings-hint" }, [ACCOUNTS_TOKEN_HINT]),
+        el("div", { class: "mgmt-settings-hint" }, [ACCOUNTS_KEY_HINT]),
+    ]);
+}
+
+// The notice about the earlier credential files still on the host.
+function accountsEarlierNotice(view, files) {
+    const del = el("button", { class: "btn-small" }, ["Delete these files"]);
+    del.onclick = () => mcpConfirmDialog(view, {
+        title: "Delete the earlier copies",
+        text: `Deleted from this machine: ${files.join(", ")}. The accounts on this page are `
+            + "not touched.",
+        confirmLabel: "Delete",
+        path: "/broker/accounts/earlier-delete",
+        payload: {},
+    });
+    return el("div", { class: "mcp-list-error" }, [
+        el("div", { class: "accounts-earlier" }, [
+            ACCOUNTS_EARLIER_TEXT, ...files.map((f) => el("div", {}, [f]))]),
+        del,
+    ]);
+}
+
+function renderAccountsScreen(view, r) {
+    const flash = accountsFlash;
+    accountsFlash = null;
+    view.innerHTML = "";
+    view.appendChild(el("div", { class: "hint searchsvc-hint" }, [ACCOUNTS_HINT]));
+    if (r.earlier_files.length) view.appendChild(accountsEarlierNotice(view, r.earlier_files));
+    const rows = r.accounts.map((a) => accountRow(view, a, r.max_at_once,
+                                                  flash && flash.id === a.id ? flash : null));
+    view.appendChild(el("div", { class: "mgmt-infra" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["Accounts"]),
+        ...rows.map((x) => x.row),
+        r.error ? el("div", { class: "error" }, [r.error]) : null,
+        !rows.length && !r.error ? el("div", { class: "mgmt-empty" }, ["No account yet."]) : null,
+        flash && flash.id === null ? el("div", { class: "searchsvc-flash" }, [flash.text]) : null,
+        rows.length ? el("div", { class: "mgmt-settings-hint" }, [ACCOUNTS_AT_ONCE_HINT]) : null,
+        rows.length ? el("div", { class: "mgmt-settings-hint" }, [ACCOUNTS_TEST_HINT]) : null,
+    ]));
+    view.appendChild(accountsAddSection(view, r.accounts));
+    accountsPrefillModels(rows.map((x, i) => [r.accounts[i].provider, x.model])
+        .filter(([, input]) => input));
+}
+
+async function renderAccountsInto(view) {
+    view.innerHTML = "";
+    view.appendChild(el("div", { class: "mgmt-loading" }, ["Loading the accounts…"]));
+    const { status, body } = await searchGet("/broker/accounts");
+    if (!view.isConnected) return undefined;
+    const redirect = mgmtStatusRedirect(view, status, view.__rsRender || renderAccountsInto);
+    if (redirect) return redirect();
+    if (status !== 200) return renderMgmtUnavailable(view);
+    if (!body.ok || !body.result) return renderMgmtVerbError(view, body, (v) => rerenderView(v));
+    return renderAccountsScreen(view, body.result);
 }
 
 // ---- the shared Aldine LaTeX editor (Services → Aldine) -------------------
