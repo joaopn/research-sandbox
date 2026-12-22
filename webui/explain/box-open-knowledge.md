@@ -37,8 +37,8 @@ enabled), the box's `notes/` is a clone of a private repo `notes/<project>.<box>
 on the shared Gitea, and OpenKnowledge's own sync pushes every edit: the box
 turns on **pull and push** sync when OpenKnowledge first starts on the repo
 (changing it later in OpenKnowledge's settings is kept). While history is off
-for a reason a restart can fix, the box waits rather than start OpenKnowledge
-without it. The repo opens in the box's `<box> (GIT)` tab.
+for a reason the project's Update can fix, the box waits rather than start
+OpenKnowledge without it. The repo opens in the box's `<box> (GIT)` tab.
 
 - The box has its own Gitea account. It can add to the notes' `main` history
   but never delete or rewrite it: `main` refuses force-pushes and deletion (tags
@@ -60,7 +60,7 @@ without it. The repo opens in the box's `<box> (GIT)` tab.
 
 ## Notes
 
-- **A fresh restart** (restarting the project, changing the box's folders)
+- **A fresh restart** (the project's Update, changing the box's folders)
   logs the agent out and copies OpenKnowledge into the box's home again, which
   then starts again by itself. The notes in `notes/` are untouched.
 - **Source material:** give the box project folders under **Read-only folders**

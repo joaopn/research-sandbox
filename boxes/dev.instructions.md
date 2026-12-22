@@ -52,7 +52,7 @@ it prints is the report. If it fails, tell the maintainer the error, and do not 
 with another agent.
 
 Where no agent by those names exists and there is no `rs-role` (a box inside a research project,
-or a project not restarted since RS gained them), use the general-purpose agent in Claude Code or
+or a project not updated since RS gained them), use the general-purpose agent in Claude Code or
 the `delegate` agent in pi.
 
 Put the whole brief in the task, self-contained: the child knows nothing you do not write
@@ -73,9 +73,9 @@ is. Say in the PR when non-code edits came after the last review. When you canno
 an edit changes behaviour (or, for agent text, its meaning), treat it as code.
 
 **If two sections of THIS file disagree, the rule marked as a hard rule wins.** RS writes
-this file and replaces it at every start, so do not edit it: tell the maintainer which
-sections disagree, so the template it is written from gets fixed — these files drift as
-they grow.
+this file and replaces it at the project's Update (a dev box's also whenever the box
+starts), so do not edit it: tell the maintainer which sections disagree, so the template it
+is written from gets fixed — these files drift as they grow.
 
 ## The maintainer's go — before any work starts
 
@@ -311,8 +311,8 @@ from the worktree, run from the clone — and fetching `origin` to read its refs
   (Gitea marks it branch-deleted and there is no head left to merge). `rs-wt reopen` and
   `rs-wt list` need the local `agent/<name>` branch, so delete one only when you are finished
   with that name. Packages installed into the container filesystem (`pip install --user`,
-  `npm -g`, apt) vanish at a container recreate; anything under `/workspace` — a venv there,
-  for instance — survives.
+  `npm -g`, apt) vanish at the project's Update (a box's also when the box is re-run); anything
+  under `/workspace` — a venv there, for instance — survives.
 - **Servers and ports:** don't leave servers running unattended. Bind only the port the
   maintainer names when they ask for a demo, and stop it afterwards.
 - **Reference clones:** if you need another repo just to read it, clone it under your
@@ -488,7 +488,7 @@ the project memory, the plans and the ledgers stay where they are.
   what `rs-docs init --dry-run` prints; it only reads, so run it in the primary clone),
   checks the pages (`check`) and builds the site as GitHub will (`build`); `rs-docs --help`
   has the details. No `rs-docs` on PATH means RS's images are older than its code: tell
-  the maintainer (Rebuild all, then stop and start the project).
+  the maintainer (Rebuild all, then Update the project).
 
 <!-- rs-part: work -->
 ## Verification
@@ -510,12 +510,13 @@ full.
 
 - This workspace (the cloned repo at `/workspace/<repo>`)
 - **`/workspace` is the only filesystem that survives.** The container's own filesystem — your
-  home, `/opt`, `/usr`, anything a package manager writes — is rebuilt at every container
-  recreate (a box re-run, a project stop + start). Anything you need afterwards — a venv, a
-  tool install, a cache, notes — goes under `/workspace`. `pip install --user`, `npm -g` and
-  apt are yours to run, and gone after the next recreate; a venv under `/workspace` is not.
+  home, `/opt`, `/usr`, anything a package manager writes — is replaced at the project's
+  Update (a box's also when the box is re-run); a stop and start alone keeps it. Anything you
+  need afterwards — a venv, a tool install, a cache, notes — goes under `/workspace`.
+  `pip install --user`, `npm -g` and apt are yours to run, and gone after the next Update or
+  re-run; a venv under `/workspace` is not.
   Nor is a conda environment: `conda create -n <name>` puts it (and conda's package cache)
-  under `/workspace/.conda/`; conda's base install is root-owned and reset at every recreate.
+  under `/workspace/.conda/`; conda's base install is root-owned and reset with the container.
 - Internet access for API calls and package installation (subject to the project's egress policy)
 - Git push/pull to Gitea (`origin` for push, `upstream` for fetch)
 

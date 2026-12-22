@@ -125,7 +125,7 @@ Everything in a given folder is readable inside the box, **credentials
 included**: `workers/` holds a copy of the project's Claude login in each
 worker's folder, `boxes/` holds every box's own files (other boxes'
 notes, clones and configuration), `.orchestrator/` holds the project's wiring, `.creds-stash/`
-holds the login while the project restarts, and a sandbox-dind project's setup
+holds the login while the project is updated, and a sandbox-dind project's setup
 clone keeps the GitHub token it was cloned with in its git settings.
 
 A given folder that is gone when the box starts (deleted, renamed, a level

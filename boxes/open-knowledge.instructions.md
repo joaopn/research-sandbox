@@ -22,7 +22,7 @@ Cite where a statement comes from — a file you were given, a web page, the use
 
 ## Restarts
 
-A fresh restart of this box (a project restart, a folder change) logs you out and copies OpenKnowledge into your home again, which the box then starts again by itself; the notes in `/workspace/notes` are untouched. The user starts you again from `/workspace/notes`.
+A fresh restart of this box (the project's Update, a folder change) logs you out and copies OpenKnowledge into your home again, which the box then starts again by itself; the notes in `/workspace/notes` are untouched. The user starts you again from `/workspace/notes`.
 
 This box is disposable; sign the agent in inside: `claude` then `/login` (Claude
 Code), or `pi` then `/login` with an API key (pi: OpenRouter, the intended path, or any
