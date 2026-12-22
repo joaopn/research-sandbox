@@ -1809,9 +1809,9 @@ class CreateRequest:
                     "(dind substrate + the rs-sandbox-dind overlay); fix the manifest")
             if not dev_repo:
                 raise ValidationError(
-                    "the dev workflow requires --dev-repo <repo> (a repo added "
-                    "first: the dev workflow card and the dev box dialog take "
-                    "its GitHub URL)")
+                    "a dev project works on one GitHub repository and none was "
+                    "given: enter its address under GitHub repo (https) in the "
+                    "New project window")
             if not _valid_dev_repo_name(dev_repo):
                 raise ValidationError(f"invalid dev repo name {dev_repo!r}")
             # dev_repo_preflight is a KWARG-ONLY seam (never a dataclass field,
@@ -1827,15 +1827,16 @@ class CreateRequest:
                     f"workflow card and the dev box dialog take its GitHub URL)")
         elif dev_repo:
             raise ValidationError(
-                "--dev-repo is only valid with a dev workflow (e.g. --workflow dev)")
+                "only a dev project works on a GitHub repository: pick the dev "
+                "card for the new project, or give no repository")
         # Base branch: SHAPE only here (from_kwargs stays network-free); the
         # live existence check + the ""-means-repo-default resolution happen in
         # create() via _resolve_dev_branch, pre-side-effect.
         dev_branch = (kw.get("dev_branch") or "").strip()
         if dev_branch and not dev_lane:
             raise ValidationError(
-                "--dev-branch is only valid with a dev workflow "
-                "(e.g. --workflow dev)")
+                "only a dev project has a branch to work from: pick the dev "
+                "card for the new project, or give no branch")
         if dev_branch and not _valid_branch_name(dev_branch):
             raise ValidationError(f"invalid branch name {dev_branch!r}")
         # Agent dists (STAGE_MULTI_AGENT): an enable-SET. Each must be a known agent,
@@ -1929,7 +1930,7 @@ class CreateRequest:
             raise ValidationError(
                 "the reader service is not available on the docker substrate "
                 "(it is delivered by a dist that substrate does not mount) — "
-                "drop `--enable reader`")
+                "leave the reader off")
         if reader_on and substrate is Substrate.DIND_SYSBOX and not reader_dist_present():
             raise ValidationError(
                 "no cached reader dist — pull it under Host → Software first")
@@ -5989,7 +5990,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
 
     # Verify prerequisites.
     if not run_quiet(["docker", "image", "inspect", substrate_image]):
-        die(f"image {substrate_image} not found. Run `research setup` first.")
+        die(f"the project image {substrate_image} is not built on this computer: "
+            "Rebuild all on Host → Software, then create the project again")
     # A research or sandbox-dind image from before RS's current layout would
     # write RS's files into the project's own folders at its first boot and
     # report success: refuse before anything exists. Keyed on the IMAGE (the
@@ -6017,7 +6019,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if req.research_tracking and not _image_track_kit(substrate_image):
         raise ValidationError(TRACK_KIT_OLD_IMAGE_CREATE)
     if not container_running(ROUTER_CONTAINER):
-        die(f"{ROUTER_CONTAINER} is not running. Run `research setup` first.")
+        die(ROUTER_DOWN.format(what="the project was not created"))
     # A workflow that starts its own web app needs the loop baked into the
     # image; refuse before anything exists (and before any Gitea resume).
     if is_docker and req.web:
@@ -6738,11 +6740,11 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                     _stage_dev_gitea(project, cfg, gitea_ip=dev_ip)
                 else:
                     print(f"warning: rs-gitea attach to {network} returned no IP; "
-                          f"dev wiring skipped (heals at `research start`)",
+                          f"dev wiring skipped (the next start of RS does it)",
                           file=sys.stderr)
         except SystemExit:
             print("warning: rs-gitea unavailable; dev wiring skipped "
-                  "(heals at `research start`)", file=sys.stderr)
+                  "(the next start of RS does it)", file=sys.stderr)
     # Opt-in rs-fetch (any non-dev workflow; from_kwargs refuses only the dev
     # workflow — on dind this wires the SUPERVISOR, boxes keep their per-box
     # toggle). STRICT, unlike the best-effort universal wiring above: the flag
@@ -7159,7 +7161,7 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
     if not container_running(ROUTER_CONTAINER):
-        die(f"{ROUTER_CONTAINER} is not running. Run `research start` first.")
+        die(ROUTER_DOWN.format(what="nothing was started"))
     progress.step("validate", "checking project")
     # A start applies the host task cap; a damaged settings file refuses here,
     # before the port-list sweep below touches anything.
@@ -7484,7 +7486,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
                                 + dropped,
                                 agents_added=agents_added)
     if not container_running(ROUTER_CONTAINER):
-        die(f"{ROUTER_CONTAINER} is not running. Run `research start` first.")
+        die(ROUTER_DOWN.format(what="the project was not updated"))
     progress.step("validate", "validating update")
     # A running project's update may recreate it with the host task cap: a
     # damaged settings file refuses here, before the marker writes below.
@@ -7965,6 +7967,10 @@ INNER_FENCE_OLD_IMAGE = (
 INNER_FENCE_NOT_LIFTED = (
     "the project's boxes have no network, because their protections could not "
     "be put in place; stop the project and start it again")
+# Why a create, a start or an Update is refused while the router is down: it
+# has no control in the browser. Reaches the browser.
+ROUTER_DOWN = ("RS's egress router is not running, so {what}; it runs again after "
+               "a start of RS")
 # Why a stopped project is not started (raised at the end of the start). Both
 # reach the browser.
 PROJECT_OLD_SHAPE = (
@@ -9515,11 +9521,13 @@ def select_dind_mode(mode: str) -> str:
         )
         return "privileged"
     if mode not in ("sysbox", "privileged"):
-        die(f"invalid --dind value: {mode!r} (expected auto|sysbox|privileged)")
+        die(f"invalid Docker-in-Docker mode {mode!r} (expected auto|sysbox|privileged; "
+            "the default is DEFAULT_DIND in .env)")
     if mode == "sysbox" and not sysbox_available():
         die(
-            "sysbox-runc is not available on this host. "
-            "Install it or rerun with --dind privileged."
+            "the Docker-in-Docker mode is sysbox, but sysbox-runc is not available on "
+            "this host. Install it, or choose the mode auto or privileged (the default "
+            "is DEFAULT_DIND in .env)."
         )
     return mode
 
@@ -9630,8 +9638,9 @@ def wait_for_inner_dockerd(container: str, timeout: int = INNER_DOCKERD_WAIT_S) 
         if r.returncode == 0:
             return
         time.sleep(1)
-    die(f"inner dockerd did not become ready within {timeout}s "
-        f"(check `docker logs {container}` and `docker exec {container} sudo cat /tmp/dockerd.log`)")
+    die(f"the project's inner Docker did not become ready within {timeout}s; stop the "
+        "project and start it again (its log is /tmp/dockerd.log, in the project's "
+        "terminal)")
 
 
 # Reads the container's root cgroup: the controllers it may hand down and the
@@ -9947,7 +9956,8 @@ def stage_worker_image(container: str, image: str, force: bool = False,
     host's image is replaced, and with ``force=True`` any copy is
     (`research project update --rebuild`, right after a host rebuild)."""
     if not run_quiet(["docker", "image", "inspect", image]):
-        die(f"host image {image} not found; run `research setup`.")
+        die(f"the image {image} is not built on this computer: Rebuild all on "
+            "Host → Software, then try again")
     # Skip if already present inside, unless it is to be replaced.
     inside = run(["docker", "exec", container, "docker", "image", "inspect",
                   "-f", "{{.Id}}", image], capture_output=True)
@@ -10150,7 +10160,7 @@ def _wait_router_ready() -> bool:
         # which docker also reports as rc 1: only the former is an old image.
         if container_running(ROUTER_CONTAINER):
             print(f"warning: {ROUTER_CONTAINER} runs an image without the resolver-pinned "
-                  f"rule scripts; run `research start` to rebuild it (rules applied with "
+                  f"rule scripts; the next start of RS rebuilds it (rules applied with "
                   f"the old shape until then)", file=sys.stderr)
         return False
     if r.returncode != 0:
@@ -12478,6 +12488,14 @@ def _relativize_launcher(launcher: Path) -> None:
     launcher.symlink_to(os.path.join("..", suffix))   # ../share/... from .local/bin/
 
 
+def _require_base_image(what: str) -> None:
+    """Refuse when RS's base image, which `what` ("the node download is built")
+    runs in, is not on this computer. Reaches the browser."""
+    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
+        die(f"{what} in RS's base image, which is not built yet: under Host → "
+            "Software, Rebuild all builds it, then try again")
+
+
 def _agent_build_dist(agent: str, version: str) -> None:
     """Build agent@version IN a throwaway rs-minimal-base container and swap the
     captured ~/.local tree into the cache, owned by the operator. Host-side
@@ -12486,8 +12504,7 @@ def _agent_build_dist(agent: str, version: str) -> None:
     spec = _AGENT_INSTALL[agent]
     if not _AGENT_VERSION_RE.match(version):
         die(f"refusing to build {agent!r} with suspicious version {version!r}")
-    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
-        die(f"{MINIMAL_BASE_IMAGE} not found — run `research start --rebuild` first")
+    _require_base_image(f"the {agent} download is built")
     # Companion editor extension (STAGE_AGENT_EXTENSIONS, B-tuck). Resolved here —
     # not threaded from the caller — so BOTH `agent pull` AND a CLI-version
     # `agent refresh` re-bundle the .vsix at the CURRENT ext pin (no CLI↔ext skew).
@@ -14268,8 +14285,7 @@ def _agent_resolve_upstream(agent: str) -> tuple[str, str]:
     it into the charset guard's uninformative empty-string message."""
     spec = _AGENT_INSTALL[agent]
     ext = spec.get("ext")
-    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
-        die(f"{MINIMAL_BASE_IMAGE} not found — run `research start --rebuild` first")
+    _require_base_image(f"the {agent} releases are checked")
     t = _UPSTREAM_RESOLVE_MAX_TIME_S
     if ext:
         script = (
@@ -15100,8 +15116,7 @@ def _editor_build_dist(cs_version: str) -> None:
     dist; the launcher is relativized for cross-user portability."""
     if not _AGENT_VERSION_RE.match(cs_version):
         die(f"refusing to build editor dist with suspicious version {cs_version!r}")
-    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
-        die(f"{MINIMAL_BASE_IMAGE} not found — run `research start --rebuild` first")
+    _require_base_image("the code-server download is built")
     # Resolve + validate the bundled-extension pins (charset-guard before any
     # value reaches the in-container shell; die loudly on an unset pin so the dist
     # can never ship silently missing an extension).
@@ -15229,8 +15244,7 @@ def _editor_resolve_latest() -> str:
     install). GitHub's /releases/latest redirects to /releases/tag/v<ver>; read
     the effective URL with curl alone (no in-container JSON parse). Honors the
     no-host-tool rule (curl runs in rs-minimal-base)."""
-    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
-        die(f"{MINIMAL_BASE_IMAGE} not found — run `research start --rebuild` first")
+    _require_base_image("the code-server releases are checked")
     r = run(["docker", "run", "--rm", MINIMAL_BASE_IMAGE, "sh", "-lc",
              f"curl -fsSL --max-time {_UPSTREAM_RESOLVE_MAX_TIME_S} "
              "-o /dev/null -w '%{url_effective}' "
@@ -15481,8 +15495,7 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
     for v in (nbconvert_ver, markdown_ver):
         if not _AGENT_VERSION_RE.match(v):
             die(f"refusing to build reader dist with suspicious version {v!r}")
-    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
-        die(f"{MINIMAL_BASE_IMAGE} not found — run `research start --rebuild` first")
+    _require_base_image("the reader download is built")
     sup_dir = SCRIPT_DIR / "container" / "supervisor"
     server_src = sup_dir / "reader-server.py"
     deploy_src = sup_dir / "reader-deploy.sh"
@@ -15596,8 +15609,7 @@ def _reader_resolve_latest() -> str:
     resolver). nbconvert is the reader's primary pin; markdown is a bundled pin
     bumped by hand + `research reader pull`, mirroring the editor's bundled
     extensions."""
-    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
-        die(f"{MINIMAL_BASE_IMAGE} not found — run `research start --rebuild` first")
+    _require_base_image("the reader releases are checked")
     r = run(["docker", "run", "--rm", MINIMAL_BASE_IMAGE, "sh", "-lc",
              f"curl -fsSL --max-time {_UPSTREAM_RESOLVE_MAX_TIME_S} "
              "https://pypi.org/pypi/nbconvert/json "
@@ -15755,8 +15767,7 @@ def _node_build_dist(node_ver: str) -> None:
     xz-utils, so .tar.xz cannot be extracted in the build container."""
     if not _AGENT_VERSION_RE.match(node_ver):
         die(f"refusing to build node seed with suspicious version {node_ver!r}")
-    if not run_quiet(["docker", "image", "inspect", MINIMAL_BASE_IMAGE]):
-        die(f"{MINIMAL_BASE_IMAGE} not found — run `research start --rebuild` first")
+    _require_base_image("the node download is built")
     NODE_DIST_DIR.parent.mkdir(parents=True, exist_ok=True)
     tmp: Path | None = Path(tempfile.mkdtemp(dir=str(NODE_DIST_DIR.parent)))
     node_ver_full = node_ver if node_ver.startswith("v") else f"v{node_ver}"
@@ -18405,9 +18416,10 @@ def _provision_gitea(progress=None) -> None:
     if (gitea.bootstrap_present()
             and not container_exists(gitea.GITEA_CONTAINER)
             and rec is None and not _gitea_data_volume_candidates()):
-        die(f"stale dev-lane tokens from a removed {gitea.GITEA_CONTAINER}; "
-            f"rm {gitea.ADMIN_TOKEN_PATH} and {gitea.OPERATOR_TOKEN_PATH} to "
-            f"re-enable on the next `research dev gitea-enable`.")
+        die(f"{gitea.GITEA_CONTAINER} and its data are gone, but the tokens of its "
+            f"accounts are still on the host, and a new Gitea would refuse them: "
+            f"remove {gitea.ADMIN_TOKEN_PATH} and {gitea.OPERATOR_TOKEN_PATH} on the "
+            f"host, then press Enable Gitea on Services → Gitea")
     try:
         with _gitea_lock(exclusive=False, blocking=False):
             if container_running(gitea.GITEA_CONTAINER):
@@ -25487,6 +25499,8 @@ def _apply_model_changes(workspace_path: "Path",
     level. The researcher explicitly asked for haiku, so the model wins and the
     effort is dropped — reported on the result, never silent. (An effort supplied
     TOGETHER with an incompatible model already died in UpdateRequest.from_kwargs.)
+    A half that neither the request nor the record gives is the type's default,
+    as at create.
 
     Writes through _write_models, which is read-modify-write: the marker's other
     keys (`type`, `substrate`, `workflow`, `agents`, `box_images`) survive."""
@@ -25506,6 +25520,9 @@ def _apply_model_changes(workspace_path: "Path",
         if model and effort and not model_catalog.supports_effort(model, effort, catalog):
             pair["effort"] = ""
             dropped.append(ctype)
+        if not (pair.get("model") and pair.get("effort")):
+            pair["model"], pair["effort"] = _resolve_model_pair(
+                ctype, pair.get("model", ""), pair.get("effort", ""), catalog=catalog)
         merged[ctype] = pair
     _write_models(workspace_path, merged)
     return dropped
