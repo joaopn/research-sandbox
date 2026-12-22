@@ -85,7 +85,7 @@ To keep settings, put them in a `.env` file next to `research.py`:
 
 <img src="docs/assets/development.png" alt="Services page: Fetch tab" width="720">
 
-Everything also runs from the command line: [CLI reference](docs/user-guide/cli-reference.md). More in the [docs](https://joaopn.github.io/research-sandbox/).
+Everything also runs from the command line: [CLI reference](docs/user-guide/cli-reference.md). More in the [docs](https://joaopn.github.io/research-sandbox/docs/).
 
 ## Workflows
 

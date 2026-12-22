@@ -3,7 +3,7 @@ name: docs
 on:
   push:
     branches: ["main"]
-    paths: ["docs/**", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "landing/**", ".github/workflows/docs.yml"]
   workflow_dispatch:
 
 permissions:
@@ -23,14 +23,18 @@ jobs:
         uses: actions/checkout@v7
       - name: Set up Pages
         uses: actions/configure-pages@v6
-      - name: Build the site
+      # Before the docs: the Pages build writes its folder as another user, so
+      # no later step could write into a folder it created.
+      - name: Build the landing pages
+        run: python3 landing/build.py _site
+      - name: Build the docs
         uses: actions/jekyll-build-pages@v1.0.13
         with:
           source: docs
-          destination: _site
-      - name: Check links
+          destination: _site/docs
+      - name: Check the docs' links
         run: |
-          python3 - _site docs/_config.yml <<'LINKCHECK'
+          python3 - _site/docs docs/_config.yml <<'LINKCHECK'
           """Check every internal link and image of a built just-the-docs site.
 
           Usage: python3 linkcheck.py <built site folder> <path of docs/_config.yml>
@@ -107,6 +111,48 @@ jobs:
 
           if __name__ == "__main__":
               sys.exit(main(sys.argv))
+          LINKCHECK
+      - name: Check the landing pages' links
+        run: |
+          python3 - _site <<'LINKCHECK'
+          """Check every internal href and src of the two landing pages.
+
+          Usage: python3 - <site folder, the docs in its docs/ subfolder>
+
+          The links are relative to the site's root, so one that leaves the folder is
+          broken. Links a page's script writes are not read. Prints one BROKEN line
+          per broken link, then the count; exits 1 when anything is broken.
+          """
+          import html.parser
+          import os
+          import re
+          import sys
+          import urllib.parse
+
+          root = os.path.abspath(sys.argv[1])
+          bad = set()
+
+
+          class Links(html.parser.HTMLParser):
+              def handle_starttag(self, tag, attrs):
+                  for name, u in attrs:
+                      if name not in ("href", "src") or re.match(r"https?:|mailto:|data:|//|#", u or ""):
+                          continue
+                      path = urllib.parse.unquote(re.split(r"[?#]", u or "", maxsplit=1)[0])
+                      t = os.path.normpath(os.path.join(root, path))
+                      if os.path.isdir(t):
+                          t = os.path.join(t, "index.html")
+                      if not t.startswith(root + os.sep) or not os.path.isfile(t):
+                          bad.add((page, u))
+
+
+          for page in ("index.html", "security.html"):
+              with open(os.path.join(root, page), encoding="utf-8") as f:
+                  Links().feed(f.read())
+          for b in sorted(bad):
+              print("BROKEN", *b)
+          print(len(bad), "broken")
+          sys.exit(1 if bad else 0)
           LINKCHECK
       - name: Upload the site
         uses: actions/upload-pages-artifact@v5
