@@ -30662,6 +30662,28 @@ def search_list(deadline: float | None = None) -> dict:
     return {"searches": searches, "recent": recent, "recent_kept": kept}
 
 
+def search_running(deadline: float | None = None) -> dict:
+    """How many searches are at work now, every asker's (the waiting ones left
+    out): the number the web UI shows beside Search and Activity. None when it
+    is not known (the service off, not running, not answering, or answering
+    something else): an answer, never a refusal, since the page asks on a
+    timer and the broker records every refusal. No docker call while the
+    service is off."""
+    deadline = _mcp_deadline() if deadline is None else deadline
+    if not search.is_on():
+        return {"running": None}
+    try:
+        _how, out = _search_ask(["list"], deadline)
+        items = _search_reply_dict(out).get("searches")
+        if not isinstance(items, list):
+            raise ValidationError(SEARCH_BAD_ANSWER)
+        states = [_search_reply_choice(_search_reply_dict(s).get("state"),
+                                       _SEARCH_ACTIVE_STATES) for s in items]
+    except ValidationError:
+        return {"running": None}
+    return {"running": sum(s != "queued" for s in states)}
+
+
 def _search_work_entry(raw: Any) -> dict:
     e = _search_reply_dict(raw)
     kind = _search_reply_choice(e.get("kind"), ("tool", "text"))

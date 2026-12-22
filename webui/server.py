@@ -2197,6 +2197,13 @@ async def broker_search_list_handler(request: web.Request) -> web.Response:
     return web.json_response(body, status=status)
 
 
+async def broker_search_running_handler(request: web.Request) -> web.Response:
+    """GET /broker/search/running — how many searches are at work now, for the
+    number beside Search and Activity ({running}: null when it is not known)."""
+    status, body = await _relay(request, "search_running")
+    return web.json_response(body, status=status)
+
+
 async def broker_search_view_handler(request: web.Request) -> web.Response:
     """GET /broker/search/view?id=<id> — one search's full question, state,
     counts and work so far (read-only). The broker validates the id; an absent
@@ -7282,6 +7289,7 @@ def main() -> None:
     app.router.add_post("/broker/search/off", _search_plain_post("search_off"))
     app.router.add_post("/broker/search/clear", _search_plain_post("search_clear"))
     app.router.add_get("/broker/search/list", broker_search_list_handler)
+    app.router.add_get("/broker/search/running", broker_search_running_handler)
     app.router.add_get("/broker/search/view", broker_search_view_handler)
     app.router.add_get("/broker/search/report", broker_search_report_handler)
     app.router.add_post("/broker/search/stop", broker_search_stop_handler)

@@ -1395,10 +1395,12 @@ async function tryBrokerLogin() {
     }
 }
 
-// A Management sign-in succeeded: detected tabs may be fetched again.
+// A Management sign-in succeeded: detected tabs may be fetched again, and the
+// number beside Search and Activity read.
 function noteBrokerLogin() {
     state.loginGen += 1;
     state.detectPaused = false;
+    readSearchRunCount();
 }
 
 // ---- rail expand / pin -----------------------------------------------------
@@ -2208,11 +2210,12 @@ function makeBottomNav() {
     // Explain docs are ephemeral floating popovers now (dismissed on outside
     // click), not persistent rail tabs — so the bottom nav has no doc entries.
     // Between New Project and Services: one entry per service ticked in
-    // Settings → Sidebar, in its saved order. None carries a count, so nothing
-    // reads in the background for them.
+    // Settings → Sidebar, in its saved order. Search's label carries how many
+    // searches are at work (searchRunLabel); the others carry no number.
     const services = sidebarServices().filter((s) => s.on).map((s) => {
         const [key, label, title, open] = SIDEBAR_SERVICES.find((d) => d[0] === s.key);
-        return mk(key + "-entry", key, label, title, open);
+        return mk(key + "-entry", key, key === "search" ? searchRunLabel(label) : label,
+                  title, open);
     });
     return el("div", { class: "rail-nav-group" }, [
         mk("workflows-entry", "newProject", "New Project",
@@ -2614,8 +2617,9 @@ function mobileLandingService(name, visible, enabled) {
 //
 // A page's `tabs` list holds [key, label] pairs and, between groups,
 // HOST_TAB_DIVIDER (a thin rule in the strip, never a tab). `shown(key)`
-// (optional) drops a tab from the strip; `count(key)` (optional) is a number
-// shown after a tab's label; `action()` (optional) is an element drawn after the
+// (optional) drops a tab from the strip; `text(key, label)` (optional) is the
+// label as shown now; `count(key)` (optional) is a number shown in a badge after
+// a tab's label; `action()` (optional) is an element drawn after the
 // tabs for what belongs to the whole page; `landing` is the tab a page opens on
 // when nothing valid is remembered for it (hostTabRemembered).
 let servicesActiveTab = "gitea";
@@ -2632,6 +2636,16 @@ let hostActiveTab = "projects";
 let searchActiveTab = "ask";
 let searchRunning = null;
 let searchKbInbox = null;
+// How many searches are at work now, every asker's, the waiting ones left out:
+// the "(n)" in the sidebar's "Search (n)" and the strips' "Activity (n)". null =
+// not known, and then, as at 0, the labels are plain. Two reads feed it,
+// readSearchRunCount and the Activity table's own. Each takes its number from
+// searchRunSeq when it is sent; an answer older than the last one applied
+// (searchRunApplied) is dropped.
+let searchRunCount = null;
+let searchRunSeq = 0;
+let searchRunApplied = 0;
+let searchRunReading = false;
 const SEARCH_RUNNING_TABS = ["ask", "activity", "kb"];
 const HOST_TAB_DIVIDER = "divider";
 
@@ -2677,13 +2691,15 @@ const HOST_PAGES = {
     },
     // The sidebar's Search entry (Settings → Sidebar): the same four tabs as
     // Services → Search's sub-tabs, as the page's own strip. `count(key)` is
-    // the number a tab's label carries (hostTabCount).
+    // the number in a tab's badge (hostTabCount); `text` puts the searches at
+    // work into Activity's own label.
     search: {
         title: "Search",
         get landing() { return searchRunning === false ? "settings" : "ask"; },
         tabs: [["ask", "Quick Search"], ["activity", "Activity"], ["kb", "Agent KB"],
                ["settings", "Settings"]],
         shown: (k) => searchRunning !== false || !SEARCH_RUNNING_TABS.includes(k),
+        text: (k, label) => (k === "activity" ? searchRunLabel(label) : label),
         count: (k) => (k === "kb" ? searchKbInbox : null),
         get: () => searchActiveTab,
         set: (k) => { searchActiveTab = k; },
@@ -2866,7 +2882,8 @@ function mountHostStrip() {
         const tab = el("div", {
             class: "host-tab" + (page.get() === key ? " active" : ""),
             "data-host-tab": key,
-        }, [label, hostTabCount(page.count ? page.count(key) : null)]);
+        }, [page.text ? page.text(key, label) : label,
+            hostTabCount(page.count ? page.count(key) : null)]);
         tab.onclick = (ev) => {
             ev.stopPropagation();
             if (page.get() === key) return;
@@ -11585,8 +11602,59 @@ function renderSearchPageInto(view) {
 function searchNoteRunning(a) {
     searchRunning = a.container === "running";
     searchKbInbox = Number.isSafeInteger(a.kb_inbox) ? a.kb_inbox : null;
+    if (searchRunning) readSearchRunCount();
+    else noteSearchRunCount(++searchRunSeq, null);
     if (!hostTabKeys("search").includes(searchActiveTab)) searchActiveTab = HOST_PAGES.search.landing;
     if (state.hostPage === "search") mountHostStrip();
+}
+
+function searchRunLabel(label) {
+    return searchRunCount > 0 ? `${label} (${searchRunCount})` : label;
+}
+
+// The searches at work in a list of waiting and running ones.
+function searchRunCountOf(list) {
+    if (!Array.isArray(list)) return null;
+    return list.filter((s) => s.state === "running" || s.state === "starting").length;
+}
+
+// Apply answer number `seq` (null = not known) and repaint both labels where
+// they are: the sidebar entry's text and the Activity tab's, never its strip.
+function noteSearchRunCount(seq, n) {
+    if (seq <= searchRunApplied) return;
+    searchRunApplied = seq;
+    searchRunCount = Number.isSafeInteger(n) ? n : null;
+    const entry = document.querySelector(".rail-nav-group .search-entry");
+    if (entry) entry.lastChild.textContent = searchRunLabel("Search");
+    document.querySelectorAll('[data-host-tab="activity"], [data-search-tab="activity"]')
+        .forEach((tab) => { tab.firstChild.textContent = searchRunLabel("Activity"); });
+}
+
+// Whether a label that carries the number is on screen: the sidebar's Search
+// entry, or a strip with the Activity tab.
+function searchRunLabelShown() {
+    return sidebarServices().some((s) => s.key === "search" && s.on)
+        || state.hostPage === "search"
+        || (state.hostPage === "services" && servicesActiveTab === "search");
+}
+
+// Read the number, on the rail's timer (schedulePolling) and when a label may
+// just have become readable: the page visible again, a Management sign-in, a
+// Search page opened. One read at a time. Anything but a number (no sign-in, no
+// answer, a refusal) means plain labels: no sign-in card and no error.
+async function readSearchRunCount() {
+    if (document.hidden || !state.vault) return;
+    if (!searchRunLabelShown()) {
+        noteSearchRunCount(++searchRunSeq, null);   // no old number at the next look
+        return;
+    }
+    if (searchRunReading) return;
+    searchRunReading = true;
+    const seq = ++searchRunSeq;
+    const { status, body } = await searchGet("/broker/search/running");
+    searchRunReading = false;
+    noteSearchRunCount(seq, status === 200 && body && body.ok && body.result
+        ? body.result.running : null);
 }
 
 // A sub-tab click: remembered in this browser, then the page renders afresh
@@ -11610,7 +11678,7 @@ function searchSubStrip() {
             const tab = el("div", {
                 class: "searchsvc-subtab" + (searchActiveTab === key ? " active" : ""),
                 "data-search-tab": key,
-            }, [label, hostTabCount(HOST_PAGES.search.count(key))]);
+            }, [HOST_PAGES.search.text(key, label), hostTabCount(HOST_PAGES.search.count(key))]);
             tab.onclick = () => (searchActiveTab === key ? undefined : searchSelectTab(key));
             return tab;
         }));
@@ -12743,7 +12811,8 @@ async function searchGet(path) {
 
 // The searches table: every waiting or running search, re-read every
 // SEARCH_LIST_POLL_MS while the page is on screen, its Time counting up
-// locally in between; under it the recent searches, from the same read. A
+// locally in between; under it the recent searches, from the same read, which
+// also feeds the number beside Search and Activity (noteSearchRunCount). A
 // read that fails keeps the last tables under a short note; a session that
 // ended lands on the sign-in. Every timer stops once the page is left or
 // re-rendered. Returns {wrap, start}: start runs after wrap is on the page.
@@ -12777,8 +12846,11 @@ function searchRunsSection(view) {
         if (!live()) return halt();
         if (!shown() || reading) return undefined;
         reading = true;
+        const seq = ++searchRunSeq;
         const { status, body: reply } = await searchGet("/broker/search/list");
         reading = false;
+        noteSearchRunCount(seq, status === 200 && reply.ok && reply.result
+            ? searchRunCountOf(reply.result.searches) : null);
         if (!live()) return halt();
         if (status === 401) { halt(); return renderMgmtLogin(view, landing); }
         if (status !== 200) {
@@ -20780,6 +20852,7 @@ function schedulePolling() {
     const probeAll = () => {
         for (const p of state.vault.projects) probeProject(p);
         fetchProjectActivity();
+        readSearchRunCount();
     };
     probeAll();
     state.probeTimer = setInterval(probeAll, PROBE_INTERVAL_MS);
@@ -20798,12 +20871,15 @@ function schedulePolling() {
 function scheduleServicesRefresh() {
     if (state.servicesTimer) clearInterval(state.servicesTimer);
     state.servicesTimer = setInterval(refreshActiveServices, PROBE_INTERVAL_MS);
-    // The refresh does nothing while the tab is in the background; catch up
-    // once the moment it is visible again. Installed once per page.
+    // The refresh, and the read of the number beside Search and Activity, do
+    // nothing while the tab is in the background; catch up once the moment it
+    // is visible again. Installed once per page.
     if (!state.visibilityRefreshInstalled) {
         state.visibilityRefreshInstalled = true;
         document.addEventListener("visibilitychange", () => {
-            if (!document.hidden) refreshActiveServices();
+            if (document.hidden) return;
+            refreshActiveServices();
+            readSearchRunCount();
         });
     }
 }
@@ -21556,6 +21632,8 @@ function lockVault() {
     state.stoppedProjects = [];
     railWorkflowLabels.clear();
     sidebarSyncApplied = sidebarSyncSeq = sidebarSyncSeq + 1;
+    // The searches' number goes too, and a read of it still in flight is dropped.
+    noteSearchRunCount(++searchRunSeq, null);
     // a locked vault shows no project: close the browser notifications that name one
     if (state.pingNotes) {
         for (const note of state.pingNotes.values()) {

@@ -836,6 +836,11 @@ def _verb_search_list(_args: dict, _progress=None) -> dict:
     return rscore.search_list(rscore._mcp_deadline())
 
 
+def _verb_search_running(_args: dict, _progress=None) -> dict:
+    """How many searches are at work now (null when that is not known)."""
+    return rscore.search_running(rscore._mcp_deadline())
+
+
 def _verb_search_view(args: dict, _progress=None) -> dict:
     """A read-only view of one search's work (field `id`)."""
     deadline = rscore._mcp_deadline()
@@ -2410,6 +2415,7 @@ VERBS = {
     "search_vpn_order": _verb_search_vpn_order,
     "search_clear": _verb_search_clear,
     "search_list": _verb_search_list,
+    "search_running": _verb_search_running,
     "search_view": _verb_search_view,
     "search_report": _verb_search_report,
     "search_stop": _verb_search_stop,
@@ -2521,11 +2527,13 @@ STEP_UP_VERBS = frozenset({"destroy", "box_remove", "dev_repo_remove",
 # same-uid peer already reads them via the CLI).
 OPEN_VERBS = frozenset({"list", "status"})
 
-# Token-gated verbs whose SUCCESSFUL calls leave no audit line: the webui polls
-# them on every tab-strip refresh of an open project, so auditing each success
-# would bury real events (maintainer ruling 2026-10-24). Their refusals are
-# still audited like any other verb's.
-UNAUDITED_SUCCESS_VERBS = frozenset({"port_detect", "track_reader"})
+# Token-gated verbs whose SUCCESSFUL calls leave no audit line: the webui asks
+# for them again and again while a page is open (port_detect on every tab-strip
+# refresh of an open project, track_reader at each look at a stopped project's
+# record, search_running on the timer of the sidebar's and the Activity tab's
+# number), so auditing each success would bury real events (maintainer ruling
+# 2026-10-24). Their refusals are still audited like any other verb's.
+UNAUDITED_SUCCESS_VERBS = frozenset({"port_detect", "track_reader", "search_running"})
 
 # Auth verbs live OUTSIDE VERBS — they grant no docker capability, so they are
 # handled on a distinct path in dispatch and never reach rscore. `logout`
