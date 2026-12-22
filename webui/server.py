@@ -177,13 +177,13 @@ RESPONSE_DROP_HEADERS = HOP_BY_HOP_HEADERS | frozenset({"x-frame-options",
 SESSIONS: dict[str, dict] = {}
 
 # In-memory SSH sign-in per project: project → {"host", "port", "username",
-# "password", "fingerprint"}. Set where a project's tab session is minted with
-# a working sign-in (/session/<project> after its SSH check; the Research
-# page's /broker/research/session from the broker's `attach` answer, with no
-# fingerprint), dropped when the project is destroyed. It is what the terminal
-# on a Research tab's own address (rs-terminal/socket) signs in with, since the
-# browser holds no credentials on that address. Memory only: never written to
-# disk, never logged; a webui restart empties it (SESSIONS survive one).
+# "password"}. Set where a project's tab session is minted with a working
+# sign-in (/session/<project> after its SSH check; the Research page's
+# /broker/research/session from the broker's `attach` answer), dropped when
+# the project is destroyed. It is what the terminal on a Research tab's own
+# address (rs-terminal/socket) signs in with, since the browser holds no
+# credentials on that address. Memory only: never written to disk, never
+# logged; a webui restart empties it (SESSIONS survive one).
 PROJECT_SSH: dict[str, dict] = {}
 
 # ---- per-editor browser-origin ports (origin isolation) -----------------
@@ -487,21 +487,6 @@ def _origin_dropped_log() -> None:
     log.warning(f"origin ports outside the range {ORIGIN_PORT_LO}-"
                 f"{ORIGIN_PORT_HI}: {names} — these tabs get a new address, "
                 "where their browser-side state starts fresh")
-
-
-class HostKeyValidator(asyncssh.SSHClient):
-    """Capture host key during handshake; reject if it doesn't match expected."""
-
-    def __init__(self, expected_fp: str | None):
-        super().__init__()
-        self.expected_fp = expected_fp
-        self.actual_fp: str | None = None
-
-    def validate_host_public_key(self, host, addr, port, key) -> bool:
-        self.actual_fp = key.get_fingerprint("sha256")
-        if self.expected_fp is None:
-            return True  # TOFU: caller will record what we got
-        return self.actual_fp == self.expected_fp
 
 
 def origin_ok(request: web.Request) -> bool:
@@ -1224,7 +1209,7 @@ async def broker_research_session_handler(request: web.Request) -> web.Response:
     # mint has no browser credentials for: ask the broker's keyring (`attach`,
     # what the sidebar's attach asks). A refusal (a stopped project, any
     # failure) leaves the stored sign-in as it is, and the mint goes on as
-    # before. No fingerprint: the terminal's first sign-in pins the key.
+    # before.
     status, reply = await _relay(request, "attach", {"name": project})
     info = reply.get("result") if status == 200 and reply.get("ok") else None
     if (isinstance(info, dict) and isinstance(info.get("host"), str)
@@ -1234,7 +1219,6 @@ async def broker_research_session_handler(request: web.Request) -> web.Response:
         PROJECT_SSH[project] = {
             "host": info["host"], "port": info["port"],
             "username": info["username"], "password": info["password"],
-            "fingerprint": None,
         }
     token = _session_mint(project)
     response = web.json_response(
@@ -4800,7 +4784,6 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     port = int(connect.get("port", svc.get("default_port", 22)))
     username = connect.get("username") or "research"
     password = connect.get("password")
-    expected_fp = connect.get("fingerprint")
     rows = int(connect.get("rows", 24))
     cols = int(connect.get("cols", 80))
 
@@ -4810,49 +4793,36 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
         return ws
 
     await _ssh_bridge(ws, host=host, port=port, username=username,
-                      password=password, fingerprint=expected_fp,
-                      command=svc["command"],
+                      password=password, command=svc["command"],
                       image_command=services.save_image_command(service_id),
                       rows=rows, cols=cols)
     return ws
 
 
 async def _ssh_bridge(ws: web.WebSocketResponse, *, host: str, port: int,
-                      username: str, password: str, fingerprint: str | None,
-                      command: str, image_command: str, rows: int, cols: int,
-                      on_connected=None) -> None:
+                      username: str, password: str, command: str,
+                      image_command: str, rows: int, cols: int) -> None:
     """Run one terminal over an already-open browser websocket: SSH to
-    host:port with the password, checking the host key against `fingerprint`
-    (None = accept the key the server shows), then run `command` in a pty of
-    rows x cols and pump bytes both ways until either side ends. The browser
-    is told the outcome first, as one JSON message: `connected` (with the
-    key's fingerprint), `fingerprint_mismatch` (with the key it got),
-    `auth_failed`, or `error` (with `msg`). After `connected`, binary frames
-    carry the terminal both ways and a text `{"type":"resize",rows,cols}`
-    from the browser resizes it. A pasted image comes as text messages too:
+    host:port with the password, accepting the host key the server shows,
+    then run `command` in a pty of rows x cols and pump bytes both ways until
+    either side ends. The browser is told the outcome first, as one JSON
+    message: `connected`, `auth_failed`, or `error` (with `msg`). After
+    `connected`, binary frames carry the terminal both ways and a text
+    `{"type":"resize",rows,cols}` from the browser resizes it. A pasted image
+    comes as text messages too:
     `{"type":"image_start",mime}`, its bytes in order as `{"type":
     "image_data",data:<base64>}`, then `{"type":"image_end"}`. It is saved by
     `image_command` (services.save_image_command) on the same SSH connection,
     beside the terminal, and answered once, with `{"type":"image_saved",path}`
-    or `{"type":"image_failed",msg}`. `on_connected(fingerprint)`, when given, is
-    called once the sign-in succeeded, before any byte is pumped. The socket
-    is closed on return."""
-    validator = HostKeyValidator(fingerprint)
-
+    or `{"type":"image_failed",msg}`. The socket is closed on return."""
     try:
         conn = await asyncssh.connect(
             host=host, port=port,
             username=username, password=password,
-            client_factory=lambda: validator,
-            known_hosts=None,
+            known_hosts=None,   # any host key is accepted
             client_keys=None,
             connect_timeout=10,
         )
-    except asyncssh.HostKeyNotVerifiable:
-        await ws.send_json({"type": "fingerprint_mismatch",
-                            "actual": validator.actual_fp})
-        await ws.close()
-        return
     except asyncssh.PermissionDenied:
         await ws.send_json({"type": "auth_failed"})
         await ws.close()
@@ -4863,9 +4833,7 @@ async def _ssh_bridge(ws: web.WebSocketResponse, *, host: str, port: int,
         await ws.close()
         return
 
-    await ws.send_json({"type": "connected", "fingerprint": validator.actual_fp})
-    if on_connected is not None:
-        on_connected(validator.actual_fp)
+    await ws.send_json({"type": "connected"})
 
     try:
         async with conn:
@@ -6235,9 +6203,9 @@ async def session_handler(request: web.Request) -> web.Response:
     (same-site, so SameSite=Strict flows into the iframes). Per-port
     validation happens in origin_proxy_handler against the same SESSIONS map.
 
-    Body: JSON `{host, port?, username?, password, fingerprint?}` (the
-    same shape the SSH `connect` message uses on /ws). On success the
-    response sets `Set-Cookie: rs_session_<webui port>_<proj>=<token>;
+    Body: JSON `{host, port?, username?, password}` (the same shape the
+    SSH `connect` message uses on /ws). On success the response
+    sets `Set-Cookie: rs_session_<webui port>_<proj>=<token>;
     Path=/; Secure; HttpOnly; SameSite=Strict` — the name carries this webui's
     published port (services.session_cookie_name) so a second webui at the
     same hostname keeps its own cookie (B73)."""
@@ -6257,25 +6225,19 @@ async def session_handler(request: web.Request) -> web.Response:
     port = int(body.get("port", 22))
     username = body.get("username") or "research"
     password = body.get("password")
-    expected_fp = body.get("fingerprint")
 
     if not host or not password:
         return web.Response(status=400, text="host and password required")
 
-    validator = HostKeyValidator(expected_fp)
     try:
         conn = await asyncssh.connect(
             host=host, port=port,
             username=username, password=password,
-            client_factory=lambda: validator,
-            known_hosts=None, client_keys=None,
+            known_hosts=None,   # any host key is accepted
+            client_keys=None,
             connect_timeout=10,
         )
         conn.close()
-    except asyncssh.HostKeyNotVerifiable:
-        return web.json_response(
-            {"type": "fingerprint_mismatch", "actual": validator.actual_fp},
-            status=401)
     except asyncssh.PermissionDenied:
         return web.json_response({"type": "auth_failed"}, status=401)
     except Exception as e:
@@ -6283,15 +6245,14 @@ async def session_handler(request: web.Request) -> web.Response:
         return web.json_response({"type": "error", "msg": str(e)}, status=502)
 
     # The sign-in that just worked is what this project's Research tab
-    # terminal uses (rs-terminal/socket), pinned to the key it showed.
+    # terminal uses (rs-terminal/socket).
     PROJECT_SSH[project] = {
         "host": host, "port": port, "username": username,
-        "password": password, "fingerprint": validator.actual_fp,
+        "password": password,
     }
     token = _session_mint(project)
     response = web.json_response(
-        {"ok": True, "fingerprint": validator.actual_fp,
-         "expires_in": SESSION_TTL_SECONDS})
+        {"ok": True, "expires_in": SESSION_TTL_SECONDS})
     response.set_cookie(
         services.session_cookie_name(PUBLISHED_PORT, project), token,
         path="/",
@@ -6890,8 +6851,7 @@ async def _research_terminal_socket(request: web.Request,
     Protocol: the browser's first message is `{"type":"connect","rows":N,
     "cols":N}`. With no stored sign-in the answer is `{"type":"error","msg":
     RS_TERMINAL_NO_SIGN_IN}` and the socket closes; otherwise the rest is
-    /ws's (_ssh_bridge). A sign-in stored without a fingerprint pins the key
-    the first successful connect shows."""
+    /ws's (_ssh_bridge)."""
     if request.headers.get("Origin", "") != "https://" + request.host:
         return web.Response(status=403, text="Origin rejected")
 
@@ -6936,18 +6896,11 @@ async def _research_terminal_socket(request: web.Request,
         await ws.close()
         return ws
 
-    def pin(actual_fp: str | None) -> None:
-        # Only the entry this connect used, and only while it has no key yet:
-        # a newer sign-in stored meanwhile keeps its own.
-        if PROJECT_SSH.get(project) is creds and creds.get("fingerprint") is None:
-            creds["fingerprint"] = actual_fp
-
     await _ssh_bridge(ws, host=creds["host"], port=creds["port"],
                       username=creds["username"], password=creds["password"],
-                      fingerprint=creds["fingerprint"],
                       command=services.SERVICES["supervisor"]["command"],
                       image_command=services.save_image_command("supervisor"),
-                      rows=rows, cols=cols, on_connected=pin)
+                      rows=rows, cols=cols)
     return ws
 
 

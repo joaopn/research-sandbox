@@ -569,10 +569,6 @@ const RSTerminal = (() => {
                 term.writeln(noticeLine(
                     "[the project's sign-in was refused — open the Research tab "
                     + "again from the web UI]"));
-            } else if (ctrl.type === "fingerprint_mismatch") {
-                term.writeln(noticeLine(
-                    "[the project's key changed — open the Research tab again "
-                    + "from the web UI]"));
             }
         };
 

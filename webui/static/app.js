@@ -26584,10 +26584,6 @@ async function openServiceOwnTab(projectName, serviceId) {
     let body = {};
     try { body = await resp.json(); } catch (_) { body = {}; }
     if (!resp.ok) {
-        if (body.type === "fingerprint_mismatch") {
-            return fail("The project's host key has changed. Open the tab " +
-                        "here first to review the new key.");
-        }
         if (body.type === "auth_failed") {
             return fail("Auth failed — check the saved password.");
         }
@@ -26595,10 +26591,6 @@ async function openServiceOwnTab(projectName, serviceId) {
     }
     projectSessionMinted(project, body);
     w.location.href = svc.origin_url;
-    if (body.fingerprint && !project.host_key_fingerprint) {
-        project.host_key_fingerprint = body.fingerprint;
-        await persistVault();
-    }
 }
 
 // ---- tab layout (vault `tab_columns`) --------------------------------------
@@ -27403,8 +27395,8 @@ function installGlobalTermRefit() {
 
 // The terminal itself is built by terminal.js (RSTerminal.create, shared
 // with the Research tab's terminal page) from terminalSettings(); this pane
-// adds the web UI's own parts: its container in the flat host, the socket,
-// the mobile key bar's Ctrl latch and the host-key bookkeeping.
+// adds the web UI's own parts: its container in the flat host, the socket
+// and the mobile key bar's Ctrl latch.
 function openSshTerminal(project, serviceId, svc) {
     const container = el("div", { class: "terminal-instance ssh-instance" });
     // Inset wrapper: gives the visual breathing room WITHOUT putting
@@ -27440,17 +27432,16 @@ function openSshTerminal(project, serviceId, svc) {
             port: project.port || svc.default_port || 22,
             username: project.username || "research",
             password: project.password,
-            fingerprint: project.host_key_fingerprint || null,
             rows: term.rows,
             cols: term.cols,
         }));
     };
 
-    ws.onmessage = async (ev) => {
+    ws.onmessage = (ev) => {
         if (typeof ev.data === "string") {
             let ctrl;
             try { ctrl = JSON.parse(ev.data); } catch (_) { return; }
-            await handleControl(project, key, term, ws, ctrl);
+            handleControl(term, ctrl);
         } else {
             term.write(new Uint8Array(ev.data));
         }
@@ -27583,15 +27574,13 @@ async function mountSharedOrigin(container, status, cfg, path) {
     tabSessionUses(cfg.mint, iframe);
 }
 
-// The body of POST /session/<project>: the project row's SSH coordinates, plus
-// its stored host-key fingerprint for the server's trust-on-first-use check.
+// The body of POST /session/<project>: the project row's SSH coordinates.
 function sessionCredentials(project) {
     return {
         host: project.host,
         port: project.port || 22,
         username: project.username || "research",
         password: project.password,
-        fingerprint: project.host_key_fingerprint || null,
     };
 }
 
@@ -27793,9 +27782,6 @@ async function openHttpService(project, serviceId, svc, opts) {
     }
 
     // POST /session/<project> to mint the cookie before mounting the iframe.
-    // The fingerprint, if any, is included so the server's TOFU check
-    // mirrors the SSH path; on mismatch the user gets the same
-    // accept-the-new-key prompt as xterm.
     let resp;
     try {
         resp = await projectSessionRequest(project);
@@ -27807,26 +27793,6 @@ async function openHttpService(project, serviceId, svc, opts) {
     if (resp.status === 401) {
         let body = {};
         try { body = await resp.json(); } catch (_) {}
-        if (body.type === "fingerprint_mismatch") {
-            const accept = confirm(
-                `Host key for "${project.name}" has CHANGED.\n\n` +
-                `Stored: ${project.host_key_fingerprint}\n` +
-                `Actual: ${body.actual}\n\n` +
-                `Accept the new key?\n\n` +
-                `Click OK only if you intentionally recreated the supervisor.`,
-            );
-            if (accept) {
-                project.host_key_fingerprint = body.actual;
-                await persistVault();
-                // Tear down this placeholder; user clicks the tab again to retry.
-                delete state.terminals[key];
-                container.remove();
-                status.textContent = "Host key updated — click the tab to reconnect.";
-                return;
-            }
-            status.textContent = "Host key mismatch — connection rejected.";
-            return;
-        }
         if (body.type === "auth_failed") {
             status.textContent = "Auth failed — check the saved password.";
             return;
@@ -27844,10 +27810,6 @@ async function openHttpService(project, serviceId, svc, opts) {
     let body;
     try { body = await resp.json(); } catch (_) { body = {}; }
     projectSessionMinted(project, body);
-    if (body.fingerprint && !project.host_key_fingerprint) {
-        project.host_key_fingerprint = body.fingerprint;
-        await persistVault();
-    }
 
     // A detected web app (STAGE_AUTO_PORTS) has no address until it is first
     // opened: reserve one now (an operator act, like adding a port by hand),
@@ -28001,39 +27963,9 @@ async function waitForWebApp({ post, sleep, isCurrent, attempts, pollMs }) {
     return { state: "timeout" };
 }
 
-// `key` is the pane's state.terminals key.
-async function handleControl(project, key, term, ws, ctrl) {
+function handleControl(term, ctrl) {
     if (ctrl.type === "connected") {
-        if (!project.host_key_fingerprint) {
-            project.host_key_fingerprint = ctrl.fingerprint;
-            await persistVault();
-            term.writeln(`\r\n\x1b[90m[connected — host key recorded: ${ctrl.fingerprint}]\x1b[0m`);
-        } else {
-            term.writeln(`\r\n\x1b[90m[connected]\x1b[0m`);
-        }
-    } else if (ctrl.type === "fingerprint_mismatch") {
-        const accept = confirm(
-            `Host key for "${project.name}" has CHANGED.\n\n` +
-            `Stored: ${project.host_key_fingerprint}\n` +
-            `Actual: ${ctrl.actual}\n\n` +
-            `Accept the new key?\n\n` +
-            `Click OK only if you intentionally recreated the supervisor (e.g. you updated it from its ⚙ → Project) — otherwise this could be a man-in-the-middle.`,
-        );
-        if (accept) {
-            project.host_key_fingerprint = ctrl.actual;
-            await persistVault();
-            term.writeln("\r\n\x1b[33m[host key updated; click the tab to reconnect]\x1b[0m");
-            // Keep the entry, marked disconnected: its pane stays hidden by every
-            // sweep and shows the line above, and the next click on the tab
-            // tears it down and opens one fresh pane (activateService).
-            const t = state.terminals[key];
-            if (t && t.ws === ws) {   // not a pane opened while the vault saved
-                try { t.ws.onclose = null; t.ws.close(); } catch (_) {}
-                t.disconnected = true;
-            }
-        } else {
-            term.writeln("\r\n\x1b[31m[host key mismatch — connection rejected]\x1b[0m");
-        }
+        term.writeln("\r\n\x1b[90m[connected]\x1b[0m");
     } else if (ctrl.type === "auth_failed") {
         term.writeln("\r\n\x1b[31m[auth failed — check the saved password]\x1b[0m");
     } else if (ctrl.type === "error") {
