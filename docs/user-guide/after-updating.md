@@ -35,6 +35,18 @@ Dev, researcher, companion and lab projects now have two tickboxes in their ⚙ 
 
 Restart the broker once and the search service once (**Restart** under Services → Search → Settings), and rebuild the browser UI, as in the table above. Then **Searcher** on that page has a choice of agent, Claude Code or pi. Your saved settings stay and mean Claude Code. Until the search service is restarted, saving pi is refused with a message that says to restart it.
 
+## Once: the update that brings accounts
+
+The security review and the search service sign in with accounts, which you add under Services → Accounts. The tokens and API keys you stored for them before are not read, so reviews and searches refuse until their account is added:
+
+1. Restart the broker once and the search service once (**Restart** under Services → Search → Settings), and rebuild the browser UI, as in the table above.
+2. Under Services → Accounts, add the Claude token (run `claude setup-token` in a project's terminal tab), or the API key of each provider you use with pi.
+3. Press **Delete these files** there. It removes the files with the older tokens and keys.
+
+The agent and model you chose for searches and for reviews stay.
+
+Three host commands are gone: `research dev reviewer-token`, `research search token` and `research search token-clear`. `research accounts` replaces them.
+
 ## Once: the update that stops tracking `.env`
 
 `.env` used to be part of the repository. It is now ignored, so your settings stay on your machine. Pulling that update deletes an unchanged `.env`, and the next `python research.py start` writes a fresh one from `.env.example`. A `.env` you edited stops the pull with an error about local changes. In every case, keep a copy and put it back after the pull, in the folder you cloned RS into:

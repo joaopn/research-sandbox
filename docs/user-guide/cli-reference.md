@@ -122,6 +122,23 @@ webui  stop | status | import | cert-tailscale
 
 `cert-tailscale` stages a Tailscale certificate for the browser UI and also turns on its automatic renewal: from then on `research start` and `research webui start` ask Tailscale for a newer certificate and install it. An install whose Tailscale certificate was staged before this release runs `cert-tailscale` once to turn renewal on.
 
+### Accounts (Services → Accounts)
+
+```
+accounts list [--json]             The accounts the security review and the search service sign in with: label, state, runs
+                                   at once and id; also the files with tokens and keys from before accounts
+accounts set claude                Add the Claude account, or replace its token (from `claude setup-token`)
+accounts set pi <provider>         Add pi's account of one provider, or replace its API key
+accounts at-once <id> <N>          Change the number of runs at once (1 to 32; stored, not applied)
+accounts test <id> [--model provider/model]
+                                   Sign in with an account, by one tiny model call; the search service has to be on. An
+                                   account of pi's needs --model
+accounts remove <id>               Remove an account and its token or key
+accounts delete-earlier            Delete the files with tokens and keys from before accounts, which RS does not read
+```
+
+`accounts set` asks for the token or key without showing it, or reads one line when piped; it is never typed on the command line. `search settings --account <id> --model <model> [--effort <level>]` chooses the account searches run on; the review's is chosen under Services → Security review. See [Accounts](../architecture/Accounts.md).
+
 ### Backup of the services
 
 ```
@@ -136,7 +153,7 @@ dev board import <file> [--no-safety-export]
 dev board discard                  Remove the kept backup of Gitea alone
 ```
 
-The browser restores a backup only on a machine without service data ([Restoring](browser-ui.md#restoring)). Neither brings back the older list of MCP servers (`mcp add`), which RS no longer has: a backup that holds it restores without it, and the restore says so.
+The browser restores a backup only on a machine without service data ([Restoring](browser-ui.md#restoring)). Neither brings back the older list of MCP servers (`mcp add`), which RS no longer has: a backup that holds it restores without it, and the restore says so. The same holds for the tokens and keys of the security review and the search service in a backup taken before there were accounts: add them again with `accounts set`.
 
 What a backup holds: [Backup](browser-ui.md#backup).
 

@@ -50,6 +50,7 @@ flowchart TD
 | [Networking and egress](Networking-and-egress.md) | Isolation from the host and the LAN; open and locked egress |
 | [Aldine](Aldine.md) | The shared LaTeX editor: turned on in the browser, reached by agents as the MCP server `aldine` |
 | [Search service](Search.md) | The shared search service: an agent hands over a question and later collects the relevant items it found, each with a reason and, when asked for, the passage it located; reached as the MCP server `search` |
+| [Accounts](Accounts.md) | What the security review and the search service sign their agents in with: entered once, where they are kept and where they go |
 
 ## Core design decisions
 
@@ -191,5 +192,13 @@ The collective workflow's decisions are proposals until built; they are listed o
 - One shared service with its own inner Docker; each search gets its own network, container and volume, removed when it is collected.
 - The gateway tells RS's own service who called, and no other server; a project sees only its own searches.
 - An agent gets the passages a search located, and a file only when the report names it and the operator allows its kind (PDF by default); the other pages a search read stay in that search.
-- The searcher runs on Claude Code with one long-lived token, or on pi with an API key of its model's provider; the operator chooses, and neither replaces the other when it fails.
+- The searcher runs on Claude Code or pi, by the [account](Accounts.md) the operator chooses; no other account takes over when it fails.
 - The `research` workflow keeps its own websearcher unchanged, as the benchmark.
+
+### [Accounts](Accounts.md)
+
+- One list of accounts for the security review and the search service; each credential is entered once.
+- One Claude account, and one API account per provider for pi.
+- A missing account refuses the run; no other account takes its place.
+- A run's container gets the credential of its own account only.
+- Credentials are stored unencrypted on the host, readable by the operator only.
