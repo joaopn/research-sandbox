@@ -190,5 +190,6 @@ The collective workflow's decisions are proposals until built; they are listed o
 - A search framework RS builds and maintains, escalating inside the search from the cheapest way (scholarly APIs, a page fetch, SearXNG) upwards.
 - One shared service with its own inner Docker; each search gets its own network, container and volume, removed when it is collected.
 - The gateway tells RS's own service who called, and no other server; a project sees only its own searches.
+- An agent gets the passages a search located, and a file only when the report names it and the operator allows its kind (PDF by default); the other pages a search read stay in that search.
 - The searcher runs on Claude Code with one long-lived token, or on pi with an API key of its model's provider; the operator chooses, and neither replaces the other when it fails.
 - The `research` workflow keeps its own websearcher unchanged, as the benchmark.
