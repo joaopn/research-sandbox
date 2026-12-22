@@ -162,9 +162,10 @@ _REVIEW_CHILD_ARG = "__run-review"
 _DEV_BOX_CHILD_ARG = "__run-dev-box"
 
 # Per-op liveness markers for the PARALLEL review lane (STAGE_DEV_GITEA S4).
-# Reviews deliberately do NOT ride the build lane (they run N-at-a-time by PI
+# Reviews deliberately do NOT ride the build lane (any number is in flight by PI
 # decision, and the build lane runs one build at a time — a review there would
-# wait behind every build). One {pid} file per op_id,
+# wait behind every build). One file per op_id, its child's pid and what it
+# reviews (repo, and pr or commit),
 # written by the PARENT after a successful spawn, unlinked by the child's
 # finally — build_alive covers review ops through these. Host-only, never
 # under run/ (same reasoning as BUILD_LOCK).
@@ -2235,6 +2236,19 @@ def _verb_dev_reviews(_args: dict, _progress=None) -> dict:
     return dataclasses.asdict(rscore.dev_reviews(req))
 
 
+def _verb_review_active(_args: dict, _progress=None) -> dict:
+    """The reviews waiting or running, each with what it is about: {"ops":
+    [{op_id, repo, pr or commit}]}. Host files only. One whose lock file does
+    not say what it reviews (from an earlier RS) is left out."""
+    ops = []
+    for op_id in _live_review_ops():
+        rec = _read_review_lock(op_id)
+        what = next((k for k in ("pr", "commit") if rec.get(k)), None)
+        if rec.get("repo") and what:
+            ops.append({"op_id": op_id, "repo": rec["repo"], what: rec[what]})
+    return {"ops": ops}
+
+
 def _verb_dev_repo_status(args: dict, _progress=None) -> dict:
     # ONE repo's Development status (the per-project Fetch tab) — the
     # repo-scoped sibling of dev_status: same never-starts-gitea posture, one
@@ -2496,6 +2510,7 @@ VERBS = {
     "dev_status": _verb_dev_status,
     "dev_repo_status": _verb_dev_repo_status,
     "dev_reviews": _verb_dev_reviews,
+    "review_active": _verb_review_active,
     "dev_gitea_start": _verb_dev_gitea_start,
     "dev_passwd": _verb_dev_passwd,
     "dev_set_active_fork": _verb_dev_set_active_fork,
@@ -2991,8 +3006,9 @@ def run_build(op_id: str, verb: str, args_json: str | None = None) -> None:
 # Review lane (STAGE_DEV_GITEA S4)
 #
 # The PARALLEL sibling of the build lane: each PR review runs in its own
-# detached child (`broker __run-review`) with NO shared lock — reviews are
-# ephemeral locked containers and may run N-at-a-time (PI decision). review_pr
+# detached child (`broker __run-review`) with NO shared lock — any number may be
+# in flight (PI decision); the search service, which runs them, queues them per
+# account. review_pr
 # lives in its OWN table, absent from VERBS (the inline path structurally
 # cannot run a multi-minute review on the accept thread) AND absent from
 # BUILD_DISPATCH (that lane runs one build at a time — a review there would
@@ -3017,9 +3033,19 @@ def _review_lock_path(op_id: str) -> Path:
     return REVIEW_LOCKS_DIR / f"{op_id}.json"
 
 
-def _write_review_lock(op_id: str, pid: int) -> None:
+def _write_review_lock(op_id: str, pid: int, req: "rscore.ReviewRequest") -> None:
     REVIEW_LOCKS_DIR.mkdir(parents=True, exist_ok=True)
-    _review_lock_path(op_id).write_text(json.dumps({"pid": pid}))
+    _review_lock_path(op_id).write_text(json.dumps({
+        "pid": pid, "repo": req.repo,
+        **({"commit": req.commit} if req.commit else {"pr": req.pr})}))
+
+
+def _read_review_lock(op_id: str) -> dict:
+    try:
+        holder = json.loads(_review_lock_path(op_id).read_text())
+    except (FileNotFoundError, ValueError, OSError):
+        return {}
+    return holder if isinstance(holder, dict) else {}
 
 
 def _release_review_lock(op_id: str) -> None:
@@ -3031,11 +3057,7 @@ def _review_lock_alive(op_id: str) -> bool:
     """True iff this op's review lock names a RUNNING review child for this op
     (a dead, zombie or reused pid is a crashed child — reads as not-alive, the
     wedge-escape signal)."""
-    try:
-        holder = json.loads(_review_lock_path(op_id).read_text())
-    except (FileNotFoundError, ValueError, OSError):
-        return False
-    pid = holder.get("pid") if isinstance(holder, dict) else None
+    pid = _read_review_lock(op_id).get("pid")
     return isinstance(pid, int) and _lane_child_alive(pid, _REVIEW_CHILD_ARG, op_id)
 
 
@@ -3065,7 +3087,7 @@ def _spawn_review_child(op_id: str, args: dict) -> int:
 def run_review(op_id: str, args_json: str) -> None:
     """The DETACHED review child (invoked by `broker __run-review`). Mirrors
     run_build: owns the op-log, points fd 1/2 at the HOST-ONLY full log (review
-    detail can carry host + gitea paths; the review-specific coarse reason
+    detail can carry host + gitea paths; the review-specific one-line reason
     lives in the LEDGER entry review_pr writes), calls the review verb DIRECTLY
     from REVIEW_DISPATCH (never dispatch() — re-entry), writes a terminal
     done/fail to the mounted view-log, and unlinks ITS OWN review lock in
@@ -4173,10 +4195,12 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
         # Pre-spawn validation: a bad request must NOT spawn a child — the
         # client already holds started:true and would never see a child-side
         # failure. Shape via from_kwargs + the review's own sub-ms host file
-        # gates (the chosen agent has its account and its download).
+        # gates (the chosen agent has its account and its download, and the
+        # search service, which runs the review, is on: the host's record of
+        # it, no docker call).
         safe = {k: v for k, v in args.items() if k in REVIEW_WEBUI_FIELDS}
         try:
-            rscore.ReviewRequest.from_kwargs(**safe)
+            req = rscore.ReviewRequest.from_kwargs(**safe)
             rscore.reviewer_for_run()
         except rscore.ValidationError as e:
             return _audited(principal, "validation",
@@ -4186,7 +4210,7 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                             {"ok": True, "result": {"op_id": op_id, "started": True}})
         _prune_dead_review_locks()
         pid = spawn_review(op_id, safe)          # detached child, FILTERED args
-        _write_review_lock(op_id, pid)           # PARENT writes, post-spawn only
+        _write_review_lock(op_id, pid, req)      # PARENT writes, post-spawn only
         return _audited(principal, "ok",
                         {"ok": True, "result": {"op_id": op_id, "started": True}})
 

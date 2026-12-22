@@ -2636,7 +2636,7 @@ let hostActiveTab = "projects";
 let searchActiveTab = "ask";
 let searchRunning = null;
 let searchKbInbox = null;
-// How many searches are at work now, every asker's, the waiting ones left out:
+// How many searches and reviews are at work now, every asker's, the waiting ones left out:
 // the "(n)" in the sidebar's "Search (n)" and the strips' "Activity (n)". null =
 // not known, and then, as at 0, the labels are plain. Two reads feed it,
 // readSearchRunCount and the Activity table's own. Each takes its number from
@@ -7213,7 +7213,8 @@ function buildReviewCard(view, body, p, onTicks, onRetried) {
 // Gitea is not running: then there are no cards at all.
 async function renderReviewCards(view, body, onGiteaOff) {
     body.replaceChildren(el("div", { class: "mgmt-loading" }, ["Loading projects…"]));
-    const { status, data } = await devReadJson("/broker/dev/review-commits");
+    const [{ status, data }] = await Promise.all([
+        devReadJson("/broker/dev/review-commits"), devLearnReviews()]);
     if (!body.isConnected) return undefined;
     if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
     if (status === 403) return renderMgmtRejected(body);
@@ -7561,20 +7562,43 @@ function devCopyBtn(cmd, label = "📋") {
 
 // ---- In-flight review registry + background watcher -------------------------
 // Reviews are DETACHED broker ops (the parallel review lane): once started,
-// nothing requires a modal to stay open. The registry keeps "reviewing…"
-// state across panel re-renders within this page session; the watcher polls
-// the op to its terminal and re-renders the stamped cells in place. Key:
+// nothing requires a modal to stay open. The registry keeps the "waiting…" and
+// "reviewing…" state across panel re-renders within this page session; the
+// watcher polls the op to its terminal and re-renders the stamped cells in
+// place. Key:
 // repo + NUL + loc, where loc is a FULL commit sha or "#"+pr — NUL is illegal
 // in repo names, shas and PR numbers, so keys cannot collide. NOTE the key
 // also lands in a data-rkey DOM attribute; matching is a JS string compare
 // over [data-rkey] elements, never a CSS attribute-value selector (CSS.escape
 // maps NUL to U+FFFD, which would never match the stored value). Value:
-// {opId, watching, stalled, modal}; `modal` = a reopened box is tailing it
-// (devReviewReopen), and the watcher stands down while it is, so the box
-// alone sees the end. Deliberately NOT persisted: after a page reload
-// an in-flight review shows a plain Review button again — re-clicking runs a
-// duplicate review and the last ledger write wins (harmless, accepted).
+// {opId, watching, stalled, modal, waiting}; `modal` = a reopened box is
+// tailing it (devReviewReopen), and the watcher stands down while it is, so the
+// box alone sees the end; `waiting` = the last step of its log says it waits
+// its turn (devNoteReviewSteps). NOT persisted: the Security review page asks
+// the broker for the reviews in flight when it loads (devLearnReviews); on a
+// Fetch tab opened after a reload an in-flight review shows a plain Review
+// button until then — re-clicking runs a duplicate review and the last ledger
+// write wins (harmless, accepted).
 const devReviewsInFlight = new Map();
+// The step of a review's log while it waits its turn (cli/rscore.py
+// REVIEW_WAIT_STEP — MIRROR).
+const DEV_REVIEW_WAIT_STEP = "wait-review";
+
+function devReviewEntry(opId) {
+    return { opId, watching: false, stalled: false, modal: false, waiting: false };
+}
+
+// Register the reviews in flight on the host that this page does not know. The
+// cells drawn after it show them, and start their watchers. A read that fails
+// registers nothing: the page's own reads say what is wrong.
+async function devLearnReviews() {
+    const { data } = await devReadJson("/broker/dev/review-active");
+    if (!data || !data.ok || !data.result) return;
+    for (const op of data.result.ops) {
+        const key = devReviewKey(op.repo, op.commit || "#" + String(op.pr));
+        if (!devReviewsInFlight.has(key)) devReviewsInFlight.set(key, devReviewEntry(op.op_id));
+    }
+}
 
 function devReviewKey(repo, loc) { return repo + "\u0000" + loc; }
 
@@ -7588,7 +7612,23 @@ function devUpdateReviewCells(key, fill) {
     }
 }
 
-// A review cell's in-flight content: "reviewing…" and a "Show progress"
+function devReviewingText(entry) {
+    return entry && entry.waiting ? "waiting…" : "reviewing…";
+}
+
+// Some records of a review's log were read: its cells say what the last step
+// among them says. A log read again from its start ends on the same step.
+function devNoteReviewSteps(key, entry, recs) {
+    const steps = recs.filter((r) => r.status === "step");
+    if (!steps.length) return;
+    entry.waiting = steps[steps.length - 1].step === DEV_REVIEW_WAIT_STEP;
+    devUpdateReviewCells(key, (cellEl) => {
+        const said = cellEl.querySelector(".dev-reviewing");
+        if (said) said.textContent = devReviewingText(entry);
+    });
+}
+
+// A review cell's in-flight content: "waiting…" or "reviewing…" and a "Show progress"
 // button that opens the review's box again (never disabled: it only opens
 // the box). `ctx` is the context of whatever painted the cell — its own
 // render, or the dialog or bulk run that marked it — and is what a box
@@ -7600,7 +7640,8 @@ function devReviewingNodes(key, ctx) {
         title: "Open this review's progress box again",
     }, ["Show progress"]);
     btn.onclick = () => devReviewReopen(key, ctx);
-    return [el("span", { class: "dev-pr-meta dev-reviewing" }, ["reviewing…"]),
+    return [el("span", { class: "dev-pr-meta dev-reviewing" },
+               [devReviewingText(devReviewsInFlight.get(key))]),
             btn];
 }
 
@@ -7783,7 +7824,8 @@ async function devResolvePrReviewCell(key, repo, prNumber, ctx) {
 // AUTH POSTURE: a 401/403 STOPS the watcher (watching=false, stalled=true)
 // and KEEPS the registry entry — the rows keep reading "reviewing…", and the
 // first registry-aware render after re-login restarts the watcher (cursor
-// from 0 is safe: this drain only scans for terminal records). Transient
+// from 0 is safe: this drain only scans for the last step and the terminal
+// record). Transient
 // failures (transport, 503, non-JSON) keep polling, like the modal loop.
 // The double-start guard is `watching`, set SYNCHRONOUSLY before the first
 // await — two renders restarting the same stalled entry cannot both pass it.
@@ -7816,13 +7858,16 @@ async function devWatchReview(key, opId, onTerminal) {
             const b = await r.json();
             if (b.started !== false && b.data) {
                 viewFrom = b.next;
+                const recs = [];
                 for (const line of b.data.split("\n")) {
                     if (!line.trim()) continue;
                     let rec;
                     try { rec = JSON.parse(line); } catch (e) { continue; }
+                    recs.push(rec);
                     if (rec.status === "done" || rec.status === "failed")
                         sawTerminal = true;
                 }
+                devNoteReviewSteps(key, entry, recs);
             }
         } catch (e) { /* transient — keep polling */ }
         if (sawTerminal) break;
@@ -7908,6 +7953,7 @@ async function devReviewTailBox(key, entry, backdrop, card, title, resolveCells)
     await mgmtTailBuildLog(null, backdrop, card, entry.opId, title,
                            closeLeavesPage, undefined, {
         onDismiss: dismiss,
+        onRecord: (rec) => devNoteReviewSteps(key, entry, [rec]),
         onTerminal: () => { end(); if (owned) resolveOnce(); },
         onEnd: end,
     });
@@ -8027,8 +8073,8 @@ async function devRefreshCommitCells(repo, sha, ctx) {
 // Start one detached review per item ({repo, sha, ctx}): the Fetch tab's Review
 // all and the Security review page's button. One POST per commit, awaited
 // sequentially (each returns in ms — the broker only spawns the detached
-// child; the review lane runs them in parallel, N-at-a-time by design, no
-// client cap). 401 routes through the ctx's onLogin landing; 403/503/transport
+// child; how many run at a time is the search service's to say, no client
+// cap). 401 routes through the ctx's onLogin landing; 403/503/transport
 // stop the loop with a message (`say`; the transport-vs-verb split); a
 // per-commit verb refusal marks THAT cell failed (view-side; a re-render
 // restores ledger truth) and keeps going. No modal: the cells resolve via the
@@ -8068,8 +8114,7 @@ async function devStartCommitReviews(items, say, onStarted) {
                     { status: "failed", reason: mgmtErrText(b) }, ctx));
             continue;
         }
-        devReviewsInFlight.set(key, { opId: b.op_id, watching: false,
-                                      stalled: false, modal: false });
+        devReviewsInFlight.set(key, devReviewEntry(b.op_id));
         devMarkReviewingCells(key, ctx);
         if (onStarted) onStarted(item);
         devWatchReview(key, b.op_id,
@@ -8601,8 +8646,7 @@ async function devReviewDialog(view, body, repo, sel, rerender, onLogin,
     // The cells it marks offer "Show progress", which opens a box of its own
     // on this entry (devReviewReopen); this box is gone for good.
     const registerDetached = () => {
-        devReviewsInFlight.set(key, { opId: opId, watching: false,
-                                      stalled: false, modal: false });
+        devReviewsInFlight.set(key, devReviewEntry(opId));
         devMarkReviewingCells(key, cctx);
         if (sel.commit) {
             devWatchReview(key, opId, () => devRefreshCommitCells(
@@ -10429,8 +10473,8 @@ const ACCOUNTS_HINT =
     "The security review and the search service sign their agents in with these " +
     "accounts. Each is entered here once.";
 const ACCOUNTS_AT_ONCE_HINT =
-    "The number of runs at once is how many searches run on the account at the same " +
-    "time; the rest wait their turn. Reviews do not count toward it and are not limited.";
+    "The number of runs at once is how many searches and reviews together run on the " +
+    "account at the same time; the rest wait their turn.";
 const ACCOUNTS_TEST_HINT =
     "A test makes one tiny model call on the account: a fraction of a cent for Claude " +
     "Code, and for pi what the model named costs.";
@@ -10557,7 +10601,8 @@ function accountRow(view, a, max, flash) {
     const stateEl = el("span", {}, []);
     // Shown while the account is at a limit whose end is not known.
     const resume = el("button", {
-        class: "btn-small", title: "The limit is over: searches on this account start again",
+        class: "btn-small",
+        title: "The limit is over: searches and reviews on this account start again",
     }, ["Resume"]);
     resume.style.display = "none";
     const paintState = (state, limit) => {
@@ -11667,7 +11712,7 @@ function searchBarParts(view, a, refresh) {
             landing: view.__rsRender || renderSearchInto,
             body: [el("p", {}, ["The service's images are built first, then it stops "
                 + "and comes back on this installation's version. While it restarts, "
-                + "calls to it fail. Running and waiting searches end, and the results "
+                + "calls to it fail. Running and waiting searches and reviews end, and the results "
                 + "nobody collected are lost. Every project and box stays connected."])],
         });
         act.appendChild(b);
@@ -11676,8 +11721,8 @@ function searchBarParts(view, a, refresh) {
         const b = el("button", { class: "btn-small" }, ["Turn off"]);
         b.onclick = () => mcpConfirmDialog(view, {
             title: "Turn the search service off",
-            text: "Its container and networks are removed, and every running search "
-                + "ends with it. The searcher, the VPN exits and "
+            text: "Its container and networks are removed, and every running or waiting "
+                + "search and review ends with it. The searcher, the VPN exits and "
                 + "the downloaded images are kept, so turning it on again finds them. "
                 + "Every project and box is disconnected from the MCP servers search "
                 + "and search-vpn. Turning it on again does not reconnect them: each is "
@@ -11822,7 +11867,7 @@ function searchRunLabel(label) {
     return searchRunCount > 0 ? `${label} (${searchRunCount})` : label;
 }
 
-// The searches at work in a list of waiting and running ones.
+// The searches and reviews at work in a list of waiting and running ones.
 function searchRunCountOf(list) {
     if (!Array.isArray(list)) return null;
     return list.filter((s) => s.state === "running" || s.state === "starting").length;
@@ -12285,8 +12330,8 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
     wrap.appendChild(picker.hint);
     wrap.appendChild(el("div", { class: "mgmt-settings-hint" }, [
         "Agents name the searcher when they submit a question; with one searcher "
-        + "they can leave it out. How many searches run at once is the number of "
-        + "their account, under Services → Accounts."]));
+        + "they can leave it out. How many searches and reviews run at once is the "
+        + "number of their account, under Services → Accounts."]));
     return wrap;
 }
 
@@ -12762,13 +12807,13 @@ function searchEndedAt(ts) {
 
 // What the Context and Cost columns mean, under the recent searches.
 const SEARCH_METRICS_HINT =
-    "Context is the largest prompt one round of the search sent. Cost is the " +
+    "Context is the largest prompt one round of the search or review sent. Cost is the " +
     "agent's own estimate at API list price: with a Claude subscription it is not " +
     "what you are billed.";
 
 // Who asked a search: "project/consumer", or "operator" for the operator's own
 // asks from Quick Search (the reserved identity -operator-/webui, a name no
-// project can have).
+// project can have). A review is asked for a project.
 const SEARCH_OPERATOR = { project: "-operator-", consumer: "webui" };
 
 // The mark of a search that went through the VPN (the search-vpn server's);
@@ -12779,6 +12824,7 @@ function searchVpnMark(s) {
 }
 
 function searchAsker(s) {
+    if (s.kind === "review") return String(s.project || "");
     if (s.project === SEARCH_OPERATOR.project && s.consumer === SEARCH_OPERATOR.consumer) {
         return el("span", { class: "type-badge searchsvc-operator" }, ["operator"]);
     }
@@ -12842,7 +12888,7 @@ async function searchGet(path) {
     return { status: res.status, body };
 }
 
-// The searches table: every waiting or running search, re-read every
+// The table of work: every waiting or running search and review, re-read every
 // SEARCH_LIST_POLL_MS while the page is on screen, its Time counting up
 // locally in between; under it the recent searches, from the same read, which
 // also feeds the number beside Search and Activity (noteSearchRunCount). A
@@ -12852,11 +12898,11 @@ async function searchGet(path) {
 function searchRunsSection(view) {
     const landing = view.__rsRender || renderSearchInto;
     const body = el("div", { class: "searchsvc-runs-wrap" }, [
-        el("div", { class: "searchsvc-flash" }, ["Reading the searches…"])]);
+        el("div", { class: "searchsvc-flash" }, ["Reading the searches and reviews…"])]);
     const note = el("div", { class: "searchsvc-flash mcp-test-bad" }, []);
     const recentBody = el("div", { class: "searchsvc-runs-wrap" }, []);
     const wrap = el("div", { class: "mgmt-infra" }, [
-        el("h3", { class: "mgmt-infra-title" }, ["Searches"]), body, note,
+        el("h3", { class: "mgmt-infra-title" }, ["Searches and reviews"]), body, note,
         el("h3", { class: "mgmt-infra-title searchsvc-recent-title" }, ["Recent searches"]),
         recentBody,
         el("div", { class: "mgmt-settings-hint" }, [SEARCH_METRICS_HINT]),
@@ -12887,11 +12933,11 @@ function searchRunsSection(view) {
         if (!live()) return halt();
         if (status === 401) { halt(); return renderMgmtLogin(view, landing); }
         if (status !== 200) {
-            note.textContent = "Could not refresh the searches: the host did not answer.";
+            note.textContent = "Could not refresh the list: the host did not answer.";
             return undefined;
         }
         if (!reply.ok || !reply.result) {
-            note.textContent = "Could not refresh the searches: " + mgmtErrText(reply);
+            note.textContent = "Could not refresh the list: " + mgmtErrText(reply);
             return undefined;
         }
         note.textContent = "";
@@ -12918,7 +12964,8 @@ function searchRunsSection(view) {
         return read();
     };
     const row = (s, at) => {
-        const q = String(s.question || "");
+        const review = s.kind === "review";
+        const q = review ? `Security review of ${s.target}: ${s.title}` : String(s.question || "");
         const base = searchElapsed(s);
         const time = el("td", { class: "searchsvc-num" }, [searchClock(base)]);
         if (typeof base === "number") clocks.push({ cell: time, base, at });
@@ -12943,7 +12990,7 @@ function searchRunsSection(view) {
             el("td", {}, [stop,
                           el("div", { class: "mgmt-reviewer-err" }, [rowErr.get(s.id) || ""])]),
         ]);
-        tr.onclick = () => searchWorkBox(view, s.id);
+        tr.onclick = () => searchWorkBox(view, s.id, review);
         return tr;
     };
     const paint = (list) => {
@@ -12954,7 +13001,7 @@ function searchRunsSection(view) {
         clocks = [];
         if (!list.length) {
             body.replaceChildren(el("div", { class: "searchsvc-flash" },
-                                    ["No searches are waiting or running."]));
+                                    ["No searches or reviews are waiting or running."]));
             return;
         }
         const at = Date.now();
@@ -12998,13 +13045,15 @@ function searchWorkEntry(w) {
 
 // A search's work, read-only, in a box over the page: its full question,
 // state, time, context and cost, then what it did so far, oldest first. Re-read every
-// SEARCH_LIST_POLL_MS while it is open and the search has not ended.
-function searchWorkBox(view, id) {
+// SEARCH_LIST_POLL_MS while it is open and the search has not ended. `review`:
+// it is a security review, whose title stands where a search has its question.
+function searchWorkBox(view, id, review) {
     if (document.querySelector(".modal-backdrop")) return null;
     const landing = view.__rsRender || renderSearchInto;
+    const what = review ? "review" : "search";
     const backdrop = el("div", { class: "modal-backdrop" });
     const head = el("div", { class: "searchsvc-work-head" }, [
-        el("div", { class: "searchsvc-flash" }, ["Reading the search…"])]);
+        el("div", { class: "searchsvc-flash" }, [`Reading the ${what}…`])]);
     const work = el("div", { class: "searchsvc-work" }, []);
     const note = el("div", { class: "searchsvc-flash mcp-test-bad" }, []);
     const close = el("button", { class: "btn btn-secondary" }, ["Close"]);
@@ -13012,7 +13061,7 @@ function searchWorkBox(view, id) {
     const halt = () => { clearInterval(timer); timer = null; };
     close.onclick = () => { halt(); backdrop.remove(); };
     backdrop.appendChild(el("div", { class: "card searchsvc-work-card" }, [
-        el("h2", {}, ["A search’s work"]), head, work, note,
+        el("h2", {}, [`A ${what}’s work`]), head, work, note,
         el("div", { class: "btn-row" }, [close]),
     ]));
     document.body.appendChild(backdrop);
@@ -13020,11 +13069,11 @@ function searchWorkBox(view, id) {
         const ended = r.state === "done" || r.state === "failed";
         const facts = [
             SEARCH_RUN_STATE_TEXT[r.state] || String(r.state || ""),
-            "searcher " + String(r.searcher || ""),
+            review ? "" : "searcher " + String(r.searcher || ""),
             "time " + searchClock(searchElapsed(r)),
             "context " + searchContext(r.context, r.compactions),
             "cost " + searchCost(r.cost_usd),
-        ].join(" · ");
+        ].filter(Boolean).join(" · ");
         head.replaceChildren(
             el("div", { class: "searchsvc-work-q" }, [String(r.question || "")]),
             el("div", { class: "searchsvc-flash" }, [facts, searchVpnMark(r)]));
@@ -13064,7 +13113,7 @@ function searchWorkBox(view, id) {
         if (!body.ok || !body.result) {
             halt();
             head.replaceChildren(
-                el("div", { class: "searchsvc-work-q" }, ["This search is no longer in the service."]),
+                el("div", { class: "searchsvc-work-q" }, [`This ${what} is no longer in the service.`]),
                 el("div", { class: "searchsvc-flash" }, [mgmtErrText(body)]));
             work.replaceChildren();
             return undefined;

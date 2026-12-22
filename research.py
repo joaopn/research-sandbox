@@ -189,6 +189,9 @@ def cmd_start(args: argparse.Namespace) -> None:
               f"router; fixed")
     for project, reason in failed:
         print(f"warning: {project}: {reason}", file=sys.stderr)
+    # The network reviews ran on before they ran in the search service.
+    if rscore.remove_old_reviewer_network():
+        print("removed the network security reviews no longer use")
     # Every bridge's rules re-applied with the configured resolvers (the
     # router keeps each bridge's mode in its own records): a SANDBOX_DNS
     # change, or an upgrade whose records predate the resolver-pinned rules,
@@ -3954,7 +3957,7 @@ def build_parser() -> argparse.ArgumentParser:
     acr.add_argument("id")
     acr.set_defaults(func=cmd_accounts_remove)
     ace = acc_sub.add_parser("resume", help="take an account whose limit was reached as ready "
-                                            "again (its waiting searches start)")
+                                            "again (its waiting searches and reviews start)")
     ace.add_argument("id")
     ace.set_defaults(func=cmd_accounts_resume)
     act = acc_sub.add_parser("test", help="sign in with an account (one minimal call, made by "
@@ -4215,8 +4218,8 @@ def build_parser() -> argparse.ArgumentParser:
     dvrv = dv_sub.add_parser(
         "review",
         help="review a PR or a single commit in the ephemeral sandboxed "
-             "reviewer (advisory; verdict -> host ledger + the Services "
-             "page)")
+             "reviewer, which the search service runs (advisory; verdict -> "
+             "host ledger + the Services page)")
     dvrv.add_argument("repo", help="dev repo NAME (reviews its ACTIVE consumer fork)")
     dvrv.add_argument("--pr", type=int, help="PR number to review")
     dvrv.add_argument("--commit",

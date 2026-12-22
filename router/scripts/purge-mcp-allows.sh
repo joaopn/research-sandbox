@@ -16,7 +16,7 @@
 # read stdin (stdin IS this script) — every read is redirected.
 #
 # Run at project destroy and before a network range is (re)used (project
-# create, every review's rs-reviewer setup): an allow left on a range must
+# create, an image build): an allow left on a range must
 # never reach the next project docker hands that range to.
 set -e
 

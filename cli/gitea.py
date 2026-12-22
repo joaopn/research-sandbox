@@ -3738,10 +3738,10 @@ def attached_projects(repo: str) -> list[str]:
 # whole point of the Security review page. Commit entries stay
 # one-per-sha: the same sha is the same bytes, so a re-review supersedes.
 #
-# Schema — fields picked by name, coarse failure reasons only (a review error
-# can carry host paths; raw detail lives in the broker's host-only full log):
+# Schema — fields picked by name, one-line failure reasons that name no host
+# path (raw detail lives in the broker's host-only full log):
 #   {repo, pr, head_sha, fork, fork_id, title, head, status: "ok"|"failed",
-#    reason?: <coarse token>, risk?: <free-text label, parse-capped>,
+#    reason?: <one line>, risk?: <free-text label, parse-capped>,
 #    outcome?: "pass"|"fail", summary?, findings?: [{file, note}], reviewed_at,
 #    model?}
 # The commit twin carries {repo, commit, subject} in place of pr/head_sha/head.
@@ -4267,6 +4267,20 @@ def _review_error(e: GiteaError) -> str:
     return _REVIEW_NO_TIME if isinstance(e, _OutOfTime) else _REVIEW_UNREADABLE
 
 
+def consumer_names() -> dict:
+    """{(repo, fork user): (project, box)} of every attached consumer."""
+    return {(e.get("repo"), e.get("user")): (e.get("project") or "", e.get("box") or "")
+            for e in load_attachments()
+            if isinstance(e, dict) and e.get("class") != HISTORY_CLASS}
+
+
+def consumer_label(repo: str, user: str, names: dict) -> str:
+    """The project or box a fork belongs to, as the pages name it (`names`:
+    consumer_names); the fork's user when none is recorded."""
+    project, box = names.get((repo, user), ("", ""))
+    return f"{project} / {box}" if project and box else project or user
+
+
 def review_commits(host_port: str, repo: str, user: str, page: int) -> dict:
     """The review page's read: {has_more, projects, commits, errors}. With
     `repo` and `user` unset, the projects: every live fork of every mirror, and
@@ -4289,11 +4303,7 @@ def review_commits(host_port: str, repo: str, user: str, page: int) -> dict:
         raise GiteaError(_REVIEW_NO_LIST) from None
 
     if not repo:
-        owners: dict = {}
-        for e in load_attachments():
-            if isinstance(e, dict) and e.get("class") != HISTORY_CLASS:
-                owners[e.get("repo"), e.get("user")] = (e.get("project") or "",
-                                                        e.get("box") or "")
+        names = consumer_names()
         for name in sources:
             try:
                 forks = consumer_forks(host_port, name, api_timeout())
@@ -4303,11 +4313,10 @@ def review_commits(host_port: str, repo: str, user: str, page: int) -> dict:
             for f in forks:
                 if f["archived"]:
                     continue
-                project, box = owners.get((name, f["user"]), ("", ""))
+                project, box = names.get((name, f["user"]), ("", ""))
                 found["projects"].append({
                     "repo": name, "user": f["user"], "project": project, "box": box,
-                    "label": (f"{project} / {box}" if project and box
-                              else project or f["user"])})
+                    "label": consumer_label(name, f["user"], names)})
         found["projects"].sort(key=lambda p: (p["label"], p["repo"], p["user"]))
         return found
 

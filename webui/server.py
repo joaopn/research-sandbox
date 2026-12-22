@@ -3335,6 +3335,14 @@ async def broker_dev_reviews_handler(request: web.Request) -> web.Response:
     return web.json_response(reply, status=status)
 
 
+async def broker_dev_review_active_handler(request: web.Request) -> web.Response:
+    """GET /broker/dev/review-active — the reviews waiting or running, each with
+    what it is about, relayed to the token-gated review_active verb. A READ and
+    a field-less one: nothing from the query reaches the verb."""
+    status, reply = await _relay(request, "review_active", {})
+    return web.json_response(reply, status=status)
+
+
 # The security review's reviewer (Security review, at the top): the choice. In
 # lockstep with REVIEWER_SET_WEBUI_FIELDS.
 _REVIEWER_FIELDS = ("account", "model", "effort")
@@ -3862,7 +3870,7 @@ async def broker_dev_review_handler(request: web.Request) -> web.Response:
     (a whole PR, or a single commit by full sha) on the broker's PARALLEL
     detached review lane (gated, origin-checked). The broker_build_handler
     shape: mint an op_id, synchronous relay-with-op_id (the broker spawns the
-    child and returns fast — no lock, reviews run N-at-a-time), return {op_id};
+    child and returns fast — no lock, any number may be in flight), return {op_id};
     the browser then tails /broker/op/<id>/log (+ build_alive covers review
     ops). Only the locator fields cross from the browser; the broker re-filters
     against REVIEW_WEBUI_FIELDS and shape-validates pre-spawn (exactly one of
@@ -7375,6 +7383,7 @@ def main() -> None:
                        broker_dev_review_commits_handler)
     app.router.add_get("/broker/dev/repo-status", broker_dev_repo_status_handler)
     app.router.add_get("/broker/dev/reviews", broker_dev_reviews_handler)
+    app.router.add_get("/broker/dev/review-active", broker_dev_review_active_handler)
     app.router.add_get("/broker/dev/reviewer", broker_dev_reviewer_handler)
     app.router.add_post("/broker/dev/reviewer",
                         _search_fields_post("reviewer_set", _REVIEWER_FIELDS))

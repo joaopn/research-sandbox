@@ -353,10 +353,9 @@ PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 # collected as failed, with whatever it saved.
 SEARCH_MAX_S = 3600
 # The whole of one security review, from its start (not from when it was
-# queued); past it the review is stopped and failed (cli/rscore.py
-# REVIEW_MAX_TIME_S — MIRROR). At half, a deep review of a big diff with many
-# reads is cut off; at ten times a wedged agent holds a slot, and the account's
-# tokens, for hours.
+# queued); past it the review is stopped and failed. At half, a deep review of
+# a big diff with many reads is cut off; at ten times a wedged agent holds a
+# slot, and the account's tokens, for hours.
 REVIEW_MAX_S = 900
 # One docker CLI call of the service (create, connect, inspect, remove). Each
 # takes milliseconds to a second on a healthy inner daemon; the bound only
@@ -402,7 +401,7 @@ REVIEW_BODY_MAX_BYTES = REVIEW_DIFF_MAX_BYTES * 6 + QUESTION_MAX_CHARS * 12 + 10
 # finding, a few KB. This holds some 250 findings; at half a long list on a big
 # diff could already be refused, at ten times one verdict is hundreds of KB in
 # the host's record of reviews, which the page loads. A longer answer fails the
-# review: a cut one is no verdict.
+# review: a cut one is no verdict (cli/rscore.py _REVIEW_TEXT_MAX — MIRROR).
 REVIEW_TEXT_MAX_CHARS = 64 * 1024
 # What the service reads back from a search's volume (the agent can write
 # anything there): the report is a summary with every source, normally tens
