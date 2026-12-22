@@ -4783,7 +4783,7 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
         if (!row.wirable) {
             lines.push("This project was made before "
                        + (row.box ? "boxes could reach" : "its analysis workers could use")
-                       + " the MCP gateway: Stop and Start it first (after Rebuild all "
+                       + " the MCP gateway: Update it first (after Rebuild all "
                        + "under Host → Software).");
         }
         const workers = row.key === "workers";
@@ -23594,7 +23594,7 @@ function researchSwitchApply(name, initial, now, running, specs, lab) {
 
 // The ⚙ Agents box (I33 slice 3): what the create dialog's Agents box chose,
 // changed after create, in the same shape — the agent badges (switching a
-// deployed agent off removes it: the project restarts, the agent's login and
+// deployed agent off removes it: the project is updated, the agent's login and
 // settings are kept), the working mode on a dev project, and one tab per agent
 // showing what it runs now, read from the agents' own settings files (a model
 // picked inside the agent with /model shows up). One Apply; its confirmation
@@ -23760,7 +23760,7 @@ function agentsBoxContent(name, d, cat, staged) {
     }
     // An older docker-substrate container keeps Claude's model where it was
     // put at create (the server refuses a change there); elsewhere an older
-    // container is restarted to take one.
+    // project is updated to take one.
     const claudeFixed = d.kind === "docker" && !d.model_in_settings;
     if (claudeFixed) {
         claudeModelI.disabled = true;
@@ -23768,7 +23768,7 @@ function agentsBoxContent(name, d, cat, staged) {
         claudeNotes.push("Claude's model on this project is fixed when it is created.");
     } else if (d.running && !d.model_in_settings) {
         claudeNotes.push("This project's container predates settings-file models: changing " +
-                         "Claude's model or effort restarts the project.");
+                         "Claude's model or effort updates the project: " + NEW_CONTAINER_COST + ".");
     }
     // A tier that takes no effort level (haiku): its effort stays the default,
     // so the server's refusal is never reached from here.
@@ -24145,7 +24145,7 @@ function boxAgentsSection(name, d, cat) {
     }
     if (state === "old-tool") {
         content.replaceChildren(el("div", { class: "config-empty" },
-            ["Restart the project to change its boxes here."]));
+            ["Update the project to change its boxes here."]));
         return section;
     }
     if (state !== "ok") {
@@ -24226,7 +24226,7 @@ function boxAgentsSection(name, d, cat) {
         rowsWrap, what, status,
         el("div", { class: "config-hint" }, [
             "A box starts from a fresh home whenever it is restarted fresh — at every " +
-            "project start, and when a working-mode, test-policy, writing-style, folder or port " +
+            "Update of the project, and when a working-mode, test-policy, writing-style, folder or port " +
             "change restarts it — " +
             "so a model picked inside the box with /model lasts until then — unless " +
             "you save it here, which keeps what this section shows."]),
@@ -24518,7 +24518,7 @@ function agentsBoxApply(name, d, f) {
         if (now) payload[field] = now; else reset.push(field);
         if (line) lines.push(line);
     };
-    const restartNote = d.running ? " — restarts the project container" : "";
+    const restartNote = d.running ? " — updates the project (it gets a new container)" : "";
     let removes = false;
     if (f.isDind) {
         const next = AGENTS_BOX_ORDER.filter((a) => f.on.has(a));
@@ -27961,7 +27961,7 @@ async function handleControl(project, key, term, ws, ctrl) {
             `Stored: ${project.host_key_fingerprint}\n` +
             `Actual: ${ctrl.actual}\n\n` +
             `Accept the new key?\n\n` +
-            `Click OK only if you intentionally recreated the supervisor (e.g. you updated it from its ⚙ → Project, or stopped and started it from its sidebar row) — otherwise this could be a man-in-the-middle.`,
+            `Click OK only if you intentionally recreated the supervisor (e.g. you updated it from its ⚙ → Project) — otherwise this could be a man-in-the-middle.`,
         );
         if (accept) {
             project.host_key_fingerprint = ctrl.actual;

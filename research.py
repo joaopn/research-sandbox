@@ -194,13 +194,13 @@ def cmd_start(args: argparse.Namespace) -> None:
     # Every bridge's rules re-applied with the configured resolvers (the
     # router keeps each bridge's mode in its own records): a SANDBOX_DNS
     # change, or an upgrade whose records predate the resolver-pinned rules,
-    # takes effect here. Running projects keep their previous resolvers until
-    # recreated, so say so when something moved.
+    # takes effect here. Projects keep their previous resolvers until their
+    # Update, so say so when something moved.
     changed = rscore.reapply_firewall_rules(rscore.load_config().sandbox_dns)
     if changed:
         print(f"re-applied the router's rules: {len(changed)} bridge(s) now allow DNS "
-              f"to {','.join(rscore.load_config().sandbox_dns)} only; a running project "
-              f"keeps the resolvers it was started with until recreated")
+              f"to {','.join(rscore.load_config().sandbox_dns)} only; a project keeps "
+              f"the resolvers its container was made with until its Update")
     # The Allowlist pushed again to every allowlist project, its pinned hosts
     # looked up again: the router's replay kept the last list it was given.
     # One that fails is named; the others still get theirs.
@@ -901,7 +901,7 @@ def cmd_app_pull(args: argparse.Namespace) -> None:
 def cmd_app_refresh(args: argparse.Namespace) -> None:
     # The row's Refresh: move the app pin to npm's latest in the
     # untracked versions.local.env (never down) and rebuild the host download
-    # at it. Projects and boxes using it move at their next start (an
+    # at it. Projects and boxes using it move at the project's Update (an
     # OpenKnowledge project rebuilds once).
     key = _app_pin_key(args.app)
     try:
@@ -911,7 +911,7 @@ def cmd_app_refresh(args: argparse.Namespace) -> None:
     days, held = r["min_age_days"], r["held_back"]
     if r["changed"]:
         print(f"{args.app}: {r['previous'] or '(unset)'} -> {r['version']} "
-              "(versions.local.env); projects and boxes using it move at their next start")
+              "(versions.local.env); projects and boxes using it move at the project's Update")
         _print_hold_line(f"{args.app}: ", held, days, r["version"])
         print(f"{args.app}: downloaded {r['version']} → {rscore.app_dist_dir(key)}")
     elif days is not None:
@@ -1562,7 +1562,7 @@ def cmd_mcp_wire(args: argparse.Namespace) -> None:
 
 # A project made before boxes, or its analysis workers, could reach the
 # gateway: what is printed beside such a consumer under "can be given servers".
-MCP_TARGET_OLD = ("made before {what} the MCP gateway: stop and start the project "
+MCP_TARGET_OLD = ("made before {what} the MCP gateway: update the project "
                   "(after `research start --rebuild`)")
 
 
@@ -3561,8 +3561,8 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--remove-agent", dest="remove_agents", action="append", metavar="AGENT",
                    choices=rscore.KNOWN_AGENTS,
                    help="repeatable: REMOVE an agent from a sandbox-dind project's "
-                        "own container (restarts the project; its login and settings "
-                        "are kept for a later re-add)")
+                        "own container (updates the project: it gets a new container; "
+                        "the agent's login and settings are kept for a later re-add)")
     # Agent model/effort. Unset = LEAVE UNCHANGED (not "reset to the default").
     # A worker-only change touches no container at all; a role-only change re-runs
     # just the role containers; the agent's own model is written into its settings
@@ -4307,7 +4307,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap = sub.add_parser(
         "app",
         help="versions of the apps RS's own project and box types install "
-             "(OpenKnowledge); projects and boxes follow at their next start")
+             "(OpenKnowledge); projects and boxes follow at the project's Update")
     ap_sub = ap.add_subparsers(dest="subcommand", required=True)
     app_names = [s["name"] for s in rscore.APP_PINS.values()]
     apc = ap_sub.add_parser("check", help="npm's latest release beside the version in effect")

@@ -113,10 +113,10 @@ URL="http://rs-gitea:@@PORT@@/notes/$RS_HISTORY_REPO.git"
 _rs_hist_text() {
   case "$1" in
     on) printf '%s\n' "History: on. These notes are kept in the Gitea repo notes/$RS_HISTORY_REPO (this box's (GIT) tab in the webui)." "Pull-and-push sync is turned on when OpenKnowledge first starts here, so edits are pushed.";;
-    off:no-address|off:no-token) printf '%s\n' "History: off. This box started without its Gitea access; restart the project to restore it.";;
-    off:clone-failed) printf '%s\n' "History: off. The notes repo could not be cloned; restart the project before writing notes (a fresh box retries the clone).";;
-    off:not-a-clone) printf '%s\n' "History: off. /workspace/notes already holds files that are not a clone of the notes repo; move the whole notes folder aside in this box (mv /workspace/notes /workspace/notes.old), then restart the project.";;
-    off:push-failed) printf '%s\n' "History: off for now. The first push to the notes repo failed; it is retried at the next fresh start of this box.";;
+    off:no-address|off:no-token) printf '%s\n' "History: off. This box started without its Gitea access; Update the project to restore it.";;
+    off:clone-failed) printf '%s\n' "History: off. The notes repo could not be cloned; Update the project before writing notes (a fresh box retries the clone).";;
+    off:not-a-clone) printf '%s\n' "History: off. /workspace/notes already holds files that are not a clone of the notes repo; move the whole notes folder aside in this box (mv /workspace/notes /workspace/notes.old), then Update the project.";;
+    off:push-failed) printf '%s\n' "History: off for now. The first push to the notes repo failed; it is retried at the next start of this box.";;
     *) printf '%s\n' "History: off.";;
   esac
 }
@@ -317,8 +317,8 @@ AGENT_NAME = "agent"
 BOX_IMAGE = "rs-sandbox-box:latest"
 # A box run whose image is not in the project (browser-reachable: no command).
 BOX_IMAGE_MISSING_MSG = ("box {name!r} cannot run: its box image is not in the "
-                         "project (the project's last start could not bring it up "
-                         "to date); restart the project, and if that fails, "
+                         "project (the project's last Update could not bring it up "
+                         "to date); Update the project, and if that fails, "
                          "Rebuild all on Host → Software")
 # Browser variant: + @playwright/mcp + Chromium, wired into the box's claude.
 BOX_IMAGE_BROWSER = "rs-sandbox-box-browser:latest"
@@ -787,8 +787,9 @@ def resolve_preset(name: str) -> dict:
 # MIRROR of container/rs-instructions-notice.md (this file is staged
 # standalone and cannot read the repo) — pinned byte-equal.
 RS_INSTRUCTIONS_NOTICE = (
-    "> RS writes this file and replaces it whenever RS starts, re-creates or "
-    "re-runs this container (and at some other RS operations). It is marked "
+    "> RS writes this file and replaces it at the project's Update, in a box "
+    "also whenever the box starts or is re-run, and in a research project also "
+    "at every start (and at some other RS operations). It is marked "
     "read-only, and any change made to it is lost at the next replacement. Your "
     "own instructions go in `/workspace/.claude/CLAUDE.md` (Claude Code and pi "
     "both read it), rules in `/workspace/.claude/rules/`, pi's own settings and "
@@ -862,7 +863,7 @@ OLD_INSTRUCTIONS_RUN_ERROR = (
     "`/workspace/boxes/{box}/CLAUDE.md` is the instructions file RS used to write "
     "for box '{box}'; RS's new instructions are not written while it exists, so "
     "the box's agent still reads the old one. Remove or rename it from the "
-    "project's terminal or editor, then stop the project and start it again.")
+    "project's terminal or editor, then Update the project.")
 _INSTR_REASON_TEXT = {
     "type-gone": "its box type is no longer in the project's box catalog; it got "
                  "only RS's notice as its instructions",
@@ -1469,7 +1470,7 @@ OLD_FILES_RUN_ERROR = (
     "box '{box}' still holds files RS used to write into its folder: {paths}. RS "
     "keeps these in the box agents' home folders now and writes no new copies "
     "while they exist. Remove or rename them from the project's terminal or "
-    "editor, then stop the project and start it again.")
+    "editor, then Update the project.")
 # A box MCP file (.mcp-proxy.json, .mcp-preset.json) RS could not write or
 # remove (_die_box_file). The re-run text states what is true: the re-run
 # stops before the box's container is touched, so a running box keeps running
@@ -1485,7 +1486,7 @@ BOX_FILE_RUN_ERROR = (
     "or nothing, and RS cannot re-run the box until it is (a box that is still "
     "running keeps its previous settings). Remove or rename it from the "
     "project's terminal or editor (or from /workspace in the box's own "
-    "terminal while the box runs), then stop the project and start it again.")
+    "terminal while the box runs), then Update the project.")
 
 
 def _old_path_present(root: Path, rel: str) -> bool:
@@ -2254,7 +2255,7 @@ def _stage_box_sync(cname: str) -> list[dict]:
         body = None
         warnings.append({"kind": "fetch", "part": "rs-sync", "reason": "not-staged"})
         print(f"warning: rs-sync is not staged in this project, so box {cname!r} "
-              f"gets none; stop and start the project, then restart this box",
+              f"gets none; Update the project",
               file=sys.stderr)
     except OSError as e:
         body = None
@@ -2316,8 +2317,7 @@ def _stage_box_publish(cname: str) -> list[dict]:
         body = None
         warnings.append({"kind": "fetch", "part": "rs-publish", "reason": "not-staged"})
         print(f"warning: rs-publish is not staged in this project, so box "
-              f"{cname!r} gets none; stop and start the project, then restart "
-              f"this box", file=sys.stderr)
+              f"{cname!r} gets none; Update the project", file=sys.stderr)
     except OSError as e:
         body = None
         warnings.append({"kind": "fetch", "part": "rs-publish", "reason": "failed"})
@@ -2374,9 +2374,9 @@ def _stage_box_fetch(cname: str) -> list[dict]:
     rows, to ~/.dev-tokens/fetch-wiring.json where rs-fetch reads it). Called
     ONLY for a fetch-flagged box now, so missing supervisor halves are a LOUD
     warning (the surface was explicitly requested — the retired universal
-    staging skipped silently): the heal is a project stop/start (the host
-    re-stages the halves for fetch-consumer projects), then `rs-sandbox
-    restart` of this box. A staging FAILURE warns and leaves the box usable
+    staging skipped silently): the heal is the project's Update (the host
+    re-stages the halves for fetch-consumer projects, then re-runs this
+    box). A staging FAILURE warns and leaves the box usable
     without fetch (never die — the box itself is fine). rs-sync and its
     issue-reading token are copied first, then rs-publish and its
     image-reading token, independently: a missing half of one never stops the
@@ -2397,8 +2397,8 @@ def _stage_box_fetch(cname: str) -> list[dict]:
         print(f"warning: rs-fetch box {cname!r}: the supervisor-side fetch "
               f"halves are not staged (tool "
               f"{'present' if os.path.isfile(RS_FETCH_BIN) else 'missing'}, "
-              f"operator token {'present' if tok else 'missing'}); stop/start "
-              f"the project to re-stage them, then restart this box",
+              f"operator token {'present' if tok else 'missing'}); Update "
+              f"the project to stage them again",
               file=sys.stderr)
         return warnings
     r = subprocess.run(
@@ -2459,9 +2459,9 @@ BOX_LINKS = {"dev": ("rs-wt", "rs-land", "rs-board", "rs-issue-github", "rs-mani
 # can reach a browser. A MIRROR of rscore.RS_COMMAND_NOT_IN_IMAGE (pinned).
 BOX_COMMAND_NOT_IN_IMAGE = (
     "this image does not carry that command; rebuild RS's images with Rebuild "
-    "all on Host → Software, then stop the project and start it again")
+    "all on Host → Software, then Update the project")
 BOX_RS_COMMANDS_OLD = ("this box was started before RS moved its helper "
-                       "commands; stop the project and start it again")
+                       "commands; Update the project")
 
 
 def _box_rs_commands(cname: str) -> bool:
@@ -2724,13 +2724,13 @@ BOX_STATUS_BAR_SCRIPT = 'op="$1"; shift\ncs="$HOME/.claude/settings.json"; pd="$
 
 _STATUS_BAR_REASON_TEXT = {
     "not-staged": ("its agents show no status bar: its files are not in the project "
-                   "container yet (the project's next start puts them there)"),
+                   "container yet (the project's next Update puts them there)"),
     "own": ("{agent} has its own status line, so RS's status bar was not turned on "
             "there; remove `statusLine` from its settings to use RS's"),
     "failed": "the status bar could not be written; it is applied at its next start",
     "booting": "the box is still starting; its status bar is applied at its next start",
     "added": ("the agent just added shows no status bar yet; it gets it at the "
-              "project's next start"),
+              "project's next Update"),
 }
 
 
@@ -3332,7 +3332,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
         else:
             print(f"rs-sandbox: warning: box {name!r} needs node, but the node "
                   f"runtime is not staged in this project; its setup cannot "
-                  f"finish until the project is restarted with node pulled",
+                  f"finish until node is pulled and the project is updated",
                   file=sys.stderr)
     # Read-only folders, re-checked at every run (skip + warn). Never for a dev
     # box (it takes none). Empty for a box without folders, so its argv is
@@ -3906,7 +3906,7 @@ def cmd_create(args: argparse.Namespace) -> None:
             die("a trusted browser needs the browser on")
         if not _image_supports_trusted(BOX_IMAGE_BROWSER):
             die("this project's browser box image predates trusted browsers; "
-                "restart the project, then retry")
+                "Update the project, then retry")
     # A fields preset needs its env file staged BEFORE the run. The sanctioned
     # path (the project's Add-box window) stages it; a direct in-supervisor run
     # is the power path — stage ~/.rs-box-env/<name>.env yourself.
@@ -3935,7 +3935,7 @@ def cmd_create(args: argparse.Namespace) -> None:
             os.path.join(EDITOR_DIST_MOUNT, ".local/bin/code-server")):
         die("this box requests the editor, but the editor files are not "
             "staged in this project — install the editor from Host → "
-            "Software if it is missing on this host, then stop and start the "
+            "Software if it is missing on this host, then Update the "
             "project to stage it, and retry")
     # A node box copies the project's staged node seed at boot. Refuse before any
     # state write when it is missing (the host box add stages it on demand, so

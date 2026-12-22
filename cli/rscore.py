@@ -227,11 +227,11 @@ _BOX_MAILBOX_AGENT_LINE = ("started without the project agent's mailbox: somethi
 # own ingest skill). The remedy is webui-doable, so the line names it: the
 # skill is written again by the next add of a box whose type offers it.
 _BOX_SKILL_REASONS = {
-    "not-a-folder": "something that is not a folder sits where the skill goes in its home folder or in the project's staged copy; the skill is written again at the next start",
-    "unwritable": "the skill file could not be written into its home folder or the project's staged copy; the skill is written again at the next start",
+    "not-a-folder": "something that is not a folder sits where the skill goes in its home folder or in the project's staged copy; the skill is written again at the project's next Update",
+    "unwritable": "the skill file could not be written into its home folder or the project's staged copy; the skill is written again at the project's next Update",
     "no-text": "the box type offering it is no longer in the catalog",
 }
-_BOX_SKILL_REASON_DEFAULT = "it could not be written; the skill is written again at the next start"
+_BOX_SKILL_REASON_DEFAULT = "it could not be written; the skill is written again at the project's next Update"
 # Every worker and the project agent owns a mailbox /workspace/shared/<name>/,
 # and so does every box created sharing files with the project, at
 # shared/.boxes/<name>/ (the owner writes it, everyone else reads it, it
@@ -387,8 +387,8 @@ _BOX_INSTR_REASONS = {
     "type-gone": "started with only RS's notice as its instructions: its box type "
                  "is no longer in the project's box catalog",
     "catalog-unreadable": "started without RS's instructions: the project's box "
-                          "catalog could not be read; the next start writes them "
-                          "again",
+                          "catalog could not be read; the project's next "
+                          "Update writes them again",
     "not-written": "started without RS's instructions: they could not be written "
                    "into its home; the next start writes them again",
     "flag-not-recorded": "got RS's instructions, but its record could not note it; "
@@ -439,14 +439,14 @@ def _box_old_instructions(raw: Any) -> bool:
 # browser, so they name the webui, never a command.
 _BOX_STATUS_BAR_REASONS = {
     "not-staged": ("its agents show no status bar yet: the project has not been "
-                   "started since RS gained it; stop and start the project"),
+                   "updated since RS gained it; Update the project"),
     "own": ("{agent} has its own status line, so RS's status bar was not turned on "
             "there; remove `statusLine` from its settings to use RS's"),
     "failed": "the status bar could not be written yet; it is applied at the box's next start",
     "booting": ("the box is still starting; the status bar is saved and applied at "
                 "its next start"),
     "added": ("the agent just added shows no status bar yet; it gets it at the "
-              "project's next start"),
+              "project's next Update"),
 }
 # The box tool's account-links warnings, by reason; texts reach the browser.
 _BOX_ACCOUNT_LINKS_REASONS = {
@@ -471,8 +471,8 @@ _BOX_FETCH_PARTS = {
 }
 _BOX_FETCH_PART_DEFAULT = "one of its fetch tools"
 _BOX_FETCH_REASONS = {
-    "not-staged": "the project holds no copy of it; stop the project and start it again",
-    "failed": "it could not be copied into the box; stop the project and start it again",
+    "not-staged": "the project holds no copy of it; Update the project",
+    "failed": "it could not be copied into the box; Update the project",
 }
 
 
@@ -671,10 +671,10 @@ def _parse_box_tool_json(stdout: Any) -> dict:
 # Structured history warning reasons (kind "history") → fixed wording; "" is
 # the generic line. Every one names a browser remedy.
 _BOX_HISTORY_REASONS = {
-    "no-address": "its Gitea address was not staged; restart the project",
-    "no-token": "its Gitea access was not staged; restart the project",
-    "token-copy-failed": "its Gitea access could not be copied in; restart the project",
-    "": "restart the project to restore it",
+    "no-address": "its Gitea address was not staged; Update the project",
+    "no-token": "its Gitea access was not staged; Update the project",
+    "token-copy-failed": "its Gitea access could not be copied in; Update the project",
+    "": "Update the project to restore it",
 }
 
 
@@ -683,37 +683,37 @@ _BOX_HISTORY_REASONS = {
 # browser. A project not updated since read-only folders shipped still runs the
 # older tool; this is the fixed text shown instead.
 _OLD_BOX_TOOL_MSG = ("this project's box tool predates read-only folders — "
-                     "restart the project, then retry")
+                     "Update the project, then retry")
 # Every add passes --share or --no-share, so a tool older than file sharing
 # refuses every add: this is the line shown for it.
 _OLD_BOX_TOOL_SHARE_MSG = ("this project's box tool predates file sharing — "
-                           "restart the project, then retry")
+                           "Update the project, then retry")
 _OLD_BOX_TOOL_HARNESS_MSG = ("this project's box tool predates the working mode — "
-                             "restart the project, then retry")
-_OLD_BOX_TOOL_MODE_MSG = ("this project was started before this working mode existed — "
-                          "restart the project, then try again")
+                             "Update the project, then retry")
+_OLD_BOX_TOOL_MODE_MSG = ("this project is from before this working mode existed — "
+                          "Update the project, then try again")
 # The project's box tool takes the mode, but the project's staged working-mode
-# files lack its rule (started before RS gained the mode): the box would run
+# files lack its rule (last updated before RS gained the mode): the box would run
 # with no working mode, so the add or change is refused instead.
 _UNSTAGED_MODE_MSG = ("this project's working-mode files do not include this mode — "
-                      "restart the project, then try again")
-# A mode recorded earlier that RS's catalog no longer lists: a restart cannot
+                      "Update the project, then try again")
+# A mode recorded earlier that RS's catalog no longer lists: an Update cannot
 # bring it back.
 _RETIRED_MODE_MSG = "RS no longer offers this working mode — pick another one"
 # The test policy's three twins of the refusals above: a box tool without the
 # test-policy flag, a policy RS's catalog no longer lists, and a policy whose
 # rule the project's staged working-mode files lack.
 _OLD_BOX_TOOL_POLICY_MSG = ("this project's box tool predates the test policy — "
-                            "restart the project, then try again")
+                            "Update the project, then try again")
 _RETIRED_POLICY_MSG = "RS no longer offers this test policy — pick another one"
 _UNSTAGED_POLICY_MSG = ("this project's working-mode files do not include this test "
-                        "policy — restart the project, then try again")
+                        "policy — Update the project, then try again")
 # The writing style's three twins of the same refusals.
 _OLD_BOX_TOOL_STYLE_MSG = ("this project's box tool predates the writing style — "
-                           "restart the project, then try again")
+                           "Update the project, then try again")
 _RETIRED_STYLE_MSG = "RS no longer offers this writing style — pick another one"
 _UNSTAGED_STYLE_MSG = ("this project's working-mode files do not include this writing "
-                       "style — restart the project, then try again")
+                       "style — Update the project, then try again")
 # A writing style asked for where RS never installs its working-mode files (a
 # research project and its boxes, a single-container project).
 _STYLE_NO_SUITE_MSG = ("a writing style is for projects that run their agents with RS's "
@@ -724,29 +724,29 @@ _STYLE_NO_SUITE_MSG = ("a writing style is for projects that run their agents wi
 # help wrapping can never split it.
 HARNESS_MODE_HELP_MARKER = "MODE_ID"
 _OLD_BOX_TOOL_SETTINGS_MSG = ("this project's box tool predates changing a box's agent "
-                              "settings — restart the project, then retry")
+                              "settings — Update the project, then retry")
 # A box tool from before RS kept its files in the agents' homes would write
 # them into the box's folder again: box add refuses it, and the skills call of
 # an Update reports it.
 _OLD_BOX_TOOL_FILES_MSG = ("this project's box tool predates RS keeping its files "
-                           "in the agents' home folders — restart the project, "
+                           "in the agents' home folders — Update the project, "
                            "then retry")
 _OLD_BOX_TOOL_TRUSTED_MSG = ("this project's box tool predates trusted browsers — "
-                             "restart the project, then retry")
+                             "Update the project, then retry")
 # A box tool from before the switch on Claude's links to the Anthropic account
 # adds a box with the default (the flag is passed only when allowed); allowing
 # them, at add or later, is refused with this line.
 _OLD_BOX_TOOL_ACCOUNT_LINKS_MSG = ("this project's box tool predates the switch for links "
-                                   "to the Anthropic account — restart the project, then "
+                                   "to the Anthropic account — Update the project, then "
                                    "retry")
 # A box tool from before RS's status bar adds a box with it on (the flag is
 # passed only when off); adding one with the bar off is refused with this line.
 _OLD_BOX_TOOL_STATUS_BAR_MSG = ("this project's box tool predates RS's status bar — "
-                                "restart the project, then retry")
+                                "Update the project, then retry")
 # The browser image, not the tool: a project's box images move to the host's
 # current ones at its Update (_bring_box_images_at_start).
 _TRUSTED_BROWSER_TOO_OLD_MSG = ("this project's browser box image predates trusted "
-                                "browsers — restart the project, then retry")
+                                "browsers — Update the project, then retry")
 # MIRROR of rs_sandbox.BROWSER_TRUST_LABEL (the box tool is staged standalone).
 BROWSER_TRUST_LABEL = "research.box.browser-trust"
 
@@ -756,7 +756,7 @@ BROWSER_TRUST_LABEL = "research.box.browser-trust"
 # tool first: the current tool's help for the folder option shows a nested
 # example (FOLDER_PATHS_HELP_MARKER), an older one's does not.
 _OLD_BOX_TOOL_PATHS_MSG = ("this project's box tool predates folder paths "
-                           "below the top level — restart the project, then "
+                           "below the top level — Update the project, then "
                            "retry")
 FOLDER_PATHS_HELP_MARKER = "a,b/c"
 
@@ -6550,7 +6550,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
             # RS's status bar (#524), before any box (the box tool copies the
             # staged files on). A failure is a warning here: create's result
             # carries the new project's sign-in, which an error would drop; the
-            # next start stages again and reports it as an error.
+            # next Update stages again and reports it as an error.
             _status_bar_warnings(_apply_status_bar(project, container_name, workspace_path,
                                                    local, boxes=True, progress=progress),
                                  progress)
@@ -6762,7 +6762,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # RS's status bar (#524) on the docker substrate: its boot copies the
     # agents into the home after `docker run` returns, so the write waits for
     # the boot marker; a home not ready in time keeps the choice owed for the
-    # next start.
+    # next Update.
     if is_docker and deployed_agents:
         if _wait_for_home_restore(container_name):
             _status_bar_warnings(_apply_status_bar(project, container_name, workspace_path,
@@ -11194,18 +11194,17 @@ def stage_app_pins(workspace_path: "Path", pins: dict[str, str]) -> None:
                           create=True)
 
 
-# Fixed text for an app-pin staging failure, at create, a start or box add.
+# Fixed text for an app-pin staging failure, at create, an Update or box add.
 _APP_PINS_NOT_STAGED = (
     "the app versions could not be written into the project's settings folder, "
-    "so a box that installs OpenKnowledge refuses to start; start the project "
-    "again")
+    "so a box that installs OpenKnowledge refuses to start; Update the project")
 
 
 # Fixed text for a host download that could not be streamed into a
 # Docker-in-Docker project at its Update (its boxes that copy it then refuse).
 _APP_DIST_NOT_STAGED = (
     "the {label} download could not be copied into the project, so its boxes "
-    "that use {label} were stopped; start the project again")
+    "that use {label} were stopped; Update the project again")
 
 
 def _stage_app_pins_warn(workspace_path: "Path", pins: dict[str, str]) -> bool:
@@ -11224,31 +11223,31 @@ def _stage_app_pins_warn(workspace_path: "Path", pins: dict[str, str]) -> bool:
 # rs_sandbox._refuse_app_pins. The host builds the operator's text from the
 # reason (the tool's output comes from inside the project, never shown).
 # Each reason: (the cause, the browser remedy). The caller says what happened
-# to the box (stopped at a start, not added, left as it was on a re-run).
+# to the box (stopped at an Update, not added, left as it was on a re-run).
 _BOX_APP_PINS_REASONS = {
     "missing": ("its app version could not be read from the project's settings "
-                "folder", "start the project again"),
+                "folder", "Update the project"),
     "unreadable": ("its app version could not be read from the project's "
-                   "settings folder", "start the project again"),
+                   "settings folder", "Update the project"),
     "shape": ("the app version setting is not a version number",
               "under Host → Software, Use repo version on its row puts the "
-              "shipped version back, then start the project again"),
+              "shipped version back, then Update the project"),
     "unknown-name": ("its setup names a version setting this RS does not know",
-                     "start the project again, and if this repeats, remove the "
+                     "Update the project, and if this repeats, remove the "
                      "box and add it again"),
     "not-downloaded": ("the OpenKnowledge download its setup copies is not in "
                        "the project, because OpenKnowledge is not downloaded on "
                        "this host yet",
-                       "Pull on its row under Host → Software, then start the "
-                       "project again"),
+                       "Pull on its row under Host → Software, then Update the "
+                       "project"),
 }
 # At box add there is no box yet: the remedy ends in adding it.
 _BOX_APP_PINS_ADD_REMEDY = {
-    "missing": "start the project again, then add the box",
-    "unreadable": "start the project again, then add the box",
+    "missing": "Update the project, then add the box",
+    "unreadable": "Update the project, then add the box",
     "shape": ("under Host → Software, Use repo version on its row puts the "
               "shipped version back; then add the box"),
-    "unknown-name": "start the project again, then add the box",
+    "unknown-name": "Update the project, then add the box",
     "not-downloaded": "Pull on its row under Host → Software, then add the box",
 }
 BOX_APP_PINS_EXIT = 3
@@ -12957,19 +12956,19 @@ _HARNESS_OLD_WARNINGS = (
     (HARNESS_CLAUDE_OLD_SENTINEL,
      f"Claude Code in {{where}} is older than {HARNESS_CLAUDE_LEAN_FLOOR}, so RS's doer and "
      "checker still start with the full instructions; update the agent under "
-     "Host → Software, then start the project again"),
+     "Host → Software, then Update the project"),
     (HARNESS_PI_OLD_SENTINEL,
      f"RS's rules for pi in {{where}} are older than {HARNESS_PI_LEAN_FLOOR}, so RS's doer and "
      "checker still start with the full instructions; update the agent under "
-     "Host → Software, then start the project again"),
+     "Host → Software, then Update the project"),
     (HARNESS_PI_ANALYST_OLD_SENTINEL,
      f"RS's rules for pi in {{where}} are older than {HARNESS_PI_ANALYST_LEAN_FLOOR}, so RS's "
      "analyst still starts with the full instructions under pi; update the agent under "
-     "Host → Software, then start the project again"),
+     "Host → Software, then Update the project"),
     (HARNESS_PI_LAB_OLD_SENTINEL,
      f"pi's bundle in {{where}} is older than a lab project's helpers need (RS's rules for "
      f"pi {HARNESS_PI_LAB_FLOOR} or later), so an analyst under pi that records nothing is "
-     "not held; pull pi again from Host → Software, then stop and start the project"),
+     "not held; pull pi again from Host → Software, then Update the project"),
 )
 
 
@@ -19019,11 +19018,11 @@ RS_SYNC_BIN = RS_LIB_DIR + "/rs-sync"
 # fetches itself.
 RS_FETCH_LINKS = ("rs-fetch", "rs-sync", "rs-publish")
 # Why one of them is not linked when its file is not in RS's folder: no image
-# carries these, RS copies them in at a start, and a failed copy has already
+# carries these, RS copies them in at an Update, and a failed copy has already
 # warned. It can reach a browser, so it names no command-line verb.
 RS_COMMAND_NOT_COPIED = (
     "RS could not copy that command into the project; "
-    "stop the project and start it again")
+    "Update the project")
 # How often a process waiting for another's token mint looks again. The wait
 # is bounded by gitea.ISSUE_TOKEN_MINT_TIMEOUT_S plus two probe timeouts
 # (gitea.STATUS_TIMEOUT_S, the holder's probes); a mint takes about a second,
@@ -19692,7 +19691,7 @@ def _restart_dev_boxes(project: str, cfg: "Config", gitea_ip: str,
             _report_box_restart_warnings(name, r.stdout, progress)
             # A side effect of a shared dev-lane operation: RS's old files in
             # the box's folder are a WARNING here, never this operation's
-            # failure; the project's next start fails with the error.
+            # failure; the project's next Update fails with the error.
             for item in _box_old_items(project, name,
                                        _parse_box_tool_json(r.stdout).get("warnings")):
                 if item.kind == "box":
@@ -19969,7 +19968,7 @@ BOX_IMAGE_PULL_FAILED = "the project could not pull {image} from the box image r
 BOX_IMAGE_RECORD_FAILED = ("the project's record of {image} could not be written: "
                            "its settings file " + orch_files.SHOWN_FOLDER +
                            "/project.json could not be read or written; repair it "
-                           "from the project's terminal, then restart the project")
+                           "from the project's terminal, then Update the project")
 
 
 @dataclass(frozen=True)
@@ -20703,29 +20702,29 @@ _MARKER_WRITE_ERRORS = (ValidationError, OSError, ValueError, RecursionError)
 # Operator lines (browser-visible: project terms, never a host path or a CLI
 # verb, never a reader's exception text).
 _INSTR_UNKNOWN_KEEP = ("RS's instructions for this project were not refreshed "
-                       "because {what} could not be read; a copy from an earlier "
-                       "start, if there is one, stays in place until a start can "
+                       "because {what} could not be read; an earlier copy, "
+                       "if there is one, stays in place until an Update can "
                        "read it")
 _INSTR_UNKNOWN_NONE = ("RS's instructions for this project were not written "
                        "because {what} could not be read; the agent runs without "
-                       "them until a start can read it")
+                       "them until an Update can read it")
 _INSTR_WRITE_FAILED = ("RS's instructions could not be written into the "
-                       "project's agent home; the next start writes them again")
+                       "project's agent home; the next Update writes them again")
 _INSTR_FLAG_FAILED = ("RS's instructions were written, but the project's "
-                      "settings could not record it; the next start checks the "
+                      "settings could not record it; the next Update checks the "
                       "project's old instructions file again")
 _INSTR_NO_LEDGER = ("RS's instructions for this project were written without its "
                     "base branch because the dev record could not be read; the "
-                    "next start that can read it fills the branch in")
+                    "next Update that can read it fills the branch in")
 _INSTR_LABELS_UNKNOWN = ("RS could not read this project's container labels, so "
-                         "its instructions were not refreshed; the next start "
+                         "its instructions were not refreshed; the next Update "
                          "tries again")
 OLD_INSTRUCTIONS_PROJECT_ERROR = (
     "`/workspace/CLAUDE.md` is the instructions file RS used to write here. RS's "
     "instructions now live in the agent's home folder and are no longer written "
     "while this file exists, so the agent still reads the old one. Remove or "
     "rename `/workspace/CLAUDE.md` from this project's terminal or editor, then "
-    "stop the project and start it again.")
+    "Update the project.")
 # A dind project whose record names a type the catalog does not have (a
 # retired id such as researcher-subagents, or a custom type removed since),
 # and one recorded with the retired plain researcher's shape (a type whose
@@ -20757,13 +20756,13 @@ OLD_INSTRUCTIONS_BOX_ERROR = (
     "for box '{box}'. RS's instructions now live in the box's home folder and are "
     "no longer written while this file exists, so the box's agent still reads the "
     "old one. Remove or rename `/workspace/boxes/{box}/CLAUDE.md` from this "
-    "project's terminal or editor, then stop the project and start it again.")
+    "project's terminal or editor, then Update the project.")
 OLD_INSTRUCTIONS_BOX_SIDE_WARNING = (
     "box '{box}' of project '{project}' was re-run without its new instructions: "
     "`/workspace/boxes/{box}/CLAUDE.md` is the instructions file RS used to write "
     "there and is still there, so the box's agent reads the old one. Remove or "
     "rename it from the project's terminal or editor; until then the project's "
-    "next start fails")
+    "next Update fails")
 OLD_INSTRUCTIONS_RESEARCH_ERROR = (
     "`/workspace/CLAUDE.md` is a link to `.claude/CLAUDE.md`, where RS used to put "
     "the research instructions. RS's instructions now live in the agent's home "
@@ -20771,13 +20770,13 @@ OLD_INSTRUCTIONS_RESEARCH_ERROR = (
     "the old copy. Remove the link `/workspace/CLAUDE.md` from this project's "
     "terminal or editor. `/workspace/.claude/CLAUDE.md` is still loaded as the "
     "project's own instructions: remove or rename it too, unless you keep it as "
-    "your own. Then stop the project and start it again.")
+    "your own. Then Update the project.")
 OLD_INSTRUCTIONS_IMAGE_ERROR = (
     "this project type's image is out of date: rebuild RS's images with Rebuild "
-    "all on Host → Software, then stop the project and start it again")
+    "all on Host → Software, then Update the project")
 OLD_INSTRUCTIONS_UNCHECKED_ERROR = (
-    "RS could not check this project for its old instructions link; stop the "
-    "project and start it again")
+    "RS could not check this project for its old instructions link; Update the "
+    "project")
 OLD_INSTRUCTIONS_IMAGE_CREATE_ERROR = (
     "this project type's image is out of date: rebuild RS's images with Rebuild "
     "all on Host → Software, then create the project again")
@@ -20786,7 +20785,7 @@ OLD_INSTRUCTIONS_LABEL_CREATE_ERROR = (
     "that the image is up to date; create the project again")
 OLD_INSTRUCTIONS_LABEL_ERROR = (
     "RS could not read this project's image labels, so it could not check its "
-    "instructions layout; stop the project and start it again")
+    "instructions layout; Update the project")
 # The image label marking the layout where RS's files live in the agents'
 # homes: the boot script writes nothing into the workspace's .claude/ or .pi/
 # (and the research one writes ~/.claude/rules/rs-instructions.md and never
@@ -20821,29 +20820,28 @@ OLD_FILES_PROJECT_ERROR = (
     "this project still holds files RS used to write into its folders: {paths}. "
     "RS keeps these in the agents' home folders now and writes no new copies "
     "while they exist, so the agents still read the old ones. Remove or rename "
-    "them from this project's terminal or editor, then stop the project and "
-    "start it again.")
+    "them from this project's terminal or editor, then Update the project.")
 OLD_FILES_BOX_ERROR = (
     "box '{box}' still holds files RS used to write into its folder: {paths}. RS "
     "keeps these in the box agents' home folders now and writes no new copies "
     "while they exist. Remove or rename them from this project's terminal or "
-    "editor, then stop the project and start it again.")
+    "editor, then Update the project.")
 OLD_FILES_BOX_SIDE_WARNING = (
     "box '{box}' of project '{project}' was re-run without RS's new copies of the "
     "files it used to write into the box's folder: {paths} are still there. Remove "
     "or rename them from the project's terminal or editor; until then the "
-    "project's next start fails")
+    "project's next Update fails")
 _FILES_UNKNOWN = ("RS could not read the project's settings, so it did not check "
                   "the project's folders for the files it used to write there or "
-                  "refresh the project agent's skills; the next start tries again")
+                  "refresh the project agent's skills; the next Update tries again")
 _FILES_FLAG_FAILED = ("the project's folders hold none of the files RS used to "
                       "write there, but the project's settings could not record "
-                      "it; the next start checks them again")
+                      "it; the next Update checks them again")
 _RESEARCH_STAGING_FAILED = ("the project's box tool or box catalog could not be "
-                            "staged at this start; the project agent's skills and "
-                            "its boxes keep what they had until the next start")
+                            "staged at this Update; the project agent's skills and "
+                            "its boxes keep what they had until the next one")
 _FILES_SKILLS_FAILED = ("RS's skills could not be refreshed in the agents' home "
-                        "folders; the next start writes them again")
+                        "folders; the next Update writes them again")
 
 
 @dataclass(frozen=True)
@@ -21278,13 +21276,13 @@ RS_PRIVATE_HELPERS = ("rs-inner-guard", "rs-inner-fence", "mcp-reload",
                       "rs-track")
 RS_COMMANDS_OLD_CONTAINER = (
     "this project is still running from before RS moved its helper commands; "
-    "stop the project and start it again")
+    "Update the project")
 RS_COMMANDS_OLD_IMAGE = (
     "this project type's image predates RS's helper-command layout: rebuild "
     "RS's images with Rebuild all on Host → Software, then try again")
 RS_COMMANDS_UNREADABLE = (
     "RS could not read this project's container labels, so it could not check "
-    "where its helper commands are; stop the project and start it again")
+    "where its helper commands are; Update the project")
 # The typed commands RS links onto a container's PATH from RS_LIB_DIR, by the
 # container's kind. Everything else a container types is baked or staged
 # straight into /usr/local/bin (rs-worker, rs-role-mcp, rs-sandbox, and the
@@ -21294,20 +21292,19 @@ RS_DEV_LINKS = ("rs-wt", "rs-land", "rs-board", "rs-issue-github", "rs-manifest"
 RS_WEB_LINKS = ("rs-web-restart",)
 # Why a typed command is not linked when its file is not in the container's
 # image (an image built before RS shipped that command). It can reach a
-# browser (a start's warnings), so it names no command-line verb. A MIRROR of
+# browser (an Update's warnings), so it names no command-line verb. A MIRROR of
 # rs_sandbox.BOX_COMMAND_NOT_IN_IMAGE (pinned).
 RS_COMMAND_NOT_IN_IMAGE = (
     "this image does not carry that command; rebuild RS's images with Rebuild "
-    "all on Host → Software, then stop the project and start it again")
+    "all on Host → Software, then Update the project")
 # Why a typed command is not on the PATH when checking for it or linking it
 # failed; Docker's own output stays out of it (it can reach a browser).
 RS_COMMAND_LINK_FAILED = (
-    "RS could not put that command on its command path; stop the project and "
-    "start it again")
+    "RS could not put that command on its command path; Update the project")
 # A box from before RS's helper-command layout gets none of its typed commands
 # (rs_sandbox.BOX_RS_COMMANDS_OLD's twin).
 _BOX_RS_COMMANDS_OLD = ("this box was started before RS moved its helper "
-                        "commands; stop the project and start it again")
+                        "commands; Update the project")
 
 
 def _image_rs_commands(image: str) -> bool:
@@ -22020,23 +22017,23 @@ STATUS_BAR_SCRIPT = (
 STATUS_BAR_STATES = ("on", "off", "own", "absent", "failed")
 STATUS_BAR_NOT_STAGED = (
     "the status bar's files could not be put into the project container, so its "
-    "agents show no status bar; stop and start the project to try again")
+    "agents show no status bar; Update the project to try again")
 STATUS_BAR_OWN_ERROR = (
     "{who} has its own status line, so RS's status bar was not turned on there; "
     "remove `statusLine` from its settings to use RS's")
 STATUS_BAR_NOT_WRITTEN = (
     "the status bar could not be written into {who}'s settings; it is applied at "
-    "the project's next start")
+    "the project's next Update")
 STATUS_BAR_STOPPED = "start the project to change the status bar"
 # A box's just-added agent the live write did not reach: nothing is owed on the
 # box's record (the box's other agents keep what their files say), so it comes
-# with the box's next re-run, which a project start makes.
+# with the box's next re-run, which the project's Update makes.
 STATUS_BAR_ADDED_NOT_WRITTEN = (
     "the agent just added shows no status bar yet; it gets it at the project's "
-    "next start")
+    "next Update")
 STATUS_BAR_HOME_NOT_READY = (
     "the project's home was not ready in time for the status bar; it is applied "
-    "at the project's next start")
+    "at the project's next Update")
 
 
 def _stage_status_bar(container: str) -> bool:
@@ -22274,7 +22271,7 @@ ACTIVITY_SCRIPT = (
 ACTIVITY_STATES = ("on", "off", "absent", "failed")
 ACTIVITY_NOT_WRITTEN = (
     "the activity counts could not be set up for {who}; they are set up at the "
-    "project's next start")
+    "project's next Update")
 
 
 def _activity_exec(container: str, op: str, agents: "Sequence[str]",
@@ -22300,7 +22297,7 @@ def _activity_exec(container: str, op: str, agents: "Sequence[str]",
 
 ACTIVITY_BOX_ADDED_NOT_WRITTEN = (
     "the agent just added is not counted in the sidebar yet; it is at the "
-    "project's next start")
+    "project's next Update")
 
 
 def _activity_into_boxes(container: str, workspace_path: "Path", boxes: "Sequence[str]",
@@ -22356,8 +22353,8 @@ def _apply_activity(container: str, workspace_path: "Path", local: "Sequence[str
     try:
         # A container from before RS's helper layout keeps the research audit
         # elsewhere, so its Stop hook could not be wrapped: nothing is written,
-        # every agent stays owed (one just added joins them) until the stop and
-        # start the operation's end already asks for. The summary is still
+        # every agent stays owed (one just added joins them) until the Update
+        # the operation's end already asks for. The summary is still
         # reset: the recorder is RS's own staged file, no helper.
         if not _rs_commands_ok(container, "skip", "the activity counts"):
             _activity_exec(container, "refresh", [], home)
@@ -22486,23 +22483,23 @@ MEMORY_KIT_OLD_IMAGE_CREATE = (
 MEMORY_KIT_OLD_IMAGE = (
     "this researcher project's image has an older memory command than RS's "
     "instructions need, or none, so its memory is not set up: rebuild RS's images "
-    "with Rebuild all on Host → Software, then stop the project and start it again")
+    "with Rebuild all on Host → Software, then Update the project")
 MEMORY_KIT_OLD_CONTAINER = (
     "this researcher project is still running from an image with an older memory "
-    "command, or none, so its memory is not set up: stop the project and start it again")
+    "command, or none, so its memory is not set up: Update the project")
 MEMORY_KIT_UNREADABLE = (
     "RS could not read this project's settings ({folder}/project.json), so it could "
     "not tell whether the project keeps a research memory, and set none of it up; "
-    "the project's agent can repair the file, then stop the project and start it again")
+    "the project's agent can repair the file, then Update the project")
 MEMORY_KIT_LINK_FAILED = (
-    "the research memory command could not be put on this project's PATH; stop the "
-    "project and start it again")
+    "the research memory command could not be put on this project's PATH; Update "
+    "the project")
 MEMORY_KIT_LABELS_UNREADABLE = (
     "RS could not read this project's container labels, so its research memory was "
-    "not set up; stop the project and start it again")
+    "not set up; Update the project")
 MEMORY_KIT_AGENT_FAILED = (
     "the research memory could not be set up for {who} in this project (its settings "
-    "or its /log command could not be written); stop the project and start it again")
+    "or its /log command could not be written); Update the project")
 
 # The lab type's tracking kit: a project whose record says `tracking: true`
 # (the lab workflow) keeps its research record in one SQLite file behind a
@@ -22565,33 +22562,33 @@ TRACK_KIT_OLD_IMAGE_CREATE = (
 TRACK_KIT_OLD_IMAGE = (
     "this lab project's image has an older tracking service than RS needs, or none, "
     "so its research record is not set up: rebuild RS's images with Rebuild all on "
-    "Host → Software, then stop the project and start it again")
+    "Host → Software, then Update the project")
 TRACK_KIT_OLD_CONTAINER = (
     "this lab project is still running from an image with an older tracking service, "
-    "or none, so its research record is not set up: stop the project and start it again")
+    "or none, so its research record is not set up: Update the project")
 TRACK_KIT_UNREADABLE = (
     "RS could not read this project's settings ({folder}/project.json), so it could "
     "not tell whether the project keeps a research record, and did not start the "
     "tracking service or set up its command; the project's agent can repair the file, "
-    "then stop the project and start it again")
+    "then Update the project")
 TRACK_KIT_LINK_FAILED = (
-    "the research record command could not be put on this project's PATH; stop the "
-    "project and start it again")
+    "the research record command could not be put on this project's PATH; Update "
+    "the project")
 TRACK_KIT_LABELS_UNREADABLE = (
     "RS could not read this project's container labels, so its research record was "
-    "not set up; stop the project and start it again")
+    "not set up; Update the project")
 TRACK_KIT_AGENT_FAILED = (
     "the research record could not be set up for {who} in this project (its hooks "
-    "or its extension could not be written); stop the project and start it again")
+    "or its extension could not be written); Update the project")
 # The project's earned skills into its agents' skill folders, at the end of the
 # kit: two warnings of their own, as the memory kit's skill copy is a warning.
 TRACK_SKILLS_NO_SERVICE = (
     "this lab project's tracking service did not answer in time, so its earned "
-    "skills were not copied into its agents' skill folders; stopping the project "
-    "and starting it again copies them")
+    "skills were not copied into its agents' skill folders; an Update of the "
+    "project copies them")
 TRACK_SKILLS_SYNC_FAILED = (
     "this lab project's earned skills were not copied into its agents' skill "
-    "folders ({why}); stopping the project and starting it again copies them")
+    "folders ({why}); an Update of the project copies them")
 # The sync's answer as the host words it: fixed sentences, never the
 # container's text (a project can write that text, and it would reach the
 # operator's screen). {n} is a bounded integer read from the answer.
@@ -23723,7 +23720,7 @@ def _status_bar_toggle(project: str, container: str, workspace_path: "Path",
                        home: str = _AGENT_HOME) -> "tuple[dict[str, str], list[OldInstructions]]":
     """The ⚙ switch on a RUNNING project container: stage the files, write the
     choice into every agent there, record it (an agent the write did not reach
-    stays owed, written at the next start). Returns ({agent: state}, the
+    stays owed, written at the next Update). Returns ({agent: state}, the
     end-of-operation errors: an agent whose own status line kept RS's off, a
     failed staging). An unreadable record is refused (ValidationError) before
     anything in the container changes."""
@@ -28391,10 +28388,10 @@ LIFECYCLE_LOCK_PATH = Path.home() / ".research-sandbox" / "lifecycle.lock"
 _MCP_INNER_FIXED_RANGES = ("172.17.0.0/16",) + tuple(
     f"192.168.{n}.0/24" for n in range(99, 112))
 MCP_OLD_IMAGE_BOX = ("this project was made before boxes could reach the MCP "
-                     "gateway; Stop and Start it (after Rebuild all under "
+                     "gateway; Update it (after Rebuild all under "
                      "Host → Software) and wire its boxes then")
 MCP_OLD_IMAGE_WORKERS = ("this project was made before its analysis workers could "
-                         "use the MCP gateway; Stop and Start it (after Rebuild "
+                         "use the MCP gateway; Update it (after Rebuild "
                          "all under Host → Software) and wire its workers then")
 MCP_GATEWAY_ABSENT = ("the MCP gateway has not been started yet; use Start in "
                       "Services → MCP first")
@@ -33016,7 +33013,7 @@ _HISTORY_GITEA_FAILED_LINE = ("History: off — the Gitea side could not be set 
                               "up; the box was created without history. Remove "
                               "the box and add it again to retry.")
 _OLD_BOX_TOOL_HISTORY_MSG = ("this project's box tool predates Gitea history — "
-                             "restart the project, then retry")
+                             "Update the project, then retry")
 
 
 def _history_status_line(code: str, repo: str) -> str:
@@ -33028,19 +33025,18 @@ def _history_status_line(code: str, repo: str) -> str:
                f"(the box's (GIT) tab). Pull-and-push sync is turned on when "
                f"OpenKnowledge first starts there."),
         "off:no-address": ("History: off — the box started without its Gitea "
-                           "address; restart the project to restore it."),
+                           "address; Update the project to restore it."),
         "off:no-token": ("History: off — the box started without its Gitea "
-                         "access; restart the project to restore it."),
+                         "access; Update the project to restore it."),
         "off:clone-failed": ("History: off — the notes repo could not be "
-                             "cloned; restart the project before writing notes "
+                             "cloned; Update the project before writing notes "
                              "(a fresh box retries the clone)."),
         "off:not-a-clone": ("History: off — the box's notes folder already "
                             "holds files that are not a clone of its notes repo; "
                             "move the whole notes folder aside in the box, then "
-                            "restart the project."),
+                            "Update the project."),
         "off:push-failed": ("History: off for now — the first push failed; it is "
-                            "retried at the box's next fresh start (a project "
-                            "restart)."),
+                            "retried when the box or the project next starts."),
     }.get(code, "History: off — the box's history setup did not report back; "
                 "check the box's terminal message.")
 
@@ -33104,10 +33100,10 @@ def _retire_history_rows(project: str, rows: list[dict], container: str) -> list
 
 
 # The one refusal for a box type with its own web app on a project whose box
-# tool or box images predate web apps. A restart fixes it: it re-stages the box
+# tool or box images predate web apps. An Update fixes it: it re-stages the box
 # tool and moves the project's boxes to the host's current box images.
 _WEB_BOX_TOO_OLD_MSG = ("this project's boxes predate box types that start "
-                        "their own web app — restart the project, then retry")
+                        "their own web app — Update the project, then retry")
 # The in-image path of the web-app loop: its presence tells a current box
 # image from an older one. LOCKSTEP with agent/Dockerfile.sandbox-box's COPY.
 BOX_WEB_LOOP_PATH = RS_LIB_DIR + "/rs-web-loop"   # an image keeping it there carries the rs-commands layout
@@ -33140,7 +33136,8 @@ _WEB_IMAGE_TOO_OLD_MSG = (
     "project again")
 _WEB_SETUP_FAILED_LINE = (
     "The project's web app could not be installed, so it stays stopped; stop "
-    "the project and start it again to retry.")
+    "the project and start it again to retry, and if that fails, Update the "
+    "project.")
 _WEB_NOT_RUNNING_MSG = "the project is not running; start it to open this tab"
 
 
@@ -33333,8 +33330,7 @@ def _rerun_project_setup(container: str, web: dict, progress,
 BOX_APP_PINS_HELP_TOKEN = "app_dists"
 _BOX_TOOL_NO_APP_PINS_MSG = (
     "this project's box tool predates RS copying app downloads into boxes, so "
-    "it cannot install this box type; stop the project and start it again, "
-    "then add the box")
+    "it cannot install this box type; Update the project, then add the box")
 
 
 def _gate_box_app_pins(container: str) -> None:
@@ -33409,10 +33405,10 @@ URL="http://rs-gitea:@@PORT@@/notes/$RS_HISTORY_REPO.git"
 _rs_hist_text() {
   case "$1" in
     on) printf '%s\n' "History: on. These notes are kept in the Gitea repo notes/$RS_HISTORY_REPO (this box's (GIT) tab in the webui)." "Pull-and-push sync is turned on when OpenKnowledge first starts here, so edits are pushed.";;
-    off:no-address|off:no-token) printf '%s\n' "History: off. This box started without its Gitea access; restart the project to restore it.";;
-    off:clone-failed) printf '%s\n' "History: off. The notes repo could not be cloned; restart the project before writing notes (a fresh box retries the clone).";;
-    off:not-a-clone) printf '%s\n' "History: off. /workspace/notes already holds files that are not a clone of the notes repo; move the whole notes folder aside in this box (mv /workspace/notes /workspace/notes.old), then restart the project.";;
-    off:push-failed) printf '%s\n' "History: off for now. The first push to the notes repo failed; it is retried at the next fresh start of this box.";;
+    off:no-address|off:no-token) printf '%s\n' "History: off. This box started without its Gitea access; Update the project to restore it.";;
+    off:clone-failed) printf '%s\n' "History: off. The notes repo could not be cloned; Update the project before writing notes (a fresh box retries the clone).";;
+    off:not-a-clone) printf '%s\n' "History: off. /workspace/notes already holds files that are not a clone of the notes repo; move the whole notes folder aside in this box (mv /workspace/notes /workspace/notes.old), then Update the project.";;
+    off:push-failed) printf '%s\n' "History: off for now. The first push to the notes repo failed; it is retried at the next start of this box.";;
     *) printf '%s\n' "History: off.";;
   esac
 }

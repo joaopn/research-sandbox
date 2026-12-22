@@ -694,7 +694,7 @@ def read_site_file(rel):
         return path.read_text(encoding="utf-8")
     except OSError as e:
         raise RuntimeError(f"the site files are incomplete ({path}: {e.strerror}): this image's rs-docs is "
-                           f"broken; tell the maintainer (Rebuild all, then stop and start the project)") from None
+                           f"broken; tell the maintainer (Rebuild all, then Update the project)") from None
 
 
 def fill(text, values):
@@ -1055,7 +1055,7 @@ def cmd_build(out=print, err=None):
     linkcheck = SITE_SOURCE / LINKCHECK
     if not linkcheck.is_file():
         raise RuntimeError(f"the site files are incomplete ({linkcheck} is missing): this image's rs-docs is "
-                           f"broken; tell the maintainer (Rebuild all, then stop and start the project)")
+                           f"broken; tell the maintainer (Rebuild all, then Update the project)")
     site = build_output(top)
     refusal = output_refusal(site)
     if refusal:

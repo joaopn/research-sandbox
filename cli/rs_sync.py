@@ -1080,7 +1080,8 @@ class Gitea:
             if e.code in (401, 403):
                 die(f"Gitea refused the issue-reading token (GET {path} -> "
                     f"HTTP {e.code}). This project has no working Gitea read "
-                    f"access for issues; stop and start this project")
+                    f"access for issues; stop and start this project (in a "
+                    f"box: then restart the box)")
             die(f"gitea GET {path} -> HTTP {e.code}")
         except (URLError, OSError) as e:
             die(f"Gitea did not answer at {self.base} "
@@ -2111,7 +2112,8 @@ def sync(args, env) -> None:
         gtok = ""
     if not gtok:
         die("this project has no working Gitea read access for issues "
-            f"({GITEA_TOKEN_PATH} is missing); stop and start this project")
+            f"({GITEA_TOKEN_PATH} is missing); stop and start this project "
+            "(in a box: then restart the box)")
     g = Gitea(GITEA_BASE, gtok)
     gt = read_gitea(g, owner, repo)
     rid = gt["id"]

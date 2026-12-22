@@ -303,7 +303,8 @@ def read_token() -> str:
         die(f"operator token missing at {TOKEN_PATH}; it is staged only into "
             f"rs-fetch-enabled surfaces — create the box with the rs-fetch "
             f"option (box window) or recreate the project with rs-fetch "
-            f"enabled; a stop/start of the project re-stages it")
+            f"enabled; a stop/start of the project re-stages it (in a box: "
+            f"then restart the box)")
     return tok
 
 
