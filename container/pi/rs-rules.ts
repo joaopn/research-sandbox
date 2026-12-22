@@ -1,4 +1,4 @@
-// rs-rules v0.15.0
+// rs-rules v0.16.0
 //
 // Claude Code's rules capability for pi, one-to-one, as an RS-owned extension.
 // Shipped inside the pi dist (share/pi-agent/rs/rs-rules.ts) and named from the
@@ -9,18 +9,23 @@
 // What it reproduces (Claude Code's memory.md contract, item by item):
 //   - `.claude/CLAUDE.md` and `CLAUDE.local.md` at the project root and in every
 //     folder above it (up to, not including, `/`; `~/.claude` is never a project
-//     folder), plus every `.claude/rules/**/*.md` WITHOUT a `paths:` frontmatter
-//     of those folders, and `~/.claude/rules`, go into the system prompt at
-//     launch. Launch order: user rules, then instruction files (every ancestor's
+//     folder), the `CLAUDE.local.md` of each folder from there down to the start
+//     folder, plus every `.claude/rules/**/*.md` WITHOUT a `paths:` frontmatter
+//     of the root and the folders above it, `~/.claude/CLAUDE.md` and
+//     `~/.claude/rules`, go into the system prompt at launch. Launch order: the
+//     user's file and rules, then instruction files (every ancestor's
 //     `.claude/CLAUDE.md` and `CLAUDE.local.md`, farthest first, then the
-//     root's), then project rules (ancestors' farthest first, then the root's).
+//     root's, then those below it), then project rules (ancestors' farthest
+//     first, then the root's).
 //     A rule WITH `paths:` resolves its globs against the folder holding its
 //     `.claude/`.
 //   - a rule WITH `paths:` globs is attached to the result of the first `read` of
 //     a matching file (or the `write` that creates a new matching file), once per
 //     session, re-armed by compaction; a subdirectory's `.claude/rules/*.md` and
 //     its `CLAUDE.md` / `CLAUDE.local.md` (or `AGENTS.md` when neither exists)
-//     attach when a file under that subdirectory is touched.
+//     attach when a file under that subdirectory is touched, unless the system
+//     prompt holds them already. A file a script reads (codemode) comes back
+//     untouched: its rules wait for the model's own next read.
 //   - Claude's read-before-edit rule: an `edit`, or a `write` of an existing file,
 //     is refused while the file has not been read this session, and refused again
 //     when the file changed on disk since it was read — with Claude's own texts.
@@ -108,7 +113,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const RS_RULES_VERSION = "0.15.0";
+export const RS_RULES_VERSION = "0.16.0";
 
 // The system-prompt SECTION the launch rules ride in (pi wraps it as
 // `<project_rules>…</project_rules>`). A section, never a returned
@@ -440,12 +445,13 @@ export function expandBraces(pattern: string, budget = { count: 0, bytes: 0 }): 
 // `/` matches at any depth (`*.py` is every .py file), as in Claude Code; a leading
 // `/` keeps it at the top (`/*.md`). `literalBraces` keeps `{`/`}` as literal
 // characters (the over-budget posture). Returns null for an unreadable pattern (an
-// unclosed `[`), which then matches nothing.
+// unclosed `[`, or a leading `./`, which Claude Code never matches either), which
+// then matches nothing.
 export function globToRegex(glob: string, literalBraces = false): RegExp | null {
   let g = glob; // a backslash is an ESCAPE in a glob (`\[`), never a separator
-  // Decided on the pattern as written, so `/*.md` and `./x.md` stay at the top.
+  if (g.startsWith("./")) return null;
+  // Decided on the pattern as written, so `/*.md` stays at the top.
   const anyDepth = !g.includes("/");
-  if (g.startsWith("./")) g = g.slice(2);
   if (g.startsWith("/")) g = g.slice(1);
   let re = "";
   let i = 0;
@@ -719,10 +725,11 @@ export function leanRules(role: string, home: string, projectDir: string, alread
 
 export interface Discovered {
   root: string; // realpath
-  rules: Rule[]; // user rules, then project rules of every ancestor (farthest first) and of the root, launch and scoped
+  rules: Rule[]; // the user's CLAUDE.md and rules, then project rules of every ancestor (farthest first) and of the root, launch and scoped
   claudeMd: Rule | null; // <root>/.claude/CLAUDE.md
   claudeLocal: Rule | null; // <root>/CLAUDE.local.md
   outer: Rule[]; // every ancestor's .claude/CLAUDE.md and CLAUDE.local.md, farthest first
+  inner: Rule[]; // the CLAUDE.local.md of each folder below the root down to the start folder
 }
 
 // The folders strictly above `root` and strictly below `/`, farthest first
@@ -742,6 +749,11 @@ export function discoverRules(cwd: string, home: string, warn: (m: string) => vo
   const rootPath = findProjectRoot(cwd, home);
   const root = realpathOrNull(rootPath) ?? rootPath;
   const rules: Rule[] = [];
+  const userMd = path.join(home, ".claude", "CLAUDE.md");
+  if (isFile(userMd)) {
+    const r = loadRule(userMd, "claude_md", "user", realpathOrNull(cwd) ?? cwd, "~/.claude/CLAUDE.md", warn);
+    if (r) rules.push(r);
+  }
   const userDir = path.join(home, ".claude", "rules");
   if (isDir(userDir)) {
     for (const f of listMarkdown(userDir, warn)) {
@@ -782,10 +794,18 @@ export function discoverRules(cwd: string, home: string, warn: (m: string) => vo
     }
   }
   const cm = path.join(root, ".claude", "CLAUDE.md");
-  const claudeMd = isFile(cm) ? loadRule(cm, "claude_md", "project", root, ".claude/CLAUDE.md", warn) : null;
+  // A session started in the home folder itself has it as the user's file already.
+  const claudeMd = root !== homeReal && isFile(cm) ? loadRule(cm, "claude_md", "project", root, ".claude/CLAUDE.md", warn) : null;
   const cl = path.join(root, "CLAUDE.local.md");
   const claudeLocal = isFile(cl) ? loadRule(cl, "claude_local", "project", root, "CLAUDE.local.md", warn) : null;
-  return { root, rules, claudeMd, claudeLocal, outer };
+  const inner: Rule[] = [];
+  for (let dir = path.resolve(cwd); dir !== rootPath; dir = path.dirname(dir)) {
+    const icl = path.join(dir, "CLAUDE.local.md");
+    if (!isFile(icl)) continue;
+    const r = loadRule(icl, "claude_local", "project", realpathOrNull(dir) ?? dir, path.relative(rootPath, icl), warn);
+    if (r) inner.unshift(r);
+  }
+  return { root, rules, claudeMd, claudeLocal, outer, inner };
 }
 
 // A subdirectory's own rules: its `.claude/rules/**/*.md` (globs relative to
@@ -1158,6 +1178,11 @@ export const HANDMADE_MSG = (what: string) =>
   `${what} The user blocked handmade subagents for this project: only the ones RS installs and the ones built into pi run. ` +
   "Use one of those, or do the work in this session; do not work around the block. " +
   "If the work needs this one, tell the user: the block is in the project's settings.";
+// A launch pi itself cannot resolve: an unknown name and an agent whose MCP
+// server is not connected both end here, so it names neither as the cause.
+export const UNRESOLVED_MSG = (agent: string, why: string) =>
+  `The subagent "${agent}" was not started: pi could not resolve it (${why}). ` +
+  "If the name is right, a server it needs may be off.";
 export const UNJUDGED_SCRIPT =
   "RS cannot tell which subagents this workflow script launches. Name each one as a plain string in an object written out in the call: " +
   '`runs.run("key", { agent: "reviewer", task })`, `runs.all([{ key, agent: "reviewer", task }])` or `runs.lanes([...])`.';
@@ -1275,11 +1300,18 @@ export function replyScript(entries: unknown, toolCallId: string): string | null
   return null;
 }
 
+// Why an agent does not pass: the whole refusal when pi could not resolve it
+// (`unresolved`), else what makes it handmade.
+export interface AgentRefusal {
+  why: string;
+  unresolved: boolean;
+}
+
 export interface HandmadeDeps {
   cwd: string; // the session's folder, which a call's relative `cwd` starts from
   reply: () => string | null; // the script of a `workflow: true` call
   parse: (script: string) => Promise<unknown>; // a script's syntax tree
-  handmade: (launch: Launch, cwd: string) => Promise<string | null>; // why the agent does not pass, or null
+  handmade: (launch: Launch, cwd: string) => Promise<AgentRefusal | null>; // why the agent does not pass, or null
 }
 
 // The refusal of a `subagent` call under the block, or null when it passes. A
@@ -1320,8 +1352,8 @@ export async function handmadeRefusal(input: unknown, deps: HandmadeDeps): Promi
   if (nonEmptyString(p.agent)) launches.push({ agent: p.agent });
   for (const l of launches) {
     const scope = l.agentScope ?? (typeof p.agentScope === "string" ? p.agentScope : undefined);
-    const why = await deps.handmade({ ...l, agentScope: scope }, path.resolve(base, l.cwd ?? ""));
-    if (why) return HANDMADE_MSG(why);
+    const r = await deps.handmade({ ...l, agentScope: scope }, path.resolve(base, l.cwd ?? ""));
+    if (r) return r.unresolved ? r.why : HANDMADE_MSG(r.why);
   }
   return null;
 }
@@ -1344,15 +1376,15 @@ export function handmadeBlock(home: string): string[] | null {
 // agent it does not find (one another extension registers) does not. It gets
 // `pi`, as its own launches do: without it, it cannot see pi's MCP servers and
 // fails on an agent that names one (RS's analyst).
-export async function handmadeAgent(launch: Launch, cwd: string, trusted: boolean, own: string[], self: string | null, pi: ExtensionAPI): Promise<string | null> {
+export async function handmadeAgent(launch: Launch, cwd: string, trusted: boolean, own: string[], self: string | null, pi: ExtensionAPI): Promise<AgentRefusal | null> {
   const module = subagentsApiPath(self, SUBAGENTS_PREFLIGHT);
   if (!module) throw new Error("pi-subagents not found beside rs-rules");
   const { resolveSubagentLaunchContract } = await import(module);
   const r = await resolveSubagentLaunchContract({ agent: launch.agent, cwd, agentScope: launch.agentScope, projectTrusted: trusted, runtimeSnapshotHost: pi });
-  if (!r.ok) return `RS could not tell where the subagent "${launch.agent}" comes from (${String(r.message).split("\n")[0]}).`;
+  if (!r.ok) return { why: UNRESOLVED_MSG(launch.agent, String(r.message).split("\n")[0]), unresolved: true };
   const { source, filePath } = r.contract.agent;
   if (source === "builtin" || (source === "user" && own.includes(realpathOrNull(filePath) ?? filePath))) return null;
-  return `The subagent "${launch.agent}" is handmade, defined in ${filePath}.`;
+  return { why: `The subagent "${launch.agent}" is handmade, defined in ${filePath}.`, unresolved: false };
 }
 
 // A workflow script's syntax tree, read as pi-subagents reads it.
@@ -1520,6 +1552,7 @@ export default function rsRules(pi: ExtensionAPI) {
   let disc: Discovered | null = null;
   const nested = new Map<string, Rule[]>(); // realpath dir -> its rules
   const attached = new Set<string>();
+  const inPrompt = new Set<string>(); // files the system prompt holds: attached from the start, and again after a compaction
   const readMap = new Map<string, number>(); // realpath -> mtimeMs at the read
   let uiCtx: ExtensionContext | null = null;
   let registration: { dispose(): void } | null = null;
@@ -1790,7 +1823,7 @@ export default function rsRules(pi: ExtensionAPI) {
       lastReply = "";
       writeupHeld = false;
       const launch =
-        disc!.rules.filter((r) => !r.paths).length + disc!.outer.length + (disc!.claudeMd ? 1 : 0) + (disc!.claudeLocal ? 1 : 0);
+        disc!.rules.filter((r) => !r.paths).length + disc!.outer.length + disc!.inner.length + (disc!.claudeMd ? 1 : 0) + (disc!.claudeLocal ? 1 : 0);
       const scoped = disc!.rules.filter((r) => !!r.paths).length;
       if ((ctx as any).hasUI && launch + scoped > 0) {
         (ctx as any).ui.notify(`rs-rules: ${launch} launch, ${scoped} path-scoped`, "info");
@@ -1825,7 +1858,10 @@ export default function rsRules(pi: ExtensionAPI) {
         if (real) already.add(real);
       }
       const parts: string[] = [];
+      inPrompt.clear();
+      for (const id of already) inPrompt.add(id);
       const push = (r: Rule) => {
+        inPrompt.add(r.id);
         if (r.body.length === 0) return;
         parts.push(`## ${r.label}\n\n${r.body}`);
       };
@@ -1835,12 +1871,14 @@ export default function rsRules(pi: ExtensionAPI) {
       if (lean) {
         for (const r of lean) push(r);
       } else {
-        for (const r of d.rules) if (r.scope === "user" && !r.paths) push(r);
+        for (const r of d.rules) if (r.scope === "user" && !r.paths && !already.has(r.id)) push(r);
         for (const r of d.outer) if (!already.has(r.id)) push(r);
         if (d.claudeMd && !already.has(d.claudeMd.id)) push(d.claudeMd);
         if (d.claudeLocal && !already.has(d.claudeLocal.id)) push(d.claudeLocal);
+        for (const r of d.inner) if (!already.has(r.id)) push(r);
         for (const r of d.rules) if (r.scope === "project" && !r.paths) push(r);
       }
+      for (const id of inPrompt) attached.add(id);
       const sections = event.systemPromptOptions.sections;
       if (parts.length === 0) delete sections[RS_RULES_SECTION];
       else sections[RS_RULES_SECTION] = "# Project rules (rs-rules)\n\n" + parts.join("\n\n");
@@ -2026,6 +2064,9 @@ export default function rsRules(pi: ExtensionAPI) {
           /* a session that cannot persist still tracks the read for this run */
         }
       }
+      // A script gets the file it asked for and nothing else; the rule would not
+      // reach the model, so it does not count as attached either.
+      if (ev.parentToolCallId) return undefined;
       if (!disc) rediscover(ctx);
       const blocks: string[] = [];
       for (const { rule, rel } of candidates(target)) {
@@ -2088,6 +2129,7 @@ export default function rsRules(pi: ExtensionAPI) {
   pi.on("session_compact", async (_event, _ctx) => {
     guarded("session_compact", () => {
       attached.clear();
+      for (const id of inPrompt) attached.add(id); // a compaction keeps the system prompt
       try {
         pi.appendEntry(ENTRY_TYPE, { reset: true });
       } catch {
@@ -2109,6 +2151,7 @@ export default function rsRules(pi: ExtensionAPI) {
         for (const r of d.outer) lines.push(`  ${r.label}: launch`);
         if (d.claudeMd) lines.push(`  ${d.claudeMd.label}: launch`);
         if (d.claudeLocal) lines.push(`  ${d.claudeLocal.label}: launch`);
+        for (const r of d.inner) lines.push(`  ${r.label}: launch`);
         for (const r of d.rules) lines.push(`  ${r.label}: ${state(r)}`);
         for (const [, rs] of nested) for (const r of rs) lines.push(`  ${r.label}: ${state(r)}`);
         lines.push(`  ${readMap.size} file(s) read this session`);
