@@ -19948,8 +19948,9 @@ function rerenderProjectsTabIfOpen() {
 // shows "updating…" and a background finish posts the corner notice, as for
 // every start, stop and update. On success it closes THIS project's ⚙ window
 // (which shows the state from before the update); Done re-renders Host →
-// Projects only when that page is open.
-function mgmtUpdate(name) {
+// Projects only when that page is open. `kind` is the project's (null when it
+// could not be read): a plain Docker one has no inner Docker to keep.
+function mgmtUpdate(name, kind) {
     mgmtConfirmThenTail(boxOpView(), {
         title: `Update project ${name}`,
         tailTitle: `Updating ${name}`,
@@ -19958,9 +19959,11 @@ function mgmtUpdate(name) {
         confirmLabel: "Update",
         body: [
             el("p", {}, [
-                `Update "${name}"? ${PROJECT_UPDATE_BRINGS} Its /workspace, its ` +
-                "sign-ins and its inner Docker are kept; anything installed " +
-                "outside /workspace is gone, and running work is interrupted.",
+                `Update "${name}"? ${PROJECT_UPDATE_BRINGS} Its /workspace` +
+                (kind === "docker" ? " and its sign-ins are kept; "
+                    : ", its sign-ins and its inner Docker are kept; ") +
+                "anything installed outside /workspace is gone, and running " +
+                "work is interrupted.",
             ]),
             el("p", {}, [
                 "The project runs afterwards. If the new container does not pass " +
@@ -24953,16 +24956,15 @@ function appendProjectSection(box, project, stopped, agentsRead) {
             slot.replaceChildren(save, line, said);
         });
     }
-    // Update: not on a plain Docker project (its kind, from the same read), whose
-    // Update the server always refuses. A failed read still offers it. Its
-    // place is kept here and filled once the read lands.
+    // Update, on every project; its confirmation takes the project's kind from
+    // the same read, and a failed read still offers it. Its place is kept here
+    // and filled once the read lands.
     if (runsHere) {
         const slot = el("div");   // empty (no room taken) until it is filled
         section.appendChild(slot);
         const fill = (kind) => {
-            if (kind === "docker") return;
             const update = el("button", { class: "btn-small" }, ["Update"]);
-            update.onclick = () => mgmtUpdate(name);
+            update.onclick = () => mgmtUpdate(name, kind);
             slot.className = "config-action";
             slot.replaceChildren(update, el("div", { class: "config-action-text" }, [
                 "Brings RS's changes into the project. " + PROJECT_UPDATE_BRINGS + (stopped

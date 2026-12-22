@@ -30,10 +30,9 @@ fi
 
 # --- Restore the agents' state stashed by a re-creation ---
 # This box keeps its filesystem across a plain docker stop/start, but
-# _recreate_docker_substrate (the editor switch, a start that applies saved
-# folders) does rm + run. _stash_creds_for_rebuild moves Claude's ~/.claude,
-# ~/.claude.json and pi's agent dir into the workspace before that rm; restore
-# them here, BEFORE the agent-dist loop below, so the restored settings win
+# _recreate_docker_substrate (an Update, the editor switch) makes a new one.
+# _stash_creds_for_rebuild copies Claude's ~/.claude, ~/.claude.json and pi's
+# agent dir from the old one into the workspace; restore them here, BEFORE the agent-dist loop below, so the restored settings win
 # its no-clobber installs (and the create-time model merges, which ride only
 # those installs, do not fire over them). The three blocks are the same as
 # entrypoint.sandbox-dind.sh's (pinned). ~/.rs-role, written after the loop,
@@ -63,9 +62,9 @@ fi
 
 # --- Git auth restore: the GitHub SSH key + the git commit identity ---
 #     Same re-creation survival as the agents' state above: staging git auth
-#     is create-time only, and _stash_git_auth_for_rebuild mv's these into the
-#     workspace before the rm; restore them here, before anything that might
-#     want to use git.
+#     is create-time only, and _stash_git_auth_for_rebuild copies these from
+#     the old container into the workspace; restore them here, before anything
+#     that might want to use git.
 #
 #     Modes are re-asserted because a bind-mount round-trip can drift them and
 #     ssh refuses BOTH a group/other-readable key AND a group/other-writable

@@ -4224,9 +4224,8 @@ def _prepare_mounts(paths: Sequence[str]) -> tuple[dict[str, Path], list[str]]:
 
 
 # The ⚙ Sharing box records a project's folders here, applied the next time the
-# project's container is re-created (a dind update, a docker start
-# while a change is waiting, a docker editor toggle) — never immediately
-# (maintainer, 2026-11-05: "1b (warn that it applies on restart)"). Beside the
+# project's container is re-created (an Update, a docker editor toggle), never
+# immediately (maintainer, 2026-11-05: "1b (warn that it applies on restart)"). Beside the
 # workspace, never inside it: the project's agent can write its workspace, and
 # a record it could edit would let it add folders to itself. The record holds
 # paths relative to RS's data folder and is re-checked by the same gate when
@@ -7123,11 +7122,12 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
           progress=None) -> list[ActionResult]:  # type: ignore[name-defined]
     """Start a stopped project (or all): the same container runs again, with
     everything in it kept. A Docker-in-Docker project takes _start_dind_plain, a
-    plain Docker one _start_docker_substrate (or its re-creation, when one is
-    owed). A Docker-in-Docker project whose container an older RS made, and one
-    whose last Update did not finish, are refused before anything of them is
-    touched, and the refusals are raised once, after every other project
-    started. Fail-explicit: a start that dies aborts (no swallow)."""
+    plain Docker one _start_docker_substrate. A project whose container an older
+    RS made (a Docker-in-Docker one in another shape, a plain Docker one from
+    before RS's helper-command layout), and one whose last Update did not
+    finish, are refused before anything of them is touched, and the refusals
+    are raised once, after every other project started. Fail-explicit: a start
+    that dies aborts (no swallow)."""
     if cfg is None:
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
@@ -7138,11 +7138,6 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     # settings file refuses here, before the port-list sweep below touches
     # anything.
     project_pids_limit()
-    # The app versions (APP_PINS): the host downloads' versions, read once for
-    # the whole start. Never a refusal: a project whose app has no download
-    # starts as it is and the start ends with the not-downloaded error
-    # (_app_pins_rebuild_owed; a box's refusal at the relaunch).
-    app_pins = read_app_pins()
     if req.all:
         containers = get_supervisor_containers()
         # A project whose Update was cut off can have no container of its name.
@@ -7158,11 +7153,11 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
                 and not container_running(c["name"])):
             _require_recorded_style(c["project"], cfg)
     results: list[ActionResult] = []
-    # Old instructions files met on the way: raised once, after every project
-    # started, so `--all` still starts them all.
+    # The refused projects: raised once, after every other project started, so
+    # `--all` still starts those.
     found: list[OldInstructions] = []
     for c in containers:
-        # The two refusals, before anything of the project is touched.
+        # The refusals, before anything of the project is touched.
         if container_exists(previous_container_name_for(c.get("project") or "")):
             found.append(OldInstructions("start-refused", c["project"],
                                          reason=UPDATE_UNFINISHED))
@@ -7171,8 +7166,11 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
             results.append(ActionResult(c["name"], c.get("project"), "start", "skip:absent"))
             continue
         dind = _container_substrate(c["name"]) != Substrate.DOCKER.value
-        if (dind and not container_running(c["name"])
-                and not _dind_shape_current(c["name"], c["project"])):
+        # A plain Docker container whose labels cannot be read is not known to
+        # be old, so it starts.
+        if not container_running(c["name"]) and (
+                not _dind_shape_current(c["name"], c["project"]) if dind
+                else _rs_commands_state(c["name"])[0] == "old-container"):
             found.append(OldInstructions("start-refused", c["project"],
                                          reason=PROJECT_OLD_SHAPE))
             continue
@@ -7189,78 +7187,11 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
             _end_record_reader(c["project"])
         _heal_project_network(c["project"], c["name"], progress)
         _restore_project_network(c["project"], c["name"], progress)
-        if not dind:
-            # Folders saved in ⚙ change the container's binds, and a changed
-            # app version (or a container from before managed app versions)
-            # its setup: only a re-creation can do either on this substrate
-            # (the agents' sign-ins and settings are carried across; anything
-            # else outside /workspace is gone — the ⚙ text says so).
-            app_owed, web_override, app_item = _app_pins_rebuild_owed(
-                c["project"], cfg, c["name"], app_pins)
-            if app_item is not None:
-                found.append(app_item)
-            rebuild_ok = app_owed is not None
-            if app_owed is None:            # no rebuild may run (see the helper)
-                app_owed = folders_owed = False
-            else:
-                folders_owed = _docker_folders_pending(c["project"], cfg, progress)
-            # A container from before RS's helper-command layout is re-created
-            # once onto an image that has it (maintainer answer "1a",
-            # 2026-11-16): its old boot script runs the helpers from where the
-            # host no longer calls them, and nothing short of a re-creation
-            # can change that.
-            image_has_layout = _image_rs_commands(MINIMAL_IMAGE)
-            # Only a container that READS as old (never one whose labels could
-            # not be read) is re-created.
-            commands_owed = (rebuild_ok and image_has_layout
-                             and _rs_commands_state(c["name"])[0] == "old-container")
-            # An image that cannot carry the agents across a re-creation is
-            # probed here, before choosing it (the re-creation refuses it
-            # mid-operation): the project starts as it is and the start ends
-            # with the Rebuild all error, so `--all` still starts the rest.
-            # The same for an image without RS's helper layout.
-            stale_image = False
-            if (app_owed or folders_owed or commands_owed) and not _label_is_set(
-                    "image", MINIMAL_IMAGE, label=HOME_RESTORE_LABEL):
-                found.append(OldInstructions("app-pins", c["project"],
-                                             reason=_HOME_RESTORE_IMAGE_TOO_OLD_MSG))
-                app_owed = folders_owed = commands_owed = False
-                stale_image = True
-            elif (app_owed or folders_owed) and not image_has_layout:
-                found.append(OldInstructions("rs-commands", c["project"],
-                                             reason=RS_COMMANDS_OLD_IMAGE))
-                app_owed = folders_owed = False
-                stale_image = True
-            if app_owed or folders_owed or commands_owed:
-                what = (_app_pins_progress_text(
-                    (web_override or _project_web(c["name"]) or {}).get("setup", ""),
-                    app_pins) if app_owed else "")
-                text = (
-                    f"re-creating the project to install {what}"
-                    + (" and apply its new folders" if folders_owed else "")
-                    if what else
-                    "re-creating the project with its new folders" if folders_owed and not app_owed
-                    else "re-creating the project to bring its app up to date"
-                    if app_owed else "")
-                if commands_owed:
-                    text = (text + " and bring RS's commands up to date" if text
-                            else "re-creating the project to bring RS's commands up to date")
-                progress.step("recreate", text)
-                _recreate_docker_substrate(
-                    c["project"], cfg, service_flags=_read_service_flags(c["name"]),
-                    progress=progress, heal_gitea=True, found=found,
-                    app_pins=app_pins, web_override=web_override)
-            else:
-                progress.step("start", "starting container")
-                _start_docker_substrate(c["project"], cfg, progress, found=found)
-            # A project that still cannot run RS's helpers says so once — not
-            # when an app-version item already explains why no re-creation ran,
-            # nor twice for a stale image.
-            if rebuild_ok and not stale_image:
-                found += _rs_commands_item(c["project"], c["name"])
-        else:
-            progress.step("start", "starting container")
+        progress.step("start", "starting container")
+        if dind:
             _start_dind_plain(c["project"], cfg, progress)
+        else:
+            _start_docker_substrate(c["project"], cfg, progress)
         results.append(ActionResult(c["name"], c["project"], "start", "ok"))
     _raise_old_instructions(found, name_project=bool(req.all))
     return results
@@ -7377,8 +7308,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
            progress=None) -> UpdateResult:  # type: ignore[name-defined]
     """Bring RS's changes into a project, running or stopped: a new container
     from RS's current images, in which RS's agents, instructions, box images
-    and app versions are staged again (_recreate_supervisor, which keeps the
-    old container until the new one has passed its start checks; the project
+    and app versions are staged again (_recreate_supervisor, or
+    _update_docker_substrate for a plain Docker project; both keep the old
+    container until the new one has passed its start checks, and the project
     runs afterwards). File-only mode docker-cp's edited files into the new
     container before its first start; --rebuild rebuilds the images first.
     Fail-explicit: a worker/extension enable or disable that dies aborts.
@@ -7412,10 +7344,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # and then (running) the agent's instructions, nothing restarted.
     if req.subagents_switch or req.checks_switch or req.planner_switch:
         return _update_research_switches(req, cfg, project, container, progress)
-    # The docker substrate has no in-container editable surface (no templates, no
-    # worker/extension cone) and no inner Docker to re-stage. The ONE meaningful
-    # update is toggling the editor (code-server), which recreates the plain runc
-    # box; anything else is still refused (inside _update_docker_substrate).
+    # The docker substrate has no worker/extension cone and no inner Docker to
+    # re-stage: its Update has its own path (_update_docker_substrate).
     docker = _container_substrate(container) == Substrate.DOCKER.value
     # The agents' models, the working mode and an agent removal (I33 slice 3):
     # checked against the project before anything is written. Whether Claude's
@@ -7515,8 +7445,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # damaged settings file refuses here, before the marker writes below.
     project_pids_limit()
     # The app versions its boxes are re-run with: the host downloads'
-    # versions (never a refusal; the docker editor switch reads them in its
-    # own refusal block).
+    # versions (never a refusal; a plain Docker project's Update reads them in
+    # its own refusal block).
     app_pins = read_app_pins()
     # Images not rebuilt since RS moved its helpers (or labels that cannot be
     # read): every update path may run a helper, and a file-only update copies
@@ -7983,7 +7913,7 @@ UPDATE_UNFINISHED = (
     "The last Update of this project did not finish. Update it again; until "
     "then it cannot start.")
 # An Update whose new container did not pass its start checks ({check}: a text
-# of _dind_start_steps or of _recreate_supervisor).
+# of the start steps or of _swap_container).
 UPDATE_NOT_STARTED = (
     "the Update could not start the project ({check}), so the project is back "
     "on its previous version, stopped; Start it to keep working on that version.")
@@ -10925,7 +10855,7 @@ def build_supervisor_docker_args(
         # caller from the same values it fills with. Only a caller that knows
         # them passes "pins": without it no label is written, so a container
         # can never claim pins its setup was not filled with (a missing label
-        # reads as "from before managed app versions" and the next start
+        # reads as "from before managed app versions" and the next Update
         # brings it up to date).
         if "pins" in web:
             args += ["--label", f"{APP_PINS_LABEL}={web['pins']}"]
@@ -11199,7 +11129,7 @@ def parse_app_pins_label(value: str) -> dict[str, str]:
     """The pins a container's APP_PINS_LABEL records ({} for ""). Entries that
     are not `KEY=<version>` for a known pin are dropped: a label is
     host-written, so a malformed one can only come from outside RS, and its
-    pins then read as differing (the next start rebuilds)."""
+    pins then read as differing (the next Update rebuilds)."""
     out: dict[str, str] = {}
     for part in (value or "").split(","):
         key, sep, ver = part.partition("=")
@@ -16359,9 +16289,7 @@ def _read_supervisor_metadata(container: str) -> dict:
     }
 
 
-def _stash_creds_for_rebuild(
-    container: str, was_running: bool, workspace_path: Path
-) -> None:
+def _stash_creds_for_rebuild(container: str, workspace_path: Path) -> None:
     """Bring agent auth state into the workspace bind-mount so it survives
     container destruction. Three pieces:
       - ~research/.claude/        → /workspace/.creds-stash/
@@ -16378,64 +16306,33 @@ def _stash_creds_for_rebuild(
     prompt after the recreate (it carries `oauthAccount`); without it,
     the operator re-OAuths every `project update --rebuild`.
 
-    Two ways out, depending on container state:
-    - Running container (a plain Docker project's re-creation): `docker exec
-      mv` — atomic, never leaves the container's filesystem until the
-      bind-mount writeback hits the host workspace dir.
-    - Stopped container (an Update of a Docker-in-Docker project, which stops
-      it first, and a stopped plain Docker one): `docker cp` — a copy, so the
-      container keeps its own; creds never touch /tmp.
+    The container is stopped (both re-creations stop it first), and `docker cp`
+    copies: the container keeps its own, for a re-creation that fails, and
+    creds never touch /tmp.
 
     Idempotent: skips any stash points that already exist from a prior
     failed update. The entrypoint will move them back at next start."""
     host_stash = workspace_path / ".creds-stash"
     host_home_stash = workspace_path / ".creds-stash-home.json"
     host_pi_stash = workspace_path / ".creds-stash-pi"
-    if was_running:
-        if not host_stash.exists():
-            run(["docker", "exec", container, "sh", "-c",
-                 "if [ -d /home/research/.claude ] && "
-                 "[ ! -d /workspace/.creds-stash ]; then "
-                 "mv /home/research/.claude /workspace/.creds-stash; "
-                 "fi"],
-                capture_output=True)
-        if not host_home_stash.exists():
-            run(["docker", "exec", container, "sh", "-c",
-                 "if [ -f /home/research/.claude.json ] && "
-                 "[ ! -f /workspace/.creds-stash-home.json ]; then "
-                 "mv /home/research/.claude.json "
-                 "/workspace/.creds-stash-home.json; "
-                 "fi"],
-                capture_output=True)
-        if not host_pi_stash.exists():
-            run(["docker", "exec", container, "sh", "-c",
-                 "if [ -d /home/research/.local/share/pi-agent/agent ] && "
-                 "[ ! -d /workspace/.creds-stash-pi ]; then "
-                 "mv /home/research/.local/share/pi-agent/agent /workspace/.creds-stash-pi; "
-                 "fi"],
-                capture_output=True)
-    else:
-        # docker cp on a stopped container works for files in its filesystem.
-        if not host_stash.exists():
-            run(["docker", "cp",
-                 f"{container}:/home/research/.claude",
-                 str(host_stash)],
-                capture_output=True)
-        if not host_home_stash.exists():
-            run(["docker", "cp",
-                 f"{container}:/home/research/.claude.json",
-                 str(host_home_stash)],
-                capture_output=True)
-        if not host_pi_stash.exists():
-            run(["docker", "cp",
-                 f"{container}:/home/research/.local/share/pi-agent/agent",
-                 str(host_pi_stash)],
-                capture_output=True)
+    if not host_stash.exists():
+        run(["docker", "cp",
+             f"{container}:/home/research/.claude",
+             str(host_stash)],
+            capture_output=True)
+    if not host_home_stash.exists():
+        run(["docker", "cp",
+             f"{container}:/home/research/.claude.json",
+             str(host_home_stash)],
+            capture_output=True)
+    if not host_pi_stash.exists():
+        run(["docker", "cp",
+             f"{container}:/home/research/.local/share/pi-agent/agent",
+             str(host_pi_stash)],
+            capture_output=True)
 
 
-def _stash_git_auth_for_rebuild(
-    container: str, was_running: bool, workspace_path: Path
-) -> None:
+def _stash_git_auth_for_rebuild(container: str, workspace_path: Path) -> None:
     """Bring git auth state into the workspace bind-mount so it survives container
     destruction. Two pieces, mirroring _stash_creds_for_rebuild's dir + sibling
     file:
@@ -16444,10 +16341,10 @@ def _stash_git_auth_for_rebuild(
       - ~research/.gitconfig  → /workspace/.gitconfig-stash (the commit identity)
 
     BOTH halves matter. _stage_git_auth is create-time only, and every container
-    swap destroys the writable layer: an Update of a Docker-in-Docker project,
-    and on the docker substrate any editor toggle. Stashing only the key
-    would leave the box able to push as nobody — the exact unset-user.name state
-    rs-fetch's auto-commit names as its common failure.
+    swap destroys the writable layer: an Update, and on the docker substrate
+    any editor toggle. Stashing only the key would leave the box able to push as
+    nobody — the exact unset-user.name state rs-fetch's auto-commit names as its
+    common failure.
 
     Deliberately SEPARATE from _stash_creds_for_rebuild, not a parameter on it:
     the two are independent pieces of state, and both container swaps (the
@@ -16463,38 +16360,21 @@ def _stash_git_auth_for_rebuild(
     operator's own ~/.gitconfig tweaks survive a recreate too); the store
     file itself follows the re-derivation, never the stash.
 
-    Same running/stopped fork and idempotent skip as _stash_creds_for_rebuild;
-    the entrypoints move both pieces back (and re-assert modes) at next start."""
+    Same copy out of the stopped container and idempotent skip as
+    _stash_creds_for_rebuild; the entrypoints move both pieces back (and
+    re-assert modes) at next start."""
     host_ssh_stash = workspace_path / ".ssh-stash"
     host_gitconfig_stash = workspace_path / ".gitconfig-stash"
-    if was_running:
-        if not host_ssh_stash.exists():
-            run(["docker", "exec", container, "sh", "-c",
-                 "if [ -d /home/research/.ssh ] && "
-                 "[ ! -d /workspace/.ssh-stash ]; then "
-                 "mv /home/research/.ssh /workspace/.ssh-stash; "
-                 "fi"],
-                capture_output=True)
-        if not host_gitconfig_stash.exists():
-            run(["docker", "exec", container, "sh", "-c",
-                 "if [ -f /home/research/.gitconfig ] && "
-                 "[ ! -f /workspace/.gitconfig-stash ]; then "
-                 "mv /home/research/.gitconfig "
-                 "/workspace/.gitconfig-stash; "
-                 "fi"],
-                capture_output=True)
-    else:
-        # docker cp on a stopped container works for files in its filesystem.
-        if not host_ssh_stash.exists():
-            run(["docker", "cp",
-                 f"{container}:/home/research/.ssh",
-                 str(host_ssh_stash)],
-                capture_output=True)
-        if not host_gitconfig_stash.exists():
-            run(["docker", "cp",
-                 f"{container}:/home/research/.gitconfig",
-                 str(host_gitconfig_stash)],
-                capture_output=True)
+    if not host_ssh_stash.exists():
+        run(["docker", "cp",
+             f"{container}:/home/research/.ssh",
+             str(host_ssh_stash)],
+            capture_output=True)
+    if not host_gitconfig_stash.exists():
+        run(["docker", "cp",
+             f"{container}:/home/research/.gitconfig",
+             str(host_gitconfig_stash)],
+            capture_output=True)
 
 
 def _end_record_reader(project: str) -> None:
@@ -16522,6 +16402,18 @@ def _dind_shape_current(container: str, project: str) -> bool:
 INNER_FENCE_CHECK = "the protections around its boxes could not be put in place"
 
 
+def _network_start_steps(project: str, container: str, ssh_port: int
+                         ) -> "list[tuple[str, Callable[[], None]]]":
+    """The first start checks of every project container: its route out, then
+    its SSH relay. Each with the text an Update names when that step fails;
+    each fails by raising."""
+    return [
+        ("its route to the network could not be set", lambda: inject_route(
+            container, get_router_ip(project_network_for(project)))),
+        ("its SSH port could not be opened", lambda: ensure_ssh_relay(project, ssh_port)),
+    ]
+
+
 def _dind_start_steps(project: str, container: str, dind_mode: str, ssh_port: int,
                       workspace_path: Path) -> "list[tuple[str, Callable[[], None]]]":
     """What makes a just-started Docker-in-Docker project usable, in order: its
@@ -16536,9 +16428,7 @@ def _dind_start_steps(project: str, container: str, dind_mode: str, ssh_port: in
             die(INNER_FENCE_NOT_LIFTED)
 
     return [
-        ("its route to the network could not be set", lambda: inject_route(
-            container, get_router_ip(project_network_for(project)))),
-        ("its SSH port could not be opened", lambda: ensure_ssh_relay(project, ssh_port)),
+        *_network_start_steps(project, container, ssh_port),
         ("its inner Docker did not answer", lambda: wait_for_inner_dockerd(container)),
         ("its resource controls were not handed down to its boxes",
          lambda: _check_inner_cgroup_delegation(container, dind_mode)),
@@ -16571,7 +16461,8 @@ def _start_dind_plain(project: str, cfg: "Config", progress) -> None:  # type: i
     _recreate_supervisor's, the Update). What the stop ended, and what may have
     changed on the host meanwhile, is put right: the route, the SSH relay, the
     fence, the Gitea, fetch and MCP wiring, the port forwarders, each running
-    box, and the editor and the reader at their recorded switch."""
+    box, the editor and the reader at their recorded switch, and the activity
+    counts, which are the last run's until they are written again."""
     container = container_name_for(project)
     workspace_path = workspace_path_for(project, cfg)
     ssh_port = project_ssh_port(project, cfg)
@@ -16580,6 +16471,7 @@ def _start_dind_plain(project: str, cfg: "Config", progress) -> None:  # type: i
     for _check, step in _dind_start_steps(project, container, dind_mode, ssh_port,
                                           workspace_path):
         step()
+    _activity_exec(container, "refresh", [])    # the counts only, no hook
     # The wiring before the boxes: a dev or fetch box's start reads it.
     if gitea.project_entries(project):
         _stage_dev_gitea(project, cfg)
@@ -16646,6 +16538,42 @@ def _put_back_previous(project: str) -> None:
     run_check(["docker", "rename", previous_container_name_for(project), container])
 
 
+def _swap_container(project: str, create_args: "list[str]",
+                    start_steps: "list[tuple[str, Callable[[], None]]]", *,
+                    not_started: str, post_create_hook=None) -> None:
+    """An Update's swap, once the project is stopped and its sign-ins are copied
+    out: set the old container aside (rs-previous-<project>), create the new
+    one (`create_args`), run the optional post-create hook, start it, then the
+    start checks. Passed: the old container is removed. Not passed: the new one
+    is removed, the old one is put back under its name and left stopped, and
+    the Update ends with `not_started` naming the check."""
+    container = container_name_for(project)
+    previous = previous_container_name_for(project)
+    print(f"setting the old container aside as {previous}...")
+    run_check(["docker", "rename", container, previous])
+    check = "its new container could not be made"
+    try:
+        print(f"creating new container from {create_args[-1]}...")
+        run_check(["docker", *create_args])
+        if post_create_hook is not None:
+            post_create_hook(container)
+        check = "its new container did not start"
+        print(f"starting {container}...")
+        run_check(["docker", "start", container])
+        for check, step in start_steps:
+            step()
+    except (Exception, SystemExit) as e:
+        if getattr(e, "die_message", "") == INNER_FENCE_NOT_LIFTED:
+            check = INNER_FENCE_CHECK
+        print(f"error: the new container of {project!r} did not pass its start "
+              f"checks: {check}: {e!r}", file=sys.stderr)
+        _put_back_previous(project)
+        stop_ssh_relay(project)
+        die(not_started.format(check=check))
+    # The new version passed: the previous one goes.
+    run_check(["docker", "rm", previous])
+
+
 def _recreate_supervisor(
     project: str,
     cfg: "Config",
@@ -16678,9 +16606,8 @@ def _recreate_supervisor(
     written there); the calling verb raises them once, after its last step."""
     found: list[OldInstructions] = []
     container = container_name_for(project)
-    previous = previous_container_name_for(project)
     # An Update that was cut off: back to its previous container first.
-    if container_exists(previous):
+    if container_exists(previous_container_name_for(project)):
         _put_back_previous(project)
     was_running = container_running(container)
     workspace_path = workspace_path_for(project, cfg)
@@ -16737,8 +16664,8 @@ def _recreate_supervisor(
     if was_running:
         print(f"stopping {container}...")
         run_check(["docker", "stop", container])
-    _stash_creds_for_rebuild(container, False, workspace_path)
-    _stash_git_auth_for_rebuild(container, False, workspace_path)
+    _stash_creds_for_rebuild(container, workspace_path)
+    _stash_git_auth_for_rebuild(container, workspace_path)
 
     # No explicit flags (a bare or worker-only update) → label-derived flags
     # overlaid with the live-toggle override, so a live editor enable survives the
@@ -16787,30 +16714,10 @@ def _recreate_supervisor(
 
     not_started = (UPDATE_NOT_STARTED if _dind_shape_current(container, project)
                    else UPDATE_NOT_STARTED_OLD_SHAPE)
-    print(f"setting the old container aside as {previous}...")
-    run_check(["docker", "rename", container, previous])
-    check = "its new container could not be made"
-    try:
-        print(f"creating new container from {substrate_image}...")
-        run_check(["docker", *create_args])
-        if post_create_hook is not None:
-            post_create_hook(container)
-        check = "its new container did not start"
-        print(f"starting {container}...")
-        run_check(["docker", "start", container])
-        for check, step in _dind_start_steps(project, container, md["dind_mode"],
-                                             ssh_port, workspace_path):
-            step()
-    except (Exception, SystemExit) as e:
-        if getattr(e, "die_message", "") == INNER_FENCE_NOT_LIFTED:
-            check = INNER_FENCE_CHECK
-        print(f"error: the new container of {project!r} did not pass its start "
-              f"checks: {check}: {e!r}", file=sys.stderr)
-        _put_back_previous(project)
-        stop_ssh_relay(project)
-        die(not_started.format(check=check))
-    # The new version passed: the previous one goes.
-    run_check(["docker", "rm", previous])
+    _swap_container(project, create_args,
+                    _dind_start_steps(project, container, md["dind_mode"], ssh_port,
+                                      workspace_path),
+                    not_started=not_started, post_create_hook=post_create_hook)
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
     _remove_mount_points(workspace_path, gone_mounts, container)
@@ -17122,8 +17029,8 @@ def _container_substrate(container: str) -> str:
 
 
 def _heal_docker_dev_gitea(project: str, cfg: "Config", network: str) -> None:  # type: ignore[name-defined]
-    """Universal dev-lane heal on a docker project's start (STAGE_DEV_GITEA S3):
-    symmetric with the dind start path (whose heal is in _start_dind_plain)
+    """Universal dev-lane heal on a docker project's start and Update
+    (STAGE_DEV_GITEA S3): symmetric with the dind start path (whose heal is in _start_dind_plain)
     — a pre-gitea docker project started individually gets wired + staged here
     instead of waiting for a global `research start`. Best-effort: gitea
     sickness must never fail a project start; a gitea-less start is
@@ -17136,32 +17043,6 @@ def _heal_docker_dev_gitea(project: str, cfg: "Config", network: str) -> None:  
     except SystemExit:
         print("warning: rs-gitea unavailable; dev wiring not refreshed",
               file=sys.stderr)
-
-
-def _docker_folders_pending(project: str, cfg: "Config", progress=None) -> bool:  # type: ignore[name-defined]
-    """Whether a docker project's start must re-create its container to apply
-    folders saved in ⚙. A saved set the gate now refuses is NOT pending (a
-    re-creation would apply nothing and still cost everything installed
-    outside /workspace): the start stays a plain start and says why the
-    folders were not applied."""
-    md = _read_supervisor_metadata(container_name_for(project))
-    plan = _folder_plan(workspace_path_for(project, cfg), md["extra_mounts"])
-    if plan.problem:
-        _report_warnings([f"the project keeps its current folders; the saved "
-                          f"ones were not applied: {plan.problem}"], progress)
-        return False
-    if not plan.pending:
-        return False
-    # Prepare the folders now (the re-creation would make them anyway): a
-    # folder that cannot be made must not cost a rebuild that applies nothing.
-    try:
-        _prepare_mounts(plan.sources)
-    except (SystemExit, OSError, RuntimeError, ValueError):
-        _report_warnings(["the saved project folders were not applied: a folder "
-                          "could not be prepared; the project keeps its current "
-                          "folders"], progress)
-        return False
-    return True
 
 
 def _reclaim_mount_root(container: str, workspace_path: Path) -> None:
@@ -17209,12 +17090,15 @@ def _apply_project_pids_limit(container: str, pids_limit: int) -> None:
 
 
 def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-defined]
-                            progress=None, *,
-                            found: "list[OldInstructions] | None" = None) -> None:
-    """Start a stopped `docker`-substrate project: `docker start`, then the
-    router default route — dropped with the container's netns on stop — is
-    re-injected (_start_dind_plain is the Docker-in-Docker twin).
-    An old instructions file met is appended to `found` (the verb raises)."""
+                            progress=None) -> None:
+    """Start a stopped `docker`-substrate project: the same container again,
+    with its installs and its home (_start_dind_plain is the Docker-in-Docker
+    twin). Nothing of RS's own is staged and nothing is rebuilt (that is the
+    Update's, _update_docker_substrate). What the stop ended, and what may have
+    changed on the host meanwhile, is put right: the task cap, the route, the
+    SSH relay, the Gitea, fetch and MCP wiring, the port forwarders, a web app
+    whose setup did not finish, the agents' saved settings, and the activity
+    counts, which are the last run's until they are written again."""
     container = container_name_for(project)
     # The task cap from the host settings, applied to the stopped container
     # before it starts: an existing project picks up a changed setting here
@@ -17229,22 +17113,19 @@ def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-de
     network = project_network_for(project)
     inject_route(container, get_router_ip(network))
     ensure_ssh_relay(project, ssh_port)
+    _activity_exec(container, "refresh", [])    # the counts only, no hook
     _heal_docker_dev_gitea(project, cfg, network)
     # Opt-in fetch surface (marker-gated; universal staging RETIRED): a stop
     # keeps the container fs, but re-staging keeps the wiring fresh (gitea's
-    # IP on this network can change across the stop).
+    # IP on this network can change across the stop). The tools stay the ones
+    # the last Update brought.
     if _project_has_fetch_consumers(workspace_path_for(project, cfg)):
-        _stage_dev_fetch(container, progress=progress)
+        _stage_dev_fetch(container, progress=progress, tools=False)
         _stage_fetch_wiring(container)
+    mcp_sync_project(project, container, progress=progress)
     # F3 Slice 1: re-establish loopback forwarders for the project's registered
     # exported ports (the container's netns/processes reset on stop/start).
     _reconcile_loopback_bridges(project, cfg, on_old="skip")
-    # RS's instructions into the agent's home (which survived the stop),
-    # before the setup retry, so a failing setup still leaves the file.
-    old = _write_project_instructions(project, container, workspace_path_for(project, cfg),
-                                      progress=progress, has_file=True)
-    if found is not None:
-        found += old
     # A web-app project whose setup did not finish (it failed at create or
     # after a rebuild) retries it now: the home survived the stop, so a
     # finished setup is never re-run. This is what "stop the project and
@@ -17264,16 +17145,8 @@ def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-de
         _apply_agent_settings_pending(container, ws, list(_read_marker_agents(ws)),
                                       claude_in_settings=_label_is_set("container", container),
                                       progress=progress)
-    # RS's status bar (#524): staged at every start (this start never runs the
-    # image again), the recorded choice where it is still owed.
-    bar = _apply_status_bar(project, container, ws, list(_read_marker_agents(ws)),
-                            progress=progress)
     # The block on Claude's links to the Anthropic account, where owed.
     _apply_account_links(container, ws, list(_read_marker_agents(ws)), progress=progress)
-    if found is not None:
-        found += bar
-    else:
-        _status_bar_warnings(bar, progress)
 
 
 def _without_mount(mounts: list[str], dst: str) -> list[str]:
@@ -17299,11 +17172,15 @@ def _without_mount(mounts: list[str], dst: str) -> list[str]:
 def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignore[name-defined]
                              project: str, container: str, progress,
                              plan: "_AgentSettingsPlan | None" = None) -> "UpdateResult":  # type: ignore[name-defined]
-    """`update` for a `docker`-substrate box: the only supported change is
-    enabling/disabling the editor (code-server). Anything else (workers,
-    role-mcp wiring, --rebuild, another service) is refused — docker has no
-    inner cone. A pure code-server flip recreates the runc box with the new
-    flag via _recreate_docker_substrate."""
+    """`update` for a `docker`-substrate project: a request with nothing in it
+    is its Update (a new container from the current image, with the current
+    app version, RS's instructions and status bar, and the folders saved in
+    ⚙), and one that only switches the editor (code-server) re-creates it with
+    the new flag; both through _recreate_docker_substrate. The agents' models
+    are applied without a new container. Anything else (workers, role-mcp
+    wiring, --rebuild, another service) is refused — docker has no inner
+    cone."""
+    bare = req == UpdateRequest(name=req.name)
     # _split_*_tokens return the service part as a CSV string|None (workers peeled
     # off); _parse_service_list normalizes either to a set.
     enable_services, enable_workers = _split_enable_tokens(",".join(req.enable))
@@ -17338,32 +17215,45 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
         die("the agent model is fixed at create on the docker substrate "
             "(a plain runc box); recreate the project to change it")
     plan_only = plan.any() and not (req.enable or req.disable or req.rebuild)
+    found: list[OldInstructions] = []
+    what = ""                      # the new app version, for the progress line
     # Every refusal before anything is written (a refused request leaves the
     # record untouched).
     if not plan_only:
-        if (req.rebuild or enable_workers or disable_workers
-                or touched - {"code-server"} or not touched):
-            die("`update` on the docker substrate only supports enabling or disabling "
-                "the editor (code-server); destroy + recreate for anything else")
+        if not bare and (req.rebuild or enable_workers or disable_workers
+                         or touched - {"code-server"} or not touched):
+            die("a plain Docker project's Update changes nothing on request but its "
+                "editor (on or off); RS's images are rebuilt with Rebuild all on "
+                "Host → Software")
         if enable_svcs and not editor_dist_present():
             die("no editor dist cached — pull it under Host → Software first")
-        # The editor switch recreates the box with the host task cap: a
-        # damaged settings file refuses here, before the agents' record and
-        # the port list below are written.
+        # The new container gets the host task cap: a damaged settings file
+        # refuses here, before the agents' record and the port list below are
+        # written.
         project_pids_limit()
         # The same for an image that cannot carry the agents' state across
         # the re-creation.
         _require_home_restore_image()
         # The rebuild fills the app's setup with the app versions (the host
         # downloads'), and brings a project whose record names a built-in web
-        # workflow onto that workflow's current app; a label-less one whose
-        # record names none is refused here (a rebuild could only keep its old
-        # setup unlabelled). A setup naming an app this host has not
-        # downloaded is refused here too, before anything is touched.
+        # workflow onto that workflow's current app. A label-less one whose
+        # record names none keeps its old setup unlabelled at an Update, which
+        # says so at its end; an editor switch is refused here. A setup naming
+        # an app this host has not downloaded, or an unknown version, is
+        # refused here too, before anything is touched.
         app_pins = read_app_pins()
         web_override = None
         own_web = _project_web(container)
-        if own_web:
+        if bare:
+            app_owed, web_override, app_item = _app_pins_rebuild_owed(
+                project, cfg, container, app_pins)
+            if app_owed is None:
+                raise ValidationError(app_item.reason)
+            if app_item is not None:
+                found.append(app_item)
+            if app_owed:
+                what = _app_pins_progress_text((web_override or own_web)["setup"], app_pins)
+        elif own_web:
             builtin = _builtin_project_web(project, cfg)
             if builtin is not None:
                 web_override = {"start": builtin["start"], "port": own_web["port"],
@@ -17388,13 +17278,13 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
                                 effort_dropped=["supervisor"] if plan.effort_dropped else [])
     # After the last refusal; the recreate below reconciles from the clean file.
     _drop_reserved_port_entries(project, cfg, progress)
-    base = _read_service_flags(container)
-    flags = _compute_service_flags(enable_services, disable_services, base=base)
-    progress.step("recreate", "recreating box")
-    print(f"=== Updating project: {project} (editor toggle) ===")
-    found: list[OldInstructions] = []
+    flags = None if bare else _compute_service_flags(
+        enable_services, disable_services, base=_read_service_flags(container))
+    progress.step("recreate", "making the project's new container"
+                  + (f" with {what}" if what else ""))
+    print(f"=== Updating project: {project}{'' if bare else ' (editor toggle)'} ===")
     _recreate_docker_substrate(project, cfg, service_flags=flags,
-                               progress=progress, found=found,
+                               progress=progress, heal_gitea=bare, found=found,
                                app_pins=app_pins, web_override=web_override)
     _raise_old_instructions(found)
     return UpdateResult(project=project, rebuilt=False,
@@ -17402,27 +17292,36 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
 
 
 def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[name-defined]
-                               service_flags: dict[str, bool],
+                               service_flags: dict[str, bool] | None,
+                               found: "list[OldInstructions]",
                                progress=None, heal_gitea: bool = False,
-                               found: "list[OldInstructions] | None" = None,
                                app_pins: "dict[str, str] | None" = None,
                                web_override: "dict | None" = None) -> None:
-    """Recreate a `docker`-substrate (plain runc) box to apply a service-flag
-    change. Simpler than _recreate_supervisor (no inner dockerd, no image
-    re-staging), but the agents' state rides through the workspace the same
-    way: Claude's login and settings, ~/.claude.json and pi's agent dir are
-    stashed before the rm and the image's entrypoint restores them, so the
-    agents stay signed in. Workspace bind-mount, network, SSH port/password,
-    agent-dist mounts, and extra --mount folders all survive (recovered from
-    the container's metadata before rm); the editor-dist mount is re-derived
-    from the NEW code-server flag (host-cache sourced, so it just re-applies).
-    An old instructions file met is appended to `found` (the verb raises)."""
+    """A `docker`-substrate (plain runc) project's new container, for its Update
+    and its editor switch (`service_flags`; None keeps the container's own).
+    Simpler than _recreate_supervisor (no inner dockerd, no image re-staging),
+    but the old container is kept the same way until the new one has passed its
+    start checks (_swap_container), here the route, the SSH relay and the
+    restored home. The agents' state rides through the workspace the same way
+    too: Claude's login and settings, ~/.claude.json and pi's agent dir are
+    copied out of the stopped old container and the image's entrypoint restores
+    them, so the agents stay signed in. Workspace bind-mount, network, SSH
+    port/password, agent-dist mounts, and extra --mount folders all survive
+    (recovered from the container's metadata); the editor-dist mount is
+    re-derived from the NEW code-server flag (host-cache sourced, so it just
+    re-applies). An old instructions file met is appended to `found` (the verb
+    raises)."""
     container = container_name_for(project)
+    # An Update that was cut off: back to its previous container first.
+    if container_exists(previous_container_name_for(project)):
+        _put_back_previous(project)
     was_running = container_running(container)
     workspace_path = workspace_path_for(project, cfg)
     md = _read_supervisor_metadata(container)
     if md.get("substrate") != Substrate.DOCKER.value:
         die(f"_recreate_docker_substrate called for non-docker project {project!r}")
+    if service_flags is None:
+        service_flags = md["service_flags"]
     # The SSH port its relay publishes (same reasoning as _recreate_supervisor).
     ssh_port = project_ssh_port(project, cfg)
     # The task cap, read before anything is touched (as _recreate_supervisor).
@@ -17431,15 +17330,15 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # anything is touched (its stash would be made and never put back).
     _require_home_restore_image()
     # The web app the new container runs, decided before anything is touched.
-    # `web_override` is the caller's (a start bringing a container onto its
-    # built-in workflow's app). Otherwise: a project whose record names a
+    # `web_override` is the caller's (it brings a container onto its built-in
+    # workflow's app). Otherwise: a project whose record names a
     # built-in web workflow takes that workflow's CURRENT app (start script and
     # setup, its own port kept), labelled or not, so whichever re-creation
-    # comes first (a start, an editor switch, saved folders) brings a setup or
-    # start script that differs from it up to date. A record naming none keeps
-    # the container's own app: labelled, with the pins it names; label-less
+    # comes first (an Update, an editor switch) brings a setup or start script
+    # that differs from it up to date. A record naming none keeps the
+    # container's own app: labelled, with the pins it names; label-less
     # (from before managed app versions) with NO label (stamping one would
-    # claim pins its literal setup never had); the start reports it, an editor
+    # claim pins its literal setup never had); the Update reports it, an editor
     # switch refused it already. The pins are the host downloads' versions,
     # read once (the caller's, else here); a setup naming an app with no
     # download refuses here, before any side effect.
@@ -17464,30 +17363,26 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     folder_mounts, gone_mounts = _apply_folder_plan(
         workspace_path, md["extra_mounts"], progress)
 
+    # The network the new container joins, and the old one keeps for a start
+    # after a re-creation that fails (as in _recreate_supervisor).
+    network = project_network_for(project)
+    _heal_project_network(project, container, progress or _NULL_PROGRESS)
+    _restore_project_network(project, container, progress or _NULL_PROGRESS)
+
     # The agents' state (Claude's login and settings, ~/.claude.json, pi's
     # agent dir) and the git auth (GitHub key + commit identity) ride the
-    # container's writable layer, which the rm below destroys — carry them
-    # through the workspace bind-mount; the entrypoint restores them at next
-    # boot, as the Docker-in-Docker recreate's does.
-    #
-    # MUST be before the stop, not merely before the rm: `was_running` is
-    # already latched above, and the stashes' running fork is a `docker exec`
-    # with capture_output and no returncode check — run it against a stopped
-    # container and it fails SILENTLY, then the rm takes the state with no
-    # error on any surface. (_recreate_supervisor stashes before its stop for
-    # the same reason.)
-    # Claude's model in its settings file on a labelled image (I33 slice 3).
-    boot_settings = _label_is_set("image", MINIMAL_IMAGE)
-    _stash_creds_for_rebuild(container, was_running, workspace_path)
-    _stash_git_auth_for_rebuild(container, was_running, workspace_path)
-
+    # container's writable layer — carry them through the workspace bind-mount;
+    # the entrypoint restores them at next boot, as the Docker-in-Docker
+    # recreate's does. Stopped first, so they are COPIED out: the old container
+    # keeps its own, for a re-creation that fails.
     if was_running:
         print(f"stopping {container}...")
         run_check(["docker", "stop", container])
-    print(f"removing old container {container}...")
-    run_check(["docker", "rm", container])
+    _stash_creds_for_rebuild(container, workspace_path)
+    _stash_git_auth_for_rebuild(container, workspace_path)
 
-    network = project_network_for(project)
+    # Claude's model in its settings file on a labelled image (I33 slice 3).
+    boot_settings = _label_is_set("image", MINIMAL_IMAGE)
     # The docker box's agent set lives in its recovered per-agent mounts
     # (`-v <cache>/<a>:/opt/agent-dist/<a>:ro`, docker-run fixed) — the same
     # source the entrypoint's per-agent loop reads, so env and deploy agree.
@@ -17534,16 +17429,30 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     if extra:
         docker_args = docker_args[:-1] + extra + [docker_args[-1]]
 
-    print(f"creating new container from {MINIMAL_IMAGE}...")
-    run_check(["docker", *docker_args])
+    def home_restored() -> None:
+        if not _wait_for_home_restore(container):
+            die(f"the home of {container} was not restored in time")
+
+    # Start refuses a previous container from before RS's helper-command layout.
+    not_started = (UPDATE_NOT_STARTED_OLD_SHAPE
+                   if _rs_commands_state(container)[0] == "old-container"
+                   else UPDATE_NOT_STARTED)
+    # build_supervisor_docker_args emits ["run", "-d", ...]; convert to create.
+    assert docker_args[0] == "run" and docker_args[1] == "-d"
+    # The home last: everything below writes into it (RS's instructions, the
+    # MCP servers' config, the agents' settings), and a write landing before
+    # the entrypoint's restore would be deleted by it, or would make it move
+    # the stash INTO a re-created ~/.claude.
+    _swap_container(project, ["create"] + docker_args[2:],
+                    [*_network_start_steps(project, container, ssh_port),
+                     ("its home folder was not restored in time", home_restored)],
+                    not_started=not_started)
     _reclaim_mount_root(container, workspace_path)
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
     _remove_mount_points(workspace_path, gone_mounts, container)
-    inject_route(container, get_router_ip(network))
-    ensure_ssh_relay(project, ssh_port)
-    # A start that re-creates the project (to apply saved folders) still owes
-    # the start path's Gitea repair, before the web steps below read it.
+    # An Update may have found the project stopped, so it owes the start path's
+    # Gitea repair, before the web steps below read it.
     if heal_gitea:
         _heal_docker_dev_gitea(project, cfg, network)
     # Node seed (STAGE_NODE_SEED, D3): the rm + run wiped ~/.local, so re-deploy node
@@ -17563,28 +17472,14 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # F3 Slice 1: the rm + run above wiped the container fs + netns — re-establish
     # loopback forwarders for the project's registered exported ports.
     _reconcile_loopback_bridges(project, cfg, on_old="skip")
-    # Everything below writes into the agents' home (RS's instructions, the
-    # MCP servers' config, the agents' settings), so it waits for the
-    # entrypoint's restore: a write landing before the restore would be
-    # deleted by it, or would make it move the stash INTO a re-created
-    # ~/.claude. Past HOME_RESTORE_WAIT_S all three are left to the next
-    # start, which writes them on every start.
-    home_ready = _wait_for_home_restore(container)
-    if home_ready:
-        # RS's instructions, before the setup re-run, so a failing setup
-        # still leaves the file (the restored home carries the previous one).
-        old = _write_project_instructions(project, container, workspace_path,
-                                          progress=progress, has_file=True)
-        if found is not None:
-            found += old
-    else:
-        _report_warnings([_HOME_NOT_READY_LINE], progress)
-    # The rm + run reset the rest of the home, so a web-app project's setup
-    # (its install) is gone — and with history, its Gitea wiring too: re-run
-    # both, history first, after node is back. The tab waits through it.
-    # History keeps its own bounded wait for the home: if the home came up
-    # just after the deadline above it still gets its chance (on a ready
-    # home that wait returns at its first poll).
+    # RS's instructions, before the setup re-run, so a failing setup still
+    # leaves the file (the restored home carries the previous one).
+    found += _write_project_instructions(project, container, workspace_path,
+                                         progress=progress, has_file=True)
+    # The new container's home holds nothing else of the old one's, so a web-app
+    # project's setup (its install) is gone — and with history, its Gitea
+    # wiring too: re-run both, history first, after node is back. The tab waits
+    # through it.
     if web:
         _rebuild_project_steps(project, container, web, cfg,
                                progress or _NULL_PROGRESS,
@@ -17593,27 +17488,14 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # record only into a settings file it installs), so a model change saved
     # while the project was stopped, or an older project's one-time
     # migration, is written now — as the plain start does.
-    if home_ready and _agent_settings_owed(workspace_path):
+    if _agent_settings_owed(workspace_path):
         _apply_agent_settings_pending(container, workspace_path, agents,
                                       claude_in_settings=boot_settings,
                                       progress=progress)
-    # RS's status bar (#524), into the restored home only (an earlier write is
-    # deleted by the restore); a home not ready leaves it owed for the next
-    # start (the line above already said so).
-    # The staged files live outside the home: staged whatever the home, so a
-    # restored setting never names a missing script.
-    bar = (_apply_status_bar(project, container, workspace_path, agents, progress=progress)
-           if home_ready else
-           ([] if _stage_status_bar(container) and _activity_reset(container)
-            else [OldInstructions("status-bar", project, reason=STATUS_BAR_NOT_STAGED)]))
-    # The block on Claude's links to the Anthropic account, into the restored
-    # home only (a home not ready leaves it owed; the line above said so).
-    if home_ready:
-        _apply_account_links(container, workspace_path, agents, progress=progress)
-    if found is not None:
-        found += bar
-    else:
-        _status_bar_warnings(bar, progress)
+    # RS's status bar (#524).
+    found += _apply_status_bar(project, container, workspace_path, agents, progress=progress)
+    # The block on Claude's links to the Anthropic account, where owed.
+    _apply_account_links(container, workspace_path, agents, progress=progress)
 
 
 def _live_toggle_editor(project: str, cfg: "Config", container: str,  # type: ignore[name-defined]
@@ -20152,11 +20034,6 @@ _HOME_RESTORE_IMAGE_TOO_OLD_MSG = (
     "the project image predates keeping the agents' sign-ins and settings when "
     "a project is re-created; rebuild the images under Host → Software → "
     "Rebuild all, then try again")
-_HOME_NOT_READY_LINE = (
-    "the project was re-created, but its home was not ready in time: RS's "
-    "instructions, the agents' recorded settings and their connected MCP "
-    "servers are applied at its next start (Stop, then Start, in Host → "
-    "Projects)")
 CLAUDE_EXT_ID = "anthropic.claude-code"
 AGENT_SETTINGS_ABSENT = "RS_AGENT_SETTINGS_ABSENT"
 AGENT_SETTINGS_FAILED = "RS_AGENT_SETTINGS_NOT_APPLIED"
@@ -21355,7 +21232,7 @@ def _write_project_instructions(project: str, container: str, workspace_path: "P
                                 home: str = _AGENT_HOME,
                                 has_file: bool = True) -> "list[OldInstructions]":
     """Write RS's instructions into a RUNNING project container (every host
-    site: create, recreate, the plain Docker start and recreate, the
+    site: create, both substrates' recreates, the
     agents-only Update, the live working-mode change, the Config box's agents
     Update). Research is skipped (its boot script writes them), decided from
     the container's labels. Every failure is a warning; an old
@@ -21727,14 +21604,13 @@ def _agent_settings_owed(workspace_path: "Path") -> bool:
 # RS's status bar (#524): one line under the prompt of every interactive Claude
 # Code and pi agent, switched per container in the Extensions boxes. The two
 # files (container/statusbar/) are staged root-owned at STATUS_BAR_DIR in every
-# project container at its Update, a plain Docker one's at every start (the box
-# tool copies them on into each agent box at every run), so a fix reaches
-# existing projects without an agent pull. "On" for Claude is its `statusLine`
-# setting naming STATUS_BAR_CLAUDE
-# exactly — RS owns that key only then; "on" for pi is RS's file in the agent
-# folder's extensions/, which pi loads by itself. RS writes the recorded choice
-# once (create, a toggle, the first start of a project from before it); after
-# that what the agent's own file says is the state.
+# project container at create and at its Update (the box tool copies them on
+# into each agent box at every run), so a fix reaches existing projects without
+# an agent pull. "On" for Claude is its `statusLine` setting naming
+# STATUS_BAR_CLAUDE exactly — RS owns that key only then; "on" for pi is RS's
+# file in the agent folder's extensions/, which pi loads by itself. RS writes the
+# recorded choice once (create, a toggle, the first Update of a project from
+# before it); after that what the agent's own file says is the state.
 # ---------------------------------------------------------------------------
 STATUS_BAR_SRC = Path(__file__).resolve().parent.parent / "container" / "statusbar"
 STATUS_BAR_DIR = "/usr/local/lib/rs"
@@ -21914,15 +21790,15 @@ def _apply_status_bar_files(project: str, container: str, workspace_path: "Path"
                             local: "Sequence[str]", *, owe: "Sequence[str]" = (),
                             boxes: bool = False, home: str = _AGENT_HOME,
                             progress=None) -> "list[OldInstructions]":
-    """At every deploy of a RUNNING project container's agents (create, every
-    start, a live agent add): stage the files, write the recorded choice into
+    """At every deploy of a RUNNING project container's agents (create, an
+    Update, a live agent add): stage the files, write the recorded choice into
     each agent that still owes it, and rewrite pi's file with the current code
     where it is there. `owe`: agents just added to the container, which take
     the recorded choice too. `boxes`: the container can hold boxes (Docker-in-
     Docker), which copy the files from it at every run — staged then even when
     the container runs no agent itself. Returns the end-of-operation errors
-    (the files could not be staged). Never raises — it runs in the middle of a
-    start."""
+    (the files could not be staged). Never raises — it runs in the middle of an
+    Update."""
     local = [a for a in local if a in STATUS_BAR_AGENTS]
     if not local and not boxes:
         return []
@@ -22079,14 +21955,6 @@ def _activity_exec(container: str, op: str, agents: "Sequence[str]",
         if sep and a in agents and v in ACTIVITY_STATES and a not in got:
             got[a] = v
     return {a: got.get(a, "failed") for a in agents}
-
-
-def _activity_reset(container: str) -> bool:
-    """Rewrite the container's summary only (a start whose agents' homes are
-    not ready: the hooks stay owed, the previous run's counts must not show).
-    Always True: the reset is best-effort and reports nothing."""
-    _activity_exec(container, "refresh", [])
-    return True
 
 
 ACTIVITY_BOX_ADDED_NOT_WRITTEN = (
@@ -32966,7 +32834,7 @@ def _project_web(container: str) -> dict | None:
 
 # A web-app project made before managed app versions, whose record no longer
 # names the built-in store workflow it came from: RS cannot know which setup
-# to bring it to. Browser-reachable; the start still runs (as it is).
+# to bring it to. Browser-reachable; the Update still runs (its app as it is).
 _APP_PINS_NO_WORKFLOW = (
     "this project was created before RS kept its app's version up to date, and "
     "its record (/workspace/.orchestrator/project.json) no longer names the "
@@ -33005,24 +32873,23 @@ def _builtin_project_web(project: str, cfg: "Config") -> "dict | None":  # type:
 def _app_pins_rebuild_owed(project: str, cfg: "Config", container: str,  # type: ignore[name-defined]
                            app_pins: dict[str, str]
                            ) -> "tuple[bool, dict | None, OldInstructions | None]":
-    """Whether a docker web-app project's start owes a rebuild for its app
-    versions: (owed, the web app the rebuild uses — None for the container's
-    own, an error item when it is owed but cannot be done). A project whose
+    """What a docker web-app project's Update does for its app: (whether the app
+    changes, the web app the new container uses — None for the container's own,
+    an error item when it should change but cannot). A project whose
     record names a built-in web workflow takes that workflow's CURRENT app
     (start script and setup, its own port kept) whenever the container's own
     differs from it, labelled or not, and a container with no APP_PINS_LABEL
     (from before managed app versions) takes it too. Otherwise it is owed
     exactly when the pins its setup names differ from the label. `owed` is
     None when NO rebuild may run at all (the setup the rebuild would run names
-    an app this host has not downloaded, or a pin this RS does not know: a
-    rebuild would refuse mid-start), so the start stays plain even with
-    folders pending, and reports the item."""
+    an app this host has not downloaded, or a pin this RS does not know), so
+    the Update is refused with the item's reason."""
     web = _project_web(container)
     if not web:
         return False, None, None
     labels = _container_labels(container)
     if labels is None:
-        return False, None, None        # unreadable: the start itself will say
+        return False, None, None        # unreadable: the Update itself will say
     label = labels.get(APP_PINS_LABEL)
     builtin = _builtin_project_web(project, cfg)
     if builtin is not None and (label is None or builtin["setup"] != web["setup"]
@@ -33461,7 +33328,8 @@ def _warn_history_not_on(container: str, row: dict, progress) -> bool:
 def _rebuild_project_steps(project: str, container: str, web: dict,
                            cfg: "Config", progress,  # type: ignore[name-defined]
                            pins: "dict[str, str]") -> None:
-    """After an editor-toggle rebuild of a web-app project: history (when the
+    """After the re-creation (an Update, an editor switch) of a web-app
+    project: history (when the
     project keeps it), then the setup. The token is re-staged first — a host
     file streamed in, using the ledger's Gitea address, so a stopped Gitea
     costs nothing here. History waits for the entrypoint's own home restore;

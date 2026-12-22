@@ -24,9 +24,8 @@ against a value read and checked earlier in the same run:
   was read after create, so a property lost at one step also shows red at the
   steps after it.
 
-A `sandbox` project has no update: RS refuses `project update` on the plain
-container type except to switch its editor, and the web interface offers no
-Update for it, so its class stops after start.
+A `sandbox` project's update (a new container, kept beside the old one until it
+has passed its start checks) is not tested here: its class stops after start.
 """
 from __future__ import annotations
 
