@@ -27,7 +27,7 @@ RS used to keep a second list of MCP servers on the host (its own `research mcp 
 2. Add anything still needed under Services → MCP, and tick it for the agents, boxes or research workers that need it.
 3. Run `python research.py mcp disable <name>` there for each server on the older list: it closes that server's opening in every project (and stops the server's container when RS ran it).
 
-Afterwards the old commands are gone, and an opening the older list left in the router stays until that project is destroyed. To get the change, run `python research.py start --rebuild`, then `python research.py webui start --rebuild`, then **Update** each project with an inner Docker and stop and start each other one. A box that was given servers of the older list loses them at its next start, for Claude Code and pi alike; a restore of a services backup that holds the older list leaves it out and says so.
+Afterwards the old commands are gone, and an opening the older list left in the router stays until that project is destroyed. To get the change, run `python research.py start --rebuild`, then `python research.py webui start --rebuild`, then **Update** each project. A box that was given servers of the older list loses them at its next start, for Claude Code and pi alike; a restore of a services backup that holds the older list leaves it out and says so.
 
 ### Worker services — `worker`
 

@@ -12,16 +12,17 @@ An update to RS's own code (a `git pull`) reaches the running system in parts. E
 | Host commands (`research.py …`) | Nothing; each command runs the current code |
 | The broker | `python research.py broker stop`, then `python research.py broker start`; it loads the code once, when it starts |
 | The browser UI | `python research.py webui start --rebuild`; its pages are built into its image |
-| What a DIND project gets from RS: its instructions, the working-mode and test-policy files, the box tool | **Update** the project (⚙ → Project), running or stopped |
-| Container images | `python research.py start --rebuild` (or **Rebuild all** in the browser, Host → Software), then **Update** each DIND project |
+| What a project gets from RS: its instructions, the working-mode and test-policy files, the box tool | **Update** the project (⚙ → Project), running or stopped |
+| Container images | `python research.py start --rebuild` (or **Rebuild all** in the browser, Host → Software), then **Update** each project |
 | The runner, which searches and security reviews run on | **Restart** under Services → Runner, or `python research.py start`; Rebuild all does not build its images. Projects stay connected |
-| The agents' downloads: Claude Code, pi, and RS's rules extension for pi | **Pull** on the agent's row under Host → Software (a row that needs it reads "stale — re-pull"), or `python research.py agent pull --agent pi`; then **Update** each DIND project, or Update in its ⚙ → Agents, which deploys them without a new container |
+| The download of the app a project type copies in (OpenKnowledge) | **Pull** or **Refresh** on its row under Host → Software; then **Update** each project that uses it |
+| The agents' downloads: Claude Code, pi, and RS's rules extension for pi | **Pull** on the agent's row under Host → Software (a row that needs it reads "stale — re-pull"), or `python research.py agent pull --agent pi`; then **Update** each project, or Update in its ⚙ → Agents, which deploys them without a new container |
 
 When it is unclear which parts an update touched, do all of them. The cost is the rebuild time and one Update per project, which interrupts the work running in it.
 
 A stop and start brings none of this: Start runs the project's own container again, as it was left. A project that was not updated keeps working as before. An action that needs the new version there is refused with a message.
 
-**What an Update does.** The project gets a new container. Its `/workspace`, its sign-ins, its folders and its inner Docker are kept; anything installed outside `/workspace` is gone, and running work is interrupted. RS keeps the previous container until the new one has passed its start checks. If a check fails, the Update says which, and the project is left stopped on its previous version: press **Start** to go on with that version. After an Update that finished there is no way back to the previous version. An Update that was cut off, for example because the machine went down, is finished by pressing **Update** again; until then the project cannot be started.
+**What an Update does.** The project gets a new container. Its `/workspace`, its sign-ins, its folders and, where it has one, its inner Docker are kept; anything installed outside `/workspace` is gone, and running work is interrupted. RS keeps the previous container until the new one has passed its start checks. If a check fails, the Update says which, and the project is left stopped on its previous version: press **Start** to go on with that version. After an Update that finished there is no way back to the previous version. An Update that was cut off, for example because the machine went down, is finished by pressing **Update** again; until then the project cannot be started.
 
 A `researcher` or `companion` project needs its image to carry the memory command its instructions describe. On an older image its Update ends with an error that names **Rebuild all**, and its memory is not set up until the rebuild and another Update.
 
@@ -29,13 +30,15 @@ A `researcher` or `companion` project needs its image to carry the memory comman
 
 Start used to give a project with an inner Docker (DIND) a new container every time. It now runs the same container again, in seconds, with everything in it kept: installs outside `/workspace`, the inner Docker and the boxes that were running. RS's own changes arrive with the project's **Update** instead.
 
-Projects made before this need one Update each:
+A single-container project (such as `sandbox`) follows the same rule: it used to take RS's instructions at every start, and a new container when its app's version or its folders had changed. All of that now comes with its Update, which it had no button for before.
+
+These projects need one Update each before they can start again: every DIND project made before this, and a single-container project made before RS moved its helper commands (November 2026) that was not started since. Other single-container projects start without one.
 
 1. **Rebuild all** in the browser (Host → Software), or `python research.py start --rebuild`.
 2. Restart the broker and rebuild the browser UI, as in the table above.
-3. For each DIND project, open ⚙ → Project and press **Update**. It works on a stopped project, and the project runs afterwards. On a host with Sysbox, a project's first Update copies its images into its inner Docker once more, which takes a few minutes.
+3. For each of these projects, open ⚙ → Project and press **Update**. It works on a stopped project, and the project runs afterwards. On a host with Sysbox, a DIND project's first Update copies its images into its inner Docker once more, which takes a few minutes.
 
-Until its Update, such a project's Start is refused with "This project was made by an older version of RS. Update it to bring it to the current version.", and nothing about it is changed. Projects that are running keep running. Single-container projects are not affected.
+Until its Update, such a project's Start is refused with "This project was made by an older version of RS. Update it to bring it to the current version.", and nothing about it is changed. Projects that are running keep running.
 
 ## Once: the update that blocks links to the Anthropic account
 
