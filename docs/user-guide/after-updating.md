@@ -45,6 +45,8 @@ The security review and the search service sign in with accounts, which you add 
 
 The agent and model you chose for searches and for reviews stay.
 
+How many searches run at once is set on the account now, 2 for a new one. The number you had under Services → Search → Settings is not carried over: set **runs at once** on the account's row.
+
 Three host commands are gone: `research dev reviewer-token`, `research search token` and `research search token-clear`. `research accounts` replaces them.
 
 ## Once: the update that stops tracking `.env`

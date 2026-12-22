@@ -50,23 +50,53 @@ Each account has a row:
 | On the row | What it does |
 |---|---|
 | State | See below |
-| **runs at once** | A number from 1 to 32, 2 for a new account. It is stored and shown, and nothing applies it: searches follow **searches at once** under Search → Settings, and reviews are not limited |
+| **runs at once** | How many searches run on the account at the same time, from 1 to 32; 2 for a new account. The rest wait their turn. Reviews do not count toward it and are not limited |
+| **Resume** | Shown while the account is at a limit whose end is not known. It makes the account ready again, and its waiting searches start |
 | **Test** | Signs in with the account and makes one tiny model call: Claude's cheapest model, or for pi the model named beside the button |
-| **Replace** | Stores a new token or key over the old one. The number of runs at once stays |
+| **Replace** | Stores a new token or key over the old one. The account is ready again; its number of runs at once stays |
 | **Remove** | Deletes the account and its token or key, after a confirmation |
 
 **Add an account** is under the list. An account that is already there is not overwritten from it; its row has Replace. Saving does not try the token or key on the provider: Test does.
 
 The search service makes the test, for the review's account too, so Test needs that service on. Its outcome goes into the service's log, without the token, the key or what the model said.
 
-| State | Meaning |
+`research accounts list | set | at-once | resume | remove | test | delete-earlier` does the same from the host ([CLI reference](../user-guide/cli-reference.md#accounts-services--accounts)).
+
+## The queue and the state of an account
+
+Searches wait per account. Every caller's searches on one account wait their turn in order, and as many run as its number of runs at once says. A changed number applies within seconds; a lower one ends no running search. A search keeps the account it was submitted on.
+
+The account's state says whether a search can start on it:
+
+| State | Meaning | Searches that wait on it |
+|---|---|---|
+| ready | Nothing is known against it | Start in their turn |
+| refused | The provider did not accept the token or key | End as failed, with the reason. A new one does too |
+| limit reached | The provider's limit is reached. The row shows the provider's words and, when it is known, the time the limit ends | Wait. They start by themselves at that time; without a time, they wait until **Resume** |
+
+A state holds for its own account only: searches on another account go on. The search that met the refusal or the limit fails with the reason, and the ones already running are not stopped.
+
+What a provider's answer means depends on the agent:
+
+| Agent | refused | limit reached |
+|---|---|---|
+| Claude Code | HTTP 401 or 403 | The subscription's usage limit. Claude Code normally names when it ends |
+| pi | The provider does not accept the key | HTTP 429 (too many requests), HTTP 402 (no credit left), or the used-up limit of an OpenRouter key. The end is known when the provider's answer names it |
+
+Any other error, such as an overloaded provider, fails that one search and leaves the state as it is. For Claude Code that includes a short "too many requests" that is not the usage limit. For pi, a short per-minute limit counts as a limit too, so when the answer names no time its searches wait until Resume.
+
+These change the state:
+
+| What happens | The state becomes |
 |---|---|
-| ready | Added or replaced, or the last Test worked |
-| refused | At the last Test the provider did not accept the token or key |
+| A search or a Test meets a refusal or a limit | refused, or limit reached |
+| A Test works | ready |
+| The account is added or replaced, or Resume is pressed | ready |
+| The time a limit ends has passed | ready |
 
-Only Test, Add and Replace change the state. It informs the operator and does not stop a run. A run whose credential is refused fails.
+A search that started before the credential was replaced or Resume was pressed does not change the state: what it met says nothing about the account as it is now. A review neither changes the state nor is held back by it; one whose credential is refused fails.
 
-`research accounts list | set | at-once | remove | test | delete-earlier` does the same from the host ([CLI reference](../user-guide/cli-reference.md#accounts-services--accounts)).
+**Who holds the state.** While the search service runs, it holds the states, and the Accounts page shows them from there. The host's list keeps the last ones RS read, and stands for them while the service is off. RS reads them when the page is opened, and before the service is turned off or restarted. It does not read them before `research stop` or a backup of the services, so a state that changed since the last read can be lost there. The next search on that account then meets the refusal or the limit again.
 
 ## Where credentials are kept and where they go
 
@@ -74,13 +104,13 @@ Only Test, Add and Replace change the state. It informs the operator and does no
 |---|---|
 | The host, `~/.research-sandbox/accounts/` | A list without credentials, and one file per account with its token or key. Not encrypted; only the operator's user can read them. The folder is not mounted into any container |
 | The web interface | A token or key passes through it once, when it is saved. The page empties the field at every try and never shows a stored one |
-| The search service | The tokens and keys of every account, in memory only. It gets them when it starts, and at once when an account is added, replaced or removed |
+| The search service | The list and the tokens and keys of every account, in memory only. It gets them when it starts, and at once when an account is added, replaced or removed or its number of runs at once changes |
 | A search agent's container | The Claude token, or the API key of its model's provider. Never both, and no other provider's key |
 | A review's container | The credential of the review's account, and no other |
 
 RS never puts a credential on a command line, in an answer or in a log.
 
-Replacing or removing an account reaches the reviews and searches that start afterwards. One that is already running keeps what it started with. Removing an account deletes the copy RS has; a leaked token or key is revoked at its provider.
+Replacing or removing an account reaches the reviews and searches that start afterwards. One that is already running keeps what it started with. A search still waiting on a removed account ends as failed. Removing an account deletes the copy RS has; a leaked token or key is revoked at its provider.
 
 When the list or a credential file on the host is damaged, it is not used, and the page says what is wrong and how to replace it. While one is damaged, the search service cannot be turned on or restarted.
 
@@ -112,6 +142,12 @@ An account counts as service data. A machine that has one no longer offers the r
 **One Claude account, and one account per provider for pi.** The agent, the provider and the kind of sign-in are the account's identity, so its label is enough to name it everywhere. The cost is that two keys of one provider cannot be kept side by side.
 
 **A missing account refuses the run; no other account takes its place.** A silent replacement would hide which agent did the work, and it would decide which company sees the code or the questions. The cost is that work stops until the operator adds the account or chooses another.
+
+**The queue is per account.** A provider's limit belongs to the account, so a limit or a refused credential stops the searches of that account and no others. The cost is one number to set per account, and none for the whole installation.
+
+**Nothing switches to another account.** Searches on an account at its limit wait for it. The operator chooses which provider sees the questions, also when another account is free. The cost is waiting until the limit ends or, when its end is not known, until the operator presses Resume.
+
+**The running search service is the authority on the states.** It sees every search end, so it knows first. The host's list stands for it only while it is off. The cost is that a stop which does not read the states can lose the latest one.
 
 **A run gets one account's credential.** A review and a search both read untrusted text. Whatever that text makes an agent do, it can leak the credential of its own account at most. The search service itself holds all of them, because it starts the agents.
 

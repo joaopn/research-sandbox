@@ -198,6 +198,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 ### [Accounts](Accounts.md)
 
 - One list of accounts for the security review and the search service; each credential is entered once.
+- Searches wait per account; a provider's limit or a refused credential stops that account only.
 - One Claude account, and one API account per provider for pi.
 - A missing account refuses the run; no other account takes its place.
 - A run's container gets the credential of its own account only.
