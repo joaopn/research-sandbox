@@ -60,6 +60,6 @@ printf '%s\n' "Bearer $API_TOKEN" | python research.py mcp add api \
 python research.py mcp test api
 ```
 
-Then tick it for what should use it on the MCP tab, or `python research.py mcp wire myproj --set api` (`--box NAME` for a box, `--workers` for a research project's analysis workers). A server is reached only by what it is ticked for; a new project gets none by itself. A worker gets it when its supervisor names it with `rs-worker spawn --mcps api`.
+Then tick it for what should use it on the MCP tab, or `python research.py mcp wire myproj --set api` (`--box NAME` for a box, `--workers` for a research project's analysis workers). A server is reached only by what it is ticked for; mark it **Add to new projects** there and the New Project window opens with it ticked. A worker gets it when its supervisor names it with `rs-worker spawn --mcps api`.
 
 RS no longer has the older host list of MCP servers (that list had its own `research mcp add` and `research project mcp allow`; today's `research mcp add` adds to the list under Services → MCP); see [Updating from the older MCP list](capabilities.md#updating-from-the-older-mcp-list).

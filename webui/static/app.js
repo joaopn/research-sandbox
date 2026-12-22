@@ -4443,8 +4443,40 @@ function mcpServerMeta(srv, parts, paints) {
     return meta;
 }
 
+// A server row's two controls for projects as a whole: "Add to all" (the Wiring
+// table draws its state and gives it its click, mcpWiringSection's `addAll`:
+// server name → button) and the tick for new projects, saved at once.
+function mcpServerProjects(view, srv, cell, addAll) {
+    const all = el("button", { class: "btn-small",
+        title: "Switch " + srv.name + " on for every project in the Wiring table; "
+            + "boxes are left as they are." }, ["Add to all"]);
+    all.disabled = true;
+    addAll.set(srv.name, all);
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = !!srv.default;
+    cb.onchange = async () => {
+        cb.disabled = true;
+        cell.className = "mcp-test";
+        cell.textContent = "";
+        const { status, body } = await mcpPost("/broker/mcp/servers/default",
+                                               { name: srv.name, default: cb.checked });
+        if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderMcpInto);
+        cb.disabled = false;
+        if (status !== 200 || !body.ok) {
+            cb.checked = !cb.checked;
+            cell.className = "mcp-test mcp-test-bad";
+            cell.textContent = "Couldn’t save: "
+                + (status === 200 ? mgmtErrText(body) : "connection failed.");
+        }
+    };
+    return el("div", { class: "mcp-server-projects" }, [all,
+        el("label", { class: "mgmt-check",
+            title: "The New Project window opens with " + srv.name + " ticked." },
+           [cb, " Add to new projects"])]);
+}
+
 // One row of a server RS runs (a leftover one included: run null).
-function mcpRunRow(view, srv, cell, paints) {
+function mcpRunRow(view, srv, cell, paints, addAll) {
     const run = srv.run;
     const state = srv.state || "unknown";
     const stateText = (MCP_RUN_STATE_TEXT[state] || state)
@@ -4520,6 +4552,7 @@ function mcpRunRow(view, srv, cell, paints) {
         badge,
         el("span", { class: "mcp-server-actions" }, actions),
         run ? mcpServerMeta(srv, meta, paints) : el("div", { class: "mcp-server-meta" }),
+        run ? mcpServerProjects(view, srv, cell, addAll) : null,
         cell,
         logPanel,
     ]);
@@ -4663,7 +4696,9 @@ function mcpWiringRows(targets) {
 // a save that finds the sign-in ended calls `onSignedOut` (never the sign-in
 // card, which redraws a whole page view), and a damaged table only says that
 // Services → MCP has the remedy (its reset discards every project's wiring).
-function mcpWiringSection(view, servers, wiring, onWired, one) {
+// `addAll` (the page only): each server's "Add to all" button by name; it
+// stays disabled when there is no table.
+function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
     const hintClass = one ? "config-hint" : "mgmt-settings-hint";
     const section = one ? el("div", { class: "config-section" })
         : el("div", { class: "mgmt-infra" }, [
@@ -4746,15 +4781,23 @@ function mcpWiringSection(view, servers, wiring, onWired, one) {
         }
         return lines;
     };
+    const waiting = (row, name) => queue.filter((c) => c.row === row && c.name === name);
+    // On there: by the last click still waiting, else as confirmed.
+    const isOn = (row, name) => {
+        const clicks = waiting(row, name);
+        return clicks.length ? clicks[clicks.length - 1].on
+            : confirmed(row).servers.includes(name);
+    };
+    // The projects' own rows (never a box's) "Add to all" would switch it on in.
+    const lacking = (name) => rows.filter((r) => !r.box && r.wirable && !isOn(r, name));
     const paint = (row) => {
-        const have = confirmed(row).servers;
         for (const [name, badge] of row.badges) {
-            const clicks = queue.filter((c) => c.row === row && c.name === name);
-            const on = clicks.length ? clicks[clicks.length - 1].on : have.includes(name);
+            const on = isOn(row, name);
             badge.classList.toggle("selected", on);
-            badge.classList.toggle("pending", clicks.length > 0);
+            badge.classList.toggle("pending", waiting(row, name).length > 0);
             badge.setAttribute("aria-pressed", String(on));
         }
+        for (const [name, btn] of addAll || []) btn.disabled = !lacking(name).length;
         row.note.replaceChildren(
             ...notes(row).map((l) => el("div", {}, [l])),
             ...(row.error ? [el("div", { class: "mcp-test-bad" }, [row.error])] : []));
@@ -4809,7 +4852,21 @@ function mcpWiringSection(view, servers, wiring, onWired, one) {
         }
     };
 
+    // Queue clicks ({row, name, on}) and see that the queue is being saved.
+    const click = (clicks) => {
+        const idle = !queue.length;
+        queue.push(...clicks);
+        clicks.forEach((c) => paint(c.row));
+        // One save at a time across every drawing of the table (this page's
+        // and each ⚙ window's): wait for the saves already under way,
+        // wherever they were clicked.
+        if (idle) mcpWiringSaves = Promise.resolve(mcpWiringSaves).then(saveAll, saveAll);
+    };
+
     const rows = mcpWiringRows(targets);
+    for (const [name, btn] of addAll || []) {
+        btn.onclick = () => click(lacking(name).map((row) => ({ row, name, on: true })));
+    }
     const table = el("table", { class: "mgmt-ptable" }, [
         el("thead", {}, [el("tr", {}, [
             el("th", { scope: "col" }, ["Project"]),
@@ -4820,17 +4877,8 @@ function mcpWiringSection(view, servers, wiring, onWired, one) {
                     class: "box-opt-card agent-badge mcp-wire-badge" }, [srv.name]);
                 badge.disabled = !row.wirable;
                 badge.classList.toggle("disabled", !row.wirable);
-                badge.onclick = () => {
-                    queue.push({ row, name: srv.name,
-                                 on: badge.getAttribute("aria-pressed") !== "true" });
-                    paint(row);
-                    // One save at a time across every drawing of the table
-                    // (this page's and each ⚙ window's): wait for the saves
-                    // already under way, wherever they were clicked.
-                    if (queue.length === 1) {
-                        mcpWiringSaves = Promise.resolve(mcpWiringSaves).then(saveAll, saveAll);
-                    }
-                };
+                badge.onclick = () => click([{ row, name: srv.name,
+                    on: badge.getAttribute("aria-pressed") !== "true" }]);
                 return [srv.name, badge];
             });
             row.note = el("div", { class: "mcp-wire-note" });
@@ -4930,6 +4978,7 @@ function renderMcpScreen(view, result, wiring) {
     const listOk = result.list === "ok";
     const rows = [];
     const wiredPaints = [];
+    const addAll = new Map();
 
     const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
     refresh.onclick = () => rerenderView(view);
@@ -4992,7 +5041,7 @@ function renderMcpScreen(view, result, wiring) {
     for (const srv of servers) {
         const cell = el("span", { class: "mcp-test" });
         if (srv.kind === "run") {
-            list.appendChild(mcpRunRow(view, srv, cell, wiredPaints));
+            list.appendChild(mcpRunRow(view, srv, cell, wiredPaints, addAll));
             if (srv.run) rows.push({ name: srv.name, cell });
             continue;
         }
@@ -5017,13 +5066,15 @@ function renderMcpScreen(view, result, wiring) {
             el("span", { class: "mcp-server-url" }, [srv.url]),
             el("span", { class: "mcp-server-actions" }, [test, edit, remove]),
             mcpServerMeta(srv, [srv.description, secrets], wiredPaints),
+            mcpServerProjects(view, srv, cell, addAll),
             cell,
         ]));
         rows.push({ name: srv.name, cell });
     }
     view.appendChild(list);
     view.appendChild(mcpWiringSection(view, servers, wiring,
-                                      () => wiredPaints.forEach((paint) => paint())));
+                                      () => wiredPaints.forEach((paint) => paint()),
+                                      null, addAll));
 }
 
 // Host → Software — the host's agent/editor/reader/node dists, the built
@@ -18274,7 +18325,8 @@ const BLOCK_HANDMADE_HINT = "Ticked: a subagent that RS did not install and that
 const SEARCH_MCP_SERVERS = ["search", "search-vpn"];
 
 // The servers of Services → MCP a new project's agent can be connected to:
-// {listed, servers: [{name, description}], error}. `listed` is false when the
+// {listed, servers: [{name, description, ticked}], error}; `ticked` is the
+// page's "Add to new projects" tick. `listed` is false when the
 // list could not be had; an `error` means that none can be picked now, and is
 // shown in the list's place. What RS made for a server that has left the list
 // ("leftover") is not a server. Never throws.
@@ -18292,7 +18344,8 @@ async function readMcpServersToPick() {
     if (r.list !== "ok") return failed(r.error || "The MCP servers could not be listed.");
     const servers = (Array.isArray(r.servers) ? r.servers : [])
         .filter((x) => x.state !== "leftover")
-        .map((x) => ({ name: x.name, description: x.description || "" }));
+        .map((x) => ({ name: x.name, description: x.description || "",
+                       ticked: !!x.default }));
     const noGateway = servers.length
         && (r.gateway === "absent" || r.gateway === "image_missing");
     return { listed: true, servers, error: noGateway ? MCP_GATEWAY_NOT_STARTED : "" };
@@ -18808,7 +18861,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const mcpReady = claudeOnlyWorkflow ? null : readMcpServersToPick().then((got) => {
         mcpRead = got;
         mcpBoxes = got.error ? [] : got.servers.map((m) => {
-            const b = { name: m.name, wanted: false, cb: el("input", { type: "checkbox" }) };
+            const b = { name: m.name, wanted: m.ticked, cb: el("input", { type: "checkbox" }) };
             b.label = el("label", { class: "mgmt-check" }, [b.cb, " " + m.name]);
             b.node = el("div", {}, [
                 b.label,

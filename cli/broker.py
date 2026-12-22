@@ -468,6 +468,13 @@ def _verb_mcp_server_edit(args: dict, _progress=None) -> dict:
     return rscore.mcp_server_edit(req, blocking=False, deadline=rscore._mcp_deadline())
 
 
+def _verb_mcp_server_default(args: dict, _progress=None) -> dict:
+    # No deadline: one change of the list file, no docker call.
+    safe = {k: v for k, v in args.items() if k in MCP_SERVER_DEFAULT_WEBUI_FIELDS}
+    req = rscore.McpServerDefaultRequest.from_kwargs(**safe)
+    return rscore.mcp_server_default(req, blocking=False)
+
+
 def _verb_mcp_server_remove(args: dict, _progress=None) -> dict:
     # Taken FIRST: a server RS runs is torn down too, every docker call under it.
     deadline = rscore._mcp_deadline()
@@ -501,8 +508,8 @@ _RESTORE_GATED_VERBS = frozenset({
     "search_vpn_set", "search_vpn_clear", "search_vpn_order",
     "mcp_gateway_start", "mcp_run_add", "mcp_run_edit", "mcp_run_update",
     "mcp_server_start", "mcp_server_restart", "mcp_server_stop", "mcp_server_add",
-    "mcp_server_edit", "mcp_server_remove", "mcp_server_list_reset", "mcp_wire",
-    "mcp_grants_reset",
+    "mcp_server_edit", "mcp_server_default", "mcp_server_remove",
+    "mcp_server_list_reset", "mcp_wire", "mcp_grants_reset",
     # The accounts' store is among the search service's state files, the
     # reviewer's choice among Gitea's.
     "account_set", "account_at_once", "account_remove", "account_resume", "account_test",
@@ -2004,6 +2011,8 @@ STYLE_NAME_WEBUI_FIELDS = frozenset({"name"})
 MCP_SERVER_ADD_WEBUI_FIELDS = frozenset({"name", "url", "description", "headers"})
 MCP_SERVER_EDIT_WEBUI_FIELDS = frozenset({"name", "url", "description",
                                           "headers_set", "headers_remove"})
+# The tick for new projects: a server's name and a bool.
+MCP_SERVER_DEFAULT_WEBUI_FIELDS = frozenset({"name", "default"})
 MCP_SERVER_NAME_WEBUI_FIELDS = frozenset({"name"})
 # A pasted configuration to read into drafts of the Add form: one text,
 # parsed only (json, shlex), never run; nothing pasted reaches docker.
@@ -2470,6 +2479,7 @@ VERBS = {
     "mcp_server_add": _verb_mcp_server_add,
     "mcp_server_draft": _verb_mcp_server_draft,
     "mcp_server_edit": _verb_mcp_server_edit,
+    "mcp_server_default": _verb_mcp_server_default,
     "mcp_server_remove": _verb_mcp_server_remove,
     "mcp_server_stop": _verb_mcp_server_stop,
     "mcp_server_logs": _verb_mcp_server_logs,

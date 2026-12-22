@@ -166,7 +166,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 
 ### [MCP servers](MCP-servers.md)
 
-- One list of MCP servers (Services → MCP); a server reaches only what it is ticked for, and nothing is granted by itself.
+- One list of MCP servers (Services → MCP); a server reaches only what it is ticked for, and nothing is granted to a project unseen.
 - MCP servers sit behind one shared gateway, not one proxy per project.
 - A server's secrets stay on the host: never in a project, never shown again.
 - The gateway forwards a call only for a wired consumer, from its own project network.

@@ -1004,6 +1004,8 @@ _MCP_SERVER_ACTIONS = {
     "draft": ("mcp_server_draft", ("text",)),
     "edit": ("mcp_server_edit", ("name", "url", "description",
                                  "headers_set", "headers_remove")),
+    # The tick for new projects.
+    "default": ("mcp_server_default", ("name", "default")),
     "remove": ("mcp_server_remove", ("name",)),
     "test": ("mcp_server_test", ("name",)),
     "reset": ("mcp_server_list_reset", ()),

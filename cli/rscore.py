@@ -25991,6 +25991,20 @@ class McpServerEditRequest:
             headers_set=headers_set, headers_remove=tuple(remove))
 
 
+@dataclass(frozen=True)
+class McpServerDefaultRequest:
+    """Whether the New Project window opens with this server ticked."""
+    name: str
+    default: bool
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "McpServerDefaultRequest":
+        default = kw.get("default")
+        if not isinstance(default, bool):
+            raise ValidationError("the tick for new projects must be on or off")
+        return cls(name=_mcp_name(kw.get("name")), default=default)
+
+
 def _mcp_servers_with_wiring(rows: list) -> list:
     """Each server row plus who is wired to it ([[project, consumer], ...])."""
     state, grants, _why = mcp_servers.read_grants()
@@ -26026,7 +26040,8 @@ def mcp_server_list(deadline: float | None = None) -> dict:
                                                if known else ("unknown", _MCP_HOST_DOWN))
         for name in sorted(set(found) - set(data["servers"])):
             rows.append({"name": name, "kind": "run", "url": "", "description": "",
-                         "headers": [], "run": None, "state": "leftover",
+                         "headers": [], "default": False, "run": None,
+                         "state": "leftover",
                          "reason": _mcp_run_leftover_reason(found[name])})
         rows.sort(key=lambda r: r["name"])
     rows = _mcp_servers_with_wiring(rows)
@@ -26162,6 +26177,27 @@ def mcp_server_edit(req: McpServerEditRequest, *, blocking: bool = True,
             entry.pop("headers", None)
     _mcp_change(change, blocking=blocking, deadline=deadline)
     return mcp_server_list(deadline)
+
+
+def mcp_server_default(req: McpServerDefaultRequest, *, blocking: bool = True) -> dict:
+    """Set or clear a server's tick for new projects, on either kind of entry.
+    File work only: the tick is not in what the gateway reads, so nothing is
+    rendered and the gateway is not signalled."""
+    try:
+        with mcp_servers.lock(blocking=blocking):
+            data = mcp_servers.load()
+            entry = data["servers"].get(req.name)
+            if entry is None:
+                raise mcp_servers.ServerListError(
+                    f"no server named {req.name} is on the list")
+            if req.default:
+                entry["default"] = True
+            else:
+                entry.pop("default", None)
+            mcp_servers.save(data)
+    except mcp_servers.ServerListError as e:
+        raise _mcp_list_error(e) from None
+    return {"server": req.name, "default": req.default}
 
 
 def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,

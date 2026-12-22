@@ -224,7 +224,7 @@ mcp wiring-reset                   Replace a DAMAGED wiring table by an empty on
 
 Each command does what the same control on the MCP tab does, through the same code. `mcp draft` reads the configuration a server's README gives (a one-liner such as `npx -y <package>`, or an `mcpServers` block) from stdin and prints the `mcp add` command for each server in it, with its notes. A secret header or setting is never printed: the command takes it with `--header-stdin` or `--secret-stdin`, and the output lists the lines to type, in the order `mcp add` reads them. A field the paste left open (a version the registry did not give, an image's port) is shown as `<version>`, `<port>` and so on, to fill in before running the command.
 
-A server reaches an agent, a box or a research project's workers only when it is wired to them; a new project gets none by itself. The older host list of MCP servers (its `mcp add`, `mcp enable` and `mcp disable`, `project mcp allow`, `project create --mcp`, `--role-mcp-upstream`, `project worker enable --upstream`) is gone; `mcp add` now adds to the list above. The update procedure is in [Capabilities](capabilities.md#updating-from-the-older-mcp-list).
+A server reaches an agent, a box or a research project's workers only when it is wired to them; a project created on the command line gets none by itself. The older host list of MCP servers (its `mcp add`, `mcp enable` and `mcp disable`, `project mcp allow`, `project create --mcp`, `--role-mcp-upstream`, `project worker enable --upstream`) is gone; `mcp add` now adds to the list above. The update procedure is in [Capabilities](capabilities.md#updating-from-the-older-mcp-list).
 
 ### `worker` registry — pipeline agents (analysis worker + service role-MCPs)
 

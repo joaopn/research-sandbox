@@ -45,13 +45,14 @@ RENDERED_NAME = "servers.json"
 
 # The version the writer writes. 2 added servers RS runs from an image (`run`
 # entries); 3 added servers RS runs from a package (`run` entries with
-# `source: package`). Older entries are unchanged, so a version-1 or -2 file
-# is read as it is and written as 3 at its next change. An RS that knows only
-# 2 would judge a package entry not valid and the WHOLE list damaged — whose
-# only remedy discards every server — so it must read a 3 as "written by a
-# newer version" (nothing changed) instead, as one that knows only 1 reads a 2.
-VERSION = 3
-READABLE_VERSIONS = (1, 2, 3)
+# `source: package`); 4 added the tick for new projects (`default`, on either
+# kind of entry). Older entries are unchanged, so a file of an earlier version
+# is read as it is and written as 4 at its next change. An RS that knows only
+# 3 would judge a ticked entry not valid and the WHOLE list damaged — whose
+# only remedy discards every server — so it must read a 4 as "written by a
+# newer version" (nothing changed) instead, as each earlier one reads the next.
+VERSION = 4
+READABLE_VERSIONS = (1, 2, 3, 4)
 # What the gateway mounts keeps its own version: its format (name → url,
 # headers, description) did not change, and the gateway program is not
 # rebuilt for it.
@@ -60,8 +61,10 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 # RFC 7230 token: what a header field name may be made of.
 HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 SCHEMES = ("http", "https")
-ENTRY_KEYS = frozenset({"url", "description", "headers"})
-RUN_ENTRY_KEYS = frozenset({"run", "description", "headers"})
+# `default`: the New Project window opens with the server ticked. Only ever
+# True; absent means off.
+ENTRY_KEYS = frozenset({"url", "description", "headers", "default"})
+RUN_ENTRY_KEYS = frozenset({"run", "description", "headers", "default"})
 
 OK, DAMAGED, NEWER = "ok", "damaged", "newer"
 
@@ -177,6 +180,8 @@ def entry_problem(name: Any, entry: Any) -> str | None:
         problem = header_problem(hn, hv)
         if problem:
             return problem
+    if "default" in entry and entry["default"] is not True:
+        return "a server's tick for new projects is either on or left out"
     return None
 
 
@@ -213,7 +218,8 @@ def judge(raw: bytes) -> tuple[str, dict[str, Any], str | None]:
         if entry_problem(name, entry):
             return DAMAGED, empty(), "it holds a server that is not valid"
         if (version == 1 and is_run(entry)) or (
-                version == 2 and is_run(entry) and mcp_run.is_package(entry["run"])):
+                version == 2 and is_run(entry) and mcp_run.is_package(entry["run"])) or (
+                version < 4 and "default" in entry):
             return DAMAGED, empty(), "it holds a server that is not valid"
     return OK, data, None
 
@@ -273,7 +279,8 @@ def save(data: dict[str, Any]) -> None:
 def rendered(data: dict[str, Any]) -> dict[str, Any]:
     """What the gateway mounts: per server its address (derived for a server
     RS runs), its secret headers and its description — never a run server's
-    image, settings or anything else of its `run` record. RS's own search
+    image, settings or anything else of its `run` record, nor the tick for
+    new projects. RS's own search
     entry is marked (search.PASS_CALLER_KEY): the gateway hands that server,
     and no other, the caller's project and consumer. The mark exists only in
     the rendering — the stored list keeps its format — and is decided here,
@@ -331,14 +338,16 @@ def public_view(data: dict[str, Any]) -> list[dict[str, Any]]:
     or its registry, package, exact version, command and the runner image it
     was installed with), its arguments, data folder, destinations and
     settings — each setting's name and secret flag, and the value only of one
-    that is not secret (a secret value is not on the list at all)."""
+    that is not secret (a secret value is not on the list at all). `default`:
+    whether the New Project window opens with it ticked."""
     rows = []
     for name, e in sorted(data["servers"].items()):
         row: dict[str, Any] = {"name": name,
                                "kind": "run" if is_run(e) else "address",
                                "url": entry_url(name, e),
                                "description": e.get("description", ""),
-                               "headers": sorted(e.get("headers", {}))}
+                               "headers": sorted(e.get("headers", {})),
+                               "default": "default" in e}
         if is_run(e):
             run = e["run"]
             common = {
