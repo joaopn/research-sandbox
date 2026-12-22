@@ -588,9 +588,10 @@ BROKER_CALL_TIMEOUT_S = 30
 # delay wedged-daemon detection to an hour.
 BROKER_OP_TIMEOUT_S = 600
 
-# Management sessions: opaque webui cookie → {broker_token, expires}. Distinct
-# from the per-project SSH SESSIONS map. Process-memory only; a webui restart
-# drops them (re-login), mirroring the broker's own in-daemon token store.
+# Management sessions: opaque webui cookie → {cookie, broker_token, expires};
+# `cookie` is the entry's own key, so a handler can end the session it used.
+# Distinct from the per-project SSH SESSIONS map. Process-memory only; a webui
+# restart drops them (re-login), mirroring the broker's own in-daemon token store.
 BROKER_SESSIONS: dict[str, dict] = {}
 # Namespaced by the published UI port (B73): a second webui at the same
 # hostname must not overwrite this one's Management login.
@@ -744,18 +745,18 @@ async def broker_call(verb: str, args: dict | None = None, *,
 
 
 def _broker_session(request: web.Request) -> dict | None:
-    """The live management session for this request, or None. GC's an expired
-    entry on lookup."""
-    tok = request.cookies.get(BROKER_COOKIE)
-    if not tok:
-        return None
-    s = BROKER_SESSIONS.get(tok)
-    if not s:
-        return None
-    if time.time() > s["expires"]:
-        BROKER_SESSIONS.pop(tok, None)
-        return None
-    return s
+    """The live management session for this request (the first one, when the
+    cookie comes more than once), or None. GC's an expired entry on lookup."""
+    for tok in services.cookie_values(request.headers.getall("Cookie", []),
+                                      BROKER_COOKIE):
+        s = BROKER_SESSIONS.get(tok)
+        if not s:
+            continue
+        if time.time() > s["expires"]:
+            BROKER_SESSIONS.pop(tok, None)
+            continue
+        return s
+    return None
 
 
 async def _relay(request: web.Request, verb: str,
@@ -775,7 +776,7 @@ async def _relay(request: web.Request, verb: str,
     if (not reply.get("ok")
             and reply.get("error", {}).get("kind") == "unauthorized"):
         # Broker token expired/invalid → drop the webui session too.
-        BROKER_SESSIONS.pop(request.cookies.get(BROKER_COOKIE), None)
+        BROKER_SESSIONS.pop(s["cookie"], None)
         return 401, {"ok": False, "error": {"kind": "unauthorized"}}
     return 200, reply
 
@@ -819,6 +820,7 @@ async def broker_login_handler(request: web.Request) -> web.Response:
     cookie = secrets.token_urlsafe(32)
     expires_at = float(result.get("expires_at", time.time()))
     BROKER_SESSIONS[cookie] = {
+        "cookie": cookie,
         "broker_token": result["token"],
         "expires": expires_at,
     }
@@ -839,9 +841,7 @@ async def broker_logout_handler(request: web.Request) -> web.Response:
             await broker_call("logout", token=s["broker_token"])
         except (BrokerUnavailable, BrokerForbidden):
             pass
-    tok = request.cookies.get(BROKER_COOKIE)
-    if tok:
-        BROKER_SESSIONS.pop(tok, None)
+        BROKER_SESSIONS.pop(s["cookie"], None)
     response = web.json_response({"ok": True})
     response.del_cookie(BROKER_COOKIE, path="/broker")
     return response
@@ -2420,7 +2420,7 @@ def _mcp_run_action_handler(action: str):
                 {"ok": False, "error": {"kind": "forbidden"}}, status=403)
         if (not reply.get("ok")
                 and reply.get("error", {}).get("kind") == "unauthorized"):
-            BROKER_SESSIONS.pop(request.cookies.get(BROKER_COOKIE), None)
+            BROKER_SESSIONS.pop(s["cookie"], None)
             return web.json_response(
                 {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
         if not reply.get("ok"):
@@ -2487,7 +2487,7 @@ async def broker_build_handler(request: web.Request) -> web.Response:
             {"ok": False, "error": {"kind": "forbidden"}}, status=403)
     if (not reply.get("ok")
             and reply.get("error", {}).get("kind") == "unauthorized"):
-        BROKER_SESSIONS.pop(request.cookies.get(BROKER_COOKIE), None)
+        BROKER_SESSIONS.pop(s["cookie"], None)
         return web.json_response(
             {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
     if not reply.get("ok"):
@@ -2856,7 +2856,7 @@ async def _lane_relay(request: web.Request, verb: str, args: dict,
             {"ok": False, "error": {"kind": "forbidden"}}, status=403)
     if (not reply.get("ok")
             and reply.get("error", {}).get("kind") == "unauthorized"):
-        BROKER_SESSIONS.pop(request.cookies.get(BROKER_COOKIE), None)
+        BROKER_SESSIONS.pop(s["cookie"], None)
         return web.json_response(
             {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
     if not reply.get("ok"):
@@ -3691,7 +3691,8 @@ async def _transfer_claim(request: web.Request, kind: str, state: str) -> dict:
         raise _TransferRefused("something that is not a plain file is at the place of the file "
                                "in the web UI's storage (the volume rs-services-transfer); RS "
                                "never puts it there, and it has to be removed on the host first")
-    t = _transfer = {"kind": kind, "session": request.cookies.get(BROKER_COOKIE),
+    s = _broker_session(request)
+    t = _transfer = {"kind": kind, "session": s["cookie"] if s else None,
                      "state": state, "op_id": None, "log_from": 0}
     task = asyncio.create_task(_transfer_watch(t))
     _TRANSFER_WATCHES.add(task)
@@ -3701,9 +3702,9 @@ async def _transfer_claim(request: web.Request, kind: str, state: str) -> dict:
 
 def _transfer_of(request: web.Request, kind: str, state: str) -> dict | None:
     """The transfer, when it is of this kind, in this state and this session's."""
-    t = _transfer
+    t, s = _transfer, _broker_session(request)
     return t if t is not None and t["kind"] == kind and t["state"] == state \
-        and t["session"] == request.cookies.get(BROKER_COOKIE) else None
+        and s is not None and t["session"] == s["cookie"] else None
 
 
 async def broker_services_download_start_handler(request: web.Request) -> web.Response:
@@ -3932,7 +3933,7 @@ async def broker_dev_review_handler(request: web.Request) -> web.Response:
             {"ok": False, "error": {"kind": "forbidden"}}, status=403)
     if (not reply.get("ok")
             and reply.get("error", {}).get("kind") == "unauthorized"):
-        BROKER_SESSIONS.pop(request.cookies.get(BROKER_COOKIE), None)
+        BROKER_SESSIONS.pop(s["cookie"], None)
         return web.json_response(
             {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
     if not reply.get("ok"):
@@ -4059,7 +4060,7 @@ async def _relay_dev_gitea_lane(request: web.Request, verb: str, kind: str,
             {"ok": False, "error": {"kind": "forbidden"}}, status=403)
     if (not reply.get("ok")
             and reply.get("error", {}).get("kind") == "unauthorized"):
-        BROKER_SESSIONS.pop(request.cookies.get(BROKER_COOKIE), None)
+        BROKER_SESSIONS.pop(s["cookie"], None)
         return web.json_response(
             {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
     if not reply.get("ok"):
@@ -4150,7 +4151,7 @@ async def broker_dev_box_handler(request: web.Request) -> web.Response:
             {"ok": False, "error": {"kind": "forbidden"}}, status=403)
     if (not reply.get("ok")
             and reply.get("error", {}).get("kind") == "unauthorized"):
-        BROKER_SESSIONS.pop(request.cookies.get(BROKER_COOKIE), None)
+        BROKER_SESSIONS.pop(s["cookie"], None)
         return web.json_response(
             {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
     if not reply.get("ok"):
@@ -4236,7 +4237,7 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
             {"ok": False, "error": {"kind": "forbidden"}}, status=403)
     if (not reply.get("ok")
             and reply.get("error", {}).get("kind") == "unauthorized"):
-        BROKER_SESSIONS.pop(request.cookies.get(BROKER_COOKIE), None)
+        BROKER_SESSIONS.pop(s["cookie"], None)
         return web.json_response(
             {"ok": False, "error": {"kind": "unauthorized"}}, status=401)
     if not reply.get("ok"):
@@ -5667,7 +5668,7 @@ async def broker_project_services_handler(request: web.Request) -> web.Response:
                                  status=404)
     detect = request.query.get("detect") == "1"
     allocate = request.query.get("alloc", "1") != "0"
-    cookie = request.cookies.get(BROKER_COOKIE, "")
+    cookie = s["cookie"]
     if project in DETECTION_OFF:
         marker = "off"
     elif detect:
@@ -6137,8 +6138,9 @@ async def projects_disk_handler(request: web.Request) -> web.Response:
 
 def _session_key(token: str) -> str:
     """The SESSIONS key of a cookie token: its SHA-256, hex. The map and its
-    file hold only this, so neither yields a working cookie."""
-    return hashlib.sha256(token.encode()).hexdigest()
+    file hold only this, so neither yields a working cookie. A header byte
+    that is not UTF-8 arrives as a surrogate, which encodes back to itself."""
+    return hashlib.sha256(token.encode(errors="surrogateescape")).hexdigest()
 
 
 def _sessions_load() -> None:
@@ -6211,6 +6213,13 @@ def _session_valid(token: str, project: str) -> bool:
         SESSIONS.pop(key, None)
         return False
     return True
+
+
+def _project_session(request: web.Request, project: str) -> bool:
+    """Whether this request carries a live tab session for `project`."""
+    return any(_session_valid(token, project) for token in services.cookie_values(
+        request.headers.getall("Cookie", []),
+        services.session_cookie_name(PUBLISHED_PORT, project)))
 
 
 async def session_handler(request: web.Request) -> web.Response:
@@ -6960,9 +6969,7 @@ async def origin_proxy_handler(request: web.Request) -> web.StreamResponse:
         return web.Response(status=404, text="no editor assigned to this port")
     project, service_id = entry["project"], entry["service"]
 
-    cookie = request.cookies.get(
-        services.session_cookie_name(PUBLISHED_PORT, project))
-    if not cookie or not _session_valid(cookie, project):
+    if not _project_session(request, project):
         return web.Response(status=401, text="session required")
 
     is_ws = (request.headers.get("Upgrade", "").lower() == "websocket")

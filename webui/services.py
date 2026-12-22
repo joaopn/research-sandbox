@@ -162,6 +162,20 @@ def strip_cookie_header(value: str, keep_gitea: bool) -> str | None:
     return "; ".join(kept) or None
 
 
+def cookie_values(headers: list[str], name: str) -> list[str]:
+    """The values of every cookie named exactly ``name`` in a request's raw
+    Cookie headers, in the order sent (the browser sends one per path). Split
+    on ``;`` by hand, as in strip_cookie_header: a part Python's parser refuses
+    hides every other cookie."""
+    values = []
+    for header in headers:
+        for part in header.split(";"):
+            key, eq, value = part.partition("=")
+            if eq and key.strip() == name:
+                values.append(value.strip())
+    return values
+
+
 def set_cookie_blocked(value: str, keep_gitea: bool) -> bool:
     """Whether a response's Set-Cookie value would set one of the sign-in
     cookies ``strip_cookie_header`` removes. A leading ``=`` is skipped: a
