@@ -49,7 +49,7 @@ flowchart TD
 | [Browser and broker](Browser-and-broker.md) | The web interface, the broker on the host, sign-in, bringing an RS update live |
 | [Networking and egress](Networking-and-egress.md) | Isolation from the host and the LAN; open and locked egress |
 | [Aldine](Aldine.md) | The shared LaTeX editor: turned on in the browser, reached by agents as the MCP server `aldine` |
-| [Search service](Search.md) | The shared search service: an agent hands over a question and later collects the relevant items it found, each with a reason and its saved file; reached as the MCP server `search` |
+| [Search service](Search.md) | The shared search service: an agent hands over a question and later collects the relevant items it found, each with a reason and, when asked for, the passage it located; reached as the MCP server `search` |
 
 ## Core design decisions
 
