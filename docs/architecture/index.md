@@ -62,8 +62,9 @@ Each page ends with its full list of design decisions and their costs; these are
 - One container per project; destroying the project removes everything it ran.
 - No host credentials enter a project; each project's agent signs in once inside it.
 - RS's files (instructions, skills, `/log`, pi's MCP servers) live in the agent's home, never in the workspace's `.claude/` or `.pi/`; a file left by an older RS fails the operation with an error.
-- What a person supplies for an RS tool inside a container (a settings file, a token) lives under `/workspace`, the only folder that survives a recreate; RS's own staged files may stay in home because RS writes them again at every start.
-- A container's search path holds only the RS commands a person types there; RS's helpers live in a private folder, and a container from before that layout refuses helper actions until it is stopped and started.
+- What a person supplies for an RS tool inside a container (a settings file, a token) lives under `/workspace`, the only folder that survives a recreate; RS's own staged files may stay in home because RS writes them again whenever it re-creates the container.
+- Stop is a plain stop and Start a plain start: an inner-Docker project comes back as it was left. RS's changes arrive only with an Update, which keeps the previous container until the new one has passed its start checks; there is no undo after it.
+- A container's search path holds only the RS commands a person types there; RS's helpers live in a private folder, and a container from before that layout refuses helper actions until it is re-created.
 - Claude's links to the operator's Anthropic account (claude.ai connectors, Remote Control, Claude in Chrome, claude.ai artifacts) are blocked by default in every project and Claude box, by one switch; it is a default the agent can undo inside its own container, not a wall.
 - Whether an agent may use its own web tools or make its own subagents is a tickbox per project, for dev, researcher, companion and lab projects; nothing else changes it, the search service going away included.
 - The agents' session logs are kept in the workspace for as long as the project exists; nothing deletes them by age.
@@ -121,8 +122,8 @@ The collective workflow's decisions are proposals until built; they are listed o
 - A box is its own container, not a process in the project container.
 - A box sees nothing of its project unless the operator gives it.
 - Box types are data over two images; new types need no image build.
-- A box is rebuilt from its saved settings at every project start; only its workspace persists.
-- A project's boxes move to the current box image at its next start; a box image that cannot be brought in stops its boxes with an error.
+- A box is rebuilt from its saved settings at its project's Update, which only its workspace survives; a stop and start of the project keeps it as it is.
+- A project's boxes move to the current box image at its Update; a box image that cannot be brought in stops its boxes with an error.
 
 ### [Dev lane](Dev-lane.md)
 

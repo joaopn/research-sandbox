@@ -113,8 +113,8 @@ The agent sees a change in its next session, in Claude Code and pi alike. A work
 |---|---|
 | A plain or Docker-in-Docker project's agent | Yes |
 | A dev project's agent | Yes |
-| A box, dev boxes included | Yes; a project made before wiring needs one Stop and Start first |
-| A research project's analysis workers | Yes; each worker gets only the servers the supervisor names when it spawns it, and the project's wrangler gets them all; a project made before this needs Rebuild all then Stop and Start |
+| A box, dev boxes included | Yes; a project made before wiring needs one Update first |
+| A research project's analysis workers | Yes; each worker gets only the servers the supervisor names when it spawns it, and the project's wrangler gets them all; a project made before this needs Rebuild all, then an Update |
 | A research project's own agent | No; it plans and delegates to its workers |
 
 ```mermaid

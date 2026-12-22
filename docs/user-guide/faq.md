@@ -36,7 +36,7 @@ Generally safe — the supervisor reads its own logbook + the registry on the ne
 <details markdown="1">
 <summary><strong>Where does the supervisor's prompt come from?</strong></summary>
 
-`container/supervisor/CLAUDE.md` is baked into the supervisor image and written, under a short notice, into the agent's home folder as `~/.claude/rules/rs-instructions.md` at every start. That copy is replaced at every start; your own instructions for one project go in its `/workspace/.claude/CLAUDE.md`, which RS never writes. Editing the source and rebuilding applies to every research project at its next start.
+`container/supervisor/CLAUDE.md` is baked into the supervisor image and written, under a short notice, into the agent's home folder as `~/.claude/rules/rs-instructions.md` at every start, from the image the project runs on. That copy is replaced each time; your own instructions for one project go in its `/workspace/.claude/CLAUDE.md`, which RS never writes. Editing the source and rebuilding applies to every research project at its next Update.
 
 </details>
 
@@ -64,13 +64,13 @@ Untested. The host CLI is stdlib Python so it'll run; the question is whether sy
 <details markdown="1">
 <summary><strong>Can I run this without Sysbox?</strong></summary>
 
-Yes — `--dind privileged` falls back to running the supervisor with `--privileged` and a named volume for the inner Docker daemon. Functional, but the supervisor's container boundary is weaker. Sysbox is strongly preferred where available.
+Yes — `--dind privileged` falls back to running the supervisor with `--privileged`. Functional, but the supervisor's container boundary is weaker. Sysbox is strongly preferred where available.
 
 </details>
 
 <details markdown="1">
 <summary><strong>How do I migrate existing projects after editing supervisor code?</strong></summary>
 
-Destroy + recreate. The supervisor image is staged at `project create` time; existing projects keep their snapshot. There is no live-migration path by design — the workspace is the durable artifact, the container is disposable.
+Rebuild the images, then **Update** each project (⚙ → Project, or `python research.py project update <name>`). The project gets a new container from the rebuilt image; its workspace, sign-ins and inner Docker are kept, and anything installed outside `/workspace` is gone. A stop and start keeps the version the project has. See [After updating RS](after-updating.md).
 
 </details>

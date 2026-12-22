@@ -177,7 +177,7 @@ The policy is independent of the working mode and holds in every mode, None incl
 
 A project's policy change reaches new sessions without a restart. A dev box restarts when its policy changes, and its settings say so before the save.
 
-The switch reaches an existing project at its first start after the RS update that brought it (see [After updating RS](Browser-and-broker.md)). Until then the project has no `/rs-test`, and a dev box in it is refused Full with a message that says to restart the project.
+The switch reaches an existing project at its first Update after the RS update that brought it (see [After updating RS](Browser-and-broker.md)). Until then the project has no `/rs-test`, and a dev box in it is refused Full with a message.
 
 ## Built images
 
@@ -246,9 +246,9 @@ The commands are on [Container commands](Container-commands.md).
 
 **A mode's short code is a shorthand for the switch only.** It is mostly the number of agents the mode uses, with one optional letter to tell a second mode of the same size apart (`2b`); the catalog gives it per mode, optionally. Settings, the CLI and the webui take the mode's name, so a recorded mode is always a name.
 
-**A box is refused a mode its project cannot give it.** A box installs the working-mode files its project staged at its last start. A box asked for a mode those files lack, or one RS no longer offers, is refused at add or settings change with the reason, instead of starting with no mode. The same holds for a box asked for the Full test policy.
+**A box is refused a mode its project cannot give it.** A box installs the working-mode files its project got at its last Update. A box asked for a mode those files lack, or one RS no longer offers, is refused at add or settings change with the reason, instead of starting with no mode. The same holds for a box asked for the Full test policy.
 
-**The test policy is its own switch, and Light is the unset state.** How much testing a project has earned depends on its age, not on who does the work and who reviews it, so the policy is not tied to the working mode. Light records nothing and installs no rule; Full adds one rule file. Projects that existed before the switch are therefore on Light from their next start, and the maintainer turns Full on for the mature ones.
+**The test policy is its own switch, and Light is the unset state.** How much testing a project has earned depends on its age, not on who does the work and who reviews it, so the policy is not tied to the working mode. Light records nothing and installs no rule; Full adds one rule file. Projects that existed before the switch are therefore on Light from their next Update, and the maintainer turns Full on for the mature ones.
 
 **A subagent's instructions are handed to it at launch, never fetched by it.** The runtime starts each role with the texts it needs; no role is told in prose to go and read a file, which it could skip. RS's instructions stay one text with marked sections, so the session and its roles cannot drift apart.
 

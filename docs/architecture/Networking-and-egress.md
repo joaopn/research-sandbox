@@ -43,7 +43,7 @@ A project network has **no side on the host**. It is a macvlan network with no p
 
 Docker publishes no port on such a network, so each project has a small **SSH relay** container, `rs-ssh-<project>`, on the shared network. It publishes the project's SSH port on the host and forwards each connection to the project container by name, over the project network; it forwards no packets otherwise. It is made when the project is created or started, stopped with the project and removed when the project is destroyed.
 
-A project made before this kind of network moves onto one at its next start: RS takes the old network down and makes it again on the same address range, detaching and re-attaching the shared containers. The egress mode, the MCP openings and the MCP gateway's fixed address are all keyed on the range, so they carry over unchanged. A machine whose Docker cannot make a macvlan network refuses to create or start projects, with an error that says so.
+A project made before this kind of network moves onto one at its next start or Update: RS takes the old network down and makes it again on the same address range, detaching and re-attaching the shared containers. The egress mode, the MCP openings and the MCP gateway's fixed address are all keyed on the range, so they carry over unchanged. A machine whose Docker cannot make a macvlan network refuses to create or start projects, with an error that says so.
 
 ## Egress modes
 

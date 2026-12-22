@@ -107,11 +107,12 @@ Each box adds a terminal tab (`<box> (CLI)`). It can also add an editor tab, a `
 | Links to the Anthropic account changed in ⚙ | Written into the running box at once; a stopped box takes it at its next start. While the box is blocked, every start writes the block again |
 | Folders, working mode, test policy, writing style or ports changed in ⚙ | The box restarts fresh |
 | Project stop | The boxes stop with it |
-| Project start | Every box runs again from its saved settings (a fresh restart), on the box image Rebuild all last built |
+| Project start | Every box that was running runs again as it was: the same container, with its login and its installs. A stopped box stays stopped |
+| Project Update | Every box runs again from its saved settings (a fresh restart), on the box image Rebuild all last built |
 | Remove | Asks for the master password; deletes the container and the box's folder unless "preserve artifacts" is ticked; files RS cannot delete (such as ones made as root inside the box) stay behind, and the remove warns where they are |
 | Project destroy | All boxes go; dev forks and history repos are archived |
 
-A fresh restart keeps the box's `/workspace` (its agents' session logs are in it, under `.rs/logs/`), its mailbox, its saved settings and its field values. It loses the box's home: the agent's login, anything installed outside `/workspace`, and a model chosen in the session but not saved. The type's setup runs again; OpenKnowledge, for example, is copied into the home again from the download under Host → Software that the project received at its last start.
+A fresh restart keeps the box's `/workspace` (its agents' session logs are in it, under `.rs/logs/`), its mailbox, its saved settings and its field values. It loses the box's home: the agent's login, anything installed outside `/workspace`, and a model chosen in the session but not saved. The type's setup runs again; OpenKnowledge, for example, is copied into the home again from the download under Host → Software that the project received at its last Update.
 
 Removing a box keeps its mailbox, so a sharing box added later under the same name writes into it again. A dev box's fork is archived; a history box's notes repo is archived and its Gitea account deleted. The box's stored field values and its exported port tabs are deleted.
 
@@ -123,12 +124,12 @@ Removing a box keeps its mailbox, so a sharing box added later under the same na
 
 **Box types are data over two images.** A type is a JSON preset whose instructions, MCP servers and setup are written into the box when it is added; the only image choice is base or browser. New types need no image build, and operators can register their own. Other software has to come from a setup script, which runs again at every fresh restart.
 
-**A box is rebuilt from its saved settings; only its workspace persists.** A project start re-creates the project container and its inner Docker, and RS runs each box again from its saved settings. A box therefore always has the settings it was given, whatever happened inside it. The cost is a fresh login and a repeated setup after every project restart.
+**A box is rebuilt from its saved settings; only its workspace persists.** At a project's Update, and when a setting that needs it changes, RS runs a box again from its saved settings in a new container. A box therefore gets the settings it was given, whatever happened inside it. The cost is a fresh login and a repeated setup each time. A project's stop and start keeps its boxes as they are.
 
-**A project's boxes run the current box image from its next start.** RS compares the image a project holds with the one Rebuild all last built, by the image itself rather than a version number, and brings the new one in at the next start or re-creating Update. A running project never switches image. If the image cannot be brought in, the boxes that use it are stopped rather than run on the old image, and the start ends with an error naming the cause. The cost is a slower first start after each box image change.
+**A project's boxes run the current box image from its Update.** RS compares the image a project holds with the one Rebuild all last built, by the image itself rather than a version number, and brings the new one in at the project's Update. Start never switches image. If the image cannot be brought in, the boxes that use it are stopped rather than run on the old image, and the Update ends with an error naming the cause. The cost is a slower Update after each box image change.
 
 **A browser box is restricted unless added as trusted.** Text on a web page can steer an agent, so nine risky browser actions are blocked by default. Trust is chosen when the box is added and cannot be granted from inside it; changing it means removing and re-adding the box.
 
 **Secret field values never touch the workspace.** API keys and similar values go from the box window to a private host file and into the box's home, never into the workspace, a command line or an error message. The cost is that a box with fields needs its name chosen before it exists.
 
-**An app a box type installs follows the installation's version.** A built-in type's setup names the app's version setting instead of a number, and the box fills it in at every run from what the project was given at its last start. A box whose version cannot be read is stopped, not run on the old one, and the start says why. The cost is that a version change reaches a box only at its project's next start or Update.
+**An app a box type installs follows the installation's version.** A built-in type's setup names the app's version setting instead of a number, and the box fills it in at every run from what the project was given at its last Update. At an Update, a box whose version cannot be read is stopped, not run on the old one, and the Update says why. The cost is that a version change reaches a box only at its project's Update.

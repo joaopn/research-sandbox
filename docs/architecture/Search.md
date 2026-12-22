@@ -136,7 +136,7 @@ The block is a choice saved in the project. It does not follow the connection to
 
 - **At create** the box is ticked when `search` or `search-vpn` is on the MCP server list. While neither is, it cannot be ticked. Ticking it also ticks both servers under **Extensions & MCPs**, whichever are on the list; each can be unticked again, and the window says when the agent would have no web.
 - **In ⚙** it changes only the block, never the project's servers, which are set on Services → MCP. It can be turned on only while a search server is on the list, and turned off at any time. Nothing restarts.
-- **A project made before this choice** gets it written down at its next stop and start: on for a `researcher` or `lab` project whose agent is connected to `search`, off for every other.
+- **A project made before this choice** gets it written down at its next Update: on for a `researcher` or `lab` project whose agent is connected to `search`, off for every other.
 
 From the host: `--block-own-web` and `--no-block-own-web` on `research project create` and `project update`. A create there does not connect the agent to the service; `research mcp wire <project> --set search` does. Boxes have no such block. What the block cannot stop: [Limits](Projects.md#what-a-projects-agent-may-do).
 

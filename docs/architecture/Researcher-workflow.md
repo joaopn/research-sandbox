@@ -107,7 +107,7 @@ A staged claim, still waiting for the user, can be corrected in place with `amen
 
 A long run left going, such as a build of many hours, is registered with `job add`, by its process id and its log. Every session start shows each registered job as running, ended (with its log's last line, so a crash shows) or gone, so the next session knows about it and a crash does not go unnoticed.
 
-The memory command is part of the project's image, while RS's instructions to the agent are rewritten at every start, so the two must match. A researcher project is refused at create when RS's image has an older memory command than the instructions need. An existing one's start ends with an error, and its memory is not set up, until **Rebuild all** on **Host → Software** and a stop and start of the project.
+The memory command is part of the project's image, while RS's instructions to the agent are rewritten at every Update, so the two must match. A researcher project is refused at create when RS's image has an older memory command than the instructions need. An existing one's Update ends with an error, and its memory is not set up, until **Rebuild all** on **Host → Software** and another Update of the project.
 
 ## A session
 
@@ -117,7 +117,7 @@ When the user ends the session, the agent runs `close`: a headless run of the sa
 
 The user accepts a finding by saying so in the chat, for example "accept F-3". The front page lists what waits, with the words to say.
 
-When the agent needs a choice from the user, in a researcher or a companion project, it can ask through a picker in the terminal, under Claude Code and pi alike: a few questions, each with options to choose from or an answer to type. A project from before pi had the picker gets it once [pi's download is pulled](../user-guide/after-updating.md) under Host → Software and the project is stopped and started.
+When the agent needs a choice from the user, in a researcher or a companion project, it can ask through a picker in the terminal, under Claude Code and pi alike: a few questions, each with options to choose from or an answer to type. A project from before pi had the picker gets it once [pi's download is pulled](../user-guide/after-updating.md) under Host → Software and the project is updated.
 
 ## The companion
 

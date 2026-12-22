@@ -47,7 +47,7 @@ Some agents can check the citations of a paper in Aldine and leave review commen
 | A zotero box | The box's agent, in every project type that holds boxes except `research` |
 | A `research` project, other project types, other box types | No one |
 
-The agent must be ticked for Aldine on Services → MCP. The user asks it to check a paper: `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. Existing researcher, companion and lab projects and zotero boxes get the check, and later changes to it, after **Rebuild all** on **Host → Software**, a **Pull** on pi's row there, and a stop and start of the project.
+The agent must be ticked for Aldine on Services → MCP. The user asks it to check a paper: `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. Existing researcher, companion and lab projects and zotero boxes get the check, and later changes to it, after **Rebuild all** on **Host → Software**, a **Pull** on pi's row there, and an Update of the project.
 
 ### What comes back
 

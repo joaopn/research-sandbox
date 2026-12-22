@@ -228,7 +228,7 @@ python research.py dev image discard <repo>
 
 ## Design decisions
 
-**Only typed commands are on the search path.** RS's helpers live in `/usr/local/lib/rs`, so the search path shows only what a person or an agent is meant to type. A container from before this layout refuses helper actions until it is stopped and started.
+**Only typed commands are on the search path.** RS's helpers live in `/usr/local/lib/rs`, so the search path shows only what a person or an agent is meant to type. A container from before this layout refuses helper actions until it is re-created (an inner-Docker project's Update, a single-container project's stop and start).
 
 **Each command goes only where its user works.** Dev tools are linked into dev containers, fetch tools into containers created with rs-fetch, and `rs-web-restart` into boxes with a web app. A dev box cannot fetch, because its token reaches only its own fork.
 
