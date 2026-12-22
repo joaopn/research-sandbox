@@ -11750,16 +11750,16 @@ async function renderRunnerInto(view) {
 
 // ---- the search service (Services → Search) --------------------------------
 // One search service for the whole installation: agents hand it a question,
-// go on working and collect the written result later. It runs on the runner;
+// go on working and collect what it found later. It runs on the runner;
 // its own switch (searchSwitchParts) decides only whether projects are wired
 // to it. Searches sign in with an account of Services → Accounts, which the
 // searcher's settings name.
 const SEARCH_HINT =
     "Agents hand the search service a question, go on working, and later collect " +
-    "a written summary with every source, the files it downloaded and what it " +
-    "tried. Agents get it as the MCP server search: tick search for a project's " +
-    "agent, a box or a research project's workers under Services → MCP, like any " +
-    "MCP server.";
+    "a ranked list of sources, each with why it fits, and the files that were " +
+    "the point of the search. Agents get it as the MCP server search: tick " +
+    "search for a project's agent, a box or a research project's workers under " +
+    "Services → MCP, like any MCP server.";
 // The agents an account is of (cli/accounts.py HARNESSES — MIRROR), as the
 // pages name them.
 const SEARCH_AGENT_NAMES = { claude: "Claude Code", pi: "pi" };
@@ -17303,6 +17303,10 @@ function modelPicker(cat, ctype, title, hint, opts) {
         effortSel.innerHTML = "";
         if (opts.unchanged || !alias) {
             effortSel.appendChild(el("option", { value: "" }, [UNCHANGED]));
+        } else if (levels.length && !dflt.effort) {
+            // No effort is stored. Offered only then: where one is, an effort
+            // left out of a request means the stored one, not Claude's own.
+            effortSel.appendChild(el("option", { value: "" }, ["Claude's default"]));
         }
         levels.forEach((lv) => {
             effortSel.appendChild(el("option", { value: lv }, [lv]));
@@ -17318,7 +17322,7 @@ function modelPicker(cat, ctype, title, hint, opts) {
         effortSel.disabled = false;
         if (levels.includes(prev)) effortSel.value = prev;
         else if (!opts.unchanged && levels.includes(dflt.effort)) effortSel.value = dflt.effort;
-        else if (opts.unchanged) effortSel.value = "";
+        else if (opts.unchanged || !dflt.effort) effortSel.value = "";
     };
     modelSel.onchange = syncEfforts;
     syncEfforts();
@@ -23598,8 +23602,9 @@ function researchSwitchApply(name, initial, now, running, specs, lab) {
 // changed after create, in the same shape — the agent badges (switching a
 // deployed agent off removes it: the project is updated, the agent's login and
 // settings are kept), the working mode on a dev project, and one tab per agent
-// showing what it runs now, read from the agents' own settings files (a model
-// picked inside the agent with /model shows up). One Apply; its confirmation
+// showing the recorded model, with a line when the agent's own settings in the
+// running project say another (a model picked inside the agent with /model, or
+// a recorded one that did not reach it). One Apply; its confirmation
 // says what each change costs. Update (bring the agents level with the cached
 // versions) stays beside it. A research project shows Claude's rows only (plus
 // its workers and role services); the docker substrate fixes its agent set at
@@ -23664,6 +23669,38 @@ function appendAgentsBox(box, project, enabled) {
     return read;
 }
 
+// What is to say under an agent's model fields, which show the recorded pair:
+// the running project's own one when it is another, with a button that records
+// it (`onRecord`; null where it cannot be changed), or that one of the two
+// could not be read. `init` is the read's entry for the agent, `half` the
+// pair's second field ("effort", or pi's "thinking").
+function agentPairNotes(agent, init, half, onRecord) {
+    const who = AGENTS_BOX_LABELS[agent];
+    const rec = init.recorded || init;
+    const notes = [];
+    const note = (text) => notes.push(el("div", { class: "hint" }, [text]));
+    if (rec.unrecognised) {
+        note(`The saved choice for ${who} holds a value RS does not recognise; it is shown empty.`);
+    }
+    if (init.source === "saved") return notes;
+    if (init.unread) {
+        if (rec.model || rec[half]) note(`${who}'s settings in the project could not be read.`);
+    } else if (init.unrecognised) {
+        note(`${who}'s settings in the project hold a value RS does not recognise.`);
+    } else if ((init.model || "") !== (rec.model || "") || (init[half] || "") !== (rec[half] || "")) {
+        const btn = onRecord
+            ? el("button", { type: "button", class: "btn btn-secondary" }, ["Save this instead"]) : null;
+        if (btn) btn.onclick = onRecord;
+        notes.push(el("div", { class: "config-box-row" }, [
+            el("span", { class: "config-box-warn" }, [
+                `Not what ${who} is set to in the project now: model ` +
+                `${init.model || "not set"}, ${half} ${init[half] || "not set"}.`]),
+            btn,
+        ]));
+    }
+    return notes;
+}
+
 function agentsBoxContent(name, d, cat, staged) {
     const local = Array.isArray(d.agents_local) ? d.agents_local : [];
     const harness = d.harness || {};
@@ -23693,14 +23730,19 @@ function agentsBoxContent(name, d, cat, staged) {
     const claudeList = el("datalist", { id: listId },
         ((cat && cat.models) || []).map((m) => el("option", { value: m.alias }, [m.label || m.alias])));
     const claudeInit = d.claude || { model: "", effort: "" };
+    const claudeRec = claudeInit.recorded || claudeInit;
     const claudeModelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
                                        list: listId, placeholder: "Claude's own default" });
-    claudeModelI.value = claudeInit.model || "";
+    claudeModelI.value = claudeRec.model || "";
     const claudeEffortS = el("select", {}, [
         el("option", { value: "" }, ["Claude's default"]),
         ...AGENTS_BOX_CLAUDE_EFFORTS.map((lv) => el("option", { value: lv }, [lv])),
     ]);
-    claudeEffortS.value = AGENTS_BOX_CLAUDE_EFFORTS.includes(claudeInit.effort) ? claudeInit.effort : "";
+    claudeEffortS.value = AGENTS_BOX_CLAUDE_EFFORTS.includes(claudeRec.effort) ? claudeRec.effort : "";
+    // Which fields were set by hand (agentsBoxApply).
+    const claudeTouched = { model: false, effort: false };
+    claudeModelI.addEventListener("input", () => { claudeTouched.model = true; });
+    claudeEffortS.addEventListener("change", () => { claudeTouched.effort = true; });
     const claudeRows = harnessClaudeRows(cat, harness);
     const researchPickers = isResearch && cat
         ? MODEL_PICKER_SPECS.filter(([ct]) => ct !== "supervisor").map(([ct, title, hint]) =>
@@ -23757,9 +23799,6 @@ function agentsBoxContent(name, d, cat, staged) {
                 ". " + next, { unchanged: true })])
         : [];
     const claudeNotes = [];
-    if (claudeInit.unrecognised) {
-        claudeNotes.push("Claude's settings hold a value RS does not recognise; it is shown empty.");
-    }
     // An older docker-substrate container keeps Claude's model where it was
     // put at create (the server refuses a change there); elsewhere an older
     // project is updated to take one.
@@ -23774,7 +23813,7 @@ function agentsBoxContent(name, d, cat, staged) {
     }
     // A tier that takes no effort level (haiku): its effort stays the default,
     // so the server's refusal is never reached from here.
-    // At build the picker only locks (what the file holds stays shown and is
+    // At build the picker only locks (what the record holds stays shown and is
     // never sent unasked); a model typed by the operator also clears it.
     const syncClaudeEffort = (clear) => {
         if (claudeFixed) return;
@@ -23796,6 +23835,12 @@ function agentsBoxContent(name, d, cat, staged) {
                     el("span", { class: "model-cap" }, ["effort"]), claudeEffortS]),
             ]),
         ]),
+        ...agentPairNotes("claude", claudeInit, "effort", claudeFixed ? null : () => {
+            claudeModelI.value = claudeInit.model || "";
+            claudeEffortS.value = claudeInit.effort || "";
+            syncClaudeEffort(true);
+            apply.onclick();
+        }),
         ...claudeNotes.map((t) => el("div", { class: "hint" }, [t])),
         claudeRows.node,
         ...researchPickers.map(([, p]) => p.node),
@@ -23805,17 +23850,18 @@ function agentsBoxContent(name, d, cat, staged) {
     ]);
     // ---- pi's tab ----
     const piInit = d.pi || { model: "", thinking: "" };
-    let piTouched = false;
+    const piRec = piInit.recorded || piInit;
+    const piTouched = { model: false, thinking: false };
     const piModelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
                                    placeholder: "provider/model (empty: pi's own pick)" });
-    piModelI.value = piInit.model || "";
+    piModelI.value = piRec.model || "";
     const piThinkS = el("select", {}, [
         el("option", { value: "" }, ["pi's default"]),
         ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
     ]);
-    piThinkS.value = HARNESS_PI_THINKING.includes(piInit.thinking) ? piInit.thinking : "";
-    piModelI.addEventListener("input", () => { piTouched = true; });
-    piThinkS.addEventListener("change", () => { piTouched = true; });
+    piThinkS.value = HARNESS_PI_THINKING.includes(piRec.thinking) ? piRec.thinking : "";
+    piModelI.addEventListener("input", () => { piTouched.model = true; });
+    piThinkS.addEventListener("change", () => { piTouched.thinking = true; });
     const piRows = harnessPiRows(harness);
     // pi's analyst (a researcher project; pi has no surveyor): its
     // own model and thinking level, empty model = the Agent model above.
@@ -23931,12 +23977,11 @@ function agentsBoxContent(name, d, cat, staged) {
                     el("span", { class: "model-cap" }, ["thinking"]), piThinkS]),
             ]),
         ]),
-        piInit.unrecognised
-            ? el("div", { class: "hint" }, ["pi's settings hold a value RS does not recognise; it is shown empty."])
-            : null,
-        el("div", { class: "hint" }, [
-            "What pi's settings say now — a model picked inside pi shows here.",
-        ]),
+        ...agentPairNotes("pi", piInit, "thinking", () => {
+            piModelI.value = piInit.model || "";
+            piThinkS.value = piInit.thinking || "";
+            apply.onclick();
+        }),
         piRefereeNode,
         piEditorNode,
         piAnalystNode,
@@ -24001,9 +24046,9 @@ function agentsBoxContent(name, d, cat, staged) {
                                      init: piAnalystInit } : null,
         piRoles,
         claude: { model: () => claudeModelI.value.trim(), effort: () => claudeEffortS.value,
-                  init: claudeInit },
+                  now: claudeInit, recorded: claudeRec, touched: claudeTouched },
         pi: { model: () => piModelI.value.trim(), thinking: () => piThinkS.value,
-              init: piInit, touched: () => piTouched },
+              now: piInit, recorded: piRec, touched: piTouched },
     }) || ""; };
     // ---- Update (the cached versions, live) ----
     const upd = el("button", { class: "btn btn-secondary" }, ["Update"]);
@@ -24063,12 +24108,16 @@ function agentLimitsRows(name, d) {
             el("label", { class: "mgmt-check" + (cb.disabled ? " disabled" : "") },
                [cb, " " + label]),
             el("div", { class: "config-hint" }, [hint]),
-            cb.disabled ? el("div", { class: "config-hint" }, [locked]) : null,
+            // A failed look-up is said on a ticked box too.
+            cb.disabled || (locked && d.search_error)
+                ? el("div", { class: "config-hint" }, [locked]) : null,
         ]);
     };
     return [
         row("block_own_web", BLOCK_WEB_LABEL, BLOCK_WEB_HINT,
-            d.search_configured === true ? "" : BLOCK_WEB_NO_SEARCH),
+            d.search_configured === true ? ""
+                : d.search_error ? "Whether search is on could not be read: " + d.search_error
+                : BLOCK_WEB_NO_SEARCH),
         row("block_handmade_subagents", BLOCK_HANDMADE_LABEL, BLOCK_HANDMADE_HINT, ""),
         el("div", { class: "config-hint" }, [
             "The project's MCP servers, the search service included, are set under " +
@@ -24496,10 +24545,11 @@ function boxAgentsWhat(b, cur) {
 }
 
 // The Apply of the ⚙ Agents box: what changed against what was read, as one
-// update; Claude's rows only when they differ (an unchanged value must never
-// cost a restart on an older container), pi's when touched (pi may run a
-// default picked inside it), an emptied row as an explicit reset. Returns a
-// line for the box when there is nothing to send.
+// update; each half of an agent's pair only when it is not the recorded one
+// (an unchanged value must never cost a restart on an older container), or was
+// set by hand to the recorded one while the agent's own settings say another;
+// an emptied row as an explicit reset. Returns a line for the box when there
+// is nothing to send.
 // What the ⚙ Agents box's confirmation says of a Claude helper or session
 // role's model change (each is written into its definition, skill or
 // shortcut by the kit's installer; nothing restarts).
@@ -24520,6 +24570,10 @@ function agentsBoxApply(name, d, f) {
         if (now) payload[field] = now; else reset.push(field);
         if (line) lines.push(line);
     };
+    const setHalf = (field, a, half, line) => {
+        const now = a[half](), rec = a.recorded[half] || "";
+        setOrReset(field, now, now === rec && a.touched[half] ? a.now[half] || "" : rec, line);
+    };
     const restartNote = d.running ? " — updates the project (it gets a new container)" : "";
     let removes = false;
     if (f.isDind) {
@@ -24539,19 +24593,19 @@ function agentsBoxApply(name, d, f) {
     const legacy = d.running && !d.model_in_settings;
     if (f.on.has("claude") && !(d.kind === "docker" && !d.model_in_settings)) {
         const cm = f.claude.model(), ce = f.claude.effort();
-        setOrReset("supervisor_model", cm, f.claude.init.model || "",
-                   `Claude's model: ${cm || "Claude's own default"}` + (legacy ? restartNote : "") + ".");
-        setOrReset("supervisor_effort", ce, f.claude.init.effort || "",
-                   `Claude's effort: ${ce || "Claude's default"}` + (legacy ? restartNote : "") + ".");
+        setHalf("supervisor_model", f.claude, "model",
+                `Claude's model: ${cm || "Claude's own default"}` + (legacy ? restartNote : "") + ".");
+        setHalf("supervisor_effort", f.claude, "effort",
+                `Claude's effort: ${ce || "Claude's default"}` + (legacy ? restartNote : "") + ".");
     }
     // pi's tab shows whenever pi is ticked — an agent added in this same Apply
     // included (the server writes its model right after the install).
-    if (f.on.has("pi") && f.pi.touched()) {
-        const pm = f.pi.model(), pt = f.pi.thinking();
-        if (pm) payload.pi_model = pm; else reset.push("pi_model");
-        if (pt) payload.pi_thinking = pt; else reset.push("pi_thinking");
-        lines.push(`pi's model: ${pm || "pi's own pick"}, thinking ${pt || "pi's default"} — ` +
-                   "replaces a default picked inside pi.");
+    if (f.on.has("pi")) {
+        setHalf("pi_model", f.pi, "model",
+                `pi's model: ${f.pi.model() || "pi's own pick"} — replaces a default picked inside pi.`);
+        setHalf("pi_thinking", f.pi, "thinking",
+                `pi's thinking level: ${f.pi.thinking() || "pi's default"} — replaces a default ` +
+                "picked inside pi.");
     }
     if (f.sw) {
         const mode = f.sw.value();

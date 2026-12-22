@@ -25041,7 +25041,9 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
     in its own container, in the copy its boxes use), and what each agent
     runs. A running project's models are read from the agents' own settings
     files — so a model picked inside the agent shows up — and a stopped one's
-    from the record. Values are held to the panel's character sets."""
+    from the record. Each carries the recorded pair beside it (`recorded`), and
+    `unread` when a running project's settings file gave nothing to compare it
+    with. Values are held to the panel's character sets."""
     cfg = load_config()
     container = container_name_for(req.project)
     if not container_exists(container):
@@ -25073,25 +25075,30 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
     env = _container_env(container) if running else {}
     if DEFAULT_AGENT in local:
         rec = models.get("supervisor") if isinstance(models.get("supervisor"), dict) else {}
+        recorded = _claude_effective({"model": rec.get("model"),
+                                      "effortLevel": rec.get("effort")}, {})
         if running and out["model_in_settings"]:
-            out["claude"] = {**_claude_effective(_read_agent_settings(container, "claude"), env),
-                             "source": "settings"}
+            st = _read_agent_settings(container, "claude")
+            out["claude"] = {**_claude_effective(st, env), "source": "settings",
+                             "unread": st is None}
         elif running:
             out["claude"] = {**_claude_effective(None, env), "source": "container"}
         else:
-            out["claude"] = {**_claude_effective({"model": rec.get("model"),
-                                                  "effortLevel": rec.get("effort")}, {}),
-                             "source": "saved"}
+            out["claude"] = {**recorded, "source": "saved"}
+        out["claude"]["recorded"] = recorded
     if "pi" in local:
         rec = (data.get("pi_models") or {}).get("agent") if isinstance(data.get("pi_models"), dict) else None
+        rec = rec if isinstance(rec, dict) else {}
+        m = rec.get("model", "")
+        p, _, rest = m.partition("/") if isinstance(m, str) else ("", "", "")
+        recorded = _pi_effective({"defaultProvider": p, "defaultModel": rest,
+                                  "defaultThinkingLevel": rec.get("thinking")})
         if running:
-            out["pi"] = {**_pi_effective(_read_agent_settings(container, "pi")), "source": "settings"}
+            st = _read_agent_settings(container, "pi")
+            out["pi"] = {**_pi_effective(st), "source": "settings", "unread": st is None}
         else:
-            m = rec.get("model", "") if isinstance(rec, dict) else ""
-            p, _, rest = m.partition("/") if isinstance(m, str) else ("", "", "")
-            out["pi"] = {**_pi_effective({"defaultProvider": p, "defaultModel": rest,
-                                          "defaultThinkingLevel": (rec or {}).get("thinking")}),
-                         "source": "saved"}
+            out["pi"] = {**recorded, "source": "saved"}
+        out["pi"]["recorded"] = recorded
     if data.get(SUBAGENTS_RECORD_KEY) is True:
         # The researcher type: the finding referee's recorded pairs
         # (what the next referee run uses: Claude's under Claude, pi's under
@@ -25147,8 +25154,9 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
             out["agent_limits_error"] = _agent_limits_unreadable(str(e))
         try:
             out["search_configured"] = _search_configured()
-        except ValidationError:      # a damaged list: Services → MCP says so
+        except ValidationError as e:      # a damaged list
             out["search_configured"] = False
+            out["search_error"] = str(e)
     if data.get(TRACKING_RECORD_KEY) is True:
         # A lab project: the editor's recorded pairs (what the next editor run
         # uses: Claude's under Claude, "" = none recorded, a project made

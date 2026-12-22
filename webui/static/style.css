@@ -3584,16 +3584,13 @@ html.mobile .sidebar-svc-list { max-width: none; }
    width (the layout is a column there). */
 html.mobile .float-settings .config-reset-btn { align-self: flex-start; }
 
-/* 16px inputs stop iOS Safari's auto-zoom-on-focus (fires below 16px), which
-   otherwise leaves the page zoomed after unlocking the vault. */
-html.mobile .field input, html.mobile .field textarea { font-size: 16px; }
-/* The phone's text size in the Research page's dropdown, as in its fields
-   (a smaller one makes a phone zoom the page when it opens). */
-html.mobile .research-select { font-size: 16px; }
-/* The same for the Settings box's dropdowns. */
-html.mobile .float-settings select { font-size: 16px; }
-/* The same for the writing style's dropdown and the style form's text. */
-html.mobile .style-switch select,
+/* 16px fields and dropdowns stop iOS Safari's auto-zoom-on-focus (fires below
+   16px), which otherwise leaves the page zoomed. A rule for one kind of field
+   that names two classes outranks the first line: it needs its own line here
+   (.config-folders-input has its phone rule beside its own). */
+html.mobile select, html.mobile input { font-size: 16px; }
+html.mobile .allowlist-list .allowlist-input { font-size: 16px; }
+html.mobile .field textarea { font-size: 16px; }
 html.mobile .style-card .style-text-input { font-size: 16px; }
 
 /* Host pages and the floating boxes' content squeezed to one column. */
