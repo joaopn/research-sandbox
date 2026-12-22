@@ -1559,6 +1559,7 @@ def cmd_mcp_wire(args: argparse.Namespace) -> None:
     print(f"wired {out['consumer']} of {req.project} to: "
           f"{', '.join(req.servers) or '(nothing)'}")
     _print_mcp_consumer(out["consumer"], out["applied"], out["consumer"])
+    rscore._report_warnings(out["applied"].get("warnings"))
 
 
 # A project made before boxes, or its analysis workers, could reach the

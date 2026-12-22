@@ -2048,7 +2048,7 @@ def _folder_mounts(folders: list[str]) -> tuple[list[str], list[str], list[dict]
 
 
 # Mailbox warning reasons → the in-supervisor stderr wording (the host renders
-# its own table from the structured reason; this one never reaches a browser).
+# its own table from the structured reason, where a command prints it).
 _MAILBOX_REASON_TEXT = {
     "missing": "the reserved shared/ folder in its workspace could not be created",
     "link": "shared/ inside its workspace is a link now",
@@ -2073,8 +2073,9 @@ _BROWSER_REASON_TEXT = {
 
 
 def _warning_text(name: str, w: dict) -> str:
-    """Human line for one warning (the in-box CLI's stderr only; the host
-    builds its own wording from the structured form)."""
+    """Human line for one warning, on stderr. The host builds its own wording
+    from the structured form, except for `start`, which prints none: a project's
+    start shows these lines in the browser."""
     if w.get("kind") == "browser":
         why = _BROWSER_REASON_TEXT.get(w.get("reason"), "it cannot run trusted")
         return (f"warning: box {name!r} starts with a restricted browser ({why})")

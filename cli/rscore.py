@@ -6810,8 +6810,9 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         if import_plan is not None:
             import_error = _import_wait_for_service(import_plan, project, container_name)
         elif not _wait_for_service_ready(container_name, TRACK_PORT):
-            print(f"warning: tracking service not listening on :{TRACK_PORT} after "
-                  f"{EDITOR_READY_TIMEOUT_S}s; it should come up shortly")
+            _report_warnings([f"tracking service not listening on :{TRACK_PORT} after "
+                              f"{EDITOR_READY_TIMEOUT_S}s; it should come up shortly"],
+                             progress)
     # How the import ended, read last: a failed import (or a status that
     # cannot be read) is the create's end-of-operation error (returned, so
     # the project's details still are).
@@ -16677,8 +16678,9 @@ def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name
             continue
         r = run(["docker", "exec", container, "rs-sandbox", "start", name],
                 capture_output=True)
-        if r.stderr.strip():
-            print(r.stderr.strip(), file=sys.stderr)
+        # The tool's own lines, without the prefixes it prints them with.
+        _report_warnings([re.sub(r"^(rs-sandbox: )?((warning|error): )?", "", line)
+                          for line in r.stderr.splitlines() if line.strip()], progress)
         if r.returncode != 0:
             _report_warnings([f"box {_shown_box(name)} runs, but its ports and its MCP "
                               "and Gitea wiring could not all be brought back"], progress)
@@ -17372,8 +17374,9 @@ def _recreate_supervisor(
                                                  "it could not be stopped and still "
                                                  "runs its old setup")))
             else:
-                print(f"warning: failed to restart sandbox box {name!r}: "
-                      f"{(r.stderr or r.stdout).strip()}", file=sys.stderr)
+                _report_warnings([f"box {_shown_box(name)} could not be started again; "
+                                  "Update the project to try again. The box tool said: "
+                                  f"{(r.stderr or r.stdout).strip()}"], progress)
             continue
         _report_box_restart_warnings(name, r.stdout, progress)
         found += _box_old_items(project, name,
@@ -19017,8 +19020,8 @@ def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
     tools_ok = tools and _rs_commands_ok(container, "skip", "rs-fetch staging")
     src = Path(__file__).resolve().parent / "rs_fetch.py"
     if tools_ok and not src.is_file():
-        print(f"warning: rs_fetch.py not found at {src}; fetch tool not "
-              f"staged into {container}", file=sys.stderr)
+        _report_warnings([f"the fetch tool was not staged into {container}: RS's own "
+                          "copy of it (rs_fetch.py) is missing on this host"], progress)
         return
     if tools_ok:
         install = f"mkdir -p {RS_LIB_DIR} && cat > {RS_FETCH_BIN} && chmod 755 {RS_FETCH_BIN}"
@@ -19028,15 +19031,15 @@ def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
         _, err = proc.communicate(input=src.read_bytes())
     if tools_ok and proc.returncode != 0:
         detail = (err.decode(errors="replace") if err else "").strip()
-        print(f"warning: staging rs-fetch into {container} failed: "
-              f"{detail or 'cat returned non-zero'}", file=sys.stderr)
+        _report_warnings([f"staging rs-fetch into {container} failed: "
+                          f"{detail or 'cat returned non-zero'}"], progress)
     r = run(["docker", "exec", "-i", "-u", "research", container, "sh", "-c",
              'umask 077 && mkdir -p "$HOME/.dev-tokens" && '
              'cat > "$HOME/.dev-tokens/operator.token"'],
             input=tok + "\n", capture_output=True)
     if r.returncode != 0:
-        print(f"warning: operator-token staging into {container} failed: "
-              f"{(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        _report_warnings([f"operator-token staging into {container} failed: "
+                          f"{(r.stderr or r.stdout).strip()}"], progress)
     # rs-sync and its issue-reading token ride the same surface. `ensure=False`
     # is for a caller that already checked the token once for many projects
     # (the wiring pass), so a failing mint is not retried per project.
@@ -26666,9 +26669,15 @@ def mcp_server_list(deadline: float | None = None) -> dict:
                          "reason": _mcp_run_leftover_reason(found[name])})
         rows.sort(key=lambda r: r["name"])
     rows = _mcp_servers_with_wiring(rows)
+    try:
+        gateway = mcp_gateway_state(deadline)
+    except ValidationError:
+        # The host's Docker did not answer. The list is still the answer, also
+        # to a change of it that is already saved.
+        gateway = "unknown"
     return {
         "servers": rows,
-        "gateway": mcp_gateway_state(deadline),
+        "gateway": gateway,
         "list": state,
         "error": error,
         "probe_timeout_s": MCP_PROBE_TIMEOUT_S,
@@ -26953,9 +26962,10 @@ def _mcp_restage_unwired(projects: "set[str]", deadline: float | None) -> None:
                              container], deadline)
             if r.returncode != 0 or r.stdout.strip() != "true":
                 continue
-            _mcp_restage_helpers(project, container, deadline)
+            _report_warnings([f"project {project}: {line}" for line in
+                              _mcp_restage_helpers(project, container, deadline)])
         except (ValidationError, OSError, subprocess.TimeoutExpired) as e:
-            _report_warnings([f"project {project}: {_HARNESS_WARNING} ({e})"])
+            _report_warnings([f"project {project}: {MCP_RESTAGE_WARNING} ({e})"])
 
 
 def mcp_server_list_reset(*, blocking: bool = True,
@@ -28822,7 +28832,9 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
     the project is stopped. When that set changed in a running project, its
     wrangler is started again with it; when that cannot be done now (a call in
     flight, a failure, out of time), the result also carries
-    {"wrangler": "next start"}: it follows at its next start."""
+    {"wrangler": "next start"}: it follows at its next start. What had to
+    follow an agent's or a box's change and did not is in the result's
+    "warnings", one line each."""
     container = container_name_for(req.project)
     r = _mcp_docker(["docker", "container", "inspect", "-f",
                      "{{.State.Running}} {{json .Config.Labels}}", container], deadline)
@@ -28932,13 +28944,27 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
             applied = {"state": "applying"}     # the tool finishes on its own
         except (OSError, ValueError, RecursionError):
             pass
+    warnings: list[str] = []
     if running and req.box is None:
-        _mcp_restage_helpers(req.project, container, deadline)
+        warnings = _mcp_restage_helpers(req.project, container, deadline)
     elif running and rules_changed:
-        _mcp_restage_box_harness(req.project, container, req.box, deadline)
+        warnings = _mcp_restage_box_harness(req.project, container, req.box, deadline)
+    if warnings:
+        applied["warnings"] = warnings
     return {"wiring": mcp_wiring(req.project), "consumer": key, "applied": applied}
 
 
+# What did not follow a wiring that is saved and applied: the files the kit's
+# installer writes for the project's agents (_mcp_restage_helpers), or for a
+# box's (_mcp_restage_box_harness). A start of the project runs it again.
+MCP_RESTAGE_WARNING = (
+    "the choice of MCP servers is saved, but the agent's rules on the search service and "
+    "Aldine, and its helper roles, could not be brought in line with it; Stop the project "
+    "and Start it again")
+MCP_RESTAGE_BOX_WARNING = (
+    "the choice of MCP servers of box {box} is saved, but its agent's rules on the search "
+    "service and Aldine could not be brought in line with it; Stop the project and Start it "
+    "again")
 # What a workers' wiring result says when the project's wrangler could not be
 # started again with the new set: it follows at its next start.
 MCP_WRANGLER_KEY = "wrangler"
@@ -29016,15 +29042,18 @@ def _gate_project_mcps(servers: "Sequence[str]") -> None:
 
 def _wire_new_project(project: str, servers: "Sequence[str]") -> "list[str]":
     """Connect a project that was just created to its MCP servers. Returns a
-    line naming the ones its agent did not get; never raises: the project
-    exists, and Services → MCP can set its servers."""
+    line naming the ones its agent did not get, and what else did not follow
+    the wiring; never raises: the project exists, and Services → MCP can set
+    its servers."""
     missing, why = list(servers), "its agent did not take them"
+    lines: list[str] = []
     try:
         # The list's lock is waited for and there is no deadline: a create is a
         # long job of its own, never on the broker's inline thread, and a "busy"
         # or a cut-off would cost the project its servers.
         applied = mcp_wire(McpWireRequest.from_kwargs(
             project=project, servers=list(servers)))["applied"]
+        lines = applied.get("warnings") or []
         agents = applied.get("agents") or {}
         missing = [n for n in servers if not agents
                    or any(a.get(n) not in ("added", "kept") for a in agents.values())]
@@ -29034,13 +29063,14 @@ def _wire_new_project(project: str, servers: "Sequence[str]") -> "list[str]":
         print(f"warning: wiring project {project}: {type(e).__name__}: {e}", file=sys.stderr)
         why = "an unexpected error on the host"
     if not missing:
-        return []
+        return lines
     return [f"the project was created, but its agent is not connected to the MCP server(s) "
             f"{', '.join(missing)}: {why}. Switch them on for this project "
-            f"under Services → MCP"]
+            f"under Services → MCP", *lines]
 
 
-def _mcp_restage_helpers(project: str, container: str, deadline: float | None) -> None:
+def _mcp_restage_helpers(project: str, container: str,
+                         deadline: float | None) -> "list[str]":
     """The project's own agents' servers changed: in a project the kit's
     installer runs in (Docker-in-Docker, not research), run it again so that
     the search rule follows the wiring of the search service (wired to
@@ -29049,26 +29079,25 @@ def _mcp_restage_helpers(project: str, container: str, deadline: float | None) -
     helper roles, pi's analyst names the servers it has now (Claude's inherits
     them). In a project that blocks its agents' own web, the block stays and its texts and tools name the
     search servers wired now. Nothing for any other project.
-    Its warnings are printed, never raised: the wiring is already applied."""
+    Returns its warnings, never raised: the wiring is already applied."""
     labels = _container_layout_labels(container)
     if labels is None:
-        _report_warnings([_HARNESS_WARNING])
-        return
+        return [MCP_RESTAGE_WARNING]
     if labels[0] == Substrate.DOCKER.value or labels[1] in ("", PROJECT_TYPE_RESEARCH):
-        return
+        return []
     workspace_path = workspace_path_for(project, load_config())
     local = _read_dind_agent_sets(workspace_path)[1]
     if not local:
-        return
+        return []
     left = None if deadline is None else deadline - time.monotonic()
     if left is not None and left <= 0:
-        _report_warnings([_HARNESS_WARNING])
-        return
-    _report_warnings(_run_harness_installer(container, local, workspace_path, timeout=left))
+        return [MCP_RESTAGE_WARNING]
+    return [MCP_RESTAGE_WARNING if line == _HARNESS_WARNING else line for line in
+            _run_harness_installer(container, local, workspace_path, timeout=left)]
 
 
 def _mcp_restage_box_harness(project: str, container: str, box: str,
-                             deadline: float | None) -> None:
+                             deadline: float | None) -> "list[str]":
     """One box's RS search servers or Aldine changed and the project's sync
     tool rewrote its agents' server lists in place: run the kit's installer in
     that box again, as the host's box refresh does (_box_harness_cmd), so that its
@@ -29076,11 +29105,11 @@ def _mcp_restage_box_harness(project: str, container: str, box: str,
     running (or does not exist) is left alone: it computes its rules at its
     next start from the staged wiring. A running box still booting gets the
     rules its own start computed; it is told so. Nothing where the box carries
-    no agent or the project has no installer. Its warnings are printed, never
+    no agent or the project has no installer. Returns its warnings, never
     raised: the wiring is already applied."""
     staged = _read_dind_agent_sets(workspace_path_for(project, load_config()))[0]
     if not staged:
-        return
+        return []
     box_c = extension.container_name(box)
     try:
         left = None if deadline is None else deadline - time.monotonic()
@@ -29089,26 +29118,25 @@ def _mcp_restage_box_harness(project: str, container: str, box: str,
         state = run(["docker", "exec", container, "docker", "container", "inspect", "-f",
                      "{{.State.Running}}", box_c], capture_output=True, timeout=left)
         if state.returncode != 0 or (state.stdout or "").strip() != "true":
-            return
+            return []
         left = None if deadline is None else deadline - time.monotonic()
         if left is not None and left <= 0:
             raise subprocess.TimeoutExpired("installer", 0)
         booted = run(["docker", "exec", container, "docker", "exec", box_c, "test", "-e",
                       f"{_BOX_HOME}/.rs-role"], capture_output=True, timeout=left)
         if booted.returncode != 0:
-            _report_warnings([f"box {box} is still starting: its agent's rules on the "
-                              "search service and Aldine follow this wiring at the box's "
-                              "next start"])
-            return
+            return [f"box {box} is still starting: its agent's rules on the "
+                    "search service and Aldine follow this wiring at the box's "
+                    "next start"]
         left = None if deadline is None else deadline - time.monotonic()
         if left is not None and left <= 0:
             raise subprocess.TimeoutExpired("installer", 0)
         h = run(_box_harness_cmd(container, box_c, staged), capture_output=True, timeout=left)
     except subprocess.TimeoutExpired:
-        _report_warnings([f"box {box}: the working-mode files could not all be installed"])
-        return
+        return [MCP_RESTAGE_BOX_WARNING.format(box=box)]
     if h.returncode != 0 or HARNESS_FAILED_SENTINEL in (h.stdout or ""):
-        _report_warnings([f"box {box}: the working-mode files could not all be installed"])
+        return [MCP_RESTAGE_BOX_WARNING.format(box=box)]
+    return []
 
 
 def mcp_grants_reset(*, blocking: bool = True, deadline: float | None = None) -> dict:
@@ -34184,7 +34212,7 @@ def _wire_new_box(project: str, box: str, servers: "Sequence[str]") -> "list[str
         why = str(e) if isinstance(e, ValidationError) else "an unexpected error on the host"
         return [f"box {box} did not get its MCP servers ({names}): {why}. Set them for "
                 f"this box in Services → MCP"]
-    lines = []
+    lines = list(applied.get("warnings") or [])
     agents = applied.get("agents") or {}
     if applied["state"] in ("pending", "applying"):
         lines.append(f"box {box}: its MCP servers ({names}) are still being applied. If its "
@@ -34789,9 +34817,9 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
             f"that succeeds).")
     boot_timed_out = boot == "timeout"
     if boot_timed_out:
-        print(f"warning: box {info['name']!r} still starting after "
-              f"{BOX_BOOT_TIMEOUT_S}s — it may still be cloning or installing; "
-              f"check the box's tab before starting the agent")
+        _report_warnings([f"box {info['name']!r} still starting after "
+                          f"{BOX_BOOT_TIMEOUT_S}s — it may still be cloning or installing; "
+                          f"check the box's tab before starting the agent"], progress)
     # Editor readiness gate (create()'s editor-gate shape): the box's stub only
     # listens ~15-30s after `docker run` (in-box extension installs first), and
     # the webui re-fetches the tab set the moment this op completes — without
@@ -34801,8 +34829,9 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     if req.editor:
         progress.step("editor", "waiting for the box editor")
         if not _wait_for_box_editor_ready(container, info["container"]):
-            print(f"warning: box editor not listening on :{CODE_SERVER_STUB_PORT} "
-                  f"after {EDITOR_READY_TIMEOUT_S}s; it should come up shortly")
+            _report_warnings([f"box editor not listening on :{CODE_SERVER_STUB_PORT} "
+                              f"after {EDITOR_READY_TIMEOUT_S}s; it should come up shortly"],
+                             progress)
     # Preset setup hold (the editor-gate class): op-done must mean the box is
     # USABLE — the setup installs the preset's software and the .mcp.json merge
     # runs after it, so returning early invites starting the agent into a box
@@ -34821,10 +34850,11 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
             # slow install, or a FAILING setup (non-zero exit → the box restarts
             # under --restart and retries forever; the sentinel never appears).
             # "Wait for it to settle" alone would misdirect the crash-loop case.
-            print(f"warning: preset setup not finished after "
-                  f"{BOX_SETUP_READY_TIMEOUT_S}s — it may still be installing, "
-                  f"or it may be failing (a failed setup restarts the box and "
-                  f"retries); check the box's tab before starting the agent")
+            _report_warnings([f"preset setup not finished after "
+                              f"{BOX_SETUP_READY_TIMEOUT_S}s — it may still be installing, "
+                              f"or it may be failing (a failed setup restarts the box and "
+                              f"retries); check the box's tab before starting the agent"],
+                             progress)
     # A box keeping history: its notes came from a clone, so its folder is
     # checked for RS's old files once the setup made it (its record's flag set
     # then); one found fails the add at its end, after the history outcome is

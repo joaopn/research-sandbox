@@ -4651,7 +4651,8 @@ const MCP_APPLY_STATE_TEXT = {
 // is well). The workers' servers are never applied in the project, only staged
 // for it: the supervisor gives each worker its share when it spawns it. The
 // project's wrangler service is started again with them; `wrangler` says when
-// it could not be, and follows at its next start.
+// it could not be, and follows at its next start. A save's answer also carries
+// `warnings`: the host's own lines on what did not follow the change.
 function mcpAppliedLines(applied, workers) {
     if (workers) {
         const lines = applied && applied.state === "staged" ? []
@@ -4663,8 +4664,9 @@ function mcpAppliedLines(applied, workers) {
         return lines;
     }
     if (!applied) return ["Not applied yet."];
+    const warnings = applied.warnings || [];
     if (applied.state !== "applied") {
-        return [MCP_APPLY_STATE_TEXT[applied.state] || "Not applied yet."];
+        return [MCP_APPLY_STATE_TEXT[applied.state] || "Not applied yet.", ...warnings];
     }
     const lines = [];
     const agents = applied.agents || {};
@@ -4674,7 +4676,7 @@ function mcpAppliedLines(applied, workers) {
             if (text) lines.push(agent + " / " + name + ": " + text);
         }
     }
-    return lines;
+    return lines.concat(warnings);
 }
 
 // Whether a consumer's last apply is older than its servers: an apply reports
