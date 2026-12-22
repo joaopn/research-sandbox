@@ -1,4 +1,6 @@
-# rs-search-agent — one search, inside the search service's inner Docker.
+# rs-search-agent — one search, inside the search service's inner Docker; also
+# one security review there (agent/review.sh), whose container gets none of the
+# below but the agent and its launcher.
 #
 # The agent, Claude Code or pi, is NOT baked: the service mounts the host's
 # download of the one the search runs on (~/.research-sandbox/agent-dist/claude

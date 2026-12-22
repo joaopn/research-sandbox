@@ -26,7 +26,8 @@
 # an env file too), written into pi's own folder and taken out of the
 # environment before pi starts, so that no tool server inherits it. With
 # RS_SEARCH_SIGN_IN_TEST set (the service's Test: a prompt), pi makes that one
-# call, without tools, and no search runs.
+# call, without tools, and no search runs. With RS_SEARCH_JOB=review the job is
+# a security review: once pi is signed in, review.sh runs it.
 set -eu
 
 AGENT_DIR=/opt/rs-search-agent
@@ -80,6 +81,10 @@ with os.fdopen(fd, "w") as f:
         echo "rs-search-agent: the agent is not one RS names" >&2
         exit 3 ;;
 esac
+
+if [ "${RS_SEARCH_JOB:-}" = review ]; then
+    exec /bin/sh "$AGENT_DIR/review.sh"
+fi
 
 : "${RS_SEARCH_QUESTION:?}"
 : "${RS_SEARCH_MCP_CONFIG:?}"

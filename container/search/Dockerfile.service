@@ -8,8 +8,13 @@ FROM rs-sandbox-dind:latest
 
 USER root
 RUN mkdir -p /opt/rs-search
-COPY container/search/service.py container/search/boot.sh /opt/rs-search/
-RUN chmod 755 /opt/rs-search/service.py /opt/rs-search/boot.sh
+# review-managed-settings.json: what a security review's Claude Code may not do,
+# mounted into its container (service.py REVIEW_MANAGED_SETTINGS), whose user
+# reads it.
+COPY container/search/service.py container/search/boot.sh \
+     container/search/review-managed-settings.json /opt/rs-search/
+RUN chmod 755 /opt/rs-search/service.py /opt/rs-search/boot.sh \
+    && chmod 644 /opt/rs-search/review-managed-settings.json
 USER research
 
 EXPOSE 8080
