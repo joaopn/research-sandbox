@@ -2071,11 +2071,6 @@ _SEARCH_VPN_ORDER_FIELDS = ("names",)
 # and nowhere else; no reply carries it); its removal names the provider.
 _SEARCH_KEY_FIELDS = ("provider", "key")
 _SEARCH_KEY_CLEAR_FIELDS = ("provider",)
-# The API key searches on pi use for one model provider (Search → Settings →
-# Sign-in): the provider's name and the key, a secret like the token; its
-# removal names the provider.
-_SEARCH_PI_KEY_FIELDS = ("provider", "key")
-_SEARCH_PI_KEY_CLEAR_FIELDS = ("provider",)
 # The Agent KB (Search → Agent KB): a suggestion is approved or rejected by its
 # id, an approval may carry the operator's edit (exactly these four fields of
 # it are relayed); an approved rule is edited or removed by its id; a site's
@@ -2097,9 +2092,9 @@ async def _search_body(request: web.Request) -> dict:
 
 async def broker_search_status_handler(request: web.Request) -> web.Response:
     """GET /broker/search — on/off, the container's state, the gateway entry,
-    whether a Claude sign-in is stored (never its value), each provider with
-    whether its API key is stored (never the key), the model providers with a
-    stored API key for pi (their names), the searches by state."""
+    whether there is a Claude account, each provider with whether its API key is
+    stored (never the key), the model providers pi has an account for, the
+    searches by state."""
     status, body = await _relay(request, "search_status")
     return web.json_response(body, status=status)
 
@@ -2129,17 +2124,6 @@ async def broker_search_settings_set_handler(request: web.Request) -> web.Respon
     return web.json_response(reply, status=status)
 
 
-async def broker_search_token_handler(request: web.Request) -> web.Response:
-    """POST /broker/search/token {token} — store the service's long-lived
-    Claude sign-in. The answer says only that one is stored."""
-    if not origin_ok(request):
-        return web.Response(status=403, text="origin rejected")
-    body = await _search_body(request)
-    args = {"token": body["token"]} if "token" in body else {}
-    status, reply = await _relay(request, "search_token_set", args)
-    return web.json_response(reply, status=status)
-
-
 async def broker_search_vpn_handler(request: web.Request) -> web.Response:
     """GET /broker/search/vpn — the VPN exits in list order, each with its name,
     endpoint, address and DNS and its tunnel's state (never a key)."""
@@ -2163,8 +2147,8 @@ async def broker_search_vpn_set_handler(request: web.Request) -> web.Response:
 
 
 def _search_plain_post(verb: str):
-    """A POST that carries no field (token-clear, off, clear, test, the
-    conversations' clear, the Agent KB's clear)."""
+    """A POST that carries no field (off, clear, the conversations' clear, the
+    Agent KB's clear, deleting the accounts' earlier files)."""
     async def handler(request: web.Request) -> web.Response:
         if not origin_ok(request):
             return web.Response(status=403, text="origin rejected")
@@ -2174,13 +2158,12 @@ def _search_plain_post(verb: str):
 
 
 def _search_fields_post(verb: str, fields: tuple[str, ...]):
-    """A POST whose fields are hand-picked (a provider API key, or pi's key for
-    a model provider, {provider, key} — a secret, relayed and never logged —
-    and its removal {provider},
-    a VPN exit's removal {name}, the exits' order {names}, the Agent KB's
-    reject, rule-edit, rule-remove and forget; the security review's reviewer
-    and its keys). An absent field is sent as absent, so the broker
-    refuses it cleanly."""
+    """A POST whose fields are hand-picked (a provider API key {provider, key} —
+    a secret, relayed and never logged — and its removal {provider}, a VPN
+    exit's removal {name}, the exits' order {names}, the Agent KB's reject,
+    rule-edit, rule-remove and forget; the security review's reviewer; the
+    accounts, whose credential is a secret too). An absent field is sent as
+    absent, so the broker refuses it cleanly."""
     async def handler(request: web.Request) -> web.Response:
         if not origin_ok(request):
             return web.Response(status=403, text="origin rejected")
@@ -3354,19 +3337,32 @@ async def broker_dev_reviews_handler(request: web.Request) -> web.Response:
     return web.json_response(reply, status=status)
 
 
-# The security review's reviewer (Security review, at the top): the choice, and
-# pi's API key for one provider, a secret like the search service's keys
-# (relayed to the broker and nowhere else; no reply carries it). The links of
-# the REVIEWER_*_WEBUI_FIELDS lockstep.
+# The security review's reviewer (Security review, at the top): the choice. In
+# lockstep with REVIEWER_SET_WEBUI_FIELDS.
 _REVIEWER_FIELDS = ("agent", "model", "thinking")
-_REVIEWER_KEY_FIELDS = ("provider", "key")
-_REVIEWER_KEY_CLEAR_FIELDS = ("provider",)
+
+# The accounts the search service and the security review sign in with
+# (Services → Accounts). The credential is a secret: relayed to the broker and
+# nowhere else; no reply carries it. The links of the ACCOUNT_*_WEBUI_FIELDS
+# lockstep.
+_ACCOUNT_SET_FIELDS = ("harness", "provider", "credential")
+_ACCOUNT_AT_ONCE_FIELDS = ("id", "at_once")
+_ACCOUNT_REMOVE_FIELDS = ("id",)
+_ACCOUNT_TEST_FIELDS = ("id", "model")
+
+
+async def broker_accounts_handler(request: web.Request) -> web.Response:
+    """GET /broker/accounts — the accounts (never a credential), each with its
+    label, number at once and state, and the earlier credential files still on
+    the host."""
+    status, body = await _relay(request, "account_list")
+    return web.json_response(body, status=status)
 
 
 async def broker_dev_reviewer_handler(request: web.Request) -> web.Response:
     """GET /broker/dev/reviewer — which agent reviews, pi's model and thinking
-    level, the providers a key is stored for (never a key), what each agent has
-    and lacks, and what is wrong with a damaged file."""
+    level, the providers pi has an account for, what each agent has and lacks,
+    and what is wrong with a damaged choice or account."""
     status, body = await _relay(request, "reviewer_settings")
     return web.json_response(body, status=status)
 
@@ -7267,20 +7263,24 @@ def main() -> None:
     app.router.add_post("/broker/research/session", broker_research_session_handler)
     app.router.add_post("/broker/research/reader", broker_research_reader_handler)
     app.router.add_get("/broker/offline/{project}", broker_offline_handler)
+    app.router.add_get("/broker/accounts", broker_accounts_handler)
+    app.router.add_post("/broker/accounts/set",
+                        _search_fields_post("account_set", _ACCOUNT_SET_FIELDS))
+    app.router.add_post("/broker/accounts/at-once",
+                        _search_fields_post("account_at_once", _ACCOUNT_AT_ONCE_FIELDS))
+    app.router.add_post("/broker/accounts/remove",
+                        _search_fields_post("account_remove", _ACCOUNT_REMOVE_FIELDS))
+    app.router.add_post("/broker/accounts/test",
+                        _search_fields_post("account_test", _ACCOUNT_TEST_FIELDS))
+    app.router.add_post("/broker/accounts/earlier-delete",
+                        _search_plain_post("account_earlier_delete"))
     app.router.add_get("/broker/search", broker_search_status_handler)
     app.router.add_get("/broker/search/settings", broker_search_settings_handler)
     app.router.add_post("/broker/search/settings", broker_search_settings_set_handler)
-    app.router.add_post("/broker/search/token", broker_search_token_handler)
-    app.router.add_post("/broker/search/token-clear", _search_plain_post("search_token_clear"))
     app.router.add_post("/broker/search/key",
                         _search_fields_post("search_key_set", _SEARCH_KEY_FIELDS))
     app.router.add_post("/broker/search/key-clear",
                         _search_fields_post("search_key_clear", _SEARCH_KEY_CLEAR_FIELDS))
-    app.router.add_post("/broker/search/pi-key",
-                        _search_fields_post("search_pi_key_set", _SEARCH_PI_KEY_FIELDS))
-    app.router.add_post("/broker/search/pi-key-clear",
-                        _search_fields_post("search_pi_key_clear",
-                                            _SEARCH_PI_KEY_CLEAR_FIELDS))
     app.router.add_get("/broker/search/vpn", broker_search_vpn_handler)
     app.router.add_post("/broker/search/vpn", broker_search_vpn_set_handler)
     app.router.add_post("/broker/search/vpn-clear",
@@ -7294,7 +7294,6 @@ def main() -> None:
     app.router.add_get("/broker/search/view", broker_search_view_handler)
     app.router.add_get("/broker/search/report", broker_search_report_handler)
     app.router.add_post("/broker/search/stop", broker_search_stop_handler)
-    app.router.add_post("/broker/search/test", _search_plain_post("search_test"))
     app.router.add_post("/broker/search/ask", broker_search_ask_handler)
     app.router.add_get("/broker/search/conversations", broker_search_conversations_handler)
     app.router.add_get("/broker/search/conversation", broker_search_conversation_handler)
@@ -7379,10 +7378,6 @@ def main() -> None:
     app.router.add_get("/broker/dev/reviewer", broker_dev_reviewer_handler)
     app.router.add_post("/broker/dev/reviewer",
                         _search_fields_post("reviewer_set", _REVIEWER_FIELDS))
-    app.router.add_post("/broker/dev/reviewer/key",
-                        _search_fields_post("reviewer_key_set", _REVIEWER_KEY_FIELDS))
-    app.router.add_post("/broker/dev/reviewer/key-clear",
-                        _search_fields_post("reviewer_key_clear", _REVIEWER_KEY_CLEAR_FIELDS))
     app.router.add_post("/broker/dev/sync", broker_dev_sync_handler)
     app.router.add_post("/broker/dev/active-fork", broker_dev_active_fork_handler)
     app.router.add_post("/broker/dev/fetch-enabled",

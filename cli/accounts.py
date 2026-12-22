@@ -1,0 +1,358 @@
+"""accounts — the operator's accounts for the agents RS runs in its services.
+
+Stdlib only; of RS it imports only `search` (for the numbers of runs at once and
+the atomic write). RS runs throwaway agents for two services, the security
+review and the search service. Each signs in with an account the operator enters
+once, under Services → Accounts, and both services use the same ones.
+
+An account is a harness (Claude Code or pi), a provider and a kind of sign-in.
+Those three are its identity: there is one account of each, so one Claude
+account and one API account per provider of pi's.
+
+Host state lives under ``~/.research-sandbox/accounts/`` (0700, never mounted
+into a container): the list, which holds no credential, and one file per
+account with its credential (0600), named by the account's id.
+
+Refusal texts reach the browser verbatim: they name an account or a page, never
+a credential, a host path outside RS's own folder or a host command.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any, Iterator
+
+import search
+
+STATE_ROOT = Path.home() / ".research-sandbox"
+STATE_DIR = STATE_ROOT / "accounts"
+LIST_PATH = STATE_DIR / "accounts.json"
+# Serializes the writers between the broker and the host command.
+LOCK_PATH = STATE_DIR / "accounts.lock"
+CREDENTIAL_SUFFIX = ".credential"
+LIST_VERSION = 1
+
+HARNESSES = ("claude", "pi")
+CLAUDE_PROVIDER = "anthropic"
+# Each kind of sign-in, as a label shows it. Nothing makes a `login` account:
+# the name is reserved for a sign-in with a subscription in pi.
+KINDS = {"oauth": "OAUTH", "api": "API", "login": "LOGIN"}
+# The kind an account of each harness is stored as.
+KIND_OF = {"claude": "oauth", "pi": "api"}
+# ready: usable as far as RS knows. refused: the provider did not accept the
+# credential. limit: the provider's limit is reached; the account's `limit` is
+# then {"text": the provider's words, "until": when it ends (seconds since the
+# epoch), or None when that is not known}. sign_in_again: a `login` account's
+# sign-in ended; no other kind has this state.
+STATES = ("ready", "refused", "limit", "sign_in_again")
+
+# The part of a pi model before its first `/`.
+_PROVIDER_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
+# A setup-token is one line of letters, digits, `-` and `_` (sk-ant-oat01-…).
+# The charset is what an env file and the services carry literally; nothing
+# else about the token is checked here (Test signs in with it).
+_TOKEN_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+# pi runs a stored key that starts with `!` as a shell command and expands
+# `$NAME` in one, so a key is held to the characters of a bearer token
+# (RFC 6750), which have neither.
+_KEY_RE = re.compile(r"\A[A-Za-z0-9._~+/=-]+\Z")
+# The name of a credential file, as credential_path makes it.
+CREDENTIAL_NAME = (rf"(?:claude-{CLAUDE_PROVIDER}-oauth|pi-[A-Za-z0-9._-]+-api)"
+                   + re.escape(CREDENTIAL_SUFFIX))
+
+PAGE = "Services → Accounts"
+HARNESS_BAD = f"the harness must be one of {', '.join(HARNESSES)}"
+PROVIDER_BAD = "the provider must be the part of pi's model before the first /"
+CLAUDE_PROVIDER_BAD = f"Claude Code's provider is {CLAUDE_PROVIDER} and no other"
+TOKEN_BAD = ("that is not a token `claude setup-token` prints (one line of "
+             "letters, digits, - and _); nothing was stored")
+KEY_BAD = ("that is not an API key pi can use (one line of letters, digits, ., _, ~, "
+           "+, /, = and -); nothing was stored")
+MISSING = f"there is no account {{label}}; add it under {PAGE}"
+NO_SUCH_ACCOUNT = f"there is no such account under {PAGE}"
+LIST_DAMAGED = ("the list of accounts kept on the host cannot be used ({why}), so none of "
+                f"them is used; adding an account under {PAGE} starts a new list and "
+                "deletes the credentials of the old one, so each of the others has to be "
+                "added again")
+CREDENTIAL_DAMAGED = ("the credential of the account {label} kept on the host {why}, so it "
+                      f"was not used; under {PAGE}, Replace stores it again and Remove "
+                      "takes the account away")
+BUSY = "the accounts are being changed, try again"
+
+# Where the two services kept their own credentials before there were accounts
+# (names below STATE_ROOT). Nothing reads them.
+EARLIER_FILES = ("dev/reviewer/token", "dev/reviewer/pi-keys.json",
+                 "search/claude.env", "search/pi-keys.json")
+
+
+class AccountError(Exception):
+    """A refusal whose text is safe to show in the browser."""
+
+
+class ListDamaged(AccountError):
+    pass
+
+
+# --- what an account is ------------------------------------------------------------
+
+def account_id(harness: str, provider: str, kind: str) -> str:
+    """The account's one id, which is its credential file's name too. No harness
+    and no kind holds a `-`, so no provider's name makes another account's id."""
+    return f"{harness}-{provider}-{kind}"
+
+
+def label(harness: str, provider: str, kind: str | None = None) -> str:
+    """The account's name wherever one is shown (service.py account_label — MIRROR)."""
+    name = "claude code" if harness == "claude" else f"pi/{provider}"
+    return f"{name} ({KINDS[kind or KIND_OF[harness]]})"
+
+
+def identity_problem(harness: Any, provider: Any) -> str | None:
+    if not isinstance(harness, str) or harness not in HARNESSES:
+        return HARNESS_BAD
+    if harness == "claude":
+        return None if provider == CLAUDE_PROVIDER else CLAUDE_PROVIDER_BAD
+    if not isinstance(provider, str) or not _PROVIDER_RE.match(provider):
+        return PROVIDER_BAD
+    return None
+
+
+def credential_problem(kind: str, value: Any) -> str | None:
+    """What is wrong with a credential, or None. Never quotes it."""
+    rule, bad = (_TOKEN_RE, TOKEN_BAD) if kind == "oauth" else (_KEY_RE, KEY_BAD)
+    return None if isinstance(value, str) and rule.match(value) else bad
+
+
+def at_once_problem(value: Any) -> str | None:
+    if search.at_once_problem(value):
+        return ("how many run at once on an account is a whole number from 1 to "
+                f"{search.MAX_AT_ONCE}")
+    return None
+
+
+def _id_of(account: dict) -> str:
+    return account_id(account["harness"], account["provider"], account["kind"])
+
+
+def _label_of(account: dict) -> str:
+    return label(account["harness"], account["provider"], account["kind"])
+
+
+# --- reading ------------------------------------------------------------------------
+
+def _account_ok(a: Any) -> bool:
+    if not (isinstance(a, dict)
+            and set(a) == {"harness", "provider", "kind", "at_once", "state", "limit"}
+            and identity_problem(a["harness"], a["provider"]) is None
+            and a["kind"] == KIND_OF[a["harness"]]
+            and at_once_problem(a["at_once"]) is None and a["state"] in STATES):
+        return False
+    limit = a["limit"]
+    if a["state"] != "limit":
+        return limit is None
+    return (isinstance(limit, dict) and set(limit) == {"text", "until"}
+            and isinstance(limit["text"], str)
+            and (limit["until"] is None or (isinstance(limit["until"], int)
+                                            and not isinstance(limit["until"], bool))))
+
+
+def read(path: Path | None = None) -> list[dict[str, Any]]:
+    """The accounts, without their credentials ([] when there is no list).
+    ListDamaged when the list is there but not one RS wrote."""
+    try:
+        data = json.loads((path or LIST_PATH).read_bytes())
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise ListDamaged(LIST_DAMAGED.format(
+            why=f"it cannot be read: {e.strerror or 'read failed'}")) from None
+    except (ValueError, RecursionError):
+        raise ListDamaged(LIST_DAMAGED.format(why="it is not valid JSON")) from None
+    if not (isinstance(data, dict) and set(data) == {"version", "accounts"}
+            and not isinstance(data["version"], bool) and data["version"] == LIST_VERSION
+            and isinstance(data["accounts"], list) and all(map(_account_ok, data["accounts"]))
+            and len(set(map(_id_of, data["accounts"]))) == len(data["accounts"])):
+        raise ListDamaged(LIST_DAMAGED.format(why="it does not have the expected shape"))
+    return data["accounts"]
+
+
+def credential_path(aid: str) -> Path:
+    return STATE_DIR / (aid + CREDENTIAL_SUFFIX)
+
+
+def read_credential(aid: str, path: Path | None = None) -> str:
+    """The credential of one account. AccountError when its file is missing or
+    not one RS wrote."""
+    head, _, kind = aid.rpartition("-")
+    harness, _, provider = head.partition("-")
+    why = None
+    try:
+        text = (path or credential_path(aid)).read_text()
+    except FileNotFoundError:
+        why = "is missing"
+    except (OSError, ValueError):
+        why = "cannot be read"
+    else:
+        value = text.strip()
+        if text == value + "\n" and credential_problem(kind, value) is None:
+            return value
+        why = "is not one RS wrote"
+    raise AccountError(CREDENTIAL_DAMAGED.format(label=label(harness, provider, kind), why=why))
+
+
+def credential_for(harness: str, provider: str) -> str | None:
+    """The credential a run on this harness and provider signs in with, or None
+    when there is no such account."""
+    aid = account_id(harness, provider, KIND_OF[harness])
+    return read_credential(aid) if any(_id_of(a) == aid for a in read()) else None
+
+
+def claude_token() -> str | None:
+    return credential_for("claude", CLAUDE_PROVIDER)
+
+
+def pi_keys() -> dict[str, str]:
+    """{provider: API key} of every account of pi's."""
+    return {a["provider"]: read_credential(_id_of(a)) for a in read() if a["harness"] == "pi"}
+
+
+def stored_at(harness: str, provider: str) -> str:
+    """When an account's credential was stored (UTC, ISO 8601), "" when unknown."""
+    try:
+        st = credential_path(account_id(harness, provider, KIND_OF[harness])).stat()
+    except OSError:
+        return ""
+    return datetime.datetime.fromtimestamp(
+        st.st_mtime, datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def find(aid: str) -> dict[str, Any]:
+    account = next((a for a in read() if _id_of(a) == aid), None)
+    if account is None:
+        raise AccountError(NO_SUCH_ACCOUNT)
+    return account
+
+
+def public_view() -> list[dict[str, Any]]:
+    """The accounts as a page or a listing shows them: each with its id, its
+    label and what is wrong with its credential ("" when nothing is), never the
+    credential."""
+    rows = []
+    for a in read():
+        try:
+            read_credential(_id_of(a))
+            problem = ""
+        except AccountError as e:
+            problem = str(e)
+        rows.append({"id": _id_of(a), "label": _label_of(a), **a, "problem": problem})
+    return sorted(rows, key=lambda r: r["id"])
+
+
+# --- writing (under the lock) ---------------------------------------------------------
+
+@contextlib.contextmanager
+def _worded(what: str) -> Iterator[None]:
+    try:
+        yield
+    except OSError as e:
+        raise AccountError(f"{what} ({e.strerror or 'file error'})") from None
+
+
+@contextlib.contextmanager
+def lock(blocking: bool = True) -> Iterator[None]:
+    """Serialize the writers. Holders do FILE work only. `blocking=False` is the
+    broker's form: one attempt, then a refusal."""
+    with _worded("the accounts on the host cannot be locked"):
+        STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        with _worded("the accounts on the host cannot be locked"):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            except BlockingIOError:
+                raise AccountError(BUSY) from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def _write(accounts: list[dict]) -> None:
+    """Store the list; none left removes the file."""
+    with _worded("the list of accounts cannot be stored on the host"):
+        if accounts:
+            search._write_atomic(LIST_PATH, json.dumps(
+                {"version": LIST_VERSION, "accounts": accounts}, indent=2, sort_keys=True) + "\n")
+        else:
+            LIST_PATH.unlink(missing_ok=True)
+
+
+def _change(aid: str, **fields: Any) -> None:
+    find(aid)
+    _write([{**a, **fields} if _id_of(a) == aid else a for a in read()])
+
+
+def store(harness: str, provider: str, credential: str) -> str:
+    """Add an account, or replace the credential of the one there is (it keeps
+    its number at once); either way it is `ready`. Over a damaged list a new one
+    starts, as its error says. Returns the account's id. The values are checked
+    first."""
+    kind = KIND_OF[harness]
+    aid = account_id(harness, provider, kind)
+    try:
+        accounts = read()
+    except ListDamaged:
+        accounts = []
+        with _worded("the credentials of the damaged list cannot be deleted"):
+            for path in list(STATE_DIR.iterdir()):
+                if re.fullmatch(CREDENTIAL_NAME, path.name):
+                    path.unlink()
+    old = next((a for a in accounts if _id_of(a) == aid), None)
+    with _worded("the credential cannot be stored on the host"):
+        search._write_atomic(credential_path(aid), credential + "\n")
+    _write([a for a in accounts if a is not old] + [
+        {"harness": harness, "provider": provider, "kind": kind,
+         "at_once": old["at_once"] if old else search.DEFAULT_AT_ONCE,
+         "state": "ready", "limit": None}])
+    return aid
+
+
+def set_at_once(aid: str, at_once: int) -> None:
+    _change(aid, at_once=at_once)
+
+
+def set_state(aid: str, state: str) -> None:
+    """`ready` or `refused`."""
+    _change(aid, state=state, limit=None)
+
+
+def remove(aid: str) -> None:
+    find(aid)
+    with _worded("the credential cannot be removed on the host"):
+        credential_path(aid).unlink(missing_ok=True)
+    _write([a for a in read() if _id_of(a) != aid])
+
+
+# --- the earlier stores ----------------------------------------------------------------
+
+def _earlier_shown(name: str) -> str:
+    return f"~/.research-sandbox/{name}"
+
+
+def earlier_files() -> list[str]:
+    """Those of EARLIER_FILES that are still there, as they are shown."""
+    return [_earlier_shown(n) for n in EARLIER_FILES if os.path.lexists(STATE_ROOT / n)]
+
+
+def delete_earlier_files() -> list[str]:
+    """Delete them, each by its name; the ones that were there."""
+    there = earlier_files()
+    for name in EARLIER_FILES:
+        with _worded(f"{_earlier_shown(name)} cannot be deleted"):
+            (STATE_ROOT / name).unlink(missing_ok=True)
+    return there

@@ -51,6 +51,7 @@ import defaults  # noqa: E402  (host-side default-enablement for worker services
 import role_mcp  # noqa: E402
 import extension  # noqa: E402  (per-project box surface)
 import workflow  # noqa: E402  (workflow manifest schema + store catalog; read-only here)
+import accounts  # noqa: E402  (the harnesses an account can have, for the parser)
 import gitea  # noqa: E402  (STAGE_DEV_GITEA: dev-lane host state paths for the CLI shims)
 import aldine  # noqa: E402  (the shared Aldine editor: container names for the fleet stop)
 import search  # noqa: E402  (the search service: its container name for the fleet stop)
@@ -1771,8 +1772,8 @@ def cmd_search_on(_args: argparse.Namespace) -> None:
 
 def cmd_search_off(_args: argparse.Namespace) -> None:
     _call(rscore.search_off)
-    print("the search service is off (its settings, sign-in and staged images "
-          "are kept for when it is turned on again)")
+    print("the search service is off (its settings and staged images are kept "
+          "for when it is turned on again)")
 
 
 def cmd_search_status(args: argparse.Namespace) -> None:
@@ -1790,7 +1791,7 @@ def cmd_search_status(args: argparse.Namespace) -> None:
               f"SearXNG {'yes' if out['images']['searxng'] else 'no'}   SearXNG: {out['searxng']}")
     if out["searches"] is not None:
         print("  searches: " + ", ".join(f"{k} {v}" for k, v in out["searches"].items()))
-    print(f"  Claude sign-in: {out['credential']}   API keys for pi: "
+    print(f"  Claude account: {out['credential']}   pi's accounts: "
           + ("damaged" if out["pi_keys"] is None else ", ".join(out["pi_keys"]) or "none"))
     print(f"  MCP gateway entry: {out['mcp_entry']}"
           f"   VPN version's entry: {out['vpn_entry']}")
@@ -1808,22 +1809,6 @@ def cmd_search_status(args: argparse.Namespace) -> None:
               + f"   VPN version: {'on' if out['settings']['vpn'] else 'off'}")
     if out["error"]:
         print(f"warning: {out['error']}", file=sys.stderr)
-
-
-def cmd_search_token(_args: argparse.Namespace) -> None:
-    """Store the service's long-lived token (mint it with `claude setup-token`):
-    from stdin (piped) or a hidden prompt — never argv."""
-    import getpass
-    tok = sys.stdin.readline().strip() if not sys.stdin.isatty() \
-        else getpass.getpass("Search service setup-token (input hidden): ").strip()
-    req = _build(rscore.SearchTokenRequest, token=tok)
-    out = _call(rscore.search_token_set, req)
-    print("token stored" + ("" if out.get("delivered") else f" ({out.get('note')})"))
-
-
-def cmd_search_token_clear(_args: argparse.Namespace) -> None:
-    _call(rscore.search_token_clear)
-    print("token removed")
 
 
 def cmd_search_key(args: argparse.Namespace) -> None:
@@ -1883,6 +1868,69 @@ def cmd_search_clear(_args: argparse.Namespace) -> None:
     print(f"cleared {out['cleared']} ended search(es)")
     for p in out["problems"]:
         print(f"warning: {p}", file=sys.stderr)
+
+
+def cmd_accounts_list(args: argparse.Namespace) -> None:
+    out = rscore.account_list()
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return
+    for a in out["accounts"]:
+        print(f"{a['label']}: {a['state']}, {a['at_once']} at once   (id {a['id']})")
+        if a["limit"]:
+            print(f"  limit: {a['limit']['text']}")
+        if a["problem"]:
+            print(f"  warning: {a['problem']}")
+    if not out["accounts"] and not out["error"]:
+        print("(no accounts)")
+    if out["earlier_files"]:
+        print("no longer read, `accounts delete-earlier` deletes them: "
+              + ", ".join(out["earlier_files"]))
+    if out["error"]:
+        sys.stdout.flush()
+        die(out["error"])
+
+
+def cmd_accounts_set(args: argparse.Namespace) -> None:
+    """Add an account or replace its credential: from stdin (piped) or a hidden
+    prompt — never argv."""
+    import getpass
+    what = "Claude token, from `claude setup-token`" if args.harness == "claude" else "API key"
+    credential = sys.stdin.readline().strip() if not sys.stdin.isatty() \
+        else getpass.getpass(f"{what} (input hidden): ").strip()
+    out = _call(rscore.account_set, _build(rscore.AccountSetRequest, harness=args.harness,
+                                           provider=args.provider, credential=credential))
+    print(f"{out['label']} stored" + ("" if out["delivered"] else f" ({out['note']})"))
+
+
+def _account_label(aid: str) -> str:
+    """The label of a stored account, or its id when there is none."""
+    return next((a["label"] for a in rscore.account_list()["accounts"] if a["id"] == aid), aid)
+
+
+def cmd_accounts_at_once(args: argparse.Namespace) -> None:
+    out = _call(rscore.account_at_once, _build(rscore.AccountAtOnceRequest, id=args.id,
+                                               at_once=args.at_once))
+    print(f"{_account_label(args.id)}: {out['at_once']} at once")
+
+
+def cmd_accounts_remove(args: argparse.Namespace) -> None:
+    name = _account_label(args.id)
+    _call(rscore.account_remove, _build(rscore.AccountIdRequest, id=args.id))
+    print(f"{name} removed")
+
+
+def cmd_accounts_test(args: argparse.Namespace) -> None:
+    out = _call(rscore.account_test, _build(rscore.AccountTestRequest, id=args.id,
+                                            model=args.model))
+    print(f"{_account_label(args.id)}: {out['text']}")
+    if not out["ok"]:
+        sys.exit(1)
+
+
+def cmd_accounts_delete_earlier(_args: argparse.Namespace) -> None:
+    out = _call(rscore.account_earlier_delete)
+    print("deleted: " + (", ".join(out["deleted"]) or "none was there"))
 
 
 def cmd_worker_list(args: argparse.Namespace) -> None:
@@ -2704,8 +2752,7 @@ def cmd_services_restore(args: argparse.Namespace) -> None:
         die("aborted; nothing was changed")
     print(f"restored {', '.join(res.services)} from the backup taken {res.created_at}")
     if res.left_out:
-        print(f"left out: {', '.join(res.left_out)}; a server on it that is still "
-              "needed is added again in Services → MCP")
+        print(f"left out: {'; '.join(res.left_out)}")
     if res.safety_backup:
         print(f"what was here before is kept at {res.safety_backup}")
 
@@ -3012,17 +3059,6 @@ def cmd_dev_gitea_rollback(args: argparse.Namespace) -> None:
         die(e.log_msg + (f" ({e.client_detail})" if e.client_detail else ""))
     print(f"Gitea {res.version} is back; {res.left_version} and everything written "
           f"to it since the upgrade are no longer in Gitea.")
-
-
-def cmd_dev_reviewer_token(_args: argparse.Namespace) -> None:
-    """Store the dedicated reviewer account's long-lived setup-token — the
-    one-time setup step for the sandboxed reviewer. Mint the token first with
-    `claude setup-token` in any terminal logged into that account; this reads
-    it from stdin (piped) or a hidden prompt (TTY) — never argv."""
-    import getpass
-    tok = sys.stdin.readline().strip() if not sys.stdin.isatty() \
-        else getpass.getpass("Reviewer setup-token (input hidden): ").strip()
-    _call(rscore.reviewer_token_set, tok)
 
 
 def cmd_dev_review(args: argparse.Namespace) -> None:
@@ -3891,6 +3927,34 @@ def build_parser() -> argparse.ArgumentParser:
     als.add_argument("--json", action="store_true")
     als.set_defaults(func=cmd_aldine_status)
 
+    acc = sub.add_parser("accounts", help="the accounts the security review and the search "
+                                          "service sign their agents in with")
+    acc_sub = acc.add_subparsers(dest="subcommand", required=True)
+    acl = acc_sub.add_parser("list", help="each account with its state, number at once and id")
+    acl.add_argument("--json", action="store_true")
+    acl.set_defaults(func=cmd_accounts_list)
+    acs = acc_sub.add_parser("set", help="add an account or replace its credential (stdin or "
+                                         "hidden prompt, never argv)")
+    acs.add_argument("harness", choices=accounts.HARNESSES)
+    acs.add_argument("provider", nargs="?",
+                     help="for pi: the part of its models before the first /")
+    acs.set_defaults(func=cmd_accounts_set)
+    aco = acc_sub.add_parser("at-once", help="change how many run at once on an account")
+    aco.add_argument("id")
+    aco.add_argument("at_once", type=int)
+    aco.set_defaults(func=cmd_accounts_at_once)
+    acr = acc_sub.add_parser("remove", help="remove an account and its credential")
+    acr.add_argument("id")
+    acr.set_defaults(func=cmd_accounts_remove)
+    act = acc_sub.add_parser("test", help="sign in with an account (one minimal call, made by "
+                                          "the search service)")
+    act.add_argument("id")
+    act.add_argument("--model", help="for pi: the model to call, written provider/model")
+    act.set_defaults(func=cmd_accounts_test)
+    acc_sub.add_parser("delete-earlier", help="delete the token and key files the two services "
+                                              "kept before there were accounts"
+                       ).set_defaults(func=cmd_accounts_delete_earlier)
+
     srch = sub.add_parser("search", help="the search service (one for the whole "
                                          "installation, offered to agents as the MCP "
                                          "gateway server `search`)")
@@ -3898,16 +3962,11 @@ def build_parser() -> argparse.ArgumentParser:
     srch_sub.add_parser("on", help="build, start and stage the search service and list "
                                    "it on the MCP gateway").set_defaults(func=cmd_search_on)
     srch_sub.add_parser("off", help="remove the service's container, networks and gateway "
-                                    "entry; settings, sign-in and staged images are kept"
+                                    "entry; settings and staged images are kept"
                         ).set_defaults(func=cmd_search_off)
-    sst = srch_sub.add_parser("status", help="on/off, container, sign-in, images, searches")
+    sst = srch_sub.add_parser("status", help="on/off, container, accounts, images, searches")
     sst.add_argument("--json", action="store_true")
     sst.set_defaults(func=cmd_search_status)
-    srch_sub.add_parser("token", help="store the long-lived token `claude setup-token` "
-                                      "prints (stdin or hidden prompt, never argv)"
-                        ).set_defaults(func=cmd_search_token)
-    srch_sub.add_parser("token-clear", help="remove the stored token"
-                        ).set_defaults(func=cmd_search_token_clear)
     skey = srch_sub.add_parser("key", help="store a provider's API key (stdin or hidden "
                                            "prompt, never argv), used by every search")
     skey.add_argument("provider", choices=search.PROVIDER_IDS)
@@ -4139,12 +4198,6 @@ def build_parser() -> argparse.ArgumentParser:
              "Services → Gitea Go back button")
     dvgr.add_argument("--yes", action="store_true", help="do not ask first")
     dvgr.set_defaults(func=cmd_dev_gitea_rollback)
-    dvrt = dv_sub.add_parser(
-        "reviewer-token",
-        help="store the dedicated reviewer account's long-lived setup-token "
-             "(mint it first with `claude setup-token`; one-time setup, "
-             "stdin or hidden prompt)")
-    dvrt.set_defaults(func=cmd_dev_reviewer_token)
     dvrv = dv_sub.add_parser(
         "review",
         help="review a PR or a single commit in the ephemeral sandboxed "

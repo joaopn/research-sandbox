@@ -91,6 +91,7 @@ import role_mcp  # noqa: E402
 import extension  # noqa: E402
 import workflow  # noqa: E402  (manifest store catalog; from_kwargs resolves --workflow)
 import gitea  # noqa: E402  (STAGE_DEV_GITEA: shared rs-gitea client + dev-lane host state)
+import accounts  # noqa: E402  (the accounts the services' agents sign in with; host store)
 import aldine  # noqa: E402  (the shared Aldine LaTeX editor: names, pins, pure helpers)
 import search  # noqa: E402  (the search service: names, pins, settings, pure helpers)
 import orch_files  # noqa: E402  (no-follow access to <workspace>/.orchestrator; host-only)
@@ -1402,8 +1403,6 @@ def model_default_set(req: "ModelDefaultSetRequest") -> dict:  # type: ignore[na
 # `openrouter/anthropic/claude-fable-5:batch`, Bedrock's `…-v1:0`); an
 # operator-defined pi model with other characters is refused.
 PI_MODEL_RE = re.compile(r"\A[A-Za-z0-9._-]+/[A-Za-z0-9._:~@+/-]+\Z")
-# Its provider, the part before the first "/".
-PI_PROVIDER_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 # pi's `defaultThinkingLevel` values (pi 1.5.0 docs/settings.md). Mirror.
 PI_THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
@@ -28975,6 +28974,9 @@ SEARCH_NO_PI = ("the running search service is from before searches on pi: resta
 SEARCH_NO_STATUS = ("the search service is running but did not answer, so whether it can "
                     "run searches on pi is not known and nothing was saved; try again, or "
                     "restart it (Restart under Services → Search → Settings)")
+SEARCH_NO_ACCOUNT_TEST = ("the running search service is from before accounts, so it cannot "
+                          "test one: restart it first (Restart under Services → Search → "
+                          "Settings)")
 # What the service says of a file it does not take (service.py put, drop — MIRROR).
 _SEARCH_UNKNOWN_FILE = "unknown file"
 _SEARCH_PY = ["/opt/conda/bin/python3", "/opt/rs-search/service.py"]
@@ -29102,10 +29104,9 @@ def _search_settings() -> dict:
 
 @contextlib.contextmanager
 def _search_lock(blocking: bool):
-    """Serialize the writers of the host files (settings, token, provider
-    keys, pi's keys, VPN exits). Holders do
-    FILE work only. On the broker one non-blocking attempt; every OSError of
-    the lock itself is a refusal that names no path."""
+    """Serialize the writers of the host files (settings, provider keys, VPN
+    exits). Holders do FILE work only. On the broker one non-blocking attempt;
+    every OSError of the lock itself is a refusal that names no path."""
     try:
         search.STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(search.LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -29447,6 +29448,15 @@ _SEARCH_DELIVERED_WHAT = {search.SETTINGS_FILE_NAME: "settings",
                           search.VPN_FILE_NAME: "VPN exits"}
 
 
+def _search_credentials() -> tuple[str | None, dict[str, str]]:
+    """What searches sign in with, from the operator's accounts: the Claude
+    token (None without that account) and pi's API keys ({provider: key})."""
+    try:
+        return accounts.claude_token(), accounts.pi_keys()
+    except accounts.AccountError as e:
+        raise search.SearchError(str(e)) from None
+
+
 def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
     """Hand the running service its settings, its token, the provider API
     keys, pi's API keys and the VPN's exits (or take the token, the keys or
@@ -29462,14 +29472,13 @@ def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
     steps = []
     if not only_vpn:
         settings = search.service_settings(current)
-        token = search.read_token_file()
+        token, pi_keys = _search_credentials()
         keys = search.provider_keys_env(search.read_provider_keys())
         steps.append((["put", search.SETTINGS_FILE_NAME], json.dumps(settings) + "\n"))
-        steps.append((["put", search.TOKEN_FILE_NAME], token) if token is not None
-                     else (["drop", search.TOKEN_FILE_NAME], None))
+        steps.append((["put", search.TOKEN_FILE_NAME], search.token_line(token))
+                     if token is not None else (["drop", search.TOKEN_FILE_NAME], None))
         steps.append((["put", search.PROVIDERS_FILE_NAME], keys) if keys is not None
                      else (["drop", search.PROVIDERS_FILE_NAME], None))
-        pi_keys = search.read_pi_keys()
         steps.append((["put", search.PI_KEYS_FILE_NAME], search.pi_keys_record(pi_keys))
                      if pi_keys else (["drop", search.PI_KEYS_FILE_NAME], None))
     steps.append((["put", search.VPN_FILE_NAME],
@@ -29514,9 +29523,8 @@ def _search_up(progress, *, restart: bool = False) -> None:
     left as it is."""
     pins = _search_pins()
     agent = _search_settings()["searcher"]["agent"]     # a damaged settings file refuses first
-    search.read_token_file()            # so does a damaged token file
+    _search_credentials()               # so does a damaged account
     search.read_provider_keys()         # and a damaged provider keys file
-    search.read_pi_keys()               # and a damaged file of pi's keys
     search.read_exits_file()            # and a damaged exits file
     vpn_wanted = _search_vpn_wanted()
     if not dist_present(agent):
@@ -29666,7 +29674,7 @@ def search_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
     """Turn the search service off: its gateway entries, `search-vpn` and
     `search` (each only when it is RS's — which also unwires it everywhere),
     the container (every running search ends with it) and both networks go; the inner Docker's volume (the staged
-    images), the conversations' volume, the settings and the token stay, so
+    images), the conversations' volume and the settings stay, so
     turning it on again finds them. Bounded by `deadline` on the broker; idempotent, so a refusal
     half-way is finished by running it again."""
     try:
@@ -29696,11 +29704,11 @@ def search_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
 def search_status(deadline: float | None = None) -> dict:
     """What the Search page shows: on or off, the container's state and
     whether it runs this installation's version, the gateway entries (`search`
-    as mcp_entry, `search-vpn` as vpn_entry), whether a
-    Claude sign-in is stored (never its value), each provider with whether its
+    as mcp_entry, `search-vpn` as vpn_entry), whether
+    there is a Claude account (`credential`), each provider with whether its
     API key is stored (never the key: search.providers_public), the model
-    providers with a stored API key for pi (`pi_keys`: their names, None when
-    the file is damaged), the settings, the staged images, the searches by
+    providers with an account of pi's (`pi_keys`: their names, None when one
+    is damaged), the settings, the staged images, the searches by
     state. Cheap and bounded: ONE deadline, taken first, shared by
     every docker call. Never raises for a state it can name."""
     deadline = _mcp_deadline() if deadline is None else deadline
@@ -29719,8 +29727,8 @@ def search_status(deadline: float | None = None) -> dict:
     except search.SearchError as e:
         errors.append(str(e))
     try:
-        out["credential"] = "set" if search.read_token_file() is not None else "absent"
-    except search.SearchError as e:
+        out["credential"] = "set" if accounts.claude_token() is not None else "absent"
+    except accounts.AccountError as e:
         out["credential"] = "damaged"
         errors.append(str(e))
     try:
@@ -29729,8 +29737,8 @@ def search_status(deadline: float | None = None) -> dict:
         out["providers"] = search.providers_public(None)
         errors.append(str(e))
     try:
-        out["pi_keys"] = sorted(search.read_pi_keys())
-    except search.SearchError as e:
+        out["pi_keys"] = sorted(accounts.pi_keys())
+    except accounts.AccountError as e:
         out["pi_keys"] = None
         errors.append(str(e))
     try:
@@ -29776,7 +29784,8 @@ def search_status(deadline: float | None = None) -> dict:
                                    and n >= 0 else None)
     except search.SearchError as e:
         errors.append(str(e))
-    out["error"] = "; ".join(errors) or None
+    # A damaged list of accounts is found by both reads of it.
+    out["error"] = "; ".join(dict.fromkeys(errors)) or None
     return out
 
 
@@ -29822,21 +29831,6 @@ def _search_deliver_if_running(deadline: float | None) -> dict:
         return {"delivered": False, "note": SEARCH_NOT_RUNNING}
     _search_deliver(deadline)
     return {"delivered": True}
-
-
-@dataclass(frozen=True)
-class SearchTokenRequest:
-    # The long-lived token `claude setup-token` prints: a secret, so off the
-    # repr, off every result, and never on a command line.
-    token: str = field(repr=False)
-
-    @classmethod
-    def from_kwargs(cls, **kw: Any) -> "SearchTokenRequest":
-        token = kw.get("token")
-        problem = search.token_problem(token)
-        if problem:
-            raise ValidationError(problem)
-        return cls(token=token.strip())
 
 
 @dataclass(frozen=True)
@@ -29898,40 +29892,6 @@ class SearchSettingsRequest:
                    file_kinds={k: kw["file_kinds"][k] for k in search.FILE_KINDS})
 
 
-def search_token_set(req: SearchTokenRequest, *, blocking: bool = True,
-                     deadline: float | None = None) -> dict:
-    """Store the service's long-lived Claude token (0600) and hand it to a
-    running service. The answer never carries the token."""
-    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
-    try:
-        with _search_lock(blocking):
-            try:
-                search.write_token(req.token)
-            except OSError as e:
-                raise search.SearchError("cannot store the token on the host "
-                                         f"({e.strerror or 'write failed'})") from None
-        out = _search_deliver_if_running(deadline)
-    except search.SearchError as e:
-        raise ValidationError(str(e)) from None
-    return {"credential": "set", **out}
-
-
-def search_token_clear(*, blocking: bool = True, deadline: float | None = None) -> dict:
-    """Remove the stored token from the host and from a running service."""
-    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
-    try:
-        with _search_lock(blocking):
-            try:
-                search.clear_token()
-            except OSError as e:
-                raise search.SearchError("cannot remove the token on the host "
-                                         f"({e.strerror or 'remove failed'})") from None
-        out = _search_deliver_if_running(deadline)
-    except search.SearchError as e:
-        raise ValidationError(str(e)) from None
-    return {"credential": "absent", **out}
-
-
 @dataclass(frozen=True)
 class SearchKeyRequest:
     # One provider's API key (search.PROVIDERS): a secret, so off the repr,
@@ -29964,8 +29924,8 @@ class SearchKeyNameRequest:
 
 def search_key_set(req: SearchKeyRequest, *, blocking: bool = True,
                    deadline: float | None = None) -> dict:
-    """Check one provider's API key with that provider, then store it (0600,
-    beside the token) and hand the keys to a running service. A key the
+    """Check one provider's API key with that provider, then store it (0600)
+    and hand the keys to a running service. A key the
     provider refuses, or one that cannot be checked, is not stored. A damaged
     keys file is refused with its remedy (Clear), never overwritten. The
     answer never carries a key."""
@@ -30014,80 +29974,6 @@ def search_key_clear(req: SearchKeyNameRequest, *, blocking: bool = True,
     except search.SearchError as e:
         raise ValidationError(str(e)) from None
     return {"provider": req.provider, "key": "absent", "cleared": cleared, **out}
-
-
-@dataclass(frozen=True)
-class SearchPiKeyRequest:
-    # The API key of one of pi's model providers: a secret, so off the repr,
-    # off every result, and never on a command line.
-    provider: str
-    key: str = field(repr=False)
-
-    @classmethod
-    def from_kwargs(cls, **kw: Any) -> "SearchPiKeyRequest":
-        problem = (search.pi_provider_problem(kw.get("provider"))
-                   or search.pi_key_problem(kw.get("key")))
-        if problem:
-            raise ValidationError(problem)
-        return cls(provider=kw["provider"], key=kw["key"].strip())
-
-
-@dataclass(frozen=True)
-class SearchPiKeyNameRequest:
-    provider: str
-
-    @classmethod
-    def from_kwargs(cls, **kw: Any) -> "SearchPiKeyNameRequest":
-        problem = search.pi_provider_problem(kw.get("provider"))
-        if problem:
-            raise ValidationError(problem)
-        return cls(provider=kw["provider"])
-
-
-def search_pi_key_set(req: SearchPiKeyRequest, *, blocking: bool = True,
-                      deadline: float | None = None) -> dict:
-    """Store the API key searches on pi use for one model provider (0600,
-    beside the token) and hand the keys to a running service. It is not tried
-    on the provider: Test does that. A damaged keys file is refused with its
-    remedy (Remove), never overwritten. The answer never carries a key."""
-    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
-    try:
-        with _search_lock(blocking):
-            keys = search.read_pi_keys()
-            keys[req.provider] = req.key
-            try:
-                search.write_pi_keys(keys)
-            except OSError as e:
-                raise search.SearchError("cannot store the API key on the host "
-                                         f"({e.strerror or 'write failed'})") from None
-        out = _search_deliver_if_running(deadline)
-    except search.SearchError as e:
-        raise ValidationError(str(e)) from None
-    return {"provider": req.provider, "key": "set", **out}
-
-
-def search_pi_key_clear(req: SearchPiKeyNameRequest, *, blocking: bool = True,
-                        deadline: float | None = None) -> dict:
-    """Remove one model provider's key from the host and from a running
-    service. On a damaged keys file (nothing in it is usable) the whole file
-    goes, as its error says."""
-    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
-    try:
-        with _search_lock(blocking):
-            try:
-                keys = search.read_pi_keys()
-            except search.SearchError:
-                keys = {}
-            keys.pop(req.provider, None)
-            try:
-                search.write_pi_keys(keys)
-            except OSError as e:
-                raise search.SearchError("cannot remove the API key on the host "
-                                         f"({e.strerror or 'remove failed'})") from None
-        out = _search_deliver_if_running(deadline)
-    except search.SearchError as e:
-        raise ValidationError(str(e)) from None
-    return {"provider": req.provider, "key": "absent", **out}
 
 
 def search_settings_get() -> dict:
@@ -30510,9 +30396,6 @@ SEARCH_BAD_ANSWER = ("the search service answered with something RS cannot read,
 SEARCH_NOT_ACTIVE = "no search with that id is waiting or running"
 SEARCH_NOT_IN_SERVICE = "no search with that id is in the search service"
 SEARCH_NO_REPORT = "no report is kept for that search"
-SEARCH_NO_TOKEN = ("no token is stored for the search service; store a long-lived "
-                   "Claude token first")
-SEARCH_NO_PI_KEY = "no API key for {provider} is stored for the search service; store one first"
 
 
 @dataclass(frozen=True)
@@ -30841,26 +30724,185 @@ def search_stop(req: SearchIdRequest, deadline: float | None = None) -> dict:
             "stopped": True}
 
 
-def search_test(deadline: float | None = None) -> dict:
-    """The operator's Test of the searcher's sign-in: one minimal call, to
-    Claude's cheapest model with the token the service holds, or to pi's
-    chosen model with the key of its provider. {"ok", "text"}."""
+# --- the accounts (Services → Accounts) -------------------------------------------
+# What the search service and the security review sign their agents in with
+# (cli/accounts.py). A change is handed to a running search service at once; a
+# review reads the store when it runs. No answer carries a credential.
+
+@dataclass(frozen=True)
+class AccountSetRequest:
+    harness: str
+    provider: str
+    # The Claude token or the API key: a secret, so off the repr, off every
+    # result, and never on a command line.
+    credential: str = field(repr=False)
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "AccountSetRequest":
+        harness, provider, credential = (kw.get("harness"), kw.get("provider"),
+                                         kw.get("credential"))
+        if harness == "claude" and provider is None:
+            provider = accounts.CLAUDE_PROVIDER
+        credential = credential.strip() if isinstance(credential, str) else credential
+        problem = accounts.identity_problem(harness, provider)
+        problem = problem or accounts.credential_problem(accounts.KIND_OF[harness], credential)
+        if problem:
+            raise ValidationError(problem)
+        return cls(harness=harness, provider=provider, credential=credential)
+
+
+def _account_id_arg(kw: dict) -> str:
+    aid = kw.get("id")
+    if not isinstance(aid, str) or not aid:
+        raise ValidationError("which account is meant is missing")
+    return aid
+
+
+@dataclass(frozen=True)
+class AccountIdRequest:
+    # One account, by the id the list gives.
+    id: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "AccountIdRequest":
+        return cls(id=_account_id_arg(kw))
+
+
+@dataclass(frozen=True)
+class AccountAtOnceRequest:
+    id: str
+    at_once: int
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "AccountAtOnceRequest":
+        problem = accounts.at_once_problem(kw.get("at_once"))
+        if problem:
+            raise ValidationError(problem)
+        return cls(id=_account_id_arg(kw), at_once=kw["at_once"])
+
+
+@dataclass(frozen=True)
+class AccountTestRequest:
+    id: str
+    # The model pi calls; "" for Claude Code, whose test has its own.
+    model: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "AccountTestRequest":
+        model = kw.get("model") or ""
+        if model and (not isinstance(model, str) or not PI_MODEL_RE.match(model)):
+            raise ValidationError("the model must be written provider/model, e.g. "
+                                  "openrouter/anthropic/claude-opus-latest")
+        return cls(id=_account_id_arg(kw), model=model)
+
+
+def _account_credential(harness: str, provider: str) -> str:
+    """The credential of the account a run needs, or why there is none."""
+    try:
+        credential = accounts.credential_for(harness, provider)
+    except accounts.AccountError as e:
+        raise ValidationError(str(e)) from None
+    if credential is None:
+        raise ValidationError(accounts.MISSING.format(label=accounts.label(harness, provider)))
+    return credential
+
+
+def account_list() -> dict:
+    """The accounts (accounts.public_view), the numbers at once a page offers,
+    and which files of the earlier credential stores are still there. A damaged
+    list is reported in `error`. File reads only."""
+    out: dict[str, Any] = {"accounts": [], "error": None,
+                           "earlier_files": accounts.earlier_files(),
+                           "default_at_once": search.DEFAULT_AT_ONCE,
+                           "max_at_once": search.MAX_AT_ONCE}
+    try:
+        out["accounts"] = accounts.public_view()
+    except accounts.AccountError as e:
+        out["error"] = str(e)
+    return out
+
+
+def account_set(req: AccountSetRequest, *, blocking: bool = True,
+                deadline: float | None = None) -> dict:
+    """Add an account, or replace the credential of the one there is, and hand
+    it to a running search service. It is not tried on the provider: Test does
+    that."""
+    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
+    try:
+        with accounts.lock(blocking):
+            aid = accounts.store(req.harness, req.provider, req.credential)
+        out = _search_deliver_if_running(deadline)
+    except (accounts.AccountError, search.SearchError) as e:
+        raise ValidationError(str(e)) from None
+    return {"id": aid, "label": accounts.label(req.harness, req.provider), **out}
+
+
+def account_at_once(req: AccountAtOnceRequest, *, blocking: bool = True) -> dict:
+    """Change how many run at once on one account."""
+    try:
+        with accounts.lock(blocking):
+            accounts.set_at_once(req.id, req.at_once)
+    except accounts.AccountError as e:
+        raise ValidationError(str(e)) from None
+    return {"id": req.id, "at_once": req.at_once}
+
+
+def account_remove(req: AccountIdRequest, *, blocking: bool = True,
+                   deadline: float | None = None) -> dict:
+    """Remove one account with its credential, from a running search service too."""
+    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
+    try:
+        with accounts.lock(blocking):
+            accounts.remove(req.id)
+        out = _search_deliver_if_running(deadline)
+    except (accounts.AccountError, search.SearchError) as e:
+        raise ValidationError(str(e)) from None
+    return {"id": req.id, **out}
+
+
+def account_test(req: AccountTestRequest, *, blocking: bool = True,
+                 deadline: float | None = None) -> dict:
+    """Sign in with one account, by the search service: one minimal call, to
+    Claude's cheapest model or to the model named for pi. `refused` says that
+    the provider did not accept the credential; that and a working sign-in are
+    kept as the account's state. {"id", "ok", "refused", "text"}."""
     deadline = _mcp_deadline() if deadline is None else deadline
     try:
-        searcher = _search_settings()["searcher"]
-        if searcher["agent"] == "pi":
-            provider = search.pi_provider(searcher["pi_model"])
-            if provider not in search.read_pi_keys():
-                raise ValidationError(SEARCH_NO_PI_KEY.format(provider=provider))
-        elif search.read_token_file() is None:
-            raise ValidationError(SEARCH_NO_TOKEN)
-    except search.SearchError as e:
+        account = accounts.find(req.id)
+    except accounts.AccountError as e:
         raise ValidationError(str(e)) from None
-    _how, out = _search_ask(["test"], deadline)
+    harness, provider = account["harness"], account["provider"]
+    name = accounts.label(harness, provider)
+    if harness == "claude" and req.model:
+        raise ValidationError(f"the test of {name} takes no model")
+    if harness == "pi" and search.pi_provider(req.model) != provider:
+        raise ValidationError(f"the test of {name} needs a model of that provider, written "
+                              f"{provider}/model")
+    _account_credential(harness, provider)
+    how, out = _search_ask(["test"], deadline, body=json.dumps(
+        {"harness": harness, "provider": provider, "model": req.model}))
+    if how == "refused":
+        raise _search_refusal(out, SEARCH_NO_ANSWER)
     t = _search_reply_dict(out)
-    if not isinstance(t.get("ok"), bool):
-        raise ValidationError(SEARCH_BAD_ANSWER)
-    return {"ok": t["ok"], "text": _search_reply_str(t.get("text"), _SEARCH_REASON_MAX)}
+    if "refused" not in t:              # it tested the searcher's own sign-in
+        raise ValidationError(SEARCH_NO_ACCOUNT_TEST)
+    ok, refused = _search_reply_bool(t.get("ok")), _search_reply_bool(t["refused"])
+    text = _search_reply_str(t.get("text"), _SEARCH_REASON_MAX)
+    if ok or refused:
+        try:
+            with accounts.lock(blocking):
+                accounts.set_state(req.id, "ready" if ok else "refused")
+        except accounts.AccountError as e:
+            raise ValidationError(str(e)) from None
+    return {"id": req.id, "ok": ok, "refused": refused, "text": text}
+
+
+def account_earlier_delete() -> dict:
+    """Delete the files of the earlier credential stores, each by its name."""
+    try:
+        return {"deleted": accounts.delete_earlier_files()}
+    except accounts.AccountError as e:
+        raise ValidationError(str(e)) from None
 
 
 # --- the operator's own questions (the Search page's Quick Search) ----------------
@@ -38640,7 +38682,7 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
 # Per-PR advisory review in a throwaway rs-minimal-base container on a
 # ROUTER-LOCKED bridge: the host pulls the diff from gitea (token stays host
 # memory), stages it in as a file, and the container runs a tool-restricted
-# `claude -p` under the dedicated reviewer account's creds. The container holds
+# `claude -p` signed in with the operator's account. The container holds
 # NO gitea token and has no route to gitea (no bridge endpoint + the router's
 # unconditional RFC1918 drop). Verdicts land in the HOST ledger only (gitea.
 # REVIEWS_DIR) — never in gitea, never in a container (invariant 4). Reviews
@@ -38650,7 +38692,7 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
 # ---------------------------------------------------------------------------
 
 # Diff cap for one review. A diff near the model's context (~800 KB of text)
-# leaves no room to reason and burns the dedicated account on garbage; real PRs
+# leaves no room to reason and burns the account on garbage; real PRs
 # sit far below 100 KB. At half, a legitimately-large-but-reviewable PR could
 # false-fail; at 10x the review reads past any useful context. Overflow is a
 # LOUD failed ledger entry ("diff too large"), never a silent truncation.
@@ -38873,36 +38915,10 @@ def _ensure_reviewer_network() -> str:
     return router_ip
 
 
-def reviewer_token_set(token: str) -> dict:
-    """Store the dedicated reviewer account's long-lived setup-token — the
-    one-time host bootstrap step (mint it with `claude setup-token` in any
-    terminal logged into that account). Host-CLI-only by PI ruling: never a
-    broker verb, no Request class, absent from every *_WEBUI_FIELDS — the
-    browser structurally cannot reach it. The token arrives via stdin/getpass
-    (never argv) and is validated only for shape: non-empty, single line —
-    an opaque secret gets no content sniffing; a bad token fails loud at the
-    next review with the raw-output tail in the full log."""
-    token = (token or "").strip()
-    if not token:
-        raise ValidationError("empty reviewer token")
-    if any(c in token for c in "\r\n"):
-        raise ValidationError("the reviewer token must be a single line")
-    gitea.REVIEWER_CRED_DIR.mkdir(parents=True, exist_ok=True)
-    os.chmod(gitea.REVIEWER_CRED_DIR, 0o700)
-    gitea._write_secret(gitea.REVIEWER_TOKEN_PATH, token + "\n")
-    print(f"reviewer token stored at {gitea.REVIEWER_TOKEN_PATH}")
-    return {"stored": str(gitea.REVIEWER_TOKEN_PATH)}
-
-
-# --- the choice of reviewer, and pi's keys ---
+# --- the choice of reviewer ---
 
 REVIEWER_AGENTS = ("claude", "pi")
-# pi runs a stored key that starts with "!" as a shell command and expands
-# "$NAME" in one (its docs/providers.md), so a key is held to the characters of
-# a bearer token (RFC 6750), which have neither.
-_REVIEWER_KEY_RE = re.compile(r"\A[A-Za-z0-9._~+/=-]+\Z")
 _REVIEWER_PAGE = "Services → Security review"
-_REVIEWER_PROVIDER_BAD = "the provider must be the part of pi's model before the first /"
 
 
 def _reviewer_choice_problem(data: Any) -> str | None:
@@ -38919,16 +38935,6 @@ def _reviewer_choice_problem(data: Any) -> str | None:
                 "openrouter/anthropic/claude-opus-latest")
     if data["thinking"] and data["thinking"] not in PI_THINKING_LEVELS:
         return f"pi's thinking level must be one of {', '.join(PI_THINKING_LEVELS)}"
-    return None
-
-
-def _reviewer_key_problem(provider: Any, key: Any) -> str | None:
-    """What is wrong with one provider's API key, or None. Never quotes the key."""
-    if not isinstance(provider, str) or not PI_PROVIDER_RE.match(provider):
-        return _REVIEWER_PROVIDER_BAD
-    if not isinstance(key, str) or not _REVIEWER_KEY_RE.match(key):
-        return ("an API key must be one line of letters, digits and "
-                ". _ ~ + / = - only")
     return None
 
 
@@ -38960,26 +38966,8 @@ def read_reviewer_choice(path: Path | None = None) -> dict:
     return data
 
 
-def read_reviewer_keys(path: Path | None = None) -> dict[str, str]:
-    """pi's API keys, {provider: key}. A damaged file is refused."""
-    try:
-        data = _read_reviewer_file(path or gitea.REVIEWER_KEYS_PATH)
-        if data is None:
-            return {}
-        problem = ("it does not have the expected shape" if not isinstance(data, dict)
-                   else next(filter(None, (_reviewer_key_problem(p, k)
-                                           for p, k in data.items())), None))
-    except ValueError as e:
-        problem = str(e)
-    if problem:
-        raise ValidationError(f"the stored API keys of pi's reviewer are damaged ({problem}) "
-                              f"— remove the key on {_REVIEWER_PAGE}, which clears all of "
-                              "them, then save it again")
-    return data
-
-
 def _write_reviewer_file(path: Path, data: dict) -> None:
-    """Write one of the two files through a fresh 0600 temp + rename. A temp a
+    """Write the choice through a fresh 0600 temp + rename. A temp a
     killed write left is named `.tmp`, which the services' backup leaves out."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -39013,50 +39001,34 @@ class ReviewerSetRequest:
         return cls(**data)
 
 
-@dataclass(frozen=True)
-class ReviewerKeyRequest:
-    # A secret: off the repr, off every result, never on a command line.
-    provider: str
-    key: str = field(repr=False)
-
-    @classmethod
-    def from_kwargs(cls, **kw: Any) -> "ReviewerKeyRequest":
-        provider, key = kw.get("provider"), kw.get("key")
-        key = key.strip() if isinstance(key, str) else key
-        problem = _reviewer_key_problem(provider, key)
-        if problem:
-            raise ValidationError(problem)
-        return cls(provider=provider, key=key)
-
-
-@dataclass(frozen=True)
-class ReviewerKeyNameRequest:
-    provider: str
-
-    @classmethod
-    def from_kwargs(cls, **kw: Any) -> "ReviewerKeyNameRequest":
-        provider = kw.get("provider")
-        if not isinstance(provider, str) or not PI_PROVIDER_RE.match(provider):
-            raise ValidationError(_REVIEWER_PROVIDER_BAD)
-        return cls(provider=provider)
+def _reviewer_token_state() -> dict:
+    """The Claude account as the review's surfaces show it, never its token:
+    whether there is one, when it was stored, and what is wrong with a damaged
+    one."""
+    try:
+        present, problem = accounts.claude_token() is not None, ""
+    except accounts.AccountError as e:
+        present, problem = False, str(e)
+    return {"present": present, "problem": problem,
+            "set_at": accounts.stored_at("claude", accounts.CLAUDE_PROVIDER) if present else ""}
 
 
 def reviewer_settings() -> dict:
     """What Security review shows of the reviewer: the choice (all empty when its
-    file is damaged), the providers that have a key — never a key —, the Claude
-    token's state, which downloads are here, and what is wrong with a damaged
-    file. Local file reads only."""
+    file is damaged), the providers pi has an account for, the Claude account's
+    state, which downloads are here, and what is wrong with a damaged choice or
+    account. Local file reads only."""
     out: dict = {"agent": "", "model": "", "thinking": "", "choice_problem": "",
                  "keys": [], "keys_problem": "",
-                 "token": gitea.reviewer_token_state(),
+                 "token": _reviewer_token_state(),
                  "downloads": {a: dist_present(a) for a in REVIEWER_AGENTS}}
     try:
         out.update(read_reviewer_choice())
     except ValidationError as e:
         out["choice_problem"] = str(e)
     try:
-        out["keys"] = sorted(read_reviewer_keys())
-    except ValidationError as e:
+        out["keys"] = sorted(accounts.pi_keys())
+    except accounts.AccountError as e:
         out["keys_problem"] = str(e)
     return out
 
@@ -39074,38 +39046,12 @@ def reviewer_set(req: ReviewerSetRequest) -> dict:
     return reviewer_settings()
 
 
-def reviewer_key_set(req: ReviewerKeyRequest) -> dict:
-    """Store one provider's API key. It is not tried on the provider. A damaged
-    keys file is refused, never overwritten."""
-    _write_reviewer_file(gitea.REVIEWER_KEYS_PATH,
-                         {**read_reviewer_keys(), req.provider: req.key})
-    return reviewer_settings()
-
-
-def reviewer_key_clear(req: ReviewerKeyNameRequest) -> dict:
-    """Remove one provider's key; the file goes with its last one. Of a damaged
-    file nothing is usable, so the whole of it goes, as its error says."""
-    try:
-        keys = read_reviewer_keys()
-    except ValidationError:
-        keys = {}
-    keys.pop(req.provider, None)
-    if keys:
-        _write_reviewer_file(gitea.REVIEWER_KEYS_PATH, keys)
-    else:
-        try:
-            gitea.REVIEWER_KEYS_PATH.unlink(missing_ok=True)
-        except OSError as e:
-            raise ValidationError("cannot remove the API key on the host "
-                                  f"({e.strerror or 'remove failed'})") from None
-    return reviewer_settings()
-
-
 def reviewer_state() -> dict:
-    """The reviewer on the Fetch surfaces: the Claude token's state, the chosen
-    agent ("" when the choice is damaged) and, for pi, its model and whether a
-    key for that model's provider is stored. Never raises on a damaged file."""
-    out = gitea.reviewer_token_state()
+    """The reviewer on the Fetch surfaces: the Claude account's state, the chosen
+    agent ("" when the choice is damaged) and, for pi, its model and whether
+    there is an account for that model's provider. Never raises on a damaged
+    file."""
+    out = _reviewer_token_state()
     try:
         choice = read_reviewer_choice()
     except ValidationError:
@@ -39113,47 +39059,35 @@ def reviewer_state() -> dict:
     out["agent"] = choice["agent"]
     if choice["agent"] == "pi":
         try:
-            keys = read_reviewer_keys()
-        except ValidationError:
+            keys = accounts.pi_keys()
+        except accounts.AccountError:
             keys = {}
-        out.update(model=choice["model"], key=choice["model"].split("/", 1)[0] in keys)
+        out.update(model=choice["model"], key=search.pi_provider(choice["model"]) in keys)
     return out
 
 
 @dataclass(frozen=True)
 class ReviewerRun:
-    """The agent a review runs on; for pi its model, thinking level and the API
-    key of the model's provider (a secret, so off the repr)."""
+    """The agent a review runs on, the credential of its account (a secret, so
+    off the repr) and, for pi, its model and thinking level."""
     agent: str
+    credential: str = field(repr=False)
     model: str = ""
     thinking: str = ""
-    key: str = field(default="", repr=False)
 
 
 def reviewer_for_run() -> ReviewerRun:
     """The chosen agent with everything it needs, or a ValidationError naming
     what is missing: asked before a review is started and again by the review
-    itself. File reads only. It never falls back to another agent.
-
-    The host command in the token message is a SANCTIONED bootstrap exemption
-    (PI ruling: the token store is one-time initial setup, the broker-passwd
-    tier); pi's messages reach the browser and name places in it only."""
+    itself. File reads only. It never falls back to another agent."""
     choice = read_reviewer_choice()
     if choice["agent"] == "pi":
-        provider = choice["model"].split("/", 1)[0]
-        key = read_reviewer_keys().get(provider)
-        if not key:
-            raise ValidationError(f"no API key for {provider} is stored, which the review "
-                                  f"model {choice['model']} needs — save one on "
-                                  f"{_REVIEWER_PAGE}")
-        run_with = ReviewerRun("pi", choice["model"], choice["thinking"], key)
+        run_with = ReviewerRun(
+            "pi", _account_credential("pi", search.pi_provider(choice["model"])),
+            choice["model"], choice["thinking"])
     else:
-        if not gitea.REVIEWER_TOKEN_PATH.is_file():
-            raise ValidationError(
-                "no reviewer token — mint one with `claude setup-token` (any "
-                "project terminal, logged into the dedicated reviewer account) "
-                "and store it with `research dev reviewer-token` (one-time setup)")
-        run_with = ReviewerRun(DEFAULT_AGENT)
+        run_with = ReviewerRun(
+            "claude", _account_credential("claude", accounts.CLAUDE_PROVIDER))
     if not dist_present(run_with.agent):
         raise ValidationError(f"no cached {run_with.agent} dist — pull it under "
                               "Host → Software first")
@@ -39323,9 +39257,7 @@ def review_pr(req: "ReviewRequest", progress=None) -> dict:  # type: ignore[name
     # or a fresh CLI process, so a Management-page default change applies to
     # the very next review). A bad operator override refuses HERE, before any
     # docker/network side effect; stdout is the host-only full log / the
-    # operator's own terminal, never the mounted view log. The token-state
-    # line beside it is diagnostic only — a stale/bad token fails loud at the
-    # run with the raw-output tail below, never a silent dead-end.
+    # operator's own terminal, never the mounted view log.
     if reviewer.agent == "pi":
         rev_model, rev_effort = reviewer.model, reviewer.thinking
         script = _review_pi_script(rev_model, rev_effort)
@@ -39336,10 +39268,6 @@ def review_pr(req: "ReviewRequest", progress=None) -> dict:  # type: ignore[name
         script = _review_claude_script(rev_model, rev_effort)
         print(f"reviewer model: {rev_model}"
               + (f" effort {rev_effort}" if rev_effort else ""))
-        tstate = gitea.reviewer_token_state()
-        print("reviewer token: "
-              + (f"present (set {tstate['set_at']})" if tstate["present"]
-                 else "absent"))
     router_ip = _ensure_reviewer_network()
     _resume_gitea(require=True)         # tracks dev_sync: resume, never create
     host_port = _gitea_host_port()
@@ -39447,11 +39375,10 @@ def review_pr(req: "ReviewRequest", progress=None) -> dict:  # type: ignore[name
         # with the one provider the model is of.
         if reviewer.agent == "pi":
             gitea._write_secret(tmp / "auth.json", json.dumps(
-                {rev_model.split("/", 1)[0]: {"type": "api_key",
-                                              "key": reviewer.key}}))
+                {search.pi_provider(rev_model): {"type": "api_key",
+                                                 "key": reviewer.credential}}))
         else:
-            shutil.copyfile(gitea.REVIEWER_TOKEN_PATH, tmp / "token")
-            os.chmod(tmp / "token", 0o600)
+            gitea._write_secret(tmp / "token", reviewer.credential + "\n")
         (tmp / "out").mkdir()
         # No --rm: auto-remove raced our own finally rm -f, leaving Dead
         # husks that squat the name (B47) — the finally is the SINGLE removal
@@ -39537,8 +39464,8 @@ def review_pr(req: "ReviewRequest", progress=None) -> dict:  # type: ignore[name
         # No capture-back, deliberately (PI ruling): neither the long-lived
         # setup token nor pi's API key rotates, and nothing produced inside the
         # untrusted container may touch durable host auth state — the container
-        # is disposable in BOTH directions. The token store changes only via
-        # `research dev reviewer-token`, the keys only via reviewer_key_set/clear.
+        # is disposable in BOTH directions. The accounts change only through the
+        # operator (Services → Accounts).
         return {"repo": repo,
                 **({"commit": req.commit} if req.commit else {"pr": pr}),
                 "status": "ok",

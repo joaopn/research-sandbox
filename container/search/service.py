@@ -46,7 +46,7 @@ once the inner Docker answers), and does two things:
 The search agent is Claude Code or pi, as the delivered settings say when the
 search is submitted (AGENTS); a search never changes agent. Both get the same
 tool servers, instructions and site notes (agent/run.sh); Claude Code signs in
-with the service's token, pi with the API key stored for its model's provider.
+with the operator's Claude account, pi with the account of its model's provider.
 
 `service.py put NAME` / `drop NAME` (the host, over `docker exec -i`) write or
 remove one of the files the host hands over (settings, token, pi's API keys,
@@ -55,7 +55,8 @@ provider API keys, VPN configuration) in RUN_DIR;
 vpn-renew FINGERPRINT` (an exit's, exit_fingerprint) and `admin view|stop ID` ask
 the running server from inside the container (the admin routes answer
 127.0.0.1 only): the operator's list of waiting and running searches, a
-read-only view of one search's work, stopping one, and testing the sign-in.
+read-only view of one search's work, stopping one, and testing the sign-in of
+one of the operator's accounts (its body on stdin).
 `admin ask` (its body on stdin), `admin conversations|conversations-clear`
 and `admin conversation|conversation-delete ID` are the Search page's Quick
 Ask: the operator's own questions, searches in the same queue under a project
@@ -368,8 +369,8 @@ AGENT_LOG_TAIL_LINES = 200
 # One result text quoted back (an error message of the agent): enough for a
 # sentence or two of the agent's own words.
 AGENT_TEXT_MAX_CHARS = 2000
-# What the host hands over (put): a settings record or a one-line token, both
-# well under a KiB; the cap only bounds a broken writer.
+# What the host hands over (put, and the account of a test): a settings record or
+# a one-line token, both well under a KiB; the cap only bounds a broken writer.
 DELIVERY_MAX_BYTES = 64 * 1024
 # A file download is streamed in pieces of this size (a buffer, not a limit).
 PIECE = 65536
@@ -601,7 +602,7 @@ NO_SUCH_SITE = "the Agent KB holds nothing about that site"
 
 # Claude's cheapest model: the test proves that the stored token signs in, not
 # what a model can do (measured: ~2 s and $0.0006 for the call below). pi's
-# test calls the configured model: which models a key reaches is the
+# test calls the model the operator names: which models a key reaches is the
 # provider's to say.
 SIGN_IN_TEST_MODEL = "haiku"
 SIGN_IN_TEST_PROMPT = "Reply with the single word ok."
@@ -802,6 +803,18 @@ def keys_note(providers: list) -> str:
             + abouts)
 
 
+def account_label(agent: str, provider: str = "") -> str:
+    """The name of the operator's account an agent signs in with
+    (cli/accounts.py label — MIRROR)."""
+    return f"pi/{provider} (API)" if agent == PI else "claude code (OAUTH)"
+
+
+def no_account(agent: str, provider: str = "") -> str:
+    """Why an agent without its account does not run."""
+    return (f"the search service has no account {account_label(agent, provider)}: the "
+            "operator adds it under Services → Accounts")
+
+
 def token_present() -> bool:
     try:
         return stat.S_ISREG(os.stat(TOKEN_PATH).st_mode)
@@ -829,10 +842,10 @@ def pi_key(provider: str) -> tuple[str | None, str | None]:
         key = None
     except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
         return None, ("the API keys for pi that the host handed the search service cannot "
-                      "be read; the operator stores them again on the Search page")
+                      "be read; the operator hands them over again with Replace on any "
+                      "account under Services → Accounts")
     if key is None:
-        return None, (f"the search service has no API key for {provider}: the operator "
-                      "stores one on the Search page")
+        return None, no_account(PI, provider)
     return key, None
 
 
@@ -4207,14 +4220,20 @@ def learn_from(rec: dict, root: str | None, report, trace_raw: bytes | None,
         log(f"search {rec['id']}: what it learned could not be kept ({type(e).__name__})")
 
 
+def pi_key_refused(agent: dict) -> bool:
+    """Whether a failed run of pi's (_pi_agent_end) got an answer that refused
+    the key."""
+    return not agent.get("no_answer") and bool(_PI_KEY_REFUSED_RE.search(agent["text"]))
+
+
 def pi_failure(agent: dict, model: str) -> str:
     """Why a run of pi's failed (`agent`: _pi_agent_end), for the operator."""
     provider, said = pi_provider(model), agent["text"] or "nothing"
     if agent.get("no_answer"):
         return f"pi could not start on the model {model}. pi said: {said}"
-    if _PI_KEY_REFUSED_RE.search(said):
-        return (f"{provider} refused the API key stored for it on the Search page (store a "
-                f"working one there). pi said: {said}")
+    if pi_key_refused(agent):
+        return (f"{provider} refused the API key of the account {account_label(PI, provider)} "
+                f"(replace it under Services → Accounts). pi said: {said}")
     return f"the call to the model {model} ended with an error. pi said: {said}"
 
 
@@ -4231,8 +4250,7 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
         if problem:
             return "failed", {"reason": problem}
     elif not token_present():
-        return "failed", {"reason": "the search service has no sign-in: the operator "
-                                    "stores a long-lived Claude token on the Search page"}
+        return "failed", {"reason": no_account(CLAUDE)}
     if not image_present(AGENT_IMAGE):
         return "failed", {"reason": "the search agent's image is not staged in the "
                                     "search service; the operator turns the service on again"}
@@ -4514,9 +4532,10 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     elif agent_id == PI and agent.get("is_error"):
         outcome["reason"] = pi_failure(agent, rec["model"])
     elif agent.get("is_error") and any(m in words for m in _SIGN_IN_MARKERS):
-        outcome["reason"] = ("the search agent could not sign in to Claude: the token "
-                             "stored on the Search page was refused (mint a new one with "
-                             "`claude setup-token` and store it there). The agent said: "
+        outcome["reason"] = ("the search agent could not sign in to Claude: the token of the "
+                             f"account {account_label(CLAUDE)} was refused (mint a new one with "
+                             "`claude setup-token` and replace it under Services → Accounts). "
+                             "The agent said: "
                              + (agent.get("text") or "nothing"))
     elif agent.get("is_error"):
         outcome["reason"] = "the search agent stopped with an error: " + agent.get("text", "")
@@ -4526,37 +4545,35 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     return "failed", outcome
 
 
-def sign_in_test() -> dict:
-    """The operator's Test of the configured agent's sign-in: one throwaway
-    agent container makes one minimal call, hardened like a search's and on a
-    network of its own, both named and labelled as a search (so a crash leaves
-    nothing remove_leftovers misses) and removed afterwards. It never enters
-    the searches table. Claude Code calls its cheapest model with
-    the stored token; pi calls the configured model with the key stored for
-    its provider."""
-    settings = read_settings()
-    searcher = settings["searcher"] if settings else {"agent": CLAUDE}
-    agent_id = searcher["agent"]
+def sign_in_test(agent_id: str, model: str) -> dict:
+    """The operator's Test of one account: one throwaway agent container makes
+    one minimal call, hardened like a search's and on a network of its own,
+    both named and labelled as a search (so a crash leaves nothing
+    remove_leftovers misses) and removed afterwards. It never enters the
+    searches table. Claude Code calls its cheapest model with the token; pi
+    calls `model` with the key of its provider. `refused` in the answer: the
+    provider did not accept the credential."""
     shown = AGENT_SHOWN[agent_id]
+
+    def failed(text: str, *, refused: bool = False) -> dict:
+        return {"ok": False, "refused": refused, "text": text}
     key = None
     if agent_id == PI:
-        model = searcher["pi_model"]
         key, problem = pi_key(pi_provider(model))
         if problem:
             log("sign-in test: no API key to use for pi's provider")
-            return {"ok": False, "text": problem}
+            return failed(problem)
     elif not token_present():
         log("sign-in test: no token is stored")
-        return {"ok": False, "text": "no token is stored in the search service; store "
-                                     "a long-lived Claude token on the Search page"}
+        return failed(no_account(CLAUDE))
     if not image_present(AGENT_IMAGE):
         log("sign-in test: the search agent's image is not staged")
-        return {"ok": False, "text": "the search agent's image is not staged in the search "
-                                     "service; turning the service on again stages it"}
+        return failed("the search agent's image is not staged in the search service; "
+                      "turning the service on again stages it")
     problem = agent_dist_problem(agent_id)
     if problem:
         log(f"sign-in test: the {shown} download is missing")
-        return {"ok": False, "text": f"{problem}; pull it under Host → Software"}
+        return failed(f"{problem}; pull it under Host → Software")
     sid = secrets.token_hex(8)
     name = SEARCH_PREFIX + sid
     labels = ["--label", f"{ID_LABEL}={sid}"]
@@ -4575,8 +4592,7 @@ def sign_in_test() -> dict:
         r = docker("network", "create", *labels, name)
         if r.returncode != 0:
             log("sign-in test: its network could not be created")
-            return {"ok": False, "text": f"the test's network could not be created "
-                                         f"({first_line(r)})"}
+            return failed(f"the test's network could not be created ({first_line(r)})")
         # Hardened as a search's container (run_search).
         with agent_sign_in(sid, key) as sign_in:
             r = docker("run", "-d", "--name", name, *labels,
@@ -4589,7 +4605,7 @@ def sign_in_test() -> dict:
         if r.returncode != 0:
             # Docker's own words are in the reply; the log keeps the outcome.
             log("sign-in test: the test agent could not be started")
-            return {"ok": False, "text": f"the test agent could not be started ({first_line(r)})"}
+            return failed(f"the test agent could not be started ({first_line(r)})")
         stream = AgentStream()
         follower = follow(name, stream) if agent_id == PI else None
         w = docker("wait", name, timeout=SIGN_IN_TEST_S)
@@ -4600,9 +4616,8 @@ def sign_in_test() -> dict:
         if w.returncode == 124:
             log(f"sign-in test: {shown} did not answer in time")
             who = f"{pi_provider(model)} (through pi)" if agent_id == PI else shown
-            return {"ok": False, "text": f"{who} did not answer within {SIGN_IN_TEST_S} "
-                                         "seconds, so the sign-in could not be tested; "
-                                         "testing again retries"}
+            return failed(f"{who} did not answer within {SIGN_IN_TEST_S} seconds, so the "
+                          "sign-in could not be tested; testing again retries")
         agent = _pi_agent_end(name, stream, key) if agent_id == PI else _agent_end(name)
     finally:
         problems = remove_search(sid)
@@ -4613,21 +4628,22 @@ def sign_in_test() -> dict:
     words = (agent.get("text", "") + " " + " ".join(agent.get("last_lines", []))).lower()
     if "is_error" in agent and not agent["is_error"]:
         log("sign-in test: the sign-in works")
-        return {"ok": True, "text": (f"the sign-in to {pi_provider(model)} works"
-                                     if agent_id == PI else "the sign-in works")}
+        return {"ok": True, "refused": False,
+                "text": (f"the sign-in to {pi_provider(model)} works"
+                         if agent_id == PI else "the sign-in works")}
     if agent_id == PI:
         log("sign-in test: the test call on pi ended with an error")
-        return {"ok": False, "text": pi_failure(agent, model)}
+        return failed(pi_failure(agent, model), refused=pi_key_refused(agent))
     if any(m in words for m in _SIGN_IN_MARKERS):
         log("sign-in test: the token was refused")
-        return {"ok": False, "text": "the stored token was refused: Claude did not accept "
-                                     "it as a sign-in (mint a new one with `claude "
-                                     "setup-token` and store it here). Claude said: " + said}
+        return failed("the stored token was refused: Claude did not accept it as a sign-in "
+                      "(mint a new one with `claude setup-token` and replace it under "
+                      "Services → Accounts). Claude said: " + said, refused=True)
     if agent.get("is_error"):
         log("sign-in test: the test call ended with an error")
-        return {"ok": False, "text": "the test call ended with an error: " + said}
+        return failed("the test call ended with an error: " + said)
     log("sign-in test: the test call ended without an answer")
-    return {"ok": False, "text": "the test call ended without an answer: " + said}
+    return failed("the test call ended without an answer: " + said)
 
 
 # --- MCP (streamable HTTP, JSON replies) ----------------------------------------------
@@ -4930,6 +4946,27 @@ class Handler(BaseHTTPRequestHandler):
         except ToolRefusal as e:
             return self._json(422, {"error": str(e)})
 
+    def _test(self) -> None:
+        """POST /admin/test: {"harness", "provider", "model"} as the host sends
+        it: one of the operator's accounts, and for pi a model of its provider
+        ("" for Claude Code). A refusal is 422 with its text."""
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            length = -1
+        try:
+            body = (json.loads(self.rfile.read(length))
+                    if 0 <= length <= DELIVERY_MAX_BYTES else None)
+        except (ValueError, RecursionError):
+            body = None
+        if not (isinstance(body, dict) and set(body) == {"harness", "provider", "model"}
+                and all(isinstance(v, str) for v in body.values())
+                and body["harness"] in AGENTS
+                and (pi_provider(body["model"]) == body["provider"]
+                     if body["harness"] == PI else not body["model"])):
+            return self._json(422, {"error": "the request did not arrive as RS sends it"})
+        return self._json(200, sign_in_test(body["harness"], body["model"]))
+
     def _kb(self, what: str) -> None:
         """POST /admin/kb/<what>: one Agent KB request, its body as the host
         sends it (every field's type and length checked here). A refusal is
@@ -5013,7 +5050,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/list" and not post:
             return self._json(200, SEARCHES.active())
         if path == "/admin/test" and post:
-            return self._json(200, sign_in_test())
+            return self._test()
         if path == "/admin/ask" and post:
             return self._ask()
         if path == "/admin/kb" and not post:
@@ -5120,8 +5157,8 @@ def drop(name: str) -> int:
 # conversation, or an ask, a delete, a clear or an Agent KB request refused
 # (its text in `error`).
 ADMIN_REFUSED_EXIT = 3
-# Each admin request: its route and whether it is a GET. `ask` sends its
-# stdin as the body.
+# Each admin request: its route and whether it is a GET. `ask` and `test` send
+# their stdin as the body.
 _ADMIN_ROUTES = {"status": ("status", True), "ensure": ("ensure", False),
                  "vpn": ("vpn", True), "vpn-apply": ("vpn/apply", False),
                  "vpn-renew": ("vpn/apply", False),
@@ -5138,7 +5175,7 @@ _ADMIN_ROUTES = {"status": ("status", True), "ensure": ("ensure", False),
                  "kb-forget": ("kb/forget", False), "kb-clear": ("kb/clear", False)}
 # The requests whose body arrives on stdin, with its bound: no site name, id
 # or rule text ever rides this command line.
-_ADMIN_BODY_MAX = {"ask": ASK_BODY_MAX_BYTES,
+_ADMIN_BODY_MAX = {"ask": ASK_BODY_MAX_BYTES, "test": DELIVERY_MAX_BYTES,
                    **{w: KB_BODY_MAX_BYTES for w in ("kb-site", "kb-approve", "kb-reject",
                                                      "kb-rule-edit", "kb-rule-remove",
                                                      "kb-forget")}}
@@ -5196,9 +5233,9 @@ def main(argv: list) -> int:
     if len(argv) in (2, 3) and argv[0] == "admin":
         return admin(*argv[1:])
     sys.stderr.write("usage: service.py serve | put NAME | drop NAME | admin "
-                     "status|ensure|vpn|vpn-apply|clear|list|test|conversations|"
+                     "status|ensure|vpn|vpn-apply|clear|list|conversations|"
                      "conversations-clear | admin vpn-renew FINGERPRINT | "
-                     "admin ask|kb-site|kb-approve|kb-reject|kb-rule-edit|kb-rule-remove|"
+                     "admin ask|test|kb-site|kb-approve|kb-reject|kb-rule-edit|kb-rule-remove|"
                      "kb-forget (the body on stdin) | admin kb|kb-clear | "
                      "admin view|report|stop|conversation|conversation-delete ID\n")
     return 2

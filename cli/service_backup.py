@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import accounts
 import aldine
 import gitea
 import mcp_run
@@ -62,7 +63,7 @@ from rscore import HarnessError, ValidationError
 
 # The file's own format. A file with a higher number is refused, so it is raised
 # whenever an older RS could not restore what a newer one writes.
-ARCHIVE_FORMAT = 1
+ARCHIVE_FORMAT = 2
 MANIFEST = "manifest.json"
 STATE = "state"
 
@@ -153,9 +154,7 @@ _SERVER = r"[a-z][a-z0-9-]*"
 _STATE_FILES = tuple((service, re.compile(name), problem) for service, name, problem in (
     ("gitea", r"dev/(?:admin|operator|issue-reader|image-reader)\.token", _token_problem),
     ("gitea", rf"dev/tokens/{_NAME}\.token", _token_problem),
-    ("gitea", r"dev/reviewer/token", _token_problem),
     ("gitea", r"dev/reviewer/choice\.json", _read_problem(rscore.read_reviewer_choice)),
-    ("gitea", r"dev/reviewer/pi-keys\.json", _read_problem(rscore.read_reviewer_keys)),
     ("gitea", rf"dev/mirrors/{_NAME}", _empty_problem),
     ("gitea", r"dev/attachments\.json", _json_problem(list)),
     ("gitea", r"dev/(?:active-forks|fetch-repos|image-dockerfiles)\.json",
@@ -168,21 +167,30 @@ _STATE_FILES = tuple((service, re.compile(name), problem) for service, name, pro
     ("search", r"search/settings\.json",
      _read_problem(lambda p: search.read_settings(rscore._search_model_ok,
                                                   rscore._search_agent_ok, p))),
-    ("search", r"search/claude\.env", _read_problem(search.read_token_file)),
     ("search", r"search/vpn\.json", _read_problem(search.read_exits_file)),
     ("search", r"search/provider-keys\.json", _read_problem(search.read_provider_keys)),
-    ("search", r"search/pi-keys\.json", _read_problem(search.read_pi_keys)),
+    ("search", r"accounts/accounts\.json", _read_problem(accounts.read)),
+    ("search", r"accounts/" + accounts.CREDENTIAL_NAME,
+     _read_problem(lambda p: accounts.read_credential(
+         p.name[:-len(accounts.CREDENTIAL_SUFFIX)], p))),
     ("mcp", rf"mcp-run/{_SERVER}\.env",
      _read_problem(lambda p: mcp_run.read_env(p.name[:-len(mcp_run.ENV_SUFFIX)], p))),
     ("mcp", r"mcp-servers\.json", _judged_problem(mcp_servers.judge)),
     ("mcp", r"mcp-grants\.json", _judged_problem(mcp_servers.judge_grants)),
 ))
-_STATE_ROOTS = {"gitea": ("dev", "reviews"), "aldine": ("aldine",), "search": ("search",),
+_STATE_ROOTS = {"gitea": ("dev", "reviews"), "aldine": ("aldine",),
+                "search": ("search", "accounts"),
                 "mcp": ("mcp-run", "mcp-servers.json", "mcp-grants.json")}
 # The older list of MCP servers, which RS no longer has. A backup an earlier
 # RS made may hold it: a restore leaves it out and says so.
 OLDER_MCP_LIST = "mcp-registry.json"
-OLDER_MCP_LIST_LEFT_OUT = "the older list of MCP servers (RS no longer has it)"
+OLDER_MCP_LIST_LEFT_OUT = ("the older list of MCP servers (RS no longer has it; a server on it "
+                           "that is still needed is added again in Services → MCP)")
+# Likewise the credentials the security review and the search service each kept
+# (accounts.EARLIER_FILES).
+EARLIER_CREDENTIALS_LEFT_OUT = ("the tokens and API keys the security review and the search "
+                                "service signed in with (RS now keeps accounts; add them under "
+                                "Services → Accounts)")
 # In those folders and left out on purpose: lock files, the record of a Gitea
 # upgrade (it describes volumes of this host) and a writer's temporary file.
 _STATE_LEFT_OUT = re.compile(
@@ -233,7 +241,7 @@ def _check_state(name: str, path: Path, where: str, check: Callable | None = Non
 # --- errors -------------------------------------------------------------------
 
 # What RS's own service routines raise; every text is safe for the browser.
-_REFUSALS = (aldine.AldineError, search.SearchError, mcp_run.RunError,
+_REFUSALS = (accounts.AccountError, aldine.AldineError, search.SearchError, mcp_run.RunError,
              mcp_servers.ServerListError, gitea.GiteaError)
 
 
@@ -1269,6 +1277,8 @@ class _Staged:
         # Whether the backup held the older list of MCP servers with something
         # on it (it is never staged for a restore).
         self.older_mcp_list = False
+        # Whether it held credentials from before accounts (likewise).
+        self.earlier_credentials = False
 
     def unpack(self, archive: Any) -> None:
         with tarfile.open(fileobj=archive, mode="r:") as tar:
@@ -1285,6 +1295,10 @@ class _Staged:
                         and member.name.startswith(STATE + "/") and name not in self.files:
                     self._write(name, tar.extractfile(member).read(), 0o600)
                     self.older_mcp_list = self.leave_out(name)
+                    continue
+                if name in accounts.EARLIER_FILES and member.isreg() \
+                        and member.name.startswith(STATE + "/"):
+                    self.earlier_credentials = True
                     continue
                 if not member.isreg() or not member.name.startswith(STATE + "/") \
                         or not _state_rule(name) or name in self.files:
@@ -1469,8 +1483,8 @@ def _review_problem(path: Path) -> str | None:
 
 
 def _plain_token_problem(path: Path) -> str | None:
-    """A token of the characters Gitea's and Claude's tokens are made of: it goes
-    into request headers and a git credentials line."""
+    """A token of the characters Gitea's tokens are made of: it goes into
+    request headers and a git credentials line."""
     return None if re.fullmatch(r"[A-Za-z0-9_-]+", path.read_text().strip()) \
         else "it does not hold one token"
 
@@ -1558,10 +1572,10 @@ def _reader_is_enough(_path: Path) -> None:
 
 
 # The strict check of every state file an upload may bring, run after its
-# reader's. A name without one is refused. The older list of MCP servers has
-# none: it is left out before this.
+# reader's. A name without one is refused. The older list of MCP servers and the
+# credentials from before accounts have none: they are left out before this.
 _UPLOAD_CHECKS = tuple((re.compile(name), check) for name, check in (
-    (r"dev/[a-z-]+\.token|dev/reviewer/token", _plain_token_problem),
+    (r"dev/[a-z-]+\.token", _plain_token_problem),
     (r"dev/tokens/.+", _user_token_problem),
     (r"dev/attachments\.json", _attachments_problem),
     (r"dev/active-forks\.json", _map_problem(_user_ok, "an account")),
@@ -1569,13 +1583,13 @@ _UPLOAD_CHECKS = tuple((re.compile(name), check) for name, check in (
     (r"dev/image-dockerfiles\.json",
      _map_problem(rscore._valid_dockerfile_path, "a Dockerfile path")),
     (r"reviews/.+", _review_problem),
-    (r"search/(?:settings|provider-keys|pi-keys)\.json", _one_line_problem),
+    (r"search/(?:settings|provider-keys)\.json|accounts/accounts\.json", _one_line_problem),
     (r"search/vpn\.json", _exits_problem),
     (r"mcp-servers\.json", _servers_problem),
     (r"mcp-grants\.json", _grants_problem),
-    (r"dev/mirrors/.+|aldine/on|aldine/app\.env|search/on|search/claude\.env|mcp-run/.+"
+    (r"dev/mirrors/.+|aldine/on|aldine/app\.env|search/on|accounts/.+|mcp-run/.+"
      # held by their reader to the very rules of the actions that write them
-     r"|dev/reviewer/(?:choice|pi-keys)\.json",
+     r"|dev/reviewer/choice\.json",
      _reader_is_enough),
 ))
 
@@ -1772,8 +1786,8 @@ def restore_uploaded(req: UploadedRestoreRequest, progress=None) -> ServiceResto
     replaces nothing, so anything found refuses it. Whoever holds the browser
     can make such a file, so it gets no further than a browser's own actions
     could: every value is checked as those check it, and the older list of MCP
-    servers, which RS no longer has, is left out (as from every restore). The
-    uploaded file is removed whatever happens."""
+    servers and the credentials from before accounts, which RS no longer has, are
+    left out (as from every restore). The uploaded file is removed whatever happens."""
     progress = progress or rscore._NULL_PROGRESS
     with _worded(), _lock():
         _drop_leftovers()
@@ -1811,7 +1825,9 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
     if not services:
         raise ValidationError("the backup holds no Gitea; nothing was changed" if req.only
                               else "the backup holds no service; nothing was changed")
-    left_out = [OLDER_MCP_LIST_LEFT_OUT] if staged.older_mcp_list else []
+    left_out = [text for held, text in (
+        (staged.older_mcp_list, OLDER_MCP_LIST_LEFT_OUT),
+        (staged.earlier_credentials, EARLIER_CREDENTIALS_LEFT_OUT)) if held]
     _refuse_versions(staged, services)
     here = {s: {} if uploaded else _volumes(s) for s in services}
     _refuse_contents(staged, services, here, uploaded=uploaded)

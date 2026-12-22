@@ -33,15 +33,16 @@ to projects on its own. The gateway passes the caller's project and consumer
 on to these two (CALLER_HEADER) and to no other server.
 
 Host state lives under ``~/.research-sandbox/search/`` (never mounted into a
-container): the "on" record, the searcher's settings, the long-lived Claude
-token (0600), the API keys of pi's model providers (0600), the operator's
+container): the "on" record, the searcher's settings, the operator's
 provider API keys for the scholarly databases (0600) and the VPN's exits
 (0600, an ordered list of named WireGuard configurations: they hold the
-tunnels' private keys). The settings, the token, both kinds of keys and (while
-the VPN version is on) the exits reach the service over a `docker exec`
-stdin, into a tmpfs only root in the service reads, at every start and at
-every change; each exit's configuration goes on from there only to that
-exit's VPN gateway, over stdin again.
+tunnels' private keys). What a search agent signs in with, the Claude token
+and pi's API keys, comes from the operator's accounts (cli/accounts.py). The
+settings, the token, both kinds of keys and (while the VPN version is on) the
+exits reach the service over a `docker exec` stdin, into a tmpfs only root in
+the service reads, at every start and at every change; each exit's
+configuration goes on from there only to that exit's VPN gateway, over stdin
+again.
 
 The lifecycle (on / off / status / resume at `research start`) lives in
 rscore; this module decides names, the container's exact shape, and the
@@ -154,6 +155,9 @@ PASS_CALLER_KEY = "pass_caller"
 # reads; see container/search/service.py RUN_DIR — MIRROR).
 SERVICE_RUN_DIR = "/run/rs-search"
 SETTINGS_FILE_NAME = "settings.json"
+# The long-lived Claude token as the service is handed it (service.py
+# TOKEN_PATH — MIRROR): an env file of one line (token_line), which reaches
+# each search agent through `docker run --env-file`, never a command line.
 TOKEN_FILE_NAME = "claude.env"
 # The VPN's exits as the service is handed them (service.py VPN_PATH —
 # MIRROR): over stdin into the same tmpfs, and from there each exit's
@@ -164,7 +168,7 @@ VPN_FILE_NAME = "vpn.json"
 # service gives each search's plain tier through `docker run --env-file`.
 PROVIDERS_FILE_NAME = "provider-keys.env"
 # The API keys of pi's model providers as the service is handed them
-# (service.py PI_KEYS_PATH — MIRROR): the record write_pi_keys stores.
+# (service.py PI_KEYS_PATH — MIRROR): pi_keys_record.
 PI_KEYS_FILE_NAME = "pi-keys.json"
 # The host's agent bundles, read-only, so each search agent runs the Claude
 # Code or pi the operator pulled (a MIRROR of service.py AGENT_DIST).
@@ -218,34 +222,19 @@ STATE_DIR = Path.home() / ".research-sandbox" / "search"
 # only then — never creates it on its own.
 ON_RECORD_PATH = STATE_DIR / "on"
 SETTINGS_PATH = STATE_DIR / "settings.json"
-# The long-lived token `claude setup-token` prints, as the one line of an env
-# file (0600): it is handed to the service over stdin and from there to each
-# search agent through `docker run --env-file`, never on a command line.
-TOKEN_PATH = STATE_DIR / "claude.env"
-TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 # The VPN's exits: an ordered list of named WireGuard configurations, each
 # normalized by RS from the provider's file or the fields typed by hand, with
-# its VPN server's address resolved once at save (0600, like the token: they
-# hold the tunnels' private keys). Handed to the service over stdin, never
-# mounted, never on a command line.
+# its VPN server's address resolved once at save (0600: they hold the tunnels'
+# private keys). Handed to the service over stdin, never mounted, never on a
+# command line.
 VPN_PATH = STATE_DIR / "vpn.json"
 # The operator's provider API keys ({"version", "keys": {provider id: key}},
-# 0600, like the token): handed to the service over stdin, never mounted,
-# never on a command line, never in an answer.
+# 0600): handed to the service over stdin, never mounted, never on a command
+# line, never in an answer.
 PROVIDER_KEYS_PATH = STATE_DIR / "provider-keys.json"
-# The API keys searches on pi sign in to their model's provider with
-# ({"version", "keys": {provider: key}}, 0600, like the token), a provider
-# being the part of a pi model before its first `/`. Not the scholarly
-# databases' keys above.
-PI_KEYS_PATH = STATE_DIR / "pi-keys.json"
-# Serializes the writers of the host files (settings, token, VPN, keys) between the
+# Serializes the writers of the host files (settings, VPN, keys) between the
 # broker and the host command. One non-blocking attempt on the broker.
 LOCK_PATH = STATE_DIR / "settings.lock"
-# A setup-token is one line of letters, digits, `-` and `_` (sk-ant-oat01-…).
-# The charset is what an env file and the service carry literally; nothing
-# else about the token is checked (a bad one fails at the first search, which
-# says so plainly).
-_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 # --- the searcher ------------------------------------------------------------------
 
@@ -716,50 +705,12 @@ def write_settings(data: dict[str, Any], path: Path | None = None) -> None:
                   json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
-TOKEN_BAD = ("that is not a token `claude setup-token` prints (one line of "
-             "letters, digits, - and _); nothing was stored")
-_TOKEN_DAMAGED = ("the search service's sign-in kept on the host is not one RS "
-                  "wrote, so it was not used; store the token again on the "
-                  "Search page")
-
-
-def token_problem(token: Any) -> str | None:
-    if not isinstance(token, str) or not _TOKEN_RE.match(token.strip()):
-        return TOKEN_BAD
-    return None
+TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 
 
 def token_line(token: str) -> str:
-    return f"{TOKEN_ENV}={token.strip()}\n"
-
-
-def write_token(token: str, path: Path | None = None) -> None:
-    """Raises OSError (the caller words it); the token is checked first."""
-    _write_atomic(TOKEN_PATH if path is None else path, token_line(token))
-
-
-def read_token_file(path: Path | None = None) -> str | None:
-    """The token file's text (exactly the line RS writes), or None when no
-    token is stored. SearchError when the file holds anything else."""
-    path = TOKEN_PATH if path is None else path
-    try:
-        text = path.read_text()
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError):
-        raise SearchError(_TOKEN_DAMAGED) from None
-    key, sep, value = text.rstrip("\n").partition("=")
-    if key != TOKEN_ENV or not sep or "\n" in value or not _TOKEN_RE.match(value):
-        raise SearchError(_TOKEN_DAMAGED)
-    return text
-
-
-def clear_token(path: Path | None = None) -> None:
-    path = TOKEN_PATH if path is None else path
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
+    """The Claude token as the service is handed it."""
+    return f"{TOKEN_ENV}={token}\n"
 
 
 # --- provider API keys ---------------------------------------------------------------
@@ -1002,86 +953,21 @@ def provider_keys_env(keys: dict[str, str]) -> str | None:
 
 
 # --- the API keys of pi's model providers ----------------------------------------------
-# What a search on pi signs in with: one key per model provider. Kept apart
-# from the scholarly databases' keys above.
+# What a search on pi signs in with: one key per model provider, from the
+# operator's accounts. Not the scholarly databases' keys above.
 PI_KEYS_VERSION = 1
-# The part of a pi model before its first `/` (rscore PI_MODEL_RE — MIRROR).
-_PI_PROVIDER_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
-# pi runs a stored key that starts with `!` as a shell command and expands
-# `$NAME` in one, so a key is held to the characters of a bearer token
-# (RFC 6750), which have neither.
-_PI_KEY_RE = re.compile(r"\A[A-Za-z0-9._~+/=-]+\Z")
-PI_PROVIDER_BAD = "the provider must be the part of pi's model before the first /"
-PI_KEY_BAD = ("that is not an API key pi can use (one line of letters, digits, ., _, ~, "
-              "+, /, = and -); nothing was stored")
-PI_KEYS_DAMAGED = ("the API keys for pi kept on the host are not a record RS wrote, so "
-                   "none of them is used; Remove under Search → Settings → Sign-in "
-                   "removes them all, then store each key again")
 
 
 def pi_provider(model: str) -> str:
+    """The provider of a pi model: the part before its first `/`."""
     return model.partition("/")[0]
 
 
-def pi_provider_problem(name: Any) -> str | None:
-    if not isinstance(name, str) or not _PI_PROVIDER_RE.match(name):
-        return PI_PROVIDER_BAD
-    return None
-
-
-def pi_key_problem(key: Any) -> str | None:
-    if not isinstance(key, str) or not _PI_KEY_RE.match(key.strip()):
-        return PI_KEY_BAD
-    return None
-
-
-def read_pi_keys(path: Path | None = None) -> dict[str, str]:
-    """The stored keys ({provider: key}; {} when none is stored). SearchError
-    when the file is there but not one RS wrote."""
-    path = PI_KEYS_PATH if path is None else path
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        return {}
-    except OSError:
-        raise SearchError(PI_KEYS_DAMAGED) from None
-    try:
-        data = json.loads(raw)
-    except (ValueError, RecursionError):
-        raise SearchError(PI_KEYS_DAMAGED) from None
-    if not (isinstance(data, dict) and set(data) == {"version", "keys"}
-            and not isinstance(data["version"], bool)
-            and data["version"] == PI_KEYS_VERSION
-            and isinstance(data["keys"], dict) and data["keys"]
-            and all(pi_provider_problem(p) is None and isinstance(k, str)
-                    and _PI_KEY_RE.match(k) for p, k in data["keys"].items())):
-        raise SearchError(PI_KEYS_DAMAGED)
-    return dict(data["keys"])
-
-
 def pi_keys_record(keys: dict[str, str]) -> str:
-    """The keys as the host stores them and as the service is handed them
-    (service.py pi_key — MIRROR)."""
+    """The keys ({provider: key}) as the service is handed them (service.py
+    pi_key — MIRROR)."""
     return json.dumps({"version": PI_KEYS_VERSION, "keys": keys},
                       indent=2, sort_keys=True) + "\n"
-
-
-def write_pi_keys(keys: dict[str, str], path: Path | None = None) -> None:
-    """Store the keys; none left removes the file. Raises OSError (the
-    caller words it). 0600, through a fresh temp."""
-    path = PI_KEYS_PATH if path is None else path
-    if not keys:
-        clear_pi_keys(path)
-        return
-    _write_atomic(path, pi_keys_record(keys))
-
-
-def clear_pi_keys(path: Path | None = None) -> None:
-    path = PI_KEYS_PATH if path is None else path
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
 
 
 def is_on(path: Path | None = None) -> bool:

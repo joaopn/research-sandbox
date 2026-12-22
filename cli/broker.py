@@ -495,16 +495,16 @@ SERVICES_RESTORING = "a restore of the services is running; try again when that 
 # by it. (What uses Gitea is refused by _gitea_held.)
 _RESTORE_GATED_VERBS = frozenset({
     "aldine_on", "aldine_restart", "aldine_off", "search_on", "search_restart",
-    "search_off", "search_token_set",
-    "search_token_clear", "search_key_set", "search_key_clear", "search_pi_key_set",
-    "search_pi_key_clear", "search_settings_set",
+    "search_off", "search_key_set", "search_key_clear", "search_settings_set",
     "search_vpn_set", "search_vpn_clear", "search_vpn_order",
     "mcp_gateway_start", "mcp_run_add", "mcp_run_edit", "mcp_run_update",
     "mcp_server_start", "mcp_server_restart", "mcp_server_stop", "mcp_server_add",
     "mcp_server_edit", "mcp_server_remove", "mcp_server_list_reset", "mcp_wire",
     "mcp_grants_reset",
-    # The reviewer's files are among Gitea's state files.
-    "reviewer_set", "reviewer_key_set", "reviewer_key_clear",
+    # The accounts' store is among the search service's state files, the
+    # reviewer's choice among Gitea's.
+    "account_set", "account_at_once", "account_remove", "account_test",
+    "reviewer_set",
 })
 
 
@@ -695,9 +695,8 @@ def _verb_aldine_status(_args: dict, _progress=None) -> dict:
 # so it is a build-lane verb, and so is Restart, which builds them too
 # (BUILD_DISPATCH, target "search"). Everything
 # else is inline and takes ONE deadline (rscore.MCP_INLINE_DEADLINE_S) at its
-# first statement, shared by every docker call; the host-file lock (settings,
-# token) is one non-blocking attempt. The token rides the request body only:
-# never a command line, never a result, never a log.
+# first statement, shared by every docker call; the host-file lock is one
+# non-blocking attempt.
 
 def _verb_search_on(_args: dict, progress=None) -> dict:
     """Build-lane only: builds the service and agent images, fetches the
@@ -728,18 +727,6 @@ def _verb_search_status(_args: dict, _progress=None) -> dict:
     return rscore.search_status(rscore._mcp_deadline())
 
 
-def _verb_search_token_set(args: dict, _progress=None) -> dict:
-    deadline = rscore._mcp_deadline()
-    safe = {k: v for k, v in args.items() if k in SEARCH_TOKEN_WEBUI_FIELDS}
-    req = rscore.SearchTokenRequest.from_kwargs(**safe)
-    return rscore.search_token_set(req, blocking=False, deadline=deadline)
-
-
-def _verb_search_token_clear(_args: dict, _progress=None) -> dict:
-    deadline = rscore._mcp_deadline()
-    return rscore.search_token_clear(blocking=False, deadline=deadline)
-
-
 def _verb_search_key_set(args: dict, _progress=None) -> dict:
     """Store one provider's API key (`provider`, `key`): a file write and, to
     a running service, one delivery. The key rides the request body only."""
@@ -755,24 +742,6 @@ def _verb_search_key_clear(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in SEARCH_KEY_NAME_WEBUI_FIELDS}
     req = rscore.SearchKeyNameRequest.from_kwargs(**safe)
     return rscore.search_key_clear(req, blocking=False, deadline=deadline)
-
-
-def _verb_search_pi_key_set(args: dict, _progress=None) -> dict:
-    """Store the API key searches on pi use for one model provider
-    (`provider`, `key`): a file write and, to a running service, one delivery.
-    The key rides the request body only."""
-    deadline = rscore._mcp_deadline()
-    safe = {k: v for k, v in args.items() if k in SEARCH_PI_KEY_WEBUI_FIELDS}
-    req = rscore.SearchPiKeyRequest.from_kwargs(**safe)
-    return rscore.search_pi_key_set(req, blocking=False, deadline=deadline)
-
-
-def _verb_search_pi_key_clear(args: dict, _progress=None) -> dict:
-    """Remove pi's API key for one model provider (`provider`)."""
-    deadline = rscore._mcp_deadline()
-    safe = {k: v for k, v in args.items() if k in SEARCH_PI_KEY_NAME_WEBUI_FIELDS}
-    req = rscore.SearchPiKeyNameRequest.from_kwargs(**safe)
-    return rscore.search_pi_key_clear(req, blocking=False, deadline=deadline)
 
 
 def _verb_search_settings(_args: dict, _progress=None) -> dict:
@@ -865,11 +834,6 @@ def _verb_search_stop(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in SEARCH_ID_WEBUI_FIELDS}
     req = rscore.SearchIdRequest.from_kwargs(**safe)
     return rscore.search_stop(req, deadline)
-
-
-def _verb_search_test(_args: dict, _progress=None) -> dict:
-    """The sign-in Test: one minimal call with the stored token."""
-    return rscore.search_test(rscore._mcp_deadline())
 
 
 def _verb_search_ask(args: dict, _progress=None) -> dict:
@@ -1003,17 +967,52 @@ def _verb_reviewer_set(args: dict, _progress=None) -> dict:
     return rscore.reviewer_set(rscore.ReviewerSetRequest.from_kwargs(**safe))
 
 
-def _verb_reviewer_key_set(args: dict, _progress=None) -> dict:
-    """Store pi's API key for one provider (`provider`, `key`): a file write,
-    not tried on the provider. The key rides the request body only."""
-    safe = {k: v for k, v in args.items() if k in REVIEWER_KEY_WEBUI_FIELDS}
-    return rscore.reviewer_key_set(rscore.ReviewerKeyRequest.from_kwargs(**safe))
+# --- the accounts (Services → Accounts) -----------------------------------------
+# What the search service and the security review sign in with. Set, remove and
+# test talk to the search service when it runs, so each takes its ONE deadline
+# first; the store's lock is one non-blocking attempt. A credential rides the
+# request body only: never a command line, never a result, never a log.
+
+def _verb_account_list(_args: dict, _progress=None) -> dict:
+    """The accounts and the earlier credential files still there. File reads only."""
+    return rscore.account_list()
 
 
-def _verb_reviewer_key_clear(args: dict, _progress=None) -> dict:
-    """Remove pi's API key for one provider (`provider`)."""
-    safe = {k: v for k, v in args.items() if k in REVIEWER_KEY_NAME_WEBUI_FIELDS}
-    return rscore.reviewer_key_clear(rscore.ReviewerKeyNameRequest.from_kwargs(**safe))
+def _verb_account_set(args: dict, _progress=None) -> dict:
+    """Add an account or replace its credential (`harness`, `provider`, `credential`)."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in ACCOUNT_SET_WEBUI_FIELDS}
+    req = rscore.AccountSetRequest.from_kwargs(**safe)
+    return rscore.account_set(req, blocking=False, deadline=deadline)
+
+
+def _verb_account_at_once(args: dict, _progress=None) -> dict:
+    """Change how many run at once on one account (`id`, `at_once`). A file write."""
+    safe = {k: v for k, v in args.items() if k in ACCOUNT_AT_ONCE_WEBUI_FIELDS}
+    return rscore.account_at_once(rscore.AccountAtOnceRequest.from_kwargs(**safe),
+                                  blocking=False)
+
+
+def _verb_account_remove(args: dict, _progress=None) -> dict:
+    """Remove one account with its credential (`id`)."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in ACCOUNT_ID_WEBUI_FIELDS}
+    req = rscore.AccountIdRequest.from_kwargs(**safe)
+    return rscore.account_remove(req, blocking=False, deadline=deadline)
+
+
+def _verb_account_test(args: dict, _progress=None) -> dict:
+    """Sign in with one account (`id`, for pi `model`): one minimal call, made
+    by the search service."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in ACCOUNT_TEST_WEBUI_FIELDS}
+    req = rscore.AccountTestRequest.from_kwargs(**safe)
+    return rscore.account_test(req, blocking=False, deadline=deadline)
+
+
+def _verb_account_earlier_delete(_args: dict, _progress=None) -> dict:
+    """Delete the four files of the earlier credential stores, each by its name."""
+    return rscore.account_earlier_delete()
 
 
 def _verb_pin_reset(args: dict, _progress=None) -> dict:
@@ -1949,12 +1948,17 @@ SERVICES_BACKUP_DISCARD_WEBUI_FIELDS = frozenset({"name"})
 # the contract is full-pair-or-clear (no partial writes).
 MODEL_DEFAULT_WEBUI_FIELDS = frozenset({"type", "model", "effort", "clear"})
 # The agent that reviews: one of two, for pi a model held to PI_MODEL_RE and a
-# thinking level from its list. pi's API key per provider (a SECRET: repr=False
-# on the request, never in a result or a log) is held to characters pi neither
-# runs nor expands; its removal names the provider only.
+# thinking level from its list.
 REVIEWER_SET_WEBUI_FIELDS = frozenset({"agent", "model", "thinking"})
-REVIEWER_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
-REVIEWER_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
+# An account of the services' agents: its harness, its provider and its
+# credential (a SECRET: repr=False on the request, never in a result or a log;
+# held to characters pi neither runs nor expands). Everything after that names
+# it by its id, which is compared with the stored ones only.
+ACCOUNT_SET_WEBUI_FIELDS = frozenset({"harness", "provider", "credential"})
+ACCOUNT_ID_WEBUI_FIELDS = frozenset({"id"})
+ACCOUNT_AT_ONCE_WEBUI_FIELDS = frozenset({"id", "at_once"})
+# `model` is held to PI_MODEL_RE.
+ACCOUNT_TEST_WEBUI_FIELDS = frozenset({"id", "model"})
 # Save one host setting or put it back to its default (Host → Defaults: the
 # task limit, the hold on new releases, the Allowlist): each setting's value
 # and its own reset bool, one per request — nothing host-shaped.
@@ -2000,20 +2004,11 @@ MCP_RUN_EDIT_WEBUI_FIELDS = frozenset({"name", "description", "args", "port", "p
                                        "version", "command"})
 # Wiring one consumer (a project's agents, or one of its boxes) to servers.
 MCP_WIRE_WEBUI_FIELDS = frozenset({"project", "box", "servers", "workers"})
-# The search service's sign-in: the long-lived token `claude setup-token`
-# prints (a SECRET: repr=False on the request, never in a result or a log).
-SEARCH_TOKEN_WEBUI_FIELDS = frozenset({"token"})
 # One provider's API key (search.PROVIDERS): the provider's id and the key (a
 # SECRET: repr=False on the request, never in a result or a log); its
 # removal names the provider only.
 SEARCH_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
 SEARCH_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
-# The API key searches on pi use for one model provider (the part of pi's
-# model before the first `/`) and the key (a SECRET: repr=False on the
-# request, never in a result or a log), held to characters pi neither runs
-# nor expands; its removal names the provider only.
-SEARCH_PI_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
-SEARCH_PI_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
 # The one searcher (its agent, Claude's model and effort, pi's model, held to
 # PI_MODEL_RE, and thinking level, from pi's list), the contact address, the recent list, the sidebar switch,
 # the VPN version's tick, how many exits a VPN search tries on one site and the
@@ -2302,8 +2297,7 @@ def _verb_services_restore(args: dict, progress=None) -> dict:
     for s, version in res.services.items():
         print(f"  {service_backup.TITLES[s]}" + ("" if s == "mcp" else f" ({version})"))
     if res.left_out:
-        print("Left out: " + ", ".join(res.left_out) + ". A server on it that is still "
-              "needed is added again in Services → MCP.")
+        print("Left out: " + "; ".join(res.left_out))
     if res.failed:
         print("Not started:")
         for line in res.failed:
@@ -2390,8 +2384,12 @@ VERBS = {
     "model_default_set": _verb_model_default_set,
     "reviewer_settings": _verb_reviewer_settings,
     "reviewer_set": _verb_reviewer_set,
-    "reviewer_key_set": _verb_reviewer_key_set,
-    "reviewer_key_clear": _verb_reviewer_key_clear,
+    "account_list": _verb_account_list,
+    "account_set": _verb_account_set,
+    "account_at_once": _verb_account_at_once,
+    "account_remove": _verb_account_remove,
+    "account_test": _verb_account_test,
+    "account_earlier_delete": _verb_account_earlier_delete,
     "host_settings": _verb_host_settings,
     "host_settings_set": _verb_host_settings_set,
     "style_list": _verb_style_list,
@@ -2402,12 +2400,8 @@ VERBS = {
     "aldine_status": _verb_aldine_status,
     "search_off": _verb_search_off,
     "search_status": _verb_search_status,
-    "search_token_set": _verb_search_token_set,
-    "search_token_clear": _verb_search_token_clear,
     "search_key_set": _verb_search_key_set,
     "search_key_clear": _verb_search_key_clear,
-    "search_pi_key_set": _verb_search_pi_key_set,
-    "search_pi_key_clear": _verb_search_pi_key_clear,
     "search_settings": _verb_search_settings,
     "search_settings_set": _verb_search_settings_set,
     "search_vpn": _verb_search_vpn,
@@ -2420,7 +2414,6 @@ VERBS = {
     "search_view": _verb_search_view,
     "search_report": _verb_search_report,
     "search_stop": _verb_search_stop,
-    "search_test": _verb_search_test,
     "search_ask": _verb_search_ask,
     "search_conversations": _verb_search_conversations,
     "search_conversation": _verb_search_conversation,
@@ -4167,7 +4160,7 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
         # Pre-spawn validation: a bad request must NOT spawn a child — the
         # client already holds started:true and would never see a child-side
         # failure. Shape via from_kwargs + the review's own sub-ms host file
-        # gates (the chosen agent has its token or key, and its download).
+        # gates (the chosen agent has its account and its download).
         safe = {k: v for k, v in args.items() if k in REVIEW_WEBUI_FIELDS}
         try:
             rscore.ReviewRequest.from_kwargs(**safe)
