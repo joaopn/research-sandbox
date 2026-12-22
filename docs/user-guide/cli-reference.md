@@ -130,8 +130,8 @@ accounts list [--json]             The accounts the security review and the sear
                                    keys from before accounts
 accounts set claude                Add the Claude account, or replace its token (from `claude setup-token`)
 accounts set pi <provider>         Add pi's account of one provider, or replace its API key
-accounts at-once <id> <N>          Change how many searches run at once on an account (1 to 32); reviews are not limited
-accounts resume <id>               Make an account whose limit was reached ready again; its waiting searches start
+accounts at-once <id> <N>          Change how many searches and reviews together run at once on an account (1 to 32)
+accounts resume <id>               Make an account whose limit was reached ready again; its waiting searches and reviews start
 accounts test <id> [--model provider/model]
                                    Sign in with an account, by one tiny model call; the search service has to be on. An
                                    account of pi's needs --model

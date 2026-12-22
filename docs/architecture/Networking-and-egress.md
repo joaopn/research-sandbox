@@ -39,7 +39,7 @@ Each project gets its own Docker network, created with the project and removed w
 
 The **router** is one small container on the shared network. It filters traffic by source project network and masquerades it out. Its default policy is to drop, so a project without recorded rules has no egress. It also drops a packet whose source address does not belong to the network it arrived on, so a project cannot borrow another project's range to leave under that project's rules. Each project's rules are stored on the router's volume and replayed when the router starts; destroying a project removes them. When `research start` re-creates the router, it may join a project network at another address; the start then points each running project's default route at the new address and names the projects it changed.
 
-A project network has **no side on the host**. It is a macvlan network with no parent interface: Docker gives it a dummy parent that goes nowhere, so the host has no address and no route on it. A project's root can change its own routes (its inner Docker daemon needs that right), but the only neighbours it can send to are the router and the shared containers, and none of the shared containers forwards packets. The router's rules therefore see all of a project's traffic, and no host service answers a project. The reviewer's network and each image build's network are made the same way, because their containers also run their own Docker daemon.
+A project network has **no side on the host**. It is a macvlan network with no parent interface: Docker gives it a dummy parent that goes nowhere, so the host has no address and no route on it. A project's root can change its own routes (its inner Docker daemon needs that right), but the only neighbours it can send to are the router and the shared containers, and none of the shared containers forwards packets. The router's rules therefore see all of a project's traffic, and no host service answers a project. Each image build's network is made the same way, because its container also runs its own Docker daemon.
 
 Docker publishes no port on such a network, so each project has a small **SSH relay** container, `rs-ssh-<project>`, on the shared network. It publishes the project's SSH port on the host and forwards each connection to the project container by name, over the project network; it forwards no packets otherwise. It is made when the project is created or started, stopped with the project and removed when the project is destroyed.
 
@@ -57,7 +57,7 @@ A project has one of three egress modes, Open, Locked or the allowlist, from its
 | Other ports and protocols (UDP 443 included) | allowed | blocked | blocked, except pinned addresses and ports (TCP) |
 | Ping (ICMP echo) | allowed | blocked | blocked |
 
-Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private, loopback and tailnet addresses there. MCP servers are reached through the shared MCP gateway, never through a rule of the project's own: the router opens a named address and port only for a server RS runs and for the search service's VPN exits, on their own networks. Destroying a project removes every rule the router holds for its network range, and creating or reviewing a project clears whatever is left on its range before adding its own rules.
+Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private, loopback and tailnet addresses there. MCP servers are reached through the shared MCP gateway, never through a rule of the project's own: the router opens a named address and port only for a server RS runs and for the search service's VPN exits, on their own networks. Destroying a project removes every rule the router holds for its network range, and creating a project or building an image clears whatever is left on the range before adding its own rules.
 
 The egress mode is chosen in the create form's Security box (Open, Locked or Allowlist; the Allowlist brings the installation's one list). The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
 
@@ -120,7 +120,7 @@ The registry, Gitea and the web interface sit on the shared network and are also
 
 Aldine is the exception to the table's first column: it sits on a network of its own shared only with the web interface and the MCP gateway, because its own login is off; its LaTeX compiler sits on an internal network with no route out.
 
-The web interface joins project networks only to open connections into them; it refuses connections that arrive from a project's network. RS will not publish it on every host address (`0.0.0.0`). The dev lane's pull-request reviewer runs on a separate network of the same kind, with locked egress.
+The web interface joins project networks only to open connections into them; it refuses connections that arrive from a project's network. RS will not publish it on every host address (`0.0.0.0`). The dev lane's reviewer runs inside the [search service](Search.md), on a network of its own there, and leaves through the router under a locked project's rules.
 
 ## Inside a project
 

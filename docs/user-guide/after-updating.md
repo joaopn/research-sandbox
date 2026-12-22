@@ -49,6 +49,14 @@ How many searches run at once is set on the account now, 2 for a new one. The nu
 
 Three host commands are gone: `research dev reviewer-token`, `research search token` and `research search token-clear`. `research accounts` replaces them.
 
+## Once: the update that runs security reviews in the search service
+
+A security review now runs in the search service, so that service has to be on. Restart the broker once and the search service once (**Restart** under Services → Search → Settings), and rebuild the browser UI, as in the table above. If the service is off, turn it on under Services → Search instead. Until the search service is restarted, a review fails with a message that says to restart it.
+
+Reviews now count toward the account's **runs at once**, together with searches. Raise that number under Services → Accounts to run more of them at a time.
+
+The network reviews used before, `rs-reviewer`, is removed at the next `python research.py start`.
+
 ## Once: the update that stops tracking `.env`
 
 `.env` used to be part of the repository. It is now ignored, so your settings stay on your machine. Pulling that update deletes an unchanged `.env`, and the next `python research.py start` writes a fresh one from `.env.example`. A `.env` you edited stops the pull with an error about local changes. In every case, keep a copy and put it back after the pull, in the folder you cloned RS into:
