@@ -10460,10 +10460,13 @@ let accountsFlash = null;
 function accountStateText(state, limit) {
     let text = ACCOUNT_STATE_TEXT[state] || String(state);
     if (limit && limit.text) text += ": " + limit.text;
-    if (limit && limit.until !== null) {
-        text += ` (until ${new Date(limit.until * 1000).toLocaleString()})`;
-    }
-    return text;
+    return text + limitUntilText(limit);
+}
+
+// When a limit ends, in the browser's local time; "" when that is not known.
+function limitUntilText(limit) {
+    return limit && limit.until !== null
+        ? ` (until ${new Date(limit.until * 1000).toLocaleString()})` : "";
 }
 
 // POST one action of the page: its result, or null when there is none. A
@@ -10552,9 +10555,15 @@ function accountAtOnce(view, a, max) {
 // a test calls, null for Claude Code.
 function accountRow(view, a, max, flash) {
     const stateEl = el("span", {}, []);
+    // Shown while the account is at a limit whose end is not known.
+    const resume = el("button", {
+        class: "btn-small", title: "The limit is over: searches on this account start again",
+    }, ["Resume"]);
+    resume.style.display = "none";
     const paintState = (state, limit) => {
         stateEl.className = state === "ready" ? "state-running" : "state-stopped";
         stateEl.textContent = accountStateText(state, limit);
+        resume.style.display = limit && limit.until === null ? "" : "none";
     };
     if (a.problem) {
         stateEl.className = "mgmt-reviewer-err";
@@ -10562,6 +10571,15 @@ function accountRow(view, a, max, flash) {
     } else paintState(a.state, a.limit);
     const { line, say } = accountLine();
     if (flash) say(flash.text);
+    resume.onclick = async () => {
+        resume.disabled = true;
+        say("");
+        const r = await accountPost(view, "resume", { id: a.id }, say);
+        resume.disabled = false;
+        if (!r) return;
+        paintState("ready", null);
+        say(searchSavedText("The account is ready again.", r));
+    };
 
     const model = a.harness === "pi" ? el("input", {
         type: "text", class: "searchsvc-input searchsvc-input-wide", spellcheck: "false",
@@ -10575,8 +10593,10 @@ function accountRow(view, a, max, flash) {
             model ? { id: a.id, model: model.value.trim() } : { id: a.id }, say);
         test.disabled = false;
         if (!r) return;
-        // A test that worked or was refused is the account's state on the host too.
+        // A test that worked, was refused or met a limit is the account's state
+        // on the host too.
         if (r.ok || r.refused) paintState(r.ok ? "ready" : "refused", null);
+        else if (r.limit) paintState("limit", r.limit);
         const said = String(r.text || "");
         say(r.ok ? "The sign-in works." : said.charAt(0).toUpperCase() + said.slice(1),
             r.ok ? "ok" : "bad");
@@ -10608,6 +10628,7 @@ function accountRow(view, a, max, flash) {
     }, [
         el("span", { class: "mcp-server-name" }, [a.label]),
         stateEl,
+        resume,
         accountAtOnce(view, a, max),
         el("div", { class: "accounts-act" }, [model, test]),
         el("div", { class: "accounts-act" }, [secret, replace]),
@@ -12913,7 +12934,9 @@ function searchRunsSection(view) {
             el("td", {}, [searchAsker(s)]),
             el("td", { class: "searchsvc-q", title: q }, [q]),
             el("td", {}, [String(s.searcher || ""), searchVpnMark(s)]),
-            el("td", {}, [SEARCH_RUN_STATE_TEXT[s.state] || String(s.state || "")]),
+            el("td", {}, [String(s.account || "")]),
+            el("td", {}, [(SEARCH_RUN_STATE_TEXT[s.state] || String(s.state || ""))
+                + (s.limit ? ": the account's limit is reached" + limitUntilText(s.limit) : "")]),
             time,
             el("td", { class: "searchsvc-num" }, [searchContext(s.context, s.compactions)]),
             el("td", { class: "searchsvc-num" }, [searchCost(s.cost_usd)]),
@@ -12935,7 +12958,8 @@ function searchRunsSection(view) {
             return;
         }
         const at = Date.now();
-        const head = ["Asked by", "Question", "Searcher", "State", "Time", "Context", "Cost", ""];
+        const head = ["Asked by", "Question", "Searcher", "Account", "State", "Time", "Context",
+                      "Cost", ""];
         body.replaceChildren(el("table", { class: "searchsvc-runs" }, [
             el("thead", {}, [el("tr", {}, head.map((h) => el("th", {}, [h])))]),
             el("tbody", {}, list.map((s) => row(s, at))),

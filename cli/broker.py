@@ -503,7 +503,7 @@ _RESTORE_GATED_VERBS = frozenset({
     "mcp_grants_reset",
     # The accounts' store is among the search service's state files, the
     # reviewer's choice among Gitea's.
-    "account_set", "account_at_once", "account_remove", "account_test",
+    "account_set", "account_at_once", "account_remove", "account_resume", "account_test",
     "reviewer_set",
 })
 
@@ -969,14 +969,16 @@ def _verb_reviewer_set(args: dict, _progress=None) -> dict:
 
 
 # --- the accounts (Services → Accounts) -----------------------------------------
-# What the search service and the security review sign in with. Set, at-once,
-# remove and test talk to the search service when it runs, so each takes its ONE
-# deadline first; the store's lock is one non-blocking attempt. A credential rides the
-# request body only: never a command line, never a result, never a log.
+# What the search service and the security review sign in with. All but the
+# deletion of the earlier files talk to the search service when it runs, so each
+# takes its ONE deadline first; the store's lock is one non-blocking attempt. A
+# credential rides the request body only: never a command line, never a result,
+# never a log.
 
 def _verb_account_list(_args: dict, _progress=None) -> dict:
-    """The accounts and the earlier credential files still there. File reads only."""
-    return rscore.account_list()
+    """The accounts, with the states the running search service holds, and the
+    earlier credential files still there."""
+    return rscore.account_list(rscore._mcp_deadline())
 
 
 def _verb_account_set(args: dict, _progress=None) -> dict:
@@ -1001,6 +1003,14 @@ def _verb_account_remove(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in ACCOUNT_ID_WEBUI_FIELDS}
     req = rscore.AccountIdRequest.from_kwargs(**safe)
     return rscore.account_remove(req, blocking=False, deadline=deadline)
+
+
+def _verb_account_resume(args: dict, _progress=None) -> dict:
+    """Take one account whose limit was reached as ready again (`id`)."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in ACCOUNT_ID_WEBUI_FIELDS}
+    req = rscore.AccountIdRequest.from_kwargs(**safe)
+    return rscore.account_resume(req, blocking=False, deadline=deadline)
 
 
 def _verb_account_test(args: dict, _progress=None) -> dict:
@@ -2390,6 +2400,7 @@ VERBS = {
     "account_set": _verb_account_set,
     "account_at_once": _verb_account_at_once,
     "account_remove": _verb_account_remove,
+    "account_resume": _verb_account_resume,
     "account_test": _verb_account_test,
     "account_earlier_delete": _verb_account_earlier_delete,
     "host_settings": _verb_host_settings,

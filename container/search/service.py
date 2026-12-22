@@ -52,11 +52,12 @@ with the operator's Claude account, pi with the account of its model's provider.
 remove one of the files the host hands over (accounts, settings, token, pi's
 API keys, provider API keys, VPN configuration) in RUN_DIR;
 `service.py admin status|clear|ensure|vpn|vpn-apply|list|test`, `admin
-vpn-renew FINGERPRINT` (an exit's, exit_fingerprint) and `admin view|stop ID` ask
-the running server from inside the container (the admin routes answer
-127.0.0.1 only): the operator's list of waiting and running searches, a
-read-only view of one search's work, stopping one, and testing the sign-in of
-one of the operator's accounts (its body on stdin).
+vpn-renew FINGERPRINT` (an exit's, exit_fingerprint), `admin account-ready
+ACCOUNT` (an account's id) and `admin view|stop ID` ask the running server
+from inside the container (the admin routes answer 127.0.0.1 only): the
+operator's list of waiting and running searches, a read-only view of one
+search's work, stopping one, testing the sign-in of one of the operator's
+accounts (its body on stdin) and setting one back to ready.
 `admin ask` (its body on stdin), `admin conversations|conversations-clear`
 and `admin conversation|conversation-delete ID` are the Search page's Quick
 Ask: the operator's own questions, searches in the same queue under a project
@@ -138,6 +139,8 @@ PI_KEYS_VERSION = 1
 ACCOUNTS_PATH = os.path.join(RUN_DIR, "accounts.json")
 ACCOUNTS_VERSION = 1
 ACCOUNT_STATES = ("ready", "refused", "limit", "sign_in_again")    # accounts.STATES
+ACCOUNT_ID_RE = re.compile(r"\A(?:claude-anthropic-oauth|pi-[A-Za-z0-9._-]+-api)\Z")
+NO_SUCH_ACCOUNT = "the search service was not handed that account"
 DELIVERED = ("accounts.json", "settings.json", "claude.env", "vpn.json", "provider-keys.env",
              "pi-keys.json")
 # The agents a search can run on (cli/search.py — MIRROR; /admin/status names
@@ -825,6 +828,19 @@ def no_account(agent: str, provider: str = "") -> str:
     """Why an agent without its account does not run."""
     return (f"the search service has no account {account_label(agent, provider)}: the "
             "operator adds it under Services → Accounts")
+
+
+def account_refused(agent: str, provider: str = "") -> str:
+    """Why a job that waited on an account whose credential was refused ends."""
+    return ("the provider refused the credential of the account "
+            f"{account_label(agent, provider)}, so nothing starts on it: the operator replaces "
+            "the credential, or tests it again, under Services → Accounts")
+
+
+def limit_reached(agent: str, provider: str, said: str) -> str:
+    """Why a run that met its account's limit failed."""
+    return (f"the limit of the account {account_label(agent, provider)} is reached. "
+            f"{AGENT_SHOWN[agent]} said: {said or 'nothing'}")
 
 
 def read_accounts() -> dict | None:
@@ -2118,13 +2134,17 @@ class Searches:
     """Every job the service knows, in memory (a restart forgets them and its
     start removes what they left). A job has a kind ("search", the only one)
     and the account it signs in with, and waits its turn behind the jobs of
-    that account. One lock guards the table, the queue and the recent list;
-    docker work happens outside it."""
+    that account. One lock guards the table, the queue, the accounts' states
+    and the recent list; docker work happens outside it."""
 
     def __init__(self) -> None:
         self.lock = threading.Condition()
         self.table: dict[str, dict] = {}
         self.queue: collections.deque = collections.deque()
+        # {account id: {"state", "limit"}} (_account_states).
+        self.states: dict[str, dict] = {}
+        # {account id: when the operator last set it ready} (account_ready).
+        self.ready_at: dict[str, float] = {}
         # The searches that ended, newest first, one line each: they outlive
         # the caller's collect and the operator's clear (which remove the
         # search and its files, not this line).
@@ -2170,6 +2190,52 @@ class Searches:
     def _running_on(self, account: str) -> int:
         return sum(r["account"] == account and r["state"] in ("starting", "running")
                    for r in self.table.values())
+
+    def _account_states(self) -> dict[str, dict]:
+        """The delivered accounts' states. The delivery gives an account's first
+        one; from then on it is what the runs and the operator made of it, until
+        the account is no longer delivered. A limit whose time has passed is
+        over."""
+        delivered = read_accounts()
+        if delivered is not None:
+            self.states = {aid: self.states.get(aid) or {"state": a["state"], "limit": a["limit"]}
+                           for aid, a in delivered.items()}
+        for aid, a in self.states.items():
+            if a["state"] == "limit" and a["limit"]["until"] is not None \
+                    and a["limit"]["until"] <= time.time():
+                self.states[aid] = {"state": "ready", "limit": None}
+        return self.states
+
+    # --- the accounts' states ---
+
+    def account_states(self) -> dict[str, dict]:
+        with self.lock:
+            return dict(self._account_states())
+
+    def set_account(self, aid: str, state: str, limit: dict | None = None,
+                    run_started: float | None = None) -> bool:
+        """What a run, a test or the operator made of an account; its waiting
+        jobs look again. A run (`run_started`) from before the operator last
+        set the account ready says nothing about it any more: it may have used
+        the credential from before. False when nothing was set, for that or
+        because the account is not among the delivered ones."""
+        with self.lock:
+            if aid not in self._account_states() or (
+                    run_started is not None and run_started < self.ready_at.get(aid, 0)):
+                return False
+            self.states[aid] = {"state": state, "limit": limit}
+            self.lock.notify_all()
+        log(f"account {aid}: {state}")
+        return True
+
+    def account_ready(self, aid: str) -> bool:
+        """The operator's word that an account can be used: its credential was
+        stored again, or its limit is over."""
+        with self.lock:
+            if not self.set_account(aid, "ready"):
+                return False
+            self.ready_at[aid] = time.time()
+        return True
 
     # --- the caller's four tools ---
 
@@ -2652,17 +2718,25 @@ class Searches:
 
     def active(self) -> dict:
         """The operator's list: every waiting and running search, oldest
-        first, and the searches that ended, newest first (at most the
+        first, with its account's label and, while it waits on one whose limit
+        is reached, when that ends (`limit`: {"until"}, None when it is not
+        known), and the searches that ended, newest first (at most the
         setting's `recent`)."""
+        def held(r: dict) -> dict | None:
+            a = states.get(r["account"])
+            return ({"until": a["limit"]["until"]}
+                    if r["state"] == "queued" and a and a["state"] == "limit" else None)
         with self.lock:
             recs = sorted((dict(r) for r in self.table.values() if r["state"] not in ENDED),
                           key=lambda r: r["submitted_at"])
+            states = self._account_states()
             kept = self._trim_recent()
             recent = [{**{k: v for k, v in e.items() if k not in ("view", "report")},
                        "has_report": e["report"] is not None} for e in self.recent]
         return {"searches": [
             {"id": r["id"], "project": r["project"], "consumer": r["consumer"],
              "question": r["question"][:LIST_QUESTION_MAX_CHARS], "searcher": r["searcher"],
+             "account": account_label(r["agent"], pi_provider(r["model"])), "limit": held(r),
              "vpn": r["vpn"], "state": r["state"], **self._times(r), "tokens": r["stream"].tokens(),
              **r["stream"].metrics()}
             for r in recs], "recent": recent, "recent_kept": kept}
@@ -2796,14 +2870,7 @@ class Searches:
             if rec is None or rec["state"] in ENDED:
                 return None
             if rec["state"] == "queued":
-                self.queue.remove(sid)
-                rec["state"] = "failed"
-                rec["finished_at"] = time.time()
-                rec["outcome"] = {"reason": STOPPED_QUEUED}
-                line = self._record_end(rec, [])    # never started: no volume, no work
-                if rec["conversation"] is not None:
-                    self._ask_ended(rec, line)
-                self.lock.notify_all()
+                self._end_waiting(rec, STOPPED_QUEUED)
                 state = "failed"
             else:
                 rec["stop"] = True
@@ -2816,6 +2883,17 @@ class Searches:
             docker("kill", SEARCH_PREFIX + sid)
             log(f"stop {sid} asked by the operator")
         return {"id": sid, "state": state, "stopped": True}
+
+    def _end_waiting(self, rec: dict, reason: str) -> None:
+        """Under the lock: a waiting job leaves the queue and ends as failed."""
+        self.queue.remove(rec["id"])
+        rec["state"] = "failed"
+        rec["finished_at"] = time.time()
+        rec["outcome"] = {"reason": reason}
+        line = self._record_end(rec, [])    # never started: no volume, no work
+        if rec["conversation"] is not None:
+            self._ask_ended(rec, line)
+        self.lock.notify_all()
 
     def vpn_searxng_networks(self) -> list[str]:
         """The SearXNG networks of the VPN searches that are starting or
@@ -2849,23 +2927,33 @@ class Searches:
 
     def _wait_turn(self, sid: str) -> bool:
         """Wait for this job's turn on its account and take a slot; False when
-        the operator stopped it while it waited (it took no slot). A job whose
-        account is gone waits for nothing: its run ends it, naming the
-        account."""
+        it ended while it waited (it took no slot): the operator stopped it, or
+        its account is gone or was refused. Nothing starts on an account whose
+        limit is reached."""
         with self.lock:
             while True:
                 if sid not in self.queue:
                     return False
-                account = self.table[sid]["account"]
+                rec = self.table[sid]
+                account, signs_in = rec["account"], (rec["agent"], pi_provider(rec["model"]))
+                state = self._account_states().get(account, {}).get("state")
                 at_once = account_at_once(account)
-                if at_once is None or (self._ahead(sid) == 0
-                                       and self._running_on(account) < at_once):
+                if at_once is None or state == "refused":
+                    reason = (no_account if at_once is None else account_refused)(*signs_in)
+                    self._end_waiting(rec, reason)
+                    break
+                if (state != "limit" and self._ahead(sid) == 0
+                        and self._running_on(account) < at_once):
                     self.queue.remove(sid)
-                    self.table[sid]["state"] = "starting"
-                    self.table[sid]["started_at"] = time.time()
+                    rec["state"] = "starting"
+                    rec["started_at"] = time.time()
                     self.lock.notify_all()
                     return True
                 self.lock.wait(QUEUE_RECHECK_S)
+        log(f"search {sid} failed: {reason}")
+        if rec["project"] == OPERATOR_PROJECT:
+            self._collect_ask(sid)
+        return False
 
     def _finish(self, sid: str, state: str, outcome: dict) -> None:
         # The trace is read before the search counts as ended: its container
@@ -3745,8 +3833,11 @@ def remove_leftovers() -> None:
         log(f"removed leftover search {sid}" + (f" ({'; '.join(problems)})" if problems else ""))
 
 
-# Claude Code's own failure words for a refused sign-in (its result text and
-# its first error lines).
+# The HTTP statuses with which Anthropic refuses a sign-in, as Claude Code
+# reports them: a token that is wrong or expired (401), one that was revoked or
+# whose organization does not allow it (403).
+_SIGN_IN_REFUSED = (401, 403)
+# Claude Code's own words for it in its result, when it sent no request.
 _SIGN_IN_MARKERS = ("invalid api key", "oauth", "401", "authentication", "not logged in",
                     "please run /login", "unauthorized", "invalid bearer", "credential")
 # A provider's refusal of the API key pi sent it, in pi's words for it (the
@@ -3754,13 +3845,50 @@ _SIGN_IN_MARKERS = ("invalid api key", "oauth", "401", "authentication", "not lo
 _PI_KEY_REFUSED_RE = re.compile(r"\b401\b|unauthorized|api key not valid|"
                                 r"(?:invalid|incorrect) (?:x-)?api[ -]key", re.IGNORECASE)
 
+# A provider's limit in pi's words for it (the HTTP status, then the provider's
+# own text): too many requests (429), no credit left (402), or OpenRouter's
+# used-up limit of one key (a 403). The text is mostly JSON with a `message`.
+_PI_LIMIT_RE = re.compile(r"\A\s*(?:429|402)\b|key limit exceeded", re.IGNORECASE)
+_PI_STATUS_RE = re.compile(r"\A\s*\d{3}:\s*")
+# When it ends: OpenRouter's header, quoted in its text (epoch milliseconds,
+# 13 digits), or OpenAI's words (`20s`, `1m2.5s`, `6h0m0s`, `350ms`; no real
+# wait has a number of more than nine digits).
+_PI_RESET_RE = re.compile(r'"X-RateLimit-Reset"\s*:\s*"?(\d{13})\b', re.IGNORECASE)
+_PI_RETRY_RE = re.compile(r"try again in ((?:\d{1,9}(?:\.\d{1,9})?(?:ms|h|m|s))+)", re.IGNORECASE)
+_DURATION_RE = re.compile(r"([\d.]+)(ms|h|m|s)", re.IGNORECASE)
+_UNIT_S = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
+
+
+def pi_limit(text: str) -> dict | None:
+    """The limit an error of pi's names: {"text", "until"} (the provider's own
+    message where there is one; epoch seconds, None when it names no time), or
+    None when it is another error."""
+    if not _PI_LIMIT_RE.search(text):
+        return None
+    until = None
+    reset, retry = _PI_RESET_RE.search(text), _PI_RETRY_RE.search(text)
+    if reset:
+        until = math.ceil(int(reset.group(1)) / 1000)
+    elif retry:
+        until = math.ceil(time.time() + sum(float(n) * _UNIT_S[unit.lower()]
+                                            for n, unit in _DURATION_RE.findall(retry.group(1))))
+    try:
+        said = json.loads(_PI_STATUS_RE.sub("", text))
+    except (ValueError, RecursionError):
+        said = None
+    message = said.get("message") if isinstance(said, dict) else None
+    if isinstance(message, str) and message.strip():
+        text = message
+    return {"text": text[:AGENT_TEXT_MAX_CHARS], "until": until}
+
 
 def _pi_agent_end(name: str, stream: AgentStream, key: str) -> dict:
     """_agent_end for a search on pi: the end of its last assistant message,
     as its stream was read (pi's lines after that message repeat the whole run,
     so the tail of the output may not reach back to it). Without one, pi never
     got an answer and its reason is on stderr. A provider's or pi's error
-    could quote the key it was sent, so the key is cut out of both."""
+    could quote the key it was sent, so the key is cut out of both. `limit`
+    (pi_limit) is there when that error is a limit."""
     r = docker("logs", "--tail", str(AGENT_LOG_TAIL_LINES), name)
     lines = [l.strip().replace(key, "[the key]")[:AGENT_TEXT_MAX_CHARS]
              for l in r.stderr.decode("utf-8", "replace").splitlines() if l.strip()]
@@ -3769,7 +3897,11 @@ def _pi_agent_end(name: str, stream: AgentStream, key: str) -> dict:
         # pi's reason comes before its advice, and after any warning.
         out = {"is_error": True, "no_answer": True,
                "text": next((l for l in lines if not l.startswith("Warning:")), "")}
-    out["text"] = out["text"].replace(key, "[the key]")[:AGENT_TEXT_MAX_CHARS]
+    text = out["text"].replace(key, "[the key]")
+    limit = pi_limit(text) if out["is_error"] and not out.get("no_answer") else None
+    if limit:
+        out["limit"] = limit
+    out["text"] = text[:AGENT_TEXT_MAX_CHARS]
     if lines:
         out["last_lines"] = lines[-5:]
     return out
@@ -3777,10 +3909,14 @@ def _pi_agent_end(name: str, stream: AgentStream, key: str) -> dict:
 
 def _agent_end(name: str) -> dict:
     """Claude Code's own account of how it ended: its final `result` event and
-    the last error lines (bounded tail of its output)."""
+    the last error lines (bounded tail of its output). `api_error_status` is
+    the HTTP status that ended it, None when it had none. `limit` ({"text",
+    "until"}) is there when the account's limit ended it: a 429, and before it
+    a rejected `rate_limit_event` that says which limit (`rateLimitType`). A
+    429 without that is Anthropic limiting requests, not the account."""
     r = docker("logs", "--tail", str(AGENT_LOG_TAIL_LINES), name)
     text = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace")
-    result, other = None, []
+    result, rejected, other = None, None, []
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -3792,6 +3928,10 @@ def _agent_end(name: str) -> dict:
             continue
         if isinstance(ev, dict) and ev.get("type") == "result":
             result = ev
+        info = ev.get("rate_limit_info") if isinstance(ev, dict) else None
+        if isinstance(info, dict) and info.get("status") == "rejected" \
+                and info.get("rateLimitType"):
+            rejected = info
     out: dict = {}
     if result is not None:
         out["is_error"] = bool(result.get("is_error"))
@@ -3799,6 +3939,10 @@ def _agent_end(name: str) -> dict:
         for k in ("num_turns", "total_cost_usd", "duration_ms"):
             if isinstance(result.get(k), (int, float)) and not isinstance(result.get(k), bool):
                 out[k] = result[k]
+        out["api_error_status"] = result.get("api_error_status")
+        if out["is_error"] and out["api_error_status"] == 429 and rejected:
+            until = rejected.get("resetsAt")
+            out["limit"] = {"text": out["text"], "until": until if _is_count(until) else None}
     if other:
         out["last_lines"] = [l[:AGENT_TEXT_MAX_CHARS] for l in other[-5:]]
     return out
@@ -4288,11 +4432,23 @@ def pi_key_refused(agent: dict) -> bool:
     return not agent.get("no_answer") and bool(_PI_KEY_REFUSED_RE.search(agent["text"]))
 
 
+def token_refused(agent: dict) -> bool:
+    """Whether a run of Claude Code's (_agent_end) failed because its sign-in
+    was refused."""
+    if not agent.get("is_error"):
+        return False
+    if agent["api_error_status"] is not None:
+        return agent["api_error_status"] in _SIGN_IN_REFUSED
+    return any(m in agent["text"].lower() for m in _SIGN_IN_MARKERS)
+
+
 def pi_failure(agent: dict, model: str) -> str:
     """Why a run of pi's failed (`agent`: _pi_agent_end), for the operator."""
     provider, said = pi_provider(model), agent["text"] or "nothing"
     if agent.get("no_answer"):
         return f"pi could not start on the model {model}. pi said: {said}"
+    if agent.get("limit"):
+        return limit_reached(PI, provider, agent["limit"]["text"])
     if pi_key_refused(agent):
         return (f"{provider} refused the API key of the account {account_label(PI, provider)} "
                 f"(replace it under Services → Accounts). pi said: {said}")
@@ -4302,7 +4458,9 @@ def pi_failure(agent: dict, model: str) -> str:
 def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     """Create the search's networks, volume and container, follow and wait for
     the agent, and read back its report. `stopped()` says whether the operator
-    stopped it. Returns (state, outcome)."""
+    stopped it. What the agent's end says of its account (its limit reached,
+    its credential refused) is the account's state from then on. Returns
+    (state, outcome)."""
     sid = rec["id"]
     name = SEARCH_PREFIX + sid
     agent_id = rec["agent"]
@@ -4541,6 +4699,12 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     except ValueError:
         pass
     agent = _pi_agent_end(name, rec["stream"], key) if agent_id == PI else _agent_end(name)
+    limit = agent.get("limit")
+    refused = not limit and (bool(agent.get("is_error")) and pi_key_refused(agent)
+                             if agent_id == PI else token_refused(agent))
+    if (limit or refused) and not (was_stopped or timed_out):
+        SEARCHES.set_account(rec["account"], "limit" if limit else "refused", limit,
+                             run_started=rec["started_at"])
     if exit_code is not None:
         agent["exit_code"] = exit_code
     root = volume_root(name)
@@ -4564,7 +4728,8 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
         except (ValueError, RecursionError):
             report = None
     learn_from(rec, root, report, trace_raw, exits_ran)
-    outcome: dict = {"tried": tried, "agent": agent}
+    outcome: dict = {"tried": tried, "agent": {
+        k: v for k, v in agent.items() if k not in ("limit", "api_error_status")}}
     dropped = list_dropped_files(root) if root else []
     if dropped:
         outcome["dropped_files"] = dropped
@@ -4585,7 +4750,6 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
             outcome["blocked_by_address"] = {"sites": sites, "next": note}
             outcome["reason"] += "; " + note
         return "done", outcome
-    words = (agent.get("text", "") + " " + " ".join(agent.get("last_lines", []))).lower()
     if was_stopped:
         outcome["reason"] = STOPPED_NO_REPORT
     elif timed_out:
@@ -4593,7 +4757,9 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
                              "before it wrote a report")
     elif agent_id == PI and agent.get("is_error"):
         outcome["reason"] = pi_failure(agent, rec["model"])
-    elif agent.get("is_error") and any(m in words for m in _SIGN_IN_MARKERS):
+    elif limit:
+        outcome["reason"] = limit_reached(CLAUDE, "", limit["text"])
+    elif refused:
         outcome["reason"] = ("the search agent could not sign in to Claude: the token of the "
                              f"account {account_label(CLAUDE)} was refused (mint a new one with "
                              "`claude setup-token` and replace it under Services → Accounts). "
@@ -4613,12 +4779,13 @@ def sign_in_test(agent_id: str, model: str) -> dict:
     both named and labelled as a search (so a crash leaves nothing
     remove_leftovers misses) and removed afterwards. It never enters the
     searches table. Claude Code calls its cheapest model with the token; pi
-    calls `model` with the key of its provider. `refused` in the answer: the
-    provider did not accept the credential."""
+    calls `model` with the key of its provider. In the answer, `refused`: the
+    provider did not accept the credential; `limit`: the account's limit is
+    reached ({"text", "until"}, else None)."""
     shown = AGENT_SHOWN[agent_id]
 
-    def failed(text: str, *, refused: bool = False) -> dict:
-        return {"ok": False, "refused": refused, "text": text}
+    def failed(text: str, *, refused: bool = False, limit: dict | None = None) -> dict:
+        return {"ok": False, "refused": refused, "limit": limit, "text": text}
     key = None
     if agent_id == PI:
         key, problem = pi_key(pi_provider(model))
@@ -4675,28 +4842,33 @@ def sign_in_test(agent_id: str, model: str) -> dict:
             docker("kill", name)
         if follower is not None:
             end_follow(follower)
-        if w.returncode == 124:
+        agent = _pi_agent_end(name, stream, key) if agent_id == PI else _agent_end(name)
+        # pi tries again for about as long as the test waits when it meets a
+        # limit: its last answer by then says so.
+        if w.returncode == 124 and not agent.get("limit"):
             log(f"sign-in test: {shown} did not answer in time")
             who = f"{pi_provider(model)} (through pi)" if agent_id == PI else shown
             return failed(f"{who} did not answer within {SIGN_IN_TEST_S} seconds, so the "
                           "sign-in could not be tested; testing again retries")
-        agent = _pi_agent_end(name, stream, key) if agent_id == PI else _agent_end(name)
     finally:
         problems = remove_search(sid)
         if problems:
             log(f"sign-in test {sid}: {'; '.join(problems)}")
     said = (agent.get("text") or " ".join(agent.get("last_lines", []))
             or "nothing")[:AGENT_TEXT_MAX_CHARS]
-    words = (agent.get("text", "") + " " + " ".join(agent.get("last_lines", []))).lower()
     if "is_error" in agent and not agent["is_error"]:
         log("sign-in test: the sign-in works")
-        return {"ok": True, "refused": False,
+        return {"ok": True, "refused": False, "limit": None,
                 "text": (f"the sign-in to {pi_provider(model)} works"
                          if agent_id == PI else "the sign-in works")}
+    if agent.get("limit"):
+        log("sign-in test: the account's limit is reached")
+        return failed(limit_reached(agent_id, pi_provider(model), agent["limit"]["text"]),
+                      limit=agent["limit"])
     if agent_id == PI:
         log("sign-in test: the test call on pi ended with an error")
         return failed(pi_failure(agent, model), refused=pi_key_refused(agent))
-    if any(m in words for m in _SIGN_IN_MARKERS):
+    if token_refused(agent):
         log("sign-in test: the token was refused")
         return failed("the stored token was refused: Claude did not accept it as a sign-in "
                       "(mint a new one with `claude setup-token` and replace it under "
@@ -5012,7 +5184,8 @@ class Handler(BaseHTTPRequestHandler):
     def _test(self) -> None:
         """POST /admin/test: {"harness", "provider", "model"} as the host sends
         it: one of the operator's accounts, and for pi a model of its provider
-        ("" for Claude Code). A refusal is 422 with its text."""
+        ("" for Claude Code). What it shows is the account's state from then on.
+        A refusal is 422 with its text."""
         try:
             length = int(self.headers.get("Content-Length") or "0")
         except ValueError:
@@ -5028,7 +5201,13 @@ class Handler(BaseHTTPRequestHandler):
                 and (pi_provider(body["model"]) == body["provider"]
                      if body["harness"] == PI else not body["model"])):
             return self._json(422, {"error": "the request did not arrive as RS sends it"})
-        return self._json(200, sign_in_test(body["harness"], body["model"]))
+        out = sign_in_test(body["harness"], body["model"])
+        state = ("ready" if out["ok"] else "refused" if out["refused"]
+                 else "limit" if out["limit"] else None)
+        if state:
+            SEARCHES.set_account(account_id(body["harness"], body["provider"]), state,
+                                 out["limit"])
+        return self._json(200, out)
 
     def _kb(self, what: str) -> None:
         """POST /admin/kb/<what>: one Agent KB request, its body as the host
@@ -5092,6 +5271,7 @@ class Handler(BaseHTTPRequestHandler):
                 "settings": read_settings() is not None,
                 "agents": list(AGENTS),
                 "token": token_present(),
+                "accounts": SEARCHES.account_states(),
                 "kb_inbox": KB.inbox_count()})
         if path == "/admin/ensure" and post:
             return self._json(200, {"searxng": ensure_searxng() or "running",
@@ -5114,6 +5294,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, SEARCHES.active())
         if path == "/admin/test" and post:
             return self._test()
+        if path.startswith("/admin/account-ready/") and post:
+            aid = path[len("/admin/account-ready/"):]
+            if not ACCOUNT_ID_RE.match(aid) or not SEARCHES.account_ready(aid):
+                return self._json(404, {"error": NO_SUCH_ACCOUNT})
+            return self._json(200, {"id": aid, "state": "ready"})
         if path == "/admin/ask" and post:
             return self._ask()
         if path == "/admin/kb" and not post:
@@ -5226,6 +5411,7 @@ _ADMIN_ROUTES = {"status": ("status", True), "ensure": ("ensure", False),
                  "vpn": ("vpn", True), "vpn-apply": ("vpn/apply", False),
                  "vpn-renew": ("vpn/apply", False),
                  "clear": ("clear", False), "list": ("list", True), "test": ("test", False),
+                 "account-ready": ("account-ready", False),
                  "view": ("view", True), "report": ("report", True), "stop": ("stop", False),
                  "ask": ("ask", False), "conversations": ("conversations", True),
                  "conversations-clear": ("conversations/clear", False),
@@ -5249,11 +5435,12 @@ _ADMIN_ID_SUFFIX = {"conversation-delete": "/delete"}
 
 def admin(what: str, sid: str | None = None) -> int:
     # `vpn-renew` takes an exit's fingerprint (exit_fingerprint: never its
-    # name, on this command line) where the others take a search's id.
-    takes = _ADMIN_WITH_ID + ("vpn-renew",)
+    # name, on this command line) and `account-ready` an account's id where the
+    # others take a search's id.
+    other = {"vpn-renew": FINGERPRINT_RE, "account-ready": ACCOUNT_ID_RE}
+    takes = _ADMIN_WITH_ID + tuple(other)
     if what not in _ADMIN_ROUTES or (what in takes) != (sid is not None) \
-            or (sid is not None and not (FINGERPRINT_RE if what == "vpn-renew"
-                                         else ID_RE).match(sid)):
+            or (sid is not None and not other.get(what, ID_RE).match(sid)):
         sys.stderr.write("unknown admin request\n")
         return 2
     route, get = _ADMIN_ROUTES[what]
@@ -5298,6 +5485,7 @@ def main(argv: list) -> int:
     sys.stderr.write("usage: service.py serve | put NAME | drop NAME | admin "
                      "status|ensure|vpn|vpn-apply|clear|list|conversations|"
                      "conversations-clear | admin vpn-renew FINGERPRINT | "
+                     "admin account-ready ACCOUNT | "
                      "admin ask|test|kb-site|kb-approve|kb-reject|kb-rule-edit|kb-rule-remove|"
                      "kb-forget (the body on stdin) | admin kb|kb-clear | "
                      "admin view|report|stop|conversation|conversation-delete ID\n")

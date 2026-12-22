@@ -24,6 +24,7 @@ import fcntl
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -52,8 +53,11 @@ KIND_OF = {"claude": "oauth", "pi": "api"}
 # then {"text": the provider's words, "until": when it ends (seconds since the
 # epoch), or None when that is not known}. sign_in_again: a `login` account's
 # sign-in ended; no other kind has this state. (service.py ACCOUNT_STATES —
-# MIRROR.)
+# MIRROR.) While the search service runs, the state is what it holds; the list
+# keeps the last one RS read from it.
 STATES = ("ready", "refused", "limit", "sign_in_again")
+# The provider's words on a limit, cut (service.py AGENT_TEXT_MAX_CHARS — MIRROR).
+LIMIT_TEXT_MAX = 2000
 
 # The part of a pi model before its first `/`.
 _PROVIDER_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
@@ -179,10 +183,15 @@ def _account_ok(a: Any) -> bool:
             and set(a) == {"harness", "provider", "kind", "at_once", "state", "limit"}
             and identity_problem(a["harness"], a["provider"]) is None
             and a["kind"] == KIND_OF[a["harness"]]
-            and at_once_problem(a["at_once"]) is None and a["state"] in STATES):
+            and at_once_problem(a["at_once"]) is None):
         return False
-    limit = a["limit"]
-    if a["state"] != "limit":
+    return _state_ok(a["state"], a["limit"])
+
+
+def _state_ok(state: Any, limit: Any) -> bool:
+    if state not in STATES:
+        return False
+    if state != "limit":
         return limit is None
     return (isinstance(limit, dict) and set(limit) == {"text", "until"}
             and isinstance(limit["text"], str)
@@ -190,9 +199,27 @@ def _account_ok(a: Any) -> bool:
                                             and not isinstance(limit["until"], bool))))
 
 
+def held_state(raw: Any) -> dict[str, Any] | None:
+    """{"state", "limit"} as the search service reports it for one account, the
+    provider's words on one line and cut; None when it is not a state."""
+    if not isinstance(raw, dict):
+        return None
+    state, limit = raw.get("state"), raw.get("limit")
+    if isinstance(limit, dict) and isinstance(limit.get("text"), str):
+        text = "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in limit["text"])
+        limit = {"text": " ".join(text.split())[:LIMIT_TEXT_MAX], "until": limit.get("until")}
+    return {"state": state, "limit": limit} if _state_ok(state, limit) else None
+
+
+def _limit_over(a: dict) -> bool:
+    return (a["state"] == "limit" and a["limit"]["until"] is not None
+            and a["limit"]["until"] <= time.time())
+
+
 def read(path: Path | None = None) -> list[dict[str, Any]]:
-    """The accounts, without their credentials ([] when there is no list).
-    ListDamaged when the list is there but not one RS wrote."""
+    """The accounts, without their credentials ([] when there is no list); one
+    whose limit's time has passed is `ready`. ListDamaged when the list is there
+    but not one RS wrote."""
     try:
         data = json.loads((path or LIST_PATH).read_bytes())
     except FileNotFoundError:
@@ -207,7 +234,8 @@ def read(path: Path | None = None) -> list[dict[str, Any]]:
             and isinstance(data["accounts"], list) and all(map(_account_ok, data["accounts"]))
             and len(set(map(_id_of, data["accounts"]))) == len(data["accounts"])):
         raise ListDamaged(LIST_DAMAGED.format(why="it does not have the expected shape"))
-    return data["accounts"]
+    return [{**a, "state": "ready", "limit": None} if _limit_over(a) else a
+            for a in data["accounts"]]
 
 
 def credential_path(aid: str) -> Path:
@@ -263,12 +291,18 @@ def find(aid: str) -> dict[str, Any]:
     return account
 
 
-def public_view() -> list[dict[str, Any]]:
+def _with_states(held: dict[str, dict]) -> list[dict[str, Any]]:
+    """The accounts, each with its state in `held` ({id: held_state's}) where
+    there is one."""
+    return [{**a, **held.get(_id_of(a), {})} for a in read()]
+
+
+def public_view(held: dict[str, dict]) -> list[dict[str, Any]]:
     """The accounts as a page or a listing shows them: each with its id, its
-    label and what is wrong with its credential ("" when nothing is), never the
-    credential."""
+    label, its state (`held`: what the running search service holds) and what is
+    wrong with its credential ("" when nothing is), never the credential."""
     rows = []
-    for a in read():
+    for a in _with_states(held):
         try:
             read_credential(_id_of(a))
             problem = ""
@@ -350,9 +384,16 @@ def set_at_once(aid: str, at_once: int) -> None:
     _change(aid, at_once=at_once)
 
 
-def set_state(aid: str, state: str) -> None:
-    """`ready` or `refused`."""
-    _change(aid, state=state, limit=None)
+def set_state(aid: str, state: str, limit: dict[str, Any] | None = None) -> None:
+    """`ready`, `refused`, or `limit` with its `limit` (held_state's)."""
+    _change(aid, state=state, limit=limit)
+
+
+def keep_states(held: dict[str, dict]) -> None:
+    """Store the states the running search service holds, when they differ."""
+    accounts = _with_states(held)
+    if accounts != read():
+        _write(accounts)
 
 
 def remove(aid: str) -> None:

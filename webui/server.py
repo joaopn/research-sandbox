@@ -3346,6 +3346,7 @@ _REVIEWER_FIELDS = ("account", "model", "effort")
 _ACCOUNT_SET_FIELDS = ("harness", "provider", "credential")
 _ACCOUNT_AT_ONCE_FIELDS = ("id", "at_once")
 _ACCOUNT_REMOVE_FIELDS = ("id",)
+_ACCOUNT_RESUME_FIELDS = ("id",)
 _ACCOUNT_TEST_FIELDS = ("id", "model")
 
 
@@ -7267,6 +7268,8 @@ def main() -> None:
                         _search_fields_post("account_at_once", _ACCOUNT_AT_ONCE_FIELDS))
     app.router.add_post("/broker/accounts/remove",
                         _search_fields_post("account_remove", _ACCOUNT_REMOVE_FIELDS))
+    app.router.add_post("/broker/accounts/resume",
+                        _search_fields_post("account_resume", _ACCOUNT_RESUME_FIELDS))
     app.router.add_post("/broker/accounts/test",
                         _search_fields_post("account_test", _ACCOUNT_TEST_FIELDS))
     app.router.add_post("/broker/accounts/earlier-delete",

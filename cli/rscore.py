@@ -28980,6 +28980,12 @@ SEARCH_NO_ACCOUNTS = ("the running search service is from before the number of r
                       "of an account, so nothing was handed to it: restart the search service "
                       "(Restart under Services → Search → Settings); what is saved on the host "
                       "reaches it then")
+# How long a running service is waited for when it is asked for the accounts'
+# states. It answers in well under a second (service.py ADMIN_CALL_S); the rest
+# is room for a busy machine. Much shorter would lose a limit there; much longer
+# would leave too little of the inline deadline (MCP_INLINE_DEADLINE_S) for
+# turning off a service that hangs.
+SEARCH_STATES_S = 5
 # What the service says of a file it does not take (service.py put, drop — MIRROR).
 _SEARCH_UNKNOWN_FILE = "unknown file"
 _SEARCH_PY = ["/opt/conda/bin/python3", "/opt/rs-search/service.py"]
@@ -29382,6 +29388,33 @@ def _search_admin(what: str, deadline: float | None, *args: str) -> dict | None:
     return out if isinstance(out, dict) else None
 
 
+def _search_keep_states(deadline: float | None) -> dict[str, dict]:
+    """The accounts' states as the running service holds them ({id:
+    accounts.held_state's}), kept in the host's list too, which stands for them
+    while the service is off. {} from a service that does not answer or is from
+    before them. Never raises: a list that is damaged or being changed is left
+    as it is."""
+    end = time.monotonic() + SEARCH_STATES_S
+    try:
+        admin = _search_admin("status", end if deadline is None else min(end, deadline))
+    except search.SearchError:
+        return {}
+    states = (admin or {}).get("accounts")
+    held = {aid: accounts.held_state(a) for aid, a in states.items()} \
+        if isinstance(states, dict) else {}
+    held = {aid: a for aid, a in held.items() if a is not None}
+    if held:
+        with contextlib.suppress(accounts.AccountError), accounts.lock(blocking=False):
+            accounts.keep_states(held)
+    return held
+
+
+def _search_account_ready(aid: str, deadline: float | None) -> None:
+    """Have the running service take an account as ready again."""
+    if _search_admin("account-ready", deadline, aid) is None:
+        raise search.SearchError(SEARCH_NO_ANSWER)
+
+
 def _search_wait_answering() -> None:
     end = time.monotonic() + SEARCH_BOOT_WAIT_S
     while True:
@@ -29565,6 +29598,8 @@ def _search_up(progress, *, restart: bool = False) -> None:
     state, labels = _search_container(None)
     if state != "absent" and labels.get(search.OWNER_LABEL) != search.OWNER_VALUE:
         raise _search_foreign("container", search.SERVICE_CONTAINER)
+    if state == "running":
+        _search_keep_states(None)       # they go with a container that is replaced
     if restart and state == "running":
         print(f"stopping {search.SERVICE_CONTAINER} (its searches end)", flush=True)
         r = _search_docker(["docker", "stop", search.SERVICE_CONTAINER], None)
@@ -29705,6 +29740,8 @@ def search_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
         if state != "absent":
             if labels.get(search.OWNER_LABEL) != search.OWNER_VALUE:
                 raise _search_foreign("container", search.SERVICE_CONTAINER)
+            if state == "running":
+                _search_keep_states(deadline)
             r = _search_docker(["docker", "rm", "-f", search.SERVICE_CONTAINER], deadline)
             if r.returncode != 0:
                 raise _search_failed(f"{search.SERVICE_CONTAINER} could not be removed", r)
@@ -30506,7 +30543,9 @@ def search_list(deadline: float | None = None) -> dict:
     with how long it waited and ran and its tokens so far (the page counts
     the times up from these); beside it the searches that ended since the
     service started, newest first (at most `recent_kept`, the setting the
-    service read last)."""
+    service read last). Each names its account; a waiting one whose account's
+    limit is reached has `limit` ({"until"}, None when the provider named no
+    time). A service from before accounts had states names neither."""
     deadline = _mcp_deadline() if deadline is None else deadline
     _how, out = _search_ask(["list"], deadline)
     reply = _search_reply_dict(out)
@@ -30518,12 +30557,18 @@ def search_list(deadline: float | None = None) -> dict:
     searches = []
     for raw in items:
         s = _search_reply_dict(raw)
+        limit = s.get("limit")
+        if limit is not None:
+            until = _search_reply_dict(limit).get("until")
+            limit = {"until": None if until is None else _search_reply_int(until)}
         searches.append({
             "id": _search_reply_id(s.get("id")),
             "project": _search_reply_str(s.get("project"), _SEARCH_NAME_MAX),
             "consumer": _search_reply_str(s.get("consumer"), _SEARCH_NAME_MAX),
             "question": _search_reply_str(s.get("question"), _SEARCH_LIST_QUESTION_MAX),
             "searcher": _search_reply_str(s.get("searcher"), _SEARCH_NAME_MAX),
+            "account": _search_reply_str(s.get("account", ""), _SEARCH_NAME_MAX),
+            "limit": limit,
             "vpn": _search_reply_bool(s.get("vpn")),
             "state": _search_reply_choice(s.get("state"), _SEARCH_ACTIVE_STATES),
             "waited_s": _search_reply_int(s.get("waited_s")),
@@ -30726,7 +30771,8 @@ def search_stop(req: SearchIdRequest, deadline: float | None = None) -> dict:
 # --- the accounts (Services → Accounts) -------------------------------------------
 # What the search service and the security review sign their agents in with
 # (cli/accounts.py). A change is handed to a running search service at once; a
-# review reads the store when it runs. No answer carries a credential.
+# review reads the store when it runs. No answer carries a credential. The
+# running service is the authority on each account's state.
 
 @dataclass(frozen=True)
 class AccountSetRequest:
@@ -30806,16 +30852,24 @@ def _account_credential(harness: str, provider: str) -> str:
     return credential
 
 
-def account_list() -> dict:
-    """The accounts (accounts.public_view), the numbers at once a page offers,
-    and which files of the earlier credential stores are still there. A damaged
-    list is reported in `error`. File reads only."""
+def account_list(deadline: float | None = None) -> dict:
+    """The accounts (accounts.public_view), with the states a running search
+    service holds, the numbers at once a page offers, and which files of the
+    earlier credential stores are still there. A damaged list is reported in
+    `error`; a service that does not answer is passed over."""
+    deadline = _mcp_deadline() if deadline is None else deadline
     out: dict[str, Any] = {"accounts": [], "error": None,
                            "earlier_files": accounts.earlier_files(),
                            "default_at_once": search.DEFAULT_AT_ONCE,
                            "max_at_once": search.MAX_AT_ONCE}
+    held: dict[str, dict] = {}
+    if search.is_on():
+        with contextlib.suppress(search.SearchError):
+            state, labels = _search_container(deadline)
+            if state == "running" and labels.get(search.OWNER_LABEL) == search.OWNER_VALUE:
+                held = _search_keep_states(deadline)
     try:
-        out["accounts"] = accounts.public_view()
+        out["accounts"] = accounts.public_view(held)
     except accounts.AccountError as e:
         out["error"] = str(e)
     return out
@@ -30824,13 +30878,15 @@ def account_list() -> dict:
 def account_set(req: AccountSetRequest, *, blocking: bool = True,
                 deadline: float | None = None) -> dict:
     """Add an account, or replace the credential of the one there is, and hand
-    it to a running search service. It is not tried on the provider: Test does
-    that."""
+    it to a running search service, which takes the account as ready again. It
+    is not tried on the provider: Test does that."""
     deadline = _mcp_deadline() if deadline is None and not blocking else deadline
     try:
         with accounts.lock(blocking):
             aid = accounts.store(req.harness, req.provider, req.credential)
         out = _search_deliver_if_running(deadline)
+        if out["delivered"]:
+            _search_account_ready(aid, deadline)
     except (accounts.AccountError, search.SearchError) as e:
         raise ValidationError(str(e)) from None
     return {"id": aid, "label": accounts.label(req.harness, req.provider), **out}
@@ -30863,12 +30919,32 @@ def account_remove(req: AccountIdRequest, *, blocking: bool = True,
     return {"id": req.id, **out}
 
 
+def account_resume(req: AccountIdRequest, *, blocking: bool = True,
+                   deadline: float | None = None) -> dict:
+    """The operator's word that an account's limit is over: it is ready again,
+    in a running search service too, whose waiting searches on it start."""
+    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
+    try:
+        accounts.find(req.id)
+        state, labels = _search_container(deadline)
+        running = state == "running" and labels.get(search.OWNER_LABEL) == search.OWNER_VALUE
+        if running:
+            _search_account_ready(req.id, deadline)
+        with accounts.lock(blocking):
+            accounts.set_state(req.id, "ready")
+    except (accounts.AccountError, search.SearchError) as e:
+        raise ValidationError(str(e)) from None
+    return {"id": req.id, **({"delivered": True} if running else
+                             {"delivered": False, "note": SEARCH_NOT_RUNNING})}
+
+
 def account_test(req: AccountTestRequest, *, blocking: bool = True,
                  deadline: float | None = None) -> dict:
     """Sign in with one account, by the search service: one minimal call, to
     Claude's cheapest model or to the model named for pi. `refused` says that
-    the provider did not accept the credential; that and a working sign-in are
-    kept as the account's state. {"id", "ok", "refused", "text"}."""
+    the provider did not accept the credential, `limit` ({"text", "until"})
+    that the account's limit is reached; those and a working sign-in are kept
+    as the account's state. {"id", "ok", "refused", "limit", "text"}."""
     deadline = _mcp_deadline() if deadline is None else deadline
     try:
         account = accounts.find(req.id)
@@ -30891,13 +30967,19 @@ def account_test(req: AccountTestRequest, *, blocking: bool = True,
         raise ValidationError(SEARCH_NO_ACCOUNT_TEST)
     ok, refused = _search_reply_bool(t.get("ok")), _search_reply_bool(t["refused"])
     text = _search_reply_str(t.get("text"), _SEARCH_REASON_MAX)
-    if ok or refused:
+    limit = t.get("limit")              # none from a service from before limits
+    if ok or refused or limit is not None:
+        held = accounts.held_state({"state": "ready" if ok else "refused" if refused else "limit",
+                                    "limit": limit})
+        if held is None:
+            raise ValidationError(SEARCH_BAD_ANSWER)
+        limit = held["limit"]
         try:
             with accounts.lock(blocking):
-                accounts.set_state(req.id, "ready" if ok else "refused")
+                accounts.set_state(req.id, **held)
         except accounts.AccountError as e:
             raise ValidationError(str(e)) from None
-    return {"id": req.id, "ok": ok, "refused": refused, "text": text}
+    return {"id": req.id, "ok": ok, "refused": refused, "limit": limit, "text": text}
 
 
 def account_earlier_delete() -> dict:

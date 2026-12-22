@@ -42,6 +42,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 from pathlib import Path
 
@@ -1874,7 +1875,10 @@ def cmd_accounts_list(args: argparse.Namespace) -> None:
     for a in out["accounts"]:
         print(f"{a['label']}: {a['state']}, {a['at_once']} at once   (id {a['id']})")
         if a["limit"]:
-            print(f"  limit: {a['limit']['text']}")
+            until = a["limit"]["until"]
+            print(f"  limit: {a['limit']['text']}" + (
+                "" if until is None else
+                time.strftime(" (until %Y-%m-%d %H:%M:%S)", time.localtime(until))))
         if a["problem"]:
             print(f"  warning: {a['problem']}")
     if not out["accounts"] and not out["error"]:
@@ -1915,6 +1919,12 @@ def cmd_accounts_remove(args: argparse.Namespace) -> None:
     name = _account_label(args.id)
     _call(rscore.account_remove, _build(rscore.AccountIdRequest, id=args.id))
     print(f"{name} removed")
+
+
+def cmd_accounts_resume(args: argparse.Namespace) -> None:
+    out = _call(rscore.account_resume, _build(rscore.AccountIdRequest, id=args.id))
+    print(f"{_account_label(args.id)}: ready"
+          + ("" if out["delivered"] else f" ({out['note']})"))
 
 
 def cmd_accounts_test(args: argparse.Namespace) -> None:
@@ -3943,6 +3953,10 @@ def build_parser() -> argparse.ArgumentParser:
     acr = acc_sub.add_parser("remove", help="remove an account and its credential")
     acr.add_argument("id")
     acr.set_defaults(func=cmd_accounts_remove)
+    ace = acc_sub.add_parser("resume", help="take an account whose limit was reached as ready "
+                                            "again (its waiting searches start)")
+    ace.add_argument("id")
+    ace.set_defaults(func=cmd_accounts_resume)
     act = acc_sub.add_parser("test", help="sign in with an account (one minimal call, made by "
                                           "the search service)")
     act.add_argument("id")
