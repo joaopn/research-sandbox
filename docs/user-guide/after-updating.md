@@ -63,6 +63,10 @@ The service that searches and reviews run on is now called the runner. It is tur
 
 `research search on | off` now only switches search; `research runner on | off` turns the runner on and off.
 
+## Once: the update that holds boxes back at start
+
+A project with an inner Docker now keeps everything in that Docker offline at each start until its route through the router and its inner guard are in place. The project image has to carry this, so after the update, rebuild the images once: **Rebuild all** in the browser (Host → Software), or `python research.py start --rebuild`. Until then, creating or starting such a project is refused with a message that names Rebuild all, and nothing about the project is changed. An image build on images from before 2026-12-19 is refused until then as well, saying that the builder's inner firewall is not in place. Projects that are running keep running. Single-container projects are not affected.
+
 ## Once: the update that stops tracking `.env`
 
 `.env` used to be part of the repository. It is now ignored, so your settings stay on your machine. Pulling that update deletes an unchanged `.env`, and the next `python research.py start` writes a fresh one from `.env.example`. A `.env` you edited stops the pull with an error about local changes. In every case, keep a copy and put it back after the pull, in the folder you cloned RS into:

@@ -126,7 +126,7 @@ Each project sits inside multiple boundaries that must all be crossed for a work
 
 ### 6. Inner-bridge guard (always on)
 
-Every box, worker and role service is a container of the project's *inner* Docker daemon and leaves the project by NAT through the project container, so without a guard it reaches everything one hop from the project: the project container itself (its sshd, its editor), the box registry, Gitea, the webui — none of which the egress router sees. The guard runs in every dind project at boot and drops new connections from the inner bridges toward private and tailnet addresses and toward the project container, keeping exactly what the lanes use: the internet, Gitea's HTTP port at the staged address (dev, fetch and history boxes clone and push through it), and the shared MCP gateway's port at its fixed address. Details under "Inner-bridge guard" below.
+Every box, worker and role service is a container of the project's *inner* Docker daemon and leaves the project by NAT through the project container, so without a guard it reaches everything one hop from the project: the project container itself (its sshd, its editor), the box registry, Gitea, the webui — none of which the egress router sees. The guard is in place in every dind project before anything in its inner Docker can reach anything: until then a second set of rules, the fence, drops every connection those containers make, and a create or a start whose protections cannot be confirmed fails. The guard drops new connections from the inner bridges toward private and tailnet addresses and toward the project container, keeping exactly what the lanes use: the internet, Gitea's HTTP port at the staged address (dev, fetch and history boxes clone and push through it), and the shared MCP gateway's port at its fixed address. Details under "Inner-bridge guard" below.
 
 ### 7. Box images: a read-only registry, pulls pinned by digest
 
@@ -191,7 +191,7 @@ The allowlist's residuals: a host name allows its whole site (`github.com` allow
 
 ## ◾ Inner-bridge guard (always on)
 
-`rs-inner-guard` installs two chains in the project container's own iptables at every boot and re-applies them after the host stages the project's Gitea wiring. Both are rebuilt in one transaction, so a live jump never points at an empty chain.
+`rs-inner-guard` installs two chains in the project container's own iptables. It is applied at every start before anything in the inner Docker may connect (see "The fence at start" below), and again after the host stages the project's Gitea wiring. Both are rebuilt in one transaction, so a live jump never points at an empty chain.
 
 ```
 RS-INNER-GUARD (jumped to from DOCKER-USER, i.e. FORWARD):
@@ -210,4 +210,18 @@ RS-INNER-GUARD-IN (jumped to from INPUT):
   DROP
 ```
 
-The uplink is the interface of the project's default route. The MCP gateway's address is computed from the uplink's own network at every boot; the gateway itself decides who may use which server. The Gitea address is read from the project's staged wiring and validated as one IPv4 address; a value that fails validation is announced and skipped, the drops stand regardless. What the guard closes, measured: a box's connection to its project's sshd and editor, to the host's sshd at the bridge gateway, to the registry, and to another box's published port. What it keeps: the internet (a public destination's next hop is the private router, but the rule keys on the destination), Gitea over HTTP, the MCP gateway, and everything the project initiates toward its boxes. Residuals: boxes on one bridge still reach each other directly (a dev box has its own bridge for that reason); a box's `ping` of its gateway fails; the project's own root can remove the rules, and then reaches what the project itself reaches: its own network's neighbours and the router (see [Host hardening](#-host-hardening-operator-applied)).
+The uplink is the interface of the project's default route. The MCP gateway's address is computed from the uplink's own network at every start; the gateway itself decides who may use which server. The Gitea address is read from the project's staged wiring and validated as one IPv4 address; a value that fails validation is announced and skipped, the drops stand regardless. What the guard closes, measured: a box's connection to its project's sshd and editor, to the registry, and to another box's published port. What it keeps: the internet (a public destination's next hop is the private router, but the rule keys on the destination), Gitea over HTTP, the MCP gateway, and everything the project initiates toward its boxes. Residuals: boxes on one bridge still reach each other directly (a dev box has its own bridge for that reason); a box's `ping` of its gateway fails; the project's own root can remove the rules, and then reaches what the project itself reaches: its own network's neighbours and the router (see [Host hardening](#-host-hardening-operator-applied)).
+
+**The fence at start.** The inner Docker restarts the containers it kept (boxes, role services) as soon as it starts, and the guard can only be applied once the project has its route through the egress router. So at every create, start and Update of a dind project, `rs-inner-fence` puts two chains up before the inner Docker starts:
+
+```
+RS-INNER-FENCE (jumped to from DOCKER-USER, i.e. FORWARD):
+  DROP
+
+RS-INNER-FENCE-IN (jumped to from INPUT):
+  RETURN  -i lo
+  RETURN  RELATED,ESTABLISHED
+  DROP
+```
+
+While the fence is up, nothing in the inner Docker reaches the project container, a neighbour or the internet. RS puts the route in, applies the guard, reads the rules back (both jumps and the drop of all five private and tailnet ranges), and only then removes the fence. If the fence cannot go up, the inner Docker is not started; if the guard cannot be confirmed, the fence stays. Either way the create, start or Update fails and says that the project's boxes have no network; stop the project and start it again. A project image from before the fence is refused before anything is changed, until Rebuild all. The project's own root can remove the fence, as it can remove the guard. The containers of the search service and of image builds run from the same image without a fence: neither restarts an inner container by itself.

@@ -154,6 +154,8 @@ The **MCP proxy** runs only in a research (legacy) project. It gives each of the
 
 The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private and tailnet addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port and the shared MCP gateway's port. Boxes on the same inner network can still reach each other.
 
+At every create, start and Update, nothing in a project's inner Docker reaches anything until the project's route through the router and the inner guard are in place. A **fence** that drops all of it goes up before the inner Docker starts, because the inner Docker restarts kept containers at once, and RS removes it only after it has read the guard's rules back. A start whose protections cannot be confirmed fails, with the fence still up. See [Security](../SECURITY.md#-inner-bridge-guard-always-on).
+
 **Dev boxes** each run on their own small network instead of the inner network. It reaches the shared MCP gateway at its fixed address on the project's network, so it can be given the servers under Services → MCP like any other box; see [MCP servers](MCP-servers.md#wiring). It reaches Gitea directly at its project-network address, and the internet through the router; see [Dev lane](Dev-lane.md).
 
 ## Reaching a project from the browser
@@ -175,6 +177,8 @@ It needs no host rule either. A project network has no side on the host, so a pr
 **Shared services are attached to project networks, not routed.** The registry and Gitea work offline and stay reachable without opening private ranges in the router. The cost is that they are neighbours of every project, so each has forwarding off, and the inner guard limits what boxes and workers can reach on that network.
 
 **MCP servers are reached through the shared gateway, never through a rule of the project's own.** The gateway checks each caller, so a server reaches only the agents, boxes and workers it is ticked for, and a project needs no opening in the router for it. A research (legacy) project keeps an MCP proxy for its role services only.
+
+**A start that cannot confirm its protections fails.** Boxes run code nobody has checked, so they get no connection before the guard is in place, not even for the second it takes to apply it, and a guard that could not be applied is an error rather than a warning in a log. The costs are that such a project stays without inner networking until it is stopped and started again, and that a project image from before the fence is refused until Rebuild all.
 
 **RS never touches the host.** Host firewall rules, sysctls and services belong to the operator. RS closes the re-route and host-service paths with the kind of network it makes, so it needs no host rule.
 
