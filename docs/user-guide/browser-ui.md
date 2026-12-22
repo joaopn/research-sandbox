@@ -135,7 +135,7 @@ Claude and pi each have their half of the table, with the same columns. Tick **C
 - **Short numbers.** 4.5k is 4,500 and 12.3M is 12,300,000; hold the pointer over a number to see it in full.
 - **A star after the dollars** means that some calls have no price, or none yet, so their dollars are missing. Hold the pointer over it to see how many.
 - **When it changes.** The numbers are updated when an agent's turn or session ends. The page reads them when you open the tab and when you press **Refresh**.
-- **"counted since".** The date under a project's name is that of its oldest counted call. Counting starts from the session logs still on disk, so what was used before the oldest of them is missing. A project from before RS had this tab shows dashes until its next start.
+- **"counted since".** The date under a project's name is that of its oldest counted call. Counting starts from the session logs still on disk, so what was used before the oldest of them is missing. A project from before RS had this tab shows dashes until its next Update.
 - **Not counted.** The workers and role services of the `research` type, the search service and the security reviews; the calls pi makes to compact a long conversation, which its log does not tie to a model.
 - **"some of its counts could not be read"** under a name means that a file holding part of the numbers is damaged; the row shows the rest.
 

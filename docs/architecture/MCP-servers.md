@@ -149,7 +149,7 @@ A row of the table shows a line of text only when something needs attention:
 | Could not be changed | That agent's server list could not be changed |
 | Reaches the project's workers when it next starts | A research project was stopped when its workers' servers were changed |
 | The wrangler service gets the change at its next start | Its wrangler was in the middle of a call, or could not be started again |
-| Stop and Start it first | The project was made before its boxes, or its workers, could be wired; their badges are greyed out until then |
+| Update it first | The project was made before its boxes, or its workers, could be wired; their badges are greyed out until then |
 | Couldn't save | The last save was refused, with the reason |
 
 ## What starts and stops the gateway and the servers RS runs
