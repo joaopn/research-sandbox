@@ -3002,16 +3002,33 @@ def _commit_rows(raw: Any, limit: int) -> tuple[list[dict], bool]:
 _COMMITS_QS = "stat=false&verification=false&files=false"
 
 
+def own_commits(commits: list, pulls: list, pr: int) -> list:
+    """PR `pr`'s own commits out of Gitea's list (newest first): those before
+    the first one that is another landed PR's head. When two PRs land close
+    together Gitea keeps the second one's old merge base, and its list runs on
+    into the commits of the one that landed before it."""
+    heads = {(p.get("head") or {}).get("sha") for p in pulls
+             if isinstance(p, dict) and p.get("merged") and p.get("number") != pr}
+    for i, c in enumerate(commits):
+        if isinstance(c, dict) and c.get("sha") in heads:
+            return commits[:i]
+    return commits
+
+
 def pr_commits(host_port: str, repo: str, pr: int,
                page: int = 1) -> tuple[list[dict], bool]:
-    """One PAGE of a PR's commits on the ACTIVE fork, newest-first:
-    (rows, has_more). `page` is 1-based; a page past the end returns []."""
+    """One PAGE of a PR's own commits on the ACTIVE fork, newest-first:
+    (rows, has_more). `page` is 1-based; a page past the end returns []. A page
+    cut by own_commits comes back short, so has_more is False and a caller
+    walking the pages in order stops there."""
     active = _require_active_fork(host_port, repo)
     client = GiteaClient(api_base(host_port), read_admin_token())
     raw = client._api(
         "GET", f"/repos/{active}/{repo}/pulls/{pr}/commits"
                f"?page={page}&limit={COMMITS_PAGE_SIZE}&{_COMMITS_QS}") or []
-    return _commit_rows(raw, COMMITS_PAGE_SIZE)
+    pulls = _ListPager(client, f"/repos/{active}/{repo}/pulls?state=closed", "number")
+    pulls.all(STATUS_TIMEOUT_S)
+    return _commit_rows(own_commits(raw, pulls.rows, pr), COMMITS_PAGE_SIZE)
 
 
 def branch_commits(host_port: str, repo: str, branch: str,

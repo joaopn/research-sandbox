@@ -1532,6 +1532,19 @@ def gitea_answers() -> None:
             f"(Services -> Gitea), then run again")
 
 
+def own_commits(commits: list, pulls: list, pr: int) -> list:
+    """PR `pr`'s own commits out of Gitea's list (newest first): those before
+    the first one that is another landed PR's head. When two PRs land close
+    together Gitea keeps the second one's old merge base, and its list runs on
+    into the commits of the one that landed before it."""
+    heads = {(p.get("head") or {}).get("sha") for p in pulls
+             if isinstance(p, dict) and p.get("merged") and p.get("number") != pr}
+    for i, c in enumerate(commits):
+        if isinstance(c, dict) and c.get("sha") in heads:
+            return commits[:i]
+    return commits
+
+
 def read_gitea(g: Gitea, owner: str, repo: str) -> dict:
     base = f"/repos/{quote(owner)}/{quote(repo)}"
     PROGRESS.reading("reading Gitea: issues, pull requests and comments")
@@ -1575,7 +1588,7 @@ def read_gitea(g: Gitea, owner: str, repo: str) -> dict:
                                   "body": f"`{rc.get('path', '')}:{line}`\n\n{rc.get('body') or ''}",
                                   "user": (rc.get("user") or {}).get("login") or "",
                                   "created_at": rc.get("created_at")})
-        commits = g.all(f"{base}/pulls/{n}/commits")
+        commits = own_commits(g.all(f"{base}/pulls/{n}/commits"), pulls, n)
         merged.append({"number": n, "title": p.get("title") or "",
                        "body": p.get("body") or "",
                        "user": (p.get("user") or {}).get("login") or "",
@@ -1729,14 +1742,20 @@ def item_text(ctx: Ctx, item, subjects_index) -> str:
 
 def item_parts(ctx, item, rid, header_on, subjects_index) -> list:
     pre = prefix_for(header_on, item["user"], ctx.owner, True)
-    return assemble(pre, item_text(ctx, item, subjects_index),
-                    lambda k: marker(ctx.owner, ctx.repo, rid, item["n"], part=k))
+    try:
+        return assemble(pre, item_text(ctx, item, subjects_index),
+                        lambda k: marker(ctx.owner, ctx.repo, rid, item["n"], part=k))
+    except SyncError as e:
+        die(f"Gitea #{item['n']}: {e}")
 
 
 def comment_parts(ctx, item, c, rid) -> list:
     pre = prefix_for(False, c["user"], ctx.owner, False)
-    return assemble(pre, convert(ctx, c["body"]),
-                    lambda k: marker(ctx.owner, ctx.repo, rid, item["n"], c["kind"], c["id"], k))
+    try:
+        return assemble(pre, convert(ctx, c["body"]),
+                        lambda k: marker(ctx.owner, ctx.repo, rid, item["n"], c["kind"], c["id"], k))
+    except SyncError as e:
+        die(f"a comment on Gitea #{item['n']}: {e}")
 
 
 def convert_title(ctx, title) -> str:
@@ -2171,6 +2190,8 @@ def sync(args, env) -> None:
     o, r = target.split("/", 1)
     base = f"/repos/{quote(o)}/{quote(r)}"
     to_create, reused = label_plan(gt["labels"], gh.all(f"{base}/labels"), items)
+    check_secrets([p["name"] + " " + p["description"] for p in to_create], secrets,
+                  "a Gitea label")
     REPORT["labels_reused"] = reused
 
     # The wiki and the board: every read and refusal before any write.
@@ -2263,8 +2284,6 @@ def sync(args, env) -> None:
         REPORT.clear()
         REPORT.update(snapshot)
     PROGRESS.set_total((REPORT.get("writes_sent") or 0) + total)
-    check_secrets([p["name"] + " " + p["description"] for p in to_create], secrets,
-                  "a Gitea label")
     for pl in to_create:
         gh.call("POST", f"{base}/labels", pl)
         done["labels_created"].append(pl["name"])
@@ -3214,6 +3233,7 @@ def board_apply(gh: GitHub, state, owner, repo, target, wanted_numbers, node_of,
         plan["add"] = sum(1 for n, _, _ in want["items"]
                           if node_of.get(n) and node_of[n] not in on_board)
         plan["set"] = 2 * (len(want["items"]) - len(pending))
+        remove_unwanted({node_of.get(n) for n, _, _ in want["items"]})
         return
     if changed:
         cur = read_board(gh, pid)

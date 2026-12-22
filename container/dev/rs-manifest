@@ -408,6 +408,19 @@ def post_comment(pr: int, summary: str) -> bool:
     return True
 
 
+def own_commits(commits: list, pulls: list, pr: int) -> list:
+    """PR `pr`'s own commits out of Gitea's list (newest first): those before
+    the first one that is another landed PR's head. When two PRs land close
+    together Gitea keeps the second one's old merge base, and its list runs on
+    into the commits of the one that landed before it."""
+    heads = {(p.get("head") or {}).get("sha") for p in pulls
+             if isinstance(p, dict) and p.get("merged") and p.get("number") != pr}
+    for i, c in enumerate(commits):
+        if isinstance(c, dict) and c.get("sha") in heads:
+            return commits[:i]
+    return commits
+
+
 def verb_add(pr: int, names: list) -> int:
     resolve_wiring()
     done = workspace() / "PLAN" / "DONE"
@@ -490,7 +503,8 @@ def verb_add(pr: int, names: list) -> int:
     landed = merged_at.split("T", 1)[0]
     if not landed:
         cannot_run(f"Gitea reports PR #{pr} merged but gives no merged_at")
-    commits = paged(f"{repo_path}/pulls/{pr}/commits")
+    commits = own_commits(paged(f"{repo_path}/pulls/{pr}/commits"),
+                          paged(f"{repo_path}/pulls", {"state": "closed"}), pr)
     if not commits:
         die(f"Gitea returns no commit for PR #{pr}: a row records the "
             f"commit subjects that landed, and there are none to record")

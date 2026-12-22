@@ -155,8 +155,8 @@ HEX_DIGITS = set("0123456789abcdefABCDEF")
 #         "Fixes #3"                        -> "Fixes gitea issue 3"
 #         "Closes octocat/repo#2"           -> "Closes octocat/repo issue 2"
 #         "Resolves https://github.com/o/r/issues/3" -> "Resolves o/r issue 3"
-#   * C0 control characters (except \n and \t) are stripped — terminal-escape
-#     injection via a later `git log`.
+#   * C0 control characters (except \n and \t), DEL and the C1 range are
+#     stripped — terminal-escape injection via a later `git log`.
 #   * @mentions are deliberately NOT touched (PI decision: a bare @name only
 #     pings if it happens to match a real GitHub account, and stripping
 #     mangles emails and decorators).
@@ -174,7 +174,7 @@ _AUTOCLOSE_RE = re.compile(
     r"|#(\d+)"                                              # 6:   bare #N
     r")",
     re.IGNORECASE)
-_C0_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_C0_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _autoclose_sub(m: re.Match) -> str:
@@ -204,12 +204,12 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
-def _shown(name: str) -> str:
-    """A branch name as printed: an agent picks its branch names, and a
-    control character in one (a C1 CSI or OSC introducer, say) would act on
-    the operator's terminal. Only the printed copy is filtered; git always
-    gets the raw name."""
-    return "".join(c if c.isprintable() else "?" for c in name)
+def _shown(text: str) -> str:
+    """One line of agent-written text as printed (a branch name, a PR title, a
+    symlink target, a review summary's line): a control character in it (a C1
+    CSI or OSC introducer, say) would act on the operator's terminal. Only the
+    printed copy is filtered; git always gets the raw name."""
+    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 # The staged non-secret wiring files (host-written; rows carry the repo's
@@ -378,7 +378,7 @@ def cmd_list(repo: str, token: str) -> None:
         if not isinstance(p, dict):
             continue
         head = (p.get("head") or {}).get("ref") or "?"
-        print(f"  #{p.get('number'):<5} {p.get('title') or ''}  "
+        print(f"  #{p.get('number'):<5} {_shown(p.get('title') or '')}  "
               f"[{_shown(head)}]  updated {p.get('updated_at') or '?'}")
     if len(prs) >= PR_LIST_LIMIT:
         print(f"  (list truncated at {PR_LIST_LIMIT} — more PRs exist)")
@@ -399,7 +399,7 @@ def resolve_pr(repo: str, pr: int, token: str) -> str:
     status = "merged" if data.get("merged") else data.get("state", "?")
     print(f"  PR #{pr} [{status}]: {_shown(head)} -> {_shown(base)}")
     if data.get("title"):
-        print(f"  Title: {data['title']}")
+        print(f"  Title: {_shown(data['title'])}")
     return head
 
 
@@ -457,7 +457,7 @@ def run_safety_checks(repo_path: str, ref: str) -> None:
             parts = ln.split(None, 3)
             if len(parts) == 4:
                 target = git(repo_path, "cat-file", "-p", parts[2])
-                print(f"    {parts[3]} -> {target.stdout.strip()}")
+                print(f"    {parts[3]} -> {_shown(target.stdout.strip())}")
     else:
         print("  symlinks: none")
     r = git(repo_path, "diff", "--quiet", f"HEAD...{ref}", "--",
@@ -504,7 +504,8 @@ def handle_verdict(repo: str, pr: int | None, commit: str,
         data = json.loads(src.read_text())
         summary = data.get("summary") if isinstance(data, dict) else None
         if summary:
-            print(f"  review summary: {summary}")
+            shown = "\n".join(_shown(ln) for ln in str(summary).splitlines())
+            print(f"  review summary: {shown}")
     except (OSError, json.JSONDecodeError):
         pass
 
