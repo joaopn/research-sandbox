@@ -49,7 +49,7 @@ A `dev`, `researcher`, `companion` or `lab` project has two more tickboxes, in t
 
 | Tickbox | At create | While it is ticked |
 |---|---|---|
-| **Block the agent's own web search** | Ticked when the search service is on | Claude Code's own web search and page fetch are off and the web goes through the search service ([how it works](Search.md#blocking-the-agents-own-web)) |
+| **Block the agent's own web search** | Ticked when search is switched on | Claude Code's own web search and page fetch are off and the web goes through the search service ([how it works](Search.md#blocking-the-agents-own-web)) |
 | **Block handmade subagents** | Not ticked | A subagent that RS did not install and that is not built into Claude Code or pi is refused, with a message that says why. That includes agent files the user wrote and, under Claude Code, a plugin's agents. RS's own subagents and the built-in ones run as before |
 
 A change in ⚙ restarts nothing on a running project; a stopped one gets it at its next start. Both are saved in the project's record, and RS applies them again at every start.

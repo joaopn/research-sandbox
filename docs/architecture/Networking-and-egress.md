@@ -120,7 +120,7 @@ The registry, Gitea and the web interface sit on the shared network and are also
 
 Aldine is the exception to the table's first column: it sits on a network of its own shared only with the web interface and the MCP gateway, because its own login is off; its LaTeX compiler sits on an internal network with no route out.
 
-The web interface joins project networks only to open connections into them; it refuses connections that arrive from a project's network. RS will not publish it on every host address (`0.0.0.0`). The dev lane's reviewer runs inside the [search service](Search.md), on a network of its own there, and leaves through the router under a locked project's rules.
+The web interface joins project networks only to open connections into them; it refuses connections that arrive from a project's network. RS will not publish it on every host address (`0.0.0.0`). The dev lane's reviewer runs on the [runner](Runner.md), on a network of its own there, and leaves through the router under a locked project's rules.
 
 ## Inside a project
 

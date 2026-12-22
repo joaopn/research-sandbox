@@ -51,6 +51,7 @@ flowchart TD
 | [Aldine](Aldine.md) | The shared LaTeX editor: turned on in the browser, reached by agents as the MCP server `aldine` |
 | [Search service](Search.md) | The shared search service: an agent hands over a question and later collects the relevant items it found, each with a reason and, when asked for, the passage it located; reached as the MCP server `search` |
 | [Accounts](Accounts.md) | What the security review and the search service sign their agents in with: entered once, where they are kept and where they go |
+| [Runner](Runner.md) | The one service searches and security reviews run on: turning it on, off and restarting it, search's switch, the queue, what a job's container gets |
 
 ## Core design decisions
 
@@ -189,7 +190,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 ### [Search service](Search.md)
 
 - A search framework RS builds and maintains, escalating inside the search from the cheapest way (scholarly APIs, a page fetch, SearXNG) upwards.
-- One shared service with its own inner Docker; each search gets its own network, container and volume, removed when it is collected.
+- Each search gets its own network, container and volume, removed when it is collected.
 - The gateway tells RS's own service who called, and no other server; a project sees only its own searches.
 - An agent gets the passages a search located, and a file only when the report names it and the operator allows its kind (PDF by default); the other pages a search read stay in that search.
 - The searcher runs on Claude Code or pi, by the [account](Accounts.md) the operator chooses; no other account takes over when it fails.
@@ -203,3 +204,10 @@ The collective workflow's decisions are proposals until built; they are listed o
 - A missing account refuses the run; no other account takes its place.
 - A run's container gets the credential of its own account only.
 - Credentials are stored unencrypted on the host, readable by the operator only.
+
+### [Runner](Runner.md)
+
+- One runner, with its own inner Docker, for searches and security reviews; each job is one throwaway container on one account.
+- Search's switch is its place on the MCP gateway's list and nothing else; reviews and Quick Search do not depend on it.
+- A restart or an update of the runner never disconnects a project from search; calls fail while it is down.
+- Reviews wait on the runner; their results stay on the host.

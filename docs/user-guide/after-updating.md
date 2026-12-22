@@ -14,7 +14,7 @@ An update to RS's own code (a `git pull`) reaches the running system in parts. E
 | The browser UI | `python research.py webui start --rebuild`; its pages are built into its image |
 | What a DIND project receives at each start: RS's instructions, the working-mode and test-policy files, the box tool | Stop and start the project |
 | Container images | `python research.py start --rebuild` (or **Rebuild all** in the browser, Host → Software), then stop and start each project |
-| The search service | **Restart** under Services → Search → Settings, or `python research.py start`; Rebuild all does not build its images. Projects stay connected |
+| The runner, which searches and security reviews run on | **Restart** under Services → Runner, or `python research.py start`; Rebuild all does not build its images. Projects stay connected |
 | The agents' downloads: Claude Code, pi, and RS's rules extension for pi | **Pull** on the agent's row under Host → Software (a row that needs it reads "stale — re-pull"), or `python research.py agent pull --agent pi`; then stop and start each project |
 
 When it is unclear which parts an update touched, do all of them. The cost is the rebuild time and one restart per project, which interrupts the work running in it.
@@ -29,17 +29,17 @@ Each project and each Claude box now has a switch, **Block links to the Anthropi
 
 ## Once: the update that makes the web block a choice
 
-Dev, researcher, companion and lab projects now have two tickboxes in their ⚙ window, under Agents: **Block the agent's own web search** and **Block handmade subagents**. At its next stop and start, a researcher or lab project whose agent is connected to `search` keeps its own web blocked, as it was; every other project starts with both unticked. The block no longer ends when the search service is turned off or disconnected. To give such an agent its own web back, untick the box.
+Dev, researcher, companion and lab projects now have two tickboxes in their ⚙ window, under Agents: **Block the agent's own web search** and **Block handmade subagents**. At its next stop and start, a researcher or lab project whose agent is connected to `search` keeps its own web blocked, as it was; every other project starts with both unticked. The block no longer ends when search is switched off or disconnected. To give such an agent its own web back, untick the box.
 
 ## Once: the update that lets searches run on pi
 
-Restart the broker once and the search service once (**Restart** under Services → Search → Settings), and rebuild the browser UI, as in the table above. Then **Searcher** on that page has a choice of agent, Claude Code or pi. Your saved settings stay and mean Claude Code. Until the search service is restarted, saving pi is refused with a message that says to restart it.
+Restart the broker once, rebuild the browser UI, and restart the runner once (**Restart** under Services → Runner), as in the table above. Then **Searcher** under Services → Search → Settings can use Claude Code or pi. Your saved settings stay and mean Claude Code. Until the runner is restarted, saving pi is refused with a message that says to restart it.
 
 ## Once: the update that brings accounts
 
 The security review and the search service sign in with accounts, which you add under Services → Accounts. The tokens and API keys you stored for them before are not read, so reviews and searches refuse until their account is added:
 
-1. Restart the broker once and the search service once (**Restart** under Services → Search → Settings), and rebuild the browser UI, as in the table above.
+1. Restart the broker once, rebuild the browser UI, and restart the runner once (**Restart** under Services → Runner), as in the table above.
 2. Under Services → Accounts, add the Claude token (run `claude setup-token` in a project's terminal tab), or the API key of each provider you use with pi.
 3. Press **Delete these files** there. It removes the files with the older tokens and keys.
 
@@ -49,13 +49,19 @@ How many searches run at once is set on the account now, 2 for a new one. The nu
 
 Three host commands are gone: `research dev reviewer-token`, `research search token` and `research search token-clear`. `research accounts` replaces them.
 
-## Once: the update that runs security reviews in the search service
+## Once: the update that runs security reviews on the runner
 
-A security review now runs in the search service, so that service has to be on. Restart the broker once and the search service once (**Restart** under Services → Search → Settings), and rebuild the browser UI, as in the table above. If the service is off, turn it on under Services → Search instead. Until the search service is restarted, a review fails with a message that says to restart it.
+A security review now runs on the same service as searches, the runner, so the runner has to be on. Restart the broker once, rebuild the browser UI, and restart the runner once (**Restart** under Services → Runner), as in the table above. If the runner is off, turn it on there instead. Until the runner is restarted, a review fails with a message that says to restart it.
 
 Reviews now count toward the account's **runs at once**, together with searches. Raise that number under Services → Accounts to run more of them at a time.
 
 The network reviews used before, `rs-reviewer`, is removed at the next `python research.py start`.
+
+## Once: the update that gives the runner its own page
+
+The service that searches and reviews run on is now called the runner. It is turned on, off, updated and restarted under Services → Runner, no longer under Services → Search → Settings. Restart the broker and rebuild the browser UI, as in the table above; an installation where search was on needs nothing more and stays connected. After you turn the runner off and on, switch search on again, on the same page, and tick it again for each project and box under Services → MCP.
+
+`research search on | off` now only switches search; `research runner on | off` turns the runner on and off.
 
 ## Once: the update that stops tracking `.env`
 

@@ -58,7 +58,7 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --test-policy <policy>     Test policy a dev project starts on: light (default) or full
 --style <style>            Writing style the project's agent starts on: none (default), academic, direct, terse, stop-slop, humanizer or one of your own (`style list`)
 --[no-]block-own-web       (dev, researcher, companion, lab) Turn off Claude Code's own web search and page fetch, for
-                           the session and every subagent (default: on when the search service is on; refused while
+                           the session and every subagent (default: on when search is switched on; refused while
                            it is off). Connect the agent to the service with `mcp wire <name> --set search`, or it
                            has no web. `project update` takes it too, alone or with the one below
 --[no-]block-handmade-subagents   (dev, researcher, companion, lab) Refuse a subagent that RS did not install and that
@@ -133,7 +133,7 @@ accounts set pi <provider>         Add pi's account of one provider, or replace 
 accounts at-once <id> <N>          Change how many searches and reviews together run at once on an account (1 to 32)
 accounts resume <id>               Make an account whose limit was reached ready again; its waiting searches and reviews start
 accounts test <id> [--model provider/model]
-                                   Sign in with an account, by one tiny model call; the search service has to be on. An
+                                   Sign in with an account, by one tiny model call; the runner has to be on. An
                                    account of pi's needs --model
 accounts remove <id>               Remove an account and its token or key
 accounts delete-earlier            Delete the files with tokens and keys from before accounts, which RS does not read
@@ -141,10 +141,24 @@ accounts delete-earlier            Delete the files with tokens and keys from be
 
 `accounts set` asks for the token or key without showing it, or reads one line when piped; it is never typed on the command line. `search settings --account <id> --model <model> [--effort <level>]` chooses the account searches run on; the review's is chosen under Services → Security review. See [Accounts](../architecture/Accounts.md).
 
+### Runner and search (Services → Runner, Services → Search)
+
+```
+runner on | off                    Turn the runner on (builds its images; minutes the first time) or off. Off ends every
+                                   search and review and switches search off. `research start` brings a runner that is
+                                   on back on the installed version
+search on | off                    Switch search on or off: put it on the MCP gateway's list or take it off, which
+                                   disconnects every project and box. On needs the runner on; off leaves it running
+search status [--json]             The runner (on or off, container, images, searches) and search (its switch, account and
+                                   settings)
+```
+
+See [Runner](../architecture/Runner.md).
+
 ### Backup of the services
 
 ```
-services backup                    Write one encrypted backup of Gitea, Aldine, the search service and the MCP servers to
+services backup                    Write one encrypted backup of Gitea, Aldine, the runner and the MCP servers to
                                    ~/.research-sandbox/backups/services.gpg, replacing the earlier one. Asks for a
                                    passphrase (reads one line when piped)
 services restore <file> [--only gitea]

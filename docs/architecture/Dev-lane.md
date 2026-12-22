@@ -67,7 +67,7 @@ The agent's next base sync rebases its fork's `dev` onto the mirror. Collected c
 
 ## Reviews
 
-An optional reviewer reads the diff of a pull request or a commit in a locked-down container with no Gitea access. The [search service](Search.md) runs that container. The host fetches the diff, builds the prompt and reads the verdict. The verdict is stored on the host and never written to Gitea; the search service keeps nothing of a review. The verdict shows next to the pull request or commit on the Services page's Fetch tab, and on Security review. In that container, Claude Code sends Anthropic no telemetry or error reports; beside the model's requests it only asks Anthropic for the account's policy limits and the organization's settings.
+An optional reviewer reads the diff of a pull request or a commit in a locked-down container with no Gitea access. The [runner](Runner.md) starts that container. The host fetches the diff, builds the prompt and reads the verdict. The verdict is stored on the host and never written to Gitea; the runner keeps nothing of a review. The verdict shows next to the pull request or commit on the Services page's Fetch tab, and on Security review. In that container, Claude Code sends Anthropic no telemetry or error reports; beside the model's requests it only asks Anthropic for the account's policy limits and the organization's settings.
 
 **Security review**, a Services tab that can also have its own sidebar entry, has a card for each live fork with every commit on any of its branches, newest first. Each row shows the commit's id on GitHub and its review. A review started there reads that project's own fork; one started on the Fetch tab reads the repository's active fork, the one its card there shows. Every recorded review, pull requests included, stays under Past reviews after its row or its fork is gone.
 
@@ -91,7 +91,7 @@ The review's container is made as a search agent's is:
 
 Reviews and searches on one account share its queue and its number of runs at once ([the queue](Accounts.md#the-queue-and-the-state-of-an-account)). Any number of reviews can be started; each waits its turn, in the order asked. A review may run for 15 minutes, counted from its start and not from when it was asked. While it waits or runs, it shows under Services → Search → Activity, with its work so far and **Stop**.
 
-Before a review starts, RS checks that the chosen account is there, its agent is downloaded and the search service is on. If something is missing, the review is refused with the reason. The search service is turned on under Services → Search.
+Before a review starts, RS checks that the chosen account is there, its agent is downloaded and the runner is on. If something is missing, the review is refused with the reason. The runner is turned on under Services → Runner; search does not have to be switched on.
 
 A review that fails says why. The common reasons:
 
@@ -100,7 +100,7 @@ A review that fails says why. The common reasons:
 | The provider's limit | The account's limit was reached during the review. Reviews that still wait on the account wait for the limit to end |
 | A refused credential | The provider did not accept the account's token or key |
 | Stopped by the operator | Stop was pressed in Activity |
-| Cut off | The search service went away: Restart and Turn off end waiting and running reviews |
+| Cut off | The runner went away: Restart and Turn off end waiting and running reviews |
 
 No review starts while a backup, a restore or an upgrade holds Gitea. In turn, a waiting or running review holds those back when they are asked for in the browser.
 
@@ -234,7 +234,7 @@ The commands are on [Container commands](Container-commands.md).
 
 **A review gets the credential of its own account only.** pi's accounts are one per provider, and the model must be one of the account's provider, so no provider is ever sent another one's key. The cost is one account to add for each provider used. The rest is on [Accounts](Accounts.md#design-decisions).
 
-**The search service runs the reviews.** A review and a search are both one throwaway agent on one of the operator's accounts, so one service starts both, and the account's number of runs at once holds for them together. The cost is that no review starts while the search service is off, and that restarting it ends the reviews in it.
+**Reviews run on the runner.** Why they share it with searches, and what that costs, is on [Runner](Runner.md#design-decisions).
 
 **A review never falls back to another account.** When the chosen one cannot review, the review fails with the reason. A silent replacement would hide who gave the verdict, and with pi it decides which company sees the code.
 

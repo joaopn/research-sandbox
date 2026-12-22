@@ -5,7 +5,7 @@ nav_order: 10
 ---
 # Accounts
 
-RS runs throwaway agents of its own for two services: the [security review](Dev-lane.md#reviews) and the [search service](Search.md). An **account** is what such an agent signs in with. The operator enters each one once, under Services → Accounts, and both services use the same list.
+RS runs throwaway agents of its own for two services: the [security review](Dev-lane.md#reviews) and the [search service](Search.md). An **account** is what such an agent signs in with. The operator enters each one once, under Services → Accounts, and both services use the same list. The agents run on the [runner](Runner.md).
 
 Projects and boxes do not use these accounts. Their agents are signed in inside their own container ([Projects](Projects.md)).
 
@@ -27,9 +27,9 @@ flowchart TD
   operator["Operator"] -->|"token or API key, once"| page["Services → Accounts"]
   page --> broker["Broker (host)"]
   broker --> store["Accounts on the host"]
-  store -->|"every account"| service["Search service"]
-  service -->|"one account"| agent["Search agent"]
-  service -->|"one account"| review["Review container"]
+  store -->|"every account"| runner["Runner"]
+  runner -->|"one account"| agent["Search agent"]
+  runner -->|"one account"| review["Review container"]
 ```
 
 Each service names one account, with a model and an effort (Claude Code) or a thinking level (pi):
@@ -41,7 +41,7 @@ Each service names one account, with a model and an effort (Claude Code) or a th
 
 The account decides which agent runs. For an account of pi's, the model must be one of its provider.
 
-When the chosen account is not there, no review or search starts. The refusal names the account and says to add it under Services → Accounts. The search service runs the reviews too, so a review also needs that service on.
+When the chosen account is not there, no review or search starts. The refusal names the account and says to add it under Services → Accounts. Searches and reviews also need the runner on.
 
 ## The Accounts page
 
@@ -58,7 +58,7 @@ Each account has a row:
 
 **Add an account** is under the list. An account that is already there is not overwritten from it; its row has Replace. Saving does not try the token or key on the provider: Test does.
 
-The search service makes the test, for the review's account too, so Test needs that service on. Its outcome goes into the service's log, without the token, the key or what the model said.
+The runner makes the test, so Test needs it on. Its outcome goes into the runner's log, without the token, the key or what the model said.
 
 `research accounts list | set | at-once | resume | remove | test | delete-earlier` does the same from the host ([CLI reference](../user-guide/cli-reference.md#accounts-services--accounts)).
 
@@ -96,7 +96,7 @@ These change the state:
 
 A search or review that started before the credential was replaced or Resume was pressed does not change the state: what it met says nothing about the account as it is now.
 
-**Who holds the state.** While the search service runs, it holds the states, and the Accounts page shows them from there. The host's list keeps the last ones RS read, and stands for them while the service is off. RS reads them when the page is opened, and before the service is turned off or restarted. It does not read them before `research stop` or a backup of the services, so a state that changed since the last read can be lost there. The next search or review on that account then meets the refusal or the limit again.
+**Who holds the state.** While the runner is on, it holds the states, and the Accounts page shows them from there. The host's list keeps the last ones RS read, and stands for them while the runner is off. RS reads them when the page is opened, and before the runner is turned off or restarted. It does not read them before `research stop` or a backup of the services, so a state that changed since the last read can be lost there. The next search or review on that account then meets the refusal or the limit again.
 
 ## Where credentials are kept and where they go
 
@@ -104,15 +104,15 @@ A search or review that started before the credential was replaced or Resume was
 |---|---|
 | The host, `~/.research-sandbox/accounts/` | A list without credentials, and one file per account with its token or key. Not encrypted; only the operator's user can read them. The folder is not mounted into any container |
 | The web interface | A token or key passes through it once, when it is saved. The page empties the field at every try and never shows a stored one |
-| The search service | The list and the tokens and keys of every account, in memory only. It gets them when it starts, and at once when an account is added, replaced or removed or its number of runs at once changes |
+| The runner | The list and the tokens and keys of every account, in memory only. It gets them when it starts, and at once when an account is added, replaced or removed or its number of runs at once changes |
 | A search agent's container | The Claude token, or the API key of its model's provider. Never both, and no other provider's key |
-| A review's container | The credential of the review's account, and no other. The search service hands it over |
+| A review's container | The credential of the review's account, and no other |
 
 RS never puts a credential on a command line, in an answer or in a log.
 
 Replacing or removing an account reaches the reviews and searches that start afterwards. One that is already running keeps what it started with. A search or review still waiting on a removed account ends as failed. Removing an account deletes the copy RS has; a leaked token or key is revoked at its provider.
 
-When the list or a credential file on the host is damaged, it is not used, and the page says what is wrong and how to replace it. While one is damaged, the search service cannot be turned on or restarted.
+When the list or a credential file on the host is damaged, it is not used, and the page says what is wrong and how to replace it. While one is damaged, the runner cannot be turned on or restarted.
 
 ## Tokens and keys from before accounts
 
@@ -124,12 +124,12 @@ The choice of agent and model made before accounts is kept. It is read as the ac
 
 ## In the backup
 
-The [backup of the services](../user-guide/browser-ui.md#backup) holds the accounts, with their tokens and keys, as a part of the search service.
+The [backup of the services](../user-guide/browser-ui.md#backup) holds the accounts, with their tokens and keys, as a part of the runner.
 
 | Restore | What happens to the accounts |
 |---|---|
 | A backup that holds accounts | They come back with it |
-| A backup from before accounts | Its tokens and keys are left out, and the restore says so. The accounts are added again afterwards, also those that were on the machine when the restore replaced its search service |
+| A backup from before accounts | Its tokens and keys are left out, and the restore says so. The accounts are added again afterwards, also those that were on the machine when the restore replaced its runner |
 | Gitea alone (`--only gitea`) | The accounts on the machine stay as they are. The choice of reviewer comes from the backup, and its account may have to be added |
 | A backup with accounts, on an RS from before accounts | Refused: that RS has to be updated first |
 
@@ -147,9 +147,9 @@ An account counts as service data. A machine that has one no longer offers the r
 
 **Nothing switches to another account.** Searches and reviews on an account at its limit wait for it. The operator chooses which provider sees the questions and the code, also when another account is free. The cost is waiting until the limit ends or, when its end is not known, until the operator presses Resume.
 
-**The running search service is the authority on the states.** It sees every search and review end, so it knows first. The host's list stands for it only while it is off. The cost is that a stop which does not read the states can lose the latest one.
+**The runner is the authority on the states.** It sees every search and review end, so it knows first. The host's list stands for it only while it is off. The cost is that a stop which does not read the states can lose the latest one.
 
-**A run gets one account's credential.** A review and a search both read untrusted text. Whatever that text makes an agent do, it can leak the credential of its own account at most. The search service itself holds all of them, because it starts the agents.
+**A run gets one account's credential.** A review and a search both read untrusted text. Whatever that text makes an agent do, it can leak the credential of its own account at most. The runner itself holds all of them, because it starts the agents.
 
 **Credentials are stored unencrypted, readable by the operator only.** RS has to use them with nobody at the keyboard. Whoever can read the operator's files on the host can read them.
 
