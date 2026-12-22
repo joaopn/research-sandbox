@@ -1485,7 +1485,7 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # container is restarted.
     "subagents_switch", "checks_switch", "planner_switch",
     # The project's agent SET (STAGE_PI_AGENT): applied live on sandbox-dind
-    # for an add; a removal (I33 slice 3) restarts the project; an enum list,
+    # for an add; a removal (I33 slice 3) is an Update; an enum list,
     # validated in from_kwargs, removal rules in update().
     "agents",
     # The ⚙ Agents box (I33 slice 3): pi's starting pair, the working mode and
@@ -1515,6 +1515,11 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # applied on RS's router to the project's own range at once, running or
     # stopped (update refuses it with any other setting).
     "egress",
+    # The ⚙ Sharing box's project folders, saved as an Update that mounts them:
+    # paths RELATIVE to RS's data folder, which update() passes through the same
+    # gate as create (rscore.resolve_data_mount_paths), so no request can name a
+    # host path (update refuses it with any other setting).
+    "folders",
 })
 
 
@@ -1656,7 +1661,7 @@ BOX_REMOVE_WEBUI_FIELDS = BOX_TARGET_WEBUI_FIELDS | {"keep_workspace"}
 # write takes the whole new set of paths RELATIVE to RS's data folder — the
 # backend appends the folder and runs the same gate as create
 # (rscore.resolve_data_mount_paths), so no request can name a host path. The
-# write only records the set (applied at the project's next start) and is
+# write only records the set (applied at the project's next Update) and is
 # refused while that project has a start/stop/update in flight
 # (_INLINE_PROJECT_KEY). No step-up: nothing is destroyed or restarted.
 PROJECT_FOLDERS_WEBUI_FIELDS = frozenset({"project"})

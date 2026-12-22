@@ -5304,12 +5304,12 @@ function renderSoftwareScreen(view, result) {
         ]));
     }
     const distHints = [el("div", { class: "hint" }, [
-        "Running projects keep the agent versions they have until Update is " +
-        "pressed in their Config box (Agents); new projects get these.",
+        "Projects keep the agent versions they have until their Update (⚙ → " +
+        "Project, or ⚙ → Agents for the agents alone); new projects get these.",
     ])];
     if (apps.length) {
         distHints.push(el("div", { class: "hint" }, [
-            "Every OpenKnowledge project and box copies the downloaded OpenKnowledge at its next start (or Update). An OpenKnowledge project is rebuilt once for it (about a minute): its notes and its agents' sign-ins stay, anything installed outside /workspace in it is gone, as with the editor switch.",
+            "Every OpenKnowledge project, and every OpenKnowledge box, gets the downloaded OpenKnowledge at its project's next Update: the notes and the agents' sign-ins stay, anything installed outside /workspace is gone.",
         ]));
     }
     const refreshAllBtn = el("button", { class: "btn-small" }, ["Refresh all"]);
@@ -5387,7 +5387,7 @@ function renderSoftwareScreen(view, result) {
         el("h3", {}, ["Version pins"]),
         el("div", { class: "sw-table sw-pins" }, pinRows),
         el("p", { class: "sw-pins-hint" }, [
-            "Use repo version changes the pin only. To apply it, Pull the download that bundles that pin, or use Rebuild all for an image pin (new projects pick it up, and a project's boxes move to a new box image at its next start).",
+            "Use repo version changes the pin only. To apply it, Pull the download that bundles that pin, or use Rebuild all for an image pin (new projects pick it up, and a project and its boxes move to it at the project's next Update).",
         ]),
     ]));
 }
@@ -5625,8 +5625,8 @@ function renderStylesScreen(view, result) {
     ]));
     view.appendChild(el("div", { class: "hint" }, [
         "A writing style sets how an agent writes what you read. A project or a box "
-        + "picks one in its settings; a change to a style's text reaches each project "
-        + "and box at its next start."]));
+        + "picks one in its settings; a change to a style's text reaches each project, "
+        + "and its boxes, at the project's next start."]));
 
     const shipped = el("div", { class: "mgmt-infra" }, [
         el("h3", { class: "mgmt-infra-title" }, ["RS's styles"])]);
@@ -19932,6 +19932,11 @@ const PROJECT_UPDATE_BRINGS =
     "It gets a new container with RS's images as last rebuilt, the agent and app " +
     "versions downloaded on this host, and RS's current instructions.";
 
+// What a change that needs a new container costs, in each one's confirmation.
+const NEW_CONTAINER_COST =
+    "it gets a new container, which also brings RS's newest software for it, " +
+    "and anything installed outside /workspace is gone";
+
 // Re-render Host → Projects when it is the page on screen (gated on the page
 // AND its tab), and only when the table holds none of the operator's typing:
 // the landing of a ⚙ → Project dialog, which must never re-render a page that
@@ -24022,7 +24027,7 @@ function agentsBoxContent(name, d, cat, staged) {
         panelsWrap,
         d.running ? null : el("div", { class: "hint" }, [
             "The project is stopped: a change is saved and applied at its next start; " +
-            "nothing is started."]),
+            "nothing is started. Removing an agent updates the project instead."]),
         el("div", { class: "config-box-row" }, [apply, upd]),
         applyMsg,
         ...agentLimitsRows(name, d),
@@ -24514,6 +24519,7 @@ function agentsBoxApply(name, d, f) {
         if (line) lines.push(line);
     };
     const restartNote = d.running ? " — restarts the project container" : "";
+    let removes = false;
     if (f.isDind) {
         const next = AGENTS_BOX_ORDER.filter((a) => f.on.has(a));
         const added = next.filter((a) => !f.local.includes(a));
@@ -24521,8 +24527,10 @@ function agentsBoxApply(name, d, f) {
         if (added.length || removed.length) {
             payload.agents = next;
             added.forEach((a) => lines.push(`Add ${AGENTS_BOX_LABELS[a] || a}: live, nothing restarted.`));
+            removes = removed.length > 0;
             removed.forEach((a) => lines.push(
-                `Remove ${AGENTS_BOX_LABELS[a] || a}${restartNote}. Its login and settings are kept ` +
+                `Remove ${AGENTS_BOX_LABELS[a] || a}. This updates the project: ${NEW_CONTAINER_COST}. ` +
+                `Its login and settings are kept ` +
                 `for a later re-add` + (a === "claude" ? "; Claude Code leaves the project's editor too." : ".")));
         }
     }
@@ -24761,6 +24769,8 @@ function agentsBoxApply(name, d, f) {
                       (policyChanged ? ", and the test policy with /rs-test, or /skill:rs-test in pi" : "") +
                       (styleChanged ? ", and the writing style with /rs-style, or /skill:rs-style in pi" : "") +
                       ")."
+                    : removes
+                    ? "The project is stopped: the Update runs at once, and the project runs afterwards."
                     : "The project is stopped: the change is saved and applied at its next " +
                       "start; nothing is started.",
             ]),
@@ -24771,6 +24781,7 @@ function agentsBoxApply(name, d, f) {
             body: JSON.stringify(payload),
         }),
         onDone: (ok) => { if (ok) closeProjectConfigBox(name); },
+        onClose: rerenderProjectsTabIfOpen,
     });
 }
 
@@ -25706,26 +25717,30 @@ function appendSharingSection(box, project, enabled, stopped, agentsRead) {
     }
 }
 
-// The ⚙ text for a saved folder change that waits for the next start. A dind
-// project applies it at its next start or Update; a docker project (a plain
-// sandbox) only at Stop then Start, which then re-creates its container.
-function projectFoldersPendingText(r) {
-    if (r.rebuilds) {
-        return "Saved. The change applies when the project next starts " +
-               "(Stop, then Start, on the project's row in the sidebar). That " +
-               "start re-creates the project's container: its agents keep their " +
-               "sign-ins and settings, but anything installed outside /workspace " +
-               "is gone.";
-    }
-    return "Saved. The change applies when the project next starts: Stop, " +
-           "then Start, on the project's row in the sidebar, or Update in its " +
-           "⚙ → Project.";
+// The project's new folders: an Update that carries them. The broker checks the
+// paths exactly as create does and records them only with the Update; Cancel
+// sends nothing.
+function mgmtProjectFolders(name, folders) {
+    mgmtConfirmThenTail(boxOpView(), {
+        title: `Change the folders of ${name}`,
+        tailTitle: `Updating ${name}`,
+        verb: "update",
+        project: name,
+        confirmLabel: "Update now",
+        body: [el("p", {}, ["Changing this project's folders updates the project: " +
+            NEW_CONTAINER_COST + ". Update now?"])],
+        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ folders }),
+        }),
+        onDone: (ok) => { if (ok) closeProjectConfigBox(name); },
+        onClose: rerenderProjectsTabIfOpen,
+    });
 }
 
 // ⚙ Project folders: the project's folders in RS's data folder, read-only at
-// /workspace/mnt/<last name>/. Saving checks the paths exactly as create does
-// and RECORDS them; nothing restarts — they apply at the project's next start
-// (maintainer, 2026-11-05), and the section says so while a change waits.
+// /workspace/mnt/<last name>/. Saving a changed list asks for an Update that
+// carries it (mgmtProjectFolders).
 // Folders set when the project was created from outside the data folder are
 // listed by name and cannot be changed here.
 function appendProjectFoldersSection(box, project) {
@@ -25768,12 +25783,13 @@ function appendProjectFoldersSection(box, project) {
                     "⚠ The project keeps its current folders. The saved ones " +
                     "cannot be applied: " + r.problem]));
             } else if (r.pending) {
-                lines.push(el("div", { class: "config-box-warn" },
-                              ["⚠ " + projectFoldersPendingText(r)]));
+                lines.push(el("div", { class: "config-box-warn" }, [
+                    "⚠ These saved folders are not mounted yet: they apply at the " +
+                    "project's next Update."]));
             }
             pendingEl.replaceChildren(...lines);
         };
-        saveBtn.onclick = async () => {
+        saveBtn.onclick = () => {
             const folders = parseFolderList(foldersI.value);
             const bad = folders.find((p) => p.startsWith("/") || p.startsWith("~"));
             if (bad) {
@@ -25781,30 +25797,14 @@ function appendProjectFoldersSection(box, project) {
                     "Folder paths are relative to RS's data folder (got: " + bad + ")."]));
                 return;
             }
-            saveBtn.disabled = true;
-            status.replaceChildren(el("div", {}, ["Saving…"]));
-            try {
-                const r = await fetch(url, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ folders }),
-                });
-                let rb; try { rb = await r.json(); } catch (e) { rb = {}; }
-                if (!r.ok || !rb.ok || !rb.result) {
-                    status.replaceChildren(el("div", {},
-                        ["Couldn't save: " + (mgmtErrText(rb) || r.status)]));
-                    return;
-                }
-                draw(rb.result);
-                // A waiting change is announced by its own warning line
-                // (which starts "Saved."); only the no-op save needs a word.
-                status.replaceChildren(...(rb.result.pending || rb.result.problem ? [] : [
-                    el("div", {}, ["Saved — the project already has these folders."])]));
-            } catch (e) {
-                status.replaceChildren(el("div", {}, ["Couldn't save: connection failed."]));
-            } finally {
-                saveBtn.disabled = false;
+            const has = first.mounted || [];
+            if (!first.pending && !first.problem && folders.length === has.length
+                    && folders.every((p) => has.includes(p))) {
+                status.replaceChildren(el("div", {}, ["The project already has these folders."]));
+                return;
             }
+            status.replaceChildren();
+            mgmtProjectFolders(project.name, folders);
         };
         draw(first);
         const info = infoIcon(dataFoldersInfo(first.data_dir));
@@ -26220,6 +26220,7 @@ function mgmtEditorToggle(name, on, isDocker) {
     const body = [el("p", {}, [isDocker
         ? `${word} the code-server editor on "${name}". This recreates the ` +
           "project's container (fresh container); running work in it is interrupted. " +
+          "The new container also brings RS's newest software for it. " +
           "The agents keep their sign-ins and settings; anything installed " +
           "outside /workspace is gone."
         : `${word} the code-server editor on "${name}". This deploys it live ` +

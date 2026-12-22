@@ -2782,7 +2782,10 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       "block_own_web", "block_handmade_subagents",
                       # the ⚙ Project tab's Egress switch ("open"/"locked"/
                       # "allowlist")
-                      "egress"):
+                      "egress",
+                      # the ⚙ Sharing box's project folders (relative to RS's
+                      # data folder)
+                      "folders"):
                 if req_body.get(k) is not None:
                     args[k] = req_body[k]
     if action == "destroy":
@@ -3003,7 +3006,7 @@ async def broker_box_settings_handler(request: web.Request) -> web.Response:
 async def broker_project_folders_handler(request: web.Request) -> web.Response:
     """GET /broker/project/{name}/folders — the ⚙ Sharing box's read (gated).
     POST {folders} — record the project's folders, paths relative to RS's
-    data folder, for its next start (gated, origin-checked). Both relay
+    data folder, for its next Update (gated, origin-checked). Both relay
     synchronously; the broker's PROJECT_FOLDERS*_WEBUI_FIELDS are the input
     boundary and these dicts the hand-picked second filter in front of them
     (keep the two in lockstep)."""

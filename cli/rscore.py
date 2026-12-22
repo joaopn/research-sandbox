@@ -2601,7 +2601,8 @@ def harness_style_ids() -> tuple[str, ...]:
 
 # --- the user's own writing styles (Host → Writing styles) --------------------
 # File work only (no docker call, no network): the broker runs these inline. An
-# edit reaches a project or a box at its next start, when the suite is staged.
+# edit reaches a project at its next start (_apply_saved_kit), and its boxes
+# with it.
 
 def _style_name(value: Any) -> str:
     if not isinstance(value, str) or not HARNESS_MODE_ID_RE.fullmatch(value):
@@ -3082,6 +3083,10 @@ class UpdateRequest:
     # Its planner: "" = unchanged. Changed with the two above or on its own;
     # turning it off is refused while a work package is open.
     planner_switch: str = ""
+    # The project's whole new set of folders (paths relative to RS's data
+    # folder; empty clears): None = unchanged. Changed on its own: it is an
+    # Update whose new container mounts them, recorded once that one passed.
+    folders: tuple[str, ...] | None = None
 
     def model_changes(self) -> dict[str, dict[str, str]]:
         """The per-type model/effort fields the caller actually SET, as
@@ -3269,11 +3274,21 @@ class UpdateRequest:
             status_bar=_status_bar_arg(kw.get("status_bar")),
             block_account_links=_account_links_arg(kw.get("block_account_links")),
             egress=egress,
+            folders=(None if kw.get("folders") is None
+                     else _folder_list_arg(kw.get("folders"))),
             **_agent_limit_args(kw),
             **_research_switch_args(kw, None),
             **harness,
             **vals,
         )
+
+
+def _folder_list_arg(v: Any) -> tuple[str, ...]:
+    """A project's folder list from a request: the shape only; the paths are
+    checked by the data-folder gate in the verb."""
+    if not isinstance(v, (list, tuple)) or not all(isinstance(f, str) for f in v):
+        raise ValidationError("folders must be a list of folder paths")
+    return tuple(v)
 
 
 def _status_bar_arg(v: Any, default: "bool | None" = None) -> "bool | None":
@@ -3818,19 +3833,15 @@ class ProjectFoldersRequest:
 @dataclass(frozen=True)
 class ProjectFoldersSetRequest:
     """Record a project's folders (paths relative to RS's data folder; the
-    whole new set, empty clears). Applied at the project's next start, never
+    whole new set, empty clears). Applied at the project's next Update, never
     here. The paths are checked by the data-folder gate in the verb."""
     project: str
     folders: tuple[str, ...] = ()
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "ProjectFoldersSetRequest":
-        folders = kw.get("folders")
-        if not isinstance(folders, (list, tuple)) or not all(
-                isinstance(f, str) for f in folders):
-            raise ValidationError("folders must be a list of folder paths")
         return cls(project=_require_name(kw.get("project")),
-                   folders=tuple(folders))
+                   folders=_folder_list_arg(kw.get("folders")))
 
 
 @dataclass(frozen=True)
@@ -4223,9 +4234,9 @@ def _prepare_mounts(paths: Sequence[str]) -> tuple[dict[str, Path], list[str]]:
     return basenames, extra_mounts
 
 
-# The ⚙ Sharing box records a project's folders here, applied the next time the
-# project's container is re-created (an Update, a docker editor toggle), never
-# immediately (maintainer, 2026-11-05: "1b (warn that it applies on restart)"). Beside the
+# A project's folders, recorded by the Update that carries them (⚙ Sharing) once
+# its new container passed, or by project_folders_set for the next time the
+# container is re-created (an Update, a docker editor toggle). Beside the
 # workspace, never inside it: the project's agent can write its workspace, and
 # a record it could edit would let it add folders to itself. The record holds
 # paths relative to RS's data folder and is re-checked by the same gate when
@@ -4335,14 +4346,17 @@ def _check_fixed_names(sources: Sequence[str], fixed: Sequence[str]) -> None:
                 f"folder with another last name")
 
 
-def _folder_plan(workspace_path: Path, extra_mounts: Sequence[str]) -> _FolderPlan:
-    """What the next re-creation does with the project's folders. No record ⇒
+def _folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
+                 folders: "Sequence[str] | None" = None) -> _FolderPlan:
+    """What the next re-creation does with the project's folders: `folders`
+    (an Update that carries them), else the recorded ones. No record ⇒
     nothing is read beyond the record's absence (no settings, no data folder),
     so a project never saved in ⚙ behaves exactly as before. A record is
     re-checked by the browser gate and the fixed-name check; a refusal is
     returned as ``problem`` (the saved set is then not applied)."""
     try:
-        record = _read_folders_record(workspace_path)
+        record = (tuple(folders) if folders is not None
+                  else _read_folders_record(workspace_path))
     except ValueError as e:
         return _FolderPlan(None, None, {}, [], list(extra_mounts), str(e))
     if record is None:
@@ -4362,11 +4376,15 @@ def _folder_plan(workspace_path: Path, extra_mounts: Sequence[str]) -> _FolderPl
 
 
 def _apply_folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
-                       progress=None) -> "tuple[list[str], list[str]]":
+                       progress=None, folders: "Sequence[str] | None" = None
+                       ) -> "tuple[list[str], list[str]]":
     """(the binds the re-created container gets, the /workspace/mnt names it no
     longer has). Runs BEFORE the old container is touched: any refusal or
-    error leaves the old binds, with a warning line, and nothing else."""
-    plan = _folder_plan(workspace_path, extra_mounts)
+    error leaves the old binds, with a warning line, and nothing else; with
+    `folders` (the Update that carries them) it refuses that Update."""
+    plan = _folder_plan(workspace_path, extra_mounts, folders)
+    if plan.problem and folders is not None:
+        raise ValidationError(plan.problem)
     if plan.problem:
         _report_warnings([f"the project keeps its current folders; the saved "
                           f"ones were not applied: {plan.problem}"], progress)
@@ -4376,6 +4394,9 @@ def _apply_folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
     try:
         names, new_binds = _prepare_mounts(plan.sources)
     except (SystemExit, OSError, RuntimeError, ValueError):
+        if folders is not None:
+            raise ValidationError("a folder could not be prepared; the project was not "
+                                  "updated and keeps its current folders")
         _report_warnings(["the saved project folders were not applied: a folder "
                           "could not be prepared; the project keeps its current "
                           "folders"], progress)
@@ -5765,9 +5786,9 @@ class ProjectFoldersResult:
     folders: list          # the saved set, or the mounted one when none was saved
     mounted: list          # data-folder folders the container has right now
     fixed: list            # other /workspace/mnt names, set at creation
-    pending: bool          # the saved set applies at the next start
+    pending: bool          # the saved set applies at the next Update
     problem: str           # why the saved set cannot be applied now, or ""
-    rebuilds: bool         # the applying start re-creates a docker project
+    rebuilds: bool         # a plain Docker project
     data_dir: str
 
 
@@ -7126,17 +7147,18 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     RS made (a Docker-in-Docker one in another shape, a plain Docker one from
     before RS's helper-command layout), and one whose last Update did not
     finish, are refused before anything of them is touched, and the refusals
-    are raised once, after every other project started. Fail-explicit: a start
-    that dies aborts (no swallow)."""
+    are raised once, after every other project started. What was saved for a
+    project while it was stopped is applied as it starts; what cannot be is
+    reported and waits for the next start. Fail-explicit: a start that dies
+    aborts (no swallow)."""
     if cfg is None:
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
     if not container_running(ROUTER_CONTAINER):
         die(f"{ROUTER_CONTAINER} is not running. Run `research start` first.")
     progress.step("validate", "checking project")
-    # A plain Docker project's start applies the host task cap; a damaged
-    # settings file refuses here, before the port-list sweep below touches
-    # anything.
+    # A start applies the host task cap; a damaged settings file refuses here,
+    # before the port-list sweep below touches anything.
     project_pids_limit()
     if req.all:
         containers = get_supervisor_containers()
@@ -7153,8 +7175,8 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
                 and not container_running(c["name"])):
             _require_recorded_style(c["project"], cfg)
     results: list[ActionResult] = []
-    # The refused projects: raised once, after every other project started, so
-    # `--all` still starts those.
+    # The refused projects, and what a started one could not be given: raised
+    # once, after every other project started, so `--all` still starts those.
     found: list[OldInstructions] = []
     for c in containers:
         # The refusals, before anything of the project is touched.
@@ -7189,7 +7211,7 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
         _restore_project_network(c["project"], c["name"], progress)
         progress.step("start", "starting container")
         if dind:
-            _start_dind_plain(c["project"], cfg, progress)
+            found += _start_dind_plain(c["project"], cfg, progress)
         else:
             _start_docker_substrate(c["project"], cfg, progress)
         results.append(ActionResult(c["name"], c["project"], "start", "ok"))
@@ -7311,8 +7333,11 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     and app versions are staged again (_recreate_supervisor, or
     _update_docker_substrate for a plain Docker project; both keep the old
     container until the new one has passed its start checks, and the project
-    runs afterwards). File-only mode docker-cp's edited files into the new
-    container before its first start; --rebuild rebuilds the images first.
+    runs afterwards). A change that needs the new container (the project's
+    folders, an agent removed) is carried by that Update and recorded once the
+    new container passed: an Update refused, or put back, records nothing of
+    it. File-only mode docker-cp's edited files into the new container before
+    its first start; --rebuild rebuilds the images first.
     Fail-explicit: a worker/extension enable or disable that dies aborts.
     Defaults are NOT re-folded (create-time only)."""
     if cfg is None:
@@ -7344,6 +7369,16 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # and then (running) the agent's instructions, nothing restarted.
     if req.subagents_switch or req.checks_switch or req.planner_switch:
         return _update_research_switches(req, cfg, project, container, progress)
+    # The project's folders: an Update with nothing else in it, whose new
+    # container mounts them.
+    folders = None
+    if req.folders is not None:
+        asked, req = req.folders, _dc_replace(req, folders=None)
+        if req != UpdateRequest(name=req.name):
+            raise ValidationError("change the project's folders on their own, not together "
+                                  "with other settings")
+        folders = _checked_project_folders(_read_supervisor_metadata(container),
+                                           asked)
     # The docker substrate has no worker/extension cone and no inner Docker to
     # re-stage: its Update has its own path (_update_docker_substrate).
     docker = _container_substrate(container) == Substrate.DOCKER.value
@@ -7403,15 +7438,15 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     plan = _agent_settings_plan(req, container, workspace_path, docker=docker,
                                 claude_in_settings=claude_in_settings)
     if docker:
-        return _update_docker_substrate(req, cfg, project, container, progress, plan=plan)
-    # The agents' settings, adds or removals and model changes on a STOPPED
-    # project: saved in the record and applied at its next start (which
-    # recreates the container from the record — Claude's model included,
-    # whatever the old container's image — and relaunches the role services
-    # from it) — nothing is started.
+        return _update_docker_substrate(req, cfg, project, container, progress, plan=plan,
+                                        folders=folders)
+    # The agents' settings, an agent added and model changes on a STOPPED
+    # project: saved in the record and applied at its next start
+    # (_apply_saved_settings) — nothing is started. A removal needs a new
+    # container: it is an Update, running or stopped.
     if (plan.any() or req.agents is not None or req.model_changes() or pi_analyst_asked
             or pi_referee_asked or pi_editor_asked or pi_roles_asked):
-        others = req.enable or req.disable or req.rebuild
+        others = req.enable or req.disable or req.rebuild or plan.removed
         if not others and not container_running(container):
             agents_added = _validate_agents_update(req, container, workspace_path)
             if agents_added:
@@ -7535,20 +7570,27 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         # The service refusals (an unknown id, an always-on service) run here,
         # before the agents' settings are written — never after (validation only).
         _compute_service_flags(enable_services, disable_services)
-    if model_changes:
-        effort_dropped += _apply_model_changes(workspace_path, model_changes)
-    if pi_analyst_asked:
-        _apply_pi_analyst_change(workspace_path, req)
-    if pi_referee_asked:
-        _apply_pi_referee_change(workspace_path, req)
-    if pi_editor_asked:
-        _apply_pi_editor_change(workspace_path, req)
-    if pi_roles_asked:
-        _apply_pi_role_changes(workspace_path, req)
-    _agent_settings_commit(plan, workspace_path)
-    if agents_added:
-        _write_marker_agents(workspace_path,
-                             list(_read_marker_agents(workspace_path)) + agents_added)
+
+    def save() -> None:
+        if model_changes:
+            effort_dropped.extend(_apply_model_changes(workspace_path, model_changes))
+        if pi_analyst_asked:
+            _apply_pi_analyst_change(workspace_path, req)
+        if pi_referee_asked:
+            _apply_pi_referee_change(workspace_path, req)
+        if pi_editor_asked:
+            _apply_pi_editor_change(workspace_path, req)
+        if pi_roles_asked:
+            _apply_pi_role_changes(workspace_path, req)
+        _agent_settings_commit(plan, workspace_path)
+        if agents_added:
+            _write_marker_agents(workspace_path,
+                                 list(_read_marker_agents(workspace_path)) + agents_added)
+
+    # A request that removes an agent is recorded by the Update below, once
+    # its new container passed.
+    if not plan.removed:
+        save()
     # Old instructions files met by a writer below: raised once at the end of
     # whichever path this update takes.
     found: list[OldInstructions] = []
@@ -7811,6 +7853,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         service_flags=flags_override,
         progress=progress,
         app_pins=app_pins,
+        folders=folders,
+        agents=plan.agents_new,
+        record=save if plan.removed else None,
     ) or []
 
     # The recreate wrote authoritative service labels, so a live-toggle override for
@@ -12640,7 +12685,8 @@ def _marker_local_agents(marker: object) -> list[str]:
 def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,),
                       *, deploy_local: bool = True, docker: bool = False,
                       pi_pair: dict[str, str] | None = None,
-                      local: "Sequence[str] | None" = None) -> list[str]:
+                      local: "Sequence[str] | None" = None,
+                      add: bool = False) -> list[str]:
     """Stage the host agent dists — the SET `agents`, merged — into a RUNNING
     supervisor (STAGE_AGENT_DIST slice 2; N agents since STAGE_PI_AGENT).
     Real files at AGENT_DIST_MOUNT — the inner fleet (worker / role-MCP /
@@ -12672,8 +12718,10 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
     boxes, but not in its own ~/.local. It must be a subset of `agents`. Then
     the deploy copies only the roots of each local agent's EXCLUSIVE subtrees
     (_exclusive_local_roots), as positional arguments, never spliced into the
-    script. Every agent's settings install keys on membership of the LOCAL set
-    (claude's ~/.claude included). Without it the merged command is unchanged.
+    script. `add` (dind only; a Start with an agent added while the project was
+    stopped) stages `agents` beside what the shared copy holds and deploys only
+    their own files: the agents already there are not touched. Every agent's
+    settings install keys on membership of the LOCAL set (claude's ~/.claude included). Without it the merged command is unchanged.
 
     `pi_pair` (the marker's pi starting model + thinking level, callers pass it
     only when the project chose one) is merged into pi's settings in the SAME
@@ -12762,7 +12810,8 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
         # role service bind-mounts this path, and a mount is pinned to the
         # directory it was made on — `rm -rf` + `mkdir` would leave every
         # existing mount reading an empty directory (measured).
-        extract = (f"mkdir -p {AGENT_DIST_MOUNT} && {_AGENT_DIST_EMPTY} && "
+        extract = (f"mkdir -p {AGENT_DIST_MOUNT} && "
+                   + ("" if add else f"{_AGENT_DIST_EMPTY} && ") +
                    f"tar -C {AGENT_DIST_MOUNT} -x && "
                    f"{{ test -f {AGENT_DIST_MOUNT}/{STAGE_MARKER} || "
                    f"{{ echo 'the transfer was cut short' >&2; false; }}; }} && "
@@ -12829,7 +12878,18 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
             if claude_local else "")
         homes = ("/home/research/.local /home/research/.claude" if claude_local
                  else "/home/research/.local")
-        if subset:
+        names = None
+        if add:
+            # Exactly the files that came (the folders are shared with the
+            # agents already there), on stdin: there can be thousands.
+            names = "\0".join(sorted(
+                n[len("local/"):] for a in agents for n in per_agent[a]
+                if n.startswith("local/") and (os.path.islink(agent_dist_path(a) / n)
+                                               or not os.path.isdir(agent_dist_path(a) / n))))
+            copy = (f"cd {AGENT_DIST_MOUNT}/local && "
+                    "xargs -0 cp -af --parents -t /home/research/.local/ -- && ")
+            tail = []
+        elif subset:
             # Fewer agents than the shared copy: copy only the local agents'
             # exclusive subtrees, rebuilding their parents (--parents), the
             # names as positional arguments after `--` (they come from a cache
@@ -12845,11 +12905,13 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
         else:
             copy = f"cp -af {AGENT_DIST_MOUNT}/local/. /home/research/.local/ && "
             tail = []
-        r = run_check(["docker", "exec", "-u", "0", *(_pi_env_args(pi_pair) if pi_merge else []),
+        r = run_check(["docker", "exec", *(["-i"] if add else []), "-u", "0",
+                   *(_pi_env_args(pi_pair) if pi_merge else []),
                    supervisor, "sh", "-c",
                    f"mkdir -p {homes} && "
                    + copy + claude_settings + pi_settings +
-                   f"chown -R 1000:1000 {homes}", *tail])
+                   f"chown -R 1000:1000 {homes}", *tail],
+                   input=names)
         if pi_merge and PI_DEFAULTS_SENTINEL in (r.stderr or ""):
             warnings.append(_PI_DEFAULTS_WARNING)
     return warnings
@@ -13399,6 +13461,21 @@ def harness_subagents_line(subagents: "Sequence[str]") -> str:
     return f"This mode's subagents: {' and '.join(names)}."
 
 
+def _user_style_bytes(style: dict) -> bytes:
+    """One of the user's own styles as the kit holds it (styles/<id>.md)."""
+    text = style["text"]
+    return (text if text.endswith("\n") else text + "\n").encode("utf-8")
+
+
+def _user_style_files() -> dict[str, bytes]:
+    """{id: _user_style_bytes} of every one of the user's own styles."""
+    return {s["id"]: _user_style_bytes(s) for s in _user_styles(_shipped_style_ids())}
+
+
+def _style_digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def harness_suite_files() -> dict[str, bytes]:
     """Every file of the staged suite, by its path in the suite: the tracked
     HARNESS_FILES as they are, plus what the catalog generates — each mode's
@@ -13488,11 +13565,8 @@ def harness_suite_files() -> dict[str, bytes]:
     styles = _all_styles()
     for s in styles[1:]:
         rel = f"styles/{s['id']}.md"
-        if s["shipped"]:
-            files[rel] = (HARNESS_SRC / rel).read_bytes()
-        else:
-            text = s["text"] if s["text"].endswith("\n") else s["text"] + "\n"
-            files[rel] = text.encode("utf-8")
+        files[rel] = ((HARNESS_SRC / rel).read_bytes() if s["shipped"]
+                      else _user_style_bytes(s))
     sids = [s["id"] for s in styles]
     phrase = harness_test_policy_phrase(sids)
     files["styles/LIST"] = (phrase + "\n").encode("utf-8")
@@ -13543,18 +13617,21 @@ def harness_suite_files() -> dict[str, bytes]:
     return files
 
 
-def _harness_tar() -> bytes:
-    """harness_suite_files() as one root-owned tar. A missing file raises
-    OSError and a broken catalog ValidationError; `_stage_harness` turns either
-    into its warning."""
+def _send_harness_files(container: str, files: dict[str, bytes]) -> bool:
+    """Write `files` (by their path in the suite) into the kit of a RUNNING
+    project container, as one root-owned tar, then hand it to uid 1000."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
-        for rel, data in harness_suite_files().items():
+        for rel, data in files.items():
             ti = tarfile.TarInfo(rel)
             ti.size = len(data)
             ti.mode = 0o644
             tar.addfile(_root_owned(ti), io.BytesIO(data))
-    return buf.getvalue()
+    return subprocess.run(
+        ["docker", "exec", "-i", "-u", "0", container, "sh", "-c",
+         f"mkdir -p {HARNESS_STAGE_DIR} && tar -C {HARNESS_STAGE_DIR} -x && "
+         f"chown -R 1000:1000 {HARNESS_STAGE_DIR}"],
+        input=buf.getvalue(), capture_output=True).returncode == 0
 
 
 def _harness_env(agents: "Sequence[str]") -> list[str]:
@@ -13689,6 +13766,22 @@ def _harness_agent_models_env(marker: dict) -> list[str]:
     return args
 
 
+def _harness_installer_env(container: str, local: "Sequence[str]",
+                           workspace_path: "Path | None") -> list[str]:
+    """The `-e` args _run_harness_installer runs the installer with. Raises
+    ValueError for a record whose blocks RS cannot read."""
+    marker = _read_marker_dict(workspace_path) if workspace_path is not None else {}
+    settings = _read_harness(workspace_path) if workspace_path is not None else {}
+    servers = _harness_wired_servers(container)
+    return [*_harness_env(local), *_harness_settings_env(settings),
+            *_harness_agent_models_env(marker),
+            *_harness_subagents_env(marker, servers),
+            *_harness_limits_env(marker, servers),
+            *_harness_search_env(servers),
+            *_harness_paper_check_env(marker),
+            *_harness_ask_user_env(marker)]
+
+
 def _run_harness_installer(container: str, local: "Sequence[str]",
                            workspace_path: "Path | None",
                            timeout: "float | None" = None) -> list[str]:
@@ -13698,25 +13791,16 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
     (`workspace_path`; none ⇒ mode none, no models, no helper roles, no paper
     check, no picker, no blocks), its two blocks, and the search servers its
     own agents are wired to (the search rule).
-    A record whose blocks RS cannot read leaves the container as it is. Returns
+    A record whose blocks RS cannot read leaves the container as it is. What it
+    ran with is kept in the container for the next Start (APPLIED_KIT). Returns
     the operator-facing warnings; never raises (a timeout is the warning)."""
-    marker = _read_marker_dict(workspace_path) if workspace_path is not None else {}
-    settings = _read_harness(workspace_path) if workspace_path is not None else {}
-    servers = _harness_wired_servers(container)
     try:
-        limits = _harness_limits_env(marker, servers)
+        env = _harness_installer_env(container, local, workspace_path)
     except ValueError as e:
         return [_agent_limits_unreadable(str(e))]
     try:
         r = run(["docker", "exec", "-u", "1000", "-e", "HOME=/home/research",
-                 *_harness_env(local), *_harness_settings_env(settings),
-                 *_harness_agent_models_env(marker),
-                 *_harness_subagents_env(marker, servers),
-                 *limits,
-                 *_harness_search_env(servers),
-                 *_harness_paper_check_env(marker),
-                 *_harness_ask_user_env(marker),
-                 container, "sh", HARNESS_INSTALLER],
+                 *env, container, "sh", HARNESS_INSTALLER],
                 capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return [_HARNESS_WARNING]
@@ -13725,6 +13809,8 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
     out = _harness_old_warnings(r.stdout, "this project")
     if HARNESS_FAILED_SENTINEL in (r.stdout or ""):
         out.insert(0, _HARNESS_WARNING)
+    else:
+        _record_applied(container, APPLIED_KIT, {"agents": list(local), "env": env})
     return out
 
 
@@ -13749,21 +13835,22 @@ def _stage_harness(container: str, local: "Sequence[str]",
     Returns the operator-facing warnings; NEVER dies — it runs in the middle of
     a start, where a refusal would leave the project half up."""
     try:
-        data = _harness_tar()
+        files = harness_suite_files()
+        styles = {sid: _style_digest(d) for sid, d in _user_style_files().items()}
     except OSError:
         return [_HARNESS_WARNING]
     except ValidationError as e:      # a broken catalog: say what is broken
         return [f"{_HARNESS_WARNING} ({e})"]
-    r = subprocess.run(
-        ["docker", "exec", "-i", "-u", "0", container, "sh", "-c",
-         f"mkdir -p {HARNESS_STAGE_DIR} && tar -C {HARNESS_STAGE_DIR} -x && "
-         f"chown -R 1000:1000 {HARNESS_STAGE_DIR}"],
-        input=data, capture_output=True)
-    if r.returncode != 0:
+    if not _send_harness_files(container, files):
         return [_HARNESS_WARNING]
-    if not local:
-        return []
-    return _run_harness_installer(container, local, workspace_path)
+    if local:
+        lines = _run_harness_installer(container, local, workspace_path)
+    else:
+        lines = []
+        _record_applied(container, APPLIED_KIT, {"agents": [], "env": []})
+    if _HARNESS_WARNING not in lines:
+        _record_applied(container, APPLIED_STYLES, styles)
+    return lines
 
 
 def _root_owned(ti: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -16438,6 +16525,19 @@ def _dind_start_steps(project: str, container: str, dind_mode: str, ssh_port: in
     ]
 
 
+def _record_steps(workspace_path: Path, folders: "Sequence[str] | None",
+                  record: "Callable[[], None] | None" = None
+                  ) -> "list[tuple[str, Callable[[], None]]]":
+    """The last start check of an Update that carries a change: its record."""
+    steps: "list[tuple[str, Callable[[], None]]]" = []
+    if folders is not None:
+        steps.append(("its new folders could not be saved",
+                      lambda: _write_folders_record(workspace_path, folders)))
+    if record is not None:
+        steps.append(("its new agents could not be saved", record))
+    return steps
+
+
 def _settle_role_services(container: str, workspace_path: Path) -> None:
     """The inner Docker restarted every role service it was running at the stop:
     remove the ones no longer in the project's list and stop the parked ones."""
@@ -16454,24 +16554,33 @@ def _settle_role_services(container: str, workspace_path: Path) -> None:
             run_check(["docker", "exec", container, "docker", "stop", cname])
 
 
-def _start_dind_plain(project: str, cfg: "Config", progress) -> None:  # type: ignore[name-defined]
+def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name-defined]
+                      ) -> "list[OldInstructions]":
     """Start a stopped Docker-in-Docker project: the same container again, with
     its installs, its inner Docker and the boxes and role services that were
     running. Nothing of RS's own is staged and no image is moved (that is
     _recreate_supervisor's, the Update). What the stop ended, and what may have
-    changed on the host meanwhile, is put right: the route, the SSH relay, the
-    fence, the Gitea, fetch and MCP wiring, the port forwarders, each running
-    box, the editor and the reader at their recorded switch, and the activity
-    counts, which are the last run's until they are written again."""
+    changed on the host meanwhile, is put right: the task cap, the route, the
+    SSH relay, the fence, the settings saved while it was stopped
+    (_apply_saved_settings), the Gitea, fetch and MCP wiring, the port
+    forwarders, each running box, the editor and the reader at their recorded
+    switch, and the activity counts, which are the last run's until they are
+    written again. Returns the errors start() raises at its end."""
     container = container_name_for(project)
     workspace_path = workspace_path_for(project, cfg)
     ssh_port = project_ssh_port(project, cfg)
-    dind_mode = _read_supervisor_metadata(container)["dind_mode"]
+    md = _read_supervisor_metadata(container)
+    _apply_project_pids_limit(container, project_pids_limit())
     run_check(["docker", "start", container])
-    for _check, step in _dind_start_steps(project, container, dind_mode, ssh_port,
+    for _check, step in _dind_start_steps(project, container, md["dind_mode"], ssh_port,
                                           workspace_path):
         step()
     _activity_exec(container, "refresh", [])    # the counts only, no hook
+    # Before the wiring, which an agent just added takes part in, and before
+    # the boxes, whose own start lays the writing styles staged here.
+    found, added = _apply_saved_settings(
+        project, container, workspace_path,
+        research=md.get("project_type") != PROJECT_TYPE_SANDBOX_DIND, progress=progress)
     # The wiring before the boxes: a dev or fetch box's start reads it.
     if gitea.project_entries(project):
         _stage_dev_gitea(project, cfg)
@@ -16487,6 +16596,13 @@ def _start_dind_plain(project: str, cfg: "Config", progress) -> None:  # type: i
         except SystemExit:
             _report_warnings([f"the worker service {ROLE_MCP_GATEWAY_ROLE} could not be "
                               "started with the project's current MCP servers"], progress)
+    roles = _roles_on_other_settings(container, workspace_path)
+    if roles:
+        try:
+            _restart_role_mcps_for_models(project, cfg, workspace_path, roles)
+        except SystemExit:
+            _report_warnings([f"the worker services {', '.join(roles)} could not all be "
+                              "started again with the project's current settings"], progress)
     _reconcile_loopback_bridges(project, cfg, on_old="skip")
     # The inner Docker restarted the boxes that were running; the box tool
     # brings back what lives outside a box's container (its port forwarders,
@@ -16503,7 +16619,213 @@ def _start_dind_plain(project: str, cfg: "Config", progress) -> None:  # type: i
         if r.returncode != 0:
             _report_warnings([f"box {_shown_box(name)} runs, but its ports and its MCP "
                               "and Gitea wiring could not all be brought back"], progress)
+    if added:
+        # Into the running boxes, as a live add does; then RS's skills into the
+        # new agent's homes.
+        boxes, _failed = _refresh_running_boxes(
+            container, _read_dind_agent_sets(workspace_path)[0], progress, force_ext=False)
+        box_new = [a for a in added if a != DEFAULT_AGENT]
+        if box_new:
+            _status_bar_into_boxes(container, workspace_path, boxes, box_new, progress)
+            _activity_into_boxes(container, workspace_path, boxes, box_new, progress)
+        found += _box_tool_home_skills(project, container, ["--boxes"], progress)
     _settle_switched_services(container, workspace_path)
+    return found
+
+
+# What RS last applied of a sandbox-dind project's saved settings, kept in the
+# project's container beside what it was applied to (so an Update's new
+# container starts without it, and one that is put back still has its own): one
+# JSON file each. A Start compares them with the project's record and applies
+# only what differs. APPLIED_KIT: {"agents", "env"}, what the kit's installer
+# last ran with; APPLIED_STYLES: {the user's own style: its text's digest}, as
+# the kit holds them; APPLIED_SWITCHES: the Workflow switches the instructions
+# were written with.
+APPLIED_DIR = "/var/lib/rs-applied"
+APPLIED_KIT, APPLIED_STYLES, APPLIED_SWITCHES = "kit", "styles", "switches"
+APPLIED_UNKNOWN = (
+    "RS cannot tell which of the saved settings this project's agents already have, "
+    "so none were applied; Update the project to apply them")
+
+
+def _record_applied(container: str, name: str, value: object) -> None:
+    """Write one APPLIED_DIR file in a RUNNING container. Never raises: a
+    record not written leaves the old one, and the next Start applies the
+    setting again."""
+    try:
+        run(["docker", "exec", "-u", "0", container, "sh", "-c",
+             'mkdir -p "$1" && printf "%s\\n" "$3" > "$1/$2.tmp" && mv "$1/$2.tmp" "$1/$2"',
+             "sh", APPLIED_DIR, name, json.dumps(value)],
+            capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        pass
+
+
+def _read_applied(container: str) -> dict:
+    """The APPLIED_DIR files of a RUNNING container, {name: object}, without
+    the ones it does not have; {} when they cannot be read. Never raises."""
+    names = (APPLIED_KIT, APPLIED_STYLES, APPLIED_SWITCHES)
+    script = "".join(f'printf "%s\\n" "$(head -c {AGENT_SETTINGS_MAX_BYTES} "$1/{n}" '
+                     '2>/dev/null || echo null)"; ' for n in names)
+    try:
+        r = run(["docker", "exec", container, "sh", "-c", script, "sh", APPLIED_DIR],
+                capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+        got = zip(names, (json.loads(line) for line in r.stdout.splitlines()))
+        return {n: v for n, v in got if isinstance(v, dict)}
+    except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
+        return {}
+
+
+def _apply_saved_settings(project: str, container: str, workspace_path: Path, *,
+                          research: bool, progress=None
+                          ) -> "tuple[list[OldInstructions], list[str]]":
+    """What was saved for a Docker-in-Docker project while it was stopped, into
+    its container just started, from what the project already holds: an added
+    agent (its own download is the one thing brought in), the agents' models,
+    the block on account links, the Workflow switches (RS writes its current
+    instructions for them, and only for them) and what the kit's installer
+    writes (working mode, test policy, writing style, helper models, blocks).
+    Nothing waiting writes nothing. What cannot be applied is a warning, and
+    waits for the next Start. Returns (errors for the start's end, the agents
+    added)."""
+    found: "list[OldInstructions]" = []
+    added: list[str] = []
+    applied = {} if research else _read_applied(container)
+    kit = applied.get(APPLIED_KIT)
+    local = [DEFAULT_AGENT] if research else _read_dind_agent_sets(workspace_path)[1]
+    if kit is not None:
+        had = kit.get("agents")
+        added = [a for a in local if not isinstance(had, list) or a not in had]
+    if added:
+        progress.step("agents", f"adding {'+'.join(added)} to the project")
+        try:
+            _refuse_during_agent_build()
+            _report_warnings(_stage_agent_dist(container, added, add=True,
+                                               **_pi_pair_kwargs(workspace_path)), progress)
+        except SystemExit as e:
+            _report_warnings([f"{', '.join(added)} could not be added to the project "
+                              f"({getattr(e, 'die_message', 'the copy failed')}); it is "
+                              "added at the project's next start"], progress)
+            local, added = [a for a in local if a not in added], []
+    if _agent_settings_owed(workspace_path):
+        _apply_agent_settings_pending(container, workspace_path, local,
+                                      claude_in_settings=_label_is_set("container", container),
+                                      progress=progress)
+    _apply_account_links(container, workspace_path, local, owe=added, progress=progress)
+    if added:
+        # The rest of what a live add gives an agent, from the files the
+        # project's container has.
+        found += _apply_status_bar(project, container, workspace_path, added, owe=added,
+                                   stage=False, progress=progress)
+        found += _apply_memory_kit(project, container, workspace_path, added, progress=progress)
+        found += _apply_track_kit(project, container, workspace_path, added, progress=progress)
+        if not _install_agent_extensions(
+                ["docker", "exec", "-u", "1000", "-e", "HOME=/home/research", container],
+                "/home/research", False):
+            _report_warnings(["the project's editor extension could not be installed"], progress)
+        # The add is done, whatever becomes of the installer's run below.
+        kit = {**kit, "agents": list(local)}
+        _record_applied(container, APPLIED_KIT, kit)
+    if research:
+        return found, added
+    data = _read_marker_dict(workspace_path)
+    if kit is None or (data.get(SUBAGENTS_RECORD_KEY) is True
+                       and APPLIED_SWITCHES not in applied):
+        _report_warnings([APPLIED_UNKNOWN], progress)
+        return found, added
+    if data.get(SUBAGENTS_RECORD_KEY) is True:
+        tracking = data.get(TRACKING_RECORD_KEY) is True
+        try:
+            want = read_research_switches(data)
+        except ValueError as e:
+            _report_warnings([_research_switches_unreadable(str(e), tracking)], progress)
+        else:
+            if applied[APPLIED_SWITCHES] != want:
+                progress.step("instructions", "writing the agent's instructions")
+                found += _write_project_instructions(project, container, workspace_path,
+                                                     progress=progress)
+    _apply_saved_kit(container, local, workspace_path, kit,
+                     applied.get(APPLIED_STYLES, {}), progress)
+    return found, added
+
+
+def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Path,
+                     kit: dict, styles: dict, progress=None) -> None:
+    """Run the installer of the kit ALREADY in the project when what it would
+    run with differs from its last run (`kit`), or the text of one of the
+    user's own writing styles from the kit's (`styles`): that text is the only
+    file written into the kit. A mode, a test policy or a style of RS's that
+    this kit lacks leaves everything as it was, and says so."""
+    try:
+        env = _harness_installer_env(container, local, workspace_path)
+        own = _user_style_files()
+    except ValidationError as e:      # a broken style of the user's own
+        _report_warnings([str(e)], progress)
+        return
+    except ValueError as e:
+        _report_warnings([_agent_limits_unreadable(str(e))], progress)
+        return
+    chosen = _read_harness(workspace_path)
+    texts = {sid: own[sid] for sid in sorted({*styles, chosen.get("style", "")} & set(own))
+             if styles.get(sid) != _style_digest(own[sid])}
+    if not texts and (not local or kit == {"agents": list(local), "env": env}):
+        return
+    progress.step("agents", "applying the saved settings to the project's agents")
+    need = {f"{folder}/{chosen[f]}.md": f"{_HARNESS_LABELS[f]} {chosen[f]!r}"
+            for f, folder in (("harness_mode", "modes"), ("test_policy", "policies"),
+                              ("style", "styles"))
+            if chosen.get(f) and not (f == "style" and chosen[f] in own)}
+    r = run(["docker", "exec", container, "sh", "-c",
+             'cd "$1" || exit 1; shift; for f in "$@"; do [ -r "$f" ] || echo "$f"; done',
+             "sh", HARNESS_STAGE_DIR, *need], capture_output=True)
+    lacks = [need[f] for f in r.stdout.splitlines() if f in need]
+    if r.returncode != 0 or lacks:
+        _report_warnings([
+            f"the version of RS in this project does not have the {' and the '.join(lacks)}, "
+            "so the settings saved for its agents were not applied; Update the project to "
+            "apply them" if lacks else _HARNESS_WARNING], progress)
+        return
+    if texts and not _send_harness_files(
+            container, {f"styles/{sid}.md": data for sid, data in texts.items()}):
+        _report_warnings([_HARNESS_WARNING], progress)
+        return
+    lines = _run_harness_installer(container, local, workspace_path) if local else []
+    _report_warnings(lines, progress)
+    if texts and _HARNESS_WARNING not in lines:
+        _record_applied(container, APPLIED_STYLES,
+                        {**styles, **{sid: _style_digest(d) for sid, d in texts.items()}})
+
+
+def _roles_on_other_settings(container: str, workspace_path: Path) -> list[str]:
+    """The role services running with another model or effort, or another block
+    on the links to the Anthropic account, than the project's record says (a
+    parked one takes them when it is started). A service copies the block from
+    the project's own Claude when it is run, so it is compared only while that
+    Claude's settings say what the record does: a re-run brings nothing else."""
+    entries = {role: e for role, e in role_mcp.load_role_mcps(workspace_path).items()
+               if isinstance(e, dict) and not e.get("stopped")}
+    if not entries:
+        return []
+    names = ("RS_AGENT_MODEL=", "RS_AGENT_EFFORT=")
+    want = {a for a in _agent_flag_env_args(_read_models(workspace_path).get("role"))
+            if a.startswith(names)}
+    links = "blocked" if _account_links_record(_read_marker_dict(workspace_path))[0] else "allowed"
+    links_set = _account_links_exec(container, "read", [DEFAULT_AGENT]) == {DEFAULT_AGENT: links}
+    # The service's own settings file, read in the project (which has jq).
+    links_script = ('docker exec "$1" sh -c \'cat "$HOME/.claude/settings.json" || echo "{}"\''
+                    f" | jq -r --arg srv {ACCOUNT_LINKS_DENIED_SERVER} '{ACCOUNT_LINKS_STATE_JQ}'")
+    out = []
+    for role in sorted(entries):
+        cname = role_mcp.role_container_name(role)
+        r = run(["docker", "exec", container, "docker", "container", "inspect",
+                 "-f", "{{json .Config.Env}}", cname], capture_output=True)
+        if r.returncode != 0:
+            continue
+        if ({e for e in json.loads(r.stdout) or [] if e.startswith(names)} != want
+                or (links_set and run(["docker", "exec", container, "sh", "-c", links_script,
+                                       "sh", cname], capture_output=True).stdout.strip() != links)):
+            out.append(role)
+    return out
 
 
 def _settle_switched_services(container: str, workspace_path: Path) -> None:
@@ -16583,6 +16905,9 @@ def _recreate_supervisor(
     service_flags: dict[str, bool] | None = None,
     progress=None,
     app_pins: "dict[str, str] | None" = None,
+    folders: "Sequence[str] | None" = None,
+    agents: "Sequence[str] | None" = None,
+    record: "Callable[[], None] | None" = None,
 ) -> "list[OldInstructions]":
     """An Update's new container: stop → copy the sign-ins out → set the old
     container aside (rs-previous-<project>) → create the new one from the
@@ -16601,6 +16926,11 @@ def _recreate_supervisor(
     The post-create hook runs against the not-yet-started container —
     used by `cmd_project_update` to docker-cp edited files in before the
     entrypoint reads them.
+
+    `folders` (the project's new set) and `agents` (the set after a removal,
+    which `record` saves) are what this Update changes: the new container is
+    made with them, and they are recorded as the last start check, so a refusal
+    or a failed check leaves the record as it was.
 
     Returns the old instructions files it met (RS's instructions were not
     written there); the calling verb raises them once, after its last step."""
@@ -16652,7 +16982,7 @@ def _recreate_supervisor(
     # The project's folders, decided BEFORE anything is touched: a saved ⚙
     # change that cannot apply leaves the old binds (and says so).
     extra_mounts, gone_mounts = _apply_folder_plan(
-        workspace_path, md["extra_mounts"], progress)
+        workspace_path, md["extra_mounts"], progress, folders)
     # The network the new container joins, and the old one keeps for a start
     # after an Update that fails.
     network = project_network_for(project)
@@ -16703,7 +17033,8 @@ def _recreate_supervisor(
         agent_pair=_read_models(workspace_path).get("supervisor"),
         model_in_settings=model_in_settings,
         # The deployed set, from the marker (research markers carry [] → no env).
-        agents=_read_marker_agents(workspace_path),
+        agents=(agents if agents is not None
+                else _read_marker_agents(workspace_path)),
         pids_limit=pids_limit,
     )
     if extra_mounts:
@@ -16715,8 +17046,9 @@ def _recreate_supervisor(
     not_started = (UPDATE_NOT_STARTED if _dind_shape_current(container, project)
                    else UPDATE_NOT_STARTED_OLD_SHAPE)
     _swap_container(project, create_args,
-                    _dind_start_steps(project, container, md["dind_mode"], ssh_port,
-                                      workspace_path),
+                    [*_dind_start_steps(project, container, md["dind_mode"], ssh_port,
+                                        workspace_path),
+                     *_record_steps(workspace_path, folders, record)],
                     not_started=not_started, post_create_hook=post_create_hook)
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
@@ -17074,7 +17406,7 @@ def _reclaim_mount_root(container: str, workspace_path: Path) -> None:
 
 
 def _apply_project_pids_limit(container: str, pids_limit: int) -> None:
-    """Set a STOPPED docker-substrate container's task cap (`docker update`
+    """Set a STOPPED project container's task cap (`docker update`
     works on a stopped container; measured). Best-effort: a daemon that cannot
     set pids limits (rootless, or no pids controller) WARNS and the project
     starts with the cap it had — `docker run` there likewise only warns and
@@ -17171,11 +17503,12 @@ def _without_mount(mounts: list[str], dst: str) -> list[str]:
 
 def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignore[name-defined]
                              project: str, container: str, progress,
-                             plan: "_AgentSettingsPlan | None" = None) -> "UpdateResult":  # type: ignore[name-defined]
+                             plan: "_AgentSettingsPlan | None" = None,
+                             folders: "Sequence[str] | None" = None) -> "UpdateResult":  # type: ignore[name-defined]
     """`update` for a `docker`-substrate project: a request with nothing in it
     is its Update (a new container from the current image, with the current
-    app version, RS's instructions and status bar, and the folders saved in
-    ⚙), and one that only switches the editor (code-server) re-creates it with
+    app version, RS's instructions and status bar, and the project's folders:
+    `folders` when the Update carries a new set), and one that only switches the editor (code-server) re-creates it with
     the new flag; both through _recreate_docker_substrate. The agents' models
     are applied without a new container. Anything else (workers, role-mcp
     wiring, --rebuild, another service) is refused — docker has no inner
@@ -17285,7 +17618,8 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
     print(f"=== Updating project: {project}{'' if bare else ' (editor toggle)'} ===")
     _recreate_docker_substrate(project, cfg, service_flags=flags,
                                progress=progress, heal_gitea=bare, found=found,
-                               app_pins=app_pins, web_override=web_override)
+                               app_pins=app_pins, web_override=web_override,
+                               folders=folders)
     _raise_old_instructions(found)
     return UpdateResult(project=project, rebuilt=False,
                         workers_enabled=[], workers_disabled=[])
@@ -17296,7 +17630,8 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
                                found: "list[OldInstructions]",
                                progress=None, heal_gitea: bool = False,
                                app_pins: "dict[str, str] | None" = None,
-                               web_override: "dict | None" = None) -> None:
+                               web_override: "dict | None" = None,
+                               folders: "Sequence[str] | None" = None) -> None:
     """A `docker`-substrate (plain runc) project's new container, for its Update
     and its editor switch (`service_flags`; None keeps the container's own).
     Simpler than _recreate_supervisor (no inner dockerd, no image re-staging),
@@ -17309,7 +17644,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     port/password, agent-dist mounts, and extra --mount folders all survive
     (recovered from the container's metadata); the editor-dist mount is
     re-derived from the NEW code-server flag (host-cache sourced, so it just
-    re-applies). An old instructions file met is appended to `found` (the verb
+    re-applies). `folders` as in _recreate_supervisor. An old instructions file met is appended to `found` (the verb
     raises)."""
     container = container_name_for(project)
     # An Update that was cut off: back to its previous container first.
@@ -17361,7 +17696,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # as _recreate_supervisor): a saved ⚙ change that cannot apply leaves the
     # old binds and says so.
     folder_mounts, gone_mounts = _apply_folder_plan(
-        workspace_path, md["extra_mounts"], progress)
+        workspace_path, md["extra_mounts"], progress, folders)
 
     # The network the new container joins, and the old one keeps for a start
     # after a re-creation that fails (as in _recreate_supervisor).
@@ -17445,7 +17780,8 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # the stash INTO a re-created ~/.claude.
     _swap_container(project, ["create"] + docker_args[2:],
                     [*_network_start_steps(project, container, ssh_port),
-                     ("its home folder was not restored in time", home_restored)],
+                     ("its home folder was not restored in time", home_restored),
+                     *_record_steps(workspace_path, folders)],
                     not_started=not_started)
     _reclaim_mount_root(container, workspace_path)
     # The old container (the only one that mounted them) is gone, so a removed
@@ -20624,6 +20960,7 @@ class _InstrPlan:
     keep_existing: bool = False
     cleared: bool = False
     backfill: dict = field(default_factory=dict)
+    switches: "dict | None" = None      # the Workflow switches `text` is written for
 
 
 def _rs_notice() -> str:
@@ -20814,6 +21151,7 @@ def _plan_project_instructions(project: str, workspace_path: "Path", *,
                                    f"{RESEARCH_SWITCH_WORDS[data.get(TRACKING_RECORD_KEY) is True]} "
                                    f"settings ({orch_files.SHOWN_FOLDER}/project.json)")
         body = _compose_research_text(body, switches, data.get(TRACKING_RECORD_KEY) is True)
+        plan.switches = switches
     plan.text = _compose_rs_text(body)
     return plan
 
@@ -21275,6 +21613,8 @@ def _write_project_instructions(project: str, container: str, workspace_path: "P
     if outcome != "written":
         _report_warnings([_INSTR_WRITE_FAILED], progress)
         return []
+    if plan.switches is not None:
+        _record_applied(container, APPLIED_SWITCHES, plan.switches)
     if plan.keep_existing:
         _report_warnings([_INSTR_NO_LEDGER], progress)
     if plan.backfill or not plan.cleared:
@@ -21774,12 +22114,12 @@ def _who(agent: str, box: str = "") -> str:
 def _apply_status_bar(project: str, container: str, workspace_path: "Path",
                       local: "Sequence[str]", *, owe: "Sequence[str]" = (),
                       boxes: bool = False, home: str = _AGENT_HOME,
-                      progress=None) -> "list[OldInstructions]":
+                      stage: bool = True, progress=None) -> "list[OldInstructions]":
     """The status bar (_apply_status_bar_files), then, when its files are in
     the container, the activity recorder into the same agents (_apply_activity,
     #560): the two share the staged files and every deploy point."""
     items = _apply_status_bar_files(project, container, workspace_path, local, owe=owe,
-                                    boxes=boxes, home=home, progress=progress)
+                                    boxes=boxes, home=home, stage=stage, progress=progress)
     if not items:
         _apply_activity(container, workspace_path, local, owe=owe, home=home,
                         progress=progress)
@@ -21789,21 +22129,22 @@ def _apply_status_bar(project: str, container: str, workspace_path: "Path",
 def _apply_status_bar_files(project: str, container: str, workspace_path: "Path",
                             local: "Sequence[str]", *, owe: "Sequence[str]" = (),
                             boxes: bool = False, home: str = _AGENT_HOME,
-                            progress=None) -> "list[OldInstructions]":
+                            stage: bool = True, progress=None) -> "list[OldInstructions]":
     """At every deploy of a RUNNING project container's agents (create, an
     Update, a live agent add): stage the files, write the recorded choice into
     each agent that still owes it, and rewrite pi's file with the current code
     where it is there. `owe`: agents just added to the container, which take
     the recorded choice too. `boxes`: the container can hold boxes (Docker-in-
     Docker), which copy the files from it at every run — staged then even when
-    the container runs no agent itself. Returns the end-of-operation errors
-    (the files could not be staged). Never raises — it runs in the middle of an
+    the container runs no agent itself. `stage` False (a Start) uses the files
+    the container has. Returns the end-of-operation errors (the files could not
+    be staged). Never raises — it runs in the middle of an
     Update."""
     local = [a for a in local if a in STATUS_BAR_AGENTS]
     if not local and not boxes:
         return []
     try:
-        if not _stage_status_bar(container):
+        if stage and not _stage_status_bar(container):
             return [OldInstructions("status-bar", project, reason=STATUS_BAR_NOT_STAGED)]
         if not local:
             return []
@@ -23870,7 +24211,7 @@ def _update_research_switches(req: "UpdateRequest", cfg: "Config", project: str,
     object, then, on a running project, RS's instructions written again from
     it (what the agent's next session reads; no container is restarted, a
     running session keeps its switches). A stopped project gets them at its
-    next start, which writes the instructions anyway. Refused before any
+    next start (_apply_saved_settings). Refused before any
     write on another project type, on an unreadable record, on a switches
     object RS did not write, and, for the planner turned off, while a work
     package is open (a researcher project: read from the project's folder,
@@ -25208,7 +25549,8 @@ def _apply_pi_role_changes(workspace_path: "Path", req: "UpdateRequest") -> None
 
 
 def _restart_role_mcps_for_models(project: str, cfg: "Config",
-                                  workspace_path: "Path") -> None:
+                                  workspace_path: "Path",
+                                  roles: "Sequence[str] | None" = None) -> None:
     """Re-run the project's ENABLED role-MCP containers so they pick up a changed
     model pair. Their env is fixed at `docker run` (a plain restart does not
     re-evaluate it), and _role_mcp_start is an idempotent rm+run — so this is the
@@ -25217,16 +25559,17 @@ def _restart_role_mcps_for_models(project: str, cfg: "Config",
     session for no reason.
 
     Refuses while a send_job is in flight rather than killing a live call (the
-    same gate `_role_mcp_stop` honors)."""
+    same gate `_role_mcp_stop` honors). `roles`: only these, at a Start, whose
+    stop has ended every call."""
     supervisor = container_name_for(project)
-    entries = role_mcp.load_role_mcps(workspace_path)
-    for role in sorted(entries):
+    entries = role_mcp.load_role_mcps(workspace_path) if roles is None else roles
+    for role in sorted(entries) if roles is None else ():
         running = _role_mcp_in_flight(workspace_path, role)
         if running:
             die(f"role-mcp {role!r} has {len(running)} call(s) in flight; "
                 f"retry once they finish (a model change re-runs its container)")
     for role in sorted(entries):
-        print(f"re-running role-mcp {role!r} with the new model...")
+        print(f"re-running role-mcp {role!r} with the project's current settings...")
         _role_mcp_start(supervisor, project, cfg, role)
 
 
@@ -31816,9 +32159,11 @@ def _role_mcp_stage_creds(supervisor: str, role: str,
     boot. Idempotent: overwrites any previous snapshot.
 
     Tolerant of an un-authed supervisor: if the supervisor has no
-    `.credentials.json` yet, this stages nothing and returns cleanly — it
-    does NOT fail. Enablement is independent of auth (the worker-side twin
-    of the PI auth-ownership model): the daemon boots idle and the
+    `.credentials.json` yet, this stages only its settings (the block on
+    links to the Anthropic account among them, which sync-creds does not
+    bring) and returns cleanly — it does NOT fail. Enablement is independent
+    of auth (the worker-side twin of the PI auth-ownership model): the daemon
+    boots idle and the
     supervisor's claude copies its own creds in later via
     `rs-role-mcp sync-creds`, prompted by the `needs_credentials` send_job
     envelope. The `mkdir -p` below is kept unconditionally — it is the
@@ -31844,13 +32189,13 @@ def _role_mcp_stage_creds(supervisor: str, role: str,
         set -e
         mkdir -p /workspace/.role-mcps/{role}/.creds
         mkdir -p /workspace/shared/{role}
-        if [ ! -f /home/research/.claude/.credentials.json ]; then
+        if [ -f /home/research/.claude/.credentials.json ]; then
+            cp /home/research/.claude/.credentials.json \
+               /workspace/.role-mcps/{role}/.creds/.credentials.json
+            chmod 600 /workspace/.role-mcps/{role}/.creds/.credentials.json
+        else
             echo "supervisor not yet authenticated; role-mcp {role} will boot idle (run rs-role-mcp sync-creds after /login)" >&2
-            exit 0
         fi
-        cp /home/research/.claude/.credentials.json \
-           /workspace/.role-mcps/{role}/.creds/.credentials.json
-        chmod 600 /workspace/.role-mcps/{role}/.creds/.credentials.json
         if [ -f /home/research/.claude/settings.json ]; then
             # Strip the `hooks` key — the supervisor's Stop hook calls
             # /usr/local/lib/rs/rs-audit-stop, which is baked into the
@@ -34618,29 +34963,36 @@ def project_folders(req: "ProjectFoldersRequest", _progress=None) -> ProjectFold
     """The ⚙ Sharing box's read: the saved folders (or the mounted ones when
     none were saved), what is mounted now, the folders set at creation that
     the browser cannot change, and whether a saved change waits for the next
-    start. A docker inspect plus one small file read."""
+    Update. A docker inspect plus one small file read."""
     cfg = load_config()
     md = _project_folders_md(req.project)
     return _project_folders_view(req.project, workspace_path_for(req.project, cfg), md)
 
 
-def project_folders_set(req: "ProjectFoldersSetRequest", _progress=None) -> ProjectFoldersResult:  # type: ignore[name-defined]
-    """Record a project's folders (paths relative to RS's data folder) for its
-    next start. Nothing restarts here (maintainer, 2026-11-05). The paths pass
-    the same gate as create, plus a check against the folders set at creation
-    (a shared last name would mount both at one place); a refusal records
-    nothing. The record is written beside the workspace, whole."""
-    cfg = load_config()
-    md = _project_folders_md(req.project)
-    workspace_path = workspace_path_for(req.project, cfg)
-    sources = resolve_data_mount_paths(req.folders)
+def _checked_project_folders(md: dict, folders: Sequence[str]) -> list[str]:
+    """A project's new folder set as it is recorded, relative to RS's data
+    folder. The paths pass the same gate as create, plus a check against the
+    folders set at creation (a shared last name would mount both at one
+    place)."""
+    sources = resolve_data_mount_paths(folders)
     try:
         data_real = rs_data_dir().resolve()
     except (OSError, RuntimeError, ValueError):
         raise ValidationError("RS's data folder could not be resolved")
     _keep, _mounted, fixed = _split_folder_binds(md["extra_mounts"], data_real)
     _check_fixed_names(sources, fixed)
-    rel = [str(Path(s).relative_to(data_real)) for s in sources]
+    return [str(Path(s).relative_to(data_real)) for s in sources]
+
+
+def project_folders_set(req: "ProjectFoldersSetRequest", _progress=None) -> ProjectFoldersResult:  # type: ignore[name-defined]
+    """Record a project's folders (paths relative to RS's data folder) for its
+    next Update. Nothing restarts here; the browser's save is an Update that
+    carries them instead (UpdateRequest.folders). A refusal records nothing.
+    The record is written beside the workspace, whole."""
+    cfg = load_config()
+    md = _project_folders_md(req.project)
+    workspace_path = workspace_path_for(req.project, cfg)
+    rel = _checked_project_folders(md, req.folders)
     if not workspace_path.parent.is_dir():
         raise ValidationError(f"project {req.project!r} has no folder on disk")
     try:
