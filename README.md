@@ -91,11 +91,11 @@ You choose one of eleven workflows when you create a project, among them a lab, 
 - **Network.** Your LAN, your tailnet and your machine's services are blocked. The internet is limited to web ports (the default), to the hosts you list, or open.
 - **Data.** Your data folders are mounted read-only.
 
-On Linux this needs [Sysbox](https://github.com/nestybox/sysbox#installation): without it, projects with their own Docker run privileged, and their root is equivalent to root on your machine. [Security](https://joaopn.github.io/research-sandbox/docs/SECURITY.html) lists what is enforced and what is not.
+On Linux this needs [Sysbox](https://github.com/nestybox/sysbox#installation) 0.7.1 or newer: without Sysbox, projects with their own Docker run privileged, and their root is equivalent to root on your machine. [Security](https://joaopn.github.io/research-sandbox/docs/SECURITY.html) lists what is enforced and what is not.
 
 ## Install
 
-You need Docker 29 or newer with Compose 2.33.1 or newer, Python 3.9 or newer, and a Claude account or an API key for pi.
+You need Docker 29 or newer with Compose 2.33.1 or newer, Python 3.9 or newer, a user account with id 1000, and a Claude account or an API key for pi.
 
 ```sh
 git clone https://github.com/joaopn/research-sandbox && cd research-sandbox

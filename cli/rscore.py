@@ -6038,6 +6038,9 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # is honest and build_supervisor_docker_args skips the runtime block.
     dind_mode = "none" if is_docker else select_dind_mode(
         (req.dind.value if req.dind is not None else None) or cfg.default_dind)
+    refusal = sysbox_refusal(dind_mode)
+    if refusal:
+        raise ValidationError(refusal)
 
     # Egress. Sandbox flavor and the docker substrate default to `locked`;
     # research to cfg default — the shared rule the webui's create form reads too.
@@ -7145,12 +7148,12 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     everything in it kept. A Docker-in-Docker project takes _start_dind_plain, a
     plain Docker one _start_docker_substrate. A project whose container an older
     RS made (a Docker-in-Docker one in another shape, a plain Docker one from
-    before RS's helper-command layout), and one whose last Update did not
-    finish, are refused before anything of them is touched, and the refusals
-    are raised once, after every other project started. What was saved for a
-    project while it was stopped is applied as it starts; what cannot be is
-    reported and waits for the next start. Fail-explicit: a start that dies
-    aborts (no swallow)."""
+    before RS's helper-command layout), one whose last Update did not finish,
+    and one the machine's Sysbox is too old for, are refused before anything of
+    them is touched, and the refusals are raised once, after every other project
+    started. What was saved for a project while it was stopped is applied as it
+    starts; what cannot be is reported and waits for the next start.
+    Fail-explicit: a start that dies aborts (no swallow)."""
     if cfg is None:
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
@@ -7196,6 +7199,12 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
             found.append(OldInstructions("start-refused", c["project"],
                                          reason=PROJECT_OLD_SHAPE))
             continue
+        if dind and not container_running(c["name"]):
+            refusal = sysbox_refusal(_read_supervisor_metadata(c["name"])["dind_mode"])
+            if refusal:
+                found.append(OldInstructions("start-refused", c["project"],
+                                             reason=refusal))
+                continue
         # A reserved entry left in the port list is dropped and said once. On a
         # running project the sweep's own reconcile reaps its forwarder; on a
         # stopped one the start reconciles from the clean file.
@@ -7817,6 +7826,12 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         # recreate, which relaunches the role containers from the marker — so it
         # falls through with no extra work here.
 
+    # Everything below makes the new container: a Sysbox it cannot run on is
+    # refused here, before the rebuild and before the project is touched.
+    refusal = sysbox_refusal(_read_supervisor_metadata(container)["dind_mode"])
+    if refusal:
+        raise ValidationError(refusal)
+
     if req.rebuild:
         progress.step("rebuild", "rebuilding images")
         print("rebuilding images...")
@@ -8066,6 +8081,13 @@ FORWARDING_SYSCTL = "net.ipv4.ip_forward"
 NO_FORWARDING_RUN_ARGS = ("--sysctl", f"{FORWARDING_SYSCTL}=0")
 ENGINE_VERSION_FLOOR = "29.0.0"
 COMPOSE_VERSION_FLOOR = "2.33.1"
+# The oldest Sysbox RS runs a project with its own Docker under. With an older
+# one, or one whose version cannot be read, such a project is refused at
+# create, Start and Update (sysbox_refusal), never run privileged instead.
+SYSBOX_VERSION_FLOOR = "0.7.1"
+# The user id RS works for: the user in every project and box image has it, and
+# a project's folder is shared between that user and the operator.
+OPERATOR_USER_ID = 1000
 
 
 def bridge_ifname(network: str) -> str:
@@ -9445,6 +9467,40 @@ def _attached_network_id(container: str, network: str) -> "str | None":
 def sysbox_available() -> bool:
     r = run(["docker", "info", "--format", "{{json .Runtimes}}"], capture_output=True)
     return '"sysbox-runc"' in r.stdout
+
+
+# `sysbox-runc --version` prints a line with its name, then one tab-indented
+# "field: value" line each for edition, version, commit, build and oci-specs.
+_SYSBOX_VERSION_RE = re.compile(r"^\s*version:\s*v?(\d+(?:\.\d+)*)", re.MULTILINE)
+
+
+def _sysbox_version() -> "str | None":
+    """The version of the Sysbox that Docker runs, asked of the program at the
+    path Docker reports for its runtime; None when it cannot be read."""
+    r = run(["docker", "info", "--format", "{{json .Runtimes}}"], capture_output=True)
+    try:
+        path = json.loads(r.stdout)["sysbox-runc"]["path"]
+        r = run([path, "--version"], capture_output=True)
+    except (ValueError, KeyError, TypeError, OSError):
+        return None
+    m = _SYSBOX_VERSION_RE.search(r.stdout) if r.returncode == 0 else None
+    return m.group(1) if m else None
+
+
+def sysbox_refusal(dind_mode: str) -> str:
+    """Why a project of this dind mode cannot run on this machine's Sysbox
+    (SYSBOX_VERSION_FLOOR); "" when it can, and for every mode but sysbox. The
+    text reaches the browser."""
+    if dind_mode != "sysbox":
+        return ""
+    got = _sysbox_version()
+    if got is not None and not _version_older(got, SYSBOX_VERSION_FLOOR):
+        return ""
+    found = (f"this machine has Sysbox {got}" if got is not None
+             else "the version of Sysbox on this machine could not be read")
+    return (f"{found}, and a project with its own Docker needs Sysbox "
+            f"{SYSBOX_VERSION_FLOOR} or newer to run isolated from the machine. "
+            f"Sysbox has to be updated on the machine; then try again.")
 
 
 def select_dind_mode(mode: str) -> str:
@@ -40267,6 +40323,16 @@ def _version_from_output(r: subprocess.CompletedProcess) -> str | None:
         return None
     m = _VERSION_NUMERIC_RE.match((r.stdout or "").strip())
     return m.group(1) if m else None
+
+
+def check_user_id() -> None:
+    """Refuse `research start` for a user whose id is not OPERATOR_USER_ID."""
+    uid = os.getuid()
+    if uid != OPERATOR_USER_ID:
+        die(f"this user's id is {uid}, and research-sandbox works only for user id "
+            f"{OPERATOR_USER_ID}: the user inside every project has that id, and the "
+            f"two share the project's files. Run it as the user with id "
+            f"{OPERATOR_USER_ID}; see docs/user-guide/prerequisites.md.")
 
 
 def check_engine_floor() -> None:

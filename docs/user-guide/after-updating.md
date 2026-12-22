@@ -28,6 +28,12 @@ A Workflow switch (Planner, Subagents, Checks) changed on a project that was not
 
 A `researcher` or `companion` project needs its image to carry the memory command its instructions describe. On an older image its Update ends with an error that names **Rebuild all**, and its memory is not set up until the rebuild and another Update.
 
+## Once: the update that checks Sysbox and the user id
+
+RS now needs Sysbox 0.7.1 or newer where it uses Sysbox. With an older one, creating, starting and updating a project with its own inner Docker is refused, and the message names the version it found. Projects that are running keep running. Update Sysbox on the machine, then press **Start** again. A machine without Sysbox is not affected.
+
+`research start` also stops for a user whose id is not 1000; `id -u` prints yours. See [Prerequisites](prerequisites.md).
+
 ## Once: the update that makes Start a plain start
 
 Start used to give a project with an inner Docker (DIND) a new container every time. It now runs the same container again, in seconds, with everything in it kept: installs outside `/workspace`, the inner Docker and the boxes that were running. RS's own changes arrive with the project's **Update** instead.

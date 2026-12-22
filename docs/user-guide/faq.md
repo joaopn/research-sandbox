@@ -50,7 +50,7 @@ Stage 3+ work. Today, all workers use `rs-analysis-base:latest`. The hooks for n
 <details markdown="1">
 <summary><strong>Can I use this on macOS / Windows?</strong></summary>
 
-Untested. The host CLI is stdlib Python so it'll run; the question is whether sysbox is available (Linux only) and whether DIND-under-`--privileged` works on your Docker Desktop. Linux is the supported path.
+Untested, and on macOS refused for most accounts: RS works only for user id 1000, and a macOS account usually has another. Sysbox is Linux only, and whether DIND-under-`--privileged` works on your Docker Desktop is open. Linux is the supported path.
 
 </details>
 
