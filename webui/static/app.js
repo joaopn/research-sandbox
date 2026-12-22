@@ -10429,8 +10429,8 @@ const ACCOUNTS_HINT =
     "The security review and the search service sign their agents in with these " +
     "accounts. Each is entered here once.";
 const ACCOUNTS_AT_ONCE_HINT =
-    "The number of runs at once is stored but not applied yet: searches still follow " +
-    "the number under Search → Settings, and reviews are not limited.";
+    "The number of runs at once is how many searches run on the account at the same " +
+    "time; the rest wait their turn. Reviews do not count toward it and are not limited.";
 const ACCOUNTS_TEST_HINT =
     "A test makes one tiny model call on the account: a fraction of a cent for Claude " +
     "Code, and for pi what the model named costs.";
@@ -10537,7 +10537,7 @@ function accountAtOnce(view, a, max) {
         say("");
         const r = await accountPost(view, "at-once", { id: a.id, at_once: n }, say);
         saving = false;
-        if (r) { saved = r.at_once; say("saved"); }
+        if (r) { saved = r.at_once; say(searchSavedText("saved.", r)); }
         const more = again && Number(input.value) !== saved;
         again = false;
         if (more) await save();
@@ -12108,7 +12108,6 @@ function searchSavedFields(cur) {
     const s = (cur && cur.searcher) || {};
     return {
         name: s.name, account: s.account, model: s.model, effort: s.effort,
-        at_once: s.at_once,
         tiers: searchTiers(s), contact: (cur && cur.contact) || "",
         recent: cur ? cur.recent : undefined,
         exits_per_site: cur ? cur.exits_per_site : undefined,
@@ -12118,9 +12117,9 @@ function searchSavedFields(cur) {
 }
 
 // Searcher: the one searcher's name, its account and model (accountPicker; `a`
-// is the status read, which has the account's label), searches at once, the
-// contact address, the browser tiers, the kinds of file handed to agents and
-// (with the VPN version on) the exits tried per site, saved together (the broker replaces
+// is the status read, which has the account's label), the contact address, the
+// browser tiers, the kinds of file handed to agents and (with the VPN version
+// on) the exits tried per site, saved together (the broker replaces
 // the whole file, so the saved `sidebar` field and VPN box go with them). The
 // same settings serve both MCP servers, search and search-vpn.
 function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
@@ -12144,10 +12143,6 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
         { ...s, label: a.account && a.account.id === s.account ? a.account.label : "" },
         cfg.defaults.searcher,
         (provider) => `Questions and the pages searches read are sent to ${provider}.`);
-    const max = Number.isSafeInteger(cfg.max_at_once) ? cfg.max_at_once : 0;
-    const atOnce = el("input", { type: "number", class: "searchsvc-input searchsvc-input-num",
-                                 min: "1", max: String(max), step: "1" });
-    atOnce.value = s.at_once !== undefined && s.at_once !== null ? String(s.at_once) : "";
     const maxRecent = Number.isSafeInteger(cfg.max_recent) ? cfg.max_recent : 0;
     const recent = el("input", { type: "number", class: "searchsvc-input searchsvc-input-num",
                                  min: "0", max: String(maxRecent), step: "1" });
@@ -12209,12 +12204,6 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
     let busy = false;
     save.onclick = async () => {
         if (busy) return;
-        const raw = atOnce.value.trim();
-        const n = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
-        if (!Number.isSafeInteger(n) || n < 1 || (max && n > max)) {
-            errEl.textContent = `Searches at once is a whole number from 1 to ${max}.`;
-            return;
-        }
         const rawRecent = recent.value.trim();
         const kept = /^[0-9]+$/.test(rawRecent) ? Number(rawRecent) : NaN;
         if (!Number.isSafeInteger(kept) || (maxRecent && kept > maxRecent)) {
@@ -12235,7 +12224,7 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
         errEl.textContent = "";
         const { status, body } = await mcpPost("/broker/search/settings", {
             name: name.value.trim(), ...picker.value(),
-            at_once: n, contact: contact.value.trim(), recent: kept,
+            contact: contact.value.trim(), recent: kept,
             tiers: { browser: tierBoxes.browser.checked, stealth: tierBoxes.stealth.checked },
             exits_per_site: exits,
             file_kinds: Object.fromEntries(
@@ -12261,7 +12250,6 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
     wrap.appendChild(el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" }, [
         searchCell("name", name),
         ...picker.cells,
-        searchCell("searches at once", atOnce),
         searchCell("recent searches kept", recent),
         searchCell("contact address", contact, SEARCH_CONTACT_HINT),
         tierCell,
@@ -12276,7 +12264,8 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
     wrap.appendChild(picker.hint);
     wrap.appendChild(el("div", { class: "mgmt-settings-hint" }, [
         "Agents name the searcher when they submit a question; with one searcher "
-        + "they can leave it out. More searches than this wait their turn."]));
+        + "they can leave it out. How many searches run at once is the number of "
+        + "their account, under Services → Accounts."]));
     return wrap;
 }
 

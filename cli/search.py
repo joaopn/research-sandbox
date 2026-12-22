@@ -155,6 +155,9 @@ PASS_CALLER_KEY = "pass_caller"
 # reads; see container/search/service.py RUN_DIR — MIRROR).
 SERVICE_RUN_DIR = "/run/rs-search"
 SETTINGS_FILE_NAME = "settings.json"
+# The operator's accounts as the service is handed them, without a credential
+# (service.py ACCOUNTS_PATH — MIRROR): accounts.service_record.
+ACCOUNTS_FILE_NAME = "accounts.json"
 # The long-lived Claude token as the service is handed it (service.py
 # TOKEN_PATH — MIRROR): an env file of one line (token_line), which reaches
 # each search agent through `docker run --env-file`, never a command line.
@@ -255,12 +258,12 @@ DEFAULT_AGENT = "claude"
 # several times cheaper than Opus at the same effort.
 DEFAULT_MODEL = "sonnet"
 DEFAULT_EFFORT = "high"
-# How many searches run at once (the rest wait their turn, in order).
-#   - Every search shares the service's ONE credential, so they share one
-#     account's rate limit, and they all leave from the host's one address,
-#     where SearXNG's engines suspend a caller that asks too often (measured:
-#     arXiv answered "too many requests" from the first query; Semantic
-#     Scholar degraded after six).
+# How many searches run at once on a new account (the rest wait their turn, in
+# order).
+#   - The searches of an account share its rate limit, and every search
+#     leaves from the host's one address, where SearXNG's engines suspend a
+#     caller that asks too often (measured: arXiv answered "too many requests"
+#     from the first query; Semantic Scholar degraded after six).
 #   - At 1 a single long search (a deep literature question at high effort
 #     runs for many minutes) holds every other caller's question back, and
 #     two agents of one project asking at once wait on each other.
@@ -268,7 +271,7 @@ DEFAULT_EFFORT = "high"
 #     limit become what every search hits, and each search agent is a Claude
 #     Code process (hundreds of MB) on the operator's machine.
 # Two lets two callers' questions run side by side; the operator raises it on
-# the Search page for a busier installation.
+# Services → Accounts for a busier installation.
 DEFAULT_AT_ONCE = 2
 # The highest value the page accepts. Each running search holds one network
 # of the service's inner Docker, whose address pool has 256 (the inner
@@ -495,7 +498,7 @@ def default_settings() -> dict[str, Any]:
     return {"version": SETTINGS_VERSION,
             "searcher": {"name": DEFAULT_SEARCHER_NAME, "account": DEFAULT_ACCOUNT,
                          "model": DEFAULT_MODEL, "effort": DEFAULT_EFFORT,
-                         "at_once": DEFAULT_AT_ONCE, "tiers": default_tiers()},
+                         "tiers": default_tiers()},
             "contact": "", "recent": DEFAULT_RECENT, "sidebar": False, "vpn": False,
             "exits_per_site": DEFAULT_EXITS_PER_SITE,
             "file_kinds": default_file_kinds()}
@@ -521,13 +524,6 @@ def searcher_name_problem(name: Any) -> str | None:
     if not isinstance(name, str) or not SEARCHER_NAME_RE.match(name):
         return ("a searcher's name starts with a lowercase letter and holds only "
                 "lowercase letters, digits and dashes")
-    return None
-
-
-def at_once_problem(value: Any) -> str | None:
-    if isinstance(value, bool) or not isinstance(value, int) \
-            or not 1 <= value <= MAX_AT_ONCE:
-        return f"searches at once is a whole number from 1 to {MAX_AT_ONCE}"
     return None
 
 
@@ -599,17 +595,21 @@ def contact_problem(value: Any) -> str | None:
 
 
 def _with_account(s: Any, account_for) -> Any:
-    """A searcher saved before it named an account (it names an agent, with a
-    model and level for each) as the one it means now; any other unchanged."""
-    if not isinstance(s, dict) or set(s) - {"tiers", "agent", "pi_model", "pi_thinking"} \
-            != {"name", "model", "effort", "at_once"} \
+    """A searcher saved by an earlier RS as the one it means now: without the
+    number of searches at once it held (an account has its own), and, saved
+    before it named an account (it names an agent, with a model and level for
+    each), with that account. Any other unchanged."""
+    if not isinstance(s, dict):
+        return s
+    s = {k: v for k, v in s.items() if k != "at_once"}
+    if set(s) - {"tiers", "agent", "pi_model", "pi_thinking"} != {"name", "model", "effort"} \
             or s.get("agent", DEFAULT_AGENT) not in AGENTS \
             or not isinstance(s.get("pi_model", ""), str):
         return s
     agent = s.get("agent", DEFAULT_AGENT)
     model, effort = ((s.get("pi_model", ""), s.get("pi_thinking", "")) if agent == "pi"
                      else (s["model"], s["effort"]))
-    return {**{k: s[k] for k in ("name", "at_once", "tiers") if k in s},
+    return {**{k: s[k] for k in ("name", "tiers") if k in s},
             "account": account_for(agent, model), "model": model, "effort": effort}
 
 
@@ -629,9 +629,9 @@ def settings_problem(data: Any, choice_problem) -> str | None:
         return "it was written by another version of RS"
     s = data["searcher"]
     if not isinstance(s, dict) or set(s) - {"tiers"} \
-            != {"name", "account", "model", "effort", "at_once"}:
+            != {"name", "account", "model", "effort"}:
         return "its searcher does not have the expected shape"
-    for problem in (searcher_name_problem(s["name"]), at_once_problem(s["at_once"]),
+    for problem in (searcher_name_problem(s["name"]),
                     tiers_problem(s["tiers"]) if "tiers" in s else None,
                     contact_problem(data["contact"]),
                     recent_problem(data["recent"]) if "recent" in data else None,
@@ -694,7 +694,7 @@ def service_settings(data: dict[str, Any], agent: str) -> dict[str, Any]:
     return {"version": SETTINGS_VERSION,
             "searcher": {"name": s["name"], "agent": agent, "model": model, "effort": effort,
                          "pi_model": pi_model, "pi_thinking": pi_thinking,
-                         "at_once": s["at_once"], "tiers": dict(s["tiers"])},
+                         "tiers": dict(s["tiers"])},
             "contact": data["contact"] or GENERIC_CONTACT, "recent": data["recent"],
             "vpn": data["vpn"], "exits_per_site": data["exits_per_site"],
             "file_kinds": dict(data["file_kinds"])}

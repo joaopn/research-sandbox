@@ -969,9 +969,9 @@ def _verb_reviewer_set(args: dict, _progress=None) -> dict:
 
 
 # --- the accounts (Services → Accounts) -----------------------------------------
-# What the search service and the security review sign in with. Set, remove and
-# test talk to the search service when it runs, so each takes its ONE deadline
-# first; the store's lock is one non-blocking attempt. A credential rides the
+# What the search service and the security review sign in with. Set, at-once,
+# remove and test talk to the search service when it runs, so each takes its ONE
+# deadline first; the store's lock is one non-blocking attempt. A credential rides the
 # request body only: never a command line, never a result, never a log.
 
 def _verb_account_list(_args: dict, _progress=None) -> dict:
@@ -988,10 +988,11 @@ def _verb_account_set(args: dict, _progress=None) -> dict:
 
 
 def _verb_account_at_once(args: dict, _progress=None) -> dict:
-    """Change how many run at once on one account (`id`, `at_once`). A file write."""
+    """Change how many run at once on one account (`id`, `at_once`)."""
+    deadline = rscore._mcp_deadline()
     safe = {k: v for k, v in args.items() if k in ACCOUNT_AT_ONCE_WEBUI_FIELDS}
-    return rscore.account_at_once(rscore.AccountAtOnceRequest.from_kwargs(**safe),
-                                  blocking=False)
+    req = rscore.AccountAtOnceRequest.from_kwargs(**safe)
+    return rscore.account_at_once(req, blocking=False, deadline=deadline)
 
 
 def _verb_account_remove(args: dict, _progress=None) -> dict:
@@ -2015,8 +2016,8 @@ SEARCH_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
 # the VPN version's tick, how many exits a VPN search tries on one site and the
 # kinds of file handed to agents, saved whole.
 SEARCH_SETTINGS_WEBUI_FIELDS = frozenset({"name", "account", "model", "effort",
-                                          "at_once", "contact", "recent",
-                                          "sidebar", "tiers", "vpn", "exits_per_site",
+                                          "contact", "recent", "sidebar",
+                                          "tiers", "vpn", "exits_per_site",
                                           "file_kinds"})
 # One VPN exit: its name, and its configuration as the provider's file as
 # text, OR its fields typed by hand (an object). Both hold the tunnel's

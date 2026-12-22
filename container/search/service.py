@@ -49,8 +49,8 @@ tool servers, instructions and site notes (agent/run.sh); Claude Code signs in
 with the operator's Claude account, pi with the account of its model's provider.
 
 `service.py put NAME` / `drop NAME` (the host, over `docker exec -i`) write or
-remove one of the files the host hands over (settings, token, pi's API keys,
-provider API keys, VPN configuration) in RUN_DIR;
+remove one of the files the host hands over (accounts, settings, token, pi's
+API keys, provider API keys, VPN configuration) in RUN_DIR;
 `service.py admin status|clear|ensure|vpn|vpn-apply|list|test`, `admin
 vpn-renew FINGERPRINT` (an exit's, exit_fingerprint) and `admin view|stop ID` ask
 the running server from inside the container (the admin routes answer
@@ -132,7 +132,14 @@ PROVIDERS_VERSION = 1                          # search.PROVIDER_KEYS_VERSION
 # (agent_sign_in). Absent while no key is stored.
 PI_KEYS_PATH = os.path.join(RUN_DIR, "pi-keys.json")
 PI_KEYS_VERSION = 1
-DELIVERED = ("settings.json", "claude.env", "vpn.json", "provider-keys.env", "pi-keys.json")
+# The operator's accounts, without a credential (cli/accounts.py service_record
+# writes the file — MIRROR): {"version": ACCOUNTS_VERSION, "accounts": {id:
+# {"at_once", "state", "limit"}}}, an id being account_id's.
+ACCOUNTS_PATH = os.path.join(RUN_DIR, "accounts.json")
+ACCOUNTS_VERSION = 1
+ACCOUNT_STATES = ("ready", "refused", "limit", "sign_in_again")    # accounts.STATES
+DELIVERED = ("accounts.json", "settings.json", "claude.env", "vpn.json", "provider-keys.env",
+             "pi-keys.json")
 # The agents a search can run on (cli/search.py — MIRROR; /admin/status names
 # them, and the host saves none that is not there): each one's name in a text,
 # its download on the host (search.SERVICE_AGENT_DIST + /<agent>), where it is
@@ -329,9 +336,9 @@ SEARCH_MAX_S = 3600
 # for ever. At half a loaded host could still fail a removal; at ten times a
 # caller's collect would hang for many minutes before saying so.
 DOCKER_CALL_S = 60
-# How often a queued search re-reads "searches at once": a change saved on
-# the Search page is picked up within this many seconds. Shorter only spins;
-# longer leaves a freed-up slot idle that long.
+# How often a queued job re-reads how many run at once on its account: a change
+# saved under Services → Accounts is picked up within this many seconds. Shorter
+# only spins; longer leaves a freed-up slot idle that long.
 QUEUE_RECHECK_S = 5
 # The longest one search_wait call waits before it answers with the searches'
 # states. It must stay under the callers' own per-call MCP tool timeout, or the
@@ -628,8 +635,8 @@ INSTRUCTIONS = (
     "the queue; the search runs elsewhere, so go on with your work, and when you need the answer "
     "wait for it with search_wait (it returns as soon as one of the searches "
     "you list ends) rather than calling search_check in a loop. Every "
-    "caller's searches wait in one shared queue, so a burst of submits waits "
-    "behind everyone's searches. When a search has ended, "
+    "caller's searches on one account wait their turn together, so a burst of "
+    "submits waits behind everyone's searches. When a search has ended, "
     "search_collect returns a short overview, the ranked sources, what was "
     "tried and the files the search hands over. Cite the passages in the "
     "report; a further passage is found by a new search, and so is a "
@@ -695,7 +702,7 @@ def read_settings() -> dict | None:
             data = json.loads(f.read(DELIVERY_MAX_BYTES + 1))
         s = data["searcher"]
         if not (isinstance(s["name"], str) and isinstance(s["model"], str)
-                and isinstance(s["effort"], str) and isinstance(s["at_once"], int)
+                and isinstance(s["effort"], str)
                 and isinstance(data["contact"], str)):
             return None
         if s.setdefault("agent", CLAUDE) not in AGENTS \
@@ -803,9 +810,14 @@ def keys_note(providers: list) -> str:
             + abouts)
 
 
+def account_id(agent: str, provider: str = "") -> str:
+    """The id of the operator's account an agent signs in with
+    (cli/accounts.py account_id — MIRROR)."""
+    return f"pi-{provider}-api" if agent == PI else "claude-anthropic-oauth"
+
+
 def account_label(agent: str, provider: str = "") -> str:
-    """The name of the operator's account an agent signs in with
-    (cli/accounts.py label — MIRROR)."""
+    """The name of that account (cli/accounts.py label — MIRROR)."""
     return f"pi/{provider} (API)" if agent == PI else "claude code (OAUTH)"
 
 
@@ -813,6 +825,38 @@ def no_account(agent: str, provider: str = "") -> str:
     """Why an agent without its account does not run."""
     return (f"the search service has no account {account_label(agent, provider)}: the "
             "operator adds it under Services → Accounts")
+
+
+def read_accounts() -> dict | None:
+    """The accounts the host delivered ({id: {"at_once", "state", "limit"}}),
+    or None (not delivered, or not as the host writes them)."""
+    try:
+        with open(ACCOUNTS_PATH, "rb") as f:
+            data = json.loads(f.read(DELIVERY_MAX_BYTES + 1))
+        accounts = data["accounts"]
+        if data["version"] != ACCOUNTS_VERSION or not isinstance(accounts, dict):
+            return None
+        for a in accounts.values():
+            n, limit = a["at_once"], a["limit"]
+            if isinstance(n, bool) or not isinstance(n, int) or n < 1 \
+                    or a["state"] not in ACCOUNT_STATES:
+                return None
+            if limit is not None and not (
+                    isinstance(limit["text"], str)
+                    and (limit["until"] is None or _is_count(limit["until"]))):
+                return None
+        return accounts
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return None
+
+
+def account_at_once(account: str) -> int | None:
+    """How many jobs run at once on an account, read now: 1 while the accounts
+    cannot be read, None for an account that is not among them."""
+    accounts = read_accounts()
+    if accounts is None:
+        return 1
+    return accounts[account]["at_once"] if account in accounts else None
 
 
 def token_present() -> bool:
@@ -2071,15 +2115,16 @@ def end_follow(follower: tuple[threading.Thread, subprocess.Popen | None]) -> No
 # --- searches -----------------------------------------------------------------------
 
 class Searches:
-    """Every search the service knows, in memory (a restart forgets them and
-    its start removes what they left). One lock guards the table, the queue
-    and the recent list; docker work happens outside it."""
+    """Every job the service knows, in memory (a restart forgets them and its
+    start removes what they left). A job has a kind ("search", the only one)
+    and the account it signs in with, and waits its turn behind the jobs of
+    that account. One lock guards the table, the queue and the recent list;
+    docker work happens outside it."""
 
     def __init__(self) -> None:
         self.lock = threading.Condition()
         self.table: dict[str, dict] = {}
         self.queue: collections.deque = collections.deque()
-        self.running = 0
         # The searches that ended, newest first, one line each: they outlive
         # the caller's collect and the operator's clear (which remove the
         # search and its files, not this line).
@@ -2111,6 +2156,21 @@ class Searches:
         self.conversations: list[dict] = []
         self.conv_error: str | None = None
 
+    # --- an account's jobs (under the lock) ---
+
+    def _ahead(self, sid: str) -> int:
+        """How many jobs of its account wait ahead of a job (0 when it does
+        not wait)."""
+        if sid not in self.queue:
+            return 0
+        waiting = [s for s in self.queue
+                   if self.table[s]["account"] == self.table[sid]["account"]]
+        return waiting.index(sid)
+
+    def _running_on(self, account: str) -> int:
+        return sum(r["account"] == account and r["state"] in ("starting", "running")
+                   for r in self.table.values())
+
     # --- the caller's four tools ---
 
     def submit(self, project: str, consumer: str, question: str, searcher: str,
@@ -2120,11 +2180,12 @@ class Searches:
         with self.lock:
             self._enqueue(sid, project, consumer, question.strip(), question.strip(),
                           settings, vpn, None)
-            ahead = list(self.queue).index(sid) if sid in self.queue else 0
-            running = self.running
-        s = settings["searcher"]
-        return {"search_id": sid, "searcher": s["name"], "vpn": vpn, "state": "queued",
-                "ahead_in_queue": ahead, "searches_at_once": s["at_once"],
+            ahead = self._ahead(sid)
+            account = self.table[sid]["account"]
+            running = self._running_on(account)
+        return {"search_id": sid, "searcher": settings["searcher"]["name"], "vpn": vpn,
+                "state": "queued", "ahead_in_queue": ahead,
+                "searches_at_once": account_at_once(account),
                 "running_now": running,
                 "next": ("go on with your work; search_wait returns when a search "
                          "of yours ends")}
@@ -2164,7 +2225,8 @@ class Searches:
         model, effort = ((s["pi_model"], s["pi_thinking"]) if s["agent"] == PI
                          else (s["model"], s["effort"]))
         self.table[sid] = {
-            "id": sid, "project": project, "consumer": consumer,
+            "id": sid, "kind": "search", "account": account_id(s["agent"], pi_provider(model)),
+            "project": project, "consumer": consumer,
             "question": question, "prompt": prompt, "conversation": conversation,
             "searcher": s["name"], "agent": s["agent"], "model": model, "effort": effort,
             "tiers": dict(s["tiers"]), "vpn": vpn, "contact": settings["contact"],
@@ -2278,9 +2340,9 @@ class Searches:
             conv = next((c for c in self.conversations if c["id"] == cid), None)
             if conv is None:
                 raise ToolRefusal(NO_SUCH_CONVERSATION)
-            queue = list(self.queue)
             live = {a["id"]: dict(self.table[a["id"]]) for a in conv["asks"]
                     if a["view"] is None and a["id"] in self.table}
+            ahead = {sid: self._ahead(sid) for sid in live}
         asks = []
         for a in conv["asks"]:
             row = {"id": a["id"], "question": a["question"], "searcher": a["searcher"],
@@ -2303,7 +2365,7 @@ class Searches:
                            tokens=v["tokens"], reason=v["reason"], work=v["work"],
                            **{k: v[k] for k in NO_METRICS})
                 if rec["state"] == "queued":
-                    row["ahead"] = queue.index(a["id"]) if a["id"] in queue else 0
+                    row["ahead"] = ahead[a["id"]]
             else:
                 row.update(state="failed", waited_s=0, ran_s=0, tokens=0, reason=ASK_LOST,
                            work=[], **NO_METRICS)
@@ -2462,8 +2524,7 @@ class Searches:
                "tokens": rec["stream"].tokens()}
         if rec["state"] == "queued":
             with self.lock:
-                ahead = list(self.queue).index(sid) if sid in self.queue else 0
-            out["ahead_in_queue"] = ahead
+                out["ahead_in_queue"] = self._ahead(sid)
         if rec["state"] in ("starting", "running"):
             act = self._activity(sid)
             if act:
@@ -2787,17 +2848,19 @@ class Searches:
         return None
 
     def _wait_turn(self, sid: str) -> bool:
-        """Wait for this search's turn and take a slot; False when the
-        operator stopped it while it waited (it took no slot)."""
+        """Wait for this job's turn on its account and take a slot; False when
+        the operator stopped it while it waited (it took no slot). A job whose
+        account is gone waits for nothing: its run ends it, naming the
+        account."""
         with self.lock:
             while True:
                 if sid not in self.queue:
                     return False
-                settings = read_settings()
-                at_once = settings["searcher"]["at_once"] if settings else 1
-                if self.queue and self.queue[0] == sid and self.running < at_once:
-                    self.queue.popleft()
-                    self.running += 1
+                account = self.table[sid]["account"]
+                at_once = account_at_once(account)
+                if at_once is None or (self._ahead(sid) == 0
+                                       and self._running_on(account) < at_once):
+                    self.queue.remove(sid)
                     self.table[sid]["state"] = "starting"
                     self.table[sid]["started_at"] = time.time()
                     self.lock.notify_all()
@@ -2822,7 +2885,6 @@ class Searches:
                 ask = rec["project"] == OPERATOR_PROJECT
                 if ask and rec["conversation"] is not None:
                     self._ask_ended(rec, line)
-            self.running -= 1
             self.lock.notify_all()
         log(f"search {sid} {state}: {outcome['reason']}")
         if ask:
@@ -4652,12 +4714,13 @@ TOOLS = [
     {"name": "search_submit",
      "description": ("Hand a question to a searcher. Returns a search id at once, "
                      "with the search's place in the queue (how many wait ahead of "
-                     "it), how many searches run at once and how many run now; the "
+                     "it on the account it runs on), how many run at once on that "
+                     "account and how many run there now; the "
                      "search runs on its own (minutes), so go on with your work and, "
                      "when you need the answer, wait for it with search_wait rather "
                      "than calling search_check in a loop. Every caller's searches "
-                     "wait in one shared queue, so a burst of submits waits behind "
-                     "everyone's searches. "
+                     "on one account wait their turn together, so a burst of submits "
+                     "waits behind everyone's searches. "
                      "Ask one clear question with "
                      "what you need back (papers on X since 2020, the dataset behind "
                      "Y, the PDF of Z, the passage of a paper that gives W). The "
@@ -4687,8 +4750,8 @@ TOOLS = [
                      f"seconds (at most {WAIT_MAX_S}, the default), with each one's "
                      "state as search_check gives it; one that ended during the wait "
                      "carries ended_while_waiting. Call it again while none has "
-                     "ended. Searches wait in one queue shared by every caller, so a "
-                     "queued one can take a while to start."),
+                     "ended. Every caller's searches on one account wait their turn "
+                     "together, so a queued one can take a while to start."),
      "inputSchema": {"type": "object",
                      "properties": {"search_ids": {"type": "array",
                                                    "items": {"type": "string"}},

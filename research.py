@@ -1802,8 +1802,7 @@ def cmd_search_status(args: argparse.Namespace) -> None:
     if out["settings"]:
         sr = out["settings"]["searcher"]
         print(f"  searcher: {sr['name']} ({sr['model']}"
-              + (f" {sr['effort']}" if sr["effort"] else "")
-              + f", {sr['at_once']} at once)   contact: "
+              + (f" {sr['effort']}" if sr["effort"] else "") + ")   contact: "
               + (out["settings"]["contact"] or f"(generic: {search.GENERIC_CONTACT})")
               + f"   VPN version: {'on' if out['settings']['vpn'] else 'off'}")
     if out["error"]:
@@ -1832,7 +1831,7 @@ def cmd_search_key_clear(args: argparse.Namespace) -> None:
 def cmd_search_settings(args: argparse.Namespace) -> None:
     cur = _call(rscore.search_settings_get)
     if not any(v is not None for v in (args.name, args.account, args.model,
-                                         args.effort, args.at_once, args.contact, args.file_kinds)):
+                                         args.effort, args.contact, args.file_kinds)):
         print(json.dumps(cur["settings"], indent=2, sort_keys=True))
         if cur["error"]:
             die(cur["error"])
@@ -1852,7 +1851,6 @@ def cmd_search_settings(args: argparse.Namespace) -> None:
                  account=sr["account"] if args.account is None else args.account,
                  model=sr["model"] if args.model is None else args.model,
                  effort=sr["effort"] if args.effort is None else args.effort,
-                 at_once=sr["at_once"] if args.at_once is None else args.at_once,
                  contact=base["contact"] if args.contact is None else args.contact,
                  recent=base["recent"], sidebar=base["sidebar"], tiers=sr["tiers"],
                  vpn=base["vpn"], exits_per_site=base["exits_per_site"],
@@ -1909,7 +1907,8 @@ def _account_label(aid: str) -> str:
 def cmd_accounts_at_once(args: argparse.Namespace) -> None:
     out = _call(rscore.account_at_once, _build(rscore.AccountAtOnceRequest, id=args.id,
                                                at_once=args.at_once))
-    print(f"{_account_label(args.id)}: {out['at_once']} at once")
+    print(f"{_account_label(args.id)}: {out['at_once']} at once"
+          + ("" if out["delivered"] else f" ({out['note']})"))
 
 
 def cmd_accounts_remove(args: argparse.Namespace) -> None:
@@ -3980,7 +3979,6 @@ def build_parser() -> argparse.ArgumentParser:
                                      "provider/model")
     sse.add_argument("--effort", help="Claude's effort level or pi's thinking level, "
                                       'or "" for the default')
-    sse.add_argument("--at-once", type=int, dest="at_once")
     sse.add_argument("--contact", help='an email address, or "" for the generic one')
     sse.add_argument("--file-kinds", dest="file_kinds", metavar="KIND[,KIND...]",
                      help="the kinds of file handed to agents, replacing the saved ones: "

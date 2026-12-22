@@ -2049,7 +2049,7 @@ async def broker_offline_handler(request: web.Request) -> web.Response:
 # writes are origin-checked too, and their fields are HAND-PICKED here — the
 # fourth leg of the request-field ↔ SEARCH_*_WEBUI_FIELDS ↔ app.js payload
 # lockstep.
-_SEARCH_SETTINGS_FIELDS = ("name", "account", "model", "effort", "at_once",
+_SEARCH_SETTINGS_FIELDS = ("name", "account", "model", "effort",
                            "tiers", "contact", "recent", "sidebar", "vpn",
                            "exits_per_site", "file_kinds")
 # The operator's own ask (Services → Search → Quick Search): the question, the
@@ -2106,12 +2106,12 @@ async def broker_search_settings_handler(request: web.Request) -> web.Response:
 
 async def broker_search_settings_set_handler(request: web.Request) -> web.Response:
     """POST /broker/search/settings {name, account, model, effort,
-    at_once, tiers, contact, recent, sidebar, vpn,
+    tiers, contact, recent, sidebar, vpn,
     exits_per_site, file_kinds} — save the searcher (its account, model, effort and
     browser tiers), the contact address, how many ended searches the page
     lists, whether the sidebar shows Search, whether the VPN version (the
     search-vpn server) is on, how many exits a VPN search tries on one site and
-    which kinds of file are handed to agents (all twelve; saving replaces the
+    which kinds of file are handed to agents (all eleven; saving replaces the
     file). An absent key is sent as absent, so
     the broker refuses it cleanly."""
     if not origin_ok(request):

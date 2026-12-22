@@ -28976,6 +28976,10 @@ SEARCH_NO_STATUS = ("the search service is running but did not answer, so whethe
 SEARCH_NO_ACCOUNT_TEST = ("the running search service is from before accounts, so it cannot "
                           "test one: restart it first (Restart under Services → Search → "
                           "Settings)")
+SEARCH_NO_ACCOUNTS = ("the running search service is from before the number of runs at once "
+                      "of an account, so nothing was handed to it: restart the search service "
+                      "(Restart under Services → Search → Settings); what is saved on the host "
+                      "reaches it then")
 # What the service says of a file it does not take (service.py put, drop — MIRROR).
 _SEARCH_UNKNOWN_FILE = "unknown file"
 _SEARCH_PY = ["/opt/conda/bin/python3", "/opt/rs-search/service.py"]
@@ -29450,30 +29454,33 @@ def _search_stage(pins: dict) -> None:
                 _search_inner(["image", "rm", ref], None)
 
 
-_SEARCH_DELIVERED_WHAT = {search.SETTINGS_FILE_NAME: "settings",
+_SEARCH_DELIVERED_WHAT = {search.ACCOUNTS_FILE_NAME: "accounts",
+                          search.SETTINGS_FILE_NAME: "settings",
                           search.TOKEN_FILE_NAME: "sign-in",
                           search.PROVIDERS_FILE_NAME: "provider API keys",
                           search.PI_KEYS_FILE_NAME: "API keys for pi",
                           search.VPN_FILE_NAME: "VPN exits"}
 
 
-def _search_credentials() -> tuple[str | None, dict[str, str]]:
-    """What searches sign in with, from the operator's accounts: the Claude
-    token (None without that account) and pi's API keys ({provider: key})."""
+def _search_accounts() -> tuple[str, str | None, dict[str, str]]:
+    """The operator's accounts as the service is handed them: the accounts
+    themselves (accounts.service_record), the Claude token (None without that
+    account) and pi's API keys ({provider: key})."""
     try:
-        return accounts.claude_token(), accounts.pi_keys()
+        return accounts.service_record(), accounts.claude_token(), accounts.pi_keys()
     except accounts.AccountError as e:
         raise search.SearchError(str(e)) from None
 
 
 def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
-    """Hand the running service its settings, its token, the provider API
-    keys, pi's API keys and the VPN's exits (or take the token, the keys or
-    the exits away), over stdin into its tmpfs — never on a command line. The
-    exits go only while the VPN version is ticked (unticked, the service holds
-    no key and runs no gateway). `only_vpn`: the exits alone (a change of
-    them). A service from before pi holds no keys for it, so there is nothing
-    to take away from it; handed one, it is refused with what helps."""
+    """Hand the running service the accounts, its settings, its token, the
+    provider API keys, pi's API keys and the VPN's exits (or take the token,
+    the keys or the exits away), over stdin into its tmpfs — never on a command
+    line. The exits go only while the VPN version is ticked (unticked, the
+    service holds no key and runs no gateway). `only_vpn`: the exits alone (a
+    change of them). The accounts go first: a service from before them does not
+    take the file, and the refusal says what helps before it is handed settings
+    it cannot read."""
     vpn = search.read_exits_file() or None
     current = _search_settings() if vpn is not None or not only_vpn else None
     if current is not None and not current["vpn"]:
@@ -29481,8 +29488,9 @@ def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
     steps = []
     if not only_vpn:
         settings = search.service_settings(current, _search_harness(current))
-        token, pi_keys = _search_credentials()
+        listed, token, pi_keys = _search_accounts()
         keys = search.provider_keys_env(search.read_provider_keys())
+        steps.append((["put", search.ACCOUNTS_FILE_NAME], listed))
         steps.append((["put", search.SETTINGS_FILE_NAME], json.dumps(settings) + "\n"))
         steps.append((["put", search.TOKEN_FILE_NAME], search.token_line(token))
                      if token is not None else (["drop", search.TOKEN_FILE_NAME], None))
@@ -29496,12 +29504,9 @@ def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
     for args, data in steps:
         r = _search_docker(["docker", "exec", "-i", "-u", "0", search.SERVICE_CONTAINER,
                             *_SEARCH_PY, *args], deadline, input=data if data is not None else "")
-        if (r.returncode != 0 and args[1] == search.PI_KEYS_FILE_NAME
+        if (r.returncode != 0 and args[1] == search.ACCOUNTS_FILE_NAME
                 and _SEARCH_UNKNOWN_FILE in r.stderr):
-            if args[0] == "drop":
-                continue
-            raise search.SearchError(SEARCH_NO_PI + "; the API keys for pi are kept on "
-                                     "the host and reach it then")
+            raise search.SearchError(SEARCH_NO_ACCOUNTS)
         if r.returncode != 0:
             raise search.SearchError("the search service could not be handed its "
                                      f"{_SEARCH_DELIVERED_WHAT[args[1]]}")
@@ -29532,7 +29537,7 @@ def _search_up(progress, *, restart: bool = False) -> None:
     left as it is."""
     pins = _search_pins()
     agent = _search_harness(_search_settings())     # a damaged settings file refuses first
-    _search_credentials()               # so does a damaged account
+    _search_accounts()                  # so does a damaged account
     search.read_provider_keys()         # and a damaged provider keys file
     search.read_exits_file()            # and a damaged exits file
     vpn_wanted = _search_vpn_wanted()
@@ -29751,7 +29756,7 @@ def search_status(deadline: float | None = None) -> dict:
     except ValidationError as e:
         out["account"]["problem"] = str(e)
     try:
-        _search_credentials()       # any damaged account stops every hand-over
+        _search_accounts()          # any damaged account stops every hand-over
     except search.SearchError as e:
         if not out["account"] or str(e) != out["account"]["problem"]:
             errors.append(str(e))
@@ -29850,7 +29855,6 @@ class SearchSettingsRequest:
     account: str
     model: str
     effort: str
-    at_once: int
     contact: str
     recent: int
     sidebar: bool
@@ -29866,13 +29870,12 @@ class SearchSettingsRequest:
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "SearchSettingsRequest":
-        missing = [k for k in ("name", "account", "model", "effort", "at_once",
-                               "contact", "recent", "sidebar", "tiers", "vpn",
+        missing = [k for k in ("name", "account", "model", "effort", "contact",
+                               "recent", "sidebar", "tiers", "vpn",
                                "exits_per_site", "file_kinds") if k not in kw]
         if missing:
             raise ValidationError(f"the searcher needs {', '.join(missing)}")
         for problem in (search.searcher_name_problem(kw["name"]),
-                        search.at_once_problem(kw["at_once"]),
                         search.contact_problem(kw["contact"]),
                         search.recent_problem(kw["recent"]),
                         search.sidebar_problem(kw["sidebar"]),
@@ -29884,8 +29887,7 @@ class SearchSettingsRequest:
             if problem:
                 raise ValidationError(problem)
         return cls(name=kw["name"], account=kw["account"], model=kw["model"],
-                   effort=kw["effort"], at_once=kw["at_once"],
-                   contact=kw["contact"].strip(), recent=kw["recent"],
+                   effort=kw["effort"], contact=kw["contact"].strip(), recent=kw["recent"],
                    sidebar=kw["sidebar"],
                    tiers={t: kw["tiers"][t] for t in search.TIER_NAMES}, vpn=kw["vpn"],
                    exits_per_site=kw["exits_per_site"],
@@ -29985,7 +29987,6 @@ def search_settings_get() -> dict:
         raise ValidationError("the model catalog of this installation cannot be read") from None
     out: dict[str, Any] = {"settings": None, "error": None,
                            "models": catalog["models"], "efforts": catalog["efforts"],
-                           "max_at_once": search.MAX_AT_ONCE,
                            "max_recent": search.RECENT_MAX,
                            "generic_contact": search.GENERIC_CONTACT,
                            "defaults": search.default_settings()}
@@ -30008,8 +30009,7 @@ def search_settings_set(req: SearchSettingsRequest, *, blocking: bool = True,
     deadline = _mcp_deadline() if deadline is None and not blocking else deadline
     data = {"version": search.SETTINGS_VERSION,
             "searcher": {"name": req.name, "account": req.account, "model": req.model,
-                         "effort": req.effort, "at_once": req.at_once,
-                         "tiers": dict(req.tiers)},
+                         "effort": req.effort, "tiers": dict(req.tiers)},
             "contact": req.contact, "recent": req.recent, "sidebar": req.sidebar,
             "vpn": req.vpn, "exits_per_site": req.exits_per_site,
             "file_kinds": dict(req.file_kinds)}
@@ -30836,14 +30836,18 @@ def account_set(req: AccountSetRequest, *, blocking: bool = True,
     return {"id": aid, "label": accounts.label(req.harness, req.provider), **out}
 
 
-def account_at_once(req: AccountAtOnceRequest, *, blocking: bool = True) -> dict:
-    """Change how many run at once on one account."""
+def account_at_once(req: AccountAtOnceRequest, *, blocking: bool = True,
+                    deadline: float | None = None) -> dict:
+    """Change how many run at once on one account, in a running search service
+    too."""
+    deadline = _mcp_deadline() if deadline is None and not blocking else deadline
     try:
         with accounts.lock(blocking):
             accounts.set_at_once(req.id, req.at_once)
-    except accounts.AccountError as e:
+        out = _search_deliver_if_running(deadline)
+    except (accounts.AccountError, search.SearchError) as e:
         raise ValidationError(str(e)) from None
-    return {"id": req.id, "at_once": req.at_once}
+    return {"id": req.id, "at_once": req.at_once, **out}
 
 
 def account_remove(req: AccountIdRequest, *, blocking: bool = True,

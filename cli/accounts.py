@@ -36,6 +36,9 @@ LIST_PATH = STATE_DIR / "accounts.json"
 LOCK_PATH = STATE_DIR / "accounts.lock"
 CREDENTIAL_SUFFIX = ".credential"
 LIST_VERSION = 1
+# The version of what the search service is handed (service.py ACCOUNTS_VERSION
+# — MIRROR).
+SERVICE_VERSION = 1
 
 HARNESSES = ("claude", "pi")
 CLAUDE_PROVIDER = "anthropic"
@@ -48,7 +51,8 @@ KIND_OF = {"claude": "oauth", "pi": "api"}
 # credential. limit: the provider's limit is reached; the account's `limit` is
 # then {"text": the provider's words, "until": when it ends (seconds since the
 # epoch), or None when that is not known}. sign_in_again: a `login` account's
-# sign-in ended; no other kind has this state.
+# sign-in ended; no other kind has this state. (service.py ACCOUNT_STATES —
+# MIRROR.)
 STATES = ("ready", "refused", "limit", "sign_in_again")
 
 # The part of a pi model before its first `/`.
@@ -102,8 +106,9 @@ class ListDamaged(AccountError):
 # --- what an account is ------------------------------------------------------------
 
 def account_id(harness: str, provider: str, kind: str) -> str:
-    """The account's one id, which is its credential file's name too. No harness
-    and no kind holds a `-`, so no provider's name makes another account's id."""
+    """The account's one id, which is its credential file's name too (service.py
+    account_id — MIRROR). No harness and no kind holds a `-`, so no provider's
+    name makes another account's id."""
     return f"{harness}-{provider}-{kind}"
 
 
@@ -152,7 +157,8 @@ def credential_problem(kind: str, value: Any) -> str | None:
 
 
 def at_once_problem(value: Any) -> str | None:
-    if search.at_once_problem(value):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not 1 <= value <= search.MAX_AT_ONCE:
         return ("how many run at once on an account is a whole number from 1 to "
                 f"{search.MAX_AT_ONCE}")
     return None
@@ -241,6 +247,13 @@ def claude_token() -> str | None:
 def pi_keys() -> dict[str, str]:
     """{provider: API key} of every account of pi's."""
     return {a["provider"]: read_credential(_id_of(a)) for a in read() if a["harness"] == "pi"}
+
+
+def service_record() -> str:
+    """The accounts as the search service is handed them, without a credential
+    (service.py read_accounts — MIRROR)."""
+    return json.dumps({"version": SERVICE_VERSION, "accounts": {
+        _id_of(a): {k: a[k] for k in ("at_once", "state", "limit")} for a in read()}}) + "\n"
 
 
 def find(aid: str) -> dict[str, Any]:
