@@ -23,7 +23,7 @@ pi takes an API key only, not a sign-in with a subscription. A key is one line o
 ## What uses them
 
 ```mermaid
-flowchart LR
+flowchart TD
   operator["Operator"] -->|"token or API key, once"| page["Services → Accounts"]
   page --> broker["Broker (host)"]
   broker --> store["Accounts on the host"]

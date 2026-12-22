@@ -2222,7 +2222,7 @@ function makeBottomNav() {
            "New Project — pick a workflow, or import an existing project", openWorkflows),
         ...services,
         mk("services-entry", "services", "Services",
-           "Services — Gitea, repos, fetch, security review, MCP, Aldine, Search", () => openServices()),
+           "Services — Gitea, repos, fetch, security review, MCP, Aldine, Accounts, Search, Research", () => openServices()),
         mk("host-entry", "host", "Host",
            "Host — projects, software, ports, defaults", openHost),
         mk("settings-entry", "settings", "Settings", "Interface settings", openSettings),
