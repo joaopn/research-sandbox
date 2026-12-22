@@ -67,7 +67,7 @@ The agent's next base sync rebases its fork's `dev` onto the mirror. Collected c
 
 ## Reviews
 
-An optional reviewer reads the diff of a pull request or a commit in a locked-down container with no Gitea access. Its verdict is stored on the host and never written to Gitea. It shows next to the pull request or commit on the Services page's Fetch tab, and on Security review.
+An optional reviewer reads the diff of a pull request or a commit in a locked-down container with no Gitea access. Its verdict is stored on the host and never written to Gitea. It shows next to the pull request or commit on the Services page's Fetch tab, and on Security review. In that container, Claude Code sends Anthropic no telemetry or error reports; beside the model's requests it only asks Anthropic for the account's policy limits and the organization's settings.
 
 **Security review**, a Services tab that can also have its own sidebar entry, has a card for each live fork with every commit on any of its branches, newest first. Each row shows the commit's id on GitHub and its review. A review started there reads that project's own fork; one started on the Fetch tab reads the repository's active fork, the one its card there shows. Every recorded review, pull requests included, stays under Past reviews after its row or its fork is gone.
 

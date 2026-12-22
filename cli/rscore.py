@@ -39249,6 +39249,11 @@ def _review_claude_script(model: str, effort: str) -> str:
         # state (PI ruling; the old capture-back is retired).
         "install -m 400 -o research -g research /review/token "
         "/home/research/.reviewer-token\n",
+        # The three switches turn off Claude Code's telemetry, its error
+        # reports and its other nonessential traffic. They are set here and
+        # not with docker run -e: su - clears the environment.
+        "DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 "
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 "
         "CLAUDE_CODE_OAUTH_TOKEN=\"$(cat /home/research/.reviewer-token)\" "
         + _REVIEWER_CLAUDE
         + " " + model_flags + " -p \"$(cat /work/prompt.md)\"")

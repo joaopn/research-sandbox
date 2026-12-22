@@ -54,9 +54,13 @@ RUN mkdir -p /etc/claude-code \
     && chmod 644 /etc/claude-code/managed-settings.d/rs-kb-hook.json \
     && chmod -R a+rX /opt/rs-search-agent
 
-# No self-update (the bundle is read-only and RS pins it) and no traffic but
-# the model's.
+# No self-update (the bundle is read-only and RS pins it), no telemetry and no
+# error reports. Beside the model's requests, Claude Code still asks for the
+# account's policy limits and the organization's settings. Set in the image and
+# not in run.sh: the sign-in Test starts claude without run.sh.
 ENV DISABLE_AUTOUPDATER=1 \
+    DISABLE_TELEMETRY=1 \
+    DISABLE_ERROR_REPORTING=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     HOME=/home/agent
 
