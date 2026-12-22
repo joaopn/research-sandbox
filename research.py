@@ -1770,14 +1770,25 @@ def cmd_aldine_status(args: argparse.Namespace) -> None:
         print(f"warning: {out['error']}", file=sys.stderr)
 
 
+def cmd_runner_on(_args: argparse.Namespace) -> None:
+    rscore.runner_on()
+
+
+def cmd_runner_off(_args: argparse.Namespace) -> None:
+    _call(rscore.runner_off)
+    print("the runner is off (its settings and staged images are kept "
+          "for when it is turned on again)")
+
+
 def cmd_search_on(_args: argparse.Namespace) -> None:
-    rscore.search_on()
+    _call(rscore.search_on)
+    print("search is switched on (it is on the MCP gateway's list)")
 
 
 def cmd_search_off(_args: argparse.Namespace) -> None:
     _call(rscore.search_off)
-    print("the search service is off (its settings and staged images are kept "
-          "for when it is turned on again)")
+    print("search is switched off (every project and box is disconnected from it; "
+          "the runner goes on)")
 
 
 def cmd_search_status(args: argparse.Namespace) -> None:
@@ -1785,7 +1796,7 @@ def cmd_search_status(args: argparse.Namespace) -> None:
     if args.json:
         print(json.dumps(out, indent=2, sort_keys=True))
         return
-    print(f"search: {'on' if out['on'] else 'off'}")
+    print(f"runner: {'on' if out['on'] else 'off'}")
     print(f"  container: {out['container']}   current: {'yes' if out['current'] else 'no'}"
           f"   SearXNG pin: {out['searxng_version'] or '?'}")
     if out["answering"] is not None:
@@ -1798,6 +1809,7 @@ def cmd_search_status(args: argparse.Namespace) -> None:
     if out["account"]:
         print(f"  account: {out['account']['label']}"
               + (f"   warning: {out['account']['problem']}" if out["account"]["problem"] else ""))
+    print(f"search: switched {'on' if out['mcp_entry'] == 'listed' else 'off'}")
     print(f"  MCP gateway entry: {out['mcp_entry']}"
           f"   VPN version's entry: {out['vpn_entry']}")
     print("  provider API keys: " + ", ".join(
@@ -2746,7 +2758,7 @@ def cmd_services_backup(_args: argparse.Namespace) -> None:
 def cmd_services_restore(args: argparse.Namespace) -> None:
     """Replace the services (or Gitea alone) by what a backup holds, after
     backing up what is here."""
-    what = "Gitea" if args.only else "Gitea, Aldine, the search service and the MCP servers"
+    what = "Gitea" if args.only else "Gitea, Aldine, the runner and the MCP servers"
     print(f"About to replace {what} by the backup {args.file}. Work done since it was "
           "taken is lost.", flush=True)
     try:
@@ -3457,7 +3469,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a dev, researcher, companion or lab project: turn off Claude "
                         "Code's own web search and page fetch, for the session and every "
                         "subagent, so the web goes through the search service (unset = on "
-                        "when the search service is on, off when it is not; refused on "
+                        "when search is switched on, off when it is not; refused on "
                         "while it is not)")
     c.add_argument("--block-handmade-subagents", dest="block_handmade_subagents",
                    action=argparse.BooleanOptionalAction, default=None,
@@ -3680,7 +3692,7 @@ def build_parser() -> argparse.ArgumentParser:
                    action=argparse.BooleanOptionalAction, default=None,
                    help="a dev, researcher, companion or lab project: turn Claude Code's "
                         "own web search and page fetch off or back on (unset = leave "
-                        "unchanged; turning them off needs the search service on; on its "
+                        "unchanged; turning them off needs search switched on; on its "
                         "own, with --block-handmade-subagents)")
     u.add_argument("--block-handmade-subagents", dest="block_handmade_subagents",
                    action=argparse.BooleanOptionalAction, default=None,
@@ -3961,7 +3973,7 @@ def build_parser() -> argparse.ArgumentParser:
     ace.add_argument("id")
     ace.set_defaults(func=cmd_accounts_resume)
     act = acc_sub.add_parser("test", help="sign in with an account (one minimal call, made by "
-                                          "the search service)")
+                                          "the runner)")
     act.add_argument("id")
     act.add_argument("--model", help="for pi: the model to call, written provider/model")
     act.set_defaults(func=cmd_accounts_test)
@@ -3969,16 +3981,26 @@ def build_parser() -> argparse.ArgumentParser:
                                               "kept before there were accounts"
                        ).set_defaults(func=cmd_accounts_delete_earlier)
 
-    srch = sub.add_parser("search", help="the search service (one for the whole "
-                                         "installation, offered to agents as the MCP "
-                                         "gateway server `search`)")
+    rnr = sub.add_parser("runner", help="the runner (one for the whole installation; "
+                                        "searches and security reviews run on it)")
+    rnr_sub = rnr.add_subparsers(dest="subcommand", required=True)
+    rnr_sub.add_parser("on", help="build, start and stage the runner"
+                       ).set_defaults(func=cmd_runner_on)
+    rnr_sub.add_parser("off", help="switch search off and remove the runner's container and "
+                                   "networks; settings and staged images are kept"
+                       ).set_defaults(func=cmd_runner_off)
+
+    srch = sub.add_parser("search", help="the search service, which runs on the runner and is "
+                                         "offered to agents as the MCP "
+                                         "gateway server `search`")
     srch_sub = srch.add_subparsers(dest="subcommand", required=True)
-    srch_sub.add_parser("on", help="build, start and stage the search service and list "
-                                   "it on the MCP gateway").set_defaults(func=cmd_search_on)
-    srch_sub.add_parser("off", help="remove the service's container, networks and gateway "
-                                    "entry; settings and staged images are kept"
+    srch_sub.add_parser("on", help="switch search on: put it on the MCP gateway's list "
+                                   "(the runner has to be on)").set_defaults(func=cmd_search_on)
+    srch_sub.add_parser("off", help="switch search off: take it off the MCP gateway's list, "
+                                    "which disconnects every project and box; the runner goes on"
                         ).set_defaults(func=cmd_search_off)
-    sst = srch_sub.add_parser("status", help="on/off, container, accounts, images, searches")
+    sst = srch_sub.add_parser("status", help="the runner (on/off, container, images, searches) "
+                                             "and search (its switch, account and settings)")
     sst.add_argument("--json", action="store_true")
     sst.set_defaults(func=cmd_search_status)
     skey = srch_sub.add_parser("key", help="store a provider's API key (stdin or hidden "
@@ -4218,7 +4240,7 @@ def build_parser() -> argparse.ArgumentParser:
     dvrv = dv_sub.add_parser(
         "review",
         help="review a PR or a single commit in the ephemeral sandboxed "
-             "reviewer, which the search service runs (advisory; verdict -> "
+             "reviewer, which the runner runs (advisory; verdict -> "
              "host ledger + the Services page)")
     dvrv.add_argument("repo", help="dev repo NAME (reviews its ACTIVE consumer fork)")
     dvrv.add_argument("--pr", type=int, help="PR number to review")

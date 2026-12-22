@@ -2222,7 +2222,7 @@ function makeBottomNav() {
            "New Project — pick a workflow, or import an existing project", openWorkflows),
         ...services,
         mk("services-entry", "services", "Services",
-           "Services — Gitea, repos, fetch, security review, MCP, Aldine, Accounts, Search, Research", () => openServices()),
+           "Services — Gitea, repos, fetch, security review, MCP, Aldine, Accounts, Runner, Search, Research", () => openServices()),
         mk("host-entry", "host", "Host",
            "Host — projects, software, ports, defaults", openHost),
         mk("settings-entry", "settings", "Settings", "Interface settings", openSettings),
@@ -2651,8 +2651,8 @@ const HOST_TAB_DIVIDER = "divider";
 
 // The Services tabs that act on Gitea: the strip hides them while Gitea is not
 // running. Gitea itself (its bar enables it), Security review (its past reviews
-// need no Gitea; it says when Gitea is off), MCP, Aldine, Accounts, Search and
-// Research always show.
+// need no Gitea; it says when Gitea is off), MCP, Aldine, Accounts, Runner, Search
+// and Research always show.
 const SERVICES_GITEA_TABS = ["repos", "fetch"];
 // Whether Gitea runs, from the newest /broker/dev answer the Services page
 // read (noteServicesGitea): null until the first one, and then every tab shows,
@@ -2666,7 +2666,7 @@ const HOST_PAGES = {
         tabs: [["gitea", "Gitea"], ["repos", "Repos"], ["fetch", "Fetch"],
                ["reviews", "Security review"], HOST_TAB_DIVIDER,
                ["mcp", "MCP"], ["aldine", "Aldine"], ["accounts", "Accounts"],
-               ["search", "Search"], ["research", "Research"]],
+               ["runner", "Runner"], ["search", "Search"], ["research", "Research"]],
         shown: (k) => servicesGiteaRunning !== false || !SERVICES_GITEA_TABS.includes(k),
         action: () => servicesBackupAction(),
         get: () => servicesActiveTab,
@@ -2973,9 +2973,9 @@ function openHostPage(page, tab) {
     if (!view) return;
     setActiveNavEntry(page + "-entry");
     renderHostPage();
-    // MCP, Aldine, Accounts, Search and Research do not read Gitea's state; one read settles
-    // which tabs the strip shows (the other tabs, Security review included, learn it from
-    // their own read).
+    // MCP, Aldine, Accounts, Runner, Search and Research do not read Gitea's state;
+    // one read settles which tabs the strip shows (the other tabs, Security review
+    // included, learn it from their own read).
     if (page === "services" && !SERVICES_GITEA_TABS.includes(servicesActiveTab)
             && servicesActiveTab !== "gitea" && servicesActiveTab !== "reviews") {
         servicesGiteaProbe();
@@ -6421,8 +6421,8 @@ function setTypeBadge(elm, label) {
 //
 // Past a divider, the shared services that are not Gitea: "MCP" (the MCP
 // gateway), "Aldine" (the shared LaTeX editor), "Accounts" (what the security
-// review and the search service sign in with) and "Search" (the search service
-// agents hand questions to).
+// review and the search service sign in with), "Runner" (the service both run
+// on) and "Search" (the search service agents hand questions to).
 
 // Open Services, on `tab` when given (a project pane's link to Gitea or Repos).
 function openServices(tab) { openHostPage("services", tab); }
@@ -6480,11 +6480,12 @@ function renderServicesInto(view) {
         return renderAldineInto(view);
     }
     if (tab === "accounts") return renderAccountsInto(view);
-    if (tab === "search") {
+    if (tab === "runner") {
         // Its bar is a build-lane target too.
         seedSoftwareFromBroker();
-        return renderSearchInto(view);
+        return renderRunnerInto(view);
     }
+    if (tab === "search") return renderSearchInto(view);
     if (tab === "research") return renderResearchInto(view);
     if (tab === "reviews") return renderSecurityReviewInto(view);
     view.innerHTML = "";
@@ -6828,7 +6829,7 @@ function servicesRestoreDialog(view) {
     const card = el("div", { class: "card sw-build-card" }, [
         el("h2", {}, [SERVICES_RESTORE_LABEL]),
         el("p", {}, [
-            "Brings Gitea, Aldine, the search service and the MCP servers back from a "
+            "Brings Gitea, Aldine, the runner and the MCP servers back from a "
             + "backup file, with their data and keys. This machine has none of them, so "
             + "nothing is replaced.",
         ]),
@@ -7017,6 +7018,15 @@ async function fillReviewer(view, box) {
     return paintReviewer(view, box, data.result, accounts.list, "");
 }
 
+// The two lines of the reviewer's state (`s`, the host's answer), "" when there
+// is nothing to say: what reviews use, and why none can start.
+function reviewerInUseText(s) {
+    return s.account ? `In use now: ${s.label}, ${s.model}${s.effort ? ", " + s.effort : ""}.` : "";
+}
+function reviewerProblemText(s) {
+    return s.problem ? `No review can start: ${s.problem}.` : "";
+}
+
 // What reviews run on, for the whole machine: the account with its model, what
 // is in use now (`s`, the host's answer) and what keeps a review from starting.
 // Apply stores the choice; its answer is the new state, painted with `note`.
@@ -7040,12 +7050,9 @@ function paintReviewer(view, box, s, accounts, note) {
         said.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
         return undefined;
     };
-    const inUse = [
-        s.account ? `In use now: ${s.label}, ${s.model}${s.effort ? ", " + s.effort : ""}.` : "",
-        s.problem ? `No review can start: ${s.problem}.` : "",
-    ].filter(Boolean).join(" ");
     box.replaceChildren(
-        el("div", { class: "dev-reviewer-now" + (s.problem ? " dev-reviewer-warn" : "") }, [inUse]),
+        el("div", { class: "dev-reviewer-now" + (s.problem ? " dev-reviewer-warn" : "") },
+           [[reviewerInUseText(s), reviewerProblemText(s)].filter(Boolean).join(" ")]),
         el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" }, [...picker.cells, apply]),
         said, picker.note, picker.hint,
     );
@@ -11387,10 +11394,16 @@ async function readAccountList() {
 }
 
 function accountsButton() {
-    const open = el("button", { class: "btn-small", title: "Services → Accounts" }, ["Accounts"]);
+    return servicesTabButton("Accounts", "accounts");
+}
+
+// A button that opens a tab of Services, from any page.
+function servicesTabButton(label, tab) {
+    const name = HOST_PAGES.services.tabs.find(([k]) => k === tab)[1];
+    const open = el("button", { class: "btn-small", title: "Services → " + name }, [label]);
     // openServices on the open Services page would leave it.
     open.onclick = () => (state.hostPage === "services"
-        ? selectHostTab("services", "accounts") : openServices("accounts"));
+        ? selectHostTab("services", tab) : openServices(tab));
     return open;
 }
 
@@ -11472,15 +11485,208 @@ function accountPicker(accounts, cfg, saved, claudeStart, piHint) {
     };
 }
 
+// ---- the runner (Services → Runner) ----------------------------------------
+// The one service searches and security reviews run in (the search service's
+// container). Turn on is a background build-lane action (the first one builds
+// the service's images and stages them into its own Docker) tailed like
+// Aldine's, and so is Restart, which keeps every connection; Turn off answers
+// at once. What runs on it is listed under the bar: Search, with its switch,
+// and Security review.
+const RUNNER_ON_TITLE = "Turning the runner on";
+const RUNNER_RESTART_TITLE = "Restarting the runner";
+
+// The runner's state from one status answer (`a` = the search_status result):
+// [label, reason]; the reason is null unless the label is "problem".
+function runnerState(a) {
+    if (!a.on) return ["off", null];
+    if (a.container === "foreign") {
+        return ["problem", "another container holds the runner's name"];
+    }
+    if (a.container !== "running") return ["stopped", null];
+    if (a.answering === false) return ["problem", "it is running but not answering"];
+    if (!a.current) return ["problem", "it is not on this installation's version"];
+    if (a.images && (!a.images.agent || !a.images.searxng)) {
+        return ["problem", "its images are not staged (Turn on stages them)"];
+    }
+    return ["running", null];
+}
+
+// The bar's content (pure DOM building; `refresh` goes right after the
+// .sw-act buttons, so it is never disabled while a Turn on runs).
+function runnerBarParts(view, a, refresh) {
+    const [said, reason] = runnerState(a);
+    const parts = [
+        el("span", {}, ["Runner"]),
+        el("span", { class: "sw-status " + (said === "running" ? "state-running" : "state-stopped") },
+           [said]),
+    ];
+    if (a.searxng_version) {
+        parts.push(el("span", { class: "type-badge" }, ["SearXNG " + a.searxng_version]));
+    }
+    const counts = a.searches;
+    if (counts) {
+        parts.push(el("span", { class: "type-badge" }, [
+            `${counts.queued || 0} waiting · ${counts.running || 0} running`]));
+    }
+    const errEl = el("span", { class: "mcp-test mcp-test-bad" },
+                     [[reason, a.error].filter(Boolean).join("; ")]);
+    const act = el("span", { class: "sw-act" }, []);
+    const present = a.container === "running" || a.container === "stopped";
+    // Turn on: when off, and to repair an on runner that is not running and
+    // answering on this installation's version (idempotent).
+    let onLabel = null;
+    if (!a.on) onLabel = "Turn on";
+    else if (present && !a.current) onLabel = "Update";
+    else if (said !== "running") onLabel = "Turn on";
+    if (onLabel) {
+        const b = el("button", { class: "btn-small" }, [onLabel]);
+        b.onclick = () => runnerTurnOn(view, b, errEl);
+        act.appendChild(b);
+    }
+    if (a.on && present) {
+        const b = el("button", { class: "btn-small" }, ["Restart"]);
+        b.onclick = () => mgmtBuildDialog(view, {
+            title: "Restart the runner",
+            tailTitle: RUNNER_RESTART_TITLE,
+            confirmLabel: "Restart",
+            payload: { verb: "runner_restart" },
+            landing: view.__rsRender || renderRunnerInto,
+            body: [el("p", {}, ["The runner's images are built first, then it stops "
+                + "and comes back on this installation's version. While it restarts, "
+                + "calls to it fail. Running and waiting searches and reviews end, and the results "
+                + "nobody collected are lost. Every project and box stays connected."])],
+        });
+        act.appendChild(b);
+    }
+    if (a.on || a.container !== "absent") {
+        const b = el("button", { class: "btn-small" }, ["Turn off"]);
+        b.onclick = () => mcpConfirmDialog(view, {
+            title: "Turn the runner off",
+            text: "Its container and networks are removed, and every running or waiting "
+                + "search and review ends with it. No review can start until it is on "
+                + "again. The searcher, the VPN exits and "
+                + "the downloaded images are kept, so turning it on again finds them. "
+                + "Every project and box is disconnected from the MCP servers search "
+                + "and search-vpn. Turning the runner on again leaves search switched off "
+                + "and does not reconnect them: search is switched on here, then each is "
+                + "switched on again under Services → MCP. Restart keeps the connections.",
+            confirmLabel: "Turn off",
+            path: "/broker/runner/off",
+            payload: {},
+        });
+        act.appendChild(b);
+    }
+    parts.push(act, refresh, errEl);
+    return parts;
+}
+
+// Turn on / Update: start the build-lane action and tail it in a box that can
+// be sent to the background (the first one builds and stages images: minutes).
+async function runnerTurnOn(view, btn, errEl) {
+    if (document.querySelector(".modal-backdrop")) return;
+    if (softwareInFlight.get("runner")) return;
+    errEl.textContent = "";
+    btn.disabled = true;
+    const { status, body } = await mcpPost("/broker/software/build", { verb: "runner_on" });
+    const landing = view.__rsRender || renderRunnerInto;
+    const redirect = mgmtStatusRedirect(view, status, landing);
+    if (redirect) return redirect();
+    if (status !== 200 || !body.ok || !body.op_id) {
+        btn.disabled = false;
+        errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
+        return;
+    }
+    const backdrop = el("div", { class: "modal-backdrop" });
+    const card = el("div", { class: "card sw-build-card" }, [el("h2", {}, [RUNNER_ON_TITLE])]);
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    await softwareTail(view, backdrop, card, body.op_id, RUNNER_ON_TITLE, "runner",
+                       { verb: "runner_on" }, landing);
+}
+
+// Search's switch, the same on Runner and on Search's Settings: on while the
+// server search is on the MCP server list. What it says, its button and what
+// is wrong with the list.
+function searchSwitchParts(view, a) {
+    const on = a.mcp_entry === "listed";
+    const errEl = el("span", { class: "mcp-test mcp-test-bad" },
+                     [[SEARCH_ENTRY_TEXT[a.mcp_entry], SEARCH_VPN_ENTRY_TEXT[a.vpn_entry]]
+                         .filter(Boolean).join("; ")]);
+    const b = el("button", { class: "btn-small" }, [on ? "Switch off" : "Switch on"]);
+    if (on) {
+        b.onclick = () => mcpConfirmDialog(view, {
+            title: "Switch search off",
+            text: "Every project and box is disconnected from the MCP servers search and "
+                + "search-vpn. Switching search on again does not reconnect them: each is "
+                + "switched on again under Services → MCP. The runner goes on, and so do "
+                + "Quick Search and the waiting and running searches and reviews.",
+            confirmLabel: "Switch off",
+            path: "/broker/search/off",
+            payload: {},
+        });
+    } else {
+        b.disabled = !a.on;
+        if (!a.on) b.title = "Search runs on the runner, which is off";
+        b.onclick = async () => {
+            errEl.textContent = "";
+            b.disabled = true;
+            const { status, body } = await mcpPost("/broker/search/on", {});
+            const redirect = mgmtStatusRedirect(view, status, view.__rsRender || renderSearchInto);
+            if (redirect) return redirect();
+            if (status !== 200 || !body.ok) {
+                b.disabled = false;
+                errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
+                return undefined;
+            }
+            return rerenderView(view);
+        };
+    }
+    const said = on ? "switched on" : a.mcp_entry === "unreadable" ? "not known" : "switched off";
+    return [el("span", { class: on ? "state-running" : "state-stopped" }, [said]), b, errEl];
+}
+
+// Services → Runner: the bar, and under it what runs on the runner.
+async function renderRunnerInto(view) {
+    view.innerHTML = "";
+    view.appendChild(el("div", { class: "mgmt-loading" }, ["Loading the runner…"]));
+    const landing = view.__rsRender || renderRunnerInto;
+    const a = await searchStatusInto(view, landing);
+    if (!a) return undefined;
+    const { status, data } = await devReadJson("/broker/dev/reviewer");
+    if (!view.isConnected) return undefined;
+    if (status === 401) return renderMgmtLogin(view, landing);
+    const s = status === 200 && data && data.ok && data.result ? data.result : null;
+    const review = !s ? (status === 200 && data
+            ? mgmtErrText(data) : "Could not read the reviewer: the host did not answer.")
+        : reviewerProblemText(s) || reviewerInUseText(s);
+    const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
+    refresh.onclick = () => rerenderView(view);
+    const row = (name, parts) => el("div", {
+        class: "mgmt-row mgmt-infra-row mgmt-settings-row",
+    }, [el("span", { class: "mcp-server-name" }, [name]), ...parts]);
+    view.innerHTML = "";
+    view.appendChild(el("div", {
+        class: "mgmt-row mgmt-infra-row searchsvc-bar", "data-swtarget": "runner",
+    }, runnerBarParts(view, a, refresh)));
+    view.appendChild(el("div", { class: "mgmt-infra" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["What runs on it"]),
+        row("Search", [...searchSwitchParts(view, a),
+                       servicesTabButton("Open Search", "search")]),
+        row("Security review", [
+            el("span", { class: s && !s.problem ? "mgmt-settings-note" : "mgmt-reviewer-err" },
+               [review]),
+            servicesTabButton("Open Security review", "reviews")]),
+    ]));
+    paintSoftwareLabels();
+    return undefined;
+}
+
 // ---- the search service (Services → Search) --------------------------------
 // One search service for the whole installation: agents hand it a question,
-// go on working and collect the written result later. Turn on is a background
-// build-lane action (the first one builds the service's images and stages
-// them into its own Docker) tailed like Aldine's, and so is Restart, which
-// keeps every connection; everything else answers at once. Searches sign in with
-// an account of Services → Accounts, which the searcher's settings name.
-const SEARCH_ON_TITLE = "Turning the search service on";
-const SEARCH_RESTART_TITLE = "Restarting the search service";
+// go on working and collect the written result later. It runs on the runner;
+// its own switch (searchSwitchParts) decides only whether projects are wired
+// to it. Searches sign in with an account of Services → Accounts, which the
+// searcher's settings name.
 const SEARCH_HINT =
     "Agents hand the search service a question, go on working, and later collect " +
     "a written summary with every source, the files it downloaded and what it " +
@@ -11527,7 +11733,7 @@ const SEARCH_FILE_KINDS_HINT =
     "as the network returned it. A change also applies to ended searches.";
 // Under the Enable the VPN version box: what ticking it adds.
 const SEARCH_VPN_BOX_HINT =
-    "Adds a second MCP server, search-vpn, whose searches reach sites from your "
+    "Adds a second MCP server, search-vpn (while search is switched on), whose searches reach sites from your "
     + "VPN exits' addresses; wire it to projects on the MCP tab like any server.";
 // The VPN section's one line.
 const SEARCH_VPN_HINT =
@@ -11548,7 +11754,7 @@ const SEARCH_EXITS_PER_SITE_HINT =
 const SEARCH_VPN_TUNNEL_TEXT = {
     up: "tunnel up",
     down: "tunnel down: VPN searches skip this exit",
-    off: "tunnel off while the search service is not running",
+    off: "tunnel off while the runner is not running",
     checking: "connecting…",
 };
 // Beside the last result while the service checks the tunnel again.
@@ -11568,9 +11774,9 @@ const SEARCH_VPN_FIELDS = [
 // What Allowed IPs starts as: every IPv4 address, the whole route through the
 // tunnel (what a provider's file says for a full-tunnel VPN).
 const SEARCH_VPN_ALLOWED_DEFAULT = "0.0.0.0/0";
-// The gateway entry's state, when it is not the normal "listed".
+// The search entry's state (`mcp_entry`), when it is neither "listed" nor
+// "absent" (the switch on and off).
 const SEARCH_ENTRY_TEXT = {
-    absent: "it is not on the MCP server list (Turn on lists it)",
     unreadable: "the MCP server list cannot be read",
     conflict: "another server named search is on the MCP server list",
 };
@@ -11628,25 +11834,6 @@ let searchVpnPoll = null;
 // "searcher" | "vpnbox" | "vpn" | "ask", text, bad}.
 let searchFlash = null;
 
-// The bar's state from one status answer (`a` = the search_status result):
-// [label, reason]; the reason is null unless the label is "problem".
-function searchState(a) {
-    if (!a.on) return ["off", null];
-    if (a.container === "foreign") {
-        return ["problem", "another container holds the search service's name"];
-    }
-    if (a.container !== "running") return ["stopped", null];
-    if (a.answering === false) return ["problem", "it is running but not answering"];
-    if (!a.current) return ["problem", "it is not on this installation's version"];
-    if (a.mcp_entry !== "listed") {
-        return ["problem", SEARCH_ENTRY_TEXT[a.mcp_entry] || a.mcp_entry];
-    }
-    if (a.images && (!a.images.agent || !a.images.searxng)) {
-        return ["problem", "its search images are not staged (Turn on stages them)"];
-    }
-    return ["running", null];
-}
-
 // A change's confirmation, plus the broker's note when the service did not
 // receive it (it is off or stopped).
 function searchSavedText(first, result) {
@@ -11660,154 +11847,36 @@ function searchFlashEl(where, flash) {
               [flash.text]);
 }
 
-// The bar's content (pure DOM building; `refresh` goes right after the
-// .sw-act buttons, so it is never disabled while a Turn on runs).
-function searchBarParts(view, a, refresh) {
-    const [said, reason] = searchState(a);
-    const parts = [
-        el("span", {}, ["Search"]),
-        el("span", { class: "sw-status " + (said === "running" ? "state-running" : "state-stopped") },
-           [said]),
-    ];
-    if (a.searxng_version) {
-        parts.push(el("span", { class: "type-badge" }, ["SearXNG " + a.searxng_version]));
+// The status read that decides the Runner and the Search page (the
+// transport-vs-verb split: no answer is the broker-unreachable card, a refusal
+// its own text): its result, or null when the view was given up or shows why
+// there is none.
+async function searchStatusInto(view, landing) {
+    const land = (fn) => { if (view.isConnected) fn(); return null; };
+    let res, body;
+    try {
+        res = await fetch("/broker/search");
+    } catch (e) { return land(() => renderMgmtUnavailable(view)); }
+    if (res.status === 401) return land(() => renderMgmtLogin(view, landing));
+    if (res.status === 403) return land(() => renderMgmtRejected(view));
+    if (res.status === 503) return land(() => renderMgmtUnavailable(view));
+    try { body = await res.json(); } catch (e) { return land(() => renderMgmtUnavailable(view)); }
+    if (!res.ok || !body.ok || !body.result) {
+        return land(() => renderMgmtVerbError(view, body, (v) => rerenderView(v)));
     }
-    const counts = a.searches;
-    if (counts) {
-        parts.push(el("span", { class: "type-badge" }, [
-            `${counts.queued || 0} waiting · ${counts.running || 0} running · `
-            + `${counts.ended || 0} ended, not collected`]));
-    }
-    // The gateway's entries: search, and search-vpn while the VPN version is
-    // listed. Each is wired to projects on its own from the MCP tab.
-    const listed = [];
-    if (a.mcp_entry === "listed") listed.push("search");
-    if (a.vpn_entry === "listed") listed.push("search-vpn");
-    if (listed.length) {
-        parts.push(el("span", { class: "type-badge" }, ["MCP servers: " + listed.join(", ")]));
-    }
-    const vpnEntry = SEARCH_VPN_ENTRY_TEXT[a.vpn_entry] || null;
-    const errEl = el("span", { class: "mcp-test mcp-test-bad" },
-                     [[reason, vpnEntry, a.error].filter(Boolean).join("; ")]);
-    const act = el("span", { class: "sw-act" }, []);
-    const present = a.container === "running" || a.container === "stopped";
-    // Turn on: when off, and to repair an on service that is not running and
-    // answering on this installation's version and listed (idempotent).
-    let onLabel = null;
-    if (!a.on) onLabel = "Turn on";
-    else if (present && !a.current) onLabel = "Update";
-    else if (said !== "running") onLabel = "Turn on";
-    if (onLabel) {
-        const b = el("button", { class: "btn-small" }, [onLabel]);
-        b.onclick = () => searchTurnOn(view, b, errEl);
-        act.appendChild(b);
-    }
-    if (a.on && present) {
-        const b = el("button", { class: "btn-small" }, ["Restart"]);
-        b.onclick = () => mgmtBuildDialog(view, {
-            title: "Restart the search service",
-            tailTitle: SEARCH_RESTART_TITLE,
-            confirmLabel: "Restart",
-            payload: { verb: "search_restart" },
-            landing: view.__rsRender || renderSearchInto,
-            body: [el("p", {}, ["The service's images are built first, then it stops "
-                + "and comes back on this installation's version. While it restarts, "
-                + "calls to it fail. Running and waiting searches and reviews end, and the results "
-                + "nobody collected are lost. Every project and box stays connected."])],
-        });
-        act.appendChild(b);
-    }
-    if (a.on || a.container !== "absent") {
-        const b = el("button", { class: "btn-small" }, ["Turn off"]);
-        b.onclick = () => mcpConfirmDialog(view, {
-            title: "Turn the search service off",
-            text: "Its container and networks are removed, and every running or waiting "
-                + "search and review ends with it. The searcher, the VPN exits and "
-                + "the downloaded images are kept, so turning it on again finds them. "
-                + "Every project and box is disconnected from the MCP servers search "
-                + "and search-vpn. Turning it on again does not reconnect them: each is "
-                + "switched on again under Services → MCP. Restart keeps the connections.",
-            confirmLabel: "Turn off",
-            path: "/broker/search/off",
-            payload: {},
-        });
-        act.appendChild(b);
-    }
-    const ended = counts && counts.ended ? counts.ended : 0;
-    if (a.container === "running" && ended > 0) {
-        const b = el("button", { class: "btn-small" }, [`Clear ended searches (${ended})`]);
-        b.onclick = () => mcpConfirmDialog(view, {
-            title: "Clear ended searches",
-            text: `The ${ended} search${ended === 1 ? "" : "es"} that ended and were `
-                + "not collected are removed with their results and files. The agents "
-                + "that asked can no longer collect them. Running and waiting searches "
-                + "are left alone.",
-            confirmLabel: "Clear",
-            path: "/broker/search/clear",
-            payload: {},
-            onOk: (body) => {
-                const r = body.result || {};
-                const problems = Array.isArray(r.problems) ? r.problems : [];
-                searchFlash = {
-                    where: "bar",
-                    bad: problems.length > 0,
-                    text: `Cleared ${r.cleared || 0}.`
-                        + (problems.length ? " Not everything went: " + problems.join("; ") : ""),
-                };
-            },
-        });
-        act.appendChild(b);
-    }
-    parts.push(act, refresh, errEl);
-    return parts;
+    return view.isConnected ? body.result : null;
 }
 
-// Turn on / Update: start the build-lane action and tail it in a box that can
-// be sent to the background (the first one builds and stages images: minutes).
-async function searchTurnOn(view, btn, errEl) {
-    if (document.querySelector(".modal-backdrop")) return;
-    if (softwareInFlight.get("search")) return;
-    errEl.textContent = "";
-    btn.disabled = true;
-    const { status, body } = await mcpPost("/broker/software/build", { verb: "search_on" });
-    const landing = view.__rsRender || renderSearchInto;
-    const redirect = mgmtStatusRedirect(view, status, landing);
-    if (redirect) return redirect();
-    if (status !== 200 || !body.ok || !body.op_id) {
-        btn.disabled = false;
-        errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
-        return;
-    }
-    const backdrop = el("div", { class: "modal-backdrop" });
-    const card = el("div", { class: "card sw-build-card" }, [el("h2", {}, [SEARCH_ON_TITLE])]);
-    backdrop.appendChild(card);
-    document.body.appendChild(backdrop);
-    await softwareTail(view, backdrop, card, body.op_id, SEARCH_ON_TITLE, "search",
-                       { verb: "search_on" }, landing);
-}
-
-// Services → Search. The status read decides the page (the transport-vs-verb
-// split: no answer is the broker-unreachable card, a refusal its own text);
-// the searcher's settings, the VPN's status and the accounts are three more
-// reads whose failures stay in their sections.
+// Services → Search. The status read decides the page; the searcher's settings,
+// the VPN's status and the accounts are three more reads whose failures stay in
+// their sections.
 async function renderSearchInto(view) {
     view.innerHTML = "";
     view.classList.remove("searchsvc-ask-view");
     view.appendChild(el("div", { class: "mgmt-loading" }, ["Loading the search service…"]));
     const landing = view.__rsRender || renderSearchInto;
-    let res, body;
-    try {
-        res = await fetch("/broker/search");
-    } catch (e) { return view.isConnected ? renderMgmtUnavailable(view) : undefined; }
-    if (!view.isConnected) return undefined;
-    if (res.status === 401) return renderMgmtLogin(view, landing);
-    if (res.status === 403) return renderMgmtRejected(view);
-    if (res.status === 503) return renderMgmtUnavailable(view);
-    try { body = await res.json(); } catch (e) { return renderMgmtUnavailable(view); }
-    if (!view.isConnected) return undefined;
-    if (!res.ok || !body.ok || !body.result) {
-        return renderMgmtVerbError(view, body, (v) => rerenderView(v));
-    }
+    const a = await searchStatusInto(view, landing);
+    if (!a) return undefined;
     let settings = null, settingsErr = null;
     try {
         const sres = await fetch("/broker/search/settings");
@@ -11837,8 +11906,8 @@ async function renderSearchInto(view) {
     const accounts = await readAccountList();
     if (!view.isConnected) return undefined;
     if (accounts.status === 401) return renderMgmtLogin(view, landing);
-    searchNoteRunning(body.result);
-    renderSearchScreen(view, body.result, settings, settingsErr, vpn, vpnErr, accounts.list);
+    searchNoteRunning(a);
+    renderSearchScreen(view, a, settings, settingsErr, vpn, vpnErr, accounts.list);
     return undefined;
 }
 
@@ -11846,8 +11915,6 @@ async function renderSearchInto(view) {
 // one, its content the same four tabs as Services → Search.
 function renderSearchPageInto(view) {
     if (state.hostPage === "search") mountHostStrip();
-    // Its Settings bar is a build-lane target, as on Services → Search.
-    seedSoftwareFromBroker();
     return renderSearchInto(view);
 }
 
@@ -11968,17 +12035,68 @@ function renderSearchScreen(view, a, settings, settingsErr, vpn, vpnErr, account
     searchSettingsPane(view, a, settings, settingsErr, flash, vpn || null, vpnErr || null, accounts);
 }
 
-// Settings: the bar (on/off, Clear ended), what the service is, why its account
-// cannot be used, the searcher and the VPN version's box (and, while it is ticked,
+// The first line of Search's Settings: Search's switch, the runner's state, the
+// MCP servers' names and Clear ended searches.
+function searchLineParts(view, a, refresh) {
+    const [said, reason] = runnerState(a);
+    const parts = [el("span", {}, ["Search"]), ...searchSwitchParts(view, a),
+                   el("span", { class: "type-badge" }, ["runner: " + said])];
+    // The gateway's entries: search, and search-vpn while the VPN version is
+    // listed. Each is wired to projects on its own from the MCP tab.
+    const listed = [];
+    if (a.mcp_entry === "listed") listed.push("search");
+    if (a.vpn_entry === "listed") listed.push("search-vpn");
+    if (listed.length) {
+        parts.push(el("span", { class: "type-badge" }, ["MCP servers: " + listed.join(", ")]));
+    }
+    const ended = (a.searches && a.searches.ended) || 0;
+    if (a.container === "running" && ended > 0) {
+        const b = el("button", { class: "btn-small" }, [`Clear ended searches (${ended})`]);
+        b.onclick = () => mcpConfirmDialog(view, {
+            title: "Clear ended searches",
+            text: `The ${ended} search${ended === 1 ? "" : "es"} that ended and were `
+                + "not collected are removed with their results and files. The agents "
+                + "that asked can no longer collect them. Running and waiting searches "
+                + "are left alone.",
+            confirmLabel: "Clear",
+            path: "/broker/search/clear",
+            payload: {},
+            onOk: (body) => {
+                const r = body.result || {};
+                const problems = Array.isArray(r.problems) ? r.problems : [];
+                searchFlash = {
+                    where: "bar",
+                    bad: problems.length > 0,
+                    text: `Cleared ${r.cleared || 0}.`
+                        + (problems.length ? " Not everything went: " + problems.join("; ") : ""),
+                };
+            },
+        });
+        parts.push(b);
+    }
+    parts.push(refresh, el("span", { class: "mcp-test mcp-test-bad" },
+                           [[reason, a.error].filter(Boolean).join("; ")]));
+    return parts;
+}
+
+// Settings: its first line (searchLineParts), what the service is, why its
+// account cannot be used, the searcher and the VPN version's box (and, while it is ticked,
 // the VPN section).
 function searchSettingsPane(view, a, settings, settingsErr, flash, vpn, vpnErr, accounts) {
     const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
     refresh.onclick = () => rerenderView(view);
     view.appendChild(el("div", {
-        class: "mgmt-row mgmt-infra-row searchsvc-bar", "data-swtarget": "search",
-    }, searchBarParts(view, a, refresh)));
+        class: "mgmt-row mgmt-infra-row searchsvc-bar",
+    }, searchLineParts(view, a, refresh)));
     const barFlash = searchFlashEl("bar", flash);
     if (barFlash) view.appendChild(barFlash);
+    if (a.container !== "running") {
+        view.appendChild(el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
+            el("span", { class: "mgmt-reviewer-err" },
+               [`The runner is ${a.on ? "not running" : "off"}, so no search can run.`]),
+            servicesTabButton("Open Runner", "runner"),
+        ]));
+    }
     view.appendChild(el("div", { class: "hint searchsvc-hint" }, [SEARCH_HINT]));
     if (a.account && a.account.problem) {
         view.appendChild(el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
@@ -11993,7 +12111,6 @@ function searchSettingsPane(view, a, settings, settingsErr, flash, vpn, vpnErr, 
         view.appendChild(searchVpnBoxSection(view, settings, flash));
         if (searchVpnVersionOn(settings)) view.appendChild(searchVpnSection(view, vpn, vpnErr, flash));
     }
-    paintSoftwareLabels();
 }
 
 // The providers of a status read with every field the page reads typed (a
@@ -12843,7 +12960,7 @@ function searchRecentTable(view, list, kept) {
     }
     if (!list.length) {
         return el("div", { class: "searchsvc-flash" },
-                  ["No searches have ended since the service started."]);
+                  ["No searches have ended since the runner started."]);
     }
     const head = ["Asked by", "Question", "Searcher", "Ended as", "Ended", "Took", "Context", "Cost", ""];
     const row = (s) => {
@@ -13113,7 +13230,7 @@ function searchWorkBox(view, id, review) {
         if (!body.ok || !body.result) {
             halt();
             head.replaceChildren(
-                el("div", { class: "searchsvc-work-q" }, [`This ${what} is no longer in the service.`]),
+                el("div", { class: "searchsvc-work-q" }, [`This ${what} is no longer on the runner.`]),
                 el("div", { class: "searchsvc-flash" }, [mgmtErrText(body)]));
             work.replaceChildren();
             return undefined;
@@ -13468,7 +13585,7 @@ function searchAskPane(view, settings, flash, vpn) {
 
     const confirmClear = () => mcpConfirmDialog(view, {
         title: "Clear conversations",
-        text: "Every conversation kept on the search service is deleted, with its "
+        text: "Every conversation kept on the runner is deleted, with its "
             + "questions and answers. Searches still waiting or running go on, and "
             + "their lines in Activity stay.",
         confirmLabel: "Clear",
@@ -16090,7 +16207,7 @@ function swTarget(verb, arg) {
     if (verb === "rebuild") return "fleet";
     if (verb === "mcp_gateway_start") return "mcp-gateway";
     if (verb === "aldine_on" || verb === "aldine_restart") return "aldine";
-    if (verb === "search_on" || verb === "search_restart") return "search";
+    if (verb === "runner_on" || verb === "runner_restart") return "runner";
     if (verb === "services_backup") return SERVICES_BACKUP_TARGET;
     if (verb === "services_restore") return SERVICES_RESTORE_TARGET;
     return verb;
@@ -16111,7 +16228,7 @@ function swTargetName(target) {
     if (target.startsWith("app:")) return swAppLabels.get(target.slice("app:".length)) || "app download";
     return { editor: "editor", reader: "reader", node: "node", fleet: "image fleet",
              "mcp-gateway": "MCP gateway", aldine: "Aldine",
-             search: "search service",
+             runner: "runner",
              [SERVICES_BACKUP_TARGET]: "backup",
              [SERVICES_RESTORE_TARGET]: "restore" }[target] || target;
 }
@@ -16120,8 +16237,8 @@ function swLabel(entry) {
     if (entry.queued) return "queued…";
     if (entry.verb === "rebuild") return "rebuilding the image fleet…";
     if (entry.verb === "mcp_gateway_start") return "starting…";
-    if (entry.verb === "aldine_on" || entry.verb === "search_on") return "turning on…";
-    if (entry.verb === "aldine_restart" || entry.verb === "search_restart") return "restarting…";
+    if (entry.verb === "aldine_on" || entry.verb === "runner_on") return "turning on…";
+    if (entry.verb === "aldine_restart" || entry.verb === "runner_restart") return "restarting…";
     if (entry.verb === "services_backup") return "backing up…";
     if (entry.verb === "services_restore") return "restoring…";
     return /_refresh$/.test(entry.verb) ? "refreshing…" : "pulling…";
@@ -16151,7 +16268,7 @@ function swSetQueued(target, opId, queued) {
 // An in-flight row also gets one "Show progress" button (never disabled: it
 // only opens the box again), and loses it once the target is no longer in
 // flight; the button is looked up before it is added, so repaints never stack
-// it. The Aldine and Search bars put it with their other buttons; a dist row and the fleet
+// it. The Aldine and Runner bars put it with their other buttons; a dist row and the fleet
 // line, whose action cell has no room for a third button, below or beside the
 // status (style.css).
 function paintSoftwareLabels() {
@@ -16228,7 +16345,7 @@ const SERVICES_RESTORE_LABEL = "Restore services from a backup";
 // there too.
 const SW_PAGE_TARGETS = {
     aldine: (view) => renderAldineInto(view),
-    search: (view) => renderSearchInto(view),
+    runner: (view) => renderRunnerInto(view),
     [SERVICES_BACKUP_TARGET]: (view) => {
         rerenderView(view);
         servicesBackupDialog(hostBody());
@@ -16242,12 +16359,6 @@ const SW_PAGE_TARGETS = {
 // The tab body of such a target, when that tab is on screen (under Services
 // or as the target's own sidebar page).
 function swPageView(target) {
-    // Search's bar is on its Settings tab, under Services or on its own page.
-    if (target === "search") {
-        const onPage = state.hostPage === "search"
-            || (state.hostPage === "services" && servicesActiveTab === "search");
-        return onPage && searchActiveTab === "settings" ? hostBody() : null;
-    }
     const onPage = state.hostPage === target
         || (state.hostPage === "services" && servicesActiveTab === target);
     return onPage ? hostBody() : null;
@@ -16271,8 +16382,8 @@ function softwareTitle(verb, target) {
     if (verb === "mcp_gateway_start") return MCP_GATEWAY_START_TITLE;
     if (verb === "aldine_on") return ALDINE_ON_TITLE;
     if (verb === "aldine_restart") return ALDINE_RESTART_TITLE;
-    if (verb === "search_on") return SEARCH_ON_TITLE;
-    if (verb === "search_restart") return SEARCH_RESTART_TITLE;
+    if (verb === "runner_on") return RUNNER_ON_TITLE;
+    if (verb === "runner_restart") return RUNNER_RESTART_TITLE;
     if (verb === "services_backup") return SERVICES_BACKUP_TITLE;
     if (verb === "services_restore") return SERVICES_RESTORE_TITLE;
     return (/_refresh$/.test(verb) ? "Refreshing " : "Pulling ") + swTargetName(target);
@@ -16293,19 +16404,17 @@ function softwareNoticeText(entry, target, outcome) {
         if (outcome.interrupted) return "Turning Aldine on was interrupted";
         return outcome.ok ? "Aldine is on" : "Aldine could not be turned on";
     }
-    if (entry.verb === "search_on") {
-        if (outcome.interrupted) return "Turning the search service on was interrupted";
-        return outcome.ok ? "The search service is on"
-                          : "The search service could not be turned on";
+    if (entry.verb === "runner_on") {
+        if (outcome.interrupted) return "Turning the runner on was interrupted";
+        return outcome.ok ? "The runner is on" : "The runner could not be turned on";
     }
     if (entry.verb === "aldine_restart") {
         if (outcome.interrupted) return "Restarting Aldine was interrupted";
         return outcome.ok ? "Aldine is restarted" : "Aldine could not be restarted";
     }
-    if (entry.verb === "search_restart") {
-        if (outcome.interrupted) return "Restarting the search service was interrupted";
-        return outcome.ok ? "The search service is restarted"
-                          : "The search service could not be restarted";
+    if (entry.verb === "runner_restart") {
+        if (outcome.interrupted) return "Restarting the runner was interrupted";
+        return outcome.ok ? "The runner is restarted" : "The runner could not be restarted";
     }
     if (entry.verb === "services_backup") {
         if (outcome.interrupted) return "The backup of the services was interrupted";
@@ -18154,7 +18263,7 @@ const BLOCK_WEB_HINT = "Ticked: Claude Code's own web search and page fetch are 
     + "in its sessions and in every subagent, and the web goes through the search service. "
     + "Git, package installs and the shell work as before. pi has no web tools of its "
     + "own, so for pi only the instructions change.";
-const BLOCK_WEB_NO_SEARCH = "The search service is off: turn it on under Services → "
+const BLOCK_WEB_NO_SEARCH = "Search is switched off: switch it on under Services → "
     + "Search to use this.";
 const BLOCK_HANDMADE_LABEL = "Block handmade subagents";
 const BLOCK_HANDMADE_HINT = "Ticked: a subagent that RS did not install and that is not "
@@ -18681,10 +18790,10 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         });
         mcpNeedsAgent.style.display = mcpBoxes.length && !on ? "" : "none";
         blockWebLabel.classList.toggle("disabled", blockWebCb.disabled);
-        blockWebNote.textContent = !mcpRead ? "Checking whether the search service is on…"
+        blockWebNote.textContent = !mcpRead ? "Checking whether search is switched on…"
             : !mcpRead.listed ? "The MCP servers could not be listed (see Extensions & MCPs "
                                 + "below), so this cannot be chosen now: the project gets the "
-                                + "block if the search service is on."
+                                + "block if search is switched on."
             : blockWebCb.disabled ? BLOCK_WEB_NO_SEARCH
             : blockWebCb.checked && on && !mcpBoxes.some((b) => isSearchServer(b) && b.cb.checked)
                 ? "Neither search server is ticked under Extensions & MCPs, so the agent "

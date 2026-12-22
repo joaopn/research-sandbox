@@ -146,7 +146,7 @@ ACCOUNTS_PATH = os.path.join(RUN_DIR, "accounts.json")
 ACCOUNTS_VERSION = 1
 ACCOUNT_STATES = ("ready", "refused", "limit", "sign_in_again")    # accounts.STATES
 ACCOUNT_ID_RE = re.compile(r"\A(?:claude-anthropic-oauth|pi-[A-Za-z0-9._-]+-api)\Z")
-NO_SUCH_ACCOUNT = "the search service was not handed that account"
+NO_SUCH_ACCOUNT = "the runner was not handed that account"
 DELIVERED = ("accounts.json", "settings.json", "claude.env", "vpn.json", "provider-keys.env",
              "pi-keys.json")
 # The agents a search can run on (cli/search.py — MIRROR; /admin/status names
@@ -575,10 +575,10 @@ ASK_BODY_MAX_BYTES = QUESTION_MAX_CHARS * 12 + 1024
 NO_SUCH_CONVERSATION = "no conversation with that id is kept"
 TOO_LONG_TO_INCLUDE = ("this conversation is too long to include; start a new one or "
                        "untick the box")
-CONVERSATIONS_DAMAGED = ("the conversations kept by the search service cannot be read "
+CONVERSATIONS_DAMAGED = ("the conversations kept by the runner cannot be read "
                          "({why}), so none is shown and no question is asked until they "
                          "are cleared; Clear conversations removes the file")
-ASK_LOST = "the search service stopped before this question was answered"
+ASK_LOST = "the runner stopped before this question was answered"
 ASK_NOT_ENDED = "it had not ended when this question was asked"
 # A search's metrics (AgentStream.metrics) when none were seen: an ask that
 # was lost, and what an ask's view saved before they existed reads as.
@@ -593,7 +593,7 @@ NO_METRICS = {"context": None, "compactions": 0, "cost_usd": None}
 # is kept as it is and named). Nothing in it is capped by count.
 KB_NAME = "agent-kb.json"
 KB_VERSION = 1
-KB_DAMAGED = ("the Agent KB kept by the search service cannot be read ({why}), so none of "
+KB_DAMAGED = ("the Agent KB kept by the runner cannot be read ({why}), so none of "
               "it is shown, changed or given to searches, and no suggestion is added to it")
 # What a search finds in its volume: the knowledge file, written by the
 # service into the volume's root (the service's own: the search reads it and
@@ -790,7 +790,7 @@ VPN_OFF = ("the VPN version of the search service is off: the operator turns it 
            "adds a VPN exit on the Search page")
 
 
-PROVIDERS_UNREADABLE = ("the provider API keys the host handed the search service "
+PROVIDERS_UNREADABLE = ("the provider API keys the host handed the runner "
                         "cannot be read; the operator stores them again on the Search "
                         "page (Settings → Provider API keys)")
 
@@ -867,7 +867,7 @@ def account_label(agent: str, provider: str = "") -> str:
 
 def no_account(agent: str, provider: str = "") -> str:
     """Why an agent without its account does not run."""
-    return (f"the search service has no account {account_label(agent, provider)}: the "
+    return (f"the runner has no account {account_label(agent, provider)}: the "
             "operator adds it under Services → Accounts")
 
 
@@ -942,7 +942,7 @@ def pi_key(provider: str) -> tuple[str | None, str | None]:
     except FileNotFoundError:
         key = None
     except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
-        return None, ("the API keys for pi that the host handed the search service cannot "
+        return None, ("the API keys for pi that the host handed the runner cannot "
                       "be read; the operator hands them over again with Replace on any "
                       "account under Services → Accounts")
     if key is None:
@@ -1169,7 +1169,7 @@ def ensure_searxng() -> str | None:
         if state != "absent":
             docker("rm", "-f", SEARXNG_CONTAINER)
         if not image_present(SEARXNG_IMAGE):
-            return "the SearXNG image is not staged in the search service"
+            return "the SearXNG image is not staged on the runner"
         if docker("network", "inspect", SEARXNG_NETWORK).returncode != 0:
             r = docker("network", "create", "--label", f"{SEARXNG_LABEL}=1", SEARXNG_NETWORK)
             if r.returncode != 0:
@@ -1466,7 +1466,7 @@ def ensure_vpn(renew: str | None = None) -> str | None:
             remove_vpn()
             _vpn_error = None
             if os.path.exists(VPN_PATH):
-                _vpn_error = "the VPN exits the search service was handed are not usable"
+                _vpn_error = "the VPN exits the runner was handed are not usable"
             return _vpn_error
         _vpn_error = _ensure_vpn(exits, renew)
         if _vpn_error:
@@ -1496,7 +1496,7 @@ def _ensure_vpn(exits: list, renew: str | None) -> str | None:
     for name in names:
         TUNNELS.setdefault(name, Tunnel(name))
     image_id = _image_id(VPN_IMAGE)
-    problem = None if image_id else "the VPN gateway's image is not staged in the search service"
+    problem = None if image_id else "the VPN gateway's image is not staged on the runner"
     for net, internal in ((VPN_WAN_NETWORK, False), (SEARXNG_VPN_NETWORK, True)):
         problem = problem or _vpn_network(net, internal)
     if problem:
@@ -1588,7 +1588,7 @@ def ensure_searxng_vpn(first: dict, gateway_fresh: bool) -> str | None:
     if state != "absent":
         docker("rm", "-f", SEARXNG_VPN_CONTAINER)
     if not image_present(SEARXNG_IMAGE):
-        return "the SearXNG image is not staged in the search service"
+        return "the SearXNG image is not staged on the runner"
     gw = container_ip(gw_name, SEARXNG_VPN_NETWORK)
     if gw is None:
         return "the first exit's gateway has no address on the VPN's SearXNG's network"
@@ -4231,9 +4231,9 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict],
             cname = sidecar_name(sid, tier, n)
             image = AGENT_IMAGE if tier == PLAIN_TIER else SIDECAR_IMAGES[tier]
             if not image_present(image):
-                unavailable[server] = (f"the {tier} sidecar's image is not staged in the "
-                                       "search service; the operator turns the service on "
-                                       "again")
+                unavailable[server] = (f"the {tier} sidecar's image is not staged on the "
+                                       "runner; the operator restarts it (Restart under "
+                                       "Services → Runner)")
                 continue
             common = ["--name", cname, *labels, "--label", f"{TIER_LABEL}={tier}",
                       *(["--label", f"{LANE_LABEL}={n}", "--label", f"{EXIT_LABEL}={ex}"]
@@ -4574,8 +4574,8 @@ def agent_ready(rec: dict) -> tuple[str | None, str | None]:
     elif not token_present():
         return None, no_account(CLAUDE)
     if not image_present(AGENT_IMAGE):
-        return None, ("the search agent's image is not staged in the search service; the "
-                      "operator turns the service on again")
+        return None, ("the search agent's image is not staged on the runner; the "
+                      "operator restarts it (Restart under Services → Runner)")
     problem = agent_dist_problem(rec["agent"])
     if problem:
         return None, f"{problem}; the operator pulls it under Host → Software"
@@ -4999,8 +4999,8 @@ def sign_in_test(agent_id: str, model: str) -> dict:
         return failed(no_account(CLAUDE))
     if not image_present(AGENT_IMAGE):
         log("sign-in test: the search agent's image is not staged")
-        return failed("the search agent's image is not staged in the search service; "
-                      "turning the service on again stages it")
+        return failed("the search agent's image is not staged on the runner; "
+                      "Restart under Services → Runner stages it")
     problem = agent_dist_problem(agent_id)
     if problem:
         log(f"sign-in test: the {shown} download is missing")

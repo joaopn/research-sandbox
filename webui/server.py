@@ -2042,13 +2042,12 @@ async def broker_offline_handler(request: web.Request) -> web.Response:
     })
 
 
-# --- the search service (Services → Search) ----------------------------------
-# Turn on and Restart are the build-lane verbs `search_on` and `search_restart`
-# (POST /broker/software/build, in _BUILD_VERBS); everything else is an inline
-# relay. Reads are session-gated;
-# writes are origin-checked too, and their fields are HAND-PICKED here — the
-# fourth leg of the request-field ↔ SEARCH_*_WEBUI_FIELDS ↔ app.js payload
-# lockstep.
+# --- the search service: the runner (Services → Runner) and Search -----------
+# The runner's Turn on and Restart are the build-lane verbs `runner_on` and
+# `runner_restart` (POST /broker/software/build, in _BUILD_VERBS); everything
+# else is an inline relay. Reads are session-gated; writes are origin-checked
+# too, and their fields are HAND-PICKED here — the fourth leg of the
+# request-field ↔ SEARCH_*_WEBUI_FIELDS ↔ app.js payload lockstep.
 _SEARCH_SETTINGS_FIELDS = ("name", "account", "model", "effort",
                            "tiers", "contact", "recent", "sidebar", "vpn",
                            "exits_per_site", "file_kinds")
@@ -2090,7 +2089,8 @@ async def _search_body(request: web.Request) -> dict:
 
 
 async def broker_search_status_handler(request: web.Request) -> web.Response:
-    """GET /broker/search — on/off, the container's state, the gateway entry,
+    """GET /broker/search — the runner on/off, its container's state, the gateway
+    entries (`search` listed is Search's switch on),
     the searcher's account and what is wrong with it, each provider with whether
     its API key is stored (never the key), the searches by state."""
     status, body = await _relay(request, "search_status")
@@ -2414,7 +2414,7 @@ _BUILD_VERBS = frozenset({"agent_pull", "editor_pull", "reader_pull", "node_pull
                           "agent_refresh", "editor_refresh", "reader_refresh",
                           "app_pull", "app_refresh",
                           "rebuild", "mcp_gateway_start", "aldine_on",
-                          "aldine_restart", "search_on", "search_restart"})
+                          "aldine_restart", "runner_on", "runner_restart"})
 
 
 async def broker_build_handler(request: web.Request) -> web.Response:
@@ -7295,6 +7295,8 @@ def main() -> None:
                         _search_fields_post("search_vpn_clear", _SEARCH_VPN_CLEAR_FIELDS))
     app.router.add_post("/broker/search/vpn-order",
                         _search_fields_post("search_vpn_order", _SEARCH_VPN_ORDER_FIELDS))
+    app.router.add_post("/broker/runner/off", _search_plain_post("runner_off"))
+    app.router.add_post("/broker/search/on", _search_plain_post("search_on"))
     app.router.add_post("/broker/search/off", _search_plain_post("search_off"))
     app.router.add_post("/broker/search/clear", _search_plain_post("search_clear"))
     app.router.add_get("/broker/search/list", broker_search_list_handler)

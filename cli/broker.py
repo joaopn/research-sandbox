@@ -495,8 +495,9 @@ SERVICES_RESTORING = "a restore of the services is running; try again when that 
 # while a restore puts the services in place, which would undo it or be undone
 # by it. (What uses Gitea is refused by _gitea_held.)
 _RESTORE_GATED_VERBS = frozenset({
-    "aldine_on", "aldine_restart", "aldine_off", "search_on", "search_restart",
-    "search_off", "search_key_set", "search_key_clear", "search_settings_set",
+    "aldine_on", "aldine_restart", "aldine_off", "runner_on", "runner_restart",
+    "runner_off", "search_on", "search_off", "search_key_set", "search_key_clear",
+    "search_settings_set",
     "search_vpn_set", "search_vpn_clear", "search_vpn_order",
     "mcp_gateway_start", "mcp_run_add", "mcp_run_edit", "mcp_run_update",
     "mcp_server_start", "mcp_server_restart", "mcp_server_stop", "mcp_server_add",
@@ -691,37 +692,47 @@ def _verb_aldine_status(_args: dict, _progress=None) -> dict:
     return rscore.aldine_status(rscore._mcp_deadline())
 
 
-# --- the search service (Services → Search) -----------------------------------
-# Turn on builds two images and stages them into the service the first time,
-# so it is a build-lane verb, and so is Restart, which builds them too
-# (BUILD_DISPATCH, target "search"). Everything
-# else is inline and takes ONE deadline (rscore.MCP_INLINE_DEADLINE_S) at its
-# first statement, shared by every docker call; the host-file lock is one
-# non-blocking attempt.
+# --- the search service: the runner (Services → Runner) and Search ------------
+# The runner's Turn on builds two images and stages them into the service the
+# first time, so it is a build-lane verb, and so is Restart, which builds them too
+# (BUILD_DISPATCH, target "runner"). Search's switch (search_on, search_off)
+# changes the MCP gateway's list alone. Everything else is inline and takes ONE
+# deadline (rscore.MCP_INLINE_DEADLINE_S) at its first statement, shared by every
+# docker call; the host-file lock is one non-blocking attempt.
 
-def _verb_search_on(_args: dict, progress=None) -> dict:
+def _verb_runner_on(_args: dict, progress=None) -> dict:
     """Build-lane only: builds the service and agent images, fetches the
     pinned SearXNG, (re)creates the service, stages the images into it, hands
-    it its settings and sign-in, lists `search` on the gateway."""
-    return rscore.search_on(progress=progress)
+    it its settings and sign-in."""
+    return rscore.runner_on(progress=progress)
 
 
-def _verb_search_restart(_args: dict, progress=None) -> dict:
+def _verb_runner_restart(_args: dict, progress=None) -> dict:
     """Build-lane only: builds the service's images, then stops the service
     and brings it back on them; every connection is kept."""
-    return rscore.search_restart(progress=progress)
+    return rscore.runner_restart(progress=progress)
 
 
 def _search_not_turning_on() -> None:
-    if any(op.get("target") == "search" for op in _live_build_ops()):
+    if any(op.get("target") == "runner" for op in _live_build_ops()):
         raise rscore.ValidationError(rscore.SEARCH_TURNING_ON)
 
 
-def _verb_search_off(_args: dict, _progress=None) -> dict:
+def _verb_runner_off(_args: dict, _progress=None) -> dict:
     deadline = rscore._mcp_deadline()
     _search_not_turning_on()
     _not_backing_up()
-    return rscore.search_off(blocking=False, deadline=deadline)
+    return rscore.runner_off(blocking=False, deadline=deadline)
+
+
+def _verb_search_on(_args: dict, _progress=None) -> dict:
+    """Search's switch on: its entries on the gateway's list."""
+    return rscore.search_on(blocking=False, deadline=rscore._mcp_deadline())
+
+
+def _verb_search_off(_args: dict, _progress=None) -> dict:
+    """Search's switch off: its entries off the list; the runner goes on."""
+    return rscore.search_off(blocking=False, deadline=rscore._mcp_deadline())
 
 
 def _verb_search_status(_args: dict, _progress=None) -> dict:
@@ -2425,6 +2436,8 @@ VERBS = {
     "mcp_server_list": _verb_mcp_server_list,
     "aldine_off": _verb_aldine_off,
     "aldine_status": _verb_aldine_status,
+    "runner_off": _verb_runner_off,
+    "search_on": _verb_search_on,
     "search_off": _verb_search_off,
     "search_status": _verb_search_status,
     "search_key_set": _verb_search_key_set,
@@ -2669,8 +2682,8 @@ BUILD_DISPATCH = {
     "mcp_gateway_start": _verb_mcp_gateway_start,
     "aldine_on": _verb_aldine_on,
     "aldine_restart": _verb_aldine_restart,
-    "search_on": _verb_search_on,
-    "search_restart": _verb_search_restart,
+    "runner_on": _verb_runner_on,
+    "runner_restart": _verb_runner_restart,
     "mcp_run_add": _verb_mcp_run_add,
     "mcp_run_edit": _verb_mcp_run_edit,
     "mcp_server_start": _verb_mcp_server_start,
@@ -2748,7 +2761,7 @@ _BUILD_TARGETS = {
     "rebuild": "fleet",
     "mcp_gateway_start": "mcp-gateway",
     "aldine_on": "aldine", "aldine_restart": "aldine",
-    "search_on": "search", "search_restart": "search",
+    "runner_on": "runner", "runner_restart": "runner",
     "services_backup": "services-backup",
     "services_backup_copy": "services-download",
     "services_restore": "services-restore",
@@ -2758,7 +2771,7 @@ _BUILD_TARGETS = {
 _BUILD_TARGET_NAMES = {"editor": "the editor download", "reader": "the reader download",
                        "node": "the node runtime", "fleet": "the image fleet",
                        "mcp-gateway": "the MCP gateway", "aldine": "Aldine",
-                       "search": "the search service",
+                       "runner": "the runner",
                        "services-backup": "a backup of the services",
                        "services-download": "a download of the backup",
                        "services-restore": "a restore of the services"}

@@ -2,7 +2,8 @@
 
 Stdlib only, and it imports nothing from RS (rscore and mcp_servers import it;
 the reverse would be circular). RS runs ONE search service for the whole
-installation, turned on by the operator (Services → Search):
+installation, which the browser shows as the runner (Services → Runner):
+security reviews run in it too. It is made of:
 
   - ``rs-search``, a container of the inner-Docker image projects use
     (rs-sandbox-dind) plus the service program (container/search/). Its inner
@@ -28,7 +29,7 @@ alone (container/search/service.py). The service is offered to agents as the
 MCP gateway server ``search`` and, while the VPN version is on and at least
 one VPN exit is stored, as a second server ``search-vpn`` (the same tools at
 a second path, whose searches reach sites only through the VPN's exits, the
-first one first); each is wired
+first one first), both only while search is switched on; each is wired
 to projects on its own. The gateway passes the caller's project and consumer
 on to these two (CALLER_HEADER) and to no other server.
 
@@ -133,7 +134,8 @@ MCP_SERVER_NAME = "search"
 MCP_URL = f"http://{SERVICE_CONTAINER}:{SERVICE_PORT}{MCP_PATH}"
 MCP_DESCRIPTION = ("RS's search service: hand over a question, collect a "
                    "written answer with its sources and files")
-# The VPN version's entry: listed while the service is on, the VPN version is
+# The VPN version's entry: listed while search is switched on (MCP_SERVER_NAME
+# is on the list), the VPN version is
 # ticked and at least one exit is stored; taken off when any of the three
 # stops holding.
 MCP_VPN_SERVER_NAME = "search-vpn"
@@ -214,7 +216,7 @@ SIDECAR_PIN_KEYS = (
     ("SEARCH_VPN_IPROUTE2_VERSION", _APK_VERSION_RE, "not an Alpine package version"),
     ("SEARCH_VPN_IPTABLES_VERSION", _APK_VERSION_RE, "not an Alpine package version"),
 )
-_PIN_BAD = ("the search service's version setting ({key}) is {what}; under "
+_PIN_BAD = ("the runner's version setting ({key}) is {what}; under "
             "Host → Software, Use repo version on its row puts the value this "
             "installation ships back")
 
@@ -445,13 +447,12 @@ def service_run_argv(*, dind_mode: str, dns: list[str], pins: dict[str, str],
 CONFLICT_TEXT = (
     "the MCP server list already has a server named {name} at another address, "
     "so the search service cannot be added under that name; rename or remove "
-    "that server under Services → MCP and turn the search service on again "
+    "that server under Services → MCP and switch search on again "
     "under Services → Search")
 CONFLICT_VPN_TEXT = (
     "the MCP server list already has a server named {name} at another address, "
     "so the VPN version of the search service cannot be added under that name; "
-    "rename or remove that server under Services → MCP and save the search "
-    "settings again under Services → Search")
+    "rename or remove that server under Services → MCP and try again")
 
 
 def conflict_text(name: str) -> str:
@@ -1070,8 +1071,8 @@ _ENDPOINT_HOST_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A
                                r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 # A line's name as WireGuard spells one (quoted back in a refusal only then).
 _VPN_LINE_NAME_RE = re.compile(r"^[A-Za-z]{1,40}$")
-VPN_IPV6_NOTE = ("the configuration's IPv6 parts ({parts}) are not used: the search "
-                 "service's networks are IPv4 only")
+VPN_IPV6_NOTE = ("the configuration's IPv6 parts ({parts}) are not used: the runner's "
+                 "networks are IPv4 only")
 VPN_NO_DNS = ("the configuration names no IPv4 DNS server; a VPN search resolves names "
               "only through the tunnel, so RS needs one (the DNS line your VPN provider "
               "gives)")
@@ -1133,7 +1134,7 @@ def _vpn_normalize(fields: dict[str, str]) -> dict[str, Any]:
             addresses.append(str(iface))
     if not addresses:
         raise SearchError("the configuration has no IPv4 address for the tunnel; the "
-                          "search service's networks are IPv4 only")
+                          "runner's networks are IPv4 only")
     dns = []
     for d in _vpn_items(fields["DNS"]):
         try:

@@ -93,7 +93,7 @@ TRANSFER_NAME = "services.gpg"
 
 # The services in the order they are copied and restored.
 SERVICES = ("gitea", "aldine", "search", "mcp")
-TITLES = {"gitea": "Gitea", "aldine": "Aldine", "search": "the search service",
+TITLES = {"gitea": "Gitea", "aldine": "Aldine", "search": "the runner",
           "mcp": "the MCP servers"}
 GITEA_FOLDER = "gitea"
 MCP_FOLDER_PREFIX = "mcp/"
@@ -1734,8 +1734,9 @@ def _start_services(services: tuple, staged: _Staged, progress) -> list[str]:
                    lambda: rscore._clear_built_images(rscore._gitea_host_port())),
                   ("reconnecting the projects to Gitea",
                    lambda: rscore._wire_after_gitea_moved(progress))]
-    # Aldine and the search service are entries of the MCP server list, so a
-    # restored list needs both to put theirs back.
+    # Aldine is an entry of the MCP server list, so a restored list needs it to
+    # put its own back. Search's entries stay as the restored list has them:
+    # they are its switch.
     listed = "mcp" in services
     if listed:
         steps.append(("starting the MCP gateway", _gateway_up))
@@ -1750,8 +1751,8 @@ def _start_services(services: tuple, staged: _Staged, progress) -> list[str]:
             elif not entry["run"]["stopped"]:
                 steps.append((f"starting the MCP server {name}",
                               lambda n=name, e=entry: rscore._mcp_run_up(n, e, recreate=True)))
-    if ("search" in services or listed) and search.is_on():
-        steps.append(("starting the search service", lambda: rscore._search_up(quiet)))
+    if "search" in services and search.is_on():
+        steps.append(("starting the runner", lambda: rscore._search_up(quiet)))
     failed = []
     for what, work in steps:
         progress.step("start", what)

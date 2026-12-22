@@ -13135,8 +13135,8 @@ AGENT_LIMITS_KEY = "agent_limits"
 AGENT_LIMIT_FIELDS = ("block_own_web", "block_handmade_subagents")
 AGENT_LIMITS_OTHER_TYPE = ("blocking the agent's own web and handmade subagents applies only to "
                            "dev, researcher, companion and lab projects")
-AGENT_LIMITS_NO_SEARCH = ("the agent's own web can be blocked only while the search service is "
-                          "on; turn it on under Services → Search, then retry")
+AGENT_LIMITS_NO_SEARCH = ("the agent's own web can be blocked only while search is switched on; "
+                          "switch it on under Services → Search, then retry")
 
 
 def _agent_limit_args(kw: dict) -> "dict[str, bool | None]":
@@ -28941,11 +28941,13 @@ def resume_aldine_with_fleet() -> None:
 # ---------------------------------------------------------------------------
 # The search service (rs-search)
 # ---------------------------------------------------------------------------
-# One search service for the whole installation, turned on by the operator
-# (Services → Search or `research search on`), resumed by `research start`
-# only when it was turned on, and offered to agents as the MCP gateway server
-# `search` and, while the VPN version is on with at least one VPN exit
-# stored, `search-vpn`. Names, the container's exact shape and the host files are in
+# One for the whole installation, shown as the runner: security reviews run in
+# it too. The operator turns it on (Services → Runner or `research runner on`)
+# and `research start` resumes it only when it was turned on. Search has a
+# switch of its own (search_on, search_off), which decides only whether agents
+# are offered it: on, the MCP gateway's list holds the server `search` and,
+# while the VPN version is on with at least one VPN exit stored, `search-vpn`.
+# Names, the container's exact shape and the host files are in
 # cli/search.py; the service program is container/search/service.py.
 
 # How long Turn on / start waits for the service to answer after (re)creating
@@ -28960,25 +28962,26 @@ SEARCH_BOOT_WAIT_S = 120
 # Between two readiness checks: each is one `docker exec` (~0.1 s).
 SEARCH_POLL_S = 1
 
-SEARCH_TURNING_ON = ("the search service is being turned on or restarted; try again "
+SEARCH_TURNING_ON = ("the runner is being turned on or restarted; try again "
                      "when that has finished")
-SEARCH_RESTART_OFF = ("the search service is off, so there is nothing to restart; turn "
-                      "it on under Services → Search")
-SEARCH_NOT_RUNNING = ("the search service is not running (turn it on under "
-                      "Services → Search); the change is saved and reaches it "
+SEARCH_RESTART_OFF = ("the runner is off, so there is nothing to restart; turn "
+                      "it on under Services → Runner")
+SEARCH_SWITCH_NO_RUNNER = ("search runs on the runner, which is off: turn the runner on under "
+                           "Services → Runner, then switch search on")
+SEARCH_NOT_RUNNING = ("the runner is not running (turn it on under "
+                      "Services → Runner); the change is saved and reaches it "
                       "when it starts")
 SEARCH_BUSY = "the search settings are being changed, try again"
-SEARCH_NO_PI = ("the running search service is from before searches on pi: restart it "
-                "first (Restart under Services → Search → Settings)")
-SEARCH_NO_STATUS = ("the search service is running but did not answer, so whether it can "
+SEARCH_NO_PI = ("the runner is on a version from before searches on pi: restart it "
+                "first (Restart under Services → Runner)")
+SEARCH_NO_STATUS = ("the runner is running but did not answer, so whether it can "
                     "run searches on pi is not known and nothing was saved; try again, or "
-                    "restart it (Restart under Services → Search → Settings)")
-SEARCH_NO_ACCOUNT_TEST = ("the running search service is from before accounts, so it cannot "
-                          "test one: restart it first (Restart under Services → Search → "
-                          "Settings)")
-SEARCH_NO_ACCOUNTS = ("the running search service is from before the number of runs at once "
-                      "of an account, so nothing was handed to it: restart the search service "
-                      "(Restart under Services → Search → Settings); what is saved on the host "
+                    "restart it (Restart under Services → Runner)")
+SEARCH_NO_ACCOUNT_TEST = ("the runner is on a version from before accounts, so it cannot "
+                          "test one: restart it first (Restart under Services → Runner)")
+SEARCH_NO_ACCOUNTS = ("the runner is on a version from before the number of runs at once "
+                      "of an account, so nothing was handed to it: restart it "
+                      "(Restart under Services → Runner); what is saved on the host "
                       "reaches it then")
 # How long a running service is waited for when it is asked for the accounts'
 # states. It answers in well under a second (service.py ADMIN_CALL_S); the rest
@@ -29037,9 +29040,9 @@ def _search_container(deadline: float | None) -> tuple[str, dict]:
 
 def _search_foreign(kind: str, name: str) -> search.SearchError:
     return search.SearchError(
-        f"a {kind} named {name} exists that RS did not make for the search "
-        "service, so nothing was changed; RS neither uses nor removes it: it has "
-        "to be removed or renamed on the host before the search service can run")
+        f"a {kind} named {name} exists that RS did not make for the "
+        "runner, so nothing was changed; RS neither uses nor removes it: it has "
+        "to be removed or renamed on the host before the runner can run")
 
 
 def _search_network(name: str, deadline: float | None) -> dict | None:
@@ -29069,9 +29072,9 @@ def _search_check_network(name: str, info: dict) -> None:
     others = [m for m in info["members"] if m not in _SEARCH_NET_PEERS[name]]
     if others:
         raise search.SearchError(
-            f"the search service's network {name} also holds {', '.join(others)}, "
+            f"the runner's network {name} also holds {', '.join(others)}, "
             "which RS never connects to it, so nothing was changed; it has to be "
-            "disconnected on the host before the search service can run")
+            "disconnected on the host before the runner can run")
 
 
 def _search_model_ok(model: str, effort: str) -> str | None:
@@ -29163,7 +29166,7 @@ def search_connect_front(deadline: float | None = None) -> list[str]:
                             MCP_GATEWAY_CONTAINER], deadline)
         if c.returncode != 0:
             problems.append(str(_search_failed(
-                "the MCP gateway could not be connected to the search service's network", c)))
+                "the MCP gateway could not be connected to the runner's network", c)))
     except (search.SearchError, ValidationError) as e:
         problems.append(str(e))
     return problems
@@ -29185,6 +29188,16 @@ def _search_list_ready(vpn: bool = False) -> None:
     for name in (search.MCP_SERVER_NAME, *((search.MCP_VPN_SERVER_NAME,) if vpn else ())):
         if search.gateway_entry_conflict(data, name):
             raise search.SearchError(search.conflict_text(name))
+
+
+def _search_switched_on() -> bool:
+    """Whether Search's switch is on: RS's own `search` entry is on the
+    gateway's list (SearchError for a list that cannot be used)."""
+    try:
+        servers = mcp_servers.load()["servers"]
+    except mcp_servers.ServerListError as e:
+        raise search.SearchError(str(e)) from None
+    return search.is_rs_entry(search.MCP_SERVER_NAME, servers.get(search.MCP_SERVER_NAME))
 
 
 def _search_vpn_wanted() -> bool:
@@ -29243,8 +29256,8 @@ def _search_build_images(pins: dict) -> None:
     host command and `research start`."""
     if not _search_image_id(SANDBOX_DIND_IMAGE):
         raise search.SearchError(
-            "the project images are not built on this computer, and the search "
-            "service is built on one of them: Rebuild all on Host → Software, "
+            "the project images are not built on this computer, and the "
+            "runner is built on one of them: Rebuild all on Host → Software, "
             "then try again")
     for dockerfile, image in search.SEARCH_DOCKERFILES:
         print(f"building {image} ...", flush=True)
@@ -29285,14 +29298,14 @@ def _search_networks_up() -> bool:
                     if name == search.EGRESS_NETWORK else search.front_network_create_argv())
             r = _search_docker(argv, None)
             if r.returncode != 0:
-                raise _search_failed(f"the search service's network {name} could not "
+                raise _search_failed(f"the runner's network {name} could not "
                                      "be created", r)
             fresh = True
         else:
             _search_check_network(name, info)
     if not container_running(ROUTER_CONTAINER):
-        raise search.SearchError("RS's egress router is not running, so the search "
-                                 "service was not started; it runs again after a "
+        raise search.SearchError("RS's egress router is not running, so the "
+                                 "runner was not started; it runs again after a "
                                  "start of RS")
     run(["docker", "network", "connect", search.EGRESS_NETWORK, ROUTER_CONTAINER],
         capture_output=True)                     # already connected: harmless refusal
@@ -29306,7 +29319,7 @@ def _search_networks_up() -> bool:
             purge_router_range(search.EGRESS_NETWORK, strict=True)
             apply_firewall_rules(search.EGRESS_NETWORK, "locked", load_config().sandbox_dns)
     except SystemExit:
-        raise search.SearchError("the search service's egress rules could not be set "
+        raise search.SearchError("the runner's egress rules could not be set "
                                  "on RS's router (the operation's log has the "
                                  "router's answer)") from None
     # The exits' tunnels, the service's named destinations, one per exit's
@@ -29337,7 +29350,7 @@ def _search_vpn_router(old: list, new: list, deadline: float | None) -> None:
         r = _search_docker(["docker", "exec", ROUTER_CONTAINER, "/scripts/mcp-allow.sh",
                             info["subnet"], ip, str(port), "udp"], deadline)
         if r.returncode != 0:
-            raise _search_failed("RS's router could not let the search service reach the "
+            raise _search_failed("RS's router could not let the runner reach the "
                                  "VPN server", r)
     for ip, port in dict.fromkeys(search.vpn_destination(e) for e in old):
         if (ip, port) in want:
@@ -29345,7 +29358,7 @@ def _search_vpn_router(old: list, new: list, deadline: float | None) -> None:
         r = _search_docker(["docker", "exec", ROUTER_CONTAINER, "/scripts/mcp-deny.sh",
                             info["subnet"], ip, str(port), "udp"], deadline)
         if r.returncode != 0:
-            raise _search_failed("RS's router could not take away the search service's "
+            raise _search_failed("RS's router could not take away the runner's "
                                  "way to an earlier VPN server", r)
 
 
@@ -29361,7 +29374,7 @@ def _search_conversations_volume_up() -> None:
         return
     r = _search_docker(search.conversations_volume_create_argv(), None)
     if r.returncode != 0:
-        raise _search_failed(f"the search service's volume {search.CONVERSATIONS_VOLUME} "
+        raise _search_failed(f"the runner's volume {search.CONVERSATIONS_VOLUME} "
                              "could not be created", r)
 
 
@@ -29372,7 +29385,7 @@ def _search_inject_route() -> None:
         with contextlib.redirect_stderr(io.StringIO()):
             inject_route(search.SERVICE_CONTAINER, get_router_ip(search.EGRESS_NETWORK))
     except SystemExit:
-        raise search.SearchError("the search service's route out through RS's router "
+        raise search.SearchError("the runner's route out through RS's router "
                                  "could not be set") from None
 
 
@@ -29424,11 +29437,11 @@ def _search_wait_answering() -> None:
             return
         state, _labels = _search_container(None)
         if state != "running":
-            raise search.SearchError("the search service stopped while starting (its "
+            raise search.SearchError("the runner stopped while starting (its "
                                      "inner Docker did not come up); turning it on "
                                      "again retries")
         if time.monotonic() >= end:
-            raise search.SearchError(f"the search service did not answer within "
+            raise search.SearchError(f"the runner did not answer within "
                                      f"{SEARCH_BOOT_WAIT_S} seconds of starting")
         time.sleep(SEARCH_POLL_S)
 
@@ -29456,7 +29469,7 @@ def _search_stage(pins: dict) -> None:
         repo = inner_ref.rsplit(":", 1)[0]
         staged = f"{repo}:{_SEARCH_STAGED_PREFIX}{content[len('sha256:'):]}"
         if _search_inner(["image", "inspect", staged], None).returncode != 0:
-            print(f"staging {host_ref} into the search service ...", flush=True)
+            print(f"staging {host_ref} on the runner ...", flush=True)
             try:
                 save = subprocess.Popen(["docker", "save", host_ref],
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -29468,8 +29481,8 @@ def _search_stage(pins: dict) -> None:
             except OSError:
                 raise search.SearchError(_MCP_HOST_DOWN) from None
             if saved != 0 or load.returncode != 0:
-                raise search.SearchError(f"the image {host_ref} could not be staged into "
-                                         "the search service")
+                raise search.SearchError(f"the image {host_ref} could not be staged on "
+                                         "the runner")
             # The load names the image as the host did (a digest reference
             # loads untagged): tag it by what was loaded.
             loaded = re.findall(r"Loaded image(?: ID)?: (\S+)", load.stdout.decode(
@@ -29478,11 +29491,11 @@ def _search_stage(pins: dict) -> None:
             r = _search_inner(["tag", source, staged], None)
             if r.returncode != 0:
                 raise _search_failed(f"the staged image {host_ref} could not be named "
-                                     "in the search service", r)
+                                     "on the runner", r)
         r = _search_inner(["tag", staged, inner_ref], None)
         if r.returncode != 0:
-            raise _search_failed(f"the staged image {host_ref} could not be named in "
-                                 "the search service", r)
+            raise _search_failed(f"the staged image {host_ref} could not be named on "
+                                 "the runner", r)
         old = _search_inner(["image", "ls", repo, "--format", "{{.Repository}}:{{.Tag}}"], None)
         for ref in (old.stdout or "").split():
             if ref.startswith(f"{repo}:{_SEARCH_STAGED_PREFIX}") and ref != staged:
@@ -29543,7 +29556,7 @@ def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
                 and _SEARCH_UNKNOWN_FILE in r.stderr):
             raise search.SearchError(SEARCH_NO_ACCOUNTS)
         if r.returncode != 0:
-            raise search.SearchError("the search service could not be handed its "
+            raise search.SearchError("the runner could not be handed its "
                                      f"{_SEARCH_DELIVERED_WHAT[args[1]]}")
 
 
@@ -29559,41 +29572,39 @@ def _search_ensure_searxng() -> None:
     """Have the running service start its SearXNG, or refuse."""
     ensured = _search_admin("ensure", None)
     if ensured is None or ensured.get("searxng") != "running":
-        raise search.SearchError("SearXNG did not start in the search service"
+        raise search.SearchError("SearXNG did not start on the runner"
                                  + (f" ({ensured.get('searxng')})" if ensured else ""))
 
 
 def _search_up(progress, *, restart: bool = False) -> None:
     """Make the service run this installation's code and pins, answering,
-    staged, handed its settings and token, listed on the gateway. Idempotent.
+    staged, handed its settings and token. Idempotent. The gateway's list is
+    left as it is: Search's switch decides what is on it.
     Unbounded (the build lane, the host command, `research start`). Every
     refusal is a SearchError. `restart`: the running service is stopped once
-    its images are built (it answers until then), and the gateway's list is
-    left as it is."""
+    its images are built (it answers until then)."""
     pins = _search_pins()
     agent = _search_harness(_search_settings())     # a damaged settings file refuses first
     _search_accounts()                  # so does a damaged account
     search.read_provider_keys()         # and a damaged provider keys file
     search.read_exits_file()            # and a damaged exits file
-    vpn_wanted = _search_vpn_wanted()
     if not dist_present(agent):
         raise search.SearchError(f"the {'pi' if agent == 'pi' else 'Claude'} download is not "
                                  "on this computer; pull it under Host → Software, then "
                                  "try again")
-    _search_list_ready(vpn=vpn_wanted)
     try:
         search.set_on(True)
     except OSError as e:
-        raise search.SearchError("cannot record on the host that the search service "
+        raise search.SearchError("cannot record on the host that the runner "
                                  f"is on ({e.strerror or 'write failed'})") from None
 
-    progress.step("build", "building the search service's images")
+    progress.step("build", "building the runner's images")
     _search_build_images(pins)
     progress.step("pull", "fetching SearXNG")
     _search_pull_searxng(pins)
 
-    progress.step("start", "restarting the search service" if restart
-                  else "starting the search service")
+    progress.step("start", "restarting the runner" if restart
+                  else "starting the runner")
     fresh_network = _search_networks_up()
     _search_conversations_volume_up()
     want_id = _search_image_content(search.SERVICE_IMAGE)
@@ -29603,7 +29614,7 @@ def _search_up(progress, *, restart: bool = False) -> None:
     if state == "running":
         _search_keep_states(None)       # they go with a container that is replaced
     if restart and state == "running":
-        print(f"stopping {search.SERVICE_CONTAINER} (its searches end)", flush=True)
+        print(f"stopping {search.SERVICE_CONTAINER} (its searches and reviews end)", flush=True)
         r = _search_docker(["docker", "stop", search.SERVICE_CONTAINER], None)
         if r.returncode != 0:
             raise _search_failed(f"{search.SERVICE_CONTAINER} could not be stopped", r)
@@ -29611,7 +29622,7 @@ def _search_up(progress, *, restart: bool = False) -> None:
     if state != "absent" and (fresh_network or labels.get(search.IMAGE_LABEL) != want_id
                               or labels.get(search.SEARXNG_LABEL) != pins["searxng_version"]):
         print(f"replacing {search.SERVICE_CONTAINER} (it runs an earlier version of the "
-              "search service; its searches end)", flush=True)
+              "runner; its searches and reviews end)", flush=True)
         r = _search_docker(["docker", "rm", "-f", search.SERVICE_CONTAINER], None)
         if r.returncode != 0:
             raise _search_failed(f"{search.SERVICE_CONTAINER} could not be removed", r)
@@ -29631,7 +29642,7 @@ def _search_up(progress, *, restart: bool = False) -> None:
         _search_inject_route()          # idempotent: `replace`
     _search_wait_answering()
 
-    progress.step("stage", "staging the search images into the service")
+    progress.step("stage", "staging the images on the runner")
     _search_stage(pins)
     _search_deliver(None)
     _search_ensure_searxng()
@@ -29639,27 +29650,12 @@ def _search_up(progress, *, restart: bool = False) -> None:
     problems = search_connect_front(None)
     if problems:
         raise search.SearchError("; ".join(problems))
-    if restart:
-        return                  # the list entries and every connection stay as they are
-    progress.step("mcp", "listing the search service on the MCP gateway")
-
-    def change(data: dict) -> None:
-        try:
-            search.apply_gateway_entry(data)
-        except search.SearchError as e:
-            raise mcp_servers.ServerListError(str(e)) from None
-    try:
-        _mcp_change(change, blocking=True, deadline=None)
-    except ValidationError as e:
-        raise search.SearchError(str(e)) from None
-    # The VPN version's entry, by the settings and the VPN file as they are
-    # now (a change since the check above is the next save's to apply).
-    _search_vpn_entry(_search_vpn_wanted(), blocking=True, deadline=None)
 
 
-def search_on(progress=None) -> dict:
-    """Turn the search service on (a build-lane verb: builds and the first
-    staging take minutes). Every refusal is a die(): the build lane shows its
+def runner_on(progress=None) -> dict:
+    """Turn the runner on (a build-lane verb: builds and the first
+    staging take minutes). Search is switched on apart (search_on). Every
+    refusal is a die(): the build lane shows its
     line, where a ValidationError would end as a bare "invalid request"."""
     progress = progress or _NULL_PROGRESS
     try:
@@ -29667,15 +29663,14 @@ def search_on(progress=None) -> dict:
         _search_up(progress)
     except (search.SearchError, ValidationError) as e:
         die(str(e))
-    print(f"the search service is on ({search.SERVICE_CONTAINER} is running and "
-          f"answering; agents reach it as the MCP server {search.MCP_SERVER_NAME})")
-    return {"search": "on"}
+    print(f"the runner is on ({search.SERVICE_CONTAINER} is running and answering)")
+    return {"runner": "on"}
 
 
-def search_restart(progress=None) -> dict:
-    """Build the search service's images, then stop it and bring it back on
-    them, its list entries and every connection kept (a build-lane verb).
-    Refused while the service is off. Refusals are die(), as in search_on."""
+def runner_restart(progress=None) -> dict:
+    """Build the runner's images, then stop it and bring it back on
+    them, the gateway's list and every connection kept (a build-lane verb).
+    Refused while the runner is off. Refusals are die(), as in runner_on."""
     progress = progress or _NULL_PROGRESS
     try:
         _clear_cut_off_restore(progress)
@@ -29687,9 +29682,8 @@ def search_restart(progress=None) -> dict:
         _search_up(progress, restart=True)
     except search.SearchError as e:
         die(str(e))
-    print("the search service is restarted and answering; every connection to it "
-          "was kept")
-    return {"search": "on"}
+    print("the runner is restarted and answering; every connection to it was kept")
+    return {"runner": "on"}
 
 
 def _search_drop_network(name: str, deadline: float | None) -> None:
@@ -29718,25 +29712,31 @@ def _search_drop_network(name: str, deadline: float | None) -> None:
         _search_docker(["docker", "network", "disconnect", "-f", name, peer], deadline)
     r = _search_docker(["docker", "network", "rm", name], deadline)
     if r.returncode != 0:
-        raise _search_failed(f"the search service's network {name} could not be removed", r)
+        raise _search_failed(f"the runner's network {name} could not be removed", r)
 
 
-def search_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
-    """Turn the search service off: its gateway entries, `search-vpn` and
-    `search` (each only when it is RS's — which also unwires it everywhere),
-    the container (every running search ends with it) and both networks go; the inner Docker's volume (the staged
-    images), the conversations' volume and the settings stay, so
-    turning it on again finds them. Bounded by `deadline` on the broker; idempotent, so a refusal
-    half-way is finished by running it again."""
+def _search_unlist(*, blocking: bool, deadline: float | None) -> None:
+    """Take RS's `search-vpn` and `search` off the gateway's list (each only
+    when it is RS's), which also unwires them everywhere."""
+    for name, url in ((search.MCP_VPN_SERVER_NAME, search.MCP_VPN_URL),
+                      (search.MCP_SERVER_NAME, search.MCP_URL)):
+        mcp_server_remove(McpServerNameRequest(name=name), blocking=blocking,
+                          deadline=deadline, if_url=url)
+
+
+def runner_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
+    """Turn the runner off: search is switched off (_search_unlist), the
+    container (every search and review ends with it) and both networks go; the
+    inner Docker's volume (the staged images), the conversations' volume and the
+    settings stay, so turning it on again finds them. Bounded by `deadline` on
+    the broker; idempotent, so a refusal half-way is finished by running it
+    again."""
     try:
-        for name, url in ((search.MCP_VPN_SERVER_NAME, search.MCP_VPN_URL),
-                          (search.MCP_SERVER_NAME, search.MCP_URL)):
-            mcp_server_remove(McpServerNameRequest(name=name), blocking=blocking,
-                              deadline=deadline, if_url=url)
+        _search_unlist(blocking=blocking, deadline=deadline)
         try:
             search.set_on(False)
         except OSError as e:
-            raise search.SearchError("cannot record on the host that the search service "
+            raise search.SearchError("cannot record on the host that the runner "
                                      f"is off ({e.strerror or 'write failed'})") from None
         state, labels = _search_container(deadline)
         if state != "absent":
@@ -29751,14 +29751,45 @@ def search_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
             _search_drop_network(name, deadline)
     except search.SearchError as e:
         raise ValidationError(str(e)) from None
+    return {"runner": "off"}
+
+
+def search_on(*, blocking: bool = True, deadline: float | None = None) -> dict:
+    """Search's switch on: `search`, and `search-vpn` when the VPN version is
+    due, are put on the gateway's list, so projects and boxes can be wired to
+    them. Refused while the runner is off."""
+    _clear_cut_off_restore(deadline=deadline)
+    try:
+        if not search.is_on():
+            raise search.SearchError(SEARCH_SWITCH_NO_RUNNER)
+        vpn = _search_vpn_wanted()
+        _search_list_ready(vpn=vpn)
+
+        def change(data: dict) -> None:
+            try:
+                search.apply_gateway_entry(data)
+            except search.SearchError as e:
+                raise mcp_servers.ServerListError(str(e)) from None
+        _mcp_change(change, blocking=blocking, deadline=deadline)
+        _search_vpn_entry(vpn, blocking=blocking, deadline=deadline)
+    except search.SearchError as e:
+        raise ValidationError(str(e)) from None
+    return {"search": "on"}
+
+
+def search_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
+    """Search's switch off: both entries leave the gateway's list, which unwires
+    every project and box. The runner and what waits or runs on it go on."""
+    _search_unlist(blocking=blocking, deadline=deadline)
     return {"search": "off"}
 
 
 def search_status(deadline: float | None = None) -> dict:
-    """What the Search page shows: on or off, the container's state and
-    whether it runs this installation's version, the gateway entries (`search`
-    as mcp_entry, `search-vpn` as vpn_entry), each provider with whether its
-    API key is stored (never the key: search.providers_public), the settings,
+    """What the Runner and Search pages show: whether the runner is on (`on`),
+    the container's state and whether it runs this installation's version, the
+    gateway entries (`search` as mcp_entry: "listed" is Search's switch on;
+    `search-vpn` as vpn_entry), each provider with whether its API key is
+    stored (never the key: search.providers_public), the settings,
     the searcher's `account` ({"id", "label", "problem"}: why it cannot be
     used, "" when it can; None with damaged settings), the staged images, the
     searches by state. Cheap and bounded: ONE deadline, taken first, shared by
@@ -29847,13 +29878,13 @@ def resume_search_with_fleet() -> None:
     this installation's code and pins (re-created when they changed; the
     staged images are kept), or WARN and carry on — nothing else in the fleet
     depends on it. Never creates it when it was never turned on."""
-    if not _cut_off_restore_cleared("the search service") or not search.is_on():
+    if not _cut_off_restore_cleared("the runner") or not search.is_on():
         return
     try:
         _search_up(_NULL_PROGRESS)
         print(f"{search.SERVICE_CONTAINER} is running")
     except search.SearchError as e:
-        print(f"warning: the search service could not be resumed: {e}", file=sys.stderr)
+        print(f"warning: the runner could not be resumed: {e}", file=sys.stderr)
 
 
 def _search_runs_pi(admin: dict) -> bool:
@@ -30040,7 +30071,7 @@ def search_settings_set(req: SearchSettingsRequest, *, blocking: bool = True,
                         deadline: float | None = None) -> dict:
     """Save the whole searcher (replacing a damaged file too: the page sends
     every field) and hand it to a running service. The VPN version follows
-    the tick: ticked with an exit stored (and the service on), `search-vpn`
+    the tick: ticked with an exit stored (and search switched on), `search-vpn`
     is listed and the service runs the exits' gateways; unticked, both go.
     Ticking it with no exit stored is saved as it is (the page then asks for
     one). pi is refused, before anything is saved, while the running service
@@ -30060,7 +30091,8 @@ def search_settings_set(req: SearchSettingsRequest, *, blocking: bool = True,
                 was_vpn = _search_settings()["vpn"]
             except search.SearchError:
                 was_vpn = None              # a damaged record is replaced
-            want = search.is_on() and req.vpn and bool(search.read_exits_file())
+            want = (search.is_on() and req.vpn and bool(search.read_exits_file())
+                    and _search_switched_on())
             if want:
                 _search_list_ready(vpn=True)        # another `search-vpn` refuses the save
             try:
@@ -30086,12 +30118,12 @@ def search_clear(deadline: float | None = None) -> dict:
     try:
         state, labels = _search_container(deadline)
         if state != "running" or labels.get(search.OWNER_LABEL) != search.OWNER_VALUE:
-            raise search.SearchError("the search service is not running; nothing to clear")
+            raise search.SearchError("the runner is not running; nothing to clear")
         out = _search_admin("clear", deadline)
     except search.SearchError as e:
         raise ValidationError(str(e)) from None
     if out is None or not isinstance(out.get("cleared"), int):
-        raise ValidationError("the search service did not answer")
+        raise ValidationError(SEARCH_NO_ANSWER)
     problems = out.get("problems") if isinstance(out.get("problems"), list) else []
     return {"cleared": out["cleared"], "problems": [str(p)[:300] for p in problems]}
 
@@ -30116,7 +30148,7 @@ SEARCH_EXITS_ORDER_BAD = ("the new order must name every stored exit exactly onc
                           "exits are: {names})")
 # A stored exit the running service's answer does not name (it was handed
 # the exits a moment before or after this read).
-SEARCH_EXIT_NOT_RUN = "the search service does not run this exit's gateway"
+SEARCH_EXIT_NOT_RUN = "the runner does not run this exit's gateway"
 # The tunnel's states as the service reports them (service.py — MIRROR);
 # "checking": no check of it has finished since its configuration was applied.
 _SEARCH_TUNNEL_STATES = ("up", "down", "off", "checking")
@@ -30198,7 +30230,7 @@ def _search_vpn_resolve(record: dict) -> dict:
            for n in PRIVATE_RESOLVER_RANGES):
         raise search.SearchError(f"the VPN server's address {ip} is a private, link-local, "
                                  "loopback or Tailscale (shared, 100.64.0.0/10) address, "
-                                 "which the search service never reaches; RS uses VPN "
+                                 "which searches never reach; RS uses VPN "
                                  "servers on the internet")
     return dict(record, endpoint_ip=ip)
 
@@ -30306,12 +30338,13 @@ def search_vpn_set(req: SearchVpnRequest, *, blocking: bool = True,
     by this exit alone). The router's destinations follow, a running service
     is handed the exits (it brings their gateways in line while the VPN
     version is ticked), `search-vpn` is listed when the VPN version is ticked
-    and the service is on, and the exits are answered as search_vpn does."""
+    and search is switched on, and the exits are answered as search_vpn does."""
     deadline = _mcp_deadline() if deadline is None and not blocking else deadline
     try:
         record = dict(_search_vpn_resolve(req.record), name=req.name)
         with _search_lock(blocking):
-            want = search.is_on() and _search_settings()["vpn"]
+            want = (search.is_on() and _search_settings()["vpn"]
+                    and _search_switched_on())
             if want:
                 _search_list_ready(vpn=True)        # another `search-vpn` refuses the store
             try:
@@ -30363,7 +30396,8 @@ def search_vpn_clear(req: SearchVpnNameRequest, *, blocking: bool = True,
         reply = _search_exits_reply(new, deadline, apply=True)
         if search.is_on():
             # Another exit stored meanwhile keeps `search-vpn` listed.
-            _search_vpn_entry(_search_vpn_wanted(), blocking=blocking, deadline=deadline)
+            _search_vpn_entry(_search_vpn_wanted() and _search_switched_on(),
+                              blocking=blocking, deadline=deadline)
     except search.SearchError as e:
         raise ValidationError(str(e)) from None
     return reply
@@ -30427,12 +30461,12 @@ _SEARCH_ACTIVE_STATES = ("queued", "starting", "running")
 _SEARCH_STATES = _SEARCH_ACTIVE_STATES + ("done", "failed")
 _SEARCH_ENDED_STATES = ("done", "failed")    # service.py ENDED
 
-SEARCH_OFF = "the search service is not running (turn it on under Services → Search)"
-SEARCH_NO_ANSWER = "the search service did not answer"
-SEARCH_BAD_ANSWER = ("the search service answered with something RS cannot read, "
+SEARCH_OFF = "the runner is not running (turn it on under Services → Runner)"
+SEARCH_NO_ANSWER = "the runner did not answer"
+SEARCH_BAD_ANSWER = ("the runner answered with something RS cannot read, "
                      "so nothing of it is shown")
 SEARCH_NOT_ACTIVE = "nothing with that id is waiting or running"
-SEARCH_NOT_IN_SERVICE = "nothing with that id is in the search service"
+SEARCH_NOT_IN_SERVICE = "nothing with that id is on the runner"
 SEARCH_NO_REPORT = "no report is kept for that search"
 
 
@@ -38811,12 +38845,11 @@ _REVIEW_OUTPUT_TAIL_CHARS = 2000
 # injection is moot.
 _VERDICT_RISK_MAX_CHARS = 48
 
-REVIEW_SERVICE_OFF = ("reviews run in the search service, which is off: turn the search "
-                      "service on under Services → Search")
-SEARCH_NO_REVIEWS = ("the running search service is from before it ran security reviews: "
-                     "restart the search service (Restart under Services → Search → "
-                     "Settings), then review again")
-REVIEW_FORGOTTEN = ("the search service no longer knows the review (it was restarted, or its "
+REVIEW_SERVICE_OFF = ("reviews run on the runner, which is off: turn the runner on under "
+                      "Services → Runner")
+SEARCH_NO_REVIEWS = ("the runner is on a version from before it ran security reviews: "
+                     "restart it (Restart under Services → Runner), then review again")
+REVIEW_FORGOTTEN = ("the runner no longer knows the review (it was restarted, or its "
                     "answer was lost)")
 # The step of a review's view log while it waits its turn (webui/static/app.js
 # DEV_REVIEW_WAIT_STEP — MIRROR).
