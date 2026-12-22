@@ -3539,9 +3539,10 @@ def run_dev_box(op_id: str, verb: str) -> None:
 # ---------------------------------------------------------------------------
 # Lifecycle lane (project start / stop / update)
 #
-# A start or an update recreates the project's supervisor — tens of seconds to
-# minutes — and inline on the serial accept thread it froze every other verb
-# (Management, login, attach) for that long. So the three live in their OWN
+# An update gives the project a new container and re-runs what is in it — tens of
+# seconds to minutes — and a start brings each running box back; inline on the
+# serial accept thread they froze every other verb (Management, login, attach)
+# for that long. So the three live in their OWN
 # child-only table, absent from VERBS, reached only through dispatch's
 # lifecycle branch: gate → validate → same-project refusal → spawn a DETACHED
 # child (`broker __run-lifecycle`) → the parent writes the per-op lock → reply

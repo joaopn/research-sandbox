@@ -35,11 +35,11 @@ if ! grep -q 'umask 002' ~/.bashrc 2>/dev/null; then
 fi
 echo sandbox-dind > ~/.rs-role
 
-# --- Restore Claude creds stashed by a recreate (project update/start) ---
+# --- Restore Claude creds stashed by a recreate (project update) ---
 # The sandbox-dind supervisor now RUNS an agent (STAGE_SANDBOX_DIND_AGENT), so its
-# creds must survive the sysbox recreate dance the same way the research
-# supervisor's do: _recreate_supervisor mv's ~/.claude into the workspace before
-# rm'ing the old container; restore it here (before dockerd / the host's post-start
+# creds must survive an Update's new container the same way the research
+# supervisor's do: _recreate_supervisor copies ~/.claude into the workspace before
+# it makes the new container; restore it here (before dockerd / the host's post-start
 # _stage_agent_dist, so a restored settings.json wins the dist's no-clobber install).
 # First create boots un-authed (the PI runs `claude` + /login in the tab); this only
 # fires on a recreate that had creds.
@@ -74,9 +74,9 @@ fi
 
 # --- Git auth restore: the GitHub SSH key + the git commit identity ---
 #     Same recreate-survival mechanism as the Claude creds above:
-#     _stash_git_auth_for_rebuild mv's these into the workspace before the old
-#     container is rm'd, and staging them is create-time only — so without this
-#     restore a `project stop`/`start` would silently disarm the box's git auth.
+#     _stash_git_auth_for_rebuild copies these into the workspace before the new
+#     container is made, and staging them is create-time only — so without this
+#     restore an Update would silently disarm the box's git auth.
 #
 #     Modes are re-asserted because a bind-mount round-trip can drift them and
 #     ssh refuses BOTH a group/other-readable key AND a group/other-writable
@@ -192,9 +192,8 @@ if [[ "${DOCKER_DIND:-}" == "true" ]] && command -v dockerd >/dev/null 2>&1; the
     fi
 
     # Inner-bridge guard (always on): boxes must not reach the project
-    # container, the host at the bridge gateway, the registry or any other
-    # on-bridge neighbour; they keep the internet, gitea's HTTP port and the
-    # shared MCP gateway. Mirrors entrypoint.supervisor.sh.
+    # container, the registry or any other neighbour on the project's network;
+    # they keep the internet, gitea's HTTP port and the shared MCP gateway. Mirrors entrypoint.supervisor.sh.
     /usr/local/lib/rs/rs-inner-guard || \
         echo "WARNING: inner guard failed to apply" >&2
 fi
@@ -203,6 +202,9 @@ fi
 if [[ -n "${SSH_PASSWORD:-}" ]]; then
     echo "research:${SSH_PASSWORD}" | sudo chpasswd
 fi
+# /run is new at every boot and hides the image's /run/sshd, without which sshd
+# refuses to start.
+sudo mkdir -p /run/sshd
 sudo /usr/sbin/sshd
 
 # --- code-server editor (dist) — STAGE_EDITOR_DIST. The bake is gone (slice 2);

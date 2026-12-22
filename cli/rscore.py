@@ -680,7 +680,7 @@ _BOX_HISTORY_REASONS = {
 
 # The box tool's parser answers an option or command it does not know with exit
 # status 2 and its usage text — which names commands, so it must never reach the
-# browser. A project not restarted since read-only folders shipped still runs the
+# browser. A project not updated since read-only folders shipped still runs the
 # older tool; this is the fixed text shown instead.
 _OLD_BOX_TOOL_MSG = ("this project's box tool predates read-only folders — "
                      "restart the project, then retry")
@@ -744,7 +744,7 @@ _OLD_BOX_TOOL_ACCOUNT_LINKS_MSG = ("this project's box tool predates the switch 
 _OLD_BOX_TOOL_STATUS_BAR_MSG = ("this project's box tool predates RS's status bar — "
                                 "restart the project, then retry")
 # The browser image, not the tool: a project's box images move to the host's
-# current ones at its next start (_bring_box_images_at_start), so a restart helps.
+# current ones at its Update (_bring_box_images_at_start).
 _TRUSTED_BROWSER_TOO_OLD_MSG = ("this project's browser box image predates trusted "
                                 "browsers — restart the project, then retry")
 # MIRROR of rs_sandbox.BROWSER_TRUST_LABEL (the box tool is staged standalone).
@@ -4224,7 +4224,7 @@ def _prepare_mounts(paths: Sequence[str]) -> tuple[dict[str, Path], list[str]]:
 
 
 # The ⚙ Sharing box records a project's folders here, applied the next time the
-# project's container is re-created (a dind start or update, a docker start
+# project's container is re-created (a dind update, a docker start
 # while a change is waiting, a docker editor toggle) — never immediately
 # (maintainer, 2026-11-05: "1b (warn that it applies on restart)"). Beside the
 # workspace, never inside it: the project's agent can write its workspace, and
@@ -5899,6 +5899,15 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if container_exists(container_name):
         die(f"project {project!r} already exists (container {container_name}). "
             f"Use destroy first.")
+    # What an earlier project of this name left of its inner Docker or of an
+    # Update that did not finish is never taken over.
+    for what, name, there in (
+            ("volume", docker_volume_name_for(project), volume_exists),
+            ("container", previous_container_name_for(project), container_exists)):
+        if there(name):
+            die(f"project {project!r} cannot be created: the {what} {name} of an "
+                f"earlier project of that name is still there. Destroy that "
+                f"project first, then create it again.")
     # The MCP servers asked for: refused here, before the first side effect.
     _gate_project_mcps(req.mcp_servers)
     # A reader left of an earlier project of this name (its destroy could not
@@ -6090,7 +6099,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     ssh_port = allocate_ssh_port(cfg, req.ssh_port, project=project)
     ssh_pass = gen_password()
 
-    # 1. Workspace dir (host bind-mount) + optional privileged-DIND volume.
+    # 1. Workspace dir (host bind-mount) + the inner Docker's volume.
     workspace_path.mkdir(parents=True, exist_ok=True)
     os.chmod(workspace_path, 0o2770)
     _refuse_leftover_settings(project, workspace_path, unopenable_ok=False)
@@ -6101,7 +6110,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # The mounted folders' mountpoints, made by the operator now so docker does
     # not create them (and mnt/) root-owned inside the workspace bind.
     _make_mount_points(workspace_path, mount_basenames)
-    if dind_mode == "privileged" and not volume_exists(docker_volume_name_for(project)):
+    if not is_docker:
         run_check(["docker", "volume", "create", docker_volume_name_for(project)])
 
     # 1c. Project-flavor + substrate + workflow marker on the volume (survives a
@@ -6625,7 +6634,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                                            dev_user, effective_dev_branch,
                                            progress)
         else:
-            stage_worker_image(container_name, ANALYSIS_IMAGE)
+            stage_worker_image(container_name, ANALYSIS_IMAGE, match_host=True)
             # Stage the agent dist into the supervisor (its own ~/.local + the
             # /opt/agent-dist the worker/role-MCP/PI fleet RO-mounts). No bake
             # anywhere now (STAGE_AGENT_DIST slice 2). ORDER IS LOAD-BEARING: this
@@ -6670,7 +6679,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         #     its image is staged. Other dind types have no proxy; their boot
         #     makes the rs-inner network the boxes join.
         if project_type == PROJECT_TYPE_RESEARCH:
-            stage_worker_image(container_name, MCP_PROXY_IMAGE)
+            stage_worker_image(container_name, MCP_PROXY_IMAGE, match_host=True)
             _run_rs_helper(container_name, "mcp-reload", on_old="skip")
 
         # 6d. worker sugar (--enable <worker>). FAIL-EXPLICIT: a worker that
@@ -6877,6 +6886,9 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
         run(["docker", "rm", "-f", container], capture_output=True)
     else:
         progress.step("note", "its container was already gone")
+    # The container an Update that did not finish kept: it holds the volume.
+    run(["docker", "rm", "-f", previous_container_name_for(project)],
+        capture_output=True)
     # Its SSH relay with it (the port is free again).
     remove_ssh_relay(project)
     progress.step("cleanup", "removing workspace, volume and network")
@@ -7109,20 +7121,22 @@ def _own_folder_leftovers(folder: Path) -> list[str]:
 
 def start(req: StartStopRequest, cfg: "Config" | None = None,
           progress=None) -> list[ActionResult]:  # type: ignore[name-defined]
-    """Start a stopped project (or all). On sysbox a plain `docker start` after
-    `docker stop` fails, so dind-sysbox projects route through
-    _recreate_supervisor: fresh container ID + bindings, workspace/creds/network
-    preserved. A docker-substrate project is a plain runc container with no
-    sysbox bindings — it uses _start_docker_substrate (docker start + route
-    re-inject). Fail-explicit: a recreate/start that dies aborts (no swallow)."""
+    """Start a stopped project (or all): the same container runs again, with
+    everything in it kept. A Docker-in-Docker project takes _start_dind_plain, a
+    plain Docker one _start_docker_substrate (or its re-creation, when one is
+    owed). A Docker-in-Docker project whose container an older RS made, and one
+    whose last Update did not finish, are refused before anything of them is
+    touched, and the refusals are raised once, after every other project
+    started. Fail-explicit: a start that dies aborts (no swallow)."""
     if cfg is None:
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
     if not container_running(ROUTER_CONTAINER):
         die(f"{ROUTER_CONTAINER} is not running. Run `research start` first.")
     progress.step("validate", "checking project")
-    # Every start (re)applies the host task cap; a damaged settings file
-    # refuses here, before the port-list sweep below touches anything.
+    # A plain Docker project's start applies the host task cap; a damaged
+    # settings file refuses here, before the port-list sweep below touches
+    # anything.
     project_pids_limit()
     # The app versions (APP_PINS): the host downloads' versions, read once for
     # the whole start. Never a refusal: a project whose app has no download
@@ -7131,6 +7145,10 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     app_pins = read_app_pins()
     if req.all:
         containers = get_supervisor_containers()
+        # A project whose Update was cut off can have no container of its name.
+        have = {c["project"] for c in containers}
+        containers += [{"name": container_name_for(p), "project": p}
+                       for p in _unfinished_updates() if p not in have]
     else:
         containers = [{"name": container_name_for(req.name), "project": req.name}]
     # A project this start would start whose recorded writing style is gone
@@ -7144,21 +7162,34 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     # started, so `--all` still starts them all.
     found: list[OldInstructions] = []
     for c in containers:
+        # The two refusals, before anything of the project is touched.
+        if container_exists(previous_container_name_for(c.get("project") or "")):
+            found.append(OldInstructions("start-refused", c["project"],
+                                         reason=UPDATE_UNFINISHED))
+            continue
         if not container_exists(c["name"]):
             results.append(ActionResult(c["name"], c.get("project"), "start", "skip:absent"))
             continue
+        dind = _container_substrate(c["name"]) != Substrate.DOCKER.value
+        if (dind and not container_running(c["name"])
+                and not _dind_shape_current(c["name"], c["project"])):
+            found.append(OldInstructions("start-refused", c["project"],
+                                         reason=PROJECT_OLD_SHAPE))
+            continue
         # A reserved entry left in the port list is dropped and said once. On a
         # running project the sweep's own reconcile reaps its forwarder; on a
-        # stopped one the start's container swap reconciles from the clean file.
+        # stopped one the start reconciles from the clean file.
         if valid_project_name(c.get("project") or ""):
             _drop_reserved_port_entries(c["project"], cfg, progress)
         if container_running(c["name"]):
             results.append(ActionResult(c["name"], c.get("project"), "start", "skip:already"))
             continue
         print(f"=== Starting project: {c['project']} ===")
+        if dind:
+            _end_record_reader(c["project"])
         _heal_project_network(c["project"], c["name"], progress)
         _restore_project_network(c["project"], c["name"], progress)
-        if _container_substrate(c["name"]) == Substrate.DOCKER.value:
+        if not dind:
             # Folders saved in ⚙ change the container's binds, and a changed
             # app version (or a container from before managed app versions)
             # its setup: only a re-creation can do either on this substrate
@@ -7228,9 +7259,8 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
             if rebuild_ok and not stale_image:
                 found += _rs_commands_item(c["project"], c["name"])
         else:
-            progress.step("recreate", "recreating supervisor")
-            found += _recreate_supervisor(c["project"], cfg, progress=progress,
-                                          app_pins=app_pins) or []
+            progress.step("start", "starting container")
+            _start_dind_plain(c["project"], cfg, progress)
         results.append(ActionResult(c["name"], c["project"], "start", "ok"))
     _raise_old_instructions(found, name_project=bool(req.all))
     return results
@@ -7263,17 +7293,28 @@ def list_projects(cfg: "Config" | None = None) -> list[ProjectSummary]:  # type:
     then one ORPHANED_STATE row per project that has no container but still
     has something destroy would remove (a workspace, a network, a DIND
     volume) — so the webui's Destroy reaches it. Listed orphans are exactly
-    the names project_remnants() reports without a container."""
+    the names project_remnants() reports without a container. A project whose
+    Update was cut off is listed as stopped (unless its half-made container
+    runs), whatever container it has: the webui then offers its Update, which
+    finishes it."""
     if cfg is None:
         cfg = load_config()
     out: list[ProjectSummary] = []
+    unfinished = _unfinished_updates()
     for c in get_supervisor_containers():
         ssh = None
-        if c["state"] == "running":
+        state = c["state"]
+        if state == "running":
             port = get_ssh_port(c["name"])
             ssh = f"localhost:{port}" if port else None
-        out.append(ProjectSummary(project=c["project"], state=c["state"], ssh=ssh))
+        elif c["project"] in unfinished:
+            state = "exited"
+        out.append(ProjectSummary(project=c["project"], state=state, ssh=ssh))
     have = {s.project for s in out}
+    for name in unfinished:
+        if name not in have:
+            have.add(name)
+            out.append(ProjectSummary(project=name, state="exited", ssh=None))
     orphans: set[str] = set()
     root = Path(cfg.projects_dir).expanduser().resolve()
     if root.is_dir():
@@ -7334,10 +7375,13 @@ def status(req: StatusRequest, cfg: "Config" | None = None) -> ProjectStatus:  #
 
 def update(req: UpdateRequest, cfg: "Config" | None = None,
            progress=None) -> UpdateResult:  # type: ignore[name-defined]
-    """Push edited code into a running project. Always recreates the supervisor
-    (the only safe shape on sysbox): file-only mode docker-cp's edited files
-    into the fresh container before first start; --rebuild rebuilds images
-    first. Fail-explicit: a worker/extension enable or disable that dies aborts.
+    """Bring RS's changes into a project, running or stopped: a new container
+    from RS's current images, in which RS's agents, instructions, box images
+    and app versions are staged again (_recreate_supervisor, which keeps the
+    old container until the new one has passed its start checks; the project
+    runs afterwards). File-only mode docker-cp's edited files into the new
+    container before its first start; --rebuild rebuilds the images first.
+    Fail-explicit: a worker/extension enable or disable that dies aborts.
     Defaults are NOT re-folded (create-time only)."""
     if cfg is None:
         cfg = load_config()
@@ -7345,7 +7389,11 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     project = req.name
     container = container_name_for(project)
     if not container_exists(container):
-        die(f"project {project!r} does not exist")
+        # An Update cut off before its new container was made: only the
+        # previous one is there, and everything below reads the project's.
+        if not container_exists(previous_container_name_for(project)):
+            die(f"project {project!r} does not exist")
+        _put_back_previous(project)
     # RS's status bar (#524): its own change, live, on both substrates.
     if req.status_bar is not None:
         return _update_status_bar(req, cfg, project, container, progress)
@@ -7365,7 +7413,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     if req.subagents_switch or req.checks_switch or req.planner_switch:
         return _update_research_switches(req, cfg, project, container, progress)
     # The docker substrate has no in-container editable surface (no templates, no
-    # worker/extension cone) and no sysbox store to re-stage. The ONE meaningful
+    # worker/extension cone) and no inner Docker to re-stage. The ONE meaningful
     # update is toggling the editor (code-server), which recreates the plain runc
     # box; anything else is still refused (inside _update_docker_substrate).
     docker = _container_substrate(container) == Substrate.DOCKER.value
@@ -7926,6 +7974,25 @@ INNER_FENCE_OLD_IMAGE = (
 INNER_FENCE_NOT_LIFTED = (
     "the project's boxes have no network, because their protections could not "
     "be put in place; stop the project and start it again")
+# Why a stopped project is not started (raised at the end of the start). Both
+# reach the browser.
+PROJECT_OLD_SHAPE = (
+    "This project was made by an older version of RS. Update it to bring it to "
+    "the current version.")
+UPDATE_UNFINISHED = (
+    "The last Update of this project did not finish. Update it again; until "
+    "then it cannot start.")
+# An Update whose new container did not pass its start checks ({check}: a text
+# of _dind_start_steps or of _recreate_supervisor).
+UPDATE_NOT_STARTED = (
+    "the Update could not start the project ({check}), so the project is back "
+    "on its previous version, stopped; Start it to keep working on that version.")
+# The same, for a project whose previous container an older RS made: Start
+# refuses that one (PROJECT_OLD_SHAPE), so the text must not send the user there.
+UPDATE_NOT_STARTED_OLD_SHAPE = (
+    "the Update could not start the project ({check}), so the project is back "
+    "as it was, stopped. It was made by an older version of RS and cannot start "
+    "as it is: Update it again.")
 WEBUI_IMAGE = "rs-webui:latest"
 WEBUI_CONTAINER = "rs-webui"
 # The listen contract (B156): an image carrying this label binds every listener
@@ -7975,6 +8042,9 @@ REGISTRY_MANIFEST_ACCEPT = ", ".join((
 # completed over the same socket would have wedged first), so it is short.
 REGISTRY_MANIFEST_HEAD_TIMEOUT_S = 10
 CONTAINER_PREFIX = "rs-project-"
+# The container an Update keeps, stopped, until the new one has passed its
+# start checks.
+PREVIOUS_CONTAINER_PREFIX = "rs-previous-"
 # A project's SSH relay (rs-ssh-<project>): a project network publishes no
 # port (HOSTLESS_NETWORK_DRIVER), so this small container on rs-sandbox
 # publishes the project's SSH port and forwards each connection to port 22 of
@@ -9432,13 +9502,27 @@ def get_supervisor_containers() -> list[dict]:
     containers = []
     for line in r.stdout.splitlines():
         parts = line.split("\t")
-        if len(parts) >= 3 and parts[2]:
+        # By name too: the container an Update keeps carries the same label.
+        if len(parts) >= 3 and parts[2] and parts[0] == container_name_for(parts[2]):
             containers.append({"name": parts[0], "state": parts[1], "project": parts[2]})
     return containers
 
 
+def _unfinished_updates() -> list[str]:
+    """The projects whose last Update was cut off: it left the previous
+    container behind."""
+    r = run_check(["docker", "ps", "-a", "--filter", f"label={PROJECT_LABEL}",
+                   "--format", "{{.Names}}"])
+    return sorted(n[len(PREVIOUS_CONTAINER_PREFIX):] for n in r.stdout.split()
+                  if n.startswith(PREVIOUS_CONTAINER_PREFIX))
+
+
 def container_name_for(project: str) -> str:
     return f"{CONTAINER_PREFIX}{project}"
+
+
+def previous_container_name_for(project: str) -> str:
+    return f"{PREVIOUS_CONTAINER_PREFIX}{project}"
 
 
 def docker_volume_name_for(project: str) -> str:
@@ -9477,10 +9561,12 @@ def _has_workspace_dir(project_root: Path) -> bool:
 def project_remnants(project: str, cfg: "Config") -> list[str]:
     """What of this project is still on the host, in teardown order: any of
     "container", "workspace", "volume", "network". Empty = nothing to
-    destroy. The container probe is `docker container inspect` (a bare
-    inspect falls through to an image of the same name)."""
+    destroy. "container" is the project's own, or the one a cut-off Update
+    kept. The probe is `docker container inspect` (a bare inspect falls through
+    to an image of the same name)."""
     out: list[str] = []
-    if run_quiet(["docker", "container", "inspect", container_name_for(project)]):
+    if any(run_quiet(["docker", "container", "inspect", name])
+           for name in (container_name_for(project), previous_container_name_for(project))):
         out.append("container")
     if _has_workspace_dir(project_root_for(project, cfg)):
         out.append("workspace")
@@ -9819,18 +9905,24 @@ def _box_boot_failure_text(supervisor: str, box_container: str,
     return "\n".join("    " + line for line in shown.split("\n"))
 
 
-def stage_worker_image(container: str, image: str, force: bool = False) -> None:
-    """Push the host-built image into the supervisor's inner Docker daemon.
+def stage_worker_image(container: str, image: str, force: bool = False,
+                       match_host: bool = False) -> None:
+    """Push the host-built image into the supervisor's inner Docker daemon,
+    which keeps its images across a stop and start and across an Update.
 
-    With ``force=True`` the inner daemon's existing copy of the tag (if any)
-    is removed first, so the load brings in the rebuilt content rather than
-    being a no-op when the tag points at a stale image (the case when
-    `research project update --rebuild` re-stages after a host rebuild)."""
+    A copy that is there under the name is left as it is, except: with
+    ``match_host=True`` (create and Update) one whose id differs from the
+    host's image is replaced, and with ``force=True`` any copy is
+    (`research project update --rebuild`, right after a host rebuild)."""
     if not run_quiet(["docker", "image", "inspect", image]):
         die(f"host image {image} not found; run `research setup`.")
-    # Skip if already present inside, unless --force.
-    present = run(["docker", "exec", container, "docker", "image", "inspect", image],
-                  capture_output=True).returncode == 0
+    # Skip if already present inside, unless it is to be replaced.
+    inside = run(["docker", "exec", container, "docker", "image", "inspect",
+                  "-f", "{{.Id}}", image], capture_output=True)
+    present = inside.returncode == 0
+    if present and match_host and not force:
+        force = inside.stdout.strip() != run_check(
+            ["docker", "image", "inspect", "-f", "{{.Id}}", image]).stdout.strip()
     if present and not force:
         return
     if present:
@@ -9971,10 +10063,9 @@ def get_network_subnet(network: str) -> str:
 
 
 def inject_route(container: str, router_ip: str) -> None:
-    # `replace` (vs `add`) handles both first-boot (no default route) and
-    # non-internal networks (Docker has already set a default route to the
-    # bridge gateway; we overwrite it to point at the router for egress
-    # enforcement).
+    # `replace` (vs `add`): a project container has no default route until this
+    # call (its network has no host side), while a running one whose router
+    # address changed has the old one.
     run_check([
         "docker", "run", "--rm", "--privileged",
         "--network", f"container:{container}",
@@ -10619,12 +10710,11 @@ PROJECT_NETWORK_REMADE = (
 
 
 def _restore_project_network(project: str, container: str, progress) -> None:
-    """Before a stopped project starts: make its network again when it was
-    removed meanwhile (docker removes one whose only members are stopped).
+    """Before a stopped project starts, and before an Update: make its network
+    again when it was removed meanwhile (docker removes one whose only members are stopped).
     The egress mode was recorded under the old network's range only, so the
-    new one is locked, and the start says so. A docker-substrate container is
-    started as it is, so it is moved onto the new network here; any other is
-    re-created on it by the start."""
+    new one is locked, and the start says so. The container is started as it
+    is, so it is moved onto the new network here."""
     network = project_network_for(project)
     current = _network_id(network)
     held = _attached_network_id(container, network)
@@ -10634,8 +10724,7 @@ def _restore_project_network(project: str, container: str, progress) -> None:
         progress.step("network", "making the project's network again")
         ensure_project_network(project, Egress.LOCKED.value)
         wire_webui_to_projects()
-    if (_container_substrate(container) == Substrate.DOCKER.value
-            and (remade or held is None)):
+    if remade or held is None:
         # By name: it is how the container knows the removed network.
         run(["docker", "network", "disconnect", "-f", network, container],
             capture_output=True)
@@ -10651,9 +10740,10 @@ PROJECT_NETWORK_HOSTLESS_NOTE = (
 
 
 def _heal_project_network(project: str, container: str, progress) -> None:
-    """Before a stopped project starts: a project network made before networks
-    were hostless (a bridge) is taken down and made again as a hostless one
-    on the SAME address range. The router's egress record and MCP openings
+    """Before a stopped project starts, and before an Update: a project
+    network made before networks were hostless (a bridge) is taken down and
+    made again as a hostless one on the SAME address range. The router's
+    egress record and MCP openings
     and the MCP gateway's table are keyed on the range, so they hold as they
     are: no rule is rewritten or purged here. A no-op for any other network
     (absent: _restore_project_network's case; hostless already).
@@ -10664,8 +10754,8 @@ def _heal_project_network(project: str, container: str, progress) -> None:
     a removed network never starts again), the network is removed and made
     again, and they are attached again: the router, the web UI, the registry,
     Gitea (its recorded address refreshed), the MCP gateway at its fixed
-    address, the project container (a Docker-in-Docker one is re-created by
-    the start anyway). The SSH relay is re-made by the start."""
+    address, the project container. The SSH relay is re-made by the start or
+    the Update."""
     network = project_network_for(project)
     if network_driver(network) != "bridge":
         return
@@ -10681,8 +10771,8 @@ def _heal_project_network(project: str, container: str, progress) -> None:
         # The kind was just made, so a failure here is another one (Docker's
         # own words).
         run_check(hostless_network_create_args(network, subnet))
-        # The router first: it takes the range's first address, which docker
-        # gives as the default route on a network of this kind.
+        # The router first: it takes the range's first address, as at create
+        # (no gateway is reserved on a network of this kind).
         run_check(["docker", "network", "connect", network, ROUTER_CONTAINER])
         wire_webui_to_projects()
         if container_exists(REGISTRY_CONTAINER):
@@ -10765,6 +10855,10 @@ def remove_project_network(project: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+# The folder of a Docker-in-Docker project's container that is new at every boot.
+RUN_TMPFS = "/run"
+
+
 def build_supervisor_docker_args(
     *,
     container_name: str,
@@ -10812,8 +10906,8 @@ def build_supervisor_docker_args(
         # no longer branch on a flavor env.
         "--label", f"{PROJECT_TYPE_LABEL}={project_type}",
         # Containment substrate marker — read back by start()/recreate to pick
-        # plain docker start vs the sysbox recreate dance. Legacy containers
-        # without it default to dind-sysbox (_container_substrate).
+        # the substrate's own path. Legacy containers without it default to
+        # dind-sysbox (_container_substrate).
         "--label", f"{SUBSTRATE_LABEL}={substrate}",
     ]
     # A docker project's web app (WEB_ENV_*): its start command and port start
@@ -10899,8 +10993,16 @@ def build_supervisor_docker_args(
     if dind_mode == "sysbox":
         args += ["--runtime=sysbox-runc"]
     elif dind_mode == "privileged":
-        args += ["--privileged",
-                 "-v", f"{docker_volume_name_for(project)}:/var/lib/docker"]
+        args += ["--privileged"]
+    if not is_docker:
+        # What lets a stopped project start again as it is (_dind_shape_current
+        # reads both back): its inner Docker's store on a volume of its own,
+        # which sysbox would otherwise copy into the container at every stop
+        # and could not mount again, and a /run that is new at every boot (a
+        # pid file of the last boot can name a live process of this one, and
+        # dockerd then refuses to start).
+        args += ["-v", f"{docker_volume_name_for(project)}:/var/lib/docker",
+                 "--tmpfs", f"{RUN_TMPFS}:rw,exec,mode=755"]
     # The task cap (threads + processes) — every substrate, the docker one
     # included (it had none before B175). The host setting, default 16384.
     args.append(f"--pids-limit="
@@ -11125,7 +11227,7 @@ _APP_PINS_NOT_STAGED = (
 
 
 # Fixed text for a host download that could not be streamed into a
-# Docker-in-Docker project at its start (its boxes that copy it then refuse).
+# Docker-in-Docker project at its Update (its boxes that copy it then refuse).
 _APP_DIST_NOT_STAGED = (
     "the {label} download could not be copied into the project, so its boxes "
     "that use {label} were stopped; start the project again")
@@ -13981,8 +14083,8 @@ def _refresh_running_boxes(supervisor: str, agents: "Sequence[str]", progress,
         # staged skills folder and no old-files mark; anywhere else it would
         # only regenerate .mcp.json wholesale at every Update (dropping servers
         # added by hand) and never record pi as wired. A box run before the
-        # folder existed gets pi's servers at its next start (every start
-        # re-runs it with the folder). A box with the mark gets them once RS's
+        # folder existed gets pi's servers once it is run again (its start or
+        # the project's Update runs it with the folder). A box with the mark gets them once RS's
         # old files are gone: the mark is from its last run, so they may
         # already be gone (the box tool clears the mark later in this same
         # operation) or still there (the operation's old-files error names
@@ -16109,8 +16211,7 @@ def _for_containers(op: str, target: str | None) -> None:
 
 
 # Files baked into the supervisor image at build time. `update` (no --rebuild)
-# `docker cp`s each into the stopped supervisor; the next start runs the new
-# code. Pairs are (host-relative source, container target, executable bit).
+# `docker cp`s each into the new container before its first start. Pairs are (host-relative source, container target, executable bit).
 _SUPERVISOR_FILE_MAP: list[tuple[str, str, bool]] = [
     ("cli/rs_worker.py",                                "/usr/local/bin/rs-worker",                          True),
     ("cli/rs_audit_stop.py",                            RS_LIB_DIR + "/rs-audit-stop",                   True),
@@ -16209,7 +16310,7 @@ def _read_supervisor_metadata(container: str) -> dict:
 
     labels = (data.get("Config") or {}).get("Labels") or {}
 
-    # Bind-mounts other than /workspace and the privileged-DIND volume —
+    # Bind-mounts other than /workspace and the inner Docker's volume —
     # i.e. user-supplied --mount folders under /workspace/mnt/<basename>/.
     extra_mounts: list[str] = []
     for m in data.get("Mounts") or []:
@@ -16261,7 +16362,7 @@ def _read_supervisor_metadata(container: str) -> dict:
 def _stash_creds_for_rebuild(
     container: str, was_running: bool, workspace_path: Path
 ) -> None:
-    """Move agent auth state into the workspace bind-mount so it survives
+    """Bring agent auth state into the workspace bind-mount so it survives
     container destruction. Three pieces:
       - ~research/.claude/        → /workspace/.creds-stash/
       - ~research/.claude.json    → /workspace/.creds-stash-home.json
@@ -16277,12 +16378,13 @@ def _stash_creds_for_rebuild(
     prompt after the recreate (it carries `oauthAccount`); without it,
     the operator re-OAuths every `project update --rebuild`.
 
-    Two restore paths inside this function depending on container state:
-    - Running supervisor: `docker exec mv` — atomic, never leaves the
-      container's filesystem until the bind-mount writeback hits the
-      host workspace dir.
-    - Stopped supervisor: `docker cp` — the container is about to be
-      destroyed so this is functionally a move; creds never touch /tmp.
+    Two ways out, depending on container state:
+    - Running container (a plain Docker project's re-creation): `docker exec
+      mv` — atomic, never leaves the container's filesystem until the
+      bind-mount writeback hits the host workspace dir.
+    - Stopped container (an Update of a Docker-in-Docker project, which stops
+      it first, and a stopped plain Docker one): `docker cp` — a copy, so the
+      container keeps its own; creds never touch /tmp.
 
     Idempotent: skips any stash points that already exist from a prior
     failed update. The entrypoint will move them back at next start."""
@@ -16334,7 +16436,7 @@ def _stash_creds_for_rebuild(
 def _stash_git_auth_for_rebuild(
     container: str, was_running: bool, workspace_path: Path
 ) -> None:
-    """Move git auth state into the workspace bind-mount so it survives container
+    """Bring git auth state into the workspace bind-mount so it survives container
     destruction. Two pieces, mirroring _stash_creds_for_rebuild's dir + sibling
     file:
       - ~research/.ssh/       → /workspace/.ssh-stash/      (the GitHub key,
@@ -16342,9 +16444,8 @@ def _stash_git_auth_for_rebuild(
       - ~research/.gitconfig  → /workspace/.gitconfig-stash (the commit identity)
 
     BOTH halves matter. _stage_git_auth is create-time only, and every container
-    swap destroys the writable layer: on sysbox that is EVERY `project start`
-    (sysbox cannot stop/start, so start() routes through _recreate_supervisor),
-    and on the docker substrate it is any editor toggle. Stashing only the key
+    swap destroys the writable layer: an Update of a Docker-in-Docker project,
+    and on the docker substrate any editor toggle. Stashing only the key
     would leave the box able to push as nobody — the exact unset-user.name state
     rs-fetch's auto-commit names as its common failure.
 
@@ -16396,6 +16497,155 @@ def _stash_git_auth_for_rebuild(
                 capture_output=True)
 
 
+def _end_record_reader(project: str) -> None:
+    """End the reader of a stopped project's record before the project runs; one
+    that will not end refuses the start or update, with nothing touched yet."""
+    not_ended = track_reader_end(project)
+    if not_ended:
+        raise ValidationError(not_ended + TRACK_READER_NOTHING_CHANGED)
+
+
+def _dind_shape_current(container: str, project: str) -> bool:
+    """Whether a Docker-in-Docker project's container can start again as it is:
+    made with the inner fence, its inner Docker's store on the project's
+    volume, and a /run that is new at every boot (what
+    build_supervisor_docker_args gives it)."""
+    data = json.loads(run_check(["docker", "container", "inspect", container]).stdout)[0]
+    return ("RS_INNER_FENCE=1" in (data["Config"].get("Env") or [])
+            and any(m.get("Type") == "volume" and m.get("Destination") == "/var/lib/docker"
+                    and m.get("Name") == docker_volume_name_for(project)
+                    for m in data.get("Mounts") or [])
+            and RUN_TMPFS in (data["HostConfig"].get("Tmpfs") or {}))
+
+
+# What an Update names when the inner fence or the inner guard did not hold.
+INNER_FENCE_CHECK = "the protections around its boxes could not be put in place"
+
+
+def _dind_start_steps(project: str, container: str, dind_mode: str, ssh_port: int,
+                      workspace_path: Path) -> "list[tuple[str, Callable[[], None]]]":
+    """What makes a just-started Docker-in-Docker project usable, in order: its
+    route out (at once, for the boot's own guard step), its SSH relay, its inner
+    Docker, its role services as the project's list has them, and last the
+    fence, whose lift lets the inner containers out. Each with the text an
+    Update names when that step fails; each fails by raising."""
+    def lift() -> None:
+        not_lifted = _lift_inner_fence(container)
+        if not_lifted:
+            print(f"inner fence not lifted in {container}: {not_lifted}", file=sys.stderr)
+            die(INNER_FENCE_NOT_LIFTED)
+
+    return [
+        ("its route to the network could not be set", lambda: inject_route(
+            container, get_router_ip(project_network_for(project)))),
+        ("its SSH port could not be opened", lambda: ensure_ssh_relay(project, ssh_port)),
+        ("its inner Docker did not answer", lambda: wait_for_inner_dockerd(container)),
+        ("its resource controls were not handed down to its boxes",
+         lambda: _check_inner_cgroup_delegation(container, dind_mode)),
+        ("its worker services could not be checked",
+         lambda: _settle_role_services(container, workspace_path)),
+        (INNER_FENCE_CHECK, lift),
+    ]
+
+
+def _settle_role_services(container: str, workspace_path: Path) -> None:
+    """The inner Docker restarted every role service it was running at the stop:
+    remove the ones no longer in the project's list and stop the parked ones."""
+    entries = role_mcp.load_role_mcps(workspace_path)
+    r = run_check(["docker", "exec", container, "docker", "ps", "-a",
+                   "--filter", "label=research.role_mcp",
+                   "--format", "{{.Names}}\t{{.Label \"research.role_mcp\"}}"])
+    for line in r.stdout.splitlines():
+        cname, _, role = line.partition("\t")
+        entry = entries.get(role)
+        if not isinstance(entry, dict):
+            run_check(["docker", "exec", container, "docker", "rm", "-f", cname])
+        elif entry.get("stopped"):
+            run_check(["docker", "exec", container, "docker", "stop", cname])
+
+
+def _start_dind_plain(project: str, cfg: "Config", progress) -> None:  # type: ignore[name-defined]
+    """Start a stopped Docker-in-Docker project: the same container again, with
+    its installs, its inner Docker and the boxes and role services that were
+    running. Nothing of RS's own is staged and no image is moved (that is
+    _recreate_supervisor's, the Update). What the stop ended, and what may have
+    changed on the host meanwhile, is put right: the route, the SSH relay, the
+    fence, the Gitea, fetch and MCP wiring, the port forwarders, each running
+    box, and the editor and the reader at their recorded switch."""
+    container = container_name_for(project)
+    workspace_path = workspace_path_for(project, cfg)
+    ssh_port = project_ssh_port(project, cfg)
+    dind_mode = _read_supervisor_metadata(container)["dind_mode"]
+    run_check(["docker", "start", container])
+    for _check, step in _dind_start_steps(project, container, dind_mode, ssh_port,
+                                          workspace_path):
+        step()
+    # The wiring before the boxes: a dev or fetch box's start reads it.
+    if gitea.project_entries(project):
+        _stage_dev_gitea(project, cfg)
+    if _project_has_fetch_consumers(workspace_path):
+        _stage_dev_fetch(container, progress=progress, tools=False)
+        _stage_fetch_wiring(container)
+    mcp_sync_project(project, container, progress=progress)
+    entry = role_mcp.load_role_mcps(workspace_path).get(ROLE_MCP_GATEWAY_ROLE)
+    if (isinstance(entry, dict) and not entry.get("stopped")
+            and _role_mcp_gateway_changed(container, project)):
+        try:
+            _role_mcp_start(container, project, cfg, ROLE_MCP_GATEWAY_ROLE)
+        except SystemExit:
+            _report_warnings([f"the worker service {ROLE_MCP_GATEWAY_ROLE} could not be "
+                              "started with the project's current MCP servers"], progress)
+    _reconcile_loopback_bridges(project, cfg, on_old="skip")
+    # The inner Docker restarted the boxes that were running; the box tool
+    # brings back what lives outside a box's container (its port forwarders,
+    # its MCP wiring, its Gitea address). A box that is not running stays so.
+    states = _inner_container_states(container)
+    for name, e in sorted(extension.load(workspace_path).items()):
+        if (not isinstance(e, dict) or e.get("kind") != extension.SANDBOX_KIND
+                or states.get(extension.container_name(name)) != "running"):
+            continue
+        r = run(["docker", "exec", container, "rs-sandbox", "start", name],
+                capture_output=True)
+        if r.stderr.strip():
+            print(r.stderr.strip(), file=sys.stderr)
+        if r.returncode != 0:
+            _report_warnings([f"box {_shown_box(name)} runs, but its ports and its MCP "
+                              "and Gitea wiring could not all be brought back"], progress)
+    _settle_switched_services(container, workspace_path)
+
+
+def _settle_switched_services(container: str, workspace_path: Path) -> None:
+    """Bring the editor and the reader to the switch made while the project ran:
+    the boot starts each from the container's creation settings, which such a
+    switch cannot change."""
+    made = _read_service_flags(container)
+    want = _apply_service_override(made, workspace_path)
+    changed = [(sid, switch) for sid, switch in (("code-server", _switch_editor),
+                                                 ("reader", _switch_reader))
+               if want[sid] != made[sid]]
+    if not changed:
+        return
+    # Past the boot's own service steps, or it would start one again after it
+    # was stopped here: the boot script ends by becoming `sleep`, the init
+    # process's child.
+    deadline = time.monotonic() + INNER_DOCKERD_WAIT_S
+    while (not run_quiet(["docker", "exec", container, "pgrep", "-P", "1", "-x", "sleep"])
+           and time.monotonic() < deadline):
+        time.sleep(1)
+    for sid, switch in changed:
+        switch(container, want[sid])
+
+
+def _put_back_previous(project: str) -> None:
+    """Undo an Update whose new container did not pass, or that was cut off:
+    remove the new container, when there is one, and give the previous one its
+    name back. It stays stopped."""
+    container = container_name_for(project)
+    if container_exists(container):
+        run_check(["docker", "rm", "-f", container])
+    run_check(["docker", "rename", previous_container_name_for(project), container])
+
+
 def _recreate_supervisor(
     project: str,
     cfg: "Config",
@@ -16406,16 +16656,19 @@ def _recreate_supervisor(
     progress=None,
     app_pins: "dict[str, str] | None" = None,
 ) -> "list[OldInstructions]":
-    """Stash creds → stop+rm → create new container from SUPERVISOR_IMAGE
-    → optional post-create hook → start → re-inject route → re-stage inner
-    images → respawn mcp-proxy (research only). The only safe shape on sysbox: stop+start
-    of the same container ID hits sysbox-mgr's `volume dir for container
-    <id> already exists` bug. A fresh container ID gets fresh bindings.
+    """An Update's new container: stop → copy the sign-ins out → set the old
+    container aside (rs-previous-<project>) → create the new one from the
+    project's current image → optional post-create hook → start → the start
+    checks (_dind_start_steps). Passed: the old container is removed, and what
+    RS brings is staged again (agents, instructions, inner images, role
+    services, boxes). Not passed: the new container is removed, and the old
+    one is put back under its name and left stopped, unchanged, its sign-ins
+    included. Until the checks passed nothing in the inner Docker changes,
+    except that its role services are brought in line with the project's list.
 
-    Workspace, network, SSH port, env, mounts, memory/CPU limits all
-    survive because they're recovered from the existing container's
-    metadata before rm. Creds move through /workspace/.creds-stash, never
-    via /tmp.
+    Workspace, inner Docker, network, SSH port, env, mounts, memory/CPU limits
+    all survive because they're recovered from the existing container's
+    metadata. Creds are copied through /workspace/.creds-stash, never via /tmp.
 
     The post-create hook runs against the not-yet-started container —
     used by `cmd_project_update` to docker-cp edited files in before the
@@ -16425,23 +16678,27 @@ def _recreate_supervisor(
     written there); the calling verb raises them once, after its last step."""
     found: list[OldInstructions] = []
     container = container_name_for(project)
-    # The reader of the stopped project's record ends before anything of the
-    # project is touched: the record changes once the project runs. One that
-    # will not end stops the start or update here.
-    not_ended = track_reader_end(project)
-    if not_ended:
-        raise ValidationError(not_ended + TRACK_READER_NOTHING_CHANGED)
+    previous = previous_container_name_for(project)
+    # An Update that was cut off: back to its previous container first.
+    if container_exists(previous):
+        _put_back_previous(project)
     was_running = container_running(container)
     workspace_path = workspace_path_for(project, cfg)
 
     # A file-only update copies RS's helpers into the folder the image keeps
     # them in; an image from before that layout has none, and the copy would
-    # fail after the old container is gone. Refuse before anything is touched.
+    # fail. Refuse before anything is touched.
     if post_create_hook is not None:
         state, text = _rs_commands_state(container)
         if state in ("old-image", "unreadable"):
             raise ValidationError(text)
     md = _read_supervisor_metadata(container)
+    # A docker-substrate project has no inner Docker and its own path
+    # (_recreate_docker_substrate). If one ever reaches here it's a routing
+    # bug, not a recoverable state.
+    if md["substrate"] == Substrate.DOCKER.value:
+        die(f"_recreate_supervisor called for docker-substrate project "
+            f"{project!r}; docker projects use plain start/stop")
     md_ptype = md.get("project_type", PROJECT_TYPE_RESEARCH)
     substrate_image = (SANDBOX_DIND_IMAGE if md_ptype == PROJECT_TYPE_SANDBOX_DIND
                        else SUPERVISOR_IMAGE)
@@ -16455,42 +16712,37 @@ def _recreate_supervisor(
     # marker read-modify-write is the clobber class B31 describes).
     ssh_port = project_ssh_port(project, cfg)
     # The task cap from the host settings, read before anything is touched: a
-    # damaged settings file refuses here, never after the container is gone.
-    # Every start and update of a dind project recreates through here, which
-    # is how an existing project picks up a changed setting.
+    # damaged settings file refuses here, never after the project was stopped.
     pids_limit = project_pids_limit()
     # The app versions the boxes install (the host downloads', staged for the
-    # box tool with the downloads before the relaunch below; never a refusal);
-    # a start passes the ones it read once for every project.
+    # box tool with the downloads before the relaunch below; never a refusal).
     if app_pins is None:
         app_pins = read_app_pins()
+    # The reader of the stopped project's record ends before anything of the
+    # project is touched: the record changes once the project runs. One that
+    # will not end stops the update here.
+    _end_record_reader(project)
     # The project's folders, decided BEFORE anything is touched: a saved ⚙
-    # change that cannot apply leaves the old binds (and says so), and nothing
-    # here can fail after the logins were stashed or the container removed.
+    # change that cannot apply leaves the old binds (and says so).
     extra_mounts, gone_mounts = _apply_folder_plan(
         workspace_path, md["extra_mounts"], progress)
-    _stash_creds_for_rebuild(container, was_running, workspace_path)
-    _stash_git_auth_for_rebuild(container, was_running, workspace_path)
+    # The network the new container joins, and the old one keeps for a start
+    # after an Update that fails.
+    network = project_network_for(project)
+    _heal_project_network(project, container, progress or _NULL_PROGRESS)
+    _restore_project_network(project, container, progress or _NULL_PROGRESS)
 
-    # The sysbox recreate dance (rm + create + re-stage) exists because sysbox
-    # loses its volume bindings on stop. A docker-substrate project is a plain
-    # runc container with no inner store to re-stage — it uses docker start/stop
-    # (start() routes it to _start_docker_substrate; update() refuses it). If one
-    # ever reaches here it's a routing bug, not a recoverable state.
-    if md.get("substrate", Substrate.DIND_SYSBOX.value) == Substrate.DOCKER.value:
-        die(f"_recreate_supervisor called for docker-substrate project "
-            f"{project!r}; docker projects use plain start/stop")
-
+    # Stopped first, so the sign-ins and the git auth are COPIED out: the old
+    # container keeps its own, for an Update that fails.
     if was_running:
         print(f"stopping {container}...")
         run_check(["docker", "stop", container])
-    print(f"removing old container {container}...")
-    run_check(["docker", "rm", container])
+    _stash_creds_for_rebuild(container, False, workspace_path)
+    _stash_git_auth_for_rebuild(container, False, workspace_path)
 
-    network = project_network_for(project)
-    # No explicit flags (start, or a worker-only update) → label-derived flags
+    # No explicit flags (a bare or worker-only update) → label-derived flags
     # overlaid with the live-toggle override, so a live editor enable survives the
-    # recreate/restart. update()'s explicit-change path clears the override after.
+    # recreate. update()'s explicit-change path clears the override after.
     flags = (service_flags if service_flags is not None
              else _apply_service_override(md["service_flags"], workspace_path))
     # Claude's model in its own settings file on a labelled image (I33 slice 3).
@@ -16519,8 +16771,8 @@ def _recreate_supervisor(
         substrate=md["substrate"],
         service_flags=flags,
         # From the MARKER, never the live container's env: the marker is the
-        # durable source (it survives the rm+create), so a recreate cannot revert
-        # the researcher's model choice.
+        # durable source, so a recreate cannot revert the researcher's model
+        # choice.
         agent_pair=_read_models(workspace_path).get("supervisor"),
         model_in_settings=model_in_settings,
         # The deployed set, from the marker (research markers carry [] → no env).
@@ -16533,36 +16785,39 @@ def _recreate_supervisor(
     assert docker_args[0] == "run" and docker_args[1] == "-d"
     create_args = ["create"] + docker_args[2:]
 
-    print(f"creating new container from {substrate_image}...")
-    run_check(["docker", *create_args])
-
-    if post_create_hook is not None:
-        post_create_hook(container)
-
-    print(f"starting {container}...")
-    run_check(["docker", "start", container])
+    not_started = (UPDATE_NOT_STARTED if _dind_shape_current(container, project)
+                   else UPDATE_NOT_STARTED_OLD_SHAPE)
+    print(f"setting the old container aside as {previous}...")
+    run_check(["docker", "rename", container, previous])
+    check = "its new container could not be made"
+    try:
+        print(f"creating new container from {substrate_image}...")
+        run_check(["docker", *create_args])
+        if post_create_hook is not None:
+            post_create_hook(container)
+        check = "its new container did not start"
+        print(f"starting {container}...")
+        run_check(["docker", "start", container])
+        for check, step in _dind_start_steps(project, container, md["dind_mode"],
+                                             ssh_port, workspace_path):
+            step()
+    except (Exception, SystemExit) as e:
+        if getattr(e, "die_message", "") == INNER_FENCE_NOT_LIFTED:
+            check = INNER_FENCE_CHECK
+        print(f"error: the new container of {project!r} did not pass its start "
+              f"checks: {check}: {e!r}", file=sys.stderr)
+        _put_back_previous(project)
+        stop_ssh_relay(project)
+        die(not_started.format(check=check))
+    # The new version passed: the previous one goes.
+    run_check(["docker", "rm", previous])
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
     _remove_mount_points(workspace_path, gone_mounts, container)
 
-    router_ip = get_router_ip(network)
-    inject_route(container, router_ip)
-    ensure_ssh_relay(project, ssh_port)
-
-    # Inner-dockerd state. In sysbox mode /var/lib/docker is fresh, so
-    # worker + proxy + role-mcp images need staging. Privileged DIND has a
-    # named volume that survives rm; stage_worker_image is a no-op there
-    # unless `force_restage` (i.e. images were rebuilt on the host).
-    wait_for_inner_dockerd(container)
-    _check_inner_cgroup_delegation(container, md["dind_mode"])
-    not_lifted = _lift_inner_fence(container)
-    if not_lifted:
-        print(f"inner fence not lifted in {container}: {not_lifted}", file=sys.stderr)
-        die(INNER_FENCE_NOT_LIFTED)
     # The proxy is re-run below from the staged image in a research (legacy)
     # project; any other type has none, so a proxy an earlier version left in
-    # its inner daemon (which privileged dind keeps across a recreate) goes
-    # here, by name.
+    # its inner daemon (which a recreate keeps) goes here, by name.
     run(["docker", "exec", container, "docker", "rm", "-f", "mcp-proxy"],
         capture_output=True)
     # Sandbox flavor stages the blank box image (no analysis workers); see
@@ -16572,7 +16827,7 @@ def _recreate_supervisor(
         # (the box copy-source, the staged set), and re-deploy the supervisor's
         # OWN ~/.local with the local set — both from the workspace marker
         # (stamped at create, survives on the bind-mount; dind containers carry
-        # no agent label), so a stop/start keeps exactly what the project ran.
+        # no agent label), so an Update keeps exactly what the project ran.
         # Editor gated like research. No bake, so a recreate must redeploy.
         # Before the role-MCP relaunch below.
         staged, local = _read_dind_agent_sets(workspace_path)
@@ -16586,7 +16841,7 @@ def _recreate_supervisor(
         # A record from before the two blocks gets them, for the installer.
         _settle_agent_limits(project, container, workspace_path, progress)
         # The working-mode suite (I33): the shared copy's was just emptied, and
-        # the boxes this start re-runs find the installer there.
+        # the boxes this Update re-runs find the installer there.
         _report_warnings(_stage_harness(container, local, workspace_path), progress)
         # The agents' recorded models into their own settings, once (I33 slice 3).
         _apply_agent_settings_pending(container, workspace_path, local,
@@ -16627,7 +16882,7 @@ def _recreate_supervisor(
         # rs-sandbox resolves presets after a recreate (STAGE_BOX_EXT_UX).
         _stage_box_catalog(workspace_path, strict=False)
         # An image whose own boot still writes into the project's .claude/ or
-        # .pi/ would put RS's files back after every removal: the start fails
+        # .pi/ would put RS's files back after every removal: the Update fails
         # at its end with the Rebuild all remedy. On a current image, the
         # project's own folders are checked for the files RS used to write
         # there, and the project agent's skills go into its home.
@@ -16638,7 +16893,8 @@ def _recreate_supervisor(
                                           progress=progress)
             found += _box_tool_home_skills(project, container, progress=progress)
     else:
-        stage_worker_image(container, ANALYSIS_IMAGE, force=force_restage)
+        stage_worker_image(container, ANALYSIS_IMAGE, force=force_restage,
+                           match_host=True)
         # Re-stage the agent dist into the fresh container (its own ~/.local + the
         # /opt/agent-dist the fleet mounts) — no bake, so a recreate must redeploy
         # it. Before the role-MCP relaunch loop below, which mounts that path.
@@ -16655,11 +16911,11 @@ def _recreate_supervisor(
         # end of the operation.
         research_items = _research_instructions_check(project, container)
         found += research_items
-        # The box tool and the box catalog, at every start (a removed
+        # The box tool and the box catalog, at every Update (a removed
         # OpenKnowledge box's recorded feed still reaches the project agent's
         # home, and the boxes below take their RS text from the catalog). New
         # with RS keeping its files in the homes, so it warns, never fails the
-        # start in the middle of a re-creation.
+        # Update in the middle of its re-creation.
         try:
             _stage_rs_sandbox(container)
             _stage_box_catalog(workspace_path, strict=False)
@@ -16690,15 +16946,13 @@ def _recreate_supervisor(
         if node_dist_present():
             _stage_node_dist(container, deploy_local=flags.get("node", False))
     if md_ptype != PROJECT_TYPE_SANDBOX_DIND:
-        stage_worker_image(container, MCP_PROXY_IMAGE, force=force_restage)
+        stage_worker_image(container, MCP_PROXY_IMAGE, force=force_restage,
+                           match_host=True)
         _run_rs_helper(container, "mcp-reload", on_old="skip")
 
-    # Bring previously-enabled role-MCPs back up. The inner dockerd is
-    # fresh under sysbox; each role-MCP container is gone and must be
-    # re-created from the role-mcps.json snapshot. _role_mcp_start lazy-
-    # stages each per-role image into the inner dockerd before running
-    # it, with force_restage threaded through so a host-side rebuild
-    # propagates inward.
+    # Re-run the enabled role-MCPs from the role-mcps.json snapshot, each on
+    # the host's current image: _role_mcp_start brings it in when the inner
+    # Docker's copy is another one (or always, with force_restage).
     workspace_path = workspace_path_for(project, cfg)
     role_entries = role_mcp.load_role_mcps(workspace_path)
     for role in sorted(role_entries):
@@ -16710,7 +16964,7 @@ def _recreate_supervisor(
             continue
         try:
             _role_mcp_start(container, project, cfg, role,
-                            force_restage=force_restage)
+                            force_restage=force_restage, match_host=True)
         except SystemExit:
             print(f"warning: failed to restart role-mcp {role!r}; "
                   f"the entry in role-mcps.json is intact, retry with "
@@ -16747,7 +17001,7 @@ def _recreate_supervisor(
     # instructions at boot) gets them here.
     if md_ptype != PROJECT_TYPE_SANDBOX_DIND:
         mcp_sync_project(project, container, progress=progress)
-    # F3 Slice 2a: the sysbox recreate reset the supervisor's netns/processes —
+    # F3 Slice 2a: the recreate reset the supervisor's netns/processes —
     # re-establish loopback forwarders for its registered exported ports (Fork-B).
     _reconcile_loopback_bridges(project, cfg, on_old="skip")
 
@@ -16800,7 +17054,7 @@ def _recreate_supervisor(
             # any other failed restart stays a warning, as before.
             refusal = _box_app_pins_refusal(r.stdout)
             if refusal is not None:
-                # A privileged inner daemon has already restarted the old box
+                # The inner daemon has already restarted the old box
                 # (--restart unless-stopped), so it would keep running its old
                 # setup: stopped here, as a box whose image could not be
                 # brought up to date is (error, don't work around).
@@ -16858,8 +17112,8 @@ def _container_project_type(container: str) -> str:
 
 def _container_substrate(container: str) -> str:
     """Containment substrate from the research.substrate label (defaults to
-    dind-sysbox for legacy containers without it). Drives start()'s plain
-    docker-start vs sysbox-recreate fork."""
+    dind-sysbox for legacy containers without it). Drives start()'s and
+    update()'s choice of path."""
     r = run(["docker", "inspect", "-f",
              f'{{{{index .Config.Labels "{SUBSTRATE_LABEL}"}}}}', container],
             capture_output=True)
@@ -16869,7 +17123,7 @@ def _container_substrate(container: str) -> str:
 
 def _heal_docker_dev_gitea(project: str, cfg: "Config", network: str) -> None:  # type: ignore[name-defined]
     """Universal dev-lane heal on a docker project's start (STAGE_DEV_GITEA S3):
-    symmetric with the dind start path (whose heal rides _recreate_supervisor)
+    symmetric with the dind start path (whose heal is in _start_dind_plain)
     — a pre-gitea docker project started individually gets wired + staged here
     instead of waiting for a global `research start`. Best-effort: gitea
     sickness must never fail a project start; a gitea-less start is
@@ -16957,12 +17211,9 @@ def _apply_project_pids_limit(container: str, pids_limit: int) -> None:
 def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-defined]
                             progress=None, *,
                             found: "list[OldInstructions] | None" = None) -> None:
-    """Start a stopped `docker`-substrate project. Unlike a sysbox supervisor
-    (which loses its implicit volume bindings on stop and must be recreated), a
-    plain runc container starts cleanly with `docker start`. Only the router
-    default route — dropped with the container's netns on stop — is re-injected.
-    This is the deliberate exception to the 'sysbox can't stop/start' rule: it is
-    sysbox-specific, and the docker substrate has no sysbox bindings to lose.
+    """Start a stopped `docker`-substrate project: `docker start`, then the
+    router default route — dropped with the container's netns on stop — is
+    re-injected (_start_dind_plain is the Docker-in-Docker twin).
     An old instructions file met is appended to `found` (the verb raises)."""
     container = container_name_for(project)
     # The task cap from the host settings, applied to the stopped container
@@ -17383,13 +17634,24 @@ def _live_toggle_editor(project: str, cfg: "Config", container: str,  # type: ig
     if enable:
         progress.step("deploy", "deploying the editor")
         print(f"=== {project}: deploying the editor (live) ===")
+    else:
+        progress.step("disable", "removing the editor")
+        print(f"=== {project}: removing the editor (live) ===")
+    _switch_editor(container, enable)
+    _write_service_override(workspace_path, "code-server", enable)
+    return UpdateResult(project=project, rebuilt=False,
+                        workers_enabled=[], workers_disabled=[])
+
+
+def _switch_editor(container: str, enable: bool) -> None:
+    """Deploy or stop the editor in a RUNNING dind supervisor; the caller owns
+    the record of the switch."""
+    if enable:
         if _editor_dist_staged_in(container):     # common case: staged at create
             _deploy_supervisor_editor(container)
         else:                                     # host had no dist at create
             _stage_editor_dist(container, deploy_local=True)
     else:
-        progress.step("disable", "removing the editor")
-        print(f"=== {project}: removing the editor (live) ===")
         # Stop the lazy-start stub: on SIGTERM it stops code-server's whole
         # process group (extension hosts and the Claude Code extension's
         # `claude` included) and exits. Backstop for a code-server the stub no
@@ -17407,9 +17669,6 @@ def _live_toggle_editor(project: str, cfg: "Config", container: str,  # type: ig
              "pkill -g \"$(ps -o pgid= -p \"$pids\" | tr -d ' ' | sort -u | paste -sd, -)\"; "
              "true"],
             capture_output=True)
-    _write_service_override(workspace_path, "code-server", enable)
-    return UpdateResult(project=project, rebuilt=False,
-                        workers_enabled=[], workers_disabled=[])
 
 
 def _live_toggle_reader(project: str, cfg: "Config", container: str,  # type: ignore[name-defined]
@@ -17429,20 +17688,28 @@ def _live_toggle_reader(project: str, cfg: "Config", container: str,  # type: ig
     if enable:
         progress.step("deploy", "deploying the reader")
         print(f"=== {project}: deploying the reader (live) ===")
+    else:
+        progress.step("disable", "removing the reader")
+        print(f"=== {project}: removing the reader (live) ===")
+    _switch_reader(container, enable)
+    _write_service_override(workspace_path, "reader", enable)
+    return UpdateResult(project=project, rebuilt=False,
+                        workers_enabled=[], workers_disabled=[])
+
+
+def _switch_reader(container: str, enable: bool) -> None:
+    """Deploy or stop the reader in a RUNNING dind supervisor; the caller owns
+    the record of the switch."""
+    if enable:
         if _reader_dist_staged_in(container):     # common case: staged at create
             _deploy_supervisor_reader(container)
         else:                                     # host had no dist at create
             _stage_reader_dist(container, deploy_local=True)
     else:
-        progress.step("disable", "removing the reader")
-        print(f"=== {project}: removing the reader (live) ===")
         # Kill the reader server (supervisor PID ns only).
         run(["docker", "exec", container, "sh", "-c",
              "pkill -f reader-server.py || true"],
             capture_output=True)
-    _write_service_override(workspace_path, "reader", enable)
-    return UpdateResult(project=project, rebuilt=False,
-                        workers_enabled=[], workers_disabled=[])
 
 
 # ---------------------------------------------------------------------------
@@ -18308,8 +18575,8 @@ def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
     thread it), an agent-class record entry, a live inspect of rs-gitea on the
     project network. No resolvable IP (gitea genuinely unattached) ⇒ the file
     write is SKIPPED — never write an empty ``gitea_ip``.
-    Silently skips the token half when the supervisor isn't running: the
-    project-start path re-runs this from _recreate_supervisor, and dev_attach
+    Silently skips the token half when the supervisor isn't running: a
+    project's start and its Update both run this again, and dev_attach
     requires a running project up-front."""
     ws = workspace_path_for(project, cfg)
     if not ws.is_dir():
@@ -18442,7 +18709,7 @@ def _rerun_inner_guard(project: str) -> None:
 
 
 def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
-                     ensure: bool = True) -> None:
+                     ensure: bool = True, tools: bool = True) -> None:
     """Stage the OPT-IN fetch surface into a RUNNING rs-fetch-enabled project
     container: the rs-fetch tool in RS_LIB_DIR (root-owned 0755 —
     the _stage_rs_sandbox single-file stdin idiom) + the READ-ONLY gitea
@@ -18455,7 +18722,8 @@ def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
     container isn't running — callers gate on the explicit ask, and the
     bootstrap floor already refused the never-enabled case on those paths. A
     staging failure WARNS and continues: the container is fine without
-    fetch."""
+    fetch. `tools=False` (a plain start) refreshes the tokens alone: the tools
+    in the container stay the version its last Update brought."""
     try:
         tok = gitea.OPERATOR_TOKEN_PATH.read_text().strip()
     except OSError:
@@ -18465,7 +18733,7 @@ def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
     # The tools go into RS's folder (the boxes copy from there); never into a
     # container from before that layout, whose old box tool reads
     # /usr/local/bin. The operator token below is staged either way.
-    tools_ok = _rs_commands_ok(container, "skip", "rs-fetch staging")
+    tools_ok = tools and _rs_commands_ok(container, "skip", "rs-fetch staging")
     src = Path(__file__).resolve().parent / "rs_fetch.py"
     if tools_ok and not src.is_file():
         print(f"warning: rs_fetch.py not found at {src}; fetch tool not "
@@ -18494,6 +18762,9 @@ def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
     if ensure:
         _ensure_issue_reader_token(progress, serving)
         _ensure_image_reader_token(progress, serving)
+    if not tools:
+        _stage_issue_reader_token(container)
+        _stage_image_reader_token(container)
     if not tools_ok:
         return
     _stage_rs_sync(container)
@@ -18583,6 +18854,11 @@ def _stage_rs_sync(container: str) -> None:
             detail = (err.decode(errors="replace") if err else "").strip()
             print(f"warning: staging rs-sync into {container} failed: "
                   f"{detail or 'cat returned non-zero'}", file=sys.stderr)
+    _stage_issue_reader_token(container)
+
+
+def _stage_issue_reader_token(container: str) -> None:
+    """The issue-reading token's half of _stage_rs_sync."""
     try:
         tok = _read_issue_reader_token()
     except OSError:
@@ -18763,6 +19039,11 @@ def _stage_rs_publish(container: str) -> None:
             detail = (r.stderr or b"").decode(errors="replace").strip()
             print(f"warning: staging rs-publish into {container} failed: "
                   f"{detail or 'cat returned non-zero'}", file=sys.stderr)
+    _stage_image_reader_token(container)
+
+
+def _stage_image_reader_token(container: str) -> None:
+    """The image-reading token's half of _stage_rs_publish."""
     try:
         tok = _read_image_reader_token()
     except OSError:
@@ -18987,8 +19268,8 @@ def _reconcile_loopback_bridges(project: str, cfg: "Config", *, on_old: str) -> 
     no docker CLI reachable this way), only liveness + teardown run as in-box
     `sh`. Best-effort throughout — the registry write is the source of truth and
     the forwarders reconcile toward it; a hiccup warns and continues. Called live
-    from port_add/port_remove and after each container-swap re-stage site (docker
-    start/recreate + the sysbox supervisor recreate).
+    from port_add/port_remove and after every start and re-creation of the
+    container, on both substrates.
 
     GROUP semantics (STAGE_PASSTHROUGH_PORTS): all non-live desired ports launch
     as ONE forwarder process (a 66-wide span as 66 python processes would cost
@@ -19647,8 +19928,8 @@ def _bring_box_images_at_start(project: str, container: str, network: str,
                                found: list) -> set[str]:
     """At a re-creation, before any box is relaunched: bring every box image the
     project holds or a box needs up to the host's current one. For an image
-    that fails, its boxes are stopped (a privileged host's inner daemon has
-    restarted them on their own), its `:latest` is removed inside so nothing
+    that fails, its boxes are stopped (the inner daemon has restarted them on
+    its own), its `:latest` is removed inside so nothing
     re-runs them on the old image, and the reason is added to `found` for the
     end of the operation. Returns the host bases whose boxes must not be
     relaunched."""
@@ -20372,6 +20653,8 @@ class OldInstructions:
                        # | "type" (the record names a type RS does not know,
                        # or the retired plain researcher's shape; no text was
                        # written; `reason` is its fixed text)
+                       # | "start-refused" (a project start() refused and left
+                       # as it was; `reason` is its fixed text)
                        # | "files" / "box-files" (files RS used to write into
                        # the project's / a box's folder; `paths` lists them)
     project: str
@@ -20383,7 +20666,7 @@ class OldInstructions:
         if self.kind == "box":
             return OLD_INSTRUCTIONS_BOX_ERROR.format(box=_shown_box(self.box))
         if self.kind in ("box-image", "status-bar", "app-pins", "rs-commands", "memory-kit",
-                         "track-kit", "type"):
+                         "track-kit", "type", "start-refused"):
             return self.reason
         if self.kind == "files":
             return OLD_FILES_PROJECT_ERROR.format(paths=_shown_old_paths("", self.paths))
@@ -20851,7 +21134,7 @@ def _project_image_for_labels(labels: dict) -> str:
 def _rs_commands_state(container: str) -> "tuple[str, str]":
     """Where a project container's helpers are: ("ok", ""), ("old-container",
     text) when the container predates the layout but the current image of its
-    kind carries it (a stop and start fixes it), ("old-image", text) when the
+    kind carries it (a new container fixes it), ("old-image", text) when the
     current image lacks it too (Rebuild all fixes it), ("unreadable", text)
     when the container's labels cannot be read — never folded into ok or old.
     The texts reach the browser and name no command."""
@@ -21319,7 +21602,7 @@ def _apply_agent_settings_pending(container: str, workspace_path: "Path",
                                   progress=None, home: str = _AGENT_HOME) -> None:
     """Write the recorded model of every agent marked pending into its settings
     file in the running `container` — called right after the agents are
-    deployed (create, every start, an add) and after a live change. `local`:
+    deployed (create, an Update, an add) and after a live change. `local`:
     the agents installed in this container. A project created before this
     (its record not yet `migrated`) is migrated once: its recorded Claude pair
     is written only where Claude's file has no model yet, so a choice made
@@ -21444,9 +21727,10 @@ def _agent_settings_owed(workspace_path: "Path") -> bool:
 # RS's status bar (#524): one line under the prompt of every interactive Claude
 # Code and pi agent, switched per container in the Extensions boxes. The two
 # files (container/statusbar/) are staged root-owned at STATUS_BAR_DIR in every
-# project container at every start (the box tool copies them on into each
-# agent box at every run), so a fix reaches existing projects without an agent
-# pull. "On" for Claude is its `statusLine` setting naming STATUS_BAR_CLAUDE
+# project container at its Update, a plain Docker one's at every start (the box
+# tool copies them on into each agent box at every run), so a fix reaches
+# existing projects without an agent pull. "On" for Claude is its `statusLine`
+# setting naming STATUS_BAR_CLAUDE
 # exactly — RS owns that key only then; "on" for pi is RS's file in the agent
 # folder's extensions/, which pi loads by itself. RS writes the recorded choice
 # once (create, a toggle, the first start of a project from before it); after
@@ -21910,7 +22194,7 @@ def _apply_activity(container: str, workspace_path: "Path", local: "Sequence[str
 # memory off, each agent's hooks (the front page at a session's start and after
 # a compaction, rs-memory open, which also runs a consolidation the last
 # session still owes; the session's end journalled, rs-memory close --hook),
-# and its earned skills in both agents' homes. Run at create, at every start (after the
+# and its earned skills in both agents' homes. Run at create, at every Update (after the
 # status bar) and on the Agents Update; idempotent. Failures are collected as
 # end-of-operation errors, never a silent skip; an unreadable record is a
 # warning (B31), since every sandbox-dind project's record is read here. The
@@ -21921,7 +22205,7 @@ MEMORY_KIT_LABEL = "research.memory-kit"
 # The memory command's version in the project image. Bumped TOGETHER with the
 # label in agent/Dockerfile.sandbox-dind whenever RS's researcher instructions
 # start relying on something new in rs-memory (a verb or an option): the
-# instructions follow the host's code at every start, while the command
+# instructions follow the host's code at every Update, while the command
 # follows the image, so an older image must be refused, never run. Version 4:
 # the instructions name `rs-memory amend` and `rs-memory job`. Version 5:
 # the instructions name `rs-memory claim --fact` (a data fact, D-<n>, which the
@@ -25231,7 +25515,7 @@ def _stage_box_catalog(workspace_path: "Path", *, strict: bool) -> list[dict]:
     # Best-effort (strict=False) means NO read or write failure escapes: the
     # registry read can also fail as an OSError, a UnicodeDecodeError
     # (ValueError) or a RecursionError, and the write as any OSError — each
-    # would otherwise end a start half-way through its recreate.
+    # would otherwise end an Update half-way through its recreate.
     try:
         catalog = box_catalog.load_catalog()
     except (box_catalog.BoxCatalogError, OSError, ValueError, RecursionError):
@@ -31812,17 +32096,34 @@ def _role_mcp_gateway_env(project: str, deadline: float | None) -> dict[str, str
     }
 
 
+def _role_mcp_gateway_changed(supervisor: str, project: str) -> bool:
+    """Whether the gateway role's container was started with other MCP servers,
+    or another gateway address or token, than the project has now."""
+    r = run(["docker", "exec", supervisor, "docker", "container", "inspect",
+             "-f", "{{json .Config.Env}}",
+             role_mcp.role_container_name(ROLE_MCP_GATEWAY_ROLE)], capture_output=True)
+    env = json.loads(r.stdout) if r.returncode == 0 else []
+    names = (ROLE_MCP_GATEWAY_TOKEN_ENV, ROLE_MCP_GATEWAY_URL_ENV,
+             ROLE_MCP_GATEWAY_SERVERS_ENV)
+    started_with = {k: v for k, _, v in (e.partition("=") for e in env or [])
+                    if k in names}
+    return started_with != _role_mcp_gateway_env(project, None)
+
+
 def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
                     role: str, *, force_restage: bool = False,
+                    match_host: bool = False,
                     deadline: float | None = None) -> None:
     """Run the role-MCP container in the supervisor's inner dockerd.
     Idempotent: tears down any prior instance with the same name first so
     a stale crashed container doesn't block start. Lazy-stages the
     per-role image into the inner dockerd on first use; project create
     doesn't pre-stage role-MCP images (most projects won't use them).
-    Pass force_restage=True after a host-side image rebuild to push the
-    new content through. `deadline` (a restart of a running role, inline on
-    the broker) bounds every docker call; out of time is a ValidationError."""
+    An image the inner dockerd has is kept, unless match_host (an Update: one
+    that differs from the host's is replaced) or force_restage (right after a
+    host-side rebuild: always replaced). `deadline` (a restart of a running
+    role, inline on the broker) bounds every docker call; out of time is a
+    ValidationError."""
     workspace_path = workspace_path_for(project, cfg)
     entries = role_mcp.load_role_mcps(workspace_path)
     entry = entries.get(role)
@@ -31844,7 +32145,8 @@ def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
     # A restart under a deadline is of a role that ran, so its image is in the
     # inner store already; loading one takes minutes, far past any deadline.
     if deadline is None:
-        stage_worker_image(supervisor, image, force=force_restage)
+        stage_worker_image(supervisor, image, force=force_restage,
+                           match_host=match_host)
 
     # Bind-mount layout:
     #   /workspace                  ← <supervisor>/workspace/.role-mcps/<role>
@@ -33910,8 +34212,8 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     # together when the project has no download of the app yet (a project
     # created or last started before the host had it, a research project's
     # first box), so the two agree; a project that has it keeps both as its
-    # last start staged them, so a box moves to a new version at the project's
-    # next start, never at an add.
+    # last Update staged them, so a box moves to a new version at the project's
+    # next Update, never at an add.
     if app_dists_missing:
         progress.step("app", "copying the app download into the project")
         for k in app_dists_missing:

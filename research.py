@@ -21,8 +21,7 @@ State is stored in ``.env`` beside this script, plus Docker labels on the
 supervisor container (``sandbox.project=<name>``). Per-project host
 directory ``<PROJECTS_DIR>/<name>/workspace/`` is bind-mounted into the
 supervisor's ``/workspace``; named volume ``rs-docker-<name>`` holds the
-inner Docker daemon state when ``--dind privileged`` is used (sysbox keeps
-it internal to the container).
+inner Docker daemon state of a Docker-in-Docker project.
 """
 
 from __future__ import annotations
@@ -3528,9 +3527,10 @@ def build_parser() -> argparse.ArgumentParser:
     u = proj_sub.add_parser(
         "update",
         help="push edited code into a project; preserves workspace + creds",
-        description="Recreates the supervisor container (rm + create + start; "
-                    "the only safe shape on sysbox), preserving workspace, "
-                    "creds, network, SSH port, env, mounts, memory/CPU limits. "
+        description="Gives the project, running or stopped, a new container from "
+                    "the current images; the previous one is kept until the new "
+                    "one has passed its start checks. Preserves workspace, "
+                    "inner Docker, creds, network, SSH port, env, mounts, memory/CPU limits. "
                     "Without --rebuild, edited supervisor-baked files (cli/, "
                     "container/supervisor/*, container/analysis/CLAUDE.md.template, "
                     "agent/entrypoint.supervisor.sh) are docker-cp'd into the "

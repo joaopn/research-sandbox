@@ -56,11 +56,11 @@ fi
 # container's env, so a file is the lowest-common-denominator carrier.
 echo supervisor > ~/.rs-role
 
-# --- Restore Claude credentials stashed by `research project update --rebuild`
-#     (which `mv`s ~research/.claude into the workspace bind-mount before
-#     destroying the old container, so the creds survive the swap without
+# --- Restore Claude credentials stashed by a project's Update
+#     (which copies ~research/.claude into the workspace bind-mount before
+#     making the new container, so the creds survive the swap without
 #     ever touching the host outside the project's own workspace dir).
-#     The stash is purely internal to the recreate/restart machinery —
+#     The stash is purely internal to the recreate machinery —
 #     it's NOT populated by any host-side flow; each project's credentials
 #     are owned by its own supervisor and never cross project boundaries.
 #
@@ -288,8 +288,8 @@ fi
 
 # --- Inner-bridge guard (always on) ---------------------------------------
 # Boxes, workers and role services must not reach the project container, the
-# host at the bridge gateway, the registry or any other on-bridge neighbour;
-# they keep the internet, gitea's HTTP port and the shared MCP gateway.
+# registry or any other neighbour on the project's network; they keep the
+# internet, gitea's HTTP port and the shared MCP gateway.
 # Re-run by the host after dev wiring.
 /usr/local/lib/rs/rs-inner-guard || \
     echo "WARNING: inner guard failed to apply" >&2
@@ -302,6 +302,9 @@ fi
 if [[ -n "${SSH_PASSWORD:-}" ]]; then
     echo "research:${SSH_PASSWORD}" | sudo chpasswd
 fi
+# /run is new at every boot and hides the image's /run/sshd, without which sshd
+# refuses to start.
+sudo mkdir -p /run/sshd
 sudo /usr/sbin/sshd
 
 # --- code-server editor (dist) — STAGE_EDITOR_DIST. The minimal-lineage bake is

@@ -1672,11 +1672,12 @@ async function attachIntoVault(name) {
 // the rail re-renders once the running set lands.
 //
 // The same list also feeds the rail's "Stopped" fold (state.stoppedProjects),
-// and that is ALL it feeds: the list never removes a row. A start or update
+// and that is ALL it feeds: the list never removes a row. An update
 // recreates the container, so mid-action the list reports a project
-// `created`, `orphaned` or absent; a row leaves only when this page sees its
-// stop finish (lifecycleFinish → railMoveToFold). `seq` orders overlapping
-// syncs: the fold is replaced only by a list newer than the last one applied.
+// `created` or `exited`; a row leaves only when this page sees its stop
+// finish, or an update that failed and left it stopped (lifecycleFinish).
+// `seq` orders overlapping syncs: the fold is replaced only by a list newer
+// than the last one applied.
 // A caller that fetched the list itself takes its number BEFORE that fetch
 // (nextSidebarSyncSeq) and passes it in. A project removed from the sidebar
 // in this browser (readSidebarHidden) is neither attached nor folded.
@@ -1722,8 +1723,8 @@ function nextSidebarSyncSeq() {
 
 // The fold for one broker list: every `exited` project with no sidebar row and
 // no action in flight, plus every name ALREADY in the fold that is being
-// started or destroyed — taken from the fold, not the list, because
-// mid-recreate the list reports it `orphaned` or omits it (mid-destroy, omits
+// started, updated or destroyed — taken from the fold, not the list, because
+// mid-recreate the list reports it `created` or `running` (mid-destroy, omits
 // it), and its row must keep its spinner. A project removed from the sidebar
 // in this browser is never listed.
 function computeStoppedProjects(list) {
@@ -1740,7 +1741,7 @@ function computeStoppedProjects(list) {
     for (const n of state.stoppedProjects || []) {
         if (out.includes(n) || rows.has(n)) continue;
         const entry = lifecycleInFlight.get(n);
-        if ((entry && (entry.verb === "start" || entry.verb === "destroy"))
+        if ((entry && ["start", "update", "destroy"].includes(entry.verb))
                 || railPending.get(n) === "start") out.push(n);
     }
     return out;
@@ -1994,8 +1995,8 @@ async function railLifecycle(name, verb) {
     if (lifecycleInFlight.has(name) || railPending.has(name)) return;
     railPending.set(name, verb);
     paintLifecycleLabels();
-    // A stop/start recreates or ends the supervisor: forget the remembered tab,
-    // so the project re-lands on its default tab rather than a dead session.
+    // A stop ends every session of the project: forget the remembered tab, so
+    // the project re-lands on its default tab rather than a dead session.
     delete state.projectLastService[name];
     let failure = null;
     try {
@@ -2052,6 +2053,19 @@ function railMoveToFold(name) {
         state.stoppedProjects = (state.stoppedProjects || []).concat([name]);
     }
     refreshProjectRail();
+}
+
+// After an update that failed: the project moves to the fold when the broker's
+// list says it is stopped. Best-effort, like every sync of the rail.
+async function railFoldIfStopped(name) {
+    try {
+        const res = await fetch("/broker/projects");
+        const body = res.ok ? await res.json() : null;
+        if (body && body.ok && Array.isArray(body.result) && !lifecycleInFlight.has(name)
+                && body.result.some((p) => p.project === name && p.state === "exited")) {
+            railMoveToFold(name);
+        }
+    } catch (e) { /* the row stays; its Stop button moves it too */ }
 }
 
 function makeProjectRail() {
@@ -2112,8 +2126,8 @@ function makeProjectRail() {
 // A sidebar entry, separated from the vault bookmarks, that opens the host's
 // authoritative project list (via the login-gated broker relay) in the main
 // area. The browser holds only an opaque session cookie; the broker token
-// lives server-side. start/stop are confirm-gated (they recreate / interrupt
-// a supervisor — costly, deliberate).
+// lives server-side. start/stop are confirm-gated (a stop interrupts the
+// project's running work).
 
 // The services Settings → Sidebar can give an entry of their own, in their
 // default order: [key, label, title, open]. The key names the host page the
@@ -14948,8 +14962,9 @@ function opSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 // refresh on a recreate, or create's data-dir setup) are deliberately NOT
 // pre-listed — they append already-checked as they arrive, so a missing optional
 // stage never leaves a stuck pending row. A listed stage that a successful op
-// did not need on its path (start on the docker substrate, a project already
-// running, a live editor toggle) is removed when the op ends (dropPending).
+// did not need on its path (a start that re-creates a plain Docker project, a
+// project already running, a live editor toggle) is removed when the op ends
+// (dropPending).
 // Keyed by verb, plus `create_docker`: the docker substrate's create, chosen by
 // the create dialog. It lists only the stages every docker create emits BEFORE
 // any optional one (git credentials, clone, setup, history line, ready), so
@@ -14975,7 +14990,7 @@ const OP_CHECKLISTS = {
     ],
     start: [
         { key: "validate", label: "checking project" },
-        { key: "recreate", label: "recreating supervisor" },
+        { key: "start", label: "starting container" },
     ],
     stop: [
         { key: "validate", label: "checking project" },
@@ -15683,13 +15698,17 @@ function lifecycleFinish(project, opId, outcome, background) {
         showLifecycleNotice(project, entry.verb, opId, outcome, entry.checklist, railWarned);
     }
     // The rail follows the outcome: a seen stop moves the project to the fold;
-    // a seen start takes it off (the sync below brings its row back). A failed
-    // action needs nothing more: the repaint above already put its button back
-    // (paintLifecycleLabels walks the fold rows too).
+    // a seen start or update (which leaves it running) takes it off (the sync
+    // below brings its row back). A failed update can leave a running project
+    // stopped on its previous version: the list says whether it did. Any other
+    // failed action needs nothing more: the repaint above already put its
+    // button back (paintLifecycleLabels walks the fold rows too).
     if (outcome.ok && entry.verb === "stop") {
         railMoveToFold(project);
-    } else if (outcome.ok && entry.verb === "start") {
+    } else if (outcome.ok && (entry.verb === "start" || entry.verb === "update")) {
         state.stoppedProjects = (state.stoppedProjects || []).filter((n) => n !== project);
+    } else if (!outcome.ok && entry.verb === "update") {
+        railFoldIfStopped(project);
     }
     if (entry.onDone) {
         try { Promise.resolve(entry.onDone(outcome.ok, !!background)).catch(() => {}); }
@@ -19906,7 +19925,12 @@ async function mgmtAttachStopped(name, btn) {
     btn.remove();
 }
 
-// ---- update (file-only recreate) -------------------------------------------
+// ---- update (a new container) ----------------------------------------------
+
+// What a project's Update brings, in ⚙ → Project and in its confirmation.
+const PROJECT_UPDATE_BRINGS =
+    "It gets a new container with RS's images as last rebuilt, the agent and app " +
+    "versions downloaded on this host, and RS's current instructions.";
 
 // Re-render Host → Projects when it is the page on screen (gated on the page
 // AND its tab), and only when the table holds none of the operator's typing:
@@ -19932,11 +19956,18 @@ function mgmtUpdate(name) {
         verb: "update",
         project: name,
         confirmLabel: "Update",
-        body: [el("p", {}, [
-            `Update "${name}". This recreates the supervisor with the latest ` +
-            "workspace templates (fresh container, re-staged images). Running " +
-            "work is interrupted. No image rebuild.",
-        ])],
+        body: [
+            el("p", {}, [
+                `Update "${name}"? ${PROJECT_UPDATE_BRINGS} Its /workspace, its ` +
+                "sign-ins and its inner Docker are kept; anything installed " +
+                "outside /workspace is gone, and running work is interrupted.",
+            ]),
+            el("p", {}, [
+                "The project runs afterwards. If the new container does not pass " +
+                "its start checks, the project is left stopped on its previous " +
+                "version. A finished Update cannot be undone.",
+            ]),
+        ],
         request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`,
             { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
         onDone: (ok) => { if (ok) closeProjectConfigBox(name); },
@@ -24864,7 +24895,7 @@ function appendAlertsSection(box, project) {
 // The "Project" section (⚙ → Project): what the sidebar row's Start and Stop
 // leave out — Update, Destroy, and Remove from sidebar, each a button with one
 // line saying what it does. `stopped` = the project sits in the rail's
-// "Stopped" fold: Update is then disabled, its line saying why.
+// "Stopped" fold: Update works there too, and leaves the project running.
 //
 // Update and Destroy go only to a project this sandbox runs: a row the broker
 // minted (`_jit`) or a fold row. A bookmark entered by hand (a box run
@@ -24931,14 +24962,12 @@ function appendProjectSection(box, project, stopped, agentsRead) {
         const fill = (kind) => {
             if (kind === "docker") return;
             const update = el("button", { class: "btn-small" }, ["Update"]);
-            update.disabled = stopped;
             update.onclick = () => mgmtUpdate(name);
             slot.className = "config-action";
-            slot.replaceChildren(update, el("div", { class: "config-action-text" }, [stopped
-                ? "Start the project to update it: this recreates its container with "
-                  + "the latest workspace templates."
-                : "Recreates the project's container with the latest workspace "
-                  + "templates. Running work is interrupted; no image is rebuilt."]));
+            slot.replaceChildren(update, el("div", { class: "config-action-text" }, [
+                "Brings RS's changes into the project. " + PROJECT_UPDATE_BRINGS + (stopped
+                    ? " The project runs afterwards."
+                    : " Running work is interrupted; the project runs afterwards.")]));
         };
         if (!agentsRead) fill(null);
         else agentsRead.then(({ res, b }) => fill(

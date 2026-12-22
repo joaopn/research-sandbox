@@ -5,8 +5,8 @@
 # Boxes, dev boxes, workers and role services are containers of the project's
 # INNER docker daemon (rs-inner, rs-dev-<box>, docker0). They leave the project
 # by NAT through its uplink interface, so without this guard they reach every
-# neighbour of the project on its bridge — the host's sshd at the bridge
-# gateway, the box registry, gitea, the webui — and the project container
+# neighbour on the project's network — the router, the box registry, gitea, the
+# webui, the project's SSH relay — and the project container
 # itself (its sshd, its editor), none of which the egress router ever sees
 # (one L2 hop, no FORWARD rule in the path). Measured 2026-11-02 and recorded
 # as B143; this script closes the box half. The project's own root can remove

@@ -638,13 +638,13 @@ def load_box_catalog() -> dict[str, dict]:
 # App versions a built-in box type's setup names ({{KEY}})
 # ---------------------------------------------------------------------------
 # The host stages the app-pin values (the version of OpenKnowledge's host
-# download) into the project's settings folder at create and every start, and
-# streams that download into the project at app_dist_mount (at every start
+# download) into the project's settings folder at create and every Update, and
+# streams that download into the project at app_dist_mount (at every Update
 # when a box names it, and at a box add when the project has none). A box
 # whose record carries `pinned_setup: true` has its setup filled from that
 # file at every run and gets the staged download mounted read-only, which its
 # setup checks and copies: it runs the version staged at the project's last
-# start. Never fetched, never guessed: a download that is not staged, or a
+# Update. Never fetched, never guessed: a download that is not staged, or a
 # missing, unreadable or malformed value, refuses the run with a structured
 # reply the host turns into fixed text. MIRRORS of rscore (pinned equal): the
 # two patterns, the size cap, the refusal shape and the download mount path.
@@ -2190,8 +2190,9 @@ def _dev_run_info(repo: str, gitea_user: str) -> dict:
 
 
 def _ensure_dev_bridge(name: str, subnet: str) -> str:
-    """Idempotently create the box's dedicated bridge (fresh inner dockerd after
-    a supervisor recreate has no networks). Returns the network name."""
+    """Idempotently create the box's dedicated bridge (it is there already
+    unless someone removed it: the inner Docker keeps its networks). Returns
+    the network name."""
     net = f"{DEV_NET_PREFIX}{name}"
     if _docker("network", "inspect", net).returncode != 0:
         r = _docker("network", "create", "--subnet", subnet, net)
@@ -2707,7 +2708,7 @@ def _write_box_model_now(cname: str, ops: list[str]) -> str:
 
 # ---------------------------------------------------------------------------
 # RS's status bar in a box's agents (#524). The project container holds the two
-# files at BOX_STATUS_BAR_DIR (staged by the host at every start); every run of
+# files at BOX_STATUS_BAR_DIR (staged by the host at every Update); every run of
 # an agent box copies them into the box (root-owned, same path) and, when the
 # box's record has the bar on, writes it into the box's fresh home after its
 # boot. MIRRORS of rscore (this file runs standalone): STATUS_BAR_DIR,
@@ -3261,7 +3262,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     image = BOX_IMAGE_BROWSER if browser else BOX_IMAGE
     # A trusted browser: both halves or neither (fail closed — restricted with
     # a `browser` warning when the image cannot honour it or the policy file
-    # cannot be written). `--mount`, never `-v`: on a privileged-dind recreate
+    # cannot be written). `--mount`, never `-v`: on a supervisor recreate
     # the inner daemon restarts the old container before this re-run writes
     # the (wiped) policy file again, and `-v` would make dockerd create a
     # root-owned FOLDER at the missing source; `--mount` just fails that start.
@@ -3289,7 +3290,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
             app_mounts += ["-v", f"{mount}:{mount}:ro"]
         preset_setup = _fill_pinned_setup(name, preset_setup)
     # The box image must already be in the project: RS brings it in (a box add,
-    # a project start) and removes it when a start could not bring it up to
+    # a project's Update) and removes it when an Update could not bring it up to
     # date. A run never fetches one (`--pull never` below), and the container
     # is left as it is when the image is missing.
     if _docker("image", "inspect", image).returncode != 0:
@@ -4004,7 +4005,7 @@ def cmd_create(args: argparse.Namespace) -> None:
         entry["preset_setup"] = preset_setup
     if pinned_setup:
         # A built-in type naming app versions: the snapshot stays unfilled and
-        # every run fills it from the pins staged at the project's last start.
+        # every run fills it from the pins staged at the project's last Update.
         entry["pinned_setup"] = True
     if fetch:
         # Persisted so _rerun_box re-applies the add-host + re-copies the fetch
@@ -4085,9 +4086,9 @@ def cmd_create(args: argparse.Namespace) -> None:
 
 
 def cmd_restart(args: argparse.Namespace) -> None:
-    """Re-run a box from its extensions.json entry. Called by the host
-    _recreate_supervisor restart loop (the inner dockerd is fresh after a
-    sysbox recreate) — delegated here so the docker-run logic lives in one
+    """Re-run a box from its extensions.json entry, in a new container. Called by
+    the host _recreate_supervisor restart loop (an Update moves every box onto
+    the current box image) — delegated here so the docker-run logic lives in one
     place. Identical to `start` for a gone container; named `restart` for the
     recreate-loop caller's clarity."""
     _require_dind_project()
@@ -4159,7 +4160,9 @@ def cmd_stop(args: argparse.Namespace) -> None:
 
 def cmd_start(args: argparse.Namespace) -> None:
     """Resume a stopped box, or re-run it from its entry if the container is
-    gone (e.g. after a recreate). A parked DEV box whose baked --add-host no
+    gone. A project's start runs it for each box its inner Docker has restarted,
+    for what a restart alone does not bring back (the port forwarders, the MCP
+    wiring, a changed Gitea address). A parked DEV box whose baked --add-host no
     longer matches the currently staged gitea address is RE-RUN instead of
     plain-started — ExtraHosts is fixed at docker run, so a `docker start`
     would boot it stale (the workspace persists either way)."""
@@ -5016,8 +5019,8 @@ def cmd_discard(args: argparse.Namespace) -> None:
     entry = _box_entry(entries, args.name)
     _docker("rm", "-f", box_container(args.name))
     if entry.get("dev"):
-        # The box's dedicated bridge goes with it (best-effort — a fresh inner
-        # dockerd after a recreate may never have re-created it).
+        # The box's dedicated bridge goes with it (best-effort: it may already
+        # be gone).
         _docker("network", "rm", f"{DEV_NET_PREFIX}{args.name}")
     # Drop the entry (box is gone either way). --keep-workspace leaves the
     # box's artifacts on disk under boxes/<name>/ for later retrieval;
