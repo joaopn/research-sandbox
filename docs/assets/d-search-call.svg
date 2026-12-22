@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 374" width="860" height="374" role="img"><title>Claude Code hands a question to the search service, goes on working, and collects the sources</title><defs></defs>
+<rect x="0" y="0" width="860" height="374" fill="#2e3440"/>
+<rect x="0" y="0" width="860" height="36" fill="#3b4252"/>
+<rect x="0" y="0" width="102.7" height="36" fill="#2e3440"/>
+<rect x="0" y="34" width="102.7" height="2" fill="#88c0d0"/>
+<rect x="0" y="0" width="102.7" height="3" fill="#2e7d32"/>
+<path d="M11.0 14.1A4.4 4.4 0 1 0 14.9 16.3" fill="none" stroke="#a8b2c1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M10.6 11.2l3.8 2.9l-3.8 2.9z" fill="#a8b2c1" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="92.95" y="23.2" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" text-anchor="end" xml:space="preserve">Shell (CLI)</text>
+<path d="M102.69999999999999 3v33" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M0 36h860" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="0" y="37" width="860" height="337" fill="#2e3440"/>
+<circle cx="14.3043" cy="53.34" r="3.51" fill="#a3be8c"/>
+<text x="25.7" y="57.5" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="219.1" lengthAdjust="spacingAndGlyphs" font-weight="600" xml:space="preserve">search - search_submit (MCP)</text>
+<text x="244.8" y="57.5" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="493.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(question: &quot;icing of unheated anemometers, data loss in winter;</text>
+<text x="57.0" y="74.5" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="148.7" lengthAdjust="spacingAndGlyphs" xml:space="preserve">quote the passage&quot;)</text>
+<path d="M28.7824 80.45v9.75h5.478199999999999" fill="none" stroke="#8d99ae" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="49.1" y="91.5" font-family="ui-monospace, monospace" font-size="13" fill="#8d99ae" textLength="508.7" lengthAdjust="spacingAndGlyphs" xml:space="preserve">{&quot;search_id&quot;: &quot;5f1c09d2&quot;, &quot;state&quot;: &quot;queued&quot;, &quot;ahead_in_queue&quot;: 0}</text>
+<circle cx="14.3043" cy="121.34" r="3.51" fill="#e5e9f0"/>
+<text x="25.7" y="125.5" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="399.1" lengthAdjust="spacingAndGlyphs" xml:space="preserve">While it runs, I count the hours each station lost.</text>
+<circle cx="14.3043" cy="155.34" r="3.51" fill="#a3be8c"/>
+<text x="25.7" y="159.5" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="31.3" lengthAdjust="spacingAndGlyphs" font-weight="600" xml:space="preserve">Task</text>
+<text x="57.0" y="159.5" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="187.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(Hours lost per station)</text>
+<path d="M28.7824 165.45v9.75h5.478199999999999" fill="none" stroke="#8d99ae" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="49.1" y="176.5" font-family="ui-monospace, monospace" font-size="13" fill="#8d99ae" textLength="328.7" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Done (9 tool uses · 24.6k tokens · 1m 34s)</text>
+<circle cx="14.3043" cy="206.34" r="3.51" fill="#a3be8c"/>
+<text x="25.7" y="210.5" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="227.0" lengthAdjust="spacingAndGlyphs" font-weight="600" xml:space="preserve">search - search_collect (MCP)</text>
+<text x="252.6" y="210.5" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="180.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(search_id: &quot;5f1c09d2&quot;)</text>
+<path d="M28.7824 216.45v9.75h5.478199999999999" fill="none" stroke="#8d99ae" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="49.1" y="227.5" font-family="ui-monospace, monospace" font-size="13" fill="#8d99ae" textLength="766.9" lengthAdjust="spacingAndGlyphs" xml:space="preserve">{&quot;state&quot;: &quot;done&quot;, &quot;summary&quot;: &quot;Two of the sources measure it: unheated wind sensors stop first.&quot;, …</text>
+<circle cx="14.3043" cy="257.34" r="3.51" fill="#e5e9f0"/>
+<text x="25.7" y="261.5" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="813.9" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Ice is reported as the main loss: “Ice accounted for most of the missing winter hours” (source 1, p. 6).</text>
+<rect x="0" y="352.75" width="860" height="21.25" fill="#2b2b2b"/>
+<text x="10.0" y="367.4" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="109.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[sandbox-dind]</text>
+<rect x="126.39" y="354.75" width="72.434" height="17.25" fill="#eceff4"/>
+<text x="127.4" y="367.4" font-family="ui-monospace, monospace" font-size="13" fill="#1c1c1c" textLength="70.4" lengthAdjust="spacingAndGlyphs">0:claude*</text>
+<text x="701.3" y="367.4" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="148.7" lengthAdjust="spacingAndGlyphs" xml:space="preserve">2026-12-22 10:24:07</text>
+<path d="M10 286.45H850" fill="none" stroke="#7884a0" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M10 313.65H850" fill="none" stroke="#7884a0" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="10.0" y="304.8" font-family="ui-monospace, monospace" font-size="13" fill="#e5e9f0" textLength="7.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">&gt;</text>
+<rect x="25.652" y="292.91" width="7.826" height="14.95" fill="#e5e9f0"/>
+<path d="M25.7 325.1l6.7 3.9l-6.7 3.9z" fill="#e58a94" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M34.3 325.1l6.7 3.9l-6.7 3.9z" fill="#e58a94" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="49.1" y="333.2" font-family="ui-monospace, monospace" font-size="13" fill="#e58a94" textLength="164.3" lengthAdjust="spacingAndGlyphs" xml:space="preserve">bypass permissions on</text>
+<text x="221.3" y="333.2" font-family="ui-monospace, monospace" font-size="13" fill="#8d99ae" textLength="156.5" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(shift+tab to cycle)</text>
+</svg>

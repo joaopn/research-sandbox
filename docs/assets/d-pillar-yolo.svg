@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" width="480" height="300" role="img"><title>The agent runs commands with no prompt, inside its project&#x27;s container</title><defs></defs>
+<rect x="1" y="1" width="478" height="298" fill="#1f2a3a" rx="20" stroke="#4a5b73" stroke-width="2"/>
+<rect x="34" y="34" width="412" height="232" fill="none" rx="18" stroke="#d97757" stroke-width="4"/>
+<rect x="62" y="20" width="250.94" height="26" fill="#1f2a3a"/>
+<text x="72" y="40" font-family="system-ui, sans-serif" font-size="18" fill="#d97757" font-weight="600" xml:space="preserve">the project&#x27;s container</text>
+<rect x="58" y="62" width="364" height="150" fill="#0f141c" rx="10"/>
+<text x="78" y="98" font-family="ui-monospace, monospace" font-size="19" fill="#8d99ae" xml:space="preserve">$</text>
+<text x="102" y="98" font-family="ui-monospace, monospace" font-size="19" fill="#dfe7f3" xml:space="preserve">apt install gdal-bin</text>
+<g transform="translate(384 82) scale(0.833333)"><path d="M4 12.5l5.5 5.5L20 6.5" fill="none" stroke="#6fcf97" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="78" y="138" font-family="ui-monospace, monospace" font-size="19" fill="#8d99ae" xml:space="preserve">$</text>
+<text x="102" y="138" font-family="ui-monospace, monospace" font-size="19" fill="#dfe7f3" xml:space="preserve">docker compose up</text>
+<g transform="translate(384 122) scale(0.833333)"><path d="M4 12.5l5.5 5.5L20 6.5" fill="none" stroke="#6fcf97" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="78" y="178" font-family="ui-monospace, monospace" font-size="19" fill="#8d99ae" xml:space="preserve">$</text>
+<text x="102" y="178" font-family="ui-monospace, monospace" font-size="19" fill="#dfe7f3" xml:space="preserve">rm -rf build/</text>
+<g transform="translate(384 162) scale(0.833333)"><path d="M4 12.5l5.5 5.5L20 6.5" fill="none" stroke="#6fcf97" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="240" y="246" font-family="system-ui, sans-serif" font-size="20" fill="#dfe7f3" text-anchor="middle" xml:space="preserve">no permission prompts</text>
+</svg>

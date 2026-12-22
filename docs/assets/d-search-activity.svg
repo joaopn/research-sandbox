@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 352" width="1140" height="352" role="img"><title>Services, Search, Activity: the searches running now and the recent ones, each with the project that asked</title><defs></defs>
+<rect x="0" y="0" width="1140" height="352" fill="#2e3440"/>
+<rect x="0" y="0" width="1140" height="36" fill="#3b4252"/>
+<text x="206" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Gitea</text>
+<path d="M254.71 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="268.71" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Repos</text>
+<path d="M322.611875 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="336.612" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Fetch</text>
+<path d="M386.61171875 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="400.612" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Security review</text>
+<path d="M515.4876562500001 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="529.488" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">MCP</text>
+<path d="M571.5676562500001 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="585.568" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Aldine</text>
+<path d="M640.1276562500002 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="654.128" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Accounts</text>
+<path d="M727.4035937500003 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="741.404" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Runner</text>
+<path d="M802.3254687500003 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="802.325" y="0" width="95.4659" height="36" fill="#2e3440"/>
+<rect x="802.325" y="34" width="95.4659" height="2" fill="#88c0d0"/>
+<text x="816.325" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Search (1)</text>
+<path d="M897.7914062500003 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="911.791" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Research</text>
+<path d="M986.2292187500002 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M0 36H1140" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M24 14v9l-7 -4.500z" fill="#7884a0" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="33" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Projects</text>
+<path d="M95 0v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="103" y="7" width="82" height="22" fill="#2e3440" rx="5" stroke="#434c5e" stroke-width="1"/>
+<text x="144" y="22.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" font-weight="600" text-anchor="middle" xml:space="preserve">Services</text>
+<rect x="0" y="37" width="1140" height="36" fill="#343b49"/>
+<text x="14" y="59.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Quick Search</text>
+<path d="M113.7959375 37v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="113.796" y="37" width="99.3659" height="36" fill="#2e3440"/>
+<rect x="113.796" y="71" width="99.3659" height="2" fill="#88c0d0"/>
+<text x="127.796" y="59.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Activity (1)</text>
+<path d="M213.161875 37v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="227.162" y="59.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Agent KB</text>
+<path d="M301.221875 37v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="315.222" y="59.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Settings</text>
+<path d="M382.391875 37v36" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M0 73H1140" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="12" y="100" font-family="system-ui, sans-serif" font-size="14" fill="#d8dee9" font-weight="600" xml:space="preserve">Searches and reviews</text>
+<text x="22" y="129" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">ASKED BY</text>
+<text x="174" y="129" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">QUESTION</text>
+<text x="512" y="129" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">SEARCHER</text>
+<text x="596" y="129" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">ACCOUNT</text>
+<text x="762" y="129" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">STATE</text>
+<text x="892" y="129" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" text-anchor="end" xml:space="preserve">TIME</text>
+<text x="978" y="129" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" text-anchor="end" xml:space="preserve">CONTEXT</text>
+<text x="1048" y="129" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" text-anchor="end" xml:space="preserve">COST</text>
+<text x="1068" y="129" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve"></text>
+<rect x="12" y="138" width="1120" height="35" fill="#3b4252"/>
+<text x="22" y="160" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">station-logs/agent</text>
+<text x="174" y="160" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">icing of unheated anemometers, data loss in…</text>
+<text x="512" y="160" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">general</text>
+<text x="596" y="160" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">claude code (OAUTH)</text>
+<text x="762" y="160" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">running</text>
+<text x="892" y="160" font-family="ui-monospace, monospace" font-size="12.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">2:14</text>
+<text x="978" y="160" font-family="ui-monospace, monospace" font-size="12.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">61,480</text>
+<text x="1048" y="160" font-family="ui-monospace, monospace" font-size="12.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">—</text>
+<rect x="1066" y="146.8" width="47.12" height="18" fill="#272c36" rx="4"/>
+<text x="1089.56" y="160" font-family="system-ui, sans-serif" font-size="12" fill="#d8dee9" text-anchor="middle" xml:space="preserve">Stop</text>
+<text x="12" y="206" font-family="system-ui, sans-serif" font-size="14" fill="#d8dee9" font-weight="600" xml:space="preserve">Recent searches</text>
+<text x="22" y="235" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">ASKED BY</text>
+<text x="174" y="235" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">QUESTION</text>
+<text x="512" y="235" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">SEARCHER</text>
+<text x="596" y="235" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">ENDED AS</text>
+<text x="762" y="235" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve">ENDED</text>
+<text x="892" y="235" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" text-anchor="end" xml:space="preserve">TOOK</text>
+<text x="978" y="235" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" text-anchor="end" xml:space="preserve">CONTEXT</text>
+<text x="1048" y="235" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" text-anchor="end" xml:space="preserve">COST</text>
+<text x="1068" y="235" font-family="system-ui, sans-serif" font-size="10.5" fill="#7884a0" font-weight="600" xml:space="preserve"></text>
+<rect x="12" y="244" width="1120" height="35" fill="#3b4252"/>
+<text x="22" y="266" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">survey-2024/agent</text>
+<text x="174" y="266" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">response rates of online panels by age group</text>
+<text x="512" y="266" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">general</text>
+<text x="596" y="266" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">done</text>
+<text x="762" y="266" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">10:02</text>
+<text x="892" y="266" font-family="ui-monospace, monospace" font-size="12.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">4:31</text>
+<text x="978" y="266" font-family="ui-monospace, monospace" font-size="12.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">84,213</text>
+<text x="1048" y="266" font-family="ui-monospace, monospace" font-size="12.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">$0.41</text>
+<rect x="1066" y="252.8" width="60.1925" height="18" fill="#272c36" rx="4"/>
+<text x="1096.1" y="266" font-family="system-ui, sans-serif" font-size="12" fill="#d8dee9" text-anchor="middle" xml:space="preserve">Report</text>
+<rect x="12" y="280" width="1120" height="35" fill="#3b4252"/>
+<text x="22" y="302" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">corpus-tagger/agent</text>
+<text x="174" y="302" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">hyphenation rules in part-of-speech tagging</text>
+<text x="512" y="302" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">general</text>
+<text x="596" y="302" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">done</text>
+<text x="762" y="302" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">09:47</text>
+<text x="892" y="302" font-family="ui-monospace, monospace" font-size="12.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">3:05</text>
+<text x="978" y="302" font-family="ui-monospace, monospace" font-size="12.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">52,906</text>
+<text x="1048" y="302" font-family="ui-monospace, monospace" font-size="12.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">$0.27</text>
+<rect x="1066" y="288.8" width="60.1925" height="18" fill="#272c36" rx="4"/>
+<text x="1096.1" y="302" font-family="system-ui, sans-serif" font-size="12" fill="#d8dee9" text-anchor="middle" xml:space="preserve">Report</text>
+</svg>

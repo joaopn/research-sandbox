@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 640" width="920" height="640" role="img"><title>The corpus-tagger (GIT) tab: Gitea with an open pull request on the agent&#x27;s own fork</title><defs><clipPath id="c1"><rect x="1.4" y="1.4" width="917.2" height="637.2" rx="7"/></clipPath></defs>
+<rect x="0.7" y="0.7" width="918.6" height="638.6" fill="none" rx="8" stroke="#4c566a" stroke-width="1.4"/>
+<g clip-path="url(#c1)">
+<rect x="0" y="0" width="920" height="640" fill="#ffffff"/>
+<rect x="0" y="0" width="920" height="36" fill="#3b4252"/>
+<path d="M24 13.45v9.75l-7.15 -4.875z" fill="#7884a0" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="23.2" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Projects</text>
+<path d="M96.731875 0v36" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="104.732" y="6.48" width="127.74" height="23.04" fill="#2e3440" rx="5" stroke="#434c5e" stroke-width="1"/>
+<text x="116.732" y="23.2" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" font-weight="600" xml:space="preserve">corpus-tagger</text>
+<text x="245.472" y="24.2" font-family="system-ui, sans-serif" font-size="16.25" fill="#7884a0" xml:space="preserve">+</text>
+<path d="M266.471875 4v28" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="272.472" y="0" width="89.05" height="3" fill="#17a2b8"/>
+<path d="M283.5 14.1A4.4 4.4 0 1 0 287.4 16.3" fill="none" stroke="#a8b2c1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M283.1 11.2l3.8 2.9l-3.8 2.9z" fill="#a8b2c1" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M299.251875 13.84h-4.03v8.06h8.06v-4.03M301.266875 12.15h3.224v3.224M304.087875 12.54l-4.836 4.836" fill="none" stroke="#a8b2c1" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="351.772" y="23.2" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" text-anchor="end" xml:space="preserve">Editor</text>
+<path d="M361.521875 3v33" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="361.522" y="0" width="163.54" height="36" fill="#2e3440"/>
+<rect x="361.522" y="34" width="163.54" height="2" fill="#88c0d0"/>
+<rect x="361.522" y="0" width="163.54" height="3" fill="#d29922"/>
+<path d="M372.6 14.1A4.4 4.4 0 1 0 376.4 16.3" fill="none" stroke="#a8b2c1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M372.1 11.2l3.8 2.9l-3.8 2.9z" fill="#a8b2c1" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="515.312" y="23.2" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" text-anchor="end" xml:space="preserve">corpus-tagger (GIT)</text>
+<path d="M525.061875 3v33" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="525.062" y="0" width="135.968" height="3" fill="#d29922"/>
+<path d="M536.1 14.1A4.4 4.4 0 1 0 540.0 16.3" fill="none" stroke="#a8b2c1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M535.7 11.2l3.8 2.9l-3.8 2.9z" fill="#a8b2c1" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="651.28" y="23.2" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" text-anchor="end" xml:space="preserve">tagger (FETCH)</text>
+<path d="M661.0296875 3v33" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="661.03" y="0" width="102.7" height="3" fill="#2e7d32"/>
+<path d="M672.1 14.1A4.4 4.4 0 1 0 675.9 16.3" fill="none" stroke="#a8b2c1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M671.6 11.2l3.8 2.9l-3.8 2.9z" fill="#a8b2c1" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="753.98" y="23.2" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" text-anchor="end" xml:space="preserve">Shell (CLI)</text>
+<path d="M763.7296875 3v33" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M0 36h920" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="0" y="37" width="920" height="42" fill="#f5f7fa"/>
+<path d="M0 79H920" fill="none" stroke="#d4d9df" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="24" y="50" width="17" height="14" fill="#609926" rx="4"/>
+<path d="M24 53h-3.500q-1 5 4.500 7" fill="none" stroke="#609926" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="29.5" y="53.5" width="6" height="6" fill="#fff" rx="1"/>
+<text x="58" y="63" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">Issues</text>
+<text x="118" y="63" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">Pull Requests</text>
+<text x="226" y="63" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">Milestones</text>
+<text x="314" y="63" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">Explore</text>
+<path d="M836 53v10M831 58h10" fill="none" stroke="#1b1f24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M874.6666666666666 48h6.666666666666667l3.3333333333333335 6.666666666666667h-13.333333333333334zM868 63.0l5.0 -8.333333333333334l5.0 8.333333333333334zM878.0 63.0l5.0 -8.333333333333334l5.0 8.333333333333334zM874.6666666666666 64.0h6.666666666666667v4.0h-6.666666666666667z" fill="#0b6e69" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M878.0 55.666666666666664l2.666666666666667 2.666666666666667l-2.666666666666667 2.666666666666667l-2.666666666666667 -2.666666666666667z" fill="#fff" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="0" y="80" width="920" height="102" fill="#fafbfc"/>
+<g transform="translate(24 92) scale(0.833333)"><path d="M6 3v12 M18 9a9 9 0 0 1-9 9 M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" fill="none" stroke="#1b1f24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="52" y="108" font-family="system-ui, sans-serif" font-size="17" fill="#1b1f24" xml:space="preserve">agent-corpus-tagger / tagger</text>
+<rect x="304" y="93.8" width="55.9963" height="18" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.3"/>
+<text x="331.998" y="107" font-family="system-ui, sans-serif" font-size="12" fill="#1b1f24" text-anchor="middle" xml:space="preserve">Private</text>
+<text x="24" y="134" font-family="system-ui, sans-serif" font-size="12.5" fill="#57606a" xml:space="preserve">forked from</text>
+<text x="101.238" y="134" font-family="system-ui, sans-serif" font-size="12.5" fill="#3a78b8" xml:space="preserve">sandbox-admin/tagger</text>
+<rect x="828.758" y="91" width="67.2422" height="25" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.2"/>
+<text x="837.758" y="108" font-family="system-ui, sans-serif" font-size="12.5" fill="#1b1f24" xml:space="preserve">Fork</text>
+<rect x="871" y="96" width="18" height="15" fill="#e2e5e9" rx="3"/>
+<text x="880" y="108" font-family="system-ui, sans-serif" font-size="11" fill="#1b1f24" text-anchor="middle" xml:space="preserve">0</text>
+<rect x="756.5" y="91" width="65.5" height="25" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.2"/>
+<text x="765.5" y="108" font-family="system-ui, sans-serif" font-size="12.5" fill="#1b1f24" xml:space="preserve">Star</text>
+<rect x="797" y="96" width="18" height="15" fill="#e2e5e9" rx="3"/>
+<text x="806" y="108" font-family="system-ui, sans-serif" font-size="11" fill="#1b1f24" text-anchor="middle" xml:space="preserve">0</text>
+<rect x="649.137" y="91" width="98.8633" height="25" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.2"/>
+<text x="658.137" y="108" font-family="system-ui, sans-serif" font-size="12.5" fill="#1b1f24" xml:space="preserve">Watching</text>
+<rect x="723" y="96" width="18" height="15" fill="#e2e5e9" rx="3"/>
+<text x="732" y="108" font-family="system-ui, sans-serif" font-size="11" fill="#1b1f24" text-anchor="middle" xml:space="preserve">2</text>
+<text x="34" y="168" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" xml:space="preserve">Code</text>
+<text x="92.56" y="168" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" xml:space="preserve">Issues</text>
+<rect x="140.545" y="156" width="18" height="16" fill="#e2e5e9" rx="3"/>
+<text x="149.545" y="168" font-family="system-ui, sans-serif" font-size="11.5" fill="#1b1f24" text-anchor="middle" xml:space="preserve">3</text>
+<text x="182.545" y="168" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" font-weight="600" xml:space="preserve">Pull Requests</text>
+<rect x="292.63" y="156" width="18" height="16" fill="#e2e5e9" rx="3"/>
+<text x="301.63" y="168" font-family="system-ui, sans-serif" font-size="11.5" fill="#1b1f24" text-anchor="middle" xml:space="preserve">2</text>
+<rect x="172.545" y="179" width="148.085" height="2.5" fill="#1b1f24"/>
+<text x="334.63" y="168" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" xml:space="preserve">Projects</text>
+<text x="412.352" y="168" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" xml:space="preserve">Wiki</text>
+<text x="465.102" y="168" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" xml:space="preserve">Activity</text>
+<text x="886" y="168" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" text-anchor="end" xml:space="preserve">Settings</text>
+<path d="M0 182H920" fill="none" stroke="#d4d9df" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="24" y="222" font-family="system-ui, sans-serif" font-size="23" fill="#1b1f24" xml:space="preserve">Split hyphenated words before tagging</text>
+<text x="480.486" y="222" font-family="system-ui, sans-serif" font-size="23" fill="#57606a" xml:space="preserve">#12</text>
+<rect x="840" y="202" width="56" height="28" fill="#fafbfc" rx="4" stroke="#d4d9df" stroke-width="1.2"/>
+<text x="868" y="221" font-family="system-ui, sans-serif" font-size="13" fill="#1b1f24" text-anchor="middle" xml:space="preserve">Edit</text>
+<rect x="24" y="238" width="78" height="28" fill="#21ba45" rx="4"/>
+<g transform="translate(33 244) scale(0.625)"><path d="M6 3v12 M18 9a9 9 0 0 1-9 9 M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="54" y="257" font-family="system-ui, sans-serif" font-size="13.5" fill="#fff" font-weight="600" xml:space="preserve">Open</text>
+<text x="112" y="257" font-family="system-ui, sans-serif" font-size="13.5" fill="#3a78b8" xml:space="preserve">agent-corpus-tagger</text>
+<text x="256.24" y="257" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">wants to merge 3 commits from</text>
+<rect x="479.447" y="243.25" width="129.625" height="18.75" fill="#eaf1f8" rx="4"/>
+<text x="544.259" y="257" font-family="system-ui, sans-serif" font-size="12.5" fill="#3a78b8" text-anchor="middle" xml:space="preserve">agent/hyphen-split</text>
+<text x="615.072" y="257" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">into</text>
+<rect x="646.857" y="243.25" width="35" height="18.75" fill="#eaf1f8" rx="4"/>
+<text x="664.357" y="257" font-family="system-ui, sans-serif" font-size="12.5" fill="#3a78b8" text-anchor="middle" xml:space="preserve">dev</text>
+<path d="M24 312H896" fill="none" stroke="#d4d9df" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="24" y="280" width="150.44" height="33" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.2"/>
+<rect x="24.8" y="306" width="148.84" height="8" fill="#fff"/>
+<text x="37" y="301" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" font-weight="600" xml:space="preserve">Conversation</text>
+<rect x="143.44" y="289" width="18" height="16" fill="#e2e5e9" rx="3"/>
+<text x="152.44" y="301" font-family="system-ui, sans-serif" font-size="11.5" fill="#1b1f24" text-anchor="middle" xml:space="preserve">1</text>
+<text x="193.44" y="301" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" xml:space="preserve">Commits</text>
+<rect x="259.38" y="289" width="18" height="16" fill="#e2e5e9" rx="3"/>
+<text x="268.38" y="301" font-family="system-ui, sans-serif" font-size="11.5" fill="#1b1f24" text-anchor="middle" xml:space="preserve">3</text>
+<text x="309.38" y="301" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" xml:space="preserve">Files Changed</text>
+<rect x="410.54" y="289" width="18" height="16" fill="#e2e5e9" rx="3"/>
+<text x="419.54" y="301" font-family="system-ui, sans-serif" font-size="11.5" fill="#1b1f24" text-anchor="middle" xml:space="preserve">4</text>
+<text x="846" y="301" font-family="system-ui, sans-serif" font-size="13" fill="#1a7f37" font-weight="600" text-anchor="end" xml:space="preserve">+86</text>
+<text x="892" y="301" font-family="system-ui, sans-serif" font-size="13" fill="#cf222e" font-weight="600" text-anchor="end" xml:space="preserve">−12</text>
+<path d="M36.666666666666664 331h10.666666666666666l5.333333333333333 10.666666666666666h-21.333333333333332zM26 355.0l8.0 -13.333333333333332l8.0 13.333333333333332zM42.0 355.0l8.0 -13.333333333333332l8.0 13.333333333333332zM36.666666666666664 356.6h10.666666666666666v6.3999999999999995h-10.666666666666666z" fill="#0b6e69" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M42.0 343.26666666666665l4.266666666666667 4.266666666666667l-4.266666666666667 4.266666666666667l-4.266666666666667 -4.266666666666667z" fill="#fff" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="74" y="328" width="582" height="152" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.2"/>
+<rect x="74.7" y="328.7" width="580.6" height="34" fill="#f0f2f4" rx="3"/>
+<path d="M74 363h582" fill="none" stroke="#d4d9df" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="88" y="351" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" font-weight="600" xml:space="preserve">agent-corpus-tagger</text>
+<text x="251.41" y="351" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" xml:space="preserve">commented 2 hours ago</text>
+<rect x="589.475" y="338.35" width="52.525" height="17.25" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.3"/>
+<text x="615.738" y="351" font-family="system-ui, sans-serif" font-size="11.5" fill="#1b1f24" text-anchor="middle" xml:space="preserve">Author</text>
+<text x="88" y="388" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">Words such as “long-term” were tagged as one unknown token.</text>
+<circle cx="96" cy="406.5" r="2.4" fill="#1b1f24"/>
+<text x="106" y="411" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">Split at the hyphen, keep the original form in a column.</text>
+<circle cx="96" cy="429.5" r="2.4" fill="#1b1f24"/>
+<text x="106" y="434" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">Accuracy on the test set: 94.1 % before, 95.0 % after.</text>
+<circle cx="96" cy="452.5" r="2.4" fill="#1b1f24"/>
+<text x="106" y="457" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">6 new tests, all pass.</text>
+<path d="M94 480v22" fill="none" stroke="#d4d9df" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M36.666666666666664 505h10.666666666666666l5.333333333333333 10.666666666666666h-21.333333333333332zM26 529.0l8.0 -13.333333333333332l8.0 13.333333333333332zM42.0 529.0l8.0 -13.333333333333332l8.0 13.333333333333332zM36.666666666666664 530.6h10.666666666666666v6.3999999999999995h-10.666666666666666z" fill="#0b6e69" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M42.0 517.2666666666667l4.266666666666667 4.266666666666667l-4.266666666666667 4.266666666666667l-4.266666666666667 -4.266666666666667z" fill="#fff" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="74" y="502" width="582" height="92" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.2"/>
+<rect x="74.7" y="502.7" width="580.6" height="34" fill="#f0f2f4" rx="3"/>
+<path d="M74 537h582" fill="none" stroke="#d4d9df" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="88" y="525" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" font-weight="600" xml:space="preserve">sandbox-admin</text>
+<text x="210.91" y="525" font-family="system-ui, sans-serif" font-size="13.5" fill="#57606a" xml:space="preserve">commented 1 hour ago</text>
+<rect x="590.395" y="512.35" width="51.605" height="17.25" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.3"/>
+<text x="616.197" y="525" font-family="system-ui, sans-serif" font-size="11.5" fill="#1b1f24" text-anchor="middle" xml:space="preserve">Owner</text>
+<text x="88" y="562" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" xml:space="preserve">Keep “e-mail” whole, then land it.</text>
+<path d="M94 594v50" fill="none" stroke="#d4d9df" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="674" y="328" width="222" height="330" fill="#fff" rx="4" stroke="#d4d9df" stroke-width="1.2"/>
+<text x="688" y="352" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" font-weight="600" xml:space="preserve">Reviewers</text>
+<text x="688" y="375" font-family="system-ui, sans-serif" font-size="12.5" fill="#57606a" xml:space="preserve">No reviewers</text>
+<circle cx="877" cy="347" r="5" fill="none" stroke="#1b1f24" stroke-width="1.5"/>
+<circle cx="877" cy="347" r="1.6" fill="#1b1f24"/>
+<path d="M688 389h194" fill="none" stroke="#d4d9df" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="688" y="412" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" font-weight="600" xml:space="preserve">Labels</text>
+<text x="688" y="435" font-family="system-ui, sans-serif" font-size="12.5" fill="#57606a" xml:space="preserve">No labels</text>
+<circle cx="877" cy="407" r="5" fill="none" stroke="#1b1f24" stroke-width="1.5"/>
+<circle cx="877" cy="407" r="1.6" fill="#1b1f24"/>
+<path d="M688 449h194" fill="none" stroke="#d4d9df" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="688" y="472" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" font-weight="600" xml:space="preserve">Milestone</text>
+<text x="688" y="495" font-family="system-ui, sans-serif" font-size="12.5" fill="#57606a" xml:space="preserve">No Milestone</text>
+<circle cx="877" cy="467" r="5" fill="none" stroke="#1b1f24" stroke-width="1.5"/>
+<circle cx="877" cy="467" r="1.6" fill="#1b1f24"/>
+<path d="M688 509h194" fill="none" stroke="#d4d9df" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="688" y="532" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" font-weight="600" xml:space="preserve">Projects</text>
+<text x="688" y="555" font-family="system-ui, sans-serif" font-size="12.5" fill="#57606a" xml:space="preserve">No projects</text>
+<circle cx="877" cy="527" r="5" fill="none" stroke="#1b1f24" stroke-width="1.5"/>
+<circle cx="877" cy="527" r="1.6" fill="#1b1f24"/>
+<path d="M688 569h194" fill="none" stroke="#d4d9df" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="688" y="592" font-family="system-ui, sans-serif" font-size="13.5" fill="#1b1f24" font-weight="600" xml:space="preserve">Assignees</text>
+<text x="688" y="615" font-family="system-ui, sans-serif" font-size="12.5" fill="#57606a" xml:space="preserve">No Assignees</text>
+<circle cx="877" cy="587" r="5" fill="none" stroke="#1b1f24" stroke-width="1.5"/>
+<circle cx="877" cy="587" r="1.6" fill="#1b1f24"/>
+<path d="M688 629h194" fill="none" stroke="#d4d9df" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</svg>

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" width="480" height="300" role="img"><title>A question, two findings with their checks, and a decision that waits for you</title><defs></defs>
+<rect x="1" y="1" width="478" height="298" fill="#1f2a3a" rx="20" stroke="#4a5b73" stroke-width="2"/>
+<path d="M80 94v106M80 142h52M80 200h52" fill="none" stroke="#5d7190" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="80" cy="70" r="32" fill="#2b3a50" stroke="#8ab4f8" stroke-width="3"/>
+<text x="80" y="82" font-family="system-ui, sans-serif" font-size="34" fill="#8ab4f8" font-weight="600" text-anchor="middle" xml:space="preserve">?</text>
+<text x="132" y="79" font-family="system-ui, sans-serif" font-size="23" fill="#dfe7f3" xml:space="preserve">a question</text>
+<rect x="132" y="119" width="208" height="46" fill="#2b3a50" rx="10"/>
+<text x="152" y="150" font-family="system-ui, sans-serif" font-size="22" fill="#dfe7f3" xml:space="preserve">finding</text>
+<circle cx="312" cy="142" r="15" fill="#6fcf97"/>
+<g transform="translate(303 133) scale(0.75)"><path d="M4 12.5l5.5 5.5L20 6.5" fill="none" stroke="#1f2a3a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></g>
+<rect x="132" y="177" width="208" height="46" fill="#2b3a50" rx="10"/>
+<text x="152" y="208" font-family="system-ui, sans-serif" font-size="22" fill="#dfe7f3" xml:space="preserve">finding</text>
+<circle cx="312" cy="200" r="15" fill="#d97757"/>
+<g transform="translate(303 191) scale(0.75)"><path d="M5 5l14 14 M19 5L5 19" fill="none" stroke="#1f2a3a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="356" y="149" font-family="system-ui, sans-serif" font-size="20" fill="#6fcf97" xml:space="preserve">checked</text>
+<text x="356" y="207" font-family="system-ui, sans-serif" font-size="20" fill="#f0a58a" xml:space="preserve">objected</text>
+<rect x="86" y="240" width="308" height="42" fill="#d97757" rx="21"/>
+<text x="240" y="268" font-family="system-ui, sans-serif" font-size="21" fill="#1a1410" font-weight="600" text-anchor="middle" xml:space="preserve">Needs you 1  ·  Choose</text>
+</svg>

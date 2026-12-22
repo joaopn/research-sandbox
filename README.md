@@ -1,37 +1,101 @@
-<div align="center">
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/d-window-dark.svg">
+  <img src="docs/assets/d-window-light.svg" alt="The web interface: five projects in the sidebar, a lab project's Research tab with its two packages, their findings and one open decision, and Claude Code at work in the terminal at the right" width="100%">
+</picture></p>
 
-<img src="docs/assets/logo.svg" alt="Research Sandbox" width="96">
+<h1 align="center">Research Sandbox</h1>
 
-<h3>Research Sandbox</h3>
+<p align="center">
+  <b>AI agents for research and code, each in a <kbd>container</kbd></b><br>
+  Claude Code or pi on your own machine. You follow their work in the browser.
+</p>
 
-Run AI agents in containers on your own machine, from the browser: a supervised research workflow, a long-lived researcher, coding agents on your repositories, notes and literature tools.<br>
-Each project is one sealed container with its own network and egress rules, and none of your machine's credentials.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2f6f86" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/agents-Claude_Code_%7C_pi-d97757" alt="Agents: Claude Code and pi">
+</p>
 
-[Install](docs/user-guide/install.md) ·
-[Workflows](docs/user-guide/workflows.md) ·
-[Boxes](docs/architecture/Boxes.md) ·
-[Dev lane](docs/architecture/Dev-lane.md) ·
-[MCP servers](docs/architecture/MCP-servers.md) ·
-[Security](docs/SECURITY.md)
+<p align="center">
+  <a href="https://joaopn.github.io/research-sandbox/">Tour</a> · <a href="#install">Install</a> · <a href="https://joaopn.github.io/research-sandbox/docs/">Docs</a> · <a href="https://joaopn.github.io/research-sandbox/docs/SECURITY.html">Security</a>
+</p>
 
-</div>
+<table><tr><td width="33%" valign="top"><p><img src="docs/assets/pillar-lab.svg" alt="A question, its findings with their checks, and a decision that waits for you"></p>
 
-<img src="docs/assets/webui.png" alt="The web interface: the projects rail, a project's tabs, the editor beside the agent">
+**The lab**<br>
+One agent on your data, for weeks.<br>
+A record of what it found.<br>
+Decisions put to you with their cost.
 
-## What it does
+</td><td width="33%" valign="top"><p><img src="docs/assets/d-pillar-services.svg" alt="Git, search and security review, shared by all projects"></p>
 
-- **Projects**: one container per project, with its own agent, workspace and network. Create, start, stop and destroy them in the browser; destroying a project removes everything it ran.
-- **Workflows**: choose what a project is when you create it: a supervised research workflow, one researcher with a memory, a coding agent on a GitHub repository, an OpenKnowledge notes base, a bare sandbox, or a curated repository from the store.
-- **Agents**: Claude Code and pi, side by side and treated alike. Each signs in inside its project.
-- **Boxes**: extra containers inside an inner-Docker project: a web browser, a Zotero library, a notes base, a second agent on its own fork. Up to 12, added and removed while the project runs.
-- **Dev lane**: agents work your GitHub repositories through a private Gitea, one fork per agent, by pull request. You review and carry the work to GitHub; no agent holds a GitHub credential.
-- **MCP servers**: add a server once, test it, and choose which project agents (not a research project's own) and boxes may use it.
-- **Browser**: terminals, a VS Code editor, a file reader and each project's web apps, in tabs. The sidebar shows which agents are working and can alert you when one waits for you. Terminals work on a phone.
-- **Containment**: all traffic leaves through a router, open or locked to web ports, and private addresses are blocked; a project's network has [no side on your machine](docs/SECURITY.md#-host-hardening-operator-applied), so nothing in a project can route around the router or reach your machine's own services at its private, LAN or tailnet addresses. Data folders are mounted read-only.
+**Services inside**<br>
+Git with pull requests.<br>
+Search with quoted sources.<br>
+Security review on request.
+
+</td><td width="33%" valign="top"><p><img src="docs/assets/d-pillar-yolo.svg" alt="Commands that run without a prompt inside the project's container"></p>
+
+**Yolo inside, walls outside**<br>
+The agent runs any command without asking.<br>
+[Its container holds it.](#what-holds-the-agent)
+
+</td></tr></table>
+
+<table><tr><td width="60%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/d-decision-dark.svg"><img src="docs/assets/d-decision-light.svg" alt="A decision's page: the question, two options with their cost, the recommended one marked, and a Choose button under each"></picture></td><td width="40%" valign="top">
+
+### The lab
+
+An agent works on your data over many sessions and records its questions, its findings and how each was checked. When a choice is yours it asks, with the cost of each option, and you answer in the browser. [Lab guide](https://joaopn.github.io/research-sandbox/docs/user-guide/lab.html)
+
+</td></tr></table>
+
+<table><tr><td width="40%" valign="top">
+
+### Agents on your repository
+
+The agent of a dev project works on its own fork of your GitHub repository, in a Gitea that RS runs, and opens pull requests there. You review them, with a security review by a second agent on request, and push the accepted work to GitHub yourself. [Dev lane](https://joaopn.github.io/research-sandbox/docs/architecture/Dev-lane.html)
+
+</td><td width="60%" valign="top"><p><img src="docs/assets/d-gitea.svg" alt="Gitea in the project's GIT tab: an open pull request on the agent's fork, with the agent's description and a comment"></p><p><img src="docs/assets/d-pull-requests.svg" alt="The repository's open pull requests in short, each with its review verdict"></p></td></tr></table>
+
+<table><tr><td width="60%" valign="top"><p><img src="docs/assets/d-search-call.svg" alt="Claude Code submits a question to the search service, continues with an analysis and collects the result"></p><p><img src="docs/assets/d-search-activity.svg" alt="Services, Search, Activity: one search running for station-logs and two recent ones for other projects"></p><p><img src="docs/assets/d-search-report.svg" alt="A search's report: a summary and two ranked sources, each with why it fits and a quoted passage"></p></td><td width="40%" valign="top">
+
+### Search
+
+Agents send questions to a search service and collect ranked sources, each with the reason it fits and, when asked for, the passage and its page. The searches of all projects are listed under **Services**. [Search](https://joaopn.github.io/research-sandbox/docs/architecture/Search.html)
+
+</td></tr></table>
+
+<table><tr><td width="60%" valign="top"><img src="docs/assets/d-new-project.svg" alt="The New Project window: cards for companion, lab, research, researcher, dev, sandbox and sandbox-dind"></td><td width="40%" valign="top">
+
+### Kinds of project
+
+You choose one of eleven workflows when you create a project, among them a lab, a dev project, a notes base and a plain sandbox. [Workflows](https://joaopn.github.io/research-sandbox/docs/user-guide/workflows.html)
+
+</td></tr></table>
+
+<table>
+  <tr><th colspan="5" align="left">Integrated services</th></tr>
+  <tr>
+    <td width="20%" valign="top"><img src="docs/assets/d-mark-aldine.svg" alt="" width="40"><br><b><a href="https://joaopn.github.io/research-sandbox/docs/architecture/Aldine.html">Aldine</a></b><br>A shared LaTeX editor under Services. You write in the browser, agents through its MCP server.</td>
+    <td width="20%" valign="top"><img src="docs/assets/d-mark-openknowledge.svg" alt="" width="40"><br><b><a href="https://joaopn.github.io/research-sandbox/docs/architecture/Boxes.html">OpenKnowledge</a></b><br>A notes base in its own tab, as a project or a box. Gitea can keep its history.</td>
+    <td width="20%" valign="top"><img src="docs/assets/d-mark-gitea.svg" alt="" width="40"><br><b><a href="https://joaopn.github.io/research-sandbox/docs/architecture/Dev-lane.html">Gitea</a></b><br>The git host of RS: a mirror of your GitHub repository, a fork per agent, pull requests.</td>
+    <td width="20%" valign="top"><img src="docs/assets/d-mark-zotero.svg" alt="" width="40"><br><b><a href="https://joaopn.github.io/research-sandbox/docs/architecture/Boxes.html">Zotero</a></b><br>A box that gives an agent your Zotero library through its MCP server.</td>
+    <td width="20%" valign="top"><img src="docs/assets/d-mark-paperorchestra.svg" alt="" width="40"><br><b><a href="https://joaopn.github.io/research-sandbox/docs/architecture/Boxes.html">PaperOrchestra</a></b><br>A box with the PaperOrchestra repository, cloned when the box starts.</td>
+  </tr>
+</table>
+
+## What holds the agent
+
+- **Container.** One per project. None of your machine's credentials is mounted in it.
+- **Docker.** The agent builds and runs containers in a Docker of its own.
+- **Network.** Your LAN, your tailnet and your machine's services are blocked. The internet is limited to web ports (the default), to the hosts you list, or open.
+- **Data.** Your data folders are mounted read-only.
+
+On Linux this needs [Sysbox](https://github.com/nestybox/sysbox#installation): without it, projects with their own Docker run privileged, and their root is equivalent to root on your machine. [Security](https://joaopn.github.io/research-sandbox/docs/SECURITY.html) lists what is enforced and what is not.
 
 ## Install
 
-You need Docker 29 or newer with Compose 2.33.1 or newer, Python 3.9 or newer, and a Claude account or an API key for pi (OpenRouter or another provider). On Linux, install [Sysbox](https://github.com/nestybox/sysbox#installation) for projects that run their own Docker; without it RS runs them privileged, which isolates them less.
+You need Docker 29 or newer with Compose 2.33.1 or newer, Python 3.9 or newer, and a Claude account or an API key for pi.
 
 ```sh
 git clone https://github.com/joaopn/research-sandbox && cd research-sandbox
@@ -41,108 +105,7 @@ python research.py broker start
 python research.py webui start
 ```
 
-Open https://localhost:7777, accept the self-signed certificate, and set the same master password in the browser.
-
-Put datasets in `data/` inside the clone. A project's **Add folders** picks folders there and mounts them read-only:
-
-```
-research-sandbox/
-├── data/                 your datasets, mounted read-only into projects
-└── container_volumes/    one workspace folder per project, created by RS
-```
-
-To keep settings, put them in a `.env` file next to `research.py`:
-
-| Variable | Default | |
-|---|---|---|
-| `PROJECTS_DIR` | `./container_volumes/` | where project workspaces live |
-| `WEBUI_BIND`, `WEBUI_PORT` | `127.0.0.1`, `7777` | address of the web interface; a LAN or tailnet address reaches it from elsewhere (read [Security](docs/SECURITY.md) first) |
-| `SANDBOX_DNS` | `9.9.9.9,149.112.112.112` | the resolvers a locked project may use |
-
-**Update:** `git pull`, then the steps in [After updating](docs/user-guide/after-updating.md).
-
-## How it works
-
-**1. Create a project.** **New Project** shows the workflow cards. Pick one, name it, add data folders, **Create**.
-
-<img src="docs/assets/new-project.png" alt="New Project: workflow cards" width="720">
-
-**2. Sign in.** In the project's terminal tab, run `claude` or `pi` and `/login`. The login stays with the project.
-
-<img src="docs/assets/terminal.png" alt="A project's terminal tab with the agent" width="720">
-
-**3. Work.** Talk to the agent in the terminal or the editor. On an inner-Docker project, tick **Reader** under Extensions & MCPs at create (always on for researcher) to read what it wrote: notebooks, figures, its memory.
-
-<img src="docs/assets/reader.png" alt="The Reader tab" width="720">
-
-**4. Add boxes.** On an inner-Docker project, the **+** on the tab strip adds a box: pick a type, an agent, the folders and tools it may see.
-
-<img src="docs/assets/add-box.png" alt="The box window" width="720">
-
-**5. Wire tools.** **Services → MCP**: add a server, **Test**, then click its badge on the row of each project or box that may use it.
-
-**6. Hand over code.** Turn on Gitea under **Services → Gitea**, then create a **dev** project with a GitHub URL. Its agent works the repository by pull request. To collect the work, create a second, non-dev project with **rs-fetch** ticked: the **Services** page's Fetch tab copies the command that pulls it into a clone there.
-
-<img src="docs/assets/development.png" alt="Services page: Fetch tab" width="720">
-
-Everything also runs from the command line: [CLI reference](docs/user-guide/cli-reference.md). More in the [docs](https://joaopn.github.io/research-sandbox/docs/).
-
-## Workflows
-
-Chosen in the New Project window. Inner-Docker projects can hold boxes and containers of their own.
-
-<details>
-<summary>11 workflows</summary>
-
-| Workflow | Container | Agents | What you get |
-|---|---|---|---|
-| `research` | inner Docker | Claude | A supervisor that plans with you, runs each analysis in a worker container, reviews it, and logs the session |
-| `researcher` | inner Docker | Claude, pi | One agent on one line of inquiry for weeks, with a memory you read in the Reader tab; findings enter the record when you accept them |
-| `companion` | inner Docker | Claude, pi | A researcher for one-off and mixed tasks: one folder per task, your standing preferences remembered, and claims only when you ask |
-| `lab` | inner Docker | Claude, pi | One research agent whose questions, findings, your decisions and each session's report go into one research record, which you read and steer in the project's Research tab; helpers, checks and work packages are switches |
-| `dev` | inner Docker | Claude, pi | An agent on one GitHub repository's fork, with working modes and its own Docker for tests |
-| `sandbox-dind` | inner Docker | Claude, pi | A confined agent with its own Docker and boxes |
-| `sandbox` | single | Claude, pi | A bare confined container: terminal and editor |
-| `open-knowledge` | single | Claude, pi | An OpenKnowledge notes base in its own tab, its history optionally kept on Gitea |
-| `social-data-pipeline` | inner Docker | Claude, pi | A pipeline for processing and classifying large-scale social data |
-| `academic-research-skills` | single | Claude, pi | Research-writing skills: research, write, review, revise |
-| `scientific-agent-skills` | single | Claude, pi | A large collection of scientific and research skills |
-
-`research` always runs Claude; `dev`, `researcher`, `companion` and `lab` need at least one agent; the others may have none.
-
-</details>
-
-## Box types
-
-<details>
-<summary>8 box types</summary>
-
-| Type | What it is |
-|---|---|
-| `empty` | A blank box |
-| `byo` | Clones a repository and runs a setup command |
-| `dev` | Works a GitHub repository through its own fork |
-| `websearcher` | Web research with Playwright and headless Chromium |
-| `zotero` | Your Zotero library through its MCP server |
-| `open-knowledge` | An OpenKnowledge notes base in its own tab |
-| `paper-orchestra` | The PaperOrchestra repository, cloned at boot |
-| `data-wrangler` | Schemas, queries and extracts through the project's database servers |
-
-</details>
-
-More types can be registered on the host; see [Boxes](docs/architecture/Boxes.md).
-
-## Built on
-
-| | Used for |
-|---|---|
-| [Docker](https://www.docker.com/) and [Sysbox](https://github.com/nestybox/sysbox) | project containers, Docker inside them |
-| [Claude Code](https://github.com/anthropics/claude-code) and [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) | the agents |
-| [code-server](https://github.com/coder/code-server) | the editor tab |
-| [Gitea](https://about.gitea.com/) | mirrors, forks and pull requests of the dev lane |
-| [xterm.js](https://xtermjs.org/) and byobu | the terminal tabs |
-| [Playwright](https://playwright.dev/) | the browser in websearcher boxes |
-| [OpenKnowledge](https://github.com/inkeep/open-knowledge) | the notes workflow and box |
+Open https://localhost:7777. The [install guide](https://joaopn.github.io/research-sandbox/docs/user-guide/install.html) covers settings and updates.
 
 ## License
 

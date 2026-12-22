@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" width="480" height="300" role="img"><title>Services for every project: git, search, security review</title><defs></defs>
+<rect x="1" y="1" width="478" height="298" fill="#1f2a3a" rx="20" stroke="#4a5b73" stroke-width="2"/>
+<rect x="30" y="44" width="128" height="156" fill="#2b3a50" rx="14" stroke="#8ab4f8" stroke-width="2.5"/>
+<g transform="translate(66 62) scale(2.33333)"><path d="M6 3v12 M18 9a9 9 0 0 1-9 9 M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" fill="none" stroke="#8ab4f8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="94" y="156" font-family="system-ui, sans-serif" font-size="22" fill="#dfe7f3" font-weight="600" text-anchor="middle" xml:space="preserve">Git</text>
+<text x="94" y="183" font-family="system-ui, sans-serif" font-size="16" fill="#b7c4d6" text-anchor="middle" xml:space="preserve">pull requests</text>
+<rect x="176" y="44" width="128" height="156" fill="#2b3a50" rx="14" stroke="#d97757" stroke-width="2.5"/>
+<g transform="translate(212 62) scale(2.33333)"><path d="M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0z M21 21l-5-5" fill="none" stroke="#d97757" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="240" y="156" font-family="system-ui, sans-serif" font-size="22" fill="#dfe7f3" font-weight="600" text-anchor="middle" xml:space="preserve">Search</text>
+<text x="240" y="183" font-family="system-ui, sans-serif" font-size="16" fill="#b7c4d6" text-anchor="middle" xml:space="preserve">sources</text>
+<rect x="322" y="44" width="128" height="156" fill="#2b3a50" rx="14" stroke="#6fcf97" stroke-width="2.5"/>
+<g transform="translate(358 62) scale(2.33333)"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z M8.5 12l2.5 2.5 4.5-5" fill="none" stroke="#6fcf97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="386" y="156" font-family="system-ui, sans-serif" font-size="22" fill="#dfe7f3" font-weight="600" text-anchor="middle" xml:space="preserve">Review</text>
+<text x="386" y="183" font-family="system-ui, sans-serif" font-size="16" fill="#b7c4d6" text-anchor="middle" xml:space="preserve">on request</text>
+<path d="M94 200v22M240 200v22M386 200v22M94 222H386" fill="none" stroke="#5d7190" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="240" y="262" font-family="system-ui, sans-serif" font-size="21" fill="#dfe7f3" text-anchor="middle" xml:space="preserve">shared by all projects</text>
+</svg>

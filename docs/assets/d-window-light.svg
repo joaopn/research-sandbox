@@ -1,0 +1,393 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1392 700" width="1392" height="700" role="img"><title>The web interface: five projects in the rail, a lab project&#x27;s Research tab with two packages, and Claude Code in the Shell (CLI) tab at the right</title><defs><clipPath id="c1"><rect x="0" y="0" width="1392" height="700" rx="10"/></clipPath></defs>
+<g clip-path="url(#c1)">
+<rect x="0" y="0" width="1392" height="700" fill="#2e3440"/>
+<rect x="0" y="0" width="190" height="700" fill="#3b4252"/>
+<path d="M190 0v700" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="14" y="24" font-family="system-ui, sans-serif" font-size="11" fill="#a8b2c1" xml:space="preserve">PROJECTS</text>
+<path d="M0 39h190" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(170 20) rotate(40) scale(.6) translate(-12 -12)"><path d="M12 17v5M9 11l-3.500 3.500V16h13v-1.500L15 11V6h1.500V2.500h-9V6H9z" fill="#88c0d0" stroke="#88c0d0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+<rect x="0" y="40" width="190" height="60" fill="#2e3440"/>
+<rect x="187" y="40" width="3" height="60" fill="#88c0d0"/>
+<path d="M0 100.5h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="18" cy="59" r="4" fill="#a3be8c"/>
+<text x="31" y="64" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" xml:space="preserve">station-logs</text>
+<rect x="31" y="73.12" width="28.416" height="16.2" fill="none" rx="4" stroke="#2e7d32" stroke-width="1.3"/>
+<text x="45.208" y="85" font-family="system-ui, sans-serif" font-size="10.8" fill="#d8dee9" text-anchor="middle" xml:space="preserve">lab</text>
+<rect x="64.416" y="72.5" width="17" height="17" fill="#2e7d32" rx="3"/>
+<text x="72.916" y="85.2" font-family="system-ui, sans-serif" font-size="11" fill="#fff" font-weight="600" text-anchor="middle" xml:space="preserve">1</text>
+<rect x="84.416" y="72.5" width="17" height="17" fill="#1f6feb" rx="3"/>
+<text x="92.916" y="85.2" font-family="system-ui, sans-serif" font-size="11" fill="#fff" font-weight="600" text-anchor="middle" xml:space="preserve">2</text>
+<rect x="139" y="71" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<rect x="145.5" y="77.5" width="7" height="7" fill="#a8b2c1" rx="1"/>
+<rect x="163" y="71" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<circle cx="173" cy="81" r="4.6" fill="none" stroke="#a8b2c1" stroke-width="1.5"/>
+<path d="M173 74.5v13M166.5 81h13M168.4 76.4l9.200 9.200M177.6 76.4l-9.200 9.200" fill="none" stroke="#a8b2c1" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>
+<circle cx="173" cy="81" r="1.8" fill="#3b4252"/>
+<path d="M0 161.5h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="18" cy="120" r="4" fill="#a3be8c"/>
+<text x="31" y="125" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" xml:space="preserve">corpus-tagger</text>
+<rect x="31" y="134.12" width="31.872" height="16.2" fill="none" rx="4" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="46.936" y="146" font-family="system-ui, sans-serif" font-size="10.8" fill="#d8dee9" text-anchor="middle" xml:space="preserve">dev</text>
+<rect x="67.872" y="133.5" width="17" height="17" fill="#b7791f" rx="3"/>
+<text x="76.372" y="146.2" font-family="system-ui, sans-serif" font-size="11" fill="#fff" font-weight="600" text-anchor="middle" xml:space="preserve">1</text>
+<rect x="139" y="132" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<rect x="145.5" y="138.5" width="7" height="7" fill="#a8b2c1" rx="1"/>
+<rect x="163" y="132" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<circle cx="173" cy="142" r="4.6" fill="none" stroke="#a8b2c1" stroke-width="1.5"/>
+<path d="M173 135.5v13M166.5 142h13M168.4 137.4l9.200 9.200M177.6 137.4l-9.200 9.200" fill="none" stroke="#a8b2c1" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>
+<circle cx="173" cy="142" r="1.8" fill="#3b4252"/>
+<path d="M0 222.5h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="18" cy="181" r="4" fill="#a3be8c"/>
+<text x="31" y="186" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" xml:space="preserve">reading-notes</text>
+<rect x="31" y="195.12" width="101.316" height="16.2" fill="none" rx="4" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="81.658" y="207" font-family="system-ui, sans-serif" font-size="10.8" fill="#d8dee9" text-anchor="middle" xml:space="preserve">open-knowledge</text>
+<rect x="139" y="193" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<rect x="145.5" y="199.5" width="7" height="7" fill="#a8b2c1" rx="1"/>
+<rect x="163" y="193" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<circle cx="173" cy="203" r="4.6" fill="none" stroke="#a8b2c1" stroke-width="1.5"/>
+<path d="M173 196.5v13M166.5 203h13M168.4 198.4l9.200 9.200M177.6 198.4l-9.200 9.200" fill="none" stroke="#a8b2c1" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>
+<circle cx="173" cy="203" r="1.8" fill="#3b4252"/>
+<path d="M0 283.5h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="18" cy="242" r="4" fill="#a3be8c"/>
+<text x="31" y="247" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" xml:space="preserve">survey-2024</text>
+<rect x="31" y="256.12" width="70.3133" height="16.2" fill="none" rx="4" stroke="#2e7d32" stroke-width="1.3"/>
+<text x="66.1566" y="268" font-family="system-ui, sans-serif" font-size="10.8" fill="#d8dee9" text-anchor="middle" xml:space="preserve">researcher</text>
+<rect x="106.313" y="255.5" width="17" height="17" fill="#2e7d32" rx="3"/>
+<text x="114.813" y="268.2" font-family="system-ui, sans-serif" font-size="11" fill="#fff" font-weight="600" text-anchor="middle" xml:space="preserve">1</text>
+<rect x="139" y="254" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<rect x="145.5" y="260.5" width="7" height="7" fill="#a8b2c1" rx="1"/>
+<rect x="163" y="254" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<circle cx="173" cy="264" r="4.6" fill="none" stroke="#a8b2c1" stroke-width="1.5"/>
+<path d="M173 257.5v13M166.5 264h13M168.4 259.4l9.200 9.200M177.6 259.4l-9.200 9.200" fill="none" stroke="#a8b2c1" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>
+<circle cx="173" cy="264" r="1.8" fill="#3b4252"/>
+<path d="M0 344.5h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="18" cy="303" r="4" fill="#a3be8c"/>
+<text x="31" y="308" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" xml:space="preserve">scratch</text>
+<rect x="31" y="317.12" width="84.8949" height="16.2" fill="none" rx="4" stroke="#17a2b8" stroke-width="1.3"/>
+<text x="73.4475" y="329" font-family="system-ui, sans-serif" font-size="10.8" fill="#d8dee9" text-anchor="middle" xml:space="preserve">sandbox-dind</text>
+<rect x="139" y="315" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<rect x="145.5" y="321.5" width="7" height="7" fill="#a8b2c1" rx="1"/>
+<rect x="163" y="315" width="20" height="20" fill="none" rx="4" stroke="#4c566a" stroke-width="1"/>
+<circle cx="173" cy="325" r="4.6" fill="none" stroke="#a8b2c1" stroke-width="1.5"/>
+<path d="M173 318.5v13M166.5 325h13M168.4 320.4l9.200 9.200M177.6 320.4l-9.200 9.200" fill="none" stroke="#a8b2c1" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>
+<circle cx="173" cy="325" r="1.8" fill="#3b4252"/>
+<path d="M0 492h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(14 501) scale(0.666667)"><path d="M3 5h6l2 3h10v11H3z M12 11v5 M9.5 13.5h5" fill="none" stroke="#a8b2c1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="38" y="513.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">New Project</text>
+<path d="M0 526h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(14 535) scale(0.666667)"><path d="M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0z M21 21l-5-5" fill="none" stroke="#a8b2c1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="38" y="547.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Search (1)</text>
+<path d="M0 560h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(14 569) scale(0.666667)"><path d="M12 3l9 4.5-9 4.5-9-4.5z M3 12l9 4.5 9-4.5 M3 16.5l9 4.5 9-4.5" fill="none" stroke="#a8b2c1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="38" y="581.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Services</text>
+<path d="M0 594h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(14 603) scale(0.666667)"><path d="M3 4h18v6H3z M3 14h18v6H3z M7 7h1 M7 17h1" fill="none" stroke="#a8b2c1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="38" y="615.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Host</text>
+<path d="M0 628h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(14 637) scale(0.666667)"><path d="M3 6h10 M17 6h4 M3 12h4 M11 12h10 M3 18h12 M19 18h2 M15 4v4 M9 10v4 M17 16v4" fill="none" stroke="#a8b2c1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="38" y="649.5" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Settings</text>
+<path d="M0 662h190" fill="none" stroke="#2f3644" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(14 671) scale(0.666667)"><path d="M6 11h12v9H6z M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="#a8b2c1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="38" y="683.5" font-family="system-ui, sans-serif" font-size="13" fill="#a8b2c1" xml:space="preserve">Lock vault</text>
+<rect x="14" y="442" width="162" height="18" fill="#3b4252" rx="3" stroke="#4c566a" stroke-width="1"/>
+<rect x="14" y="442" width="55.08" height="18" fill="#4f6b7c" rx="3"/>
+<text x="22" y="455" font-family="system-ui, sans-serif" font-size="11" fill="#d8dee9" xml:space="preserve">CPU: 34 %</text>
+<rect x="14" y="467" width="162" height="18" fill="#3b4252" rx="3" stroke="#4c566a" stroke-width="1"/>
+<rect x="14" y="467" width="50.22" height="18" fill="#4f6b7c" rx="3"/>
+<text x="22" y="480" font-family="system-ui, sans-serif" font-size="11" fill="#d8dee9" xml:space="preserve">RAM: 19.5/62 GB</text>
+<rect x="191" y="0" width="808" height="38" fill="#3b4252"/>
+<path d="M215 14.274999999999999v10.125l-7.425000000000001 -5.0625z" fill="#7884a0" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="223" y="24.4" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" xml:space="preserve">Projects</text>
+<path d="M289.7215625 0v38" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="297.722" y="6.84" width="114.99" height="24.32" fill="#2e3440" rx="5" stroke="#434c5e" stroke-width="1"/>
+<text x="309.722" y="24.4" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" font-weight="600" xml:space="preserve">station-logs</text>
+<text x="425.712" y="25.4" font-family="system-ui, sans-serif" font-size="16.875" fill="#7884a0" xml:space="preserve">+</text>
+<path d="M446.7115625 4v30" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="452.712" y="0" width="115.412" height="38" fill="#2e3440"/>
+<rect x="452.712" y="36" width="115.412" height="2" fill="#88c0d0"/>
+<rect x="452.712" y="0" width="115.412" height="3" fill="#8a8a8a"/>
+<path d="M464.2 14.9A4.6 4.6 0 1 0 468.2 17.2" fill="none" stroke="#a8b2c1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M463.7 12.0l3.9 3.0l-3.9 3.0z" fill="#a8b2c1" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M480.5215625 14.68h-4.185v8.37h8.37v-4.185M482.6140625 12.924999999999999h3.348v3.348M485.5435625 13.33l-5.021999999999999 5.021999999999999" fill="none" stroke="#a8b2c1" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="557.999" y="24.4" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">Research</text>
+<path d="M568.12390625 3v35" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="568.124" y="0" width="92.475" height="3" fill="#17a2b8"/>
+<path d="M579.6 14.9A4.6 4.6 0 1 0 583.6 17.2" fill="none" stroke="#a8b2c1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M579.1 12.0l3.9 3.0l-3.9 3.0z" fill="#a8b2c1" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M595.93390625 14.68h-4.185v8.37h8.37v-4.185M598.02640625 12.924999999999999h3.348v3.348M600.95590625 13.33l-5.021999999999999 5.021999999999999" fill="none" stroke="#a8b2c1" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="650.474" y="24.4" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">Editor</text>
+<path d="M660.59890625 3v35" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="660.599" y="0" width="57.375" height="3" fill="#8a8a8a"/>
+<path d="M672.1 14.9A4.6 4.6 0 1 0 676.1 17.2" fill="none" stroke="#a8b2c1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M671.6 12.0l3.9 3.0l-3.9 3.0z" fill="#a8b2c1" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="707.849" y="24.4" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">OK</text>
+<path d="M717.97390625 3v35" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M191 38h808" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="191" y="39" width="808" height="700" fill="#f4f5f6"/>
+<g transform="translate(191 39) scale(0.92)">
+<rect x="0" y="0" width="878.3" height="76" fill="#ffffff"/>
+<g transform="translate(9 6) scale(0.375)"><rect x="6" y="6" width="84" height="84" rx="18" fill="#1f2a3a" stroke="#4a5b73" stroke-width="2"/><rect x="20" y="22" width="56" height="52" rx="8" fill="none" stroke="#8ab4f8" stroke-width="4"/><rect x="30" y="34" width="16" height="14" rx="3" fill="#d97757"/><rect x="50" y="34" width="16" height="14" rx="3" fill="#8ab4f8"/><rect x="30" y="52" width="36" height="10" rx="3" fill="#6fcf97"/></g>
+<rect x="54" y="13" width="28" height="22" fill="#ffffff" rx="4" stroke="#c8ccd1" stroke-width="1.2"/>
+<path d="M63 24h10M63 24l4 -4M63 24l4 4" fill="none" stroke="#c8ccd1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="84" y="13" width="28" height="22" fill="#ffffff" rx="4" stroke="#c8ccd1" stroke-width="1.2"/>
+<path d="M93 24h10M103 24l-4 -4M103 24l-4 4" fill="none" stroke="#c8ccd1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="128" y="30" font-family="system-ui, sans-serif" font-size="16" fill="#54595d" font-weight="600" xml:space="preserve">Explore</text>
+<text x="219" y="30" font-family="system-ui, sans-serif" font-size="16" fill="#202122" font-weight="600" xml:space="preserve">Wiki</text>
+<rect x="210" y="46" width="57.2" height="3" fill="#2f62c9"/>
+<text x="281.2" y="30" font-family="system-ui, sans-serif" font-size="16" fill="#54595d" font-weight="600" xml:space="preserve">Sessions</text>
+<path d="M8 49h862.3" fill="none" stroke="#e4e7ea" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="783.682" y="13" width="84.6178" height="22" fill="#ffffff" rx="11" stroke="#c8ccd1" stroke-width="1.2"/>
+<text x="858.3" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#202122" font-weight="600" text-anchor="end" xml:space="preserve">0</text>
+<text x="793.682" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#202122" xml:space="preserve">Waiting</text>
+<rect x="672.812" y="13" width="103.87" height="22" fill="#ffffff" rx="11" stroke="#b65c00" stroke-width="1.2"/>
+<text x="766.682" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#b65c00" font-weight="600" text-anchor="end" xml:space="preserve">1</text>
+<text x="682.812" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#b65c00" xml:space="preserve">Needs you</text>
+<rect x="576.26" y="13" width="89.5519" height="22" fill="#ffffff" rx="11" stroke="#c8ccd1" stroke-width="1.2"/>
+<text x="655.812" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#202122" text-anchor="end" xml:space="preserve">Running</text>
+<circle cx="591.26" cy="24.5" r="3.5" fill="#2f62c9"/>
+<rect x="475.969" y="13" width="93.2914" height="22" fill="#ffffff" rx="11" stroke="#c8ccd1" stroke-width="1.2"/>
+<text x="559.26" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#202122" text-anchor="end" xml:space="preserve">Terminal</text>
+<rect x="484.969" y="18.5" width="12" height="11" fill="none" rx="2" stroke="#202122" stroke-width="1.2"/>
+<path d="M487.4689062499999 21.5l2.500 2.500l-2.500 2.500M491.4689062499999 27h3" fill="none" stroke="#202122" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="58" y="67" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">Home</text>
+<path d="M99.875 63h9m-3 -3l3 3l-3 3" fill="none" stroke="#54595d" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="114.875" y="67" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" font-weight="600" xml:space="preserve">Wiki</text>
+<path d="M0 76h878.3" fill="none" stroke="#c8ccd1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<rect x="191" y="109" width="135" height="700" fill="#f3f3f1"/>
+<path d="M326.5 109V700" fill="none" stroke="#c8ccd1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="203" y="134" font-family="system-ui, sans-serif" font-size="13" fill="#202122" font-weight="600" xml:space="preserve">Main page</text>
+<text x="203" y="158.5" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">Session reports</text>
+<text x="203" y="183.2" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">Recent changes</text>
+<text x="203" y="207.9" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">All pages</text>
+<text x="203" y="241" font-family="system-ui, sans-serif" font-size="12" fill="#54595d" font-weight="600" xml:space="preserve">Packages</text>
+<path d="M203 250h111" fill="none" stroke="#c8ccd1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="203" y="269" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">gaps</text>
+<text x="203" y="293.5" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">sensors</text>
+<rect x="689" y="118" width="230" height="29" fill="#ffffff" stroke="#c8ccd1" stroke-width="1"/>
+<text x="698" y="137.5" font-family="system-ui, sans-serif" font-size="13" fill="#54595d" xml:space="preserve">Search this wiki</text>
+<rect x="919" y="118" width="68" height="29" fill="#f8f9fa" stroke="#c8ccd1" stroke-width="1"/>
+<text x="953" y="137.5" font-family="system-ui, sans-serif" font-size="13" fill="#202122" text-anchor="middle" xml:space="preserve">Search</text>
+<rect x="335" y="187" width="652" height="700" fill="#ffffff" stroke="#c8ccd1" stroke-width="1"/>
+<rect x="335" y="156" width="99.008" height="33" fill="#ffffff" stroke="#c8ccd1" stroke-width="1.2"/>
+<rect x="335.7" y="186" width="97.608" height="6" fill="#ffffff"/>
+<text x="347" y="177" font-family="system-ui, sans-serif" font-size="12.8" fill="#202122" font-weight="600" xml:space="preserve">Main page</text>
+<rect x="926.648" y="156" width="60.352" height="33" fill="#ffffff" stroke="#c8ccd1" stroke-width="1.2"/>
+<rect x="927.348" y="186" width="58.952" height="6" fill="#ffffff"/>
+<text x="938.648" y="177" font-family="system-ui, sans-serif" font-size="12.8" fill="#202122" font-weight="600" xml:space="preserve">Read</text>
+<rect x="356" y="202" width="610" height="101" fill="#f8f9fa" stroke="#c8ccd1" stroke-width="1"/>
+<text x="373" y="238" font-family="serif" font-size="26" fill="#202122" xml:space="preserve">Gaps in the station logs</text>
+<text x="373" y="261" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">Hourly logs of twelve weather stations, 2019 to 2024: where they have gaps, when,</text>
+<text x="373" y="281.925" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">and what explains them.</text>
+<text x="356" y="336" font-family="serif" font-size="19.5" fill="#202122" xml:space="preserve">Packages</text>
+<path d="M356 345.5h364" fill="none" stroke="#c8ccd1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="356" y="370" font-family="serif" font-size="17" fill="#3366cc" xml:space="preserve">gaps</text>
+<rect x="403.63" y="356.9" width="41.39" height="16.5" fill="#fdf0e1" rx="8.25"/>
+<text x="424.325" y="369" font-family="system-ui, sans-serif" font-size="11" fill="#b65c00" text-anchor="middle" xml:space="preserve">open</text>
+<text x="356" y="393" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">When and where the hourly logs have gaps.</text>
+<text x="356" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#54595d" xml:space="preserve">Latest</text>
+<text x="400.33" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#54595d" xml:space="preserve">report:</text>
+<text x="448.816" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">Gaps</text>
+<text x="485.866" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">cluster</text>
+<text x="534.226" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">in</text>
+<text x="550.216" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">winter</text>
+<text x="595.326" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">and</text>
+<text x="623.796" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">on</text>
+<text x="644.076" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">the</text>
+<text x="669.556" y="413" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">coast</text>
+<circle cx="362" cy="431" r="2.2" fill="#202122"/>
+<text x="374" y="435.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">29</text>
+<text x="395.6" y="435.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">of</text>
+<text x="412.88" y="435.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">the</text>
+<text x="439.34" y="435.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">41</text>
+<text x="460.94" y="435.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">gaps</text>
+<text x="497.525" y="435.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">start</text>
+<text x="533.165" y="435.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">between</text>
+<text x="595.94" y="435.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">November</text>
+<text x="670.46" y="435.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">and</text>
+<text x="374" y="455.75" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">February</text>
+<rect x="438.789" y="443.65" width="72.7331" height="16.5" fill="#e3f4ee" rx="8.25"/>
+<text x="475.156" y="455.75" font-family="system-ui, sans-serif" font-size="11" fill="#14866d" text-anchor="middle" xml:space="preserve">✓ checked</text>
+<circle cx="362" cy="473" r="2.2" fill="#202122"/>
+<text x="374" y="477.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">Three</text>
+<text x="417.331" y="477.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">coastal</text>
+<text x="469.846" y="477.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">stations</text>
+<text x="527.491" y="477.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">lose</text>
+<text x="559.216" y="477.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">the</text>
+<text x="585.676" y="477.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">most</text>
+<text x="623.611" y="477.5" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">hours</text>
+<rect x="374" y="485.65" width="72.7331" height="16.5" fill="#e3f4ee" rx="8.25"/>
+<text x="410.367" y="497.75" font-family="system-ui, sans-serif" font-size="11" fill="#14866d" text-anchor="middle" xml:space="preserve">✓ checked</text>
+<text x="356" y="522.5" font-family="system-ui, sans-serif" font-size="12.2" fill="#54595d" xml:space="preserve">2 questions · 2 major findings (2 checked) · 3 minor</text>
+<text x="356" y="540.8" font-family="system-ui, sans-serif" font-size="12.2" fill="#54595d" xml:space="preserve">findings · 1 open decision</text>
+<path d="M356 553.0999999999999h364" fill="none" stroke="#e4e7ea" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="356" y="580.1" font-family="serif" font-size="17" fill="#3366cc" xml:space="preserve">sensors</text>
+<rect x="428.28" y="567" width="41.39" height="16.5" fill="#fdf0e1" rx="8.25"/>
+<text x="448.975" y="579.1" font-family="system-ui, sans-serif" font-size="11" fill="#b65c00" text-anchor="middle" xml:space="preserve">open</text>
+<text x="356" y="603.1" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">Whether icing or the maintenance visits explain them.</text>
+<text x="356" y="623.1" font-family="system-ui, sans-serif" font-size="13" fill="#54595d" xml:space="preserve">Latest</text>
+<text x="400.33" y="623.1" font-family="system-ui, sans-serif" font-size="13" fill="#54595d" xml:space="preserve">report:</text>
+<text x="448.816" y="623.1" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">Seven</text>
+<text x="493.146" y="623.1" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">gaps</text>
+<text x="528.376" y="623.1" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">fall</text>
+<text x="552.296" y="623.1" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">on</text>
+<text x="572.576" y="623.1" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">maintenance</text>
+<text x="661.756" y="623.1" font-family="system-ui, sans-serif" font-size="13" fill="#3366cc" xml:space="preserve">days</text>
+<circle cx="362" cy="641.1" r="2.2" fill="#202122"/>
+<text x="374" y="645.6" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">Gaps</text>
+<text x="412.475" y="645.6" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">follow</text>
+<text x="456.62" y="645.6" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">maintenance</text>
+<text x="549.23" y="645.6" font-family="system-ui, sans-serif" font-size="13.5" fill="#202122" xml:space="preserve">visits</text>
+<rect x="588.38" y="633.5" width="94.1831" height="16.5" fill="#e8effc" rx="8.25"/>
+<text x="635.472" y="645.6" font-family="system-ui, sans-serif" font-size="11" fill="#2f62c9" text-anchor="middle" xml:space="preserve">being checked</text>
+<text x="356" y="670.35" font-family="system-ui, sans-serif" font-size="12.2" fill="#54595d" xml:space="preserve">2 questions · 1 major finding (1 being checked) · 1 minor</text>
+<text x="356" y="688.65" font-family="system-ui, sans-serif" font-size="12.2" fill="#54595d" xml:space="preserve">finding · 0 open decisions</text>
+<path d="M356 700.9499999999998h364" fill="none" stroke="#e4e7ea" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="738" y="317" width="228" height="105" fill="#ffffff" stroke="#b65c00" stroke-width="1"/>
+<text x="751" y="344" font-family="serif" font-size="19.5" fill="#b65c00" xml:space="preserve">Needs you </text>
+<path d="M751 353.5h202" fill="none" stroke="#c8ccd1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="861.37" y="344" font-family="serif" font-size="14" fill="#54595d" xml:space="preserve">(1)</text>
+<text x="751" y="374" font-family="system-ui, sans-serif" font-size="13.5" fill="#3366cc" xml:space="preserve">Should</text>
+<text x="801.355" y="374" font-family="system-ui, sans-serif" font-size="13.5" fill="#3366cc" xml:space="preserve">maintenance</text>
+<text x="893.965" y="374" font-family="system-ui, sans-serif" font-size="13.5" fill="#3366cc" xml:space="preserve">hours</text>
+<text x="751" y="393.575" font-family="system-ui, sans-serif" font-size="13.5" fill="#3366cc" xml:space="preserve">count</text>
+<text x="793.255" y="393.575" font-family="system-ui, sans-serif" font-size="13.5" fill="#3366cc" xml:space="preserve">as</text>
+<text x="812.83" y="393.575" font-family="system-ui, sans-serif" font-size="13.5" fill="#3366cc" xml:space="preserve">gaps?</text>
+<text x="751" y="412.15" font-family="system-ui, sans-serif" font-size="12" fill="#3366cc" xml:space="preserve">gaps</text>
+<text x="783.52" y="412.15" font-family="system-ui, sans-serif" font-size="12" fill="#54595d" xml:space="preserve">·</text>
+<text x="791.2" y="412.15" font-family="system-ui, sans-serif" font-size="12" fill="#54595d" xml:space="preserve">22</text>
+<text x="810.4" y="412.15" font-family="system-ui, sans-serif" font-size="12" fill="#54595d" xml:space="preserve">Dec</text>
+<rect x="738" y="435" width="228" height="700" fill="#ffffff" stroke="#c8ccd1" stroke-width="1"/>
+<text x="751" y="463" font-family="serif" font-size="19.5" fill="#202122" xml:space="preserve">Recent changes</text>
+<path d="M751 472.5h202" fill="none" stroke="#c8ccd1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="751" y="492" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">22</text>
+<text x="771" y="492" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">Dec,</text>
+<text x="803.25" y="492" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">10:23</text>
+<text x="843.5" y="492" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">Gaps</text>
+<text x="879.125" y="492" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">follow</text>
+<text x="765" y="510" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">maintenance</text>
+<text x="850.75" y="510" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">visits</text>
+<text x="887" y="510" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">(major</text>
+<text x="765" y="528" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">finding)</text>
+<text x="816.75" y="528" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">—</text>
+<text x="833.25" y="528" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">Claude</text>
+<text x="880.625" y="528" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">Code</text>
+<text x="765" y="546" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">session</text>
+<text x="815.25" y="546" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">raised</text>
+<text x="857.625" y="546" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">it</text>
+<text x="751" y="570" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">22</text>
+<text x="771" y="570" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">Dec,</text>
+<text x="803.25" y="570" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">10:21</text>
+<text x="843.5" y="570" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">Should</text>
+<text x="765" y="588" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">maintenance</text>
+<text x="850.75" y="588" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">hours</text>
+<text x="889.75" y="588" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">count</text>
+<text x="928.875" y="588" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">as</text>
+<text x="765" y="606" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">gaps?</text>
+<text x="805.5" y="606" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">(decision)</text>
+<text x="870.75" y="606" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">—</text>
+<text x="887.25" y="606" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">Claude</text>
+<text x="765" y="624" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">Code</text>
+<text x="801" y="624" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">session</text>
+<text x="851.25" y="624" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">asked</text>
+<text x="892.242" y="624" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">it</text>
+<text x="751" y="648" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">22</text>
+<text x="771" y="648" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">Dec,</text>
+<text x="803.25" y="648" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">10:12</text>
+<text x="843.5" y="648" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">gaps</text>
+<text x="877.375" y="648" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">(package)</text>
+<text x="765" y="666" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">—</text>
+<text x="781.5" y="666" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">the</text>
+<text x="806" y="666" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">editor</text>
+<text x="846.75" y="666" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">wrote</text>
+<text x="886.371" y="666" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">a</text>
+<text x="897.996" y="666" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">new</text>
+<text x="765" y="684" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">version</text>
+<text x="814.75" y="684" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">of</text>
+<text x="830.75" y="684" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">the</text>
+<text x="855.25" y="684" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">page</text>
+<text x="751" y="708" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">22</text>
+<text x="771" y="708" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">Dec,</text>
+<text x="803.25" y="708" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">10:09</text>
+<text x="843.5" y="708" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">Gaps</text>
+<text x="879.125" y="708" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">cluster</text>
+<text x="925.625" y="708" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">in</text>
+<text x="765" y="726" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">winter</text>
+<text x="808.375" y="726" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">and</text>
+<text x="835.75" y="726" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">on</text>
+<text x="855.25" y="726" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">the</text>
+<text x="879.75" y="726" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">coast</text>
+<text x="765" y="744" font-family="system-ui, sans-serif" font-size="12.5" fill="#54595d" xml:space="preserve">(report)</text>
+<text x="817.121" y="744" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">—</text>
+<text x="833.621" y="744" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">Claude</text>
+<text x="880.996" y="744" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">Code</text>
+<text x="765" y="762" font-family="system-ui, sans-serif" font-size="12.5" fill="#3366cc" xml:space="preserve">session</text>
+<text x="815.25" y="762" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">reported</text>
+<text x="873.246" y="762" font-family="system-ui, sans-serif" font-size="12.5" fill="#202122" xml:space="preserve">it</text>
+<rect x="999" y="0" width="4" height="700" fill="#4c566a"/>
+<rect x="1003" y="0" width="389" height="38" fill="#3b4252"/>
+<rect x="1003" y="0" width="106.65" height="38" fill="#2e3440"/>
+<rect x="1003" y="36" width="106.65" height="2" fill="#88c0d0"/>
+<rect x="1003" y="0" width="106.65" height="3" fill="#2e7d32"/>
+<path d="M1014.5 14.9A4.6 4.6 0 1 0 1018.5 17.2" fill="none" stroke="#a8b2c1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1014.0 12.0l3.9 3.0l-3.9 3.0z" fill="#a8b2c1" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1099.53" y="24.4" font-family="system-ui, sans-serif" font-size="13.5" fill="#d8dee9" text-anchor="end" xml:space="preserve">Shell (CLI)</text>
+<path d="M1109.65 3v35" fill="none" stroke="#4c566a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1003 38h389" fill="none" stroke="#434c5e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="1003" y="39" width="389" height="661" fill="#2e3440"/>
+<rect x="1011" y="50.49" width="373" height="40" fill="#434c5e"/>
+<text x="1017.0" y="65.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="338.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">&gt; Where are the gaps in the station logs, and</text>
+<text x="1032.0" y="83.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="143.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">what explains them?</text>
+<circle cx="1021.14" cy="108.25" r="3.375" fill="#e5e9f0"/>
+<text x="1032.0" y="112.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="323.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">I&#x27;ll read what the record holds, then split</text>
+<text x="1032.0" y="130.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="173.1" lengthAdjust="spacingAndGlyphs" xml:space="preserve">this into two analyses.</text>
+<circle cx="1021.14" cy="155.25" r="3.375" fill="#a3be8c"/>
+<text x="1032.1" y="159.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="30.1" lengthAdjust="spacingAndGlyphs" font-weight="600" xml:space="preserve">Bash</text>
+<text x="1062.2" y="159.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="263.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(rs-track add question &quot;When do the</text>
+<text x="1062.2" y="177.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="97.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">gaps start?&quot;)</text>
+<path d="M1035.06 184.625v9.375h5.267499999999999" fill="none" stroke="#8d99ae" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1054.6" y="195.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#8d99ae" textLength="225.7" lengthAdjust="spacingAndGlyphs" xml:space="preserve">w2 recorded: an open question.</text>
+<circle cx="1021.14" cy="220.25" r="3.375" fill="#a3be8c"/>
+<text x="1032.1" y="224.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="30.1" lengthAdjust="spacingAndGlyphs" font-weight="600" xml:space="preserve">Task</text>
+<text x="1062.2" y="224.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="112.9" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(Gaps by month)</text>
+<path d="M1035.06 231.625v9.375h5.267499999999999" fill="none" stroke="#8d99ae" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1054.6" y="242.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#8d99ae" textLength="323.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Done (14 tool uses · 38.2k tokens · 2m 11s)</text>
+<circle cx="1021.14" cy="267.25" r="3.375" fill="#a3be8c"/>
+<text x="1032.1" y="271.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="210.7" lengthAdjust="spacingAndGlyphs" font-weight="600" xml:space="preserve">search - search_submit (MCP)</text>
+<text x="1242.8" y="271.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="75.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(question:</text>
+<text x="1062.2" y="289.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="233.3" lengthAdjust="spacingAndGlyphs" xml:space="preserve">&quot;icing of unheated anemometers,</text>
+<text x="1062.2" y="307.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="82.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">data loss&quot;)</text>
+<path d="M1035.06 314.625v9.375h5.267499999999999" fill="none" stroke="#8d99ae" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1054.6" y="325.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#8d99ae" textLength="255.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">{&quot;search_id&quot;: &quot;5f1c09d2&quot;, &quot;state&quot;:</text>
+<text x="1054.6" y="343.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#8d99ae" textLength="225.7" lengthAdjust="spacingAndGlyphs" xml:space="preserve">&quot;queued&quot;, &quot;ahead_in_queue&quot;: 0}</text>
+<circle cx="1021.14" cy="368.25" r="3.375" fill="#a3be8c"/>
+<text x="1032.1" y="372.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="30.1" lengthAdjust="spacingAndGlyphs" font-weight="600" xml:space="preserve">Bash</text>
+<text x="1062.2" y="372.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="285.9" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(rs-track ask --option &quot;Leave them out</text>
+<text x="1062.2" y="390.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="195.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">and report them apart.&quot; …)</text>
+<path d="M1035.06 397.625v9.375h5.267499999999999" fill="none" stroke="#8d99ae" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1054.6" y="408.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#8d99ae" textLength="316.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">w9 recorded: a decision for the user, with</text>
+<text x="1054.6" y="426.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#8d99ae" textLength="75.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">2 options.</text>
+<circle cx="1021.14" cy="451.25" r="3.375" fill="#e5e9f0"/>
+<text x="1032.0" y="455.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="331.1" lengthAdjust="spacingAndGlyphs" xml:space="preserve">29 of the 41 gaps start between November and</text>
+<text x="1032.0" y="473.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="278.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">February. One choice is yours: should</text>
+<text x="1032.0" y="491.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="331.1" lengthAdjust="spacingAndGlyphs" xml:space="preserve">maintenance hours count as gaps? It is under</text>
+<text x="1032.0" y="509.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="225.7" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Needs you in the Research tab.</text>
+<path d="M1016.6 534.0L1025.6 534.0M1018.9 530.1L1023.4 537.9M1023.4 530.1L1018.9 537.9" fill="none" stroke="#d77757" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1032.1" y="538.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#d77757" textLength="75.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Analysing…</text>
+<text x="1114.8" y="538.2" font-family="ui-monospace, monospace" font-size="12.5" fill="#8d99ae" textLength="180.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(41s · esc to interrupt)</text>
+<rect x="1003" y="677.5" width="389" height="22.5" fill="#2b2b2b"/>
+<text x="1017.0" y="693.0" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="105.3" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[sandbox-dind]</text>
+<rect x="1128.88" y="679.5" width="69.725" height="18.5" fill="#eceff4"/>
+<text x="1129.9" y="693.0" font-family="ui-monospace, monospace" font-size="12.5" fill="#1c1c1c" textLength="67.7" lengthAdjust="spacingAndGlyphs">0:claude*</text>
+<text x="1235.0" y="693.0" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="143.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">2026-12-22 10:24:07</text>
+<path d="M1017 607.3H1378" fill="none" stroke="#7884a0" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1017 636.0999999999999H1378" fill="none" stroke="#7884a0" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1017.0" y="626.7" font-family="ui-monospace, monospace" font-size="12.5" fill="#e5e9f0" textLength="7.5" lengthAdjust="spacingAndGlyphs" xml:space="preserve">&gt;</text>
+<rect x="1032.05" y="614.14" width="7.525" height="14.375" fill="#e5e9f0"/>
+<path d="M1032.0 649.0l6.4 3.8l-6.4 3.8z" fill="#e58a94" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1040.3 649.0l6.4 3.8l-6.4 3.8z" fill="#e58a94" stroke="none" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1054.6" y="656.8" font-family="ui-monospace, monospace" font-size="12.5" fill="#e58a94" textLength="158.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">bypass permissions on</text>
+<text x="1220.2" y="656.8" font-family="ui-monospace, monospace" font-size="12.5" fill="#8d99ae" textLength="150.5" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(shift+tab to cycle)</text>
+</g>
+<rect x="0.5" y="0.5" width="1391" height="699" fill="none" rx="10" stroke="#4c566a" stroke-width="1"/>
+</svg>

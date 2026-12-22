@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 420" width="860" height="420" role="img"><title>The report of a search: a summary, then ranked sources, each with why it fits and the passage located with its page</title><defs></defs>
+<rect x="0" y="0" width="860" height="420" fill="#191d24"/>
+<rect x="50" y="20" width="760" height="380" fill="#3b4252" rx="8" stroke="#434c5e" stroke-width="1"/>
+<text x="82" y="66" font-family="system-ui, sans-serif" font-size="18" fill="#d8dee9" font-weight="600" xml:space="preserve">A search’s report</text>
+<text x="82" y="96" font-family="system-ui, sans-serif" font-size="14" fill="#d8dee9" xml:space="preserve">icing of unheated anemometers, data loss in winter; quote the passage</text>
+<text x="82" y="119" font-family="system-ui, sans-serif" font-size="12.5" fill="#a8b2c1" xml:space="preserve">done · searcher general</text>
+<text x="82" y="152" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" font-weight="600" xml:space="preserve">Summary</text>
+<text x="82" y="173" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">Two of the sources measure it: unheated wind sensors stop first.</text>
+<text x="82" y="201" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" font-weight="600" xml:space="preserve">Sources</text>
+<text x="82" y="222" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">[1] Icing of unheated anemometers · https://example.org/icing</text>
+<text x="82" y="241" font-family="system-ui, sans-serif" font-size="13" fill="#a8b2c1" xml:space="preserve">Counts the hours lost to ice, by type of sensor</text>
+<text x="82" y="260" font-family="system-ui, sans-serif" font-size="13" fill="#a8b2c1" xml:space="preserve">“Ice accounted for most of the missing winter hours.” · p. 6</text>
+<text x="82" y="285" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" xml:space="preserve">[2] Data gaps in automatic weather stations · https://example.org/gaps</text>
+<text x="82" y="304" font-family="system-ui, sans-serif" font-size="13" fill="#a8b2c1" xml:space="preserve">Separates icing from power loss in the same logs</text>
+<text x="82" y="323" font-family="system-ui, sans-serif" font-size="13" fill="#a8b2c1" xml:space="preserve">“Outages began within a day of the first frost.” · section 3.2</text>
+<rect x="82" y="361.7" width="52.89" height="19.5" fill="#434c5e" rx="4"/>
+<text x="108.445" y="376" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" text-anchor="middle" xml:space="preserve">Copy</text>
+<rect x="148" y="361.7" width="55.49" height="19.5" fill="#434c5e" rx="4"/>
+<text x="175.745" y="376" font-family="system-ui, sans-serif" font-size="13" fill="#d8dee9" text-anchor="middle" xml:space="preserve">Close</text>
+</svg>

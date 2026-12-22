@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 690" width="820" height="690" role="img"><title>A decision&#x27;s page in the Research tab: the question, two options with their cost, the recommended one marked, a Choose button under each</title><defs><clipPath id="c1"><rect x="1.4" y="1.4" width="817.2" height="687.2" rx="7"/></clipPath></defs>
+<rect x="0.7" y="0.7" width="818.6" height="688.6" fill="none" rx="8" stroke="#3c4249" stroke-width="1.4"/>
+<g clip-path="url(#c1)">
+<rect x="0" y="0" width="820" height="690" fill="#15171a"/>
+<rect x="0" y="0" width="820" height="76" fill="#1a1c1f"/>
+<g transform="translate(9 6) scale(0.375)"><rect x="6" y="6" width="84" height="84" rx="18" fill="#1f2a3a" stroke="#4a5b73" stroke-width="2"/><rect x="20" y="22" width="56" height="52" rx="8" fill="none" stroke="#8ab4f8" stroke-width="4"/><rect x="30" y="34" width="16" height="14" rx="3" fill="#d97757"/><rect x="50" y="34" width="16" height="14" rx="3" fill="#8ab4f8"/><rect x="30" y="52" width="36" height="10" rx="3" fill="#6fcf97"/></g>
+<rect x="54" y="13" width="28" height="22" fill="#1a1c1f" rx="4" stroke="#a9afb6" stroke-width="1.2"/>
+<path d="M63 24h10M63 24l4 -4M63 24l4 4" fill="none" stroke="#e3e5e8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="84" y="13" width="28" height="22" fill="#1a1c1f" rx="4" stroke="#3c4249" stroke-width="1.2"/>
+<path d="M93 24h10M103 24l-4 -4M103 24l-4 4" fill="none" stroke="#3c4249" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="128" y="30" font-family="system-ui, sans-serif" font-size="16" fill="#a9afb6" font-weight="600" xml:space="preserve">Explore</text>
+<text x="219" y="30" font-family="system-ui, sans-serif" font-size="16" fill="#e3e5e8" font-weight="600" xml:space="preserve">Wiki</text>
+<rect x="210" y="46" width="57.2" height="3" fill="#7ea6f2"/>
+<text x="281.2" y="30" font-family="system-ui, sans-serif" font-size="16" fill="#a9afb6" font-weight="600" xml:space="preserve">Sessions</text>
+<path d="M8 49h804" fill="none" stroke="#2b3036" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="725.382" y="13" width="84.6178" height="22" fill="#1a1c1f" rx="11" stroke="#3c4249" stroke-width="1.2"/>
+<text x="800" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#e3e5e8" font-weight="600" text-anchor="end" xml:space="preserve">0</text>
+<text x="735.382" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#e3e5e8" xml:space="preserve">Waiting</text>
+<rect x="614.512" y="13" width="103.87" height="22" fill="#1a1c1f" rx="11" stroke="#f0a54a" stroke-width="1.2"/>
+<text x="708.382" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#f0a54a" font-weight="600" text-anchor="end" xml:space="preserve">1</text>
+<text x="624.512" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#f0a54a" xml:space="preserve">Needs you</text>
+<rect x="517.96" y="13" width="89.5519" height="22" fill="#1a1c1f" rx="11" stroke="#3c4249" stroke-width="1.2"/>
+<text x="597.512" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#e3e5e8" text-anchor="end" xml:space="preserve">Running</text>
+<circle cx="532.96" cy="24.5" r="3.5" fill="#7ea6f2"/>
+<rect x="417.669" y="13" width="93.2914" height="22" fill="#1a1c1f" rx="11" stroke="#3c4249" stroke-width="1.2"/>
+<text x="500.96" y="29" font-family="system-ui, sans-serif" font-size="13" fill="#e3e5e8" text-anchor="end" xml:space="preserve">Terminal</text>
+<rect x="426.669" y="18.5" width="12" height="11" fill="none" rx="2" stroke="#e3e5e8" stroke-width="1.2"/>
+<path d="M429.16890624999996 21.5l2.500 2.500l-2.500 2.500M433.16890624999996 27h3" fill="none" stroke="#e3e5e8" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="58" y="67" font-family="system-ui, sans-serif" font-size="12.5" fill="#8fb3ff" font-weight="600" xml:space="preserve">← Back to Needs you</text>
+<text x="217.875" y="67" font-family="system-ui, sans-serif" font-size="12.5" fill="#a9afb6" xml:space="preserve">Home</text>
+<path d="M259.75 63h9m-3 -3l3 3l-3 3" fill="none" stroke="#a9afb6" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="274.75" y="67" font-family="system-ui, sans-serif" font-size="12.5" fill="#a9afb6" xml:space="preserve">Wiki</text>
+<path d="M306.37109375 63h9m-3 -3l3 3l-3 3" fill="none" stroke="#a9afb6" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="321.371" y="67" font-family="system-ui, sans-serif" font-size="12.5" fill="#e3e5e8" font-weight="600" xml:space="preserve">Should maintenance hours count as gaps?</text>
+<path d="M0 76h820" fill="none" stroke="#3c4249" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="14" y="120" width="792" height="600" fill="#1d2024" stroke="#3c4249" stroke-width="1.2"/>
+<rect x="14" y="88" width="73.815" height="33" fill="#1d2024" stroke="#3c4249" stroke-width="1.2"/>
+<rect x="14.7" y="118" width="72.415" height="6" fill="#1d2024"/>
+<text x="26" y="109" font-family="system-ui, sans-serif" font-size="13.5" fill="#e3e5e8" font-weight="600" xml:space="preserve">Article</text>
+<rect x="90.815" y="88" width="119.175" height="33" fill="#23272c" stroke="#3c4249" stroke-width="1.2"/>
+<text x="102.815" y="109" font-family="system-ui, sans-serif" font-size="13.5" fill="#a9afb6" xml:space="preserve">Discussion</text>
+<text x="174.5" y="109" font-family="system-ui, sans-serif" font-size="13.5" fill="#a9afb6" xml:space="preserve"> (0)</text>
+<rect x="652.809" y="88" width="153.191" height="33" fill="#23272c" stroke="#3c4249" stroke-width="1.2"/>
+<text x="664.809" y="109" font-family="system-ui, sans-serif" font-size="13.5" fill="#8fb3ff" xml:space="preserve">What links here</text>
+<text x="770.51" y="109" font-family="system-ui, sans-serif" font-size="13.5" fill="#a9afb6" xml:space="preserve"> (1)</text>
+<rect x="554.394" y="88" width="95.415" height="33" fill="#23272c" stroke="#3c4249" stroke-width="1.2"/>
+<text x="566.394" y="109" font-family="system-ui, sans-serif" font-size="13.5" fill="#8fb3ff" xml:space="preserve">History</text>
+<text x="614.319" y="109" font-family="system-ui, sans-serif" font-size="13.5" fill="#a9afb6" xml:space="preserve"> (1)</text>
+<rect x="489.054" y="88" width="62.34" height="33" fill="#1d2024" stroke="#3c4249" stroke-width="1.2"/>
+<rect x="489.754" y="118" width="60.94" height="6" fill="#1d2024"/>
+<text x="501.054" y="109" font-family="system-ui, sans-serif" font-size="13.5" fill="#e3e5e8" font-weight="600" xml:space="preserve">Read</text>
+<text x="36" y="162" font-family="serif" font-size="27" fill="#e3e5e8" xml:space="preserve">Should maintenance hours count as gaps?</text>
+<path d="M36 176h748" fill="none" stroke="#3c4249" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="36" y="200" font-family="system-ui, sans-serif" font-size="13.5" fill="#a9afb6" xml:space="preserve">Decision in the package </text>
+<text x="202.316" y="200" font-family="system-ui, sans-serif" font-size="13.5" fill="#8fb3ff" xml:space="preserve">gaps</text>
+<rect x="556" y="194" width="228" height="150" fill="#23272c" stroke="#3c4249" stroke-width="1.2"/>
+<rect x="556.7" y="194.7" width="226.6" height="30" fill="#2b3036"/>
+<text x="670" y="215" font-family="system-ui, sans-serif" font-size="14.5" fill="#e3e5e8" font-weight="600" text-anchor="middle" xml:space="preserve">Decision</text>
+<text x="566" y="246" font-family="system-ui, sans-serif" font-size="13.5" fill="#e3e5e8" font-weight="600" xml:space="preserve">State</text>
+<rect x="652" y="232.8" width="43.88" height="18" fill="#3a2a16" rx="9.0"/>
+<text x="673.94" y="246" font-family="system-ui, sans-serif" font-size="12" fill="#f0a54a" text-anchor="middle" xml:space="preserve">open</text>
+<path d="M556 258h228" fill="none" stroke="#2b3036" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="566" y="278" font-family="system-ui, sans-serif" font-size="13.5" fill="#e3e5e8" font-weight="600" xml:space="preserve">Package</text>
+<text x="652" y="278" font-family="system-ui, sans-serif" font-size="13.5" fill="#8fb3ff" xml:space="preserve">gaps</text>
+<path d="M556 289h228" fill="none" stroke="#2b3036" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="566" y="310" font-family="system-ui, sans-serif" font-size="13.5" fill="#e3e5e8" font-weight="600" xml:space="preserve">Asked by</text>
+<text x="652" y="310" font-family="system-ui, sans-serif" font-size="13.5" fill="#8fb3ff" xml:space="preserve">Claude Code,</text>
+<text x="652" y="330" font-family="system-ui, sans-serif" font-size="13.5" fill="#e3e5e8" xml:space="preserve">22 Dec, 10:21</text>
+<text x="36" y="230" font-family="system-ui, sans-serif" font-size="15" fill="#e3e5e8" xml:space="preserve">Seven of the 41 gaps fall on days with a maintenance visit.</text>
+<text x="36" y="253.25" font-family="system-ui, sans-serif" font-size="15" fill="#e3e5e8" xml:space="preserve">Counting them changes how much of the winter peak is</text>
+<text x="36" y="276.5" font-family="system-ui, sans-serif" font-size="15" fill="#e3e5e8" xml:space="preserve">weather.</text>
+<text x="36" y="364" font-family="serif" font-size="22" fill="#e3e5e8" xml:space="preserve">Options</text>
+<path d="M36 375h748" fill="none" stroke="#3c4249" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="36" y="388" width="748" height="132" fill="#23272c" rx="5"/>
+<rect x="36" y="388" width="3" height="132" fill="#3c4249"/>
+<text x="52" y="414" font-family="system-ui, sans-serif" font-size="15" fill="#a9afb6" xml:space="preserve">1.</text>
+<text x="70.4" y="414" font-family="system-ui, sans-serif" font-size="15" fill="#e3e5e8" font-weight="600" xml:space="preserve">Leave them out and report them apart.</text>
+<rect x="413.1" y="400.8" width="105.116" height="18" fill="none" rx="9.0" stroke="#3c4249" stroke-width="1.3"/>
+<text x="465.658" y="414" font-family="system-ui, sans-serif" font-size="12" fill="#a9afb6" text-anchor="middle" xml:space="preserve">recommended</text>
+<text x="52" y="439" font-family="system-ui, sans-serif" font-size="11.5" fill="#a9afb6" xml:space="preserve">COSTS</text>
+<text x="136" y="439" font-family="system-ui, sans-serif" font-size="14.5" fill="#e3e5e8" xml:space="preserve">One more run of the monthly count.</text>
+<text x="52" y="466" font-family="system-ui, sans-serif" font-size="11.5" fill="#a9afb6" xml:space="preserve">CHANGES</text>
+<text x="136" y="466" font-family="system-ui, sans-serif" font-size="16" fill="#8fb3ff" xml:space="preserve">29 of the 41 gaps start between November and February</text>
+<rect x="52" y="486.6" width="415.3" height="21" fill="#1d2024" rx="4" stroke="#f0a54a" stroke-width="1.3"/>
+<text x="259.65" y="502" font-family="system-ui, sans-serif" font-size="14" fill="#f0a54a" font-weight="600" text-anchor="middle" xml:space="preserve">Choose “Leave them out and report them apart.”</text>
+<rect x="36" y="530" width="748" height="132" fill="#23272c" rx="5"/>
+<rect x="36" y="530" width="3" height="132" fill="#3c4249"/>
+<text x="52" y="556" font-family="system-ui, sans-serif" font-size="15" fill="#a9afb6" xml:space="preserve">2.</text>
+<text x="70.4" y="556" font-family="system-ui, sans-serif" font-size="15" fill="#e3e5e8" font-weight="600" xml:space="preserve">Keep them in.</text>
+<text x="52" y="581" font-family="system-ui, sans-serif" font-size="11.5" fill="#a9afb6" xml:space="preserve">COSTS</text>
+<text x="136" y="581" font-family="system-ui, sans-serif" font-size="14.5" fill="#e3e5e8" xml:space="preserve">Part of the winter peak may be visits.</text>
+<text x="52" y="608" font-family="system-ui, sans-serif" font-size="11.5" fill="#a9afb6" xml:space="preserve">CHANGES</text>
+<text x="136" y="608" font-family="system-ui, sans-serif" font-size="16" fill="#8fb3ff" xml:space="preserve">Gaps follow maintenance visits</text>
+<rect x="52" y="628.6" width="215.236" height="21" fill="#1d2024" rx="4" stroke="#f0a54a" stroke-width="1.3"/>
+<text x="159.618" y="644" font-family="system-ui, sans-serif" font-size="14" fill="#f0a54a" font-weight="600" text-anchor="middle" xml:space="preserve">Choose “Keep them in.”</text>
+</g>
+</svg>
