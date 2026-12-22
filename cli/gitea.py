@@ -85,7 +85,7 @@ FETCH_PREFS_PATH = DEV_DIR / "fetch-repos.json"
 # broker relay, is the only surface). Sibling of dev/, not inside it, so the
 # webui-adjacent dev/ tree and the ledger stay separate concerns.
 REVIEWS_DIR = Path.home() / ".research-sandbox" / "reviews"
-# Which agent reviews (absent = Claude Code). Read, checked and written in
+# Which account reviews, and on which model (absent = Claude Code's). Read, checked and written in
 # rscore (read_reviewer_choice).
 REVIEWER_CHOICE_PATH = DEV_DIR / "reviewer" / "choice.json"
 

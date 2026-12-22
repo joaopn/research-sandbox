@@ -17,9 +17,9 @@ Two data files, two jobs:
     an untracked ``~/.research-sandbox/model-defaults.json`` overrides it per key.
     Types resolve independently; there is NO inheritance between them. The
     ``reviewer`` type (the ephemeral dev-lane reviewer) is the one type never
-    frozen into a project marker — ``rscore.review_pr`` resolves it live at each
-    run, and ``rscore.model_default_set`` is the sanctioned override writer (the
-    Management-page control). The ``referee`` type (a finding's independent
+    frozen into a project marker — ``rscore.read_reviewer_choice`` reads it live
+    while Services → Security review has no model chosen, and
+    ``rscore.model_default_set`` is the sanctioned override writer. The ``referee`` type (a finding's independent
     referee in a researcher project) is frozen into the marker of
     those projects only, and changed there per project; so are ``analyst`` and
     ``surveyor`` (that project's Claude helper roles). The ``editor`` type (the
@@ -60,9 +60,8 @@ OVERRIDE_PATH = OVERRIDE_DIR / "model-defaults.json"
 # Each resolves its own pair; a box does NOT inherit the supervisor's, a worker
 # does not inherit anything. The first four are frozen into a project's marker at
 # create (lockstep with the marker's `models` block and rscore's per-type request
-# fields); `reviewer` is NEVER marker-frozen — `rscore.review_pr` resolves it
-# live from this catalog at each run, so a defaults change applies to the very
-# next review with no recreate anywhere. `referee` is the independent referee
+# fields); `reviewer` is NEVER marker-frozen — `rscore.read_reviewer_choice`
+# reads it live from this catalog while no model is chosen for the reviewer. `referee` is the independent referee
 # `rs-memory referee` starts on a finding in a researcher project: it
 # is frozen into the marker of THOSE projects only (models.referee, read by
 # rs-memory inside the container) and overridden per project in its ⚙ Agents

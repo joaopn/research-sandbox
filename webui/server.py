@@ -882,7 +882,7 @@ async def broker_models_handler(request: web.Request) -> web.Response:
 async def broker_models_default_handler(request: web.Request) -> web.Response:
     """POST /broker/models/default {type, model, effort} | {type, clear:true} —
     set or clear one container type's default pair in the operator's untracked
-    override file (Claude Code's review model on Services → Security review; the
+    override file (the rows of Host → Defaults; the
     broker verb accepts any catalog type). Origin-checked because it POSTs and
     writes host state. Args are HAND-PICKED — this handler is the fourth leg of
     the request-field ↔ MODEL_DEFAULT_WEBUI_FIELDS ↔ app.js payload lockstep,
@@ -2048,10 +2048,9 @@ async def broker_offline_handler(request: web.Request) -> web.Response:
 # relay. Reads are session-gated;
 # writes are origin-checked too, and their fields are HAND-PICKED here — the
 # fourth leg of the request-field ↔ SEARCH_*_WEBUI_FIELDS ↔ app.js payload
-# lockstep. The token is a secret: it travels in this request's body to the
-# broker and nowhere else (no log line, no reply carries it).
-_SEARCH_SETTINGS_FIELDS = ("name", "agent", "model", "effort", "pi_model", "pi_thinking",
-                           "at_once", "tiers", "contact", "recent", "sidebar", "vpn",
+# lockstep.
+_SEARCH_SETTINGS_FIELDS = ("name", "account", "model", "effort", "at_once",
+                           "tiers", "contact", "recent", "sidebar", "vpn",
                            "exits_per_site", "file_kinds")
 # The operator's own ask (Services → Search → Quick Search): the question, the
 # conversation it belongs to (null = a new one), whether the conversation's
@@ -2060,14 +2059,14 @@ _SEARCH_SETTINGS_FIELDS = ("name", "agent", "model", "effort", "pi_model", "pi_t
 _SEARCH_ASK_FIELDS = ("question", "conversation", "include", "vpn")
 # A VPN exit (Search → Settings → VPN): its name, and the pasted WireGuard file's
 # text OR the fields typed by hand. Both carry the private key, so the body is a
-# secret like the token: relayed to the broker and nowhere else (no log line;
+# secret: relayed to the broker and nowhere else (no log line;
 # the broker's status reply never carries a key).
 _SEARCH_VPN_FIELDS = ("name", "config", "manual")
 # Removing an exit names it; reordering names every stored exit, in the new order.
 _SEARCH_VPN_CLEAR_FIELDS = ("name",)
 _SEARCH_VPN_ORDER_FIELDS = ("names",)
 # One provider's API key (Search → Settings → Provider API keys): the
-# provider's id and the key, a secret like the token (relayed to the broker
+# provider's id and the key, a secret (relayed to the broker
 # and nowhere else; no reply carries it); its removal names the provider.
 _SEARCH_KEY_FIELDS = ("provider", "key")
 _SEARCH_KEY_CLEAR_FIELDS = ("provider",)
@@ -2092,9 +2091,8 @@ async def _search_body(request: web.Request) -> dict:
 
 async def broker_search_status_handler(request: web.Request) -> web.Response:
     """GET /broker/search — on/off, the container's state, the gateway entry,
-    whether there is a Claude account, each provider with whether its API key is
-    stored (never the key), the model providers pi has an account for, the
-    searches by state."""
+    the searcher's account and what is wrong with it, each provider with whether
+    its API key is stored (never the key), the searches by state."""
     status, body = await _relay(request, "search_status")
     return web.json_response(body, status=status)
 
@@ -2107,13 +2105,13 @@ async def broker_search_settings_handler(request: web.Request) -> web.Response:
 
 
 async def broker_search_settings_set_handler(request: web.Request) -> web.Response:
-    """POST /broker/search/settings {name, agent, model, effort, pi_model,
-    pi_thinking, at_once, tiers, contact, recent, sidebar, vpn,
-    exits_per_site, file_kinds} — save the searcher (its agent, both agents' models and
-    its browser tiers), the contact address, how many ended searches the page
+    """POST /broker/search/settings {name, account, model, effort,
+    at_once, tiers, contact, recent, sidebar, vpn,
+    exits_per_site, file_kinds} — save the searcher (its account, model, effort and
+    browser tiers), the contact address, how many ended searches the page
     lists, whether the sidebar shows Search, whether the VPN version (the
     search-vpn server) is on, how many exits a VPN search tries on one site and
-    which kinds of file are handed to agents (all fourteen; saving replaces the
+    which kinds of file are handed to agents (all twelve; saving replaces the
     file). An absent key is sent as absent, so
     the broker refuses it cleanly."""
     if not origin_ok(request):
@@ -3339,7 +3337,7 @@ async def broker_dev_reviews_handler(request: web.Request) -> web.Response:
 
 # The security review's reviewer (Security review, at the top): the choice. In
 # lockstep with REVIEWER_SET_WEBUI_FIELDS.
-_REVIEWER_FIELDS = ("agent", "model", "thinking")
+_REVIEWER_FIELDS = ("account", "model", "effort")
 
 # The accounts the search service and the security review sign in with
 # (Services → Accounts). The credential is a secret: relayed to the broker and
@@ -3360,9 +3358,8 @@ async def broker_accounts_handler(request: web.Request) -> web.Response:
 
 
 async def broker_dev_reviewer_handler(request: web.Request) -> web.Response:
-    """GET /broker/dev/reviewer — which agent reviews, pi's model and thinking
-    level, the providers pi has an account for, what each agent has and lacks,
-    and what is wrong with a damaged choice or account."""
+    """GET /broker/dev/reviewer — the account that reviews, its model and
+    effort, what keeps a review from starting, and the models Claude Code offers."""
     status, body = await _relay(request, "reviewer_settings")
     return web.json_response(body, status=status)
 

@@ -1358,8 +1358,8 @@ def model_default_set(req: "ModelDefaultSetRequest") -> dict:  # type: ignore[na
     (load_override): a hand-corrupted file REFUSES here with a host-side
     remedy — fail-closed, never clobbered (the unreadable-state-file lesson).
     Atomic tmp+replace; the file has host-only readers (nothing bind-mounts
-    it), so the inode change is safe. The reviewer consumes the result on its
-    very next run (review_pr resolves live); the four project types, the
+    it), so the inode change is safe. The reviewer reads its pair live while no
+    model is chosen for it (read_reviewer_choice); the four project types, the
     referee of a researcher project and the editor of a lab project consume
     it at their next create/box-add. Returns the type's post-write merged default
     plus whether an override now exists for it."""
@@ -5261,8 +5261,7 @@ class ReviewRequest:
 class ModelDefaultSetRequest:
     """Set (or clear) one container type's default (model, effort) pair in the
     operator's untracked model-defaults override file — the write half of the
-    broker's `models` read verb (drives the reviewer's control on Services →
-    Reviews and the Referee, Analyst and Surveyor controls on Host → Defaults; the verb itself accepts any catalog type, deliberately —
+    broker's `models` read verb (drives the Referee, Analyst and Surveyor controls on Host → Defaults; the verb itself accepts any catalog type, deliberately —
     equivalent in power to the documented hand-edit of the same file).
 
     `clear` exists so "" never has to mean "unset": an empty effort is a REAL
@@ -29079,27 +29078,37 @@ def _search_model_ok(model: str, effort: str) -> str | None:
     return None
 
 
-def _search_agent_ok(agent: Any, pi_model: Any, pi_thinking: Any) -> str | None:
-    """Why (agent, pi's model, pi's thinking level) is not a searcher's, or
-    None: the model and the level by the rules of a project's create."""
-    if agent not in search.AGENTS:
-        return f"the searcher's agent must be one of {', '.join(search.AGENTS)}"
-    if not isinstance(pi_model, str) or not isinstance(pi_thinking, str):
-        return "pi's model and thinking level must be text"
-    if agent == "pi" and not pi_model:
-        return ("a searcher on pi needs a pi model, written provider/model, e.g. "
+def _account_choice_problem(account: Any, model: Any, effort: Any) -> str | None:
+    """Why a setting (the review's or the searcher's) cannot name this account
+    with this model and this effort or thinking level, or None. Whether there is
+    such an account is not asked here: a run without it refuses."""
+    if not all(isinstance(v, str) for v in (account, model, effort)):
+        return "the account, the model and the effort must be text"
+    problem = accounts.id_problem(account)
+    if problem:
+        return problem
+    harness, provider, _kind = accounts.split_id(account)
+    if harness == "claude":
+        return _search_model_ok(model, effort)
+    if not PI_MODEL_RE.match(model):
+        return (f"pi model {model!r} must be written provider/model, e.g. "
                 "openrouter/z-ai/glm-5.3")
-    if pi_model and not PI_MODEL_RE.match(pi_model):
-        return (f"pi model {pi_model!r} must be written provider/model, e.g. "
-                "openrouter/anthropic/claude-opus-latest")
-    if pi_thinking and pi_thinking not in PI_THINKING_LEVELS:
-        return (f"pi thinking level {pi_thinking!r} is not one of "
+    if search.pi_provider(model) != provider:
+        return (f"the model {model} is not of the provider of the account "
+                f"{accounts.label(harness, provider)}; it must start with {provider}/")
+    if effort and effort not in PI_THINKING_LEVELS:
+        return (f"pi thinking level {effort!r} is not one of "
                 f"{', '.join(PI_THINKING_LEVELS)}")
     return None
 
 
 def _search_settings() -> dict:
-    return search.read_settings(_search_model_ok, _search_agent_ok)
+    return search.read_settings(_account_choice_problem, accounts.id_for_model)
+
+
+def _search_harness(settings: dict) -> str:
+    """The agent searches run on: the harness of the searcher's account."""
+    return accounts.split_id(settings["searcher"]["account"])[0]
 
 
 @contextlib.contextmanager
@@ -29471,7 +29480,7 @@ def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
         vpn = None
     steps = []
     if not only_vpn:
-        settings = search.service_settings(current)
+        settings = search.service_settings(current, _search_harness(current))
         token, pi_keys = _search_credentials()
         keys = search.provider_keys_env(search.read_provider_keys())
         steps.append((["put", search.SETTINGS_FILE_NAME], json.dumps(settings) + "\n"))
@@ -29522,7 +29531,7 @@ def _search_up(progress, *, restart: bool = False) -> None:
     its images are built (it answers until then), and the gateway's list is
     left as it is."""
     pins = _search_pins()
-    agent = _search_settings()["searcher"]["agent"]     # a damaged settings file refuses first
+    agent = _search_harness(_search_settings())     # a damaged settings file refuses first
     _search_credentials()               # so does a damaged account
     search.read_provider_keys()         # and a damaged provider keys file
     search.read_exits_file()            # and a damaged exits file
@@ -29704,19 +29713,18 @@ def search_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
 def search_status(deadline: float | None = None) -> dict:
     """What the Search page shows: on or off, the container's state and
     whether it runs this installation's version, the gateway entries (`search`
-    as mcp_entry, `search-vpn` as vpn_entry), whether
-    there is a Claude account (`credential`), each provider with whether its
-    API key is stored (never the key: search.providers_public), the model
-    providers with an account of pi's (`pi_keys`: their names, None when one
-    is damaged), the settings, the staged images, the searches by
-    state. Cheap and bounded: ONE deadline, taken first, shared by
+    as mcp_entry, `search-vpn` as vpn_entry), each provider with whether its
+    API key is stored (never the key: search.providers_public), the settings,
+    the searcher's `account` ({"id", "label", "problem"}: why it cannot be
+    used, "" when it can; None with damaged settings), the staged images, the
+    searches by state. Cheap and bounded: ONE deadline, taken first, shared by
     every docker call. Never raises for a state it can name."""
     deadline = _mcp_deadline() if deadline is None else deadline
     out: dict[str, Any] = {"on": search.is_on(), "container": "absent", "current": False,
                            "searxng_version": None, "mcp_entry": "absent",
-                           "vpn_entry": "absent", "credential": "absent",
-                           "providers": search.providers_public({}), "pi_keys": [],
-                           "settings": None, "answering": None,
+                           "vpn_entry": "absent",
+                           "providers": search.providers_public({}),
+                           "settings": None, "account": None, "answering": None,
                            "images": None, "searxng": None, "searches": None,
                            "kb_inbox": None, "error": None}
     errors: list[str] = []
@@ -29727,24 +29735,26 @@ def search_status(deadline: float | None = None) -> dict:
     except search.SearchError as e:
         errors.append(str(e))
     try:
-        out["credential"] = "set" if accounts.claude_token() is not None else "absent"
-    except accounts.AccountError as e:
-        out["credential"] = "damaged"
-        errors.append(str(e))
-    try:
         out["providers"] = search.providers_public(search.read_provider_keys())
     except search.SearchError as e:
         out["providers"] = search.providers_public(None)
         errors.append(str(e))
     try:
-        out["pi_keys"] = sorted(accounts.pi_keys())
-    except accounts.AccountError as e:
-        out["pi_keys"] = None
-        errors.append(str(e))
-    try:
         out["settings"] = _search_settings()
+        aid = out["settings"]["searcher"]["account"]
+        harness, provider, kind = accounts.split_id(aid)
+        out["account"] = {"id": aid, "label": accounts.label(harness, provider, kind),
+                          "problem": ""}
+        _account_credential(harness, provider)
     except search.SearchError as e:
         errors.append(str(e))
+    except ValidationError as e:
+        out["account"]["problem"] = str(e)
+    try:
+        _search_credentials()       # any damaged account stops every hand-over
+    except search.SearchError as e:
+        if not out["account"] or str(e) != out["account"]["problem"]:
+            errors.append(str(e))
     state, data, _why = mcp_servers.read()
     if state != mcp_servers.OK:
         out["mcp_entry"] = "unreadable"
@@ -29784,8 +29794,7 @@ def search_status(deadline: float | None = None) -> dict:
                                    and n >= 0 else None)
     except search.SearchError as e:
         errors.append(str(e))
-    # A damaged list of accounts is found by both reads of it.
-    out["error"] = "; ".join(dict.fromkeys(errors)) or None
+    out["error"] = "; ".join(errors) or None
     return out
 
 
@@ -29836,13 +29845,11 @@ def _search_deliver_if_running(deadline: float | None) -> dict:
 @dataclass(frozen=True)
 class SearchSettingsRequest:
     name: str
-    # search.AGENTS: what searches run on. `model` and `effort` are Claude
-    # Code's, `pi_model` and `pi_thinking` pi's; both are kept whichever runs.
-    agent: str
+    # The id of the account searches sign in with (accounts.account_id), the
+    # model of it they run on and Claude's effort or pi's thinking level.
+    account: str
     model: str
     effort: str
-    pi_model: str
-    pi_thinking: str
     at_once: int
     contact: str
     recent: int
@@ -29859,8 +29866,8 @@ class SearchSettingsRequest:
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "SearchSettingsRequest":
-        missing = [k for k in ("name", "agent", "model", "effort", "pi_model", "pi_thinking",
-                               "at_once", "contact", "recent", "sidebar", "tiers", "vpn",
+        missing = [k for k in ("name", "account", "model", "effort", "at_once",
+                               "contact", "recent", "sidebar", "tiers", "vpn",
                                "exits_per_site", "file_kinds") if k not in kw]
         if missing:
             raise ValidationError(f"the searcher needs {', '.join(missing)}")
@@ -29872,19 +29879,12 @@ class SearchSettingsRequest:
                         search.tiers_problem(kw["tiers"]),
                         search.vpn_problem(kw["vpn"]),
                         search.exits_per_site_problem(kw["exits_per_site"]),
-                        search.file_kinds_problem(kw["file_kinds"])):
+                        search.file_kinds_problem(kw["file_kinds"]),
+                        _account_choice_problem(kw["account"], kw["model"], kw["effort"])):
             if problem:
                 raise ValidationError(problem)
-        model, effort = kw["model"], kw["effort"]
-        if not isinstance(model, str) or not isinstance(effort, str):
-            raise ValidationError("the model and the effort must be text")
-        problem = (_search_model_ok(model, effort)
-                   or _search_agent_ok(kw["agent"], kw["pi_model"], kw["pi_thinking"]))
-        if problem:
-            raise ValidationError(problem)
-        return cls(name=kw["name"], agent=kw["agent"], model=model, effort=effort,
-                   pi_model=kw["pi_model"], pi_thinking=kw["pi_thinking"],
-                   at_once=kw["at_once"],
+        return cls(name=kw["name"], account=kw["account"], model=kw["model"],
+                   effort=kw["effort"], at_once=kw["at_once"],
                    contact=kw["contact"].strip(), recent=kw["recent"],
                    sidebar=kw["sidebar"],
                    tiers={t: kw["tiers"][t] for t in search.TIER_NAMES}, vpn=kw["vpn"],
@@ -30007,15 +30007,14 @@ def search_settings_set(req: SearchSettingsRequest, *, blocking: bool = True,
     is from before pi."""
     deadline = _mcp_deadline() if deadline is None and not blocking else deadline
     data = {"version": search.SETTINGS_VERSION,
-            "searcher": {"name": req.name, "agent": req.agent, "model": req.model,
-                         "effort": req.effort, "pi_model": req.pi_model,
-                         "pi_thinking": req.pi_thinking, "at_once": req.at_once,
+            "searcher": {"name": req.name, "account": req.account, "model": req.model,
+                         "effort": req.effort, "at_once": req.at_once,
                          "tiers": dict(req.tiers)},
             "contact": req.contact, "recent": req.recent, "sidebar": req.sidebar,
             "vpn": req.vpn, "exits_per_site": req.exits_per_site,
             "file_kinds": dict(req.file_kinds)}
     try:
-        if req.agent == "pi":
+        if _search_harness(data) == "pi":
             _search_pi_ready(deadline)
         with _search_lock(blocking):
             try:
@@ -38917,25 +38916,7 @@ def _ensure_reviewer_network() -> str:
 
 # --- the choice of reviewer ---
 
-REVIEWER_AGENTS = ("claude", "pi")
 _REVIEWER_PAGE = "Services → Security review"
-
-
-def _reviewer_choice_problem(data: Any) -> str | None:
-    """What is wrong with a choice of reviewer, asked for or stored, or None."""
-    if (not isinstance(data, dict) or set(data) != {"agent", "model", "thinking"}
-            or not all(isinstance(v, str) for v in data.values())):
-        return "it does not have the expected shape"
-    if data["agent"] not in REVIEWER_AGENTS:
-        return f"the reviewer must be one of {', '.join(REVIEWER_AGENTS)}"
-    if data["agent"] == "pi" and not data["model"]:
-        return "pi needs a model, written provider/model"
-    if data["model"] and not PI_MODEL_RE.match(data["model"]):
-        return ("pi's model must be written provider/model, e.g. "
-                "openrouter/anthropic/claude-opus-latest")
-    if data["thinking"] and data["thinking"] not in PI_THINKING_LEVELS:
-        return f"pi's thinking level must be one of {', '.join(PI_THINKING_LEVELS)}"
-    return None
 
 
 def _read_reviewer_file(path: Path) -> Any:
@@ -38951,18 +38932,33 @@ def _read_reviewer_file(path: Path) -> Any:
 
 
 def read_reviewer_choice(path: Path | None = None) -> dict:
-    """Which agent reviews: {"agent", "model", "thinking"}. No file is Claude
-    Code; a damaged one is refused, never taken for Claude Code."""
+    """What a review runs on: {"account", "model", "effort"}. No file is Claude
+    Code's account on the `reviewer` default of the model catalog. A choice
+    stored before accounts, {"agent", "model", "thinking"} with pi's model and
+    level, is the account it means now, Claude Code on that same default. A
+    damaged file is refused, never taken for any of these."""
+    problem, on_default = None, False
     try:
         data = _read_reviewer_file(path or gitea.REVIEWER_CHOICE_PATH)
         if data is None:
-            return {"agent": DEFAULT_AGENT, "model": "", "thinking": ""}
-        problem = _reviewer_choice_problem(data)
+            data = {"agent": "claude", "model": "", "thinking": ""}
+        if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+            raise ValueError("it does not have the expected shape")
+        if set(data) == {"agent", "model", "thinking"} and data["agent"] in accounts.HARNESSES:
+            on_default = data["agent"] == "claude"
+            data = {"account": accounts.id_for_model(data["agent"], data["model"]),
+                    "model": data["model"], "effort": data["thinking"]}
+        elif set(data) != {"account", "model", "effort"}:
+            raise ValueError("it does not have the expected shape")
+        if not on_default:
+            problem = _account_choice_problem(**data)
     except ValueError as e:
         problem = str(e)
     if problem:
         raise ValidationError(f"the stored choice of reviewer is damaged ({problem}) — "
                               f"choose the reviewer again on {_REVIEWER_PAGE}")
+    if on_default:
+        data["model"], data["effort"] = _resolve_model_pair("reviewer")
     return data
 
 
@@ -38987,109 +38983,75 @@ def _write_reviewer_file(path: Path, data: dict) -> None:
 
 @dataclass(frozen=True)
 class ReviewerSetRequest:
-    agent: str
-    model: str = ""
-    thinking: str = ""
+    account: str
+    model: str
+    effort: str = ""
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "ReviewerSetRequest":
-        data = {"agent": kw.get("agent"), "model": kw.get("model") or "",
-                "thinking": kw.get("thinking") or ""}
-        problem = _reviewer_choice_problem(data)
+        data = {"account": kw.get("account"), "model": kw.get("model"),
+                "effort": kw.get("effort") or ""}
+        problem = _account_choice_problem(**data)
         if problem:
             raise ValidationError(problem)
         return cls(**data)
 
 
-def _reviewer_token_state() -> dict:
-    """The Claude account as the review's surfaces show it, never its token:
-    whether there is one, when it was stored, and what is wrong with a damaged
-    one."""
+def reviewer_state() -> dict:
+    """What reviews run on, as every page shows it: the account by its id and
+    its label, the model and the effort (all empty when the choice is damaged),
+    and `problem`, why no review can start with it ("" when one can). Local file
+    reads only; never raises on a damaged file."""
+    out = {"account": "", "label": "", "model": "", "effort": "", "problem": ""}
     try:
-        present, problem = accounts.claude_token() is not None, ""
-    except accounts.AccountError as e:
-        present, problem = False, str(e)
-    return {"present": present, "problem": problem,
-            "set_at": accounts.stored_at("claude", accounts.CLAUDE_PROVIDER) if present else ""}
+        choice = read_reviewer_choice()
+        out.update(choice, label=accounts.label(*accounts.split_id(choice["account"])))
+        reviewer_for_run()
+    except ValidationError as e:
+        out["problem"] = str(e)
+    return out
 
 
 def reviewer_settings() -> dict:
-    """What Security review shows of the reviewer: the choice (all empty when its
-    file is damaged), the providers pi has an account for, the Claude account's
-    state, which downloads are here, and what is wrong with a damaged choice or
-    account. Local file reads only."""
-    out: dict = {"agent": "", "model": "", "thinking": "", "choice_problem": "",
-                 "keys": [], "keys_problem": "",
-                 "token": _reviewer_token_state(),
-                 "downloads": {a: dist_present(a) for a in REVIEWER_AGENTS}}
+    """What Security review shows of the reviewer: reviewer_state, the models and
+    effort levels Claude Code offers and the `default` pair among them (empty
+    when the operator's own cannot be used). Local file reads only."""
+    catalog = _model_catalog_checked()
     try:
-        out.update(read_reviewer_choice())
-    except ValidationError as e:
-        out["choice_problem"] = str(e)
-    try:
-        out["keys"] = sorted(accounts.pi_keys())
-    except accounts.AccountError as e:
-        out["keys_problem"] = str(e)
-    return out
+        model, effort = _resolve_model_pair("reviewer")
+    except ValidationError:
+        model = effort = ""
+    return {**reviewer_state(), "models": catalog["models"], "efforts": catalog["efforts"],
+            "default": {"model": model, "effort": effort}}
 
 
 def reviewer_set(req: ReviewerSetRequest) -> dict:
-    """Store the choice, over a damaged one too. Going back to Claude Code
-    without naming a model keeps pi's stored model and thinking level."""
-    choice = {"agent": req.agent, "model": req.model, "thinking": req.thinking}
-    if not req.model:
-        try:
-            choice = {**read_reviewer_choice(), "agent": req.agent}
-        except ValidationError:
-            pass                        # damaged: there is nothing to keep
-    _write_reviewer_file(gitea.REVIEWER_CHOICE_PATH, choice)
+    """Store the choice, over a damaged one too."""
+    _write_reviewer_file(gitea.REVIEWER_CHOICE_PATH, {
+        "account": req.account, "model": req.model, "effort": req.effort})
     return reviewer_settings()
-
-
-def reviewer_state() -> dict:
-    """The reviewer on the Fetch surfaces: the Claude account's state, the chosen
-    agent ("" when the choice is damaged) and, for pi, its model and whether
-    there is an account for that model's provider. Never raises on a damaged
-    file."""
-    out = _reviewer_token_state()
-    try:
-        choice = read_reviewer_choice()
-    except ValidationError:
-        return {**out, "agent": ""}
-    out["agent"] = choice["agent"]
-    if choice["agent"] == "pi":
-        try:
-            keys = accounts.pi_keys()
-        except accounts.AccountError:
-            keys = {}
-        out.update(model=choice["model"], key=search.pi_provider(choice["model"]) in keys)
-    return out
 
 
 @dataclass(frozen=True)
 class ReviewerRun:
     """The agent a review runs on, the credential of its account (a secret, so
-    off the repr) and, for pi, its model and thinking level."""
+    off the repr), its model and its effort or thinking level."""
     agent: str
     credential: str = field(repr=False)
-    model: str = ""
-    thinking: str = ""
+    model: str
+    effort: str
 
 
 def reviewer_for_run() -> ReviewerRun:
-    """The chosen agent with everything it needs, or a ValidationError naming
-    what is missing: asked before a review is started and again by the review
-    itself. File reads only. It never falls back to another agent."""
+    """The chosen account with everything a review needs, or a ValidationError
+    naming what is missing: asked before a review is started and again by the
+    review itself. File reads only. It never falls back to another account."""
     choice = read_reviewer_choice()
-    if choice["agent"] == "pi":
-        run_with = ReviewerRun(
-            "pi", _account_credential("pi", search.pi_provider(choice["model"])),
-            choice["model"], choice["thinking"])
-    else:
-        run_with = ReviewerRun(
-            "claude", _account_credential("claude", accounts.CLAUDE_PROVIDER))
-    if not dist_present(run_with.agent):
-        raise ValidationError(f"no cached {run_with.agent} dist — pull it under "
+    harness, provider, _kind = accounts.split_id(choice["account"])
+    run_with = ReviewerRun(harness, _account_credential(harness, provider),
+                           choice["model"], choice["effort"])
+    if not dist_present(harness):
+        raise ValidationError(f"no cached {harness} dist — pull it under "
                               "Host → Software first")
     return run_with
 
@@ -39244,7 +39206,7 @@ def review_pr(req: "ReviewRequest", progress=None) -> dict:  # type: ignore[name
     the view-log gets only run_review's coarse tokens."""
     progress = progress or _NULL_PROGRESS
     repo, pr = req.repo, req.pr
-    # First floor: a chosen agent that lacks something, or a missing/broken
+    # First floor: a chosen account that lacks something, or a missing/broken
     # prompts file, refuses before ANY side effect (no docker/network/gitea yet).
     try:
         reviewer = reviewer_for_run()
@@ -39252,19 +39214,14 @@ def review_pr(req: "ReviewRequest", progress=None) -> dict:  # type: ignore[name
         die(str(e))
     prompt_tmpl = _load_reviewer_prompt("commit" if req.commit else "pr",
                                         reviewer.agent)
-    # Claude's (model, effort) — the fifth model_catalog type, resolved
-    # LIVE per run (never marker-frozen: this runs in a fresh detached child
-    # or a fresh CLI process, so a Management-page default change applies to
-    # the very next review). A bad operator override refuses HERE, before any
-    # docker/network side effect; stdout is the host-only full log / the
-    # operator's own terminal, never the mounted view log.
+    # stdout is the host-only full log / the operator's own terminal, never the
+    # mounted view log.
+    rev_model, rev_effort = reviewer.model, reviewer.effort
     if reviewer.agent == "pi":
-        rev_model, rev_effort = reviewer.model, reviewer.thinking
         script = _review_pi_script(rev_model, rev_effort)
         print(f"reviewer model: pi {rev_model}"
               + (f" thinking {rev_effort}" if rev_effort else ""))
     else:
-        rev_model, rev_effort = _resolve_model_pair("reviewer")
         script = _review_claude_script(rev_model, rev_effort)
         print(f"reviewer model: {rev_model}"
               + (f" effort {rev_effort}" if rev_effort else ""))

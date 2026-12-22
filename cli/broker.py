@@ -945,7 +945,7 @@ def _verb_search_kb_clear(_args: dict, _progress=None) -> dict:
 def _verb_model_default_set(args: dict, _progress=None) -> dict:
     """Write (or clear) one container type's default (model, effort) pair in
     the operator's untracked model-defaults override — the write half of
-    `models` (the reviewer's control on Services → Security review and the Referee, Analyst
+    `models` (the Referee, Analyst
     and Surveyor controls on Host → Defaults). Token-gated
     (NOT in OPEN_VERBS); inline is fine — a sub-ms validated file write, no
     docker, no network. The request layer + verb map every catalog/OS error
@@ -957,12 +957,13 @@ def _verb_model_default_set(args: dict, _progress=None) -> dict:
 
 
 def _verb_reviewer_settings(_args: dict, _progress=None) -> dict:
-    """Which agent reviews, what it has and lacks. File reads only, never a key."""
+    """Which account reviews, on which model, and what keeps a review from
+    starting. File reads only, never a credential."""
     return rscore.reviewer_settings()
 
 
 def _verb_reviewer_set(args: dict, _progress=None) -> dict:
-    """Choose the reviewer (`agent`, for pi `model` and `thinking`). A file write."""
+    """Choose the reviewer (`account`, `model`, `effort`). A file write."""
     safe = {k: v for k, v in args.items() if k in REVIEWER_SET_WEBUI_FIELDS}
     return rscore.reviewer_set(rscore.ReviewerSetRequest.from_kwargs(**safe))
 
@@ -1943,13 +1944,13 @@ SERVICES_BACKUP_WEBUI_FIELDS = frozenset({"passphrase"})
 # folder for those copies; never a path).
 SERVICES_BACKUP_DISCARD_WEBUI_FIELDS = frozenset({"name"})
 # Set/clear one container type's model+effort default in the operator's
-# untracked override file (the reviewer's control on Services → Security review and
-# the Referee, Analyst and Surveyor controls on Host → Defaults). Name-shaped catalog tokens + a bool only — nothing host-shaped;
+# untracked override file (the Referee, Analyst and Surveyor controls on Host → Defaults). Name-shaped catalog tokens + a bool only — nothing host-shaped;
 # the contract is full-pair-or-clear (no partial writes).
 MODEL_DEFAULT_WEBUI_FIELDS = frozenset({"type", "model", "effort", "clear"})
-# The agent that reviews: one of two, for pi a model held to PI_MODEL_RE and a
-# thinking level from its list.
-REVIEWER_SET_WEBUI_FIELDS = frozenset({"agent", "model", "thinking"})
+# What a review runs on: an account's id, and a model with its effort or thinking
+# level, held to the catalog for Claude Code and to PI_MODEL_RE and pi's levels
+# for pi (rscore._account_choice_problem).
+REVIEWER_SET_WEBUI_FIELDS = frozenset({"account", "model", "effort"})
 # An account of the services' agents: its harness, its provider and its
 # credential (a SECRET: repr=False on the request, never in a result or a log;
 # held to characters pi neither runs nor expands). Everything after that names
@@ -2009,12 +2010,12 @@ MCP_WIRE_WEBUI_FIELDS = frozenset({"project", "box", "servers", "workers"})
 # removal names the provider only.
 SEARCH_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
 SEARCH_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
-# The one searcher (its agent, Claude's model and effort, pi's model, held to
-# PI_MODEL_RE, and thinking level, from pi's list), the contact address, the recent list, the sidebar switch,
+# The one searcher (its account, model and effort, held to the reviewer's rule),
+# the contact address, the recent list, the sidebar switch,
 # the VPN version's tick, how many exits a VPN search tries on one site and the
 # kinds of file handed to agents, saved whole.
-SEARCH_SETTINGS_WEBUI_FIELDS = frozenset({"name", "agent", "model", "effort", "pi_model",
-                                          "pi_thinking", "at_once", "contact", "recent",
+SEARCH_SETTINGS_WEBUI_FIELDS = frozenset({"name", "account", "model", "effort",
+                                          "at_once", "contact", "recent",
                                           "sidebar", "tiers", "vpn", "exits_per_site",
                                           "file_kinds"})
 # One VPN exit: its name, and its configuration as the provider's file as

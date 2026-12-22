@@ -1791,8 +1791,9 @@ def cmd_search_status(args: argparse.Namespace) -> None:
               f"SearXNG {'yes' if out['images']['searxng'] else 'no'}   SearXNG: {out['searxng']}")
     if out["searches"] is not None:
         print("  searches: " + ", ".join(f"{k} {v}" for k, v in out["searches"].items()))
-    print(f"  Claude account: {out['credential']}   pi's accounts: "
-          + ("damaged" if out["pi_keys"] is None else ", ".join(out["pi_keys"]) or "none"))
+    if out["account"]:
+        print(f"  account: {out['account']['label']}"
+              + (f"   warning: {out['account']['problem']}" if out["account"]["problem"] else ""))
     print(f"  MCP gateway entry: {out['mcp_entry']}"
           f"   VPN version's entry: {out['vpn_entry']}")
     print("  provider API keys: " + ", ".join(
@@ -1800,10 +1801,8 @@ def cmd_search_status(args: argparse.Namespace) -> None:
         for p in out.get("providers") or []))
     if out["settings"]:
         sr = out["settings"]["searcher"]
-        model, level = ((sr["pi_model"], sr["pi_thinking"]) if sr["agent"] == "pi"
-                        else (sr["model"], sr["effort"]))
-        print(f"  searcher: {sr['name']} ({'pi' if sr['agent'] == 'pi' else 'Claude Code'}, "
-              f"{model}" + (f" {level}" if level else "")
+        print(f"  searcher: {sr['name']} ({sr['model']}"
+              + (f" {sr['effort']}" if sr["effort"] else "")
               + f", {sr['at_once']} at once)   contact: "
               + (out["settings"]["contact"] or f"(generic: {search.GENERIC_CONTACT})")
               + f"   VPN version: {'on' if out['settings']['vpn'] else 'off'}")
@@ -1832,8 +1831,8 @@ def cmd_search_key_clear(args: argparse.Namespace) -> None:
 
 def cmd_search_settings(args: argparse.Namespace) -> None:
     cur = _call(rscore.search_settings_get)
-    if not any(v is not None for v in (args.name, args.model, args.effort,
-                                         args.at_once, args.contact, args.file_kinds)):
+    if not any(v is not None for v in (args.name, args.account, args.model,
+                                         args.effort, args.at_once, args.contact, args.file_kinds)):
         print(json.dumps(cur["settings"], indent=2, sort_keys=True))
         if cur["error"]:
             die(cur["error"])
@@ -1850,10 +1849,9 @@ def cmd_search_settings(args: argparse.Namespace) -> None:
         file_kinds = {k: k in names for k in search.FILE_KINDS}
     req = _build(rscore.SearchSettingsRequest,
                  name=sr["name"] if args.name is None else args.name,
-                 agent=sr["agent"],
+                 account=sr["account"] if args.account is None else args.account,
                  model=sr["model"] if args.model is None else args.model,
                  effort=sr["effort"] if args.effort is None else args.effort,
-                 pi_model=sr["pi_model"], pi_thinking=sr["pi_thinking"],
                  at_once=sr["at_once"] if args.at_once is None else args.at_once,
                  contact=base["contact"] if args.contact is None else args.contact,
                  recent=base["recent"], sidebar=base["sidebar"], tiers=sr["tiers"],
@@ -3976,8 +3974,12 @@ def build_parser() -> argparse.ArgumentParser:
     skc.set_defaults(func=cmd_search_key_clear)
     sse = srch_sub.add_parser("settings", help="show the searcher, or change fields of it")
     sse.add_argument("--name")
-    sse.add_argument("--model")
-    sse.add_argument("--effort", help='an effort level, or "" for none')
+    sse.add_argument("--account", metavar="ID",
+                     help="the account searches sign in with (its id in `accounts list`)")
+    sse.add_argument("--model", help="a Claude model, or for an account of pi's "
+                                     "provider/model")
+    sse.add_argument("--effort", help="Claude's effort level or pi's thinking level, "
+                                      'or "" for the default')
     sse.add_argument("--at-once", type=int, dest="at_once")
     sse.add_argument("--contact", help='an email address, or "" for the generic one')
     sse.add_argument("--file-kinds", dest="file_kinds", metavar="KIND[,KIND...]",

@@ -20,7 +20,6 @@ a credential, a host path outside RS's own folder or a host command.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import fcntl
 import json
 import os
@@ -72,6 +71,7 @@ PROVIDER_BAD = "the provider must be the part of pi's model before the first /"
 CLAUDE_PROVIDER_BAD = f"Claude Code's provider is {CLAUDE_PROVIDER} and no other"
 TOKEN_BAD = ("that is not a token `claude setup-token` prints (one line of "
              "letters, digits, - and _); nothing was stored")
+ID_BAD = f"the account must be one that can be added under {PAGE}"
 KEY_BAD = ("that is not an API key pi can use (one line of letters, digits, ., _, ~, "
            "+, /, = and -); nothing was stored")
 MISSING = f"there is no account {{label}}; add it under {PAGE}"
@@ -107,6 +107,19 @@ def account_id(harness: str, provider: str, kind: str) -> str:
     return f"{harness}-{provider}-{kind}"
 
 
+def split_id(aid: str) -> tuple[str, str, str]:
+    """(harness, provider, kind) of an account's id."""
+    head, _, kind = aid.rpartition("-")
+    harness, _, provider = head.partition("-")
+    return harness, provider, kind
+
+
+def id_for_model(harness: str, model: str) -> str:
+    """The id of the account a run of this harness on this model signs in with."""
+    provider = CLAUDE_PROVIDER if harness == "claude" else search.pi_provider(model)
+    return account_id(harness, provider, KIND_OF[harness])
+
+
 def label(harness: str, provider: str, kind: str | None = None) -> str:
     """The account's name wherever one is shown (service.py account_label — MIRROR)."""
     name = "claude code" if harness == "claude" else f"pi/{provider}"
@@ -120,6 +133,15 @@ def identity_problem(harness: Any, provider: Any) -> str | None:
         return None if provider == CLAUDE_PROVIDER else CLAUDE_PROVIDER_BAD
     if not isinstance(provider, str) or not _PROVIDER_RE.match(provider):
         return PROVIDER_BAD
+    return None
+
+
+def id_problem(aid: str) -> str | None:
+    """Why no account an operator adds has this id, or None. It says nothing of
+    whether there is one."""
+    harness, provider, kind = split_id(aid)
+    if identity_problem(harness, provider) or kind != KIND_OF[harness]:
+        return ID_BAD
     return None
 
 
@@ -189,8 +211,7 @@ def credential_path(aid: str) -> Path:
 def read_credential(aid: str, path: Path | None = None) -> str:
     """The credential of one account. AccountError when its file is missing or
     not one RS wrote."""
-    head, _, kind = aid.rpartition("-")
-    harness, _, provider = head.partition("-")
+    harness, provider, kind = split_id(aid)
     why = None
     try:
         text = (path or credential_path(aid)).read_text()
@@ -220,16 +241,6 @@ def claude_token() -> str | None:
 def pi_keys() -> dict[str, str]:
     """{provider: API key} of every account of pi's."""
     return {a["provider"]: read_credential(_id_of(a)) for a in read() if a["harness"] == "pi"}
-
-
-def stored_at(harness: str, provider: str) -> str:
-    """When an account's credential was stored (UTC, ISO 8601), "" when unknown."""
-    try:
-        st = credential_path(account_id(harness, provider, KIND_OF[harness])).stat()
-    except OSError:
-        return ""
-    return datetime.datetime.fromtimestamp(
-        st.st_mtime, datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 def find(aid: str) -> dict[str, Any]:

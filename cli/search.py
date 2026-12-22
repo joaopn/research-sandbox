@@ -243,9 +243,11 @@ SETTINGS_VERSION = 1
 # (a lowercase letter, then lowercase letters, digits and dashes).
 SEARCHER_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 DEFAULT_SEARCHER_NAME = "general"
-# The agents a searcher can run on (service.py AGENTS — MIRROR). `model` and
-# `effort` are Claude Code's, `pi_model` and `pi_thinking` pi's ("" = pi's own
-# default level), so a switch keeps the other agent's.
+# The account searches sign in with, by its id (accounts.account_id — MIRROR);
+# its harness is the agent they run on.
+DEFAULT_ACCOUNT = "claude-anthropic-oauth"
+# The agents a searcher can run on (service.py AGENTS — MIRROR), and the one of
+# a searcher saved before it named any.
 AGENTS = ("claude", "pi")
 DEFAULT_AGENT = "claude"
 # Sonnet at high effort: the setting RS's other helper that searches the web
@@ -491,9 +493,8 @@ def default_file_kinds() -> dict[str, bool]:
 
 def default_settings() -> dict[str, Any]:
     return {"version": SETTINGS_VERSION,
-            "searcher": {"name": DEFAULT_SEARCHER_NAME, "agent": DEFAULT_AGENT,
+            "searcher": {"name": DEFAULT_SEARCHER_NAME, "account": DEFAULT_ACCOUNT,
                          "model": DEFAULT_MODEL, "effort": DEFAULT_EFFORT,
-                         "pi_model": "", "pi_thinking": "",
                          "at_once": DEFAULT_AT_ONCE, "tiers": default_tiers()},
             "contact": "", "recent": DEFAULT_RECENT, "sidebar": False, "vpn": False,
             "exits_per_site": DEFAULT_EXITS_PER_SITE,
@@ -597,14 +598,29 @@ def contact_problem(value: Any) -> str | None:
     return None
 
 
-def settings_problem(data: Any, model_ok, agent_ok) -> str | None:
-    """Why `data` is not a valid settings record, or None. `model_ok(model,
-    effort)` is the catalog's check and `agent_ok(agent, pi_model,
-    pi_thinking)` the rules of pi's models (rscore passes both in: this
-    module imports neither). A record without `recent`, `sidebar`, `vpn`,
-    `exits_per_site` or `file_kinds`, or a searcher without `tiers`, `agent`,
-    `pi_model` or `pi_thinking`, is valid: it was saved before that setting
-    existed (read_settings fills the default)."""
+def _with_account(s: Any, account_for) -> Any:
+    """A searcher saved before it named an account (it names an agent, with a
+    model and level for each) as the one it means now; any other unchanged."""
+    if not isinstance(s, dict) or set(s) - {"tiers", "agent", "pi_model", "pi_thinking"} \
+            != {"name", "model", "effort", "at_once"} \
+            or s.get("agent", DEFAULT_AGENT) not in AGENTS \
+            or not isinstance(s.get("pi_model", ""), str):
+        return s
+    agent = s.get("agent", DEFAULT_AGENT)
+    model, effort = ((s.get("pi_model", ""), s.get("pi_thinking", "")) if agent == "pi"
+                     else (s["model"], s["effort"]))
+    return {**{k: s[k] for k in ("name", "at_once", "tiers") if k in s},
+            "account": account_for(agent, model), "model": model, "effort": effort}
+
+
+def settings_problem(data: Any, choice_problem) -> str | None:
+    """Why `data` is not a valid settings record, or None.
+    `choice_problem(account, model, effort)` is the rule of a setting that names
+    an account (rscore passes it in: this module imports neither the catalog nor
+    the accounts). A record without `recent`, `sidebar`, `vpn`,
+    `exits_per_site` or `file_kinds`, or a searcher without `tiers`, is valid:
+    it was saved before that setting existed (read_settings fills the
+    default)."""
     if not isinstance(data, dict) \
             or set(data) - {"recent", "sidebar", "vpn", "exits_per_site", "file_kinds"} \
             != {"version", "searcher", "contact"}:
@@ -612,8 +628,8 @@ def settings_problem(data: Any, model_ok, agent_ok) -> str | None:
     if data["version"] != SETTINGS_VERSION or isinstance(data["version"], bool):
         return "it was written by another version of RS"
     s = data["searcher"]
-    if not isinstance(s, dict) or set(s) - {"tiers", "agent", "pi_model", "pi_thinking"} \
-            != {"name", "model", "effort", "at_once"}:
+    if not isinstance(s, dict) or set(s) - {"tiers"} \
+            != {"name", "account", "model", "effort", "at_once"}:
         return "its searcher does not have the expected shape"
     for problem in (searcher_name_problem(s["name"]), at_once_problem(s["at_once"]),
                     tiers_problem(s["tiers"]) if "tiers" in s else None,
@@ -623,24 +639,21 @@ def settings_problem(data: Any, model_ok, agent_ok) -> str | None:
                     vpn_problem(data["vpn"]) if "vpn" in data else None,
                     exits_per_site_problem(data["exits_per_site"])
                     if "exits_per_site" in data else None,
-                    file_kinds_problem(data["file_kinds"]) if "file_kinds" in data else None,
-                    agent_ok(s.get("agent", DEFAULT_AGENT), s.get("pi_model", ""),
-                             s.get("pi_thinking", ""))):
+                    file_kinds_problem(data["file_kinds"]) if "file_kinds" in data else None):
         if problem:
             return problem
-    if not isinstance(s["model"], str) or not isinstance(s["effort"], str):
-        return "its model and effort must be text"
-    return model_ok(s["model"], s["effort"])
+    return choice_problem(s["account"], s["model"], s["effort"])
 
 
 SETTINGS_DAMAGED = ("the search settings kept on the host cannot be used ({why}); "
                     "save the searcher again on the Search page to replace them")
 
 
-def read_settings(model_ok, agent_ok, path: Path | None = None) -> dict[str, Any]:
-    """The settings (the defaults when none were saved); `model_ok` and
-    `agent_ok` as in settings_problem. SearchError when the file is there but
-    unreadable or not one RS wrote."""
+def read_settings(choice_problem, account_for, path: Path | None = None) -> dict[str, Any]:
+    """The settings (the defaults when none were saved); `choice_problem` as in
+    settings_problem, and `account_for(agent, model)` the id of the account a
+    searcher saved before it named one signs in with. SearchError when the file
+    is there but unreadable or not one RS wrote."""
     path = SETTINGS_PATH if path is None else path
     try:
         raw = path.read_bytes()
@@ -653,7 +666,9 @@ def read_settings(model_ok, agent_ok, path: Path | None = None) -> dict[str, Any
         data = json.loads(raw)
     except (ValueError, RecursionError):
         raise SearchError(SETTINGS_DAMAGED.format(why="it is not valid JSON")) from None
-    problem = settings_problem(data, model_ok, agent_ok)
+    if isinstance(data, dict) and "searcher" in data:
+        data["searcher"] = _with_account(data["searcher"], account_for)
+    problem = settings_problem(data, choice_problem)
     if problem:
         raise SearchError(SETTINGS_DAMAGED.format(why=problem))
     data.setdefault("recent", DEFAULT_RECENT)       # saved before the setting existed
@@ -662,19 +677,24 @@ def read_settings(model_ok, agent_ok, path: Path | None = None) -> dict[str, Any
     data.setdefault("exits_per_site", DEFAULT_EXITS_PER_SITE)     # likewise
     data.setdefault("file_kinds", default_file_kinds())           # likewise
     data["searcher"].setdefault("tiers", default_tiers())     # likewise
-    data["searcher"].setdefault("agent", DEFAULT_AGENT)       # likewise
-    data["searcher"].setdefault("pi_model", "")               # likewise
-    data["searcher"].setdefault("pi_thinking", "")            # likewise
     return data
 
 
-def service_settings(data: dict[str, Any]) -> dict[str, Any]:
-    """What the service is handed: the settings with the contact filled (the
-    searcher carries its `tiers`, its `agent` and pi's model and thinking
-    level, filled by read_settings), whether the
-    VPN version is on, how many exits a VPN search tries on one site and
-    which kinds of file a search hands over."""
-    return {"version": SETTINGS_VERSION, "searcher": dict(data["searcher"]),
+def service_settings(data: dict[str, Any], agent: str) -> dict[str, Any]:
+    """What the service is handed: the settings with the contact filled, whether
+    the VPN version is on, how many exits a VPN search tries on one site and
+    which kinds of file a search hands over. The searcher goes in the form the
+    service reads: the `agent` (the harness of its account), with `model` and
+    `effort` Claude's and `pi_model` and `pi_thinking` pi's, the other agent's
+    empty."""
+    s = data["searcher"]
+    chosen, none = (s["model"], s["effort"]), ("", "")
+    model, effort = none if agent == "pi" else chosen
+    pi_model, pi_thinking = chosen if agent == "pi" else none
+    return {"version": SETTINGS_VERSION,
+            "searcher": {"name": s["name"], "agent": agent, "model": model, "effort": effort,
+                         "pi_model": pi_model, "pi_thinking": pi_thinking,
+                         "at_once": s["at_once"], "tiers": dict(s["tiers"])},
             "contact": data["contact"] or GENERIC_CONTACT, "recent": data["recent"],
             "vpn": data["vpn"], "exits_per_site": data["exits_per_site"],
             "file_kinds": dict(data["file_kinds"])}

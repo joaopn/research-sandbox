@@ -6675,7 +6675,7 @@ async function servicesBackupFill(view, backdrop, panel) {
         "Gitea, with its attachments and large files",
         "Aldine's papers",
         "the MCP servers, with their settings and data",
-        "the search settings, with the sign-in and the conversations",
+        "the accounts, the search settings and the conversations",
         "the reviews",
         "RS's record of which project works on which repository, with every agent's key",
     ].map((t) => el("li", {}, [t]))));
@@ -6966,8 +6966,6 @@ function renderSecurityReviewInto(view) {
     const giteaNote = el("div", { class: "mgmt-empty dev-reviews-gitea-off" });
     giteaNote.hidden = true;
     const reviewerBox = el("div", {}, [el("span", { class: "mgmt-loading" }, ["…"])]);
-    const kept = reviewerKept;
-    reviewerKept = null;
     const list = el("div", { class: "dev-body dev-review-page" });
     const pastBtn = el("button", { class: "btn-small dev-commits-btn", title: "show past reviews" });
     const pastMeta = el("span", { class: "dev-repo-meta" });
@@ -6991,7 +6989,7 @@ function renderSecurityReviewInto(view) {
             pastBody,
         ]),
     ]) view.appendChild(part);
-    fillReviewer(view, reviewerBox, kept);
+    fillReviewer(view, reviewerBox);
     renderPastReviews(view, pastMeta, pastBody);
     return renderReviewCards(view, list, () => {
         foldPast(false);
@@ -6999,227 +6997,58 @@ function renderSecurityReviewInto(view) {
     });
 }
 
-// The agents that can review, as the page names them.
-const REVIEWER_NAMES = { claude: "Claude Code", pi: "pi" };
-// The Reviewer block's fields as they stood, and a note, across the redraw of
-// the page that follows a removed key: {agent, model, thinking, note}.
-let reviewerKept = null;
-
-// The provider of pi's model, which its API key is for: the part before the
-// first "/" ("" while there is none).
-function reviewerProvider(model) {
-    const m = /^([A-Za-z0-9._-]+)\//.exec(model);
-    return m ? m[1] : "";
-}
-
-// What a review on this agent and model still lacks; `s` is the host's answer.
-function reviewerMissing(s, agent, model) {
-    const out = [];
-    const provider = reviewerProvider(model);
-    if (agent === "claude") {
-        if (!s.token.present) out.push("its reviewer token");
-    } else if (!provider) out.push("a model");
-    else if (s.keys_problem) out.push("a usable API key (the stored ones are damaged)");
-    else if (!s.keys.includes(provider)) out.push(`an API key for ${provider}`);
-    if (!s.downloads[agent]) out.push("its download (Host → Software)");
-    return out;
-}
-
-// The Reviewer block of Security review. A broker from before the choice of
-// reviewer does not know the read: Claude Code's model row alone.
-async function fillReviewer(view, box, kept) {
-    const { status, data } = await devReadJson("/broker/dev/reviewer");
+// The Reviewer block of Security review.
+async function fillReviewer(view, box) {
+    const [{ status, data }, accounts] = await Promise.all([
+        devReadJson("/broker/dev/reviewer"), readAccountList()]);
     if (!box.isConnected) return undefined;
-    if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
-    if (data && data.error && data.error.kind === "unknown_verb") {
-        const row = el("div", { class: "mgmt-row mgmt-infra-row" });
-        box.replaceChildren(row);
-        return appendDefaultModelRow(view, row, "reviewer", "Review model");
+    if (status === 401 || accounts.status === 401) {
+        return renderMgmtLogin(view, view.__rsRender || renderServicesInto);
     }
     if (status !== 200 || !data || !data.ok || !data.result) {
         const retry = el("button", { class: "btn-small" }, ["Retry"]);
-        retry.onclick = () => fillReviewer(view, box, kept);
+        retry.onclick = () => fillReviewer(view, box);
         return box.replaceChildren(el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
             el("span", { class: "mgmt-reviewer-err" }, [status === 200 && data
                 ? mgmtErrText(data) : "Could not read the reviewer: the host did not answer."]),
             retry,
         ]));
     }
-    return box.replaceChildren(...reviewerParts(view, data.result, kept));
+    return paintReviewer(view, box, data.result, accounts.list, "");
 }
 
-// Which agent reviews, for the whole machine: the choice, what is in use now
-// and what it lacks; for Claude Code its model row; for pi its model, its
-// thinking level and the API key of the model's provider. Picking an agent only
-// changes what is shown; a button stores it. Every answer of the host carries
-// the new state, so a save repaints in place and keeps what was typed.
-function reviewerParts(view, settings, kept) {
-    const landing = view.__rsRender || renderServicesInto;
-    let s = settings;
-    let busy = false;
-    let claudeFilled = false;
-    let keyFor = "";         // the provider the typed key is for
-    const start = kept || s;
-
-    const choose = el("option", { value: "" }, ["Choose…"]);
-    const agentS = el("select", { class: "searchsvc-input", "aria-label": "Reviewer" }, [
-        choose,
-        ...Object.entries(REVIEWER_NAMES).map(([id, name]) => el("option", { value: id }, [name])),
-    ]);
-    agentS.value = start.agent;
-    const useClaude = el("button", { class: "btn-small" }, ["Use Claude Code"]);
-    const inUse = el("span", {}, []);
-    const pending = el("div", { class: "mgmt-settings-hint" }, []);
-    const said = el("div", { class: "searchsvc-flash" }, [kept ? kept.note : ""]);
-
-    const claudeRow = el("div", { class: "mgmt-row mgmt-infra-row" });
-    const claudePart = el("div", { class: "dev-reviewer-part" }, [claudeRow]);
-
-    const modelI = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
-                                 autocomplete: "off", spellcheck: "false", "aria-label": "Model",
-                                 placeholder: "openrouter/z-ai/glm-5.3" });
-    modelI.value = start.model;
-    const thinkS = el("select", { class: "searchsvc-input", "aria-label": "Thinking level" }, [
-        el("option", { value: "" }, ["the model's default"]),
-        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    thinkS.value = start.thinking;
+// What reviews run on, for the whole machine: the account with its model, what
+// is in use now (`s`, the host's answer) and what keeps a review from starting.
+// Apply stores the choice; its answer is the new state, painted with `note`.
+function paintReviewer(view, box, s, accounts, note) {
+    const picker = accountPicker(accounts, s, s, s.default,
+        (provider) => `The diff under review is sent to ${provider}, private code included.`);
+    const said = el("div", { class: "searchsvc-flash" }, [note]);
     const apply = el("button", { class: "btn-small" }, ["Apply"]);
-
-    const keyState = el("span", {}, []);
-    const keyI = el("input", { type: "password", class: "searchsvc-input searchsvc-input-wide",
-                               // Never the browser's saved master password.
-                               autocomplete: "new-password", spellcheck: "false",
-                               "aria-label": "API key", placeholder: "paste the API key" });
-    const save = el("button", { class: "btn-small" }, ["Save key"]);
-    const remove = el("button", { class: "btn-small" }, ["Remove key"]);
-    const keyRow = el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" },
-                      [keyState, keyI, save, remove]);
-    const damaged = el("span", { class: "mgmt-reviewer-err" }, []);
-    const removeAll = el("button", { class: "btn-small" }, ["Remove all keys"]);
-    const damagedRow = el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" },
-                          [damaged, removeAll]);
-    const hint = el("div", { class: "mgmt-settings-hint" }, []);
-    const cell = (caption, node, wide) => el("div", { class: "model-cell" + (wide ? " agent-pi-model" : "") },
-                                             [el("span", { class: "model-cap" }, [caption]), node]);
-    const piPart = el("div", { class: "dev-reviewer-part" }, [
-        el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" },
-           [cell("model, as provider/model", modelI, true), cell("thinking", thinkS), apply]),
-        keyRow, damagedRow, hint,
-    ]);
-
-    const say = (text, bad) => {
-        said.textContent = text;
-        said.classList.toggle("mcp-test-bad", !!bad);
-    };
-    const paint = () => {
-        const agent = agentS.value;
-        const model = modelI.value.trim();
-        const provider = reviewerProvider(model);
-        choose.hidden = choose.disabled = !!s.agent;
-
-        const lacks = s.agent ? reviewerMissing(s, s.agent, s.model) : [];
-        inUse.className = "dev-reviewer-now" + (!s.agent || lacks.length ? " dev-reviewer-warn" : "");
-        inUse.textContent = !s.agent ? `No review can start: ${s.choice_problem}.`
-            : `In use now: ${REVIEWER_NAMES[s.agent]}`
-              + (s.agent === "pi" ? ` on ${s.model}` + (s.thinking ? `, thinking ${s.thinking}` : "") : "") + "."
-              + (lacks.length ? ` No review can start. Missing: ${lacks.join(", ")}.` : "");
-        const changed = agent !== s.agent
-            || (agent === "pi" && (model !== s.model || thinkS.value !== s.thinking));
-        const needs = agent && changed ? reviewerMissing(s, agent, model) : [];
-        pending.textContent = !agent || !changed ? ""
-            : `Not in use until you click ${agent === "pi" ? "Apply" : "Use Claude Code"}.`
-              + (needs.length ? ` Still missing: ${needs.join(", ")}.` : "");
-        useClaude.style.display = agent === "claude" && changed ? "" : "none";
-
-        // Claude Code's own row, with its own Apply, once it is in use.
-        claudePart.hidden = agent !== "claude" || changed;
-        if (!claudePart.hidden && !claudeFilled) {
-            claudeFilled = true;
-            appendDefaultModelRow(view, claudeRow, "reviewer", "Review model");
-        }
-
-        piPart.hidden = agent !== "pi";
-        if (provider !== keyFor) {           // a key typed for another provider
-            keyI.value = "";
-            keyFor = provider;
-        }
-        const stored = s.keys.includes(provider);
-        keyState.className = stored ? "state-running" : "state-stopped";
-        keyState.textContent = provider
-            ? `API key for ${provider}: ${stored ? "stored" : "not stored"}`
-            : "API key: enter the model first, its provider is the part before the first /";
-        remove.style.display = stored ? "" : "none";
-        keyRow.style.display = s.keys_problem ? "none" : "";
-        damagedRow.style.display = s.keys_problem ? "" : "none";
-        damaged.textContent = s.keys_problem ? s.keys_problem + "." : "";
-        hint.textContent = `The diff under review is sent to ${provider || "the model's provider"}, `
-            + "private code included.";
-        keyI.disabled = busy || !provider;
-        save.disabled = busy || !provider;
-        for (const b of [useClaude, apply, remove, removeAll]) b.disabled = busy;
-    };
-
-    const send = async (path, payload, note) => {
-        if (busy) return undefined;
-        busy = true;
-        say("");
-        paint();
-        const { status, body } = await mcpPost(path, payload);
-        busy = false;
-        const redirect = mgmtStatusRedirect(view, status, landing);
+    apply.onclick = async () => {
+        if (apply.disabled) return undefined;
+        apply.disabled = true;
+        said.textContent = "";
+        const { status, body } = await mcpPost("/broker/dev/reviewer", picker.value());
+        apply.disabled = false;
+        const redirect = mgmtStatusRedirect(view, status, view.__rsRender || renderServicesInto);
         if (redirect) return redirect();
-        if (status !== 200 || !body.ok || !body.result) {
-            say(status === 200 ? mgmtErrText(body) : "Connection failed.", true);
-        } else {
-            s = body.result;
-            say(note);
+        if (status === 200 && body.ok && body.result) {
+            return paintReviewer(view, box, body.result, accounts, "Saved. The next review uses it.");
         }
-        return paint();
+        said.className = "searchsvc-flash mcp-test-bad";
+        said.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
+        return undefined;
     };
-    const removeKey = (provider, title, text, note) => mcpConfirmDialog(view, {
-        title, text, confirmLabel: "Remove",
-        path: "/broker/dev/reviewer/key-clear",
-        payload: { provider },
-        onOk: () => {
-            reviewerKept = { agent: agentS.value, model: modelI.value, thinking: thinkS.value, note };
-        },
-    });
-
-    agentS.onchange = () => { say(""); paint(); };
-    modelI.oninput = paint;
-    thinkS.onchange = paint;
-    useClaude.onclick = () => send("/broker/dev/reviewer", { agent: "claude" },
-                                   "Saved. The next review uses it.");
-    apply.onclick = () => send("/broker/dev/reviewer",
-                               { agent: "pi", model: modelI.value.trim(), thinking: thinkS.value },
-                               "Saved. The next review uses it.");
-    modelI.onkeydown = (ev) => { if (ev.key === "Enter") apply.onclick(); };
-    save.onclick = () => {
-        const key = keyI.value.trim();
-        if (busy) return undefined;
-        if (!key) return say("Paste the key first.", true);
-        keyI.value = "";
-        return send("/broker/dev/reviewer/key", { provider: keyFor, key },
-                    `The API key for ${keyFor} is stored.`);
-    };
-    keyI.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
-    remove.onclick = () => removeKey(
-        keyFor, `Remove the API key for ${keyFor}`,
-        `The key is deleted from this machine. No review can start on a model of ${keyFor} `
-        + "until a key is saved again.",
-        `The API key for ${keyFor} is removed.`);
-    // Of a damaged file the host removes every key, whichever provider is named.
-    removeAll.onclick = () => removeKey(
-        "all", "Remove all API keys of pi's reviewer",
-        "The stored keys are damaged and none can be used. All of them are deleted from this "
-        + "machine; save the ones you need again.",
-        "The API keys are removed.");
-    paint();
-    return [
-        el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [agentS, useClaude, inUse]),
-        pending, said, claudePart, piPart,
-    ];
+    const inUse = [
+        s.account ? `In use now: ${s.label}, ${s.model}${s.effort ? ", " + s.effort : ""}.` : "",
+        s.problem ? `No review can start: ${s.problem}.` : "",
+    ].filter(Boolean).join(" ");
+    box.replaceChildren(
+        el("div", { class: "dev-reviewer-now" + (s.problem ? " dev-reviewer-warn" : "") }, [inUse]),
+        el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" }, [...picker.cells, apply]),
+        said, picker.note, picker.hint,
+    );
 }
 
 // One GET: its status (0 = unreachable) and its JSON, or null for none.
@@ -8870,42 +8699,15 @@ async function renderDevFetchTab(view, body) {
     renderDevFetchScreen(view, body, data.result);
 }
 
-// The reviewer on the Fetch surfaces, by the agent chosen on Security review.
-// pi: its model, or that its provider's key is missing; a damaged choice ("")
-// says so. Claude Code (also an older broker, which names no agent): its
-// token's state — the sandboxed reviewer authenticates from a long-lived
-// setup-token stored host-side as one-time setup (it never rotates; nothing credential-shaped ever returns from the
-// reviewer container). Absent FIELD (an older broker) → null, render nothing
-// (silent degradation); token present → a quiet hint line; token missing →
-// a warning that reviews will fail, carrying the two-step bootstrap remedy —
-// a SANCTIONED CLI mention (PI ruling: the token store is initial-setup
-// bootstrap, the broker-passwd tier; the mint itself runs in any project
-// terminal, which is already a browser surface).
+// The reviewer on the Fetch surfaces: why no review can start, or quietly what
+// reviews run on. Null without the field.
 function devReviewerLine(reviewer) {
-    if (!reviewer || typeof reviewer !== "object") return null;
-    const warn = (text) => el("div", { class: "dev-reviewer-line dev-reviewer-warn" }, [text]);
-    if (reviewer.agent === "") {
-        return warn("the stored choice of reviewer is damaged — reviews will fail. "
-                    + "Choose the reviewer again under Services → Security review.");
-    }
-    if (reviewer.agent === "pi") {
-        return reviewer.key
-            ? el("div", { class: "hint dev-reviewer-line" }, [`reviews run on pi, ${reviewer.model}`])
-            : warn(`no usable API key for ${reviewerProvider(reviewer.model)}, which the review model `
-                   + `${reviewer.model} needs — reviews will fail. Save one under `
-                   + "Services → Security review.");
-    }
-    if (reviewer.present) {
-        return el("div", { class: "hint dev-reviewer-line" },
-                  ["reviewer token set"
-                   + (reviewer.set_at ? ` · ${reviewer.set_at}` : "")]);
-    }
-    return el("div", { class: "dev-reviewer-line dev-reviewer-warn" }, [
-        "reviewer token not set — reviews will fail. One-time setup: run "
-        + "claude setup-token in any project terminal (logged into the "
-        + "dedicated reviewer account), then store it on the host with "
-        + "research dev reviewer-token.",
-    ]);
+    if (!reviewer) return null;
+    return reviewer.problem
+        ? el("div", { class: "dev-reviewer-line dev-reviewer-warn" },
+             [`reviews cannot start: ${reviewer.problem}`])
+        : el("div", { class: "hint dev-reviewer-line" },
+             [`reviews run on ${reviewer.label}, ${reviewer.model}`]);
 }
 
 function renderDevFetchScreen(view, body, result) {
@@ -8942,7 +8744,7 @@ function renderDevFetchScreen(view, body, result) {
         ]));
         return;
     }
-    // Reviewer-token state, always within the repos-present path (the Review
+    // The reviewer's state, always within the repos-present path (the Review
     // affordances live on the cards below; the empty states have none).
     const revLine = devReviewerLine(result.reviewer);
     if (revLine) body.appendChild(revLine);
@@ -10389,7 +10191,7 @@ async function renderProjectFetchPane(container, repo) {
     const hideSynced = all ? devHideSyncedTick(pairs) : null;
     if (hideSynced) container.appendChild(hideSynced);
     for (const [, card] of pairs) container.appendChild(card);
-    // Reviewer-token state beside the cards' Review affordances (both Fetch
+    // The reviewer's state beside the cards' Review affordances (both Fetch
     // surfaces; same silent degradation on a missing field). Placed AFTER the
     // cards so the two project panes read identically; the Services page
     // keeps its own placement above them.
@@ -10814,26 +10616,22 @@ function accountRow(view, a, max, flash) {
     ]) };
 }
 
-// Fill the empty model fields (`fields`: [provider, input] of pi's accounts)
-// with the model the review runs on now, else the one searches run on, where
-// it is of that provider. A read that fails leaves them empty.
+// Fill the empty model fields (`fields`: [id, input] of pi's accounts) with the
+// model the review runs on, else the one searches run on, where that is on this
+// account. A read that fails leaves them empty.
 async function accountsPrefillModels(fields) {
     const reads = [
-        ["/broker/dev/reviewer", (r) => [r.agent, r.model]],
-        ["/broker/search", (r) => {
-            const s = (r.settings && r.settings.searcher) || {};
-            return [s.agent, s.pi_model];
-        }],
+        ["/broker/dev/reviewer", (r) => r],
+        ["/broker/search", (r) => (r.settings && r.settings.searcher) || {}],
     ];
     for (const [path, pick] of reads) {
         const empty = fields.filter(([, input]) => input.isConnected && !input.value);
         if (!empty.length) return;
         const { status, body } = await searchGet(path);
         if (status !== 200 || !body.ok || !body.result) continue;
-        const [agent, model] = pick(body.result);
-        if (agent !== "pi" || !model) continue;
-        for (const [provider, input] of empty) {
-            if (!input.value && model.startsWith(provider + "/")) input.value = model;
+        const { account, model } = pick(body.result);
+        for (const [id, input] of empty) {
+            if (!input.value && id === account) input.value = model;
         }
     }
 }
@@ -10917,7 +10715,7 @@ function renderAccountsScreen(view, r) {
         rows.length ? el("div", { class: "mgmt-settings-hint" }, [ACCOUNTS_TEST_HINT]) : null,
     ]));
     view.appendChild(accountsAddSection(view, r.accounts));
-    accountsPrefillModels(rows.map((x, i) => [r.accounts[i].provider, x.model])
+    accountsPrefillModels(rows.map((x, i) => [r.accounts[i].id, x.model])
         .filter(([, input]) => input));
 }
 
@@ -11515,16 +11313,106 @@ function researchWatch(view, parts) {
     }, SEARCH_LIST_POLL_MS);
 }
 
+// The list of accounts for accountPicker: {status, list}, `list` null when it
+// could not be read.
+async function readAccountList() {
+    const { status, body } = await searchGet("/broker/accounts");
+    return { status, list: status === 200 && body.ok && body.result ? body.result : null };
+}
+
+function accountsButton() {
+    const open = el("button", { class: "btn-small", title: "Services → Accounts" }, ["Accounts"]);
+    // openServices on the open Services page would leave it.
+    open.onclick = () => (state.hostPage === "services"
+        ? selectHostTab("services", "accounts") : openServices("accounts"));
+    return open;
+}
+
+// What a service's runs sign in with and run on, the same on Security review
+// and on Search's settings: an account of the one list, then for Claude Code a
+// model and its effort, for pi a model as text and its thinking level.
+//   accounts      what GET /broker/accounts gives, or null when it was not read
+//   cfg           {models, efforts}: what Claude Code offers
+//   saved         {account, label, model, effort}: the setting now. An account
+//                 that is not on the list stays to choose while it has its label
+//   claudeStart   {model, effort} shown for Claude Code while the setting is not on it
+//   piHint        (provider) => the line shown under a choice of pi
+// Returns {cells, note, hint, value}: the form's controls, what is to say of the
+// list, that line, and {account, model, effort} as a save sends them.
+function accountPicker(accounts, cfg, saved, claudeStart, piHint) {
+    const listed = accounts && !accounts.error;
+    const choices = (accounts ? accounts.accounts : []).map((a) => ({
+        id: a.id, harness: a.harness, provider: a.provider,
+        text: a.label + (a.problem ? " (cannot be used)"
+            : a.state === "ready" ? "" : ` (${ACCOUNT_STATE_TEXT[a.state] || a.state})`),
+    }));
+    const isSaved = (c) => c.id === saved.account;
+    const onClaude = String(saved.account).startsWith("claude-");
+    if (saved.label && !choices.some(isSaved)) {
+        choices.unshift({
+            id: saved.account, harness: onClaude ? "claude" : "pi",
+            provider: onClaude ? "anthropic" : saved.model.split("/")[0],
+            text: saved.label + (listed ? " (not added)" : ""),
+        });
+    }
+    const known = choices.some(isSaved);
+    const accountS = el("select", { class: "searchsvc-input searchsvc-input-wide",
+                                    "aria-label": "account" }, [
+        known ? null : el("option", { value: "" }, ["Choose…"]),
+        ...choices.map((c) => el("option", { value: c.id }, [c.text])),
+    ]);
+    accountS.value = known ? saved.account : "";
+    const chosen = () => choices.find((c) => c.id === accountS.value)
+        || { id: "", harness: "", provider: "" };
+
+    const claude = modelPicker({
+        models: cfg.models || [], efforts: cfg.efforts || [],
+        defaults: { run: onClaude ? saved : claudeStart },
+    }, "run", "", "", {});
+    const piModel = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
+                                  autocomplete: "off", spellcheck: "false", "aria-label": "model",
+                                  placeholder: "provider/model, e.g. openrouter/z-ai/glm-5.3" });
+    const piThinking = el("select", { "aria-label": "thinking level" }, [
+        el("option", { value: "" }, ["pi's default"]),
+        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
+    ]);
+    piThinking.value = onClaude ? "" : saved.effort;
+    const piRow = el("div", { class: "model-row agent-pi-row" }, [
+        searchCell("model", piModel), searchCell("thinking", piThinking),
+    ]);
+    const hint = el("div", { class: "mgmt-settings-hint" }, []);
+    const show = () => {
+        const { harness, provider } = chosen();
+        claude.row.style.display = harness === "claude" ? "" : "none";
+        piRow.style.display = harness === "pi" ? "" : "none";
+        hint.textContent = harness === "pi" ? piHint(provider) : "";
+        if (harness === "pi" && !piModel.value.startsWith(provider + "/")) {
+            piModel.value = saved.model.startsWith(provider + "/") ? saved.model : provider + "/";
+        }
+    };
+    accountS.onchange = show;
+    show();
+    return {
+        cells: [searchCell("account", accountS), accountsButton(), claude.row, piRow],
+        note: el("div", { class: "mgmt-settings-hint" }, [
+            !accounts ? "The list of accounts could not be read."
+                : accounts.error || (accounts.accounts.length ? "" : "No account has been added yet.")]),
+        hint,
+        value: () => ({
+            account: chosen().id,
+            ...(chosen().harness === "pi"
+                ? { model: piModel.value.trim(), effort: piThinking.value } : claude.value()),
+        }),
+    };
+}
+
 // ---- the search service (Services → Search) --------------------------------
 // One search service for the whole installation: agents hand it a question,
 // go on working and collect the written result later. Turn on is a background
 // build-lane action (the first one builds the service's images and stages
 // them into its own Docker) tailed like Aldine's, and so is Restart, which
-// keeps every connection; everything else answers at once. The sign-in (the
-// Claude token, or the API key of pi's model provider) is
-// a secret: it goes from its field into one POST body and is never put back on
-// the page — the field is emptied after every try, and the page only ever says
-// whether a sign-in is stored.
+// keeps every connection; everything else answers at once. Searches sign in with
+// an account of Services → Accounts, which the searcher's settings name.
 const SEARCH_ON_TITLE = "Turning the search service on";
 const SEARCH_RESTART_TITLE = "Restarting the search service";
 const SEARCH_HINT =
@@ -11533,24 +11421,9 @@ const SEARCH_HINT =
     "tried. Agents get it as the MCP server search: tick search for a project's " +
     "agent, a box or a research project's workers under Services → MCP, like any " +
     "MCP server.";
-// The one command this page names: the reviewer-token exception, extended by
-// the maintainer to the search service's sign-in (a project terminal tab is a
-// browser surface).
-const SEARCH_TOKEN_HINT =
-    "To get a token, open a terminal tab of any project, run claude setup-token " +
-    "there, signed in to the Claude account the searches should use, and paste " +
-    "what it prints here. Every search uses this one sign-in, whichever project asked.";
-// The agents a searcher can run on (cli/search.py AGENTS — MIRROR), as the
-// page names them.
+// The agents an account is of (cli/accounts.py HARNESSES — MIRROR), as the
+// pages name them.
 const SEARCH_AGENT_NAMES = { claude: "Claude Code", pi: "pi" };
-// Under pi's fields in the searcher form.
-const SEARCH_PI_HINT =
-    "pi signs in with an API key of the model's provider, the part of the model " +
-    "before the first /. Once the searcher is saved, Sign-in above takes that key.";
-// Sign-in for a searcher on pi: what the key is for and where the text goes.
-const SEARCH_PI_KEY_HINT = (provider) =>
-    `Every search uses this one key, whichever project asked. Questions and the pages ` +
-    `searches read are sent to ${provider}.`;
 // Shown on the contact address's question mark (a mouseover title).
 const SEARCH_CONTACT_HINT =
     "Optional. The scholarly databases ask callers to identify themselves by " +
@@ -11646,7 +11519,7 @@ const SEARCH_VPN_ENTRY_TEXT = {
 // on the page (the field is emptied after every Save, never filled from an
 // answer); the page only ever says whether a key is stored.
 const SEARCH_KEYS_HINT =
-    "For scholarly databases, not for the model a search runs on (that is Sign-in). " +
+    "For scholarly databases, not for the model a search runs on (that is its account). " +
     "Some databases give anyone a free API key, which lifts the small " +
     "daily budget they share between every caller without one on the same " +
     "address. Get a key from the provider's page and store it here: searches then " +
@@ -11660,22 +11533,6 @@ const SEARCH_KEY_TEXT = {
 // The Agent KB's mark on a provider's site that refused searches with HTTP 429
 // while no key of that provider is stored.
 const SEARCH_KB_KEY_MARK = "a key lifts this limit — Add key";
-const SEARCH_CREDENTIAL_TEXT = {
-    set: "a sign-in is stored",
-    absent: "no sign-in stored: searches cannot start",
-    damaged: "the stored sign-in cannot be used: save the token again",
-};
-// The same for a searcher on pi, whose sign-in is its model provider's API key.
-const SEARCH_PI_KEY_TEXT = {
-    set: "stored",
-    absent: "not stored: searches cannot start",
-    damaged: "the stored API keys for pi cannot be used: Remove deletes them all",
-};
-// Beside the sign-in's Test button.
-const SEARCH_TEST_HINT =
-    "A test makes one tiny model call with the stored sign-in; it costs a fraction of a cent.";
-const SEARCH_PI_TEST_HINT =
-    "A test makes one tiny call to the searcher's model with the stored key.";
 // A search's state as the table and the work box say it.
 const SEARCH_RUN_STATE_TEXT = {
     queued: "waiting", starting: "starting", running: "running", done: "done", failed: "failed",
@@ -11701,7 +11558,7 @@ const SEARCH_CLOCK_TICK_MS = 1000;
 // never run at once.
 let searchVpnPoll = null;
 // What the last change on the page reported, shown once by the render that
-// follows it (every change re-reads the page). {where: "bar" | "token" |
+// follows it (every change re-reads the page). {where: "bar" |
 // "searcher" | "vpnbox" | "vpn" | "ask", text, bad}.
 let searchFlash = null;
 
@@ -11799,7 +11656,7 @@ function searchBarParts(view, a, refresh) {
         b.onclick = () => mcpConfirmDialog(view, {
             title: "Turn the search service off",
             text: "Its container and networks are removed, and every running search "
-                + "ends with it. The sign-in, the searcher, the VPN exits and "
+                + "ends with it. The searcher, the VPN exits and "
                 + "the downloaded images are kept, so turning it on again finds them. "
                 + "Every project and box is disconnected from the MCP servers search "
                 + "and search-vpn. Turning it on again does not reconnect them: each is "
@@ -11865,8 +11722,8 @@ async function searchTurnOn(view, btn, errEl) {
 
 // Services → Search. The status read decides the page (the transport-vs-verb
 // split: no answer is the broker-unreachable card, a refusal its own text);
-// the searcher's settings and the VPN's status are two more reads whose
-// failures stay in their sections.
+// the searcher's settings, the VPN's status and the accounts are three more
+// reads whose failures stay in their sections.
 async function renderSearchInto(view) {
     view.innerHTML = "";
     view.classList.remove("searchsvc-ask-view");
@@ -11911,8 +11768,11 @@ async function renderSearchInto(view) {
         }
     } catch (e) { /* the VPN section's "unavailable" line */ }
     if (!view.isConnected) return undefined;
+    const accounts = await readAccountList();
+    if (!view.isConnected) return undefined;
+    if (accounts.status === 401) return renderMgmtLogin(view, landing);
     searchNoteRunning(body.result);
-    renderSearchScreen(view, body.result, settings, settingsErr, vpn, vpnErr);
+    renderSearchScreen(view, body.result, settings, settingsErr, vpn, vpnErr, accounts.list);
     return undefined;
 }
 
@@ -12018,7 +11878,7 @@ function searchSubStrip() {
 // Settings (the service itself). Under
 // Services the sub-tab strip comes first; on the Search page the main strip
 // carries the tabs.
-function renderSearchScreen(view, a, settings, settingsErr, vpn, vpnErr) {
+function renderSearchScreen(view, a, settings, settingsErr, vpn, vpnErr, accounts) {
     const flash = searchFlash;
     searchFlash = null;
     view.innerHTML = "";
@@ -12039,13 +11899,13 @@ function renderSearchScreen(view, a, settings, settingsErr, vpn, vpnErr) {
         kb.start();
         return;
     }
-    searchSettingsPane(view, a, settings, settingsErr, flash, vpn || null, vpnErr || null);
+    searchSettingsPane(view, a, settings, settingsErr, flash, vpn || null, vpnErr || null, accounts);
 }
 
-// Settings: the bar (on/off, Clear ended), what the service is, the sign-in
-// with Test, the searcher and the VPN version's box (and, while it is ticked,
+// Settings: the bar (on/off, Clear ended), what the service is, why its account
+// cannot be used, the searcher and the VPN version's box (and, while it is ticked,
 // the VPN section).
-function searchSettingsPane(view, a, settings, settingsErr, flash, vpn, vpnErr) {
+function searchSettingsPane(view, a, settings, settingsErr, flash, vpn, vpnErr, accounts) {
     const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
     refresh.onclick = () => rerenderView(view);
     view.appendChild(el("div", {
@@ -12054,142 +11914,20 @@ function searchSettingsPane(view, a, settings, settingsErr, flash, vpn, vpnErr) 
     const barFlash = searchFlashEl("bar", flash);
     if (barFlash) view.appendChild(barFlash);
     view.appendChild(el("div", { class: "hint searchsvc-hint" }, [SEARCH_HINT]));
-    view.appendChild(searchSignInSection(view, a, flash));
+    if (a.account && a.account.problem) {
+        view.appendChild(el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
+            el("span", { class: "mgmt-reviewer-err" },
+               [`Searches cannot start: ${a.account.problem}.`]),
+            accountsButton(),
+        ]));
+    }
     view.appendChild(searchKeysSection(view, a));
-    view.appendChild(searchSearcherSection(view, settings, settingsErr, flash));
+    view.appendChild(searchSearcherSection(view, a, settings, settingsErr, flash, accounts));
     if (settings) {
         view.appendChild(searchVpnBoxSection(view, settings, flash));
         if (searchVpnVersionOn(settings)) view.appendChild(searchVpnSection(view, vpn, vpnErr, flash));
     }
     paintSoftwareLabels();
-}
-
-// One agent's sign-in as the Sign-in section shows and writes it: the
-// long-lived Claude token, or the API key of the provider of pi's saved model.
-function searchSignIn(a, agent) {
-    if (agent !== "pi") {
-        return {
-            state: a.credential,
-            text: SEARCH_CREDENTIAL_TEXT[a.credential] || String(a.credential),
-            what: "token",
-            path: "/broker/search/token", payload: (token) => ({ token }),
-            stored: "The token is stored.",
-            hint: SEARCH_TOKEN_HINT, testHint: SEARCH_TEST_HINT,
-            remove: {
-                title: "Remove the search service's sign-in",
-                text: "The stored token is deleted from this machine and from the running "
-                    + "service. Searches cannot start until a token is saved again.",
-                path: "/broker/search/token-clear", payload: {},
-                done: "The sign-in is removed.",
-            },
-        };
-    }
-    // Of a damaged file the host removes every key, whichever provider is
-    // named: "pi" stands in while the searcher names no model.
-    const s = (a.settings && a.settings.searcher) || {};
-    const damaged = a.pi_keys === null;
-    const provider = String(s.pi_model || "").split("/")[0] || "pi";
-    const state = damaged ? "damaged"
-        : (Array.isArray(a.pi_keys) && a.pi_keys.includes(provider) ? "set" : "absent");
-    return {
-        state,
-        text: SEARCH_PI_KEY_TEXT[state],
-        what: "API key",
-        label: `API key for ${provider}`,
-        path: "/broker/search/pi-key", payload: (key) => ({ provider, key }),
-        stored: `The API key for ${provider} is stored.`,
-        hint: SEARCH_PI_KEY_HINT(provider), testHint: SEARCH_PI_TEST_HINT,
-        remove: {
-            title: damaged ? "Remove the API keys for pi" : `Remove the API key for ${provider}`,
-            text: damaged
-                ? "The stored API keys for pi are damaged and none can be used. All of them "
-                    + "are deleted from this machine; save the ones you need again."
-                : "The stored key is deleted from this machine and from the running service. "
-                    + `Searches on a model of ${provider} cannot start until a key is saved again.`,
-            path: "/broker/search/pi-key-clear", payload: { provider },
-            done: damaged ? "The API keys for pi are removed."
-                : `The API key for ${provider} is removed.`,
-        },
-    };
-}
-
-// The Remove button of one sign-in: it asks first.
-function searchSignInRemove(view, signIn) {
-    const remove = el("button", { class: "btn-small" }, ["Remove"]);
-    remove.onclick = () => mcpConfirmDialog(view, {
-        title: signIn.remove.title,
-        text: signIn.remove.text,
-        confirmLabel: "Remove",
-        path: signIn.remove.path,
-        payload: signIn.remove.payload,
-        onOk: (body) => {
-            searchFlash = { where: "token",
-                            text: searchSavedText(signIn.remove.done, body.result) };
-        },
-    });
-    return remove;
-}
-
-// Sign-in of the SAVED searcher's agent: whether a credential is stored (never
-// its value), a field to paste it with Save, and Remove. A damaged file of
-// pi's keys stops every hand-over to the service, so it is said, with its
-// Remove, while Claude Code is saved too.
-function searchSignInSection(view, a, flash) {
-    const landing = view.__rsRender || renderSearchInto;
-    const agent = a.settings && a.settings.searcher ? a.settings.searcher.agent : "claude";
-    const signIn = searchSignIn(a, agent);
-    const piDamaged = agent !== "pi" && a.pi_keys === null ? searchSignIn(a, "pi") : null;
-    const input = el("input", {
-        type: "password", class: "searchsvc-input searchsvc-input-wide",
-        // "new-password": the browser must not fill in a saved password
-        // (the master password) here, where Save would store it as the token.
-        autocomplete: "new-password", spellcheck: "false", placeholder: `paste the ${signIn.what}`,
-    });
-    const errEl = el("span", { class: "mgmt-reviewer-err" }, []);
-    const save = el("button", { class: "btn-small" }, ["Save"]);
-    let busy = false;
-    save.onclick = async () => {
-        if (busy) return;
-        const secret = input.value.trim();
-        if (!secret) { errEl.textContent = `Paste the ${signIn.what} first.`; return; }
-        busy = true;
-        save.disabled = true;
-        errEl.textContent = "";
-        const { status, body } = await mcpPost(signIn.path, signIn.payload(secret));
-        input.value = "";
-        busy = false;
-        save.disabled = false;
-        const redirect = mgmtStatusRedirect(view, status, landing);
-        if (redirect) return redirect();
-        if (status !== 200 || !body.ok) {
-            errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
-            return;
-        }
-        searchFlash = { where: "token",
-                        text: searchSavedText(signIn.stored, body.result) };
-        rerenderView(view);
-    };
-    input.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
-    const row = el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
-        signIn.label ? el("span", {}, [signIn.label]) : null,
-        el("span", { class: signIn.state === "set" ? "state-running" : "state-stopped" },
-           [signIn.text]),
-        input, save,
-    ]);
-    if (signIn.state !== "absent") row.appendChild(searchSignInRemove(view, signIn));
-    row.appendChild(errEl);
-    return el("div", { class: "mgmt-infra" }, [
-        el("h3", { class: "mgmt-infra-title" }, ["Sign-in"]),
-        row,
-        piDamaged ? el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
-            el("span", { class: "state-stopped" }, [piDamaged.text]),
-            searchSignInRemove(view, piDamaged),
-        ]) : null,
-        searchFlashEl("token", flash),
-        signIn.state === "set" && a.container === "running"
-            ? searchTestRow(view, signIn.testHint) : null,
-        el("div", { class: "mgmt-settings-hint" }, [signIn.hint]),
-    ]);
 }
 
 // The providers of a status read with every field the page reads typed (a
@@ -12329,40 +12067,6 @@ async function searchKeysInto(box, view, focus) {
     return undefined;
 }
 
-// Test: one tiny model call with the stored sign-in, its answer on a line
-// under the button. A session that ended lands on the sign-in; every other
-// failure is that line, never the page-wide card.
-function searchTestRow(view, hint) {
-    const landing = view.__rsRender || renderSearchInto;
-    const out = el("span", { class: "mcp-test" }, []);
-    const test = el("button", { class: "btn-small" }, ["Test"]);
-    test.onclick = async () => {
-        if (test.disabled) return;
-        test.disabled = true;
-        out.className = "mcp-test";
-        out.textContent = "Testing the sign-in…";
-        const { status, body } = await mcpPost("/broker/search/test", {});
-        test.disabled = false;
-        if (status === 401) return view.isConnected ? renderMgmtLogin(view, landing) : undefined;
-        let text, bad = true;
-        if (status !== 200) text = "Connection failed.";
-        else if (!body.ok || !body.result) text = mgmtErrText(body);
-        else if (body.result.ok === true) { text = "The sign-in works."; bad = false; }
-        else {
-            // The service's own sentence says whether the token was refused
-            // or the sign-in could not be tested (a timeout, a missing image).
-            const said = String(body.result.text || "");
-            text = said.charAt(0).toUpperCase() + said.slice(1);
-        }
-        out.className = "mcp-test " + (bad ? "mcp-test-bad" : "mcp-test-ok");
-        out.textContent = text;
-        return undefined;
-    };
-    return el("div", { class: "mgmt-row mgmt-infra-row mgmt-settings-row" }, [
-        test, el("span", { class: "mgmt-settings-note" }, [hint]), out,
-    ]);
-}
-
 // One labelled control of the searcher form, captioned like the model picker.
 function searchCell(caption, control, help) {
     const cap = el("span", { class: "model-cap" }, [caption]);
@@ -12403,8 +12107,8 @@ function searchFileKinds(cur) {
 function searchSavedFields(cur) {
     const s = (cur && cur.searcher) || {};
     return {
-        name: s.name, agent: s.agent, model: s.model, effort: s.effort,
-        pi_model: s.pi_model, pi_thinking: s.pi_thinking, at_once: s.at_once,
+        name: s.name, account: s.account, model: s.model, effort: s.effort,
+        at_once: s.at_once,
         tiers: searchTiers(s), contact: (cur && cur.contact) || "",
         recent: cur ? cur.recent : undefined,
         exits_per_site: cur ? cur.exits_per_site : undefined,
@@ -12413,13 +12117,13 @@ function searchSavedFields(cur) {
     };
 }
 
-// Searcher: the one searcher's name, its agent with that agent's model and
-// effort (Claude Code) or model and thinking level (pi), searches at once, the
+// Searcher: the one searcher's name, its account and model (accountPicker; `a`
+// is the status read, which has the account's label), searches at once, the
 // contact address, the browser tiers, the kinds of file handed to agents and
 // (with the VPN version on) the exits tried per site, saved together (the broker replaces
 // the whole file, so the saved `sidebar` field and VPN box go with them). The
 // same settings serve both MCP servers, search and search-vpn.
-function searchSearcherSection(view, cfg, cfgErr, flash) {
+function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
     const landing = view.__rsRender || renderSearchInto;
     const wrap = el("div", { class: "mgmt-infra" }, [
         el("h3", { class: "mgmt-infra-title" }, ["Searcher"]),
@@ -12435,38 +12139,11 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
     const s = cur.searcher || {};
     const name = el("input", { type: "text", class: "searchsvc-input", spellcheck: "false" });
     name.value = s.name || "";
-    const picker = modelPicker({
-        models: cfg.models || [], efforts: cfg.efforts || [],
-        defaults: { search: { model: s.model || "", effort: s.effort || "" } },
-    }, "search", "", "", {});
-    // The agent: it shows its own model fields; Save sends the other agent's
-    // as saved. pi's model is free text, as in the New Project window. A
-    // broker from before pi names no agent and would drop the choice: no pi.
-    const knowsPi = !!((cfg.defaults || {}).searcher || {}).agent;
-    const agentS = el("select", { class: "searchsvc-input", "aria-label": "agent" },
-        Object.entries(SEARCH_AGENT_NAMES).filter(([id]) => id !== "pi" || knowsPi)
-            .map(([id, label]) => el("option", { value: id }, [label])));
-    agentS.value = s.agent === "pi" ? "pi" : "claude";
-    const piModel = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
-                                  autocomplete: "off", spellcheck: "false",
-                                  placeholder: "provider/model, e.g. openrouter/z-ai/glm-5.3" });
-    piModel.value = s.pi_model || "";
-    const piThinking = el("select", {}, [
-        el("option", { value: "" }, ["pi's default"]),
-        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    piThinking.value = s.pi_thinking || "";
-    const piRow = el("div", { class: "model-row agent-pi-row" }, [
-        searchCell("model", piModel), searchCell("thinking", piThinking),
-    ]);
-    const piHint = el("div", { class: "mgmt-settings-hint" }, [SEARCH_PI_HINT]);
-    const showAgent = () => {
-        const pi = agentS.value === "pi";
-        picker.row.style.display = pi ? "none" : "";
-        piRow.style.display = piHint.style.display = pi ? "" : "none";
-    };
-    agentS.onchange = showAgent;
-    showAgent();
+    const picker = accountPicker(
+        accounts, cfg,
+        { ...s, label: a.account && a.account.id === s.account ? a.account.label : "" },
+        cfg.defaults.searcher,
+        (provider) => `Questions and the pages searches read are sent to ${provider}.`);
     const max = Number.isSafeInteger(cfg.max_at_once) ? cfg.max_at_once : 0;
     const atOnce = el("input", { type: "number", class: "searchsvc-input searchsvc-input-num",
                                  min: "1", max: String(max), step: "1" });
@@ -12553,21 +12230,11 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
                 return;
             }
         }
-        const pi = agentS.value === "pi";
-        const typed = piModel.value.trim();
-        // The host's rule for a pi model (cli/rscore.py PI_MODEL_RE); it refuses
-        // anything else.
-        if (pi && !HARNESS_PI_MODEL_PATTERN.test(typed)) {
-            errEl.textContent = "Write pi's model as provider/model, e.g. openrouter/z-ai/glm-5.3.";
-            return;
-        }
-        const v = pi ? { model: s.model, effort: s.effort } : picker.value();
         busy = true;
         save.disabled = true;
         errEl.textContent = "";
         const { status, body } = await mcpPost("/broker/search/settings", {
-            name: name.value.trim(), agent: agentS.value, model: v.model, effort: v.effort,
-            pi_model: pi ? typed : s.pi_model, pi_thinking: pi ? piThinking.value : s.pi_thinking,
+            name: name.value.trim(), ...picker.value(),
             at_once: n, contact: contact.value.trim(), recent: kept,
             tiers: { browser: tierBoxes.browser.checked, stealth: tierBoxes.stealth.checked },
             exits_per_site: exits,
@@ -12593,9 +12260,7 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
     };
     wrap.appendChild(el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" }, [
         searchCell("name", name),
-        searchCell("agent", agentS),
-        picker.row,
-        piRow,
+        ...picker.cells,
         searchCell("searches at once", atOnce),
         searchCell("recent searches kept", recent),
         searchCell("contact address", contact, SEARCH_CONTACT_HINT),
@@ -12607,7 +12272,8 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
     ]));
     const saved = searchFlashEl("searcher", flash);
     if (saved) wrap.appendChild(saved);
-    wrap.appendChild(piHint);
+    wrap.appendChild(picker.note);
+    wrap.appendChild(picker.hint);
     wrap.appendChild(el("div", { class: "mgmt-settings-hint" }, [
         "Agents name the searcher when they submit a question; with one searcher "
         + "they can leave it out. More searches than this wait their turn."]));
@@ -14940,10 +14606,8 @@ function allowlistPushLines(push) {
     return lines;
 }
 
-// One installation-wide model/effort DEFAULT row (Security review,
-// Host → Defaults), for a type no project dialog sets: `reviewer` (review_pr resolves
-// it live at each run, so Apply takes effect on the very next review) and
-// `referee` (a finding's referee in researcher projects: the next
+// One installation-wide model/effort DEFAULT row (Host → Defaults), for a type
+// no project dialog sets, e.g. `referee` (a finding's referee in researcher projects: the next
 // such project created starts with it; an existing one keeps its own, changed
 // in its ⚙ Agents box). Apply writes the pair into the operator's untracked
 // override via the token-gated model_default_set verb; Reset clears the
