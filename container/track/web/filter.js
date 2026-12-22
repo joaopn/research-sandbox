@@ -114,7 +114,7 @@ var FILTER = (function () {
     if (w) return w.mode === 'session' ? 'session' : w.mode === 'subagent' ? 'helper' : '';
     var p = DB.work(id); if (!p) return '';
     if (p.type === 'finding') return DB.level(id) === 'major' ? 'major finding' : 'minor finding';
-    if (p.type === 'file') return DB.sources(id, 'shows').length || (p.data && C.IMAGE_TYPE.test(String(p.data.media_type || ''))) ? 'figure' : 'file';
+    if (p.type === 'file') return C.isImage(p) && (DB.sources(id, 'shows').length || (p.data || {}).media_type) ? 'figure' : 'file';
     if (p.type === 'reference') return p.kind === 'definition' ? 'definition' : 'source';
     if (p.type === 'scope' || p.type === 'tag') return '';
     return p.type;

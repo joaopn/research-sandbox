@@ -24,13 +24,14 @@
 
    The arrangements (what the matches hang from), built once per version of the record:
      Questions    a package (and the project, when it holds pieces of its own or has no package) → its questions, each
-                  → its findings (major first) → each finding's figures, checks and what it rests on (a piece placed
-                  elsewhere, shown here as a reference: no children, never a match); then the package's findings with no
-                  question, decisions, notes, sources and definitions, reports, and figures nothing shows. A piece that
-                  shows figures has them under it.
+                  → its findings (major first) → each finding's figures and other files, checks and what it rests on (a
+                  piece placed elsewhere, shown here as a reference: no children, never a match); then the package's
+                  findings with no question, decisions, notes, sources and definitions, reports, and figures and files
+                  nothing shows. A piece that shows figures or other files has them under it.
      Who did it   a session (newest first) → its helpers (a helper → the helpers it started, then what it recorded) and
                   what the session itself recorded: findings (major first), questions, decisions, notes, sources,
-                  reports, then the checks it raised; "You" for what the user recorded. A finding → its figures.
+                  reports, then the checks it raised; "You" for what the user recorded. A finding → its figures
+                  and other files.
    A piece not in the arrangement (a session in Questions; a piece recorded by no session or by the user) is counted
    in a line above the drawing. Every row's place is a key, the arrangement's letter and the ids from the top
    ('q/<package>/<question>/<finding>'), the ids only inside attributes.
@@ -143,7 +144,7 @@ var EXPLORE = (function () {
     uni.forEach(function (id) {
       var p = DB.work(id); if (!p) return;
       var k = FILTER.kindOf(id);
-      if (k === 'figure') { var sh = DB.sources(id, 'shows').filter(function (x) { return inU[x]; })[0]; if (sh) { home[id] = sh; return; } }
+      if (k === 'figure' || k === 'file') { var sh = DB.sources(id, 'shows').filter(function (x) { return inU[x]; })[0]; if (sh) { home[id] = sh; return; } }
       if (k === 'check') { var t = DB.targets(id, 'checks').filter(function (x) { return inU[x]; })[0]; if (t) { home[id] = t; return; } }
       if ((k === 'major finding' || k === 'minor finding') && p.question_id && inU[p.question_id]) { (byQ[p.question_id] = byQ[p.question_id] || []).push(id); return; }
       var s = p.scope_id || DB.root(); if (!s) return;
@@ -162,11 +163,11 @@ var EXPLORE = (function () {
     if (kidsFn) n.kids = kidsFn(n);
     return n;
   }
-  function figuresOf(id, n) {   // the figures a piece shows, in the order they were added (each under its first such piece)
+  function figuresOf(id, n) {   // the figures and other files a piece shows, in the order they were added (each under its first such piece)
     var x = ix();
     return DB.figures(id).filter(function (f) { return x.home[f] === id; }).map(function (f) { return node(f, n); });
   }
-  function evidence(f, n, who) {   // under a finding: its figures; in Questions also its checks and what it rests on
+  function evidence(f, n, who) {   // under a finding: its figures and other files; in Questions also its checks and what it rests on
     var x = ix(), out = figuresOf(f, n);
     if (who) return out;
     DB.checks(f).forEach(function (c) { if (x.home[c] === f) out.push(node(c, n)); });
@@ -199,7 +200,7 @@ var EXPLORE = (function () {
     var x = ix(), r = root('w');
     function made(w, n) {
       var by = {};
-      DB.madeBy(w).forEach(function (id) { if (!x.inU[id] || x.home[id] && FILTER.kindOf(id) === 'figure') return; var k = FILTER.kindOf(id); if (k === 'session' || k === 'helper') return; (by[k] = by[k] || []).push(id); });
+      DB.madeBy(w).forEach(function (id) { var k = FILTER.kindOf(id); if (!x.inU[id] || x.home[id] && (k === 'figure' || k === 'file') || k === 'session' || k === 'helper') return; (by[k] = by[k] || []).push(id); });
       var out = [];
       KIND_ORDER.forEach(function (k) { byTime(by[k] || []).forEach(function (id) { out.push(pieceNode(id, n, true)); }); });
       return out;

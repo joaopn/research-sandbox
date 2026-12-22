@@ -364,7 +364,7 @@ var WPAGES = (function () {
      a file's place is the page of the finding that shows it, this one); its path */
   function attached(x) {
     var fr = DB.work(x), path = str((fr.data || {}).path);
-    return '<li><span class="kfile">' + (fr.blob_hash ? C.fileLink(fr) : esc(plain(fr.name))) + '</span>' + (path.trim() ? ' <code class="path">' + esc(plain(path)) + '</code>' : '') + '</li>';
+    return '<li><span class="kfile">' + (fr.blob_hash ? C.fileLink(fr) : esc(plain(fr.name))) + '</span>' + (path.trim() ? ' <code class="wpath">' + esc(plain(path)) + '</code>' : '') + '</li>';
   }
   function reportItem(r) { return '<li>' + link(r, esc(title(r))) + ' ' + q(esc(C.day(reportedAt(r) || DB.when(r)))) + '</li>'; }
   function finding(id, win) {
@@ -739,7 +739,7 @@ var WPAGES = (function () {
   function file(id, win) {
     var p = DB.work(id), d = p.data || {}, mt = str(d.media_type);
     var box = infobox('File', [['Kind', esc(p.kind)], pkgRow(id), mt ? ['Media type', esc(mt)] : null, typeof d.size === 'number' ? ['Size', esc(C.bytes(d.size))] : null,
-      str(d.path) ? ['Path', '<code class="path">' + esc(plain(d.path)) + '</code>'] : null, ['Recorded by', who(DB.actor(id))], tagsRow(id)]);
+      str(d.path) ? ['Path', '<code class="wpath">' + esc(plain(d.path)) + '</code>'] : null, ['Recorded by', who(DB.actor(id))], tagsRow(id)]);
     var img = '';
     if (p.blob_hash) img = mt && !IMAGE.test(mt) ? (p.kind === 'document' ? '<p class="kfile">' + C.fileLink(p) + '</p>' : lack('A file of type ' + mt + ', not an image: it is not shown here.')) :
       '<figure class="fig">' + C.expandable(p, '<img src="' + SHELL.figureSrc(p.blob_hash) + '" alt="' + esc(plain(p.name)) + '" loading="lazy">') + '</figure>';

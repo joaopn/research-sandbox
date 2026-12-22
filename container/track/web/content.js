@@ -179,8 +179,8 @@ var CONTENT = (function () {
     return null;
   }
   /* a table starting at line i (its header row; the separator row after it, with as many cells): {end, head, align,
-     rows}, or null. Both rows hold a |; a separator cell is three dashes or more, with a colon at either end. */
-  var SEP_CELL = /^(:?)-{3,}(:?)$/;
+     rows}, or null. Both rows hold a |; a separator cell is one dash or more, with a colon at either end or none. */
+  var SEP_CELL = /^(:?)-+(:?)$/;
   function cellsOf(l) {
     var s = l.trim(), out = [], cur = '';
     if (s.charAt(0) === '|') s = s.slice(1);
@@ -589,7 +589,8 @@ var CONTENT = (function () {
     checked: { w: 'checked' },
     'kept over objection': { w: 'kept', tail: 'as it reads, over the referee\'s objection', own: { kept_over: '*' } },   // the user's choice on a disputed objection
     chartered: { w: 'chartered', own: { charter: '*' } },
-    'marked done': { w: 'marked', tail: 'done', own: { state: 'done' } }
+    'marked done': { w: 'marked', tail: 'done', own: { state: 'done' } },
+    'import decided': { w: 'placed', tail: 'at the import' }   // a decision on an entry the import held, a past session's report
   };
   /* how a line names a field; the fields in VALUED are named with their value ("outcome supported") */
   var FIELDWORD = { statement: 'statement', covers: 'what it covers', hedge: 'hedge', rerun: 're-run command', mark: 'mark',

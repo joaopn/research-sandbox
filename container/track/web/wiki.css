@@ -73,7 +73,7 @@
 .wiki ul.tl { margin: 0 0 10px; padding-left: 1.4em; }
 .wiki ul.tl li { margin: 0 0 3px; }
 .wiki code, .wiki pre { font-family: var(--wk-mono); font-size: 13px; }
-.wiki code.path { overflow-wrap: anywhere; background: var(--wk-box); border: 1px solid var(--wk-rule2); padding: 1px 5px; border-radius: 2px; }
+.wiki code.wpath { overflow-wrap: anywhere; background: var(--wk-box); border: 1px solid var(--wk-rule2); padding: 1px 5px; border-radius: 2px; }
 .wiki pre.code { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--wk-box); border: 1px solid var(--wk-rule2); padding: 8px 10px; margin: 0 0 10px; max-width: 46em; }
 .wiki .open { color: var(--wk-open); font-weight: 600; }
 .wiki .st { white-space: nowrap; color: var(--wk-quiet); font-size: 92%; }
@@ -88,7 +88,7 @@
 .wiki table.infobox caption { font: 700 14.5px/1.4 var(--wk-sans); padding: 7px 8px; background: var(--wk-rule2); border: 1px solid var(--wk-rule); border-bottom: 0; text-align: center; caption-side: top; }
 .wiki table.infobox th { text-align: left; vertical-align: top; padding: 5px 8px; width: 7.5em; font-weight: 600; border-top: 1px solid var(--wk-rule2); }
 .wiki table.infobox td { vertical-align: top; padding: 5px 8px; border-top: 1px solid var(--wk-rule2); overflow-wrap: anywhere; }
-.wiki table.infobox code.path { word-break: break-all; }
+.wiki table.infobox code.wpath { word-break: break-all; }
 /* contents */
 .wiki .toc { display: inline-block; border: 1px solid var(--wk-rule); background: var(--wk-box); padding: 8px 14px 8px 12px; margin: 6px 0 8px; font-size: 13.5px; line-height: 1.5; max-width: 30em; }
 .wiki .toct { font-weight: 700; text-align: center; margin-bottom: 4px; }
@@ -297,8 +297,8 @@
 .wiki ul.reps .rh { font-weight: 600; font-size: 15.5px; line-height: 1.4; }
 .wiki ul.reps .rq { color: var(--wk-quiet); font-size: 13px; }
 .wiki .kfile { font-size: 13.5px; }
-/* a finding's attached files: the path under the name, wrapped where it is long (the shell's .path is its bar's line) */
-.wiki ul.attached code.path { display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin-top: 2px; white-space: normal; overflow: visible; line-height: 1.45; }
+/* a finding's attached files: the path under the name, wrapped where it is long */
+.wiki ul.attached code.wpath { display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin-top: 2px; line-height: 1.45; }
 .wiki .wopts .od { margin: 6px 0 10px; }
 .wiki .wq { margin: 0 0 14px; }
 .wiki .wq h3 { margin-top: 12px; }
