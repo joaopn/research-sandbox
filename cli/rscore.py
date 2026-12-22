@@ -29859,12 +29859,15 @@ class SearchSettingsRequest:
     vpn: bool
     # How many exits a VPN search tries on one site (said to the searcher).
     exits_per_site: int
+    # {kind: bool} (search.FILE_KINDS): the kinds of file handed to agents, a
+    # fresh copy.
+    file_kinds: dict
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "SearchSettingsRequest":
         missing = [k for k in ("name", "agent", "model", "effort", "pi_model", "pi_thinking",
                                "at_once", "contact", "recent", "sidebar", "tiers", "vpn",
-                               "exits_per_site") if k not in kw]
+                               "exits_per_site", "file_kinds") if k not in kw]
         if missing:
             raise ValidationError(f"the searcher needs {', '.join(missing)}")
         for problem in (search.searcher_name_problem(kw["name"]),
@@ -29874,7 +29877,8 @@ class SearchSettingsRequest:
                         search.sidebar_problem(kw["sidebar"]),
                         search.tiers_problem(kw["tiers"]),
                         search.vpn_problem(kw["vpn"]),
-                        search.exits_per_site_problem(kw["exits_per_site"])):
+                        search.exits_per_site_problem(kw["exits_per_site"]),
+                        search.file_kinds_problem(kw["file_kinds"])):
             if problem:
                 raise ValidationError(problem)
         model, effort = kw["model"], kw["effort"]
@@ -29890,7 +29894,8 @@ class SearchSettingsRequest:
                    contact=kw["contact"].strip(), recent=kw["recent"],
                    sidebar=kw["sidebar"],
                    tiers={t: kw["tiers"][t] for t in search.TIER_NAMES}, vpn=kw["vpn"],
-                   exits_per_site=kw["exits_per_site"])
+                   exits_per_site=kw["exits_per_site"],
+                   file_kinds={k: kw["file_kinds"][k] for k in search.FILE_KINDS})
 
 
 def search_token_set(req: SearchTokenRequest, *, blocking: bool = True,
@@ -30121,7 +30126,8 @@ def search_settings_set(req: SearchSettingsRequest, *, blocking: bool = True,
                          "pi_thinking": req.pi_thinking, "at_once": req.at_once,
                          "tiers": dict(req.tiers)},
             "contact": req.contact, "recent": req.recent, "sidebar": req.sidebar,
-            "vpn": req.vpn, "exits_per_site": req.exits_per_site}
+            "vpn": req.vpn, "exits_per_site": req.exits_per_site,
+            "file_kinds": dict(req.file_kinds)}
     try:
         if req.agent == "pi":
             _search_pi_ready(deadline)

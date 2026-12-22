@@ -11257,6 +11257,17 @@ const SEARCH_TIERS_HINT =
     "web search), then the browser, then the stealth browser. A tier switched " +
     "off is never used. Each running search starts its own browsers for the " +
     "tiers that are on, and they take memory while it runs.";
+// The kinds of file a search may hand to the agent that asked: the key the
+// settings use and the switch's name.
+const SEARCH_FILE_KINDS = [
+    ["pdf", "PDF"], ["html", "Web page"], ["text", "Plain text"], ["json", "JSON"],
+    ["xml", "XML"], ["csv", "CSV"], ["other", "Anything else"],
+];
+// Under those switches: what a tick does.
+const SEARCH_FILE_KINDS_HINT =
+    "An agent can download a file of its search only when the search's report names " +
+    "it as a source and its kind is ticked here. A ticked kind is handed over exactly " +
+    "as the network returned it. A change also applies to ended searches.";
 // Under the Enable the VPN version box: what ticking it adds.
 const SEARCH_VPN_BOX_HINT =
     "Adds a second MCP server, search-vpn, whose searches reach sites from your "
@@ -12060,6 +12071,13 @@ function searchTiers(s) {
     return { browser: t.browser !== false, stealth: t.stealth !== false };
 }
 
+// The kinds of file handed to agents as the booleans Save sends: a reply
+// without them (a settings file saved before the switches) is PDF only.
+function searchFileKinds(cur) {
+    const k = (cur && cur.file_kinds) || { pdf: true };
+    return Object.fromEntries(SEARCH_FILE_KINDS.map(([key]) => [key, k[key] === true]));
+}
+
 // The saved settings as Save sends them (every field the broker takes; the
 // broker replaces the whole file): what a switch that saves at once sends,
 // with its own field changed. A reply without `vpn` (a settings file saved
@@ -12072,14 +12090,15 @@ function searchSavedFields(cur) {
         tiers: searchTiers(s), contact: (cur && cur.contact) || "",
         recent: cur ? cur.recent : undefined,
         exits_per_site: cur ? cur.exits_per_site : undefined,
+        file_kinds: searchFileKinds(cur),
         sidebar: !!(cur && cur.sidebar === true), vpn: !!(cur && cur.vpn === true),
     };
 }
 
 // Searcher: the one searcher's name, its agent with that agent's model and
 // effort (Claude Code) or model and thinking level (pi), searches at once, the
-// contact address, the browser tiers and (with the VPN version on) the exits
-// tried per site, saved together (the broker replaces
+// contact address, the browser tiers, the kinds of file handed to agents and
+// (with the VPN version on) the exits tried per site, saved together (the broker replaces
 // the whole file, so the saved `sidebar` field and VPN box go with them). The
 // same settings serve both MCP servers, search and search-vpn.
 function searchSearcherSection(view, cfg, cfgErr, flash) {
@@ -12159,6 +12178,23 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
             ]);
         })), SEARCH_TIERS_HINT);
     tierCell.classList.add("searchsvc-tiers");
+    // The kinds of file handed to agents, drawn like the tiers.
+    const fileKinds = searchFileKinds(cur);
+    const fileKindBoxes = {};
+    const fileKindCell = searchCell("files handed to agents",
+        el("div", { class: "searchsvc-tier-list" }, [
+            ...SEARCH_FILE_KINDS.map(([key, label]) => {
+                const box = el("input", { type: "checkbox" });
+                box.checked = fileKinds[key];
+                fileKindBoxes[key] = box;
+                return el("div", { class: "searchsvc-tier" }, [
+                    el("label", { class: "mgmt-check searchsvc-switch" }, [
+                        box, el("span", {}, [label])]),
+                ]);
+            }),
+            el("span", { class: "mgmt-settings-note" }, [SEARCH_FILE_KINDS_HINT]),
+        ]));
+    fileKindCell.classList.add("searchsvc-tiers");
     // Exits tried per site: a VPN search's cap, shown while the VPN version is
     // on (its saved state: the box saves at once). Hidden, Save sends the saved
     // value unchanged. Its default is the service's (the reply's defaults).
@@ -12217,6 +12253,8 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
             at_once: n, contact: contact.value.trim(), recent: kept,
             tiers: { browser: tierBoxes.browser.checked, stealth: tierBoxes.stealth.checked },
             exits_per_site: exits,
+            file_kinds: Object.fromEntries(
+                SEARCH_FILE_KINDS.map(([key]) => [key, fileKindBoxes[key].checked])),
             // The VPN box saves at once, so the saved value is its state.
             // `sidebar` (a switch this page no longer shows) goes back as
             // saved: the broker requires every field.
@@ -12244,6 +12282,7 @@ function searchSearcherSection(view, cfg, cfgErr, flash) {
         searchCell("recent searches kept", recent),
         searchCell("contact address", contact, SEARCH_CONTACT_HINT),
         tierCell,
+        fileKindCell,
         exitsCell,
         save,
         errEl,

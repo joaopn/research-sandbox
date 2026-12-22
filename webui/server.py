@@ -2052,7 +2052,7 @@ async def broker_offline_handler(request: web.Request) -> web.Response:
 # broker and nowhere else (no log line, no reply carries it).
 _SEARCH_SETTINGS_FIELDS = ("name", "agent", "model", "effort", "pi_model", "pi_thinking",
                            "at_once", "tiers", "contact", "recent", "sidebar", "vpn",
-                           "exits_per_site")
+                           "exits_per_site", "file_kinds")
 # The operator's own ask (Services → Search → Quick Search): the question, the
 # conversation it belongs to (null = a new one), whether the conversation's
 # earlier questions and answers go with it, and whether it is searched through
@@ -2114,11 +2114,12 @@ async def broker_search_settings_handler(request: web.Request) -> web.Response:
 async def broker_search_settings_set_handler(request: web.Request) -> web.Response:
     """POST /broker/search/settings {name, agent, model, effort, pi_model,
     pi_thinking, at_once, tiers, contact, recent, sidebar, vpn,
-    exits_per_site} — save the searcher (its agent, both agents' models and
+    exits_per_site, file_kinds} — save the searcher (its agent, both agents' models and
     its browser tiers), the contact address, how many ended searches the page
     lists, whether the sidebar shows Search, whether the VPN version (the
-    search-vpn server) is on and how many exits a VPN search tries on one site
-    (all thirteen; saving replaces the file). An absent key is sent as absent, so
+    search-vpn server) is on, how many exits a VPN search tries on one site and
+    which kinds of file are handed to agents (all fourteen; saving replaces the
+    file). An absent key is sent as absent, so
     the broker refuses it cleanly."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")

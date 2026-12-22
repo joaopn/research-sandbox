@@ -318,6 +318,11 @@ _CONTACT_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 # and the searcher tries them only after the plain tier failed. A settings
 # file saved before the setting existed reads as both on.
 TIER_NAMES = ("browser", "stealth")
+# The kinds of file a search may hand over to the agent that asked, each on or
+# off (service.py FILE_KINDS — MIRROR). A kind that is on is handed over
+# exactly as the network returned it. PDF only by default, the maintainer's
+# choice; a settings file saved before the setting existed reads as that.
+FILE_KINDS = ("pdf", "html", "text", "json", "xml", "csv", "other")
 
 
 class SearchError(Exception):
@@ -491,6 +496,10 @@ def default_tiers() -> dict[str, bool]:
     return {t: True for t in TIER_NAMES}
 
 
+def default_file_kinds() -> dict[str, bool]:
+    return {k: k == "pdf" for k in FILE_KINDS}
+
+
 def default_settings() -> dict[str, Any]:
     return {"version": SETTINGS_VERSION,
             "searcher": {"name": DEFAULT_SEARCHER_NAME, "agent": DEFAULT_AGENT,
@@ -498,7 +507,8 @@ def default_settings() -> dict[str, Any]:
                          "pi_model": "", "pi_thinking": "",
                          "at_once": DEFAULT_AT_ONCE, "tiers": default_tiers()},
             "contact": "", "recent": DEFAULT_RECENT, "sidebar": False, "vpn": False,
-            "exits_per_site": DEFAULT_EXITS_PER_SITE}
+            "exits_per_site": DEFAULT_EXITS_PER_SITE,
+            "file_kinds": default_file_kinds()}
 
 
 def tiers_problem(value: Any) -> str | None:
@@ -506,6 +516,14 @@ def tiers_problem(value: Any) -> str | None:
             or not all(isinstance(value[t], bool) for t in TIER_NAMES):
         return ("the searcher's browser tiers are two switches, browser and "
                 "stealth, each on or off, and nothing else")
+    return None
+
+
+def file_kinds_problem(value: Any) -> str | None:
+    if not isinstance(value, dict) or set(value) != set(FILE_KINDS) \
+            or not all(isinstance(value[k], bool) for k in FILE_KINDS):
+        return ("the kinds of file handed to agents are the switches "
+                f"{', '.join(FILE_KINDS)}, each on or off, and nothing else")
     return None
 
 
@@ -594,12 +612,12 @@ def settings_problem(data: Any, model_ok, agent_ok) -> str | None:
     """Why `data` is not a valid settings record, or None. `model_ok(model,
     effort)` is the catalog's check and `agent_ok(agent, pi_model,
     pi_thinking)` the rules of pi's models (rscore passes both in: this
-    module imports neither). A record without `recent`, `sidebar`, `vpn` or
-    `exits_per_site`, or a searcher without `tiers`, `agent`, `pi_model` or
-    `pi_thinking`, is valid: it was saved before that setting existed
-    (read_settings fills the default)."""
+    module imports neither). A record without `recent`, `sidebar`, `vpn`,
+    `exits_per_site` or `file_kinds`, or a searcher without `tiers`, `agent`,
+    `pi_model` or `pi_thinking`, is valid: it was saved before that setting
+    existed (read_settings fills the default)."""
     if not isinstance(data, dict) \
-            or set(data) - {"recent", "sidebar", "vpn", "exits_per_site"} \
+            or set(data) - {"recent", "sidebar", "vpn", "exits_per_site", "file_kinds"} \
             != {"version", "searcher", "contact"}:
         return "it does not have the expected shape"
     if data["version"] != SETTINGS_VERSION or isinstance(data["version"], bool):
@@ -616,6 +634,7 @@ def settings_problem(data: Any, model_ok, agent_ok) -> str | None:
                     vpn_problem(data["vpn"]) if "vpn" in data else None,
                     exits_per_site_problem(data["exits_per_site"])
                     if "exits_per_site" in data else None,
+                    file_kinds_problem(data["file_kinds"]) if "file_kinds" in data else None,
                     agent_ok(s.get("agent", DEFAULT_AGENT), s.get("pi_model", ""),
                              s.get("pi_thinking", ""))):
         if problem:
@@ -652,6 +671,7 @@ def read_settings(model_ok, agent_ok, path: Path | None = None) -> dict[str, Any
     data.setdefault("sidebar", False)               # likewise
     data.setdefault("vpn", False)                   # likewise
     data.setdefault("exits_per_site", DEFAULT_EXITS_PER_SITE)     # likewise
+    data.setdefault("file_kinds", default_file_kinds())           # likewise
     data["searcher"].setdefault("tiers", default_tiers())     # likewise
     data["searcher"].setdefault("agent", DEFAULT_AGENT)       # likewise
     data["searcher"].setdefault("pi_model", "")               # likewise
@@ -663,10 +683,12 @@ def service_settings(data: dict[str, Any]) -> dict[str, Any]:
     """What the service is handed: the settings with the contact filled (the
     searcher carries its `tiers`, its `agent` and pi's model and thinking
     level, filled by read_settings), whether the
-    VPN version is on and how many exits a VPN search tries on one site."""
+    VPN version is on, how many exits a VPN search tries on one site and
+    which kinds of file a search hands over."""
     return {"version": SETTINGS_VERSION, "searcher": dict(data["searcher"]),
             "contact": data["contact"] or GENERIC_CONTACT, "recent": data["recent"],
-            "vpn": data["vpn"], "exits_per_site": data["exits_per_site"]}
+            "vpn": data["vpn"], "exits_per_site": data["exits_per_site"],
+            "file_kinds": dict(data["file_kinds"])}
 
 
 # --- host files ------------------------------------------------------------------

@@ -1848,13 +1848,21 @@ def cmd_search_key_clear(args: argparse.Namespace) -> None:
 def cmd_search_settings(args: argparse.Namespace) -> None:
     cur = _call(rscore.search_settings_get)
     if not any(v is not None for v in (args.name, args.model, args.effort,
-                                         args.at_once, args.contact)):
+                                         args.at_once, args.contact, args.file_kinds)):
         print(json.dumps(cur["settings"], indent=2, sort_keys=True))
         if cur["error"]:
             die(cur["error"])
         return
     base = (cur["settings"] or search.default_settings())
     sr = base["searcher"]
+    file_kinds = base["file_kinds"]
+    if args.file_kinds is not None:
+        names = [n.strip() for n in args.file_kinds.split(",")] if args.file_kinds else []
+        unknown = [n for n in names if n not in search.FILE_KINDS]
+        if unknown:
+            die(f"--file-kinds: unknown kind {unknown[0]!r}; the kinds are "
+                f"{', '.join(search.FILE_KINDS)}")
+        file_kinds = {k: k in names for k in search.FILE_KINDS}
     req = _build(rscore.SearchSettingsRequest,
                  name=sr["name"] if args.name is None else args.name,
                  agent=sr["agent"],
@@ -1864,7 +1872,8 @@ def cmd_search_settings(args: argparse.Namespace) -> None:
                  at_once=sr["at_once"] if args.at_once is None else args.at_once,
                  contact=base["contact"] if args.contact is None else args.contact,
                  recent=base["recent"], sidebar=base["sidebar"], tiers=sr["tiers"],
-                 vpn=base["vpn"], exits_per_site=base["exits_per_site"])
+                 vpn=base["vpn"], exits_per_site=base["exits_per_site"],
+                 file_kinds=file_kinds)
     out = _call(rscore.search_settings_set, req)
     print(json.dumps(out["settings"], indent=2, sort_keys=True))
 
@@ -3912,6 +3921,9 @@ def build_parser() -> argparse.ArgumentParser:
     sse.add_argument("--effort", help='an effort level, or "" for none')
     sse.add_argument("--at-once", type=int, dest="at_once")
     sse.add_argument("--contact", help='an email address, or "" for the generic one')
+    sse.add_argument("--file-kinds", dest="file_kinds", metavar="KIND[,KIND...]",
+                     help="the kinds of file handed to agents, replacing the saved ones: "
+                          + ", ".join(search.FILE_KINDS) + ' ("" for none)')
     sse.set_defaults(func=cmd_search_settings)
     srch_sub.add_parser("clear", help="remove every ended search nobody collected"
                         ).set_defaults(func=cmd_search_clear)

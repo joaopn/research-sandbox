@@ -2016,11 +2016,12 @@ SEARCH_PI_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
 SEARCH_PI_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
 # The one searcher (its agent, Claude's model and effort, pi's model, held to
 # PI_MODEL_RE, and thinking level, from pi's list), the contact address, the recent list, the sidebar switch,
-# the VPN version's tick and how many exits a VPN search tries on one site,
-# saved whole.
+# the VPN version's tick, how many exits a VPN search tries on one site and the
+# kinds of file handed to agents, saved whole.
 SEARCH_SETTINGS_WEBUI_FIELDS = frozenset({"name", "agent", "model", "effort", "pi_model",
                                           "pi_thinking", "at_once", "contact", "recent",
-                                          "sidebar", "tiers", "vpn", "exits_per_site"})
+                                          "sidebar", "tiers", "vpn", "exits_per_site",
+                                          "file_kinds"})
 # One VPN exit: its name, and its configuration as the provider's file as
 # text, OR its fields typed by hand (an object). Both hold the tunnel's
 # private key (a SECRET: repr=False on the request, never in a result or a
