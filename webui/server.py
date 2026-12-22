@@ -321,6 +321,13 @@ RS_TERMINAL_NO_SIGN_IN = (
 # never from here, so a removed box or exported port stops proxying at once.
 ORIGIN_PORTS: dict[int, dict] = {}
 
+# The ports whose last (project, service) is gone, the one freed longest ago
+# first; kept in ORIGIN_PORTS_FILE under "freed". A browser keeps what a page
+# saved under its address, so a freed port is the last choice for a new tab
+# (_origin_port_for). A file without the key has no history: its free ports
+# count as never used.
+ORIGIN_PORTS_FREED: list[int] = []
+
 # The assignments found OUTSIDE the configured range at THIS start
 # ({"port", "project", "service"}, sorted by port): their tabs get a new
 # address with fresh browser-side state, and Host → Projects names them
@@ -331,11 +338,13 @@ ORIGIN_PORTS_DROPPED: list[dict] = []
 
 
 def _origin_table_load() -> None:
-    """Populate ORIGIN_PORTS from disk (tolerant: a missing/invalid file or a
-    malformed entry → skipped). Entries outside the configured range are kept
-    OUT of the live table but recorded in ORIGIN_PORTS_DROPPED for the
-    Host → Projects notice. Called once at startup; never rewrites the file."""
+    """Populate ORIGIN_PORTS and ORIGIN_PORTS_FREED from disk (tolerant: a
+    missing/invalid file or a malformed entry → skipped). Entries outside the
+    configured range are kept OUT of the live table but recorded in
+    ORIGIN_PORTS_DROPPED for the Host → Projects notice. Called once at
+    startup; never rewrites the file."""
     ORIGIN_PORTS.clear()
+    ORIGIN_PORTS_FREED.clear()
     ORIGIN_PORTS_DROPPED.clear()
     try:
         data = json.loads(ORIGIN_PORTS_FILE.read_text())
@@ -345,18 +354,22 @@ def _origin_table_load() -> None:
         data, ORIGIN_PORT_LO, ORIGIN_PORT_HI)
     ORIGIN_PORTS.update(kept)
     ORIGIN_PORTS_DROPPED[:] = dropped
+    freed = data.get("freed") if isinstance(data, dict) else None
+    if isinstance(freed, list):
+        ORIGIN_PORTS_FREED[:] = [p for p in freed if isinstance(p, int)]
 
 
 def _origin_table_save() -> None:
-    """Persist ORIGIN_PORTS atomically (tmp + replace; named volume, so no
-    single-file-bind-mount inode concern). A write failure logs loudly —
-    allocation still works in memory, but origins would reshuffle on the
-    next restart, which the operator should know about."""
+    """Persist ORIGIN_PORTS and ORIGIN_PORTS_FREED atomically (tmp + replace;
+    named volume, so no single-file-bind-mount inode concern). A write failure
+    logs loudly — allocation still works in memory, but origins would
+    reshuffle on the next restart, which the operator should know about."""
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = ORIGIN_PORTS_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(
-            {str(p): e for p, e in sorted(ORIGIN_PORTS.items())}, indent=2))
+            {**{str(p): e for p, e in sorted(ORIGIN_PORTS.items())},
+             "freed": ORIGIN_PORTS_FREED}, indent=2))
         tmp.replace(ORIGIN_PORTS_FILE)
     except OSError as e:
         log.error(f"origin-port map persist failed: {e} — "
@@ -364,8 +377,9 @@ def _origin_table_save() -> None:
 
 
 def _origin_port_for(project: str, service_id: str) -> int | None:
-    """Return the stable origin port for (project, service_id), allocating the
-    lowest free port on first sight. MUST stay synchronous end-to-end (no
+    """Return the stable origin port for (project, service_id), allocating one
+    on first sight: the lowest port never used before, else the one freed
+    longest ago (ORIGIN_PORTS_FREED). MUST stay synchronous end-to-end (no
     awaits): project_services_handler has await-gather boundaries between its
     admission sections, and a read-modify-write spanning one would
     double-allocate under concurrent loads. None on pool exhaustion (caller
@@ -378,11 +392,16 @@ def _origin_port_for(project: str, service_id: str) -> int | None:
     for port, entry in ORIGIN_PORTS.items():
         if entry["project"] == project and entry["service"] == service_id:
             return port
-    for port in range(ORIGIN_PORT_LO, ORIGIN_PORT_HI + 1):
-        if port not in ORIGIN_PORTS:
-            ORIGIN_PORTS[port] = {"project": project, "service": service_id}
-            _origin_table_save()
-            return port
+    free = [p for p in range(ORIGIN_PORT_LO, ORIGIN_PORT_HI + 1)
+            if p not in ORIGIN_PORTS]
+    if free:
+        port = min(free, key=lambda p: (ORIGIN_PORTS_FREED.index(p)
+                                        if p in ORIGIN_PORTS_FREED else -1))
+        if port in ORIGIN_PORTS_FREED:
+            ORIGIN_PORTS_FREED.remove(port)
+        ORIGIN_PORTS[port] = {"project": project, "service": service_id}
+        _origin_table_save()
+        return port
     log.error(f"origin-port pool {ORIGIN_PORT_LO}-{ORIGIN_PORT_HI} exhausted "
               f"({project}/{service_id} gets no origin)")
     return None
@@ -400,11 +419,13 @@ def _origin_port_lookup(project: str, service_id: str) -> int | None:
 
 def _origin_ports_free(project: str) -> None:
     """Release every port allocated to `project` (called on destroy). A freed
-    port later reassigned inherits the old origin's leftover browser storage —
-    cosmetic (stale layout prefs), never data."""
+    port later reassigned inherits what the old tab saved in the browser under
+    that address (an editor's recent files, an app's own data), which is why
+    _origin_port_for hands freed ports out last."""
     stale = [p for p, e in ORIGIN_PORTS.items() if e["project"] == project]
     for p in stale:
         del ORIGIN_PORTS[p]
+        ORIGIN_PORTS_FREED.append(p)
     if stale:
         _origin_table_save()
     # A destroyed project's moved-address notice is moot.
@@ -423,6 +444,7 @@ def _origin_port_free_one(project: str, service_id: str) -> None:
     for p, e in list(ORIGIN_PORTS.items()):
         if e["project"] == project and e["service"] == service_id:
             del ORIGIN_PORTS[p]
+            ORIGIN_PORTS_FREED.append(p)
             _origin_table_save()
             return
 
@@ -442,6 +464,7 @@ def _origin_table_sweep() -> None:
              and _project_workspace(e["project"]) is None]
     for p in stale:
         del ORIGIN_PORTS[p]
+        ORIGIN_PORTS_FREED.append(p)
     if stale:
         _origin_table_save()
     # A project destroyed while the webui was down is not reported as moved
@@ -4307,8 +4330,9 @@ ACTIVITY_RUN_MAX_CHARS = 80
 # twelve boxes with a hundred folders and ports each come to about 60 KB.
 # 256 KiB keeps four times that, and parsing a hostile file of that size costs
 # the shared loop a few milliseconds per poll, not a stall. The same cap bounds
-# the box list read for the tab strip and the box editor's routing
-# (_read_project_extensions), which runs on the same shared loop.
+# the reads behind the tab strip, the box editor's routing and the sidebar's
+# badges (_read_project_extensions, _read_project_marker, _read_dev_gitea),
+# which run on the same shared loop.
 ACTIVITY_ORCH_MAX_BYTES = 256 * 1024
 # A project holds at most one box per box address (rs_sandbox BOX_IP_LO..HI =
 # 14..25), so a longer box list is not one RS wrote.
@@ -5786,7 +5810,7 @@ def _read_project_extensions(project: str) -> dict[str, dict]:
 def _read_dev_gitea(project: str) -> list[dict]:
     """Return the dev-lane repo rows for ``project`` — ``[{repo, agent_user}]`` —
     read from its `.orchestrator/dev-gitea.json` off the `/projects:ro`
-    bind-mount. Tolerant like _read_project_extensions; no cache.
+    bind-mount. Bounded and tolerant like _read_project_extensions; no cache.
 
     Names ONLY: the file is non-secret by construction (its writer can emit
     nothing but ip/name fields), and this reader takes just the two it needs.
@@ -5794,16 +5818,14 @@ def _read_dev_gitea(project: str) -> list[dict]:
     when the project's own agent doesn't work that repo — NOT ``user``, which is
     the ACTIVE fork and may belong to a BOX (that is the read-steering surface,
     deliberately not what a project's own fork tab opens)."""
-    workspace = _project_workspace(project)
-    if workspace is None:
+    if not PROJECT_NAME_RE.match(project):
         return []
-    f = workspace / ".orchestrator" / "dev-gitea.json"
-    if not f.is_file():
+    how, raw = _read_project_bounded(
+        [project, "workspace", ".orchestrator", "dev-gitea.json"],
+        ACTIVITY_ORCH_MAX_BYTES)
+    if how != "ok":
         return []
-    try:
-        data = json.loads(f.read_text())
-    except (OSError, json.JSONDecodeError):
-        return []
+    data = _parse_bounded_json(raw)
     if not isinstance(data, dict):
         return []
     out: list[dict] = []
@@ -5889,22 +5911,18 @@ def _read_project_marker(project: str) -> dict:
     single read behind _read_project_type / _read_project_substrate and the
     rail's workflow label — same no-cache, no-socket discipline as
     _read_project_extensions. The marker carries {type, substrate, workflow, agent}.
-    ValueError covers invalid UTF-8 and a number past Python's int-string
-    limit, RecursionError a record nested past the parser's limit: any of them
-    escaping would fail /projects/status for EVERY name in the batch (B225),
-    so they read as {} like the host's _read_marker_three_way. The is_file()
-    stat sits inside the try for the same reason: it re-raises a
-    PermissionError (a folder the project made unreadable)."""
-    workspace = _project_workspace(project)
-    if workspace is None:
+    The project's container can write this file, so it is read without
+    following a link and capped (ACTIVITY_ORCH_MAX_BYTES). A link, a non-file,
+    an unreadable, oversized or undecodable file reads as {} and never raises:
+    an error here would fail /projects/status for EVERY name in the batch."""
+    if not PROJECT_NAME_RE.match(project):
         return {}
-    f = workspace / ".orchestrator" / "project.json"
-    try:
-        if not f.is_file():
-            return {}
-        data = json.loads(f.read_text())
-    except (OSError, ValueError, RecursionError):
+    how, raw = _read_project_bounded(
+        [project, "workspace", ".orchestrator", "project.json"],
+        ACTIVITY_ORCH_MAX_BYTES)
+    if how != "ok":
         return {}
+    data = _parse_bounded_json(raw)
     return data if isinstance(data, dict) else {}
 
 
@@ -7033,8 +7051,17 @@ async def index_handler(request: web.Request) -> web.Response:
     )
     return web.FileResponse(
         STATIC_DIR / "index.html",
-        headers={"Content-Security-Policy": csp},
+        headers={"Content-Security-Policy": csp, "Cache-Control": "no-cache"},
     )
+
+
+async def static_no_cache(request: web.Request, response: web.StreamResponse) -> None:
+    """on_response_prepare hook of the root app: the browser asks again for a
+    /static/ file before it uses its copy (304 when unchanged), so an updated
+    web UI shows at the next load. The origin ports' app does not carry it:
+    what a project serves keeps its own headers."""
+    if request.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
 
 
 # --- the installable app and its offline library -----------------------------
@@ -7460,6 +7487,7 @@ def main() -> None:
     app.router.add_get("/broker/op/{op_id}", broker_op_status_handler)
     app.router.add_get("/ws/{project}/{service}", ws_handler)
     app.router.add_static("/static", STATIC_DIR)
+    app.on_response_prepare.append(static_no_cache)
 
     # Second application for the per-editor origin ports: one catch-all
     # route, dispatched by ARRIVAL PORT inside origin_proxy_handler. Must
