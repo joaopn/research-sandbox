@@ -5976,6 +5976,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # would be created with its helpers where the host no longer runs them.
     if not _image_rs_commands(substrate_image):
         raise ValidationError(RS_COMMANDS_OLD_IMAGE)
+    if not is_docker and not _image_inner_fence(substrate_image):
+        raise ValidationError(INNER_FENCE_OLD_IMAGE)
     # A researcher project needs the current memory command in the image:
     # refuse before anything exists (an older sandbox-dind image has an older
     # one, or none).
@@ -6481,6 +6483,10 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         progress.step("stage-images", "staging inner images")
         wait_for_inner_dockerd(container_name)
         _check_inner_cgroup_delegation(container_name, dind_mode)
+        not_lifted = _lift_inner_fence(container_name)
+        if not_lifted:
+            print(f"inner fence not lifted in {container_name}: {not_lifted}", file=sys.stderr)
+            die(INNER_FENCE_NOT_LIFTED)
         is_management = project_type == PROJECT_TYPE_SANDBOX_DIND
         if is_management:
             # Sandbox-dind is the docker `sandbox` flavor + DIND
@@ -7898,12 +7904,28 @@ SANDBOX_BOX_IMAGE = "rs-sandbox-box:latest"
 SANDBOX_BOX_BROWSER_IMAGE = "rs-sandbox-box-browser:latest"
 INNER_NETWORK = "rs-inner"
 # The always-on inner-bridge guard baked into the substrate base (both dind
-# leaves): run by the entrypoints, by mcp-reload, and by the host right after
-# the dev wiring is staged (its gitea exception reads that file).
+# leaves): run by the entrypoints, by the host before it lifts the inner fence
+# (_lift_inner_fence), and by the host right after the dev wiring is staged
+# (its gitea exception reads that file).
 # RS's private folder for its helpers (the layout is described with
 # _rs_commands_state below).
 RS_LIB_DIR = "/usr/local/lib/rs"
 INNER_GUARD_BIN = RS_LIB_DIR + "/rs-inner-guard"
+# The inner fence, beside the guard: a project's boot puts it up before its
+# inner Docker starts, and the host lifts it once the guard is in place.
+INNER_FENCE_BIN = RS_LIB_DIR + "/rs-inner-fence"
+# The image label that says the image carries the fence (a MIRROR of the LABEL
+# line in Dockerfile.substrate-base).
+INNER_FENCE_LABEL = "research.inner-fence"
+# Left by the boot when the fence could not go up (LOCKSTEP: both dind
+# entrypoints). /dev/shm is new at every container start.
+INNER_FENCE_FAILED_MARKER = "/dev/shm/rs-inner-fence-failed"
+INNER_FENCE_OLD_IMAGE = (
+    "the project image predates RS's protection for boxes at start; rebuild "
+    "RS's images with Rebuild all on Host → Software, then try again")
+INNER_FENCE_NOT_LIFTED = (
+    "the project's boxes have no network, because their protections could not "
+    "be put in place; stop the project and start it again")
 WEBUI_IMAGE = "rs-webui:latest"
 WEBUI_CONTAINER = "rs-webui"
 # The listen contract (B156): an image carrying this label binds every listener
@@ -9483,6 +9505,9 @@ def wait_for_inner_dockerd(container: str, timeout: int = INNER_DOCKERD_WAIT_S) 
     deadline = time.time() + timeout
     print("waiting for inner dockerd...")
     while time.time() < deadline:
+        # The boot starts no inner Docker when its fence could not go up.
+        if run_quiet(["docker", "exec", container, "test", "-e", INNER_FENCE_FAILED_MARKER]):
+            die(INNER_FENCE_NOT_LIFTED)
         r = run(["docker", "exec", container, "docker", "info"], capture_output=True)
         if r.returncode == 0:
             return
@@ -10812,7 +10837,9 @@ def build_supervisor_docker_args(
             args += ["--label", f"{APP_PINS_LABEL}={web['pins']}"]
     # The docker substrate has no inner dockerd — no DIND boot, no runtime flag.
     if not is_docker:
-        args += ["-e", "DOCKER_DIND=true"]
+        # The boot puts the inner fence up before the inner daemon starts;
+        # whoever starts the container lifts it (_lift_inner_fence).
+        args += ["-e", "DOCKER_DIND=true", "-e", "RS_INNER_FENCE=1"]
     # A lab project: the entrypoint starts the tracking service when it sees
     # this (the caller reads it from the request at create and from the
     # project's record at a recreate). False ⇒ nothing emitted, the container
@@ -16090,6 +16117,7 @@ _SUPERVISOR_FILE_MAP: list[tuple[str, str, bool]] = [
     ("container/supervisor/mcp_render_config.py",       "/opt/mcp-proxy-tools/mcp_render_config.py",         False),
     ("container/supervisor/mcp-reload.sh",              RS_LIB_DIR + "/mcp-reload",                      True),
     ("container/supervisor/inner-guard.sh",             INNER_GUARD_BIN,                                     True),
+    ("container/supervisor/inner-fence.sh",             INNER_FENCE_BIN,                                     True),
     ("container/supervisor/CLAUDE.md",                  "/opt/claude-templates/CLAUDE.md",                   False),
     ("container/rs-instructions-notice.md",             "/opt/claude-templates/rs-instructions-notice.md",   False),
     ("container/supervisor/setup.sh",                   "/opt/claude-templates/setup.sh",                    True),
@@ -16108,12 +16136,13 @@ _SUPERVISOR_DIR_MAP: list[tuple[str, str]] = [
 ]
 
 # The rs-sandbox-dind leaf has none of the supervisor's agent files and no MCP
-# proxy — its file-only-update surface is rs-sandbox, the inner guard and its
-# own entrypoint. (code-server / byobu live in the shared base,
+# proxy — its file-only-update surface is rs-sandbox, the inner guard, the inner
+# fence and its own entrypoint. (code-server / byobu live in the shared base,
 # so changes there are a base rebuild, not a file-copy.)
 _SANDBOX_DIND_FILE_MAP: list[tuple[str, str, bool]] = [
     ("cli/rs_sandbox.py",              "/usr/local/bin/rs-sandbox", True),
     ("container/supervisor/inner-guard.sh", INNER_GUARD_BIN,        True),
+    ("container/supervisor/inner-fence.sh", INNER_FENCE_BIN,        True),
     ("agent/entrypoint.sandbox-dind.sh", "/entrypoint.sh",            True),
 ]
 
@@ -16413,6 +16442,12 @@ def _recreate_supervisor(
         if state in ("old-image", "unreadable"):
             raise ValidationError(text)
     md = _read_supervisor_metadata(container)
+    md_ptype = md.get("project_type", PROJECT_TYPE_RESEARCH)
+    substrate_image = (SANDBOX_DIND_IMAGE if md_ptype == PROJECT_TYPE_SANDBOX_DIND
+                       else SUPERVISOR_IMAGE)
+    # The image the new container is made from, not the old container's.
+    if not _image_inner_fence(substrate_image):
+        raise ValidationError(INNER_FENCE_OLD_IMAGE)
     # The SSH port its relay publishes, read before anything is touched. The
     # marker is the authority (the port the project owns); the binding the old
     # container or relay was made with is the only record a pre-change
@@ -16458,9 +16493,6 @@ def _recreate_supervisor(
     # recreate/restart. update()'s explicit-change path clears the override after.
     flags = (service_flags if service_flags is not None
              else _apply_service_override(md["service_flags"], workspace_path))
-    md_ptype = md.get("project_type", PROJECT_TYPE_RESEARCH)
-    substrate_image = (SANDBOX_DIND_IMAGE if md_ptype == PROJECT_TYPE_SANDBOX_DIND
-                       else SUPERVISOR_IMAGE)
     # Claude's model in its own settings file on a labelled image (I33 slice 3).
     model_in_settings = _label_is_set("image", substrate_image)
     # A lab project's tracking service, from the project's record (never the
@@ -16523,6 +16555,10 @@ def _recreate_supervisor(
     # unless `force_restage` (i.e. images were rebuilt on the host).
     wait_for_inner_dockerd(container)
     _check_inner_cgroup_delegation(container, md["dind_mode"])
+    not_lifted = _lift_inner_fence(container)
+    if not_lifted:
+        print(f"inner fence not lifted in {container}: {not_lifted}", file=sys.stderr)
+        die(INNER_FENCE_NOT_LIFTED)
     # The proxy is re-run below from the staged image in a research (legacy)
     # project; any other type has none, so a proxy an earlier version left in
     # its inner daemon (which privileged dind keeps across a recreate) goes
@@ -20739,8 +20775,8 @@ RS_COMMANDS_LAYOUT = "1"
 # Helpers RS runs and nobody types; never called by bare name (pinned).
 # rs-track, which a lab project's agents also type, is here for the host's own
 # reads of its record (_track_packages): RS's folder holds a link to it.
-RS_PRIVATE_HELPERS = ("rs-inner-guard", "mcp-reload", "rs-audit-stop",
-                      "rs-web-loop", "rs-web-set", "rs-loopback-fwd",
+RS_PRIVATE_HELPERS = ("rs-inner-guard", "rs-inner-fence", "mcp-reload",
+                      "rs-audit-stop", "rs-web-loop", "rs-web-set", "rs-loopback-fwd",
                       "rs-track")
 RS_COMMANDS_OLD_CONTAINER = (
     "this project is still running from before RS moved its helper commands; "
@@ -20787,6 +20823,18 @@ def _image_rs_commands(image: str) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0 and (r.stdout or "").strip() == RS_COMMANDS_LAYOUT
+
+
+def _image_inner_fence(image: str) -> bool:
+    """Whether the host's image carries the inner fence. A failed read (a
+    missing image included) reads as no: Rebuild all is the remedy."""
+    try:
+        r = run(["docker", "image", "inspect", "-f",
+                 '{{index .Config.Labels "' + INNER_FENCE_LABEL + '"}}', image],
+                capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and (r.stdout or "").strip() == "1"
 
 
 def _project_image_for_labels(labels: dict) -> str:
@@ -20873,6 +20921,23 @@ def _run_rs_helper(container: str, name: str, args: "Sequence[str]" = (), *,
         argv += ["-u", user]
     argv += [container, *wrap, f"{RS_LIB_DIR}/{name}", *args]
     return run(argv, capture_output=True, input=input, timeout=timeout)
+
+
+def _lift_inner_fence(container: str) -> "str | None":
+    """Let a just-started project's inner containers out: apply the inner guard
+    (its boot run finds no uplink when the egress route came later), check it
+    is in place, then lift the fence the boot put up. None on success, else
+    the reason, with the fence still up. Called after inject_route and the
+    inner Docker's wait."""
+    r = _run_rs_helper(container, "rs-inner-guard", on_old="skip")
+    if r is None:
+        return "the container cannot run RS's helpers"
+    if not _inner_guard_in_place(container):
+        return f"the inner guard is not in place: {(r.stderr or r.stdout).strip()}"
+    r = _run_rs_helper(container, "rs-inner-fence", ["lift"], on_old="skip")
+    if r is None:
+        return "the container cannot run RS's helpers"
+    return (r.stderr or r.stdout).strip() or "the lift failed" if r.returncode != 0 else None
 
 
 def _read_rs_helper(container: str, name: str, args: "Sequence[str]" = (), *,
@@ -36054,8 +36119,10 @@ _BUILT_IMAGE = "rs-built:latest"
 # tenth of this such a log would be cut, at ten times it a looping build step
 # could put hundreds of megabytes on the machine before anyone looked.
 IMAGE_BUILD_LOG_MAX_BYTES = 16 * 1024 * 1024
-# The drops the inner guard must carry before a build step may run.
-_GUARD_DROPS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")
+# The drops the inner guard must carry before a build step may run or a
+# project's inner fence is lifted (LOCKSTEP: inner-guard.sh PRIVATE_RANGES).
+_GUARD_DROPS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+                "100.64.0.0/10")
 
 
 def _builder_name(image_name: str) -> str:
@@ -36390,14 +36457,15 @@ def _check_against_source(repo: str, ref: str, sha: str, tags: list,
         f"was built; build again.")
 
 
-def _builder_guard_in_place(container: str) -> bool:
-    """Whether the builder's inner guard is in place: the DOCKER-USER jump and
-    the drop of every private range."""
+def _inner_guard_in_place(container: str) -> bool:
+    """Whether the inner guard of a project or a builder is in place: the
+    DOCKER-USER jump, the drop of every private range and the INPUT jump."""
     def rules(chain: str) -> str:
         r = run(["docker", "exec", "-u", "0", container, "iptables", "-S", chain],
                 capture_output=True)
         return r.stdout if r.returncode == 0 else ""
-    ok = "-A DOCKER-USER -j RS-INNER-GUARD" in rules("DOCKER-USER").splitlines()
+    ok = ("-A DOCKER-USER -j RS-INNER-GUARD" in rules("DOCKER-USER").splitlines()
+          and "-A INPUT -j RS-INNER-GUARD-IN" in rules("INPUT").splitlines())
     guard = rules("RS-INNER-GUARD").splitlines()
     return ok and all(f"-A RS-INNER-GUARD -d {net} -j DROP" in guard
                       for net in _GUARD_DROPS)
@@ -36406,7 +36474,7 @@ def _builder_guard_in_place(container: str) -> bool:
 def _check_builder_guard(container: str) -> None:
     """Refuse to run a build step unless the builder's inner guard is in
     place (its boot applies the guard but only warns when that fails)."""
-    if not _builder_guard_in_place(container):
+    if not _inner_guard_in_place(container):
         _build_die("the builder's inner firewall is not in place, so the build was "
             "not started")
 
@@ -36421,7 +36489,7 @@ def _wait_for_builder(container: str) -> None:
         if not daemon:
             daemon = run(["docker", "exec", container, "docker", "info"],
                          capture_output=True).returncode == 0
-        if daemon and _builder_guard_in_place(container):
+        if daemon and _inner_guard_in_place(container):
             return
         if time.monotonic() >= deadline:
             break

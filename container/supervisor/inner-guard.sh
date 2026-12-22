@@ -14,8 +14,9 @@
 #
 # Two chains, both rebuilt atomically on every run (one iptables-restore
 # transaction, so a live jump never points at an empty chain) and serialised
-# through a tmpfs lock (the entrypoint, mcp-reload and the host's post-wiring
-# exec may run this concurrently):
+# through a tmpfs lock (the entrypoint and the host's own runs, before it lifts
+# the inner fence and after it stages the dev wiring, may run this
+# concurrently; inner-fence.sh takes the same lock):
 #
 #   RS-INNER-GUARD     jumped from DOCKER-USER (FORWARD): a NEW connection
 #                      leaving by the uplink toward a private or tailnet
@@ -45,8 +46,8 @@
 #
 # Exit codes: 0 applied; 2 applied but at least one exception entry was
 # rejected (announced on stderr, the drops are in place regardless); 1 not
-# applied (no default route, no firewall access, no daemon) — the callers
-# print a WARNING and continue.
+# applied (no default route, no firewall access, no daemon) — the boot prints
+# a WARNING and continues; the host then leaves the inner fence up.
 
 set -euo pipefail
 

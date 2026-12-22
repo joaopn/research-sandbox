@@ -137,6 +137,19 @@ for _dns in $(echo "${RS_SANDBOX_DNS:-}" | tr ',' ' '); do
     DNS_FLAGS="$DNS_FLAGS --dns $_dns"
 done
 
+# --- The inner fence: nothing in the inner daemon reaches anything until the
+#     host has put the egress route in and seen the inner guard in place; it
+#     lifts the fence then. Up before dockerd, which restarts kept containers
+#     as it starts. Only in a container made with RS_INNER_FENCE=1 (a project).
+#     A fence that cannot go up leaves dockerd off and a marker for the host
+#     (LOCKSTEP: rscore.INNER_FENCE_FAILED_MARKER). MIRROR block: the same text
+#     in entrypoint.sandbox-dind.sh and entrypoint.supervisor.sh. ---
+if [[ "${RS_INNER_FENCE:-}" == "1" ]] && ! /usr/local/lib/rs/rs-inner-fence up; then
+    echo "ERROR: the inner fence could not be put up; dockerd is not started" >&2
+    touch /dev/shm/rs-inner-fence-failed
+    DOCKER_DIND=false
+fi
+
 # --- Start dockerd (DIND) in the background (hosts the inner boxes) ---
 if [[ "${DOCKER_DIND:-}" == "true" ]] && command -v dockerd >/dev/null 2>&1; then
     echo "Starting dockerd..."
