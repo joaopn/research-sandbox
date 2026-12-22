@@ -206,7 +206,7 @@ style set <name> --description TEXT --file PATH
 style remove <name>                Remove one of your own styles (refused while a project or box is set to it)
 ```
 
-Your styles are kept in `~/.research-sandbox/styles/`, one `<name>.json` per style. A change reaches each project and box at its next start.
+Your styles are kept in `~/.research-sandbox/styles/`, one `<name>.json` per style. A change reaches each project, and its boxes, at the project's next start.
 
 ### `mcp` — the MCP servers of Services → MCP (the one list, behind the shared gateway)
 

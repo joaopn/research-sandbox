@@ -24,6 +24,8 @@ A stop and start brings none of this: Start runs the project's own container aga
 
 **What an Update does.** The project gets a new container. Its `/workspace`, its sign-ins, its folders and, where it has one, its inner Docker are kept; anything installed outside `/workspace` is gone, and running work is interrupted. RS keeps the previous container until the new one has passed its start checks. If a check fails, the Update says which, and the project is left stopped on its previous version: press **Start** to go on with that version. After an Update that finished there is no way back to the previous version. An Update that was cut off, for example because the machine went down, is finished by pressing **Update** again; until then the project cannot be started.
 
+A Workflow switch (Planner, Subagents, Checks) changed on a project that was not updated yet writes RS's current instructions into it, at Start or at once on a running project, while its tools stay on its older version.
+
 A `researcher` or `companion` project needs its image to carry the memory command its instructions describe. On an older image its Update ends with an error that names **Rebuild all**, and its memory is not set up until the rebuild and another Update.
 
 ## Once: the update that makes Start a plain start
