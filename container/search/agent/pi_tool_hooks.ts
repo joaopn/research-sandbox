@@ -18,13 +18,13 @@ import { readFileSync } from "node:fs";
 const OPENS_A_PAGE =
 	/^mcp__(plain|browser|stealth)(_[1-9][0-9]*)?__(fetch_page|browser_navigate|browser_tabs)$/;
 
-// The longest result given whole, in characters: what Claude Code gives its
-// searcher, 25,000 tokens (MAX_MCP_OUTPUT_TOKENS, its default), at the 3
-// characters a token of dense text (tools.py REPLY_MAX_CHARS), which most long
-// results are (page snapshots, JSON records). A longer one stays as pi cut
-// it, its start and its end. At half, a long page's snapshot loses its middle
-// again; at ten times, one result can fill a model's whole context.
-const RESULT_MAX_CHARS = 75_000;
+// The longest result given whole, in characters: the limit the plain tier's
+// search tools state to Claude Code (tools.py REPLY_MAX_CHARS, reasoned there
+// — MIRROR: change the two together), here for every tool server's results. A
+// longer one stays as pi cut it, its start and its end. At half, 50 records
+// with long abstracts lose their middle; at ten times, one result can fill a
+// model's whole context.
+const RESULT_MAX_CHARS = 250_000;
 
 // A result's content with the full text in place of the text pi cut. pi names
 // the file in the result's details (never read from the text, which a page can

@@ -498,11 +498,12 @@ DROPPED_WHY = ("its name is not one the service offers for download (letters, di
 # (one model message: its text, thinking and tool calls — tens of KB, a few
 # hundred at the largest output settings) and Claude Code's final `result`.
 # Tool results ride `user` events, and pi's `tool_execution_end` (the plain
-# tier's up to its REPLY_MAX_CHARS, 40k characters; a browser snapshot of a
-# long page more; past 25,000 tokens Claude Code saves one to a file and pi's
-# stays cut, agent/pi_tool_hooks.ts), of which only an error is needed; pi's
-# last lines repeat the whole run, and nothing is read from them. A line past
-# this cap is skipped as it streams, never held whole.
+# tier's up to its REPLY_MAX_CHARS, 250k characters; a browser snapshot of a
+# long page past 50,000 characters or 25,000 tokens Claude Code saves to a
+# file, and past 250k pi's stays cut, agent/pi_tool_hooks.ts), of which only
+# an error is needed; pi's last lines repeat the whole run, and nothing is
+# read from them. A line past this cap is skipped as it streams, never held
+# whole.
 # At half, a long final answer could be skipped (the count then keeps the sum
 # per message instead of the result's totals); at ten times one search's
 # reader could hold 10 MiB at once.

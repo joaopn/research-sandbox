@@ -93,17 +93,19 @@ HTTP_TIMEOUT_S = 30
 # book chapter a few tens; at half this some theses are refused, at ten
 # times one search could fill the service's disk with a few downloads.
 FETCH_MAX_BYTES = 64 * 1024 * 1024
-# What one reply of this server may carry, in characters. Claude Code caps an
-# MCP tool's result at 25,000 tokens by default (MAX_MCP_OUTPUT_TOKENS, its
-# documented default); a larger one is saved to a file and the model gets
-# only a preview, and the searcher has no tool to read that file. (pi cuts
-# one past 20 KB; RS's extension gives it whole up to Claude Code's cap,
-# pi_tool_hooks.ts RESULT_MAX_CHARS.) Prose runs
-# about 4 characters a token, JSON with DOIs, addresses and non-Latin text
-# nearer 3, so 40,000 characters is 10-13k tokens: half the cap, with room
-# for the denser text. At twice this a reply of dense text reaches the cap;
-# at half it, a batch of records loses most of its abstracts.
-REPLY_MAX_CHARS = 40_000
+# What one reply of this server may carry, in characters. Claude Code gives the
+# model a tool's reply whole up to 50,000 characters, or up to the limit the
+# tool states for itself in tools/list (LONG_REPLY_TOOLS state this one; it
+# accepts at most 500,000); a longer one is saved to a file and the model gets
+# only a preview, and the searcher has no tool to read that file. pi cuts one
+# past 20 KB, and RS's extension gives it whole up to the same value
+# (pi_tool_hooks.ts RESULT_MAX_CHARS — MIRROR: change the two together).
+# The largest search reply is RESULTS_MAX records, 50, each with an abstract of
+# up to ABSTRACT_MAX_CHARS, 3,000, which leaves 2,000 for a record's other
+# fields: twice the most measured (870, in 50 results of each database). At
+# half, 50 records with long abstracts are cut; at ten times it is past what
+# Claude Code accepts, and one reply can fill a model's whole context.
+REPLY_MAX_CHARS = 250_000
 # The opening of a fetched page's text handed back to the model: enough for
 # the title, the authors and the abstract, which is what the searcher judges
 # an item by (an abstract is 1-2k characters, ABSTRACT_MAX_CHARS below). An
@@ -122,8 +124,8 @@ FIND_CONTEXT_CHARS = 300
 # terms asked for each holds (then the earliest), shown in document order. With the context above that is at most
 # about 6,500 characters (under 2,000 tokens), far below the cap. At half, a
 # term that also occurs in the abstract, the introduction and the conclusion
-# crowds out the passage sought; at ten times a reply is most of
-# REPLY_MAX_CHARS and the searcher reads the document again.
+# crowds out the passage sought; at ten times a reply is some 65,000
+# characters and the searcher reads the document again.
 FIND_MAX_PASSAGES = 10
 # find_in_file reads a file of the files folder at most this large: the
 # largest file the plain fetch saves (FETCH_MAX_BYTES). A browser download can
@@ -150,8 +152,8 @@ AUTHORS_SHOWN = 8
 # locations; of the 100 most cited, half had at most 3, nine in ten at most
 # 9, and the most was 24; a few stray records have over 2,000. At half this,
 # a much-cited work loses places, perhaps the one repository that holds the
-# file; at ten times, one stray record takes half of a reply
-# (REPLY_MAX_CHARS).
+# file; at ten times, one stray record is some 20,000 characters, as long as
+# ten ordinary ones.
 LOCATIONS_SHOWN = 10
 # pdftotext on one saved PDF: a few seconds for a long article.
 PDFTOTEXT_TIMEOUT_S = 60
@@ -593,7 +595,7 @@ def _fit_records(out: dict) -> dict:
     """A batch of records cut to one reply (REPLY_MAX_CHARS): the records in
     the order asked, each in full, as many as fit; the ones that do not are
     named in `not_shown`, to ask for again. (A record with its abstract is
-    1-4k characters, so a reply holds 10-30 of them, never 100.)"""
+    1-6k characters: 100 much-cited articles fit, 100 of the longest do not.)"""
     def size(o) -> int:
         return len(json.dumps(o, ensure_ascii=False, indent=1))
     records = out["records"]
@@ -1209,6 +1211,11 @@ _TIERS = {"openalex_search": TIER_API, "openalex_work": TIER_API, "openalex_work
           "web_search": TIER_WEB, "fetch_page": TIER_FETCH, "finish": "report",
           "site_notes": TIER_KB, "suggest_rule": TIER_KB}
 
+# The tools whose reply can pass the 50,000 characters Claude Code keeps whole
+# by default: each states REPLY_MAX_CHARS as its own limit in tools/list.
+LONG_REPLY_TOOLS = ("openalex_search", "openalex_works", "crossref_search", "arxiv_search",
+                    "web_search")
+
 
 def _schema(props: dict, required: list) -> dict:
     return {"type": "object", "properties": props, "required": required}
@@ -1228,7 +1235,9 @@ def handle(msg: dict) -> dict | None:
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": [
-            {"name": n, "description": d, "inputSchema": _schema(p, r)}
+            {"name": n, "description": d, "inputSchema": _schema(p, r),
+             **({"_meta": {"anthropic/maxResultSizeChars": REPLY_MAX_CHARS}}
+                if n in LONG_REPLY_TOOLS else {})}
             for n, (_f, d, p, r) in TOOLS.items()]}}
     if method == "tools/call":
         params = msg.get("params") or {}

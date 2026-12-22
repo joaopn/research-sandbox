@@ -32,10 +32,13 @@ if [ -n "${RS_SEARCH_EFFORT:-}" ]; then
 else
     set --
 fi
-# Its tools are what the review's managed settings leave (service.py
-# REVIEW_MANAGED_SETTINGS); its telemetry is off by the image's environment.
+# Its tools are the three that read files, and no MCP server's; the review's
+# managed settings (service.py REVIEW_MANAGED_SETTINGS) also deny by name what
+# executes, writes or reaches the network. Its telemetry is off by the image's
+# environment.
 exec /opt/claude/local/bin/claude -p "$(cat /work/prompt.md)" \
     --output-format stream-json --verbose \
     --permission-mode bypassPermissions \
     --model "$RS_SEARCH_MODEL" "$@" \
+    --tools "Read,Grep,Glob" --strict-mcp-config \
     < /dev/null
