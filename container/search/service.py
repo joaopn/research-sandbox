@@ -10,7 +10,9 @@ once the inner Docker answers), and does two things:
     is a VPN search): submit a question, check a search, collect its result,
     and a file route (GET <path>/files/<search id>/<file>) under the server's
     registered path, which is where the gateway relays a caller's
-    `/search/files/...` (`/search-vpn/files/...`). The caller is the
+    `/search/files/...` (`/search-vpn/files/...`). It hands over only a
+    file the search's report names as a source's saved file, of a kind the
+    delivered settings allow (FILE_KINDS). The caller is the
     `<project>/<consumer>` the gateway puts in CALLER_HEADER (the gateway
     strips any copy a caller sends). Searches are keyed on the caller's
     PROJECT and on the path they were asked through: another project's
@@ -245,6 +247,18 @@ VPN_SCRIPTS = "/opt/rs-search-vpn"        # Dockerfile.vpn — MIRROR
 # How many exits a VPN search tries on one site, when the host sent none
 # (search.DEFAULT_EXITS_PER_SITE — MIRROR).
 DEFAULT_EXITS_PER_SITE = 2
+# The kinds of file a search may hand over to its asker (the names are
+# search.FILE_KINDS — MIRROR), each as the answers name it. A PDF is known by
+# its first bytes, whatever its name (a page saved as .pdf is not one); the
+# others by their name's ending, and what is left is `other`.
+FILE_KINDS = {"pdf": "PDF files", "html": "HTML pages", "text": "text files",
+              "json": "JSON files", "xml": "XML files", "csv": "CSV files",
+              "other": "files of any other kind"}
+PDF_START = b"%PDF-"
+KIND_ENDINGS = {".html": "html", ".htm": "html", ".txt": "text", ".json": "json",
+                ".xml": "xml", ".csv": "csv"}
+# What is handed over when the host sent no usable choice: PDFs only.
+DEFAULT_FILE_KINDS = {k: k == "pdf" for k in FILE_KINDS}
 # The VPN's SearXNG: the web search of VPN searches, routed through the
 # first exit's gateway (its own `--internal` network holds it and that
 # gateway), joined to each VPN search's SearXNG network, where only that
@@ -606,25 +620,38 @@ PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "rs-search", "version": "1"}
 INSTRUCTIONS = (
     "RS's search service. A search finds: it returns the items relevant to "
-    "your question, ranked, each with one line on why it fits and the file it "
-    "saved (a PDF, a page), and a passage it located with its page when the "
-    "question asks for something inside documents; it does not return the "
-    "items' content. search_submit hands a question to a searcher and "
-    "returns a search id at once, with its place in the queue; the search "
-    "runs elsewhere, so go on with your work, and when you need the answer "
+    "your question, ranked, each with one line on why it fits, and a passage it "
+    "located with its page when the question asks for something inside "
+    "documents; it does not return the items' content. search_submit hands a "
+    "question to a searcher and returns a search id at once, with its place in "
+    "the queue; the search runs elsewhere, so go on with your work, and when you need the answer "
     "wait for it with search_wait (it returns as soon as one of the searches "
     "you list ends) rather than calling search_check in a loop. Every "
     "caller's searches wait in one shared queue, so a burst of submits waits "
     "behind everyone's searches. When a search has ended, "
     "search_collect returns a short overview, the ranked sources, what was "
-    "tried and the files the search saved. To read an item, download its file "
-    "with an HTTP GET of this server's own address followed by "
-    "/files/<search id>/<file name>, with the same Authorization header as for "
-    "this server, BEFORE collecting without keep: collecting ends the search "
-    "and removes its files. A follow-up, such as the works a paper cites, is a "
-    "new search.")
+    "tried and the files the search hands over. Cite the passages in the "
+    "report; a further passage is found by a new search, and so is a "
+    "follow-up, such as the works a paper cites. Download a file only when "
+    "getting it was the point of the search (the PDF of a paper, for example). "
+    "A search hands over only the files its sources name as `saved_as`, of the "
+    "kinds this installation allows, which its answer names; the other pages it "
+    "read are not handed over. To download a listed file, send an HTTP "
+    "GET to this server's own address followed by /files/<search id>/<file "
+    "name>, with the same Authorization header as for this server, BEFORE "
+    "collecting without keep: collecting ends the search and removes its "
+    "files.")
 
 ENDED = ("done", "failed")
+# The start of an answer's `next` when files are listed.
+DOWNLOAD_FIRST = ("download a listed file only if getting that file was the point of the "
+                  "search")
+# The file route's refusal of any name it does not hand over.
+NOT_HANDED_OVER = ("this file is not handed over. A search hands over only a file its report "
+                   "names as a source's saved_as, of the kinds this installation allows "
+                   "({kinds}); the other pages the search read are not handed over. Cite the "
+                   "passages in the report (a source's quote and where); to find a further "
+                   "passage, submit a new search")
 
 
 def log(msg: str) -> None:
@@ -657,9 +684,11 @@ def read_settings() -> dict | None:
     """The settings the host delivered, or None (not delivered, or unusable:
     the host writes only valid ones). `vpn`: whether the VPN version is
     ticked (an older host sends none: off); `exits_per_site`: how many exits
-    a VPN search tries on one site (an older host sends none: the default).
-    The searcher's `agent` (an older host sends none: Claude), with `model`
-    and `effort` Claude's and `pi_model` and `pi_thinking` pi's."""
+    a VPN search tries on one site (an older host sends none: the default);
+    `file_kinds`: which FILE_KINDS a search hands over (an older host sends
+    none: the default). The searcher's `agent` (an older host sends none:
+    Claude), with `model` and `effort` Claude's and `pi_model` and
+    `pi_thinking` pi's."""
     try:
         with open(SETTINGS_PATH, "rb") as f:
             data = json.loads(f.read(DELIVERY_MAX_BYTES + 1))
@@ -688,6 +717,10 @@ def read_settings() -> dict | None:
         n = data.get("exits_per_site")
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             data["exits_per_site"] = DEFAULT_EXITS_PER_SITE  # missing (an older host) or bad
+        k = data.get("file_kinds")
+        if not (isinstance(k, dict) and set(k) == set(FILE_KINDS)
+                and all(isinstance(v, bool) for v in k.values())):
+            data["file_kinds"] = dict(DEFAULT_FILE_KINDS)    # missing (an older host) or bad
         return data
     except (OSError, ValueError, RecursionError, KeyError, TypeError):
         return None
@@ -884,32 +917,82 @@ def read_volume_file(root: str, folder: str, name: str, cap: int) -> bytes | Non
         os.close(rfd)
 
 
-def list_volume_files(root: str) -> list[dict]:
-    """The saved files a caller may download: regular files directly in the
-    volume's files folder whose names follow FILE_NAME_RE."""
-    out = []
-    try:
-        rfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    except OSError:
-        return out
+def kinds_allowed() -> set[str]:
+    """The FILE_KINDS handed over now: read at each answer and download, so a
+    changed setting holds at once, for ended searches too."""
+    settings = read_settings()
+    kinds = settings["file_kinds"] if settings else DEFAULT_FILE_KINDS
+    return {k for k in FILE_KINDS if kinds[k]}
+
+
+def kinds_text(kinds: set[str]) -> str:
+    return ", ".join(FILE_KINDS[k] for k in FILE_KINDS if k in kinds) or "none"
+
+
+def reported_files(outcome: dict | None) -> set[str]:
+    """The files a search's report names as a source's `saved_as` (none
+    before it ended). The agent wrote the report: it can be any JSON."""
+    sources = (outcome or {}).get("sources")
+    return {s["saved_as"] for s in (sources if isinstance(sources, list) else [])
+            if isinstance(s, dict) and isinstance(s.get("saved_as"), str)}
+
+
+def sources_handed_over(sources, names: set[str]):
+    """A report's sources for the caller, without the `saved_as` of a file
+    that is not handed over (`names`: those that are). The report itself is
+    left whole: the operator's pages show it."""
+    if not isinstance(sources, list):
+        return sources
+    return [{k: v for k, v in s.items() if k != "saved_as"}
+            if isinstance(s, dict) and not (isinstance(s.get("saved_as"), str)
+                                            and s["saved_as"] in names) else s
+            for s in sources]
+
+
+def file_kind(fd: int, name: str) -> str:
+    """The FILE_KINDS name of an open file."""
+    if os.pread(fd, len(PDF_START), 0) == PDF_START:
+        return "pdf"
+    return KIND_ENDINGS.get(os.path.splitext(name)[1].lower(), "other")
+
+
+def open_handed_over(root: str, name: str, reported: set[str],
+                     kinds: set[str]) -> tuple[int, os.stat_result]:
+    """The one rule of what a caller gets, for the listing and the download: a
+    file the report names (`reported`), its name as FILE_NAME_RE has it, a
+    regular file directly in the volume's files folder with no other link to
+    it, of a kind in `kinds`. Its open descriptor, which was judged; OSError
+    otherwise."""
+    if name not in reported or not FILE_NAME_RE.match(name):
+        raise OSError(0, "not a file the report names")
+    rfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         dfd = _open_dir(rfd, FILES_DIR)
-    except OSError:
+    finally:
         os.close(rfd)
-        return out
     try:
-        for name in sorted(os.listdir(dfd)):
-            if not FILE_NAME_RE.match(name):
-                continue
-            try:
-                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-            except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
-                out.append({"name": name, "bytes": st.st_size})
+        fd, st = _open_file(dfd, name)
     finally:
         os.close(dfd)
-        os.close(rfd)
+    try:
+        if st.st_nlink != 1 or file_kind(fd, name) not in kinds:
+            raise OSError(0, "not handed over")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, st
+
+
+def list_volume_files(root: str, reported: set[str], kinds: set[str]) -> list[dict]:
+    """The files a caller may download (open_handed_over)."""
+    out = []
+    for name in sorted(reported):
+        try:
+            fd, st = open_handed_over(root, name, reported, kinds)
+        except OSError:
+            continue
+        os.close(fd)
+        out.append({"name": name, "bytes": st.st_size})
     return out
 
 
@@ -2374,12 +2457,21 @@ class Searches:
                 out["doing"] = act
         if rec["state"] in ENDED:
             out["outcome"] = rec["outcome"]["reason"]
-            root = volume_root(SEARCH_PREFIX + sid)
-            out["files"] = [dict(f, path=f"files/{sid}/{f['name']}")
-                            for f in (list_volume_files(root) if root else [])]
-            out["next"] = ("download the files you want, then search_collect "
-                           "(it ends the search and removes its files)")
+            out.update(self._files(sid, rec["outcome"]))
+            out["next"] = ((DOWNLOAD_FIRST + ", then " if out["files"] else "")
+                           + "search_collect (it ends the search and removes its files)")
         return out
+
+    @staticmethod
+    def _files(sid: str, outcome: dict) -> dict:
+        """An ended search's files as its caller's answers list them, and
+        which kinds are handed over now."""
+        root = volume_root(SEARCH_PREFIX + sid)
+        kinds = kinds_allowed()
+        return {"files": [dict(f, path=f"files/{sid}/{f['name']}")
+                          for f in (list_volume_files(root, reported_files(outcome), kinds)
+                                    if root else [])],
+                "kinds_handed_over": kinds_text(kinds)}
 
     def wait(self, project: str, sids, wait_s, vpn: bool) -> dict:
         """Wait until any of the caller's listed searches has ended, or at most
@@ -2429,7 +2521,8 @@ class Searches:
                 "returned_because": ("a search has ended" if any_ended
                                      else f"the wait reached its bound ({bound:g} s)"),
                 "searches": searches,
-                "next": ("collect the ended searches (download their files first)"
+                "next": ((DOWNLOAD_FIRST + ", then " if any(s.get("files") for s in searches)
+                          else "") + "collect the ended searches"
                          if any_ended else
                          "none has ended yet: call search_wait again when you have "
                          "nothing else to do")}
@@ -2439,15 +2532,15 @@ class Searches:
         if rec["state"] not in ENDED:
             return {"search_id": sid, "state": rec["state"],
                     "next": "the search has not ended yet; search_wait returns when it ends"}
-        name = SEARCH_PREFIX + sid
-        root = volume_root(name)
         result = dict(rec["outcome"])
         result.update({"search_id": sid, "state": rec["state"],
                        "question": rec["question"], "searcher": rec["searcher"],
                        "model": rec["model"] + (f" {rec['effort']}" if rec["effort"] else ""),
                        "tokens": rec["stream"].tokens()})
-        result["files"] = [dict(f, path=f"files/{sid}/{f['name']}")
-                           for f in (list_volume_files(root) if root else [])]
+        result.update(self._files(sid, rec["outcome"]))
+        if "sources" in result:
+            result["sources"] = sources_handed_over(result["sources"],
+                                                    {f["name"] for f in result["files"]})
         if keep:
             result["kept"] = ("the search and its files stay until you collect "
                               "it without keep")
@@ -4552,9 +4645,11 @@ TOOLS = [
                      "Ask one clear question with "
                      "what you need back (papers on X since 2020, the dataset behind "
                      "Y, the PDF of Z, the passage of a paper that gives W). The "
-                     "searcher finds the relevant items, each with a reason and its "
-                     "saved file; it does not read them for you. A follow-up, such as "
-                     "a paper's references, is a new search."),
+                     "searcher finds the relevant items, each with a reason; it does "
+                     "not read them for you. When you need a file itself, ask for it: "
+                     "a file is downloaded only when getting it was the point of the "
+                     "search. A follow-up, such as a paper's references or a further "
+                     "passage, is a new search."),
      "inputSchema": {"type": "object",
                      "properties": {"question": {"type": "string"},
                                     "searcher": {"type": "string",
@@ -4564,7 +4659,8 @@ TOOLS = [
     {"name": "search_check",
      "description": ("How a search goes, answered at once: queued (with how many wait "
                      "ahead of it), running (and what it is doing), or ended (done or "
-                     "failed) with the files it saved and their paths. To wait for a "
+                     "failed) with the files it hands over, their paths and the kinds "
+                     "of file this installation hands over. To wait for a "
                      "search to end, use search_wait, not this in a loop."),
      "inputSchema": {"type": "object",
                      "properties": {"search_id": {"type": "string"}},
@@ -4586,15 +4682,17 @@ TOOLS = [
                      "required": ["search_ids"]}},
     {"name": "search_collect",
      "description": ("The result of an ended search: a short overview, the relevant "
-                     "items ranked (each with why it fits as `contributed`, its saved "
-                     "file as `saved_as`, and, when the searcher located one, a "
-                     "passage as `quote` with its page or section as `where`), which "
-                     "ways of searching were tried and what each hit (including the "
-                     "web search engines that did not answer), and its files. It "
-                     "carries no item's content: to read one, download its file "
-                     "first (GET this server's address + /files/<search id>/<name>, "
-                     "same Authorization). Collecting ends the search and removes its "
-                     "files, unless keep is true."),
+                     "items ranked (each with why it fits as `contributed`, its file "
+                     "as `saved_as` when that file is handed over, and, when the "
+                     "searcher located one, a passage as `quote` with its page or "
+                     "section as `where`), which ways of searching were tried and what "
+                     "each hit (including the web search engines that did not answer), "
+                     "the files handed over and the kinds this installation hands "
+                     "over. It carries no item's content: cite the passages, and find a "
+                     "further one with a new search. Only when getting a file was the "
+                     "point of the search, download it first (GET this server's address "
+                     "+ /files/<search id>/<name>, same Authorization). Collecting ends "
+                     "the search and removes its files, unless keep is true."),
      "inputSchema": {"type": "object",
                      "properties": {"search_id": {"type": "string"},
                                     "keep": {"type": "boolean"}},
@@ -4764,31 +4862,27 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(405, b"", extra={"Allow": "POST"})
 
     def _file(self, rest: str, vpn: bool) -> None:
-        """A search's file, under the path the search was asked through."""
+        """A search's file, under the path the search was asked through. For
+        the caller's own search every name that is not handed over gets the
+        same refusal, whether or not such a file exists."""
         caller = parse_caller(self.headers.get(CALLER_HEADER))
         sid, _, fname = urllib.parse.unquote(rest).partition("/")
         missing = {"error": "no such file for this project"}
-        if caller is None or not ID_RE.match(sid) or not FILE_NAME_RE.match(fname):
+        if caller is None or not ID_RE.match(sid):
             return self._json(404, missing)
         try:
-            SEARCHES.get(caller[0], sid, vpn)
+            rec = SEARCHES.get(caller[0], sid, vpn)
         except ToolRefusal:
             return self._json(404, missing)
+        kinds = kinds_allowed()
+        refused = {"error": NOT_HANDED_OVER.format(kinds=kinds_text(kinds))}
         root = volume_root(SEARCH_PREFIX + sid)
         if root is None:
-            return self._json(404, missing)
+            return self._json(403, refused)
         try:
-            rfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                dfd = _open_dir(rfd, FILES_DIR)
-                try:
-                    fd, st = _open_file(dfd, fname)
-                finally:
-                    os.close(dfd)
-            finally:
-                os.close(rfd)
+            fd, st = open_handed_over(root, fname, reported_files(rec["outcome"]), kinds)
         except OSError:
-            return self._json(404, missing)
+            return self._json(403, refused)
         with os.fdopen(fd, "rb") as f:
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")

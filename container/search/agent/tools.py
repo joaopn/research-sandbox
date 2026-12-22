@@ -158,8 +158,8 @@ PDFTOTEXT_TIMEOUT_S = 60
 # A saved file's name (service.py FILE_NAME_RE — MIRROR): letters, digits,
 # dots, dashes and underscores, first a letter or digit.
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
-# A file name find_in_file accepts, as the service offers files for download
-# (service.py FILE_NAME_RE — MIRROR): a plain name, no path.
+# A file name find_in_file accepts (service.py FILE_NAME_RE — MIRROR): a plain
+# name, no path.
 FILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # How a stem of a saved file's name is cut, so a long address still gives a
 # readable, unique name (a random suffix follows).
@@ -885,7 +885,7 @@ def fetch_page(args: dict):
 def _read_saved(name: str) -> bytes:
     """One file of this search's files folder, by its plain name. The browser
     containers write that folder too, so its contents are untrusted: the
-    name must be one the service offers (FILE_NAME_RE), the file is opened
+    name must follow the service's rule (FILE_NAME_RE), the file is opened
     without following a link and without blocking (a FIFO), relative to the
     folder, must be a regular file, and is read up to FIND_MAX_BYTES."""
     if not FILE_NAME_RE.match(name):
@@ -1133,7 +1133,9 @@ TOOLS = {
                    {"query": _Q, "limit": _LIMIT, "categories": _Q,
                     "page": {"type": "integer"}}, ["query"]),
     "fetch_page": (fetch_page, "Fetch one http(s) address. What comes back is saved as a "
-                   "file of this search (`saved_as`, downloadable by the asker); the answer "
+                   "file of this search (`saved_as`; it reaches the asker only when a "
+                   "source of your report names it and the operator allows its kind, PDF "
+                   "by default); the answer "
                    "gives its size (`bytes`), a PDF's page count (`pages`) and only the "
                    "opening of its text (`opening`: an HTML page's first part, a PDF's "
                    "first page), enough for the title and the abstract. For anything "
@@ -1165,7 +1167,10 @@ TOOLS = {
                             "description": "[{n, title, url, doi?, contributed, saved_as?, "
                                            "quote?, where?, exit?}], ranked, the most "
                                            "relevant first — contributed: one line on why "
-                                           "the item fits the question; quote: a passage "
+                                           "the item fits the question; saved_as: the "
+                                           "item's saved file, by its name (the asker "
+                                           "receives only files named here whose kind the "
+                                           "operator allows, PDF by default); quote: a passage "
                                            f"{tool_name('find_in_file')} located, word "
                                            "for word; where: its page or section; exit: "
                                            "in a search through a VPN, the name of the "
