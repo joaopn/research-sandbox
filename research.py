@@ -30,6 +30,7 @@ import argparse
 import base64
 import datetime
 import errno
+import fcntl
 import ipaddress
 import json
 import os
@@ -599,19 +600,29 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
         **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
     )
-    try:
-        res = rscore.create(req, cfg)
-    except rscore.ValidationError as e:
-        # create() re-raises for its PRE-side-effect dev-lane refusals (branch
-        # resolution; a retired dev identity). _build nets from_kwargs only and
-        # main() nets nothing, so without this arm an ordinary refusal reaches
-        # the operator as a traceback — and a harness asserting the refusal text
-        # would happily match it.
-        die(str(e))
-    except rscore.HarnessError as e:
-        # Off-broker there is no durable webui sink, so the diagnostic on the
-        # operator's own terminal is fine (WORKFLOW_TAXONOMY_S4 rule 4).
-        die(f"{e.log_msg}: {e.client_detail}" if e.client_detail else e.log_msg)
+    # The host-wide lock the browser's creates hold too: a create picks its SSH
+    # port well before it takes it, so two at once would pick the same one.
+    rscore.LIFECYCLE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(rscore.LIFECYCLE_LOCK_PATH, "a") as lock_f:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another project operation is running; this create waits until it "
+                  "has finished", flush=True)
+            fcntl.flock(lock_f, fcntl.LOCK_EX)
+        try:
+            res = rscore.create(req, cfg)
+        except rscore.ValidationError as e:
+            # create() re-raises for its PRE-side-effect dev-lane refusals (branch
+            # resolution; a retired dev identity). _build nets from_kwargs only and
+            # main() nets nothing, so without this arm an ordinary refusal reaches
+            # the operator as a traceback — and a harness asserting the refusal text
+            # would happily match it.
+            die(str(e))
+        except rscore.HarnessError as e:
+            # Off-broker there is no durable webui sink, so the diagnostic on the
+            # operator's own terminal is fine (WORKFLOW_TAXONOMY_S4 rule 4).
+            die(f"{e.log_msg}: {e.client_detail}" if e.client_detail else e.log_msg)
     _print_create_report(res, cfg)
     if req.block_own_web and not req.mcp_servers:
         print("note: the agent has no web until it is connected to the search service: "
