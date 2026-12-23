@@ -5311,7 +5311,7 @@ function renderSoftwareScreen(view, result) {
     ])];
     if (apps.length) {
         distHints.push(el("div", { class: "hint" }, [
-            "Every OpenKnowledge project, and every OpenKnowledge box, gets the downloaded OpenKnowledge at its project's next Update: the notes and the agents' sign-ins stay, anything installed outside /workspace is gone.",
+            "Every OpenKnowledge project, and every OpenKnowledge box, gets the downloaded OpenKnowledge at its project's next Update: the notes and the agents' sign-ins stay. Anything installed outside /workspace stays in a project and is gone in a box.",
         ]));
     }
     const refreshAllBtn = el("button", { class: "btn-small" }, ["Refresh all"]);
@@ -19940,8 +19940,8 @@ const PROJECT_UPDATE_BRINGS =
 
 // What a change that needs a new container costs, in each one's confirmation.
 const NEW_CONTAINER_COST =
-    "it gets a new container, which also brings RS's newest software for it, " +
-    "and anything installed outside /workspace is gone";
+    "it gets a new container, which also brings RS's newest software for it; " +
+    "what was installed outside /workspace is kept";
 
 // Re-render Host → Projects when it is the page on screen (gated on the page
 // AND its tab), and only when the table holds none of the operator's typing:
@@ -19962,6 +19962,8 @@ function rerenderProjectsTabIfOpen() {
 // Projects only when that page is open. `kind` is the project's (null when it
 // could not be read): a plain Docker one has no inner Docker to keep.
 function mgmtUpdate(name, kind) {
+    const keep = el("input", { type: "checkbox" });
+    keep.checked = true;
     mgmtConfirmThenTail(boxOpView(), {
         title: `Update project ${name}`,
         tailTitle: `Updating ${name}`,
@@ -19973,8 +19975,17 @@ function mgmtUpdate(name, kind) {
                 `Update "${name}"? ${PROJECT_UPDATE_BRINGS} Its /workspace` +
                 (kind === "docker" ? " and its sign-ins are kept; "
                     : ", its sign-ins and its inner Docker are kept; ") +
-                "anything installed outside /workspace is gone, and running " +
-                "work is interrupted.",
+                "running work is interrupted.",
+            ]),
+            el("p", {}, [
+                el("label", { class: "mgmt-check" },
+                   [keep, "Keep what was installed outside /workspace"]),
+            ]),
+            el("p", {}, [
+                "Kept: tools and packages that you, an agent or the setup script " +
+                "installed. If something cannot be brought over, the Update fails " +
+                "and names it. Untick the box for a clean container, for example " +
+                "when an install is what broke the project.",
             ]),
             el("p", {}, [
                 "The project runs afterwards. If the new container does not pass " +
@@ -19982,8 +19993,10 @@ function mgmtUpdate(name, kind) {
                 "version. A finished Update cannot be undone.",
             ]),
         ],
-        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`,
-            { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
+        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ keep_installs: keep.checked }),
+        }),
         onDone: (ok) => { if (ok) closeProjectConfigBox(name); },
         onClose: rerenderProjectsTabIfOpen,
     });
@@ -26277,8 +26290,8 @@ function mgmtEditorToggle(name, on, isDocker) {
         ? `${word} the code-server editor on "${name}". This recreates the ` +
           "project's container (fresh container); running work in it is interrupted. " +
           "The new container also brings RS's newest software for it. " +
-          "The agents keep their sign-ins and settings; anything installed " +
-          "outside /workspace is gone."
+          "The agents keep their sign-ins and settings, and what was installed " +
+          "outside /workspace is kept."
         : `${word} the code-server editor on "${name}". This deploys it live ` +
           "(no recreate) — it takes effect on the next page load."])];
     mgmtConfirmThenTail(boxOpView(), {

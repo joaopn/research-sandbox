@@ -311,8 +311,9 @@ from the worktree, run from the clone — and fetching `origin` to read its refs
   (Gitea marks it branch-deleted and there is no head left to merge). `rs-wt reopen` and
   `rs-wt list` need the local `agent/<name>` branch, so delete one only when you are finished
   with that name. Packages installed into the container filesystem (`pip install --user`,
-  `npm -g`, apt) vanish at the project's Update (a box's also when the box is re-run); anything
-  under `/workspace` — a venv there, for instance — survives.
+  `npm -g`, apt) vanish in a box when it is re-run and at the project's Update, and in a project
+  at an Update the user runs for a clean container; anything under `/workspace` — a venv there,
+  for instance — survives.
 - **Servers and ports:** don't leave servers running unattended. Bind only the port the
   maintainer names when they ask for a demo, and stop it afterwards.
 - **Reference clones:** if you need another repo just to read it, clone it under your
@@ -509,14 +510,17 @@ full.
 ## What You Have Access To
 
 - This workspace (the cloned repo at `/workspace/<repo>`)
-- **`/workspace` is the only filesystem that survives.** The container's own filesystem — your
-  home, `/opt`, `/usr`, anything a package manager writes — is replaced at the project's
-  Update (a box's also when the box is re-run); a stop and start alone keeps it. Anything you
+- **`/workspace` is the only filesystem that always survives.** The container's own filesystem —
+  your home, `/opt`, `/usr`, anything a package manager writes — is replaced at the project's
+  Update (a box's also when the box is re-run); a stop and start alone keeps it. A box then
+  starts clean. A project's Update brings over what was installed in the home, `/usr/local` and
+  `/opt` and the apt packages, unless the user asks for a clean container; caches and changed
+  system files are gone, and so are `pip` packages when the image's Python changed. Anything you
   need afterwards — a venv, a tool install, a cache, notes — goes under `/workspace`.
-  `pip install --user`, `npm -g` and apt are yours to run, and gone after the next Update or
-  re-run; a venv under `/workspace` is not.
+  `pip install --user`, `npm -g` and apt are yours to run; only a venv under `/workspace` is
+  safe from every Update and re-run.
   Nor is a conda environment: `conda create -n <name>` puts it (and conda's package cache)
-  under `/workspace/.conda/`; conda's base install is root-owned and reset with the container.
+  under `/workspace/.conda/`; conda's base install is root-owned and comes new with the container.
 - Internet access for API calls and package installation (subject to the project's egress policy)
 - Git push/pull to Gitea (`origin` for push, `upstream` for fetch)
 

@@ -75,7 +75,7 @@ import urllib.request
 import zlib
 from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 # rscore lives in cli/; make sibling helper modules importable even when
 # imported directly (e.g. by the broker), not only via research.py.
@@ -3088,6 +3088,10 @@ class UpdateRequest:
     # folder; empty clears): None = unchanged. Changed on its own: it is an
     # Update whose new container mounts them, recorded once that one passed.
     folders: tuple[str, ...] | None = None
+    # Whether the new container of this update takes over what was installed
+    # outside /workspace (_keep_steps). Not a change of its own: on or off, a
+    # request with nothing else in it is an Update.
+    keep_installs: bool = True
 
     def model_changes(self) -> dict[str, dict[str, str]]:
         """The per-type model/effort fields the caller actually SET, as
@@ -3277,6 +3281,7 @@ class UpdateRequest:
             egress=egress,
             folders=(None if kw.get("folders") is None
                      else _folder_list_arg(kw.get("folders"))),
+            keep_installs=_keep_installs_arg(kw.get("keep_installs")),
             **_agent_limit_args(kw),
             **_research_switch_args(kw, None),
             **harness,
@@ -3290,6 +3295,16 @@ def _folder_list_arg(v: Any) -> tuple[str, ...]:
     if not isinstance(v, (list, tuple)) or not all(isinstance(f, str) for f in v):
         raise ValidationError("folders must be a list of folder paths")
     return tuple(v)
+
+
+def _keep_installs_arg(v: Any) -> bool:
+    """Whether an Update keeps what was installed outside /workspace: a bool,
+    on when absent."""
+    if v is None:
+        return True
+    if not isinstance(v, bool):
+        raise ValidationError("keep_installs must be true or false")
+    return v
 
 
 def _status_bar_arg(v: Any, default: "bool | None" = None) -> "bool | None":
@@ -7386,7 +7401,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     runs afterwards). A change that needs the new container (the project's
     folders, an agent removed) is carried by that Update and recorded once the
     new container passed: an Update refused, or put back, records nothing of
-    it. File-only mode docker-cp's edited files into the new container before
+    it. The new container takes over what was installed outside /workspace in
+    the old one, unless the request says not to (`keep_installs`).
+    File-only mode docker-cp's edited files into the new container before
     its first start; --rebuild rebuilds the images first.
     Fail-explicit: a worker/extension enable or disable that dies aborts.
     Defaults are NOT re-folded (create-time only)."""
@@ -7407,6 +7424,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         # An Update cut off before its new container was made: only the
         # previous one is there, and everything below reads the project's.
         _put_back_previous(project)
+    # Taken out of the request, which is compared with an empty one below.
+    keep, req = req.keep_installs, _dc_replace(req, keep_installs=True)
     # RS's status bar (#524): its own change, live, on both substrates.
     if req.status_bar is not None:
         return _update_status_bar(req, cfg, project, container, progress)
@@ -7512,7 +7531,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         return UpdateResult(project=project, rebuilt=False, unchanged=True)
     if docker:
         return _update_docker_substrate(req, cfg, project, container, progress, plan=plan,
-                                        folders=folders)
+                                        folders=folders, keep=keep)
     # The agents' settings, an agent added and model changes on a STOPPED
     # project: saved in the record and applied at its next start
     # (_apply_saved_settings) — nothing is started. A removal needs a new
@@ -7935,6 +7954,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         folders=folders,
         agents=plan.agents_new,
         record=save if plan.removed else None,
+        keep=keep,
     ) or []
 
     # The recreate wrote authoritative service labels, so a live-toggle override for
@@ -17141,6 +17161,358 @@ def _put_back_previous(project: str) -> None:
     run_check(["docker", "rename", previous_container_name_for(project), container])
 
 
+# ---------------------------------------------------------------------------
+# What an Update keeps of the old container besides the sign-ins: what the
+# user, an agent or the setup script installed outside /workspace. `docker diff`
+# of the stopped old container names what was added to its image; the added
+# files go from container to container (`docker cp` piped into the new one's
+# tar, never unpacked on the host), the apt packages are installed again by
+# name.
+# ---------------------------------------------------------------------------
+
+_CONDA_DIR = "/opt/conda"
+# The image's copy of its home (LOCKSTEP: the project images' Dockerfiles).
+_HOME_SKELETON = "/etc/research-skel"
+# dpkg's folder with one <package>.list for each package.
+_DPKG_INFO = "/var/lib/dpkg/info"
+# The files of each agent's download, under the home.
+_KEEP_AGENT_FILES = {
+    "claude": (".local/bin/claude", ".local/share/claude", ".local/state/claude"),
+    "pi": (".local/bin/pi",)}
+# The files of the node download, under the home.
+_KEEP_NODE_FILES = (
+    ".local/bin/node", ".local/bin/npm", ".local/bin/npx", ".local/bin/corepack",
+    ".local/include/node", ".local/lib/node_modules/npm",
+    ".local/lib/node_modules/corepack", ".local/share/doc/node",
+    ".local/share/man/man1/node.1")
+# The most read at once of a file in the old container, whose agent wrote it: a
+# file of one endless line comes in pieces, not whole into memory. The longest
+# line of these files (a package's dependencies) is a few KiB.
+_LINE_READ_MAX = 64 * 1024
+# The start check's text, and what an Update that failed on it adds.
+KEEP_CHECK = "what was installed outside /workspace could not be brought over"
+KEEP_OR_UNTICK = (
+    " To go on without what was installed, update the project with “Keep what was "
+    "installed outside /workspace” unticked.")
+
+
+def _keep_left_out(container: str, agents: "Sequence[str]") -> "re.Pattern[str]":
+    """What matches a path of the project's container that an Update never
+    copies, with everything below it: what RS brings itself (the downloads of
+    the agents it runs there, `agents`; another one is the user's own), its
+    records, the sign-ins (they have their own way, _copy_home_out), caches
+    and logs."""
+    home = [".claude", ".claude.json*", ".local/share/pi-agent", ".ssh", ".gitconfig",
+            ".git-credentials", ".dev-tokens", ".rs-*", ".cache", ".npm",
+            f".local/{AGENT_EXT_SUBDIR}", ".local/bin/code-server",
+            ".local/lib/code-server-*", ".local/share/code-server",
+            # the working-mode installer's commands (container/harness/install.sh)
+            ".local/bin/rs-role", ".local/bin/claude-plan", ".local/bin/claude-work",
+            ".local/bin/pi-plan", ".local/bin/pi-work"]
+    for a in agents:
+        home += _KEEP_AGENT_FILES[a]
+    if _read_service_flags(container).get("node"):
+        home += _KEEP_NODE_FILES
+    web = _project_web(container)
+    for key in APP_PIN_PLACEHOLDER_RE.findall(web["setup"] if web else ""):
+        if key in APP_PINS:         # the web app its setup copies in
+            home += [f".local/lib/node_modules/{APP_PINS[key]['pkg']}",
+                     *(f".local/bin/{p.name}"
+                       for p in (app_dist_dir(key) / ".local" / "bin").glob("*"))]
+    paths = [*(f"{_AGENT_HOME}/{n}" for n in home), RS_LIB_DIR,
+             *(f"/usr/local/bin/{n}" for n in (
+                 "rs-worker", "rs-role-mcp", "rs-sandbox", *RS_DEV_LINKS, *RS_WEB_LINKS,
+                 *MEMORY_LINKS, *TRACK_LINKS)),
+             AGENT_DIST_MOUNT, EDITOR_DIST_MOUNT, READER_DIST_MOUNT, NODE_DIST_MOUNT,
+             *(app_dist_mount(k) for k in APP_PINS),
+             "/opt/claude-templates", "/opt/mcp-proxy-tools", "/opt/containerd",
+             f"{_CONDA_DIR}/pkgs"]
+    # A * stands for the rest of one name.
+    return re.compile("(?:" + "|".join(
+        re.escape(n).replace(r"\*", "[^/]*") for n in paths) + ")(?:/|$)")
+
+
+def _container_changes(container: str) -> "tuple[set[str], set[str]]":
+    """The paths a container added to its image, and the ones of the image it
+    changed."""
+    r = run(["docker", "diff", container], capture_output=True, errors="surrogateescape")
+    if r.returncode != 0:
+        die(f"what was added to it could not be listed: {r.stderr.strip()}")
+    added: "set[str]" = set()
+    changed: "set[str]" = set()
+    # A line that starts no entry belongs to a name with a line break in it.
+    for entry in re.split(r"\n(?=[ACD] /)", r.stdout.removesuffix("\n")):
+        if entry[:1] == "A":
+            added.add(entry[2:])
+        elif entry[:1] == "C":
+            changed.add(entry[2:])
+    return added, changed
+
+
+@contextlib.contextmanager
+def _container_entry(container: str, path: str) -> "Iterator[tuple]":
+    """The archive of one path of a container, running or not, and the path's
+    own entry in it, read as they come; the entry is None when the container
+    has no such path."""
+    cp = subprocess.Popen(["docker", "cp", f"{container}:{path}", "-"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        try:
+            archive = tarfile.open(fileobj=cp.stdout, mode="r|")
+        except tarfile.ReadError:   # an empty stream
+            yield None, None
+        else:
+            yield archive, archive.next()
+    finally:
+        cp.stdout.close()
+        cp.wait()
+
+
+def _container_file(container: str, path: str) -> "Iterator[bytes]":
+    """The lines of a file of a container; none when there is no such file."""
+    with _container_entry(container, path) as (archive, entry):
+        if entry is not None and entry.isfile():
+            data = archive.extractfile(entry)
+            while line := data.readline(_LINE_READ_MAX):
+                yield line
+
+
+def _user_changed(previous: str, container: str, path: str) -> bool:
+    """Whether the user changed a file of the image in the old container: it
+    has a line that neither the image's file nor the new container's has, or
+    lacks one that both have. (The boot adds lines of its own to some, and a
+    newer image may bring another text.) The image itself can be gone by now;
+    its home is in the container a second time, as the skeleton."""
+    new = set(_container_file(container, path))
+    shipped = (set(_container_file(previous, _HOME_SKELETON + path[len(_AGENT_HOME):]))
+               if path.startswith(_AGENT_HOME) else new)
+    known, both, seen = shipped | new, shipped & new, set()
+    for line in _container_file(previous, path):
+        if line not in known:
+            return True
+        seen.add(line)
+    return bool(both - seen)
+
+
+def _python_folder(container: str) -> str:
+    """The folder name of RS's Python in a container ("python3.13"): what its
+    python3 is a link to."""
+    with _container_entry(container, f"{_CONDA_DIR}/bin/python3") as (_archive, entry):
+        name = os.path.basename(entry.linkname) if entry is not None else ""
+    if re.fullmatch(r"python3\.[0-9]+", name):
+        return name
+    die("the version of RS's Python could not be read")
+
+
+def _package_key(name: str) -> str:
+    """The package that an entry of a site-packages or conda-meta folder is the
+    record of, whatever its version, as "<name>.dist-info" or "<name>.json";
+    any other entry is itself."""
+    if name.endswith(".dist-info"):
+        return re.sub(r"[-_.]+", "-", name.split("-")[0]).lower() + ".dist-info"
+    if name.endswith(".json") and name.count("-") >= 2:
+        return name.rsplit("-", 2)[0] + ".json"
+    return name
+
+
+def _package_label(record: str) -> str:
+    """A package's record as the result names it: "requests 2.32.3"."""
+    name = os.path.basename(record)
+    parts = (name[:-len(".dist-info")].split("-") if name.endswith(".dist-info")
+             else name[:-len(".json")].rsplit("-", 2))
+    return " ".join(parts[:2])
+
+
+def _keep_packages(previous: str, container: str, added: "set[str]", reader_on: bool
+                   ) -> "tuple[set[str], list[str]]":
+    """What of `added` stays behind because it belongs to a package of RS's
+    Python that cannot come along, and the sentences for the result: every
+    package when that Python changed its version, else a package that RS brings
+    itself, in its Python or with the Reader (`reader_on`)."""
+    old, new = _python_folder(previous), _python_folder(container)
+    local = f"{_AGENT_HOME}/.local"
+    meta = f"{_CONDA_DIR}/conda-meta"
+    reader = {local + p[len(READER_DIST_MOUNT + "/.local"):] for p in added
+              if reader_on and p.startswith(READER_DIST_MOUNT + "/.local/")}
+    out = reader - {os.path.dirname(p) for p in reader}
+    records: "set[str]" = set()
+    for folder in (f"{_CONDA_DIR}/lib/{old}/site-packages", meta,
+                   f"{local}/lib/{old}/site-packages"):
+        if folder.startswith(local):
+            taken = {os.path.basename(p) for p in reader if os.path.dirname(p) == folder}
+        elif old == new:
+            taken = set(run_check(["docker", "exec", container, "ls", "-A", folder]
+                                  ).stdout.splitlines())
+        else:
+            taken = set()
+        taken = {_package_key(n) for n in taken}
+        records |= {p for p in added - reader if os.path.dirname(p) == folder
+                    and p.endswith(".json" if folder == meta else ".dist-info")
+                    and (old != new or _package_key(os.path.basename(p)) in taken)}
+    for r in records:
+        # What pip installed with it, the commands included.
+        for line in _container_file(previous, f"{r}/RECORD") if r.endswith("-info") else ():
+            name = line.decode("utf-8", "surrogateescape").split(",")[0].strip('"')
+            out.add(os.path.normpath(f"{os.path.dirname(r)}/{name}"))
+    out |= records | {p for p in added if p.startswith(tuple(f"{r}/" for r in records))}
+    if old != new:
+        out |= {p for p in added if p.startswith((f"{local}/lib/{old}/", f"{_CONDA_DIR}/"))
+                and not p.startswith(f"{_CONDA_DIR}/envs/")}
+    if not records:
+        return out, []
+    named = ", ".join(sorted({_package_label(r) for r in records}))
+    return out, [
+        f"RS's Python changed from {old[len('python'):]} to {new[len('python'):]}, so these "
+        f"packages were not brought over; install them again: {named}" if old != new else
+        f"RS brings these packages itself, so its versions replaced the project's: {named}"]
+
+
+def _keep_units(added: "set[str]", dropped: "set[str]") -> "dict[str, list[str]]":
+    """The paths to copy, by the folder each is in: every added path that is not
+    in another one copied, as high up as nothing dropped lies below it."""
+    split: "set[str]" = set()
+    for p in dropped & added:
+        while (p := os.path.dirname(p)) not in split and p != "/":
+            split.add(p)
+    units: "dict[str, list[str]]" = {}
+    for p in sorted(added - dropped - split):
+        parent = os.path.dirname(p)
+        if parent not in added or parent in split:
+            units.setdefault(parent, []).append(p)
+    return units
+
+
+def _copy_kept(previous: str, container: str, units: "dict[str, list[str]]") -> None:
+    """Copy each path of `units` from the stopped old container into the running
+    new one, beside what is there: a file the new container has stays."""
+    for user, folders in (
+            ("research", [f for f in units if f.startswith(_AGENT_HOME)]),
+            ("root", [f for f in units if not f.startswith(_AGENT_HOME)])):
+        if folders:
+            r = run(["docker", "exec", "-u", user, container, "mkdir", "-p", "--", *folders],
+                    capture_output=True)
+            if r.returncode != 0:
+                die(r.stderr.strip())
+    for folder, paths in units.items():
+        with tempfile.TemporaryFile() as said:
+            # -i: the archives of the paths follow each other on one stream.
+            tar = subprocess.Popen(
+                ["docker", "exec", "-i", "-u", "root", container, "tar", "-C", folder,
+                 "-xpif", "-", "--numeric-owner", "--skip-old-files"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=said)
+            failed = ""
+            for p in paths:
+                cp = subprocess.run(["docker", "cp", f"{previous}:{p}", "-"],
+                                    stdout=tar.stdin, stderr=subprocess.PIPE)
+                if cp.returncode != 0:
+                    failed = f"{p}: {cp.stderr.decode('utf-8', 'replace').strip()}"
+                    break
+            tar.stdin.close()
+            if tar.wait() != 0:
+                # The reason, also when the copy ended on a tar that had
+                # stopped. The first line: a full disk gives one per file.
+                said.seek(0)
+                failed = f"{folder}: {said.readline().decode('utf-8', 'replace').strip()}"
+            if failed:
+                die(failed)
+
+
+def _apt_records(lines: "Iterable[bytes]") -> "Iterator[dict[str, str]]":
+    """The records of one of apt's or dpkg's files, each its one-line fields."""
+    record: "dict[str, str]" = {}
+    for raw in lines:
+        line = raw.decode("utf-8", "replace").rstrip("\n")
+        if not line:
+            yield record
+            record = {}
+        elif not line[0].isspace():
+            name, _, value = line.partition(":")
+            record[name] = value.strip()
+    yield record
+
+
+def _keep_apt(previous: str, container: str, added: "set[str]") -> None:
+    """Install by name the apt packages that were added to the old container
+    (`added`: the paths added to it) and that the new one lacks. One that apt
+    marks as pulled in by another comes with that one."""
+    since = {os.path.basename(p)[:-len(".list")].split(":")[0] for p in added
+             if os.path.dirname(p) == _DPKG_INFO and p.endswith(".list")}
+    if not since:
+        return
+
+    def names(lines: "Iterable[bytes]") -> "set[str]":
+        """Another architecture's packages carry it in their name, as for apt."""
+        records = [r for r in _apt_records(lines) if r.get("Status", "").endswith(" installed")]
+        own = {"all", *(r["Architecture"] for r in records if r["Package"] == "dpkg")}
+        return {r["Package"] if r["Architecture"] in own
+                else f"{r['Package']}:{r['Architecture']}" for r in records}
+
+    had = names(_container_file(previous, "/var/lib/dpkg/status"))
+    if not had:
+        die("the list of its apt packages could not be read")
+    pulled_in = {r["Package"] for r in _apt_records(
+        _container_file(previous, "/var/lib/apt/extended_states"))
+        if r.get("Auto-Installed") == "1"}
+    wanted = {n for n in had - names(_container_file(container, "/var/lib/dpkg/status"))
+              if n.split(":")[0] in since - pulled_in}
+    if not wanted:
+        return
+    print(f"installing the project's apt packages again: {' '.join(sorted(wanted))}")
+    apt = ["docker", "exec", "-u", "root", "-e", "DEBIAN_FRONTEND=noninteractive",
+           container, "apt-get"]
+    lists = run([*apt, "update"], capture_output=True)
+    r = run([*apt, "install", "-y", "--", *sorted(wanted)], capture_output=True)
+    if r.returncode != 0:
+        # An unreachable mirror shows in the first command's warnings only.
+        why = ([x for x in r.stderr.splitlines() if x.startswith("E: ")]
+               + [x for x in lists.stderr.splitlines() if x.startswith("W: Failed")][:1])
+        die(f"the apt packages {', '.join(sorted(wanted))}: {' '.join(why) or r.stderr.strip()}")
+
+
+def _keep_steps(project: str, container: str, workspace_path: Path, agents: "Sequence[str]",
+                said: "list[str]", progress=None) -> "list[tuple[str, Callable[[], None]]]":
+    """The start check that brings what was installed outside /workspace from
+    the previous container into the new one. What stays behind although the
+    user put it there is added to `said`, for the Update's result. `agents`:
+    the ones RS runs in the previous container."""
+    def keep() -> None:
+        previous = previous_container_name_for(project)
+        (progress or _NULL_PROGRESS).step(
+            "keep", "bringing over what was installed outside /workspace")
+        print("bringing over what was installed outside /workspace...")
+        left_out = _keep_left_out(previous, agents)
+        every, changed = _container_changes(previous)
+        # Where installs go; RS's conda is in /opt.
+        places = (f"{_AGENT_HOME}/", "/usr/local/", "/opt/")
+        added = {p for p in every if p.startswith(places)}
+        # RS's own Python gets a cache beside its files from anyone who runs it as root.
+        dropped = {p for p in added if left_out.match(p) or
+                   os.path.basename(p) == "__pycache__" and os.path.dirname(p) not in added}
+        dropped |= {p for p in added if os.path.dirname(p) in dropped}
+        flags = _apply_service_override(_read_service_flags(previous), workspace_path)
+        stays, lines = _keep_packages(previous, container, added, flags.get("reader", False))
+        _copy_kept(previous, container, _keep_units(added, dropped | stays))
+        _keep_apt(previous, container, every)
+        said.extend(lines)
+        folders = {os.path.dirname(p) for p in every | changed}
+        files = {p for p in changed - folders
+                 if p.startswith(places) and not left_out.match(p)}
+        conda = {p for p in files if p.startswith(_CONDA_DIR + "/")}
+        own = sorted(p for p in files - conda
+                     if _user_changed(previous, container, p))
+        if own:
+            said.append("these files are RS's new ones, without the changes made in this "
+                        "project: " + ", ".join(
+                            "~" + p[len(_AGENT_HOME):] if p.startswith(_AGENT_HOME) else p
+                            for p in own))
+        # Not compared one by one: a package's own update changes hundreds.
+        if not lines and any(not p.endswith((".pyc", "/conda-meta/history")) for p in conda):
+            said.append(f"RS's own Python ({_CONDA_DIR}) is the new version's: changes to "
+                        "files it came with were not brought over")
+
+    return [(KEEP_CHECK, keep)]
+
+
 def _swap_container(project: str, create_args: "list[str]",
                     start_steps: "list[tuple[str, Callable[[], None]]]", *,
                     not_started: str, post_create_hook=None) -> None:
@@ -17168,11 +17540,14 @@ def _swap_container(project: str, create_args: "list[str]",
     except (Exception, SystemExit) as e:
         if getattr(e, "die_message", "") == INNER_FENCE_NOT_LIFTED:
             check = INNER_FENCE_CHECK
+        not_kept = check == KEEP_CHECK
+        if not_kept:
+            check += f": {getattr(e, 'die_message', '') or e}"
         print(f"error: the new container of {project!r} did not pass its start "
               f"checks: {check}: {e!r}", file=sys.stderr)
         _put_back_previous(project)
         stop_ssh_relay(project)
-        die(not_started.format(check=check))
+        die(not_started.format(check=check) + (KEEP_OR_UNTICK if not_kept else ""))
     # The new version passed: the previous one goes.
     run_check(["docker", "rm", previous])
 
@@ -17189,6 +17564,7 @@ def _recreate_supervisor(
     folders: "Sequence[str] | None" = None,
     agents: "Sequence[str] | None" = None,
     record: "Callable[[], None] | None" = None,
+    keep: bool = True,
 ) -> "list[OldInstructions]":
     """An Update's new container: stop → copy the sign-ins out → set the old
     container aside (rs-previous-<project>) → create the new one from the
@@ -17203,6 +17579,7 @@ def _recreate_supervisor(
     Workspace, inner Docker, network, SSH port, env, mounts, memory/CPU limits
     all survive because they're recovered from the existing container's
     metadata. Creds are copied through /workspace/.creds-stash, never via /tmp.
+    What was installed outside /workspace comes along unless `keep` is False.
 
     The post-create hook runs against the not-yet-started container —
     used by `cmd_project_update` to docker-cp edited files in before the
@@ -17326,11 +17703,16 @@ def _recreate_supervisor(
 
     not_started = (UPDATE_NOT_STARTED if _dind_shape_current(container, project)
                    else UPDATE_NOT_STARTED_OLD_SHAPE)
+    not_kept: "list[str]" = []
     _swap_container(project, create_args,
                     [*_dind_start_steps(project, container, md["dind_mode"], ssh_port,
                                         workspace_path),
+                     *(_keep_steps(project, container, workspace_path,
+                                   _project_running_agents(workspace_path), not_kept, progress)
+                       if keep else []),
                      *_record_steps(workspace_path, folders, record)],
                     not_started=not_started, post_create_hook=post_create_hook)
+    _report_warnings(not_kept, progress)
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
     _remove_mount_points(workspace_path, gone_mounts, container)
@@ -17793,7 +18175,8 @@ def _without_mount(mounts: list[str], dst: str) -> list[str]:
 def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignore[name-defined]
                              project: str, container: str, progress,
                              plan: "_AgentSettingsPlan | None" = None,
-                             folders: "Sequence[str] | None" = None) -> "UpdateResult":  # type: ignore[name-defined]
+                             folders: "Sequence[str] | None" = None,
+                             keep: bool = True) -> "UpdateResult":  # type: ignore[name-defined]
     """`update` for a `docker`-substrate project: a request with nothing in it
     is its Update (a new container from the current image, with the current
     app version, RS's instructions and status bar, and the project's folders:
@@ -17908,7 +18291,7 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
     _recreate_docker_substrate(project, cfg, service_flags=flags,
                                progress=progress, found=found,
                                app_pins=app_pins, web_override=web_override,
-                               folders=folders)
+                               folders=folders, keep=keep)
     _raise_old_instructions(found)
     return UpdateResult(project=project, rebuilt=False,
                         workers_enabled=[], workers_disabled=[])
@@ -17920,7 +18303,8 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
                                progress=None,
                                app_pins: "dict[str, str] | None" = None,
                                web_override: "dict | None" = None,
-                               folders: "Sequence[str] | None" = None) -> None:
+                               folders: "Sequence[str] | None" = None,
+                               keep: bool = True) -> None:
     """A `docker`-substrate (plain runc) project's new container, for its Update
     and its editor switch (`service_flags`; None keeps the container's own).
     Simpler than _recreate_supervisor (no inner dockerd, no image re-staging),
@@ -17933,7 +18317,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     port/password, agent-dist mounts, and extra --mount folders all survive
     (recovered from the container's metadata); the editor-dist mount is
     re-derived from the NEW code-server flag (host-cache sourced, so it just
-    re-applies). `folders` as in _recreate_supervisor. An old instructions file met is appended to `found` (the verb
+    re-applies). `folders` and `keep` as in _recreate_supervisor. An old instructions file met is appended to `found` (the verb
     raises)."""
     container = container_name_for(project)
     # An Update that was cut off: back to its previous container first.
@@ -18067,11 +18451,15 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # MCP servers' config, the agents' settings), and a write landing before
     # the entrypoint's restore would be deleted by it, or would make it move
     # the stash INTO a re-created ~/.claude.
+    not_kept: "list[str]" = []
     _swap_container(project, ["create"] + docker_args[2:],
                     [*_network_start_steps(project, container, ssh_port),
                      ("its home folder was not restored in time", home_restored),
+                     *(_keep_steps(project, container, workspace_path, agents, not_kept,
+                                   progress) if keep else []),
                      *_record_steps(workspace_path, folders)],
                     not_started=not_started)
+    _report_warnings(not_kept, progress)
     _reclaim_mount_root(container, workspace_path)
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
@@ -18100,7 +18488,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # leaves the file (the restored home carries the previous one).
     found += _write_project_instructions(project, container, workspace_path,
                                          progress=progress, has_file=True)
-    # The new container's home holds nothing else of the old one's, so a web-app
+    # RS's own installs never come along from the old container, so a web-app
     # project's setup (its install) is gone — and with history, its Gitea
     # wiring too: re-run both, history first, after node is back. The tab waits
     # through it.

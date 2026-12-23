@@ -1520,6 +1520,9 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # gate as create (rscore.resolve_data_mount_paths), so no request can name a
     # host path (update refuses it with any other setting).
     "folders",
+    # The Update window's tickbox: a plain bool, whether the new container takes
+    # over what was installed outside /workspace in the project's own old one.
+    "keep_installs",
 })
 
 

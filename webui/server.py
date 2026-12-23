@@ -2792,7 +2792,9 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       "egress",
                       # the ⚙ Sharing box's project folders (relative to RS's
                       # data folder)
-                      "folders"):
+                      "folders",
+                      # the Update window's tickbox
+                      "keep_installs"):
                 if req_body.get(k) is not None:
                     args[k] = req_body[k]
     if action == "destroy":

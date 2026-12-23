@@ -29,11 +29,12 @@ project list                       Show all projects
 project status <name>              Detailed state + worker summary
 project stop  <name|--all>         Stop the supervisor without destroying
 project start <name|--all>         Start a stopped supervisor as it was left; brings nothing new from RS
-project update <name> [--rebuild] [--enable IDS] [--disable IDS]
+project update <name> [--rebuild] [--fresh] [--enable IDS] [--disable IDS]
                [--egress open|locked|allowlist]
                [--[no-]block-own-web] [--[no-]block-handmade-subagents]
                                    With no option: bring RS's current images, agents and instructions
-                                   into the project, running or stopped (it runs afterwards)
+                                   into the project, running or stopped (it runs afterwards);
+                                   --fresh leaves what was installed outside /workspace behind
 project update-agent <name>        Deploy the cached agents into a running project + its running boxes (live)
 project destroy <name|--all>       Remove container + workspace + network + creds (multiple names ok)
 ```

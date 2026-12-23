@@ -1226,6 +1226,7 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
         egress=args.egress,
+        keep_installs=not args.fresh,
         **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
         **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
     )
@@ -3531,7 +3532,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Gives the project, running or stopped, a new container from "
                     "the current images; the previous one is kept until the new "
                     "one has passed its start checks. Preserves workspace, "
-                    "inner Docker, creds, network, SSH port, env, mounts, memory/CPU limits. "
+                    "inner Docker, creds, network, SSH port, env, mounts, memory/CPU limits, "
+                    "and what was installed outside /workspace (not with --fresh). "
                     "Without --rebuild, edited supervisor-baked files (cli/, "
                     "container/supervisor/*, container/analysis/CLAUDE.md.template, "
                     "agent/entrypoint.supervisor.sh) are docker-cp'd into the "
@@ -3543,6 +3545,9 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--rebuild", action="store_true",
                    help="rebuild images first (required for Dockerfile / "
                         "mcp-proxy / worker-image changes)")
+    u.add_argument("--fresh", action="store_true",
+                   help="leave what was installed outside /workspace behind: the new "
+                        "container is a clean one (default: it is brought over)")
     u.add_argument("--enable", metavar="IDS", action="append",
                    help=f"comma-separated tokens to enable (the flag may "
                         f"also be repeated). Matched by "

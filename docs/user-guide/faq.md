@@ -71,6 +71,6 @@ Yes — `--dind privileged` falls back to running the supervisor with `--privile
 <details markdown="1">
 <summary><strong>How do I migrate existing projects after editing supervisor code?</strong></summary>
 
-Rebuild the images, then **Update** each project (⚙ → Project, or `python research.py project update <name>`). The project gets a new container from the rebuilt image; its workspace, sign-ins and inner Docker are kept, and anything installed outside `/workspace` is gone. A stop and start keeps the version the project has. See [After updating RS](after-updating.md).
+Rebuild the images, then **Update** each project (⚙ → Project, or `python research.py project update <name>`). The project gets a new container from the rebuilt image; its workspace, sign-ins, inner Docker and what was installed outside `/workspace` are kept; untick **Keep what was installed outside /workspace** (`--fresh`) for a clean container. A stop and start keeps the version the project has. See [After updating RS](after-updating.md).
 
 </details>

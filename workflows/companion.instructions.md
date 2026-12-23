@@ -34,4 +34,4 @@ To fix a staged claim before the PI decides, use `rs-memory amend F-12` with the
 
 ## Software
 
-The image carries Python and the usual command-line tools, and little else. Install what an analysis needs into an environment under `/workspace` (`python -m venv /workspace/envs/<name>` or `conda create -p /workspace/envs/<name>`), never into `/opt/conda` or with `pip install --user`: only `/workspace` survives the project's Update. Note in the journal what you installed and why, so a later session reuses the environment.
+The image carries Python and the usual command-line tools, and little else. Install what an analysis needs into an environment under `/workspace` (`python -m venv /workspace/envs/<name>` or `conda create -p /workspace/envs/<name>`), never into `/opt/conda` or with `pip install --user`: only `/workspace` survives every Update of the project. Note in the journal what you installed and why, so a later session reuses the environment.
