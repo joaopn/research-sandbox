@@ -3,15 +3,17 @@
 
 Serves a project's workspace to a browser, on a phone or beside other tabs. Every
 page is a frame of a top bar, the workspace's tree and the item itself: a folder as
-a table with its README below, markdown rendered via python-markdown, any other
-text file as escaped text, an image fitted to the pane, a document the browser
-shows (PDF, HTML, video) in a pane. A notebook is nbconvert's own page. What
+a table with its README below, markdown rendered via python-markdown (or as its
+source), a notebook rendered via nbconvert, a CSV or TSV file as a table, any other
+text file as escaped text with line numbers and Pygments' colours, an image fitted
+to the pane, a document the browser shows (PDF, HTML, video) in a pane. What
 neither the reader nor the browser shows, and text above the render ceiling
-(markdown and notebooks have no such ceiling), gets a page that says so. Ships in
-the reader dist (`tools/`) and is cp'd into a reader-enabled supervisor at boot, run
-under the container conda python.
+(rendered markdown and notebooks have no such ceiling), gets a page that says so.
+Ships in the reader dist (`tools/`) and is cp'd into a reader-enabled supervisor at
+boot, run under the container conda python.
 
-Addresses: /tree/<path> a folder, /view/<path> a file, /raw/<path> its bytes,
+Addresses: /tree/<path> a folder, /view/<path> a file (/view/<path>?source a
+markdown file's source), /raw/<path> its bytes,
 /download/<path> its bytes as an attachment, /list/<path> one folder's rows for the
 tree.
 
@@ -44,13 +46,18 @@ Design (settled with the PI):
   its own per-project origin port (the webui origin-isolation lane), so embedded
   scripts are contained to that origin and can't reach the webui/vault origin.
 
-nbconvert is imported lazily on first .ipynb render, so the idle footprint is a
-bare stdlib process.
+nbconvert, markdown and Pygments are imported lazily on the first file that needs
+them, so the idle footprint is a bare stdlib process. Pygments is a dependency of
+nbconvert: it is in the reader dist or, as the conda base already carries it, there.
 """
 from __future__ import annotations
 
+import csv
+import functools
 import html
 import http.server
+import io
+import itertools
 import logging
 import mimetypes
 import os
@@ -110,7 +117,7 @@ _PANE_MIME_TYPES = frozenset({
 _NO_VIEW_MIME_PREFIXES = ("video/", "audio/")
 _NO_VIEW_MIME_TYPES = frozenset({"application/postscript"})
 
-# Text render (see _text_body). A file the reader can't render specially is
+# Text render (see _text_view). A file the reader can't render specially is
 # still usually TEXT — source, config, a Dockerfile, a LICENSE — and handing it to
 # the browser raw means a download on a phone rather than a read, because a
 # guessed mimetype for those is either an odd text/* subtype or nothing at all.
@@ -127,13 +134,28 @@ READER_TEXT_SNIFF_BYTES = 4096
 # holds the whole body in memory and caches it, while a research project's
 # mnt/ (the mounted folders) routinely holds multi-GB files. 4 MiB clears any real source file
 # by several times (the largest tracked file in this repo is 585 KB) and is about
-# as much monospace as a phone browser will lay out as one <pre>; ten times higher
+# as much monospace as a phone browser will lay out; ten times higher
 # would start evicting a notebook the operator is still scrolling out of the cache
 # budget above — and the cached entry is the ESCAPED body, which a quote-dense
 # file inflates several-fold, so the budget is spent faster than the ceiling
 # suggests. Nothing becomes unreachable — over the ceiling the page says so and
 # offers Raw and Download.
 READER_TEXT_RENDER_MAX_BYTES = 4 * 1024 * 1024
+
+# How many coloured pieces a text's page may hold; a text with more is shown without
+# colours, and its page says so. Each piece is an element the browser lays out, and
+# their number, not the file's size, is what a page costs: 98,000 (a data file of 1 MB)
+# opened in 3 s on a desktop and 8 on a phone's processor, 194,000 in 6 and 28, 387,000
+# in more than 20 (measured in Chromium). Half would leave a source file of 2 MB bare,
+# which has 67,000; ten times is more than text under the ceiling above can hold.
+READER_COLOUR_MAX_PIECES = 100_000
+
+# How many rows of a CSV or TSV file its page shows; the line above the table says how
+# many there are. A thousand holds a month of hourly values, some thirty screens to
+# scroll through, in a page of a few hundred KB. Half would cut that month short; ten
+# times is a page of megabytes and a hundred thousand cells for a phone to lay out,
+# for rows nobody finds by scrolling. The file's own ceiling is the one above.
+READER_TABLE_MAX_ROWS = 1000
 
 # ---- the deny-list (see _classify) -----------------------------------------
 
@@ -232,33 +254,41 @@ def _resolve(req_path: str) -> tuple[Path, str] | None:
 # ---------------------------------------------------------------------------
 # Rendered-preview cache (thread-safe, mtime-invalidated, byte-budgeted LRU).
 # ---------------------------------------------------------------------------
+class _View(NamedTuple):
+    """A file's rendered content, without the page around it."""
+    body: bytes
+    facts: str            # what the strip says of it after its size and date, as HTML
+    lines: bool = False   # lines of text, which the strip's switch can wrap
+
+
 class _RenderCache:
+    """Keyed by the file's path AND which of its renderings it is (_route_view)."""
+
     def __init__(self, max_bytes: int) -> None:
         self._max = max_bytes
         self._lock = threading.Lock()
-        # key -> (mtime_ns, size, body: bytes, facts: str)
-        self._d: "OrderedDict[str, tuple[int, int, bytes, str]]" = OrderedDict()
+        # key -> (mtime_ns, size, view)
+        self._d: "OrderedDict[tuple[str, bool], tuple[int, int, _View]]" = OrderedDict()
         self._total = 0
 
-    def get(self, key: str, mtime_ns: int, size: int):
+    def get(self, key: tuple[str, bool], mtime_ns: int, size: int) -> _View | None:
         with self._lock:
             hit = self._d.get(key)
             if hit and hit[0] == mtime_ns and hit[1] == size:
                 self._d.move_to_end(key)
-                return hit[2], hit[3]
+                return hit[2]
             return None
 
-    def put(self, key: str, mtime_ns: int, size: int,
-            body: bytes, facts: str) -> None:
+    def put(self, key: tuple[str, bool], mtime_ns: int, size: int, view: _View) -> None:
         with self._lock:
             old = self._d.pop(key, None)
             if old is not None:
-                self._total -= len(old[2])
-            self._d[key] = (mtime_ns, size, body, facts)
-            self._total += len(body)
+                self._total -= len(old[2].body)
+            self._d[key] = (mtime_ns, size, view)
+            self._total += len(view.body)
             while self._total > self._max and len(self._d) > 1:
                 _, ev = self._d.popitem(last=False)
-                self._total -= len(ev[2])
+                self._total -= len(ev[2].body)
 
 
 _CACHE = _RenderCache(READER_CACHE_MAX_BYTES)
@@ -266,8 +296,8 @@ _CACHE = _RenderCache(READER_CACHE_MAX_BYTES)
 
 # ---------------------------------------------------------------------------
 # The look — palettes, the page's styles, its script and its icons. All of it is
-# inline in every page: no page asks the network for anything but this server's
-# own addresses.
+# inline in every page: the Reader itself asks the network for nothing but this
+# server's own addresses. (What a notebook asks for: see _NB_TEMPLATE.)
 # ---------------------------------------------------------------------------
 #
 # Every colour is a token, defined three times: light on bare :root, dark under
@@ -316,6 +346,7 @@ _DARK = """
     --rd-sel: #1d2f4d; --rd-sel-fg: #a9cbff; --rd-shadow: 0 8px 28px rgba(0,0,0,.6);
     --rd-g-dir: #8fb0de; --rd-g-md: #a0a4a8; --rd-g-code: #6ea8fe; --rd-g-nb: #e9985a;
     --rd-g-csv: #5cc48d; --rd-g-img: #b698ee; --rd-g-pdf: #ec8a82;
+    --rd-s-c: #8e969e; --rd-s-s: #8fd0a0; --rd-s-k: #d0a3f0; --rd-s-m: #eab070; --rd-s-f: #8ab8ff; --rd-s-b: #7fd0d8;
 """
 
 _CSS = """
@@ -328,6 +359,7 @@ _CSS = """
   --rd-sel: #e1ebfb; --rd-sel-fg: #0a4aa8; --rd-shadow: 0 8px 28px rgba(0,0,0,.16);
   --rd-g-dir: #5b7fb5; --rd-g-md: #5f6368; --rd-g-code: #0b5ed7; --rd-g-nb: #b9560f;
   --rd-g-csv: #1a7f4b; --rd-g-img: #7a4bc4; --rd-g-pdf: #b3372f;
+  --rd-s-c: #66707a; --rd-s-s: #0a6b3d; --rd-s-k: #8a2fb0; --rd-s-m: #994500; --rd-s-f: #0b5ed7; --rd-s-b: #0a6d78;
 }
 /* The dark palette is for the screen: paper is white, and a browser prints no
    backgrounds unless asked. */
@@ -344,6 +376,9 @@ _CSS = """
 :root { --rd-th: 50px; --rd-sh: 60px; --rd-vh: 100vh; scroll-padding-top: calc(var(--rd-th) + var(--rd-sh)); }
 :root:has(:is(.rd-top, .rd-tree, .rd-split, .rd-fh):focus-within) { scroll-padding-top: 0; }
 @supports (height: 100dvh) { :root { --rd-vh: 100dvh; } }
+/* Framed by another page of this Reader (_HEAD_JS): the content alone. */
+:root[data-framed] { --rd-th: 0px; --rd-sh: 0px; }
+:root[data-framed] :is(.rd-top, .rd-tree, .rd-split, .rd-shade, .rd-fh) { display: none !important; }
 body { margin: 0; color: var(--rd-fg); background: var(--rd-bg);
   font: 15px/1.55 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; }
 button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; padding: 0; }
@@ -424,6 +459,13 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   color: var(--rd-btn-fg); white-space: nowrap; }
 .rd-btn:hover { background: var(--rd-hover); text-decoration: none; }
 .rd-btn svg { width: 14px; height: 14px; color: var(--rd-muted); }
+.rd-btn[aria-pressed=true] { background: var(--rd-sel); border-color: transparent; color: var(--rd-sel-fg); font-weight: 600; }
+.rd-btn[aria-pressed=true] svg { color: inherit; }
+.rd-seg { display: flex; border: 1px solid var(--rd-rule); border-radius: 6px; overflow: hidden; flex: none; }
+.rd-seg a { display: flex; align-items: center; padding: .1rem .6rem; font-size: 12.5px; color: var(--rd-muted); white-space: nowrap; }
+.rd-seg a:hover { text-decoration: none; background: var(--rd-hover); } .rd-seg a + a { border-left: 1px solid var(--rd-rule); }
+.rd-seg a[aria-current] { background: var(--rd-sel); color: var(--rd-sel-fg); font-weight: 600; }
+.rd-seg a:focus-visible { outline-offset: -2px; }
 .rd-pop { position: absolute; z-index: 40; background: var(--rd-bg); border: 1px solid var(--rd-rule);
   border-radius: 10px; box-shadow: var(--rd-shadow); padding: .35rem; }
 .rd-pop > * { display: flex; width: 100%; align-items: center; gap: .6rem; border-radius: 6px;
@@ -461,6 +503,9 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-md p, .rd-md ul, .rd-md ol { margin: 0 0 .9em; } .rd-md ul, .rd-md ol { padding-left: 1.5em; }
 .rd-md li { margin: .25em 0; }
 .rd-md img, .rd-md svg, .rd-md table { max-width: 100%; } .rd-md img { height: auto; }
+/* A figure is drawn for paper: it keeps white behind it in both themes, so that dark
+   lines on a transparent ground can be read. One that stands alone gets an edge. */
+.rd-md img, .rd-md svg { background: #fff; } .rd-md p > img:only-child { border: 1px solid var(--rd-line); border-radius: 4px; }
 .rd-md code { background: var(--rd-soft); padding: .1em .35em; border-radius: 4px; font-size: .88em; }
 .rd-md pre { overflow-x: auto; padding: .75rem .9rem; background: var(--rd-soft); border-radius: 6px;
   font-size: 13.5px; line-height: 1.55; margin: 0 0 1em; }
@@ -471,9 +516,76 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-md th, .rd-md td { border: 1px solid var(--rd-rule); padding: .35rem .7rem; text-align: left; overflow-wrap: normal; }
 .rd-md th { background: var(--rd-soft); }
 
-/* text */
-.rd-text { margin: 0; overflow-x: auto; padding: .75rem .9rem; background: var(--rd-soft);
-  border-radius: 6px; font-size: 13.5px; line-height: 1.55; }
+/* Code, coloured on the server. The class names are Pygments' own short ones, of which
+   the Reader's text view uses six and nbconvert all: the first letter tells the group. */
+:is(.rd-hl, .highlight) [class^=c] { color: var(--rd-s-c); font-style: italic; }
+:is(.rd-hl, .highlight) [class^=s] { color: var(--rd-s-s); }
+:is(.rd-hl, .highlight) :is([class^=k], .ow, .cp, .gh, .gu) { color: var(--rd-s-k); font-style: normal; }
+:is(.rd-hl, .highlight) [class^=m] { color: var(--rd-s-m); }
+:is(.rd-hl, .highlight) :is(.nf, .fm, .nc, .nd, .nt, .na) { color: var(--rd-s-f); }
+:is(.rd-hl, .highlight) :is(.nb, .bp, .ne, .nv, .kt) { color: var(--rd-s-b); }
+
+/* text, one block per line. The numbers are counted by the browser: they cost the page
+   nothing and are not copied with the text. */
+.rd-code { overflow-x: auto; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --rd-no: calc(var(--rd-digits) * 1ch + 2rem); }
+.rd-lines { width: max-content; min-width: 100%; padding: .6rem 0 3rem; tab-size: 4; counter-reset: line; overflow-anchor: none; }
+.rd-lines > div { white-space: pre; padding: 0 1.5rem 0 var(--rd-no); }
+.rd-lines > div::before { counter-increment: line; content: counter(line); position: sticky; left: 0;   /* off where it has no use: it costs a long file time */
+  display: inline-block; box-sizing: border-box; width: var(--rd-no); margin-left: calc(-1 * var(--rd-no)); padding-right: 1rem;
+  text-align: right; color: var(--rd-muted); background: var(--rd-bg); }
+:root[data-wrap] .rd-lines { width: auto; } :root[data-wrap] .rd-lines > div::before { position: static; }
+:root[data-wrap] .rd-lines > div { white-space: pre-wrap; overflow-wrap: anywhere; }
+:root[data-wrap] .rd-wrap-on, :root:not([data-wrap]) .rd-wrap-off { display: none; }
+
+/* A table (CSV). It scrolls sideways in its own box, and in such a box a head cannot be
+   held against the page: .rd-csvh, outside the box, holds a copy of it (rdTable). */
+.rd-csvw { overflow-x: auto; }
+.rd-csvh { position: sticky; top: calc(var(--rd-th) + var(--rd-sh)); z-index: 2; overflow: hidden; }
+.rd-csvh table { table-layout: fixed; }
+.rd-csv { width: max-content; border-collapse: separate; border-spacing: 0; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.rd-csv th, .rd-csv td { padding: .32rem .95rem; border: solid var(--rd-line); border-width: 0 1px 1px 0; }
+.rd-csv th { background: var(--rd-soft); text-align: left; font-weight: 600; border-bottom-color: var(--rd-rule); white-space: pre; }
+/* A line break in a cell is drawn, and a paragraph in one wraps at a readable width. */
+.rd-csv td { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 40rem; vertical-align: baseline; }
+.rd-csv .rd-num { text-align: right; }
+.rd-csv .rd-rn { position: sticky; left: 0; background: var(--rd-pane); color: var(--rd-muted); text-align: right;
+  font-size: 12px; min-width: 3.2rem; }
+.rd-csv th.rd-rn { background: var(--rd-soft); }
+
+/* notebook: nbconvert's markup in the Reader's look. The containment keeps an output
+   that places itself over the window (position: fixed) inside the notebook. */
+.rd-nb { max-width: 56rem; contain: layout paint; }
+.rd-nb .cell { margin: 0 0 1.15rem; } .rd-nb .text_cell > .prompt { display: none; }
+.rd-nb .rd-md > :last-child { margin-bottom: 0; } .rd-nb .rd-md h2 { margin-top: 1.1em; }
+.rd-nb .anchor-link { visibility: hidden; padding-left: .35em; } .rd-nb :is(h1, h2, h3, h4, h5, h6):hover > .anchor-link { visibility: visible; }
+.rd-nb .input_prompt { font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  color: var(--rd-muted); white-space: nowrap; }
+.rd-nb .input_area { border: 1px solid var(--rd-line); border-left: 3px solid var(--rd-link); border-radius: 5px; background: var(--rd-soft); }
+.rd-nb .input_area pre { margin: 0; padding: .65rem .85rem; overflow-x: auto; font-size: 13px; line-height: 1.55; }
+.rd-nb .output_area { padding: .6rem 0 0; }
+.rd-nb .output_subarea { overflow-x: auto; }
+.rd-nb .output_text pre { margin: 0; font-size: 13px; line-height: 1.5; }
+.rd-nb .output_subarea > img { display: block; max-width: min(100%, 44rem); height: auto; background: #fff;
+  border: 1px solid var(--rd-line); border-radius: 4px; }
+.rd-nb .output_html:not(.rd-own) table { border-collapse: collapse; border: 0; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.rd-nb .output_html:not(.rd-own) :is(th, td) { padding: .28rem .9rem; border: 0; border-bottom: 1px solid var(--rd-line);
+  text-align: right; white-space: nowrap; }
+.rd-nb .output_html:not(.rd-own) thead th { border-bottom-color: var(--rd-rule); }
+.rd-nb .output_html:not(.rd-own) :is(th, td):first-child { text-align: left; font-weight: 600; }
+/* An output that brings its own look or program was made for a white page: it gets one,
+   in both themes, with the colours of Jupyter's light theme for those that ask for them. */
+.rd-nb :is(.output_widget_view, .mermaid, :is(.rd-own, .output_javascript):has(> :not(script, style, link, title))) { background: #fff; color: #1a1a1a;
+  color-scheme: light; padding: .5rem; border-radius: 4px;
+  --jp-content-font-color0: #000; --jp-content-font-color1: #1a1a1a; --jp-content-font-color2: #5f6368;
+  --jp-content-font-color3: #8a8f94; --jp-layout-color0: #fff; --jp-layout-color1: #fff; --jp-layout-color2: #eee;
+  --jp-border-color1: #ccc; --jp-border-color2: #ddd; }
+:where(.rd-own, .output_widget_view, .output_javascript) button { background: revert; border: revert; padding: revert; }
+@ANSI@
+.ansi-bold { font-weight: 700; } .ansi-underline { text-decoration: underline; }
+.ansi-default-inverse-fg { color: var(--rd-bg); } .ansi-default-inverse-bg { background: var(--rd-fg); }
+.rd-nb .output_stderr { border-left: 3px solid var(--rd-g-nb); padding-left: .7rem; }
+.rd-nb .output_error { border-left: 3px solid var(--rd-g-pdf); padding-left: .7rem; }
 
 /* An image keeps white behind it in both themes: a figure with a transparent
    ground is drawn for paper. A drawing (.rd-vec) fills the pane, a picture is
@@ -526,6 +638,9 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
     background: var(--rd-pane); border-radius: 9px 9px 0 0; }
   .rd-readme .rd-md { padding: 1.5rem 1.6rem 1rem; max-width: 49rem; }
   .rd-imgv { padding: 1.5rem; } .rd-panev { padding: 1.25rem; }
+  .rd-doc > .rd-nb { margin-inline: auto; }
+  .rd-nb .input { display: grid; grid-template-columns: 3.6rem minmax(0, 1fr); }
+  .rd-nb .input_prompt { justify-self: end; padding: .7rem .6rem 0 0; } .rd-nb :is(.output_wrapper, .text_cell) { margin-left: 3.6rem; }
 }
 /* Two panes with little room: the buttons keep their icons and drop their words, so
    that a file's name keeps its line. The width is the approved design's. */
@@ -573,14 +688,32 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-readme { padding: 0 1rem; margin-top: 1.6rem; }
   .rd-readme > header { padding-bottom: .9rem; color: var(--rd-muted); }
   .rd-imgv { padding: .6rem; } .rd-panev { padding: .7rem; }
+  .rd-seg a { height: 32px; padding: 0 .7rem; font-size: 13px; }
+  .rd-code { font-size: 12.5px; --rd-no: calc(var(--rd-digits) * 1ch + 1.1rem); }
+  .rd-lines > div { padding-right: .7rem; } .rd-lines > div::before { padding-right: .6rem; }
+  .rd-csv { font-size: 13px; } .rd-csv th, .rd-csv td { padding: .4rem .7rem; } .rd-csv .rd-rn { min-width: 2.6rem; }
+  .rd-nb .input_prompt { margin: 0 0 .2rem; } .rd-nb .input_area pre { font-size: 12.5px; }
+  .rd-nb .output_html:not(.rd-own) :is(th, td) { padding: .3rem .65rem; }
 }
 
-/* ---- paper: the item alone, under its name ---- */
+/* ---- paper: the item alone, under its name. Paper does not scroll sideways, so long
+   lines wrap; a note stays, because it says what of the file is not there. ---- */
 @media print {
-  .rd-top, .rd-tree, .rd-split, .rd-shade, .rd-acts, .rd-note, .rd-toast { display: none !important; }
+  .rd-top, .rd-tree, .rd-split, .rd-shade, .rd-acts, .rd-note:has(+ .rd-panev), .rd-toast, .rd-csvh { display: none !important; }
   .rd-fh { position: static; } .rd-fh h1 { display: flex; }
+  .rd-code, .rd-csvw, .rd-nb .output_subarea { overflow: visible; }
+  .rd-lines, .rd-csv { width: auto; } .rd-lines > div, .rd-nb pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .rd-nb { contain: none; }
 }
 """.replace("@DARK@", _DARK).replace("@PHONE@", str(_PHONE_MAX_PX))
+
+# A terminal's eight colours, as nbconvert names them in a traceback or a program's
+# coloured output, in the Reader's tones so that each can be read in both themes.
+_CSS = _CSS.replace("@ANSI@", "\n".join(
+    f".ansi-{name}-fg, .ansi-{name}-intense-fg {{ color: var(--rd-{tone}); }} .ansi-{name}-bg, "
+    f".ansi-{name}-intense-bg {{ background: color-mix(in srgb, var(--rd-{tone}) 25%, transparent); }}"
+    for name, tone in (("black", "fg"), ("red", "g-pdf"), ("green", "g-csv"), ("yellow", "s-m"), ("blue", "link"),
+                       ("magenta", "s-k"), ("cyan", "s-b"), ("white", "muted"))))
 
 # The page's script. Kept OUT of the f-string in _frame: a literal brace inside
 # that literal is a replacement field.
@@ -602,8 +735,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 # origin can still make even a READ throw — in which case a control works for this
 # page and the next page starts from the defaults.
 #
-# What is kept, and where: the theme, the tree's width and whether it is hidden are
-# preferences (localStorage). WHICH FOLDERS ARE OPEN and how far the tree is
+# What is kept, and where: the theme, the tree's width, whether it is hidden and
+# whether long lines wrap are preferences (localStorage). WHICH FOLDERS ARE OPEN and how far the tree is
 # scrolled belong to this visit (sessionStorage): every folder walked through stays
 # open, and each open one is a request at each page load, so a list kept for good
 # would grow for as long as the project lives.
@@ -617,17 +750,18 @@ _HEAD_JS = """
   function read(area, key) { try { return window[area].getItem(key); } catch (e) { return null; } }
   function write(area, key, value) { try { window[area].setItem(key, value); } catch (e) { /* this page only */ } }
 
-  /* A page that only wraps a file's bytes, opened in a frame by another page of
-     this Reader (a markdown file with an <iframe> or <object> of a figure): the
-     author meant the file, so show it. The web interface frames the Reader from
-     another address, where reading the parent's address throws: stay. */
-  if (root.hasAttribute('data-bytes') && window.parent !== window) {
-    try {
-      if (window.parent.location.host === window.location.host) {
-        window.location.replace(window.location.pathname.replace(/^\\/(view|tree)\\//, '/raw/'));
-      }
-    } catch (e) { /* framed from another address */ }
+  /* A page opened in a frame by another page of this Reader (a markdown file with an
+     <iframe> or <object>): the author meant the file, so show it alone. A page that
+     only wraps a file's bytes gives way to them, any other hides what stands around
+     its content (data-framed, in the styles). The web interface frames the Reader from
+     another address, where reading the parent's address throws: the page stays whole. */
+  var framed = false;
+  try { framed = window.parent !== window && window.parent.location.host === window.location.host; }
+  catch (e) { /* framed from another address */ }
+  if (framed && root.hasAttribute('data-bytes')) {
+    window.location.replace(window.location.pathname.replace(/^\\/(view|tree)\\//, '/raw/'));
   }
+  root.toggleAttribute('data-framed', framed);
 
   var theme = read('localStorage', '@THEME@');
   if (theme === 'dark' || theme === 'light') root.setAttribute('data-theme', theme);
@@ -643,6 +777,15 @@ _HEAD_JS = """
     one('#rd-split').setAttribute('aria-valuenow', w);
     write('localStorage', 'rs-reader-tree-width', w);
   }
+
+  /* ---- long lines: wrapped on a phone and not on a wide page, until the reader chooses ---- */
+  var wrap = read('localStorage', 'rs-reader-wrap');
+  window.rdWrap = function () {
+    root.toggleAttribute('data-wrap', wrap === 'on' || (wrap !== 'off' && phone.matches));
+    var b = one('.rd-btn[data-wraps]');
+    if (b) b.setAttribute('aria-pressed', root.hasAttribute('data-wrap'));
+  };
+  window.rdWrap();
 
   /* ---- the tree ---- */
   var open = new Set(), filled = false;
@@ -692,7 +835,7 @@ _HEAD_JS = """
       Promise.all(next.map(function (tw) { return show(tw, true); })).then(level);
     })();
   }
-  function treeShown() { return !phone.matches && root.getAttribute('data-tree') !== 'hidden'; }
+  function treeShown() { return !framed && !phone.matches && root.getAttribute('data-tree') !== 'hidden'; }
   /* Called by the page right after the tree's markup, before the rest arrives. */
   window.rdTree = function () {
     try { open = new Set(JSON.parse(read('sessionStorage', 'rs-reader-open')) || []); } catch (e) { /* junk */ }
@@ -706,7 +849,7 @@ _HEAD_JS = """
   window.addEventListener('pagehide', function () {
     if (filled) write('sessionStorage', 'rs-reader-tree-scroll', one('#rd-tlist').scrollTop);
   });
-  phone.addEventListener('change', function () { drawer(false); if (treeShown()) fill(); });
+  phone.addEventListener('change', function () { drawer(false); window.rdWrap(); if (treeShown()) fill(); });
   function drawer(on) { root.classList.toggle('rd-drawer', on); }
 
   /* ---- the folder table ---- */
@@ -734,6 +877,25 @@ _HEAD_JS = """
     var view = img.parentNode;
     view.hidden = true;
     view.nextElementSibling.hidden = false;
+  };
+  /* A table's head, copied to where the page can hold it in place, as wide as the head
+     it covers and moved sideways with the table. */
+  window.rdTable = function () {
+    var held = one('.rd-csvh'), box = one('.rd-csvw'), table = one('table', box), copy = table.cloneNode(false);
+    copy.appendChild(table.tHead.cloneNode(true));
+    held.appendChild(copy);
+    function fit() {
+      root.style.setProperty('--rd-sh', one('.rd-fh').offsetHeight + 'px');
+      copy.style.width = table.getBoundingClientRect().width + 'px';
+      Array.from(table.tHead.rows[0].cells).map(function (c) { return c.getBoundingClientRect().width; })
+        .forEach(function (w, i) { copy.rows[0].cells[i].style.width = w + 'px'; });
+      held.style.marginBottom = -table.tHead.getBoundingClientRect().height + 'px';
+      held.scrollLeft = box.scrollLeft;
+    }
+    box.addEventListener('scroll', function () { held.scrollLeft = box.scrollLeft; });
+    var watch = new ResizeObserver(fit);
+    [box, table, one('.rd-fh')].forEach(function (e) { watch.observe(e); });
+    fit();
   };
   var timer;
   function toast(text, stay) {
@@ -786,6 +948,14 @@ _HEAD_JS = """
       if (b && b.dataset.p) toggle(b);
     } else if ((b = by('.rd-ft th button'))) {
       sort(b);
+    } else if (by('[data-wraps]')) {
+      wrap = root.hasAttribute('data-wrap') ? 'off' : 'on';
+      write('localStorage', 'rs-reader-wrap', wrap);
+      /* keeps the line below the bars where it is */
+      var edge = one('.rd-fh').getBoundingClientRect(), under = document.elementFromPoint(edge.right - 1, edge.bottom + 1);
+      var line = under && under.closest('.rd-lines > div'), top = line && line.getBoundingClientRect().top;
+      window.rdWrap();
+      if (line) window.scrollBy(0, line.getBoundingClientRect().top - top);
     } else if ((b = by('[data-copy]'))) {
       copy(b.dataset.copy);
     } else if ((b = by('.rd-ft tbody tr')) && !by('a')) {
@@ -866,6 +1036,7 @@ _ICONS = {
     "down": '<path d="M8 2v8M4.7 7 8 10.3 11.3 7M2.5 13.5h11"/>',
     "copy": '<rect x="5.5" y="5.5" width="8.2" height="8.7" rx="1.2"/>'
             '<path d="M10.5 5.5V2.8a1 1 0 0 0-1-1H3.3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2.2"/>',
+    "wrap": '<path d="M2 3.5h12M2 8h9.7a2.3 2.3 0 0 1 0 4.6H8.5M10.2 10.9l-1.8 1.7 1.8 1.7M2 12.5h3.5"/>',
     "fold": '<path d="m4.5 6.5 3.5-3.5 3.5 3.5M4.5 13 8 9.5l3.5 3.5"/>',
 }
 
@@ -967,8 +1138,7 @@ _NAME_ROOT = "workspace"     # what the Reader calls the workspace folder itself
 def _frame(title: str, rel: str | None, main: str, base: str | None = None,
            wraps_bytes: bool = False) -> bytes:
     """Every document this server draws itself: the top bar, the tree and `main`
-    beside it. (A notebook is nbconvert's own document and does not pass through
-    here, so it carries neither the frame nor the palette.)
+    beside it.
 
     Built fresh for every request, never cached: the tree and the folder table
     show what is on disk now. `rel` is the item the page shows, None on an error
@@ -1023,9 +1193,11 @@ def _empty(icon: str, head: str, text: str) -> str:
     return f'<div class="rd-empty">{_icon(icon)}<h2>{html.escape(head)}</h2><p>{html.escape(text)}</p></div>'
 
 
-def _file_main(rel: str, st: os.stat_result, view: str, facts: str = "", short_facts: str = "") -> str:
+def _file_main(rel: str, st: os.stat_result, view: str, facts: str = "", short_facts: str = "",
+               switch: str = "", lines: bool = False) -> str:
     """A file's page below the top bar: the strip (name, size, date, `facts`, the
-    three actions) and `view`. `facts` is already HTML."""
+    three actions) and `view`. `facts` is already HTML. `switch` is markup that
+    stands before the actions, `lines` adds the switch that wraps long lines."""
     name = rel.rpartition("/")[2]
     url = urllib.parse.quote(rel)
     path = html.escape(f"{WORKSPACE}/{rel}")
@@ -1035,14 +1207,32 @@ def _file_main(rel: str, st: os.stat_result, view: str, facts: str = "", short_f
     wide = "".join(f'<{tag} class="rd-btn rd-wide" title="{t}">{_icon(i)}<span>{t}</span></{tag.split()[0]}>'
                    for tag, i, t in acts)
     menu = "".join(f'<{tag}>{_icon(i)}{t}</{tag.split()[0]}>' for tag, i, t in acts)
+    state = ""
+    if lines:
+        # Whether lines wrap is the browser's to say: rdWrap, run as soon as the
+        # button is there, sets its state; the menu's two wordings are the styles'.
+        wide = (f'<button type="button" class="rd-btn rd-wide" data-wraps title="Wrap lines">{_icon("wrap")}'
+                '<span>Wrap lines</span></button>') + wide
+        menu = (f'<button type="button" data-wraps>{_icon("wrap")}<span class="rd-wrap-on">Wrap lines</span>'
+                '<span class="rd-wrap-off">Do not wrap lines</span></button>') + menu
+        state = "<script>rdWrap()</script>"
     return (
         f'<div class="rd-fh"><div class="rd-who"><h1>{_icon(_kind(name)[0])}{html.escape(name)}</h1>'
         f'<span class="rd-meta rd-wide">{_size(st.st_size)} · {_when(st.st_mtime)}{facts}</span>'
         f'<span class="rd-meta rd-phone">{_size(st.st_size)} · {_when(st.st_mtime, short=True)}{short_facts}</span>'
-        f'</div><div class="rd-acts">{wide}'
+        f'</div><div class="rd-acts">{switch}{wide}'
         '<button class="rd-ib rd-dots rd-phone" id="rd-dots" type="button" aria-label="File actions"'
         f' aria-haspopup="true" aria-expanded="false">{_icon("dots")}</button>'
-        f'<div class="rd-pop rd-phone" id="rd-more" hidden>{menu}</div></div></div>{view}')
+        f'<div class="rd-pop rd-phone" id="rd-more" hidden>{menu}</div></div></div>{state}{view}')
+
+
+def _source_switch(rel: str, source: bool) -> str:
+    """A markdown file's Rendered / Source switch: two addresses, so that each can be
+    linked to and the browser's Back goes from one to the other."""
+    url = urllib.parse.quote(rel)
+    return ('<span class="rd-seg" role="group" aria-label="Show this file">'
+            f'<a href="/view/{url}"{"" if source else " aria-current=true"}>Rendered</a>'
+            f'<a href="/view/{url}?source"{" aria-current=true" if source else ""}>Source</a></span>')
 
 
 # Markdown inside an HTML wrapper. A README commonly wraps its title, badges and
@@ -1192,7 +1382,23 @@ def _markdown_body(text: str) -> str:
     a line indented 4+ columns AFTER that blank line is a code block. A
     multi-line opening tag is left as it was."""
     import markdown  # stdlib-cheap once installed; part of the dist
-    return markdown.markdown(text, extensions=_markdown_extensions())
+    return _MD_FENCE.sub(_coloured_fence, markdown.markdown(text, extensions=_markdown_extensions()))
+
+
+# A fenced block that names its language, as python-markdown writes one. Its content is
+# escaped, so a `<` inside means an author's own HTML, which is left as it is.
+_MD_FENCE = re.compile(r'<pre><code class="language-([^"]+)">([^<]*)</code></pre>')
+
+
+def _coloured_fence(m: re.Match) -> str:
+    from pygments.lexers import get_lexer_by_name
+    from pygments.util import ClassNotFound
+    try:
+        lexer = get_lexer_by_name(html.unescape(m[1]), stripnl=False, ensurenl=False)
+    except ClassNotFound:
+        return m[0]
+    code = "\n".join(_coloured_lines(html.unescape(m[2]), lexer))
+    return f'<pre class="rd-hl"><code class="language-{m[1]}">{code}</code></pre>'
 
 
 def _view_as(name: str) -> str | None:
@@ -1220,27 +1426,268 @@ def _looks_like_text(path: Path) -> bool:
         return False
 
 
-def _text_body(text: str) -> str:
-    """A text file's content, escaped. Unlike markdown this content is NEVER
-    trusted markup — a source file full of angle brackets must read as source, and
-    a workspace can hold files a worker or a cloned repo wrote."""
-    return f"<pre class='rd-text'><code>{html.escape(text)}</code></pre>"
+# Which of a language's tokens get a colour, by Pygments' token types (each a tuple of
+# names, the general one first; a type not listed takes its parent's), and the class it
+# is drawn with. Everything else is left bare: a span around every name and bracket
+# would make a page of code several times as large, and most of it is not coloured.
+_COLOURS = {
+    ("Comment",): "c", ("Comment", "Preproc"): "k", ("Comment", "PreprocFile"): "s",
+    ("Literal", "String"): "s", ("Literal", "Number"): "m", ("Literal", "Date"): "m",
+    ("Keyword",): "k", ("Keyword", "Type"): "nb", ("Operator", "Word"): "k",
+    ("Name", "Builtin"): "nb", ("Name", "Exception"): "nb", ("Name", "Variable"): "nb",
+    ("Name", "Function"): "nf", ("Name", "Class"): "nf", ("Name", "Decorator"): "nf",
+    ("Name", "Tag"): "nf", ("Name", "Attribute"): "nf",
+    ("Generic", "Heading"): "k", ("Generic", "Subheading"): "k", ("Generic", "Strong"): "nb",
+    ("Generic", "Inserted"): "s", ("Generic", "Deleted"): "m",
+}
 
 
-def _lines(text: str) -> str:
-    return " · " + _plural(len(text.splitlines()), "line")
+@functools.lru_cache(maxsize=None)       # there are fewer than a hundred token types
+def _colour(kind: tuple[str, ...]) -> str:
+    while kind:
+        if kind in _COLOURS:
+            return _COLOURS[kind]
+        kind = kind[:-1]
+    return ""
 
 
-def _render_notebook(path: Path, rel: str) -> bytes:
+def _coloured_lines(text: str, lexer) -> list[str]:
+    """`text` as one piece of HTML per line, escaped, in `lexer`'s colours."""
+    lines, line = [], []
+    for colour, tokens in itertools.groupby(lexer.get_tokens(text), key=lambda t: _colour(t[0])):
+        for i, part in enumerate("".join(value for _, value in tokens).split("\n")):
+            if i:
+                lines.append("".join(line))
+                line = []
+            if part:
+                part = html.escape(part, quote=False)
+                line.append(f'<span class="{colour}">{part}</span>' if colour else part)
+    return lines + ["".join(line)]
+
+
+def _text_view(text: str, name: str, note: str = "") -> _View:
+    """A text file's content, one numbered block per line, in the colours of the
+    language its name says (none when Pygments knows none). Unlike markdown this
+    content is NEVER trusted markup — a source file full of angle brackets must
+    read as source, and a workspace can hold files a worker or a cloned repo wrote.
+    `note` is a line above the text."""
+    from pygments.lexers import get_lexer_for_filename
+    from pygments.util import ClassNotFound
+    # Lines end as Pygments and an editor end them: at a line break of any of the
+    # three systems, never at a form feed. The file's last one opens no new line.
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n")
+    if name.endswith(".r"):      # to Pygments REBOL's; here, as in the Kind column, R's
+        name = name[:-1] + "R"
+    try:
+        lines = _coloured_lines(text, get_lexer_for_filename(name, stripnl=False, ensurenl=False))
+        if sum(line.count("<span") for line in lines) > READER_COLOUR_MAX_PIECES:
+            lines = None
+            note = note or "Shown without colours: this file would have too many of them for a browser to open it quickly."
+    except ClassNotFound:
+        lines = None
+    if lines is None:
+        lines = html.escape(text, quote=False).split("\n")
+    if not text:
+        lines = []
+    body = "".join(f"<div>{line or '<br>'}</div>" for line in lines)     # a copy keeps no empty block
+    return _View((f'{_note(note)}<div class="rd-view rd-code rd-hl" style="--rd-digits:{len(str(len(lines)))}">'
+                  f'<div class="rd-lines">{body}</div></div>').encode("utf-8"), _count(len(lines), "line"), lines=True)
+
+
+def _note(text: str) -> str:
+    return f'<div class="rd-note">{html.escape(text)}</div>' if text else ""
+
+
+def _count(n: int, word: str) -> str:
+    """A fact for a file's strip."""
+    return " · " + _plural(n, word)
+
+
+class _NotATable(Exception):
+    """Why a CSV file cannot be shown as a table, in words for its page."""
+
+
+def _table_rows(text: str, delimiters: str) -> tuple[list[list[str]], int]:
+    """The head and the first READER_TABLE_MAX_ROWS rows of a CSV text, and how many
+    rows it has. Of `delimiters` the one that parts the first line into the most
+    values is taken: a spreadsheet in a country with a decimal comma writes
+    semicolons. The parser is strict and every row must have as many values as the
+    first: a row with one more or less, or an unclosed quote, puts values under the
+    wrong head from there on, so that text is not a table to show."""
+    def rows(delimiter: str):
+        reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+        try:
+            for row in reader:
+                if row:                      # an empty line is no row
+                    yield reader.line_num, row
+        except csv.Error as exc:
+            raise _NotATable(f"near line {reader.line_num}: {exc}") from None
+
+    def width(delimiter: str) -> int:
+        try:
+            return len(next(rows(delimiter), (0, []))[1])
+        except _NotATable:
+            return 0
+
+    kept, total = [], -1                     # the head is not counted
+    for line, row in rows(max(delimiters, key=width)):
+        if kept and len(row) != len(kept[0]):
+            raise _NotATable(f"the row that ends on line {line:,} has {_plural(len(row), 'value')} "
+                             f"where the first row has {len(kept[0]):,}")
+        total += 1
+        if total <= READER_TABLE_MAX_ROWS:
+            kept.append(row)
+    if not kept:
+        raise _NotATable("there is nothing in it")
+    return kept, total
+
+
+def _is_number(value: str) -> bool:
+    try:
+        float(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _table_view(text: str, name: str) -> _View:
+    """A CSV or TSV file as a table with its first row as the head, or, when it does
+    not parse as one, as text under a line that says why."""
+    try:
+        (head, *rows), total = _table_rows(text.removeprefix("\ufeff"), "\t" if name.lower().endswith(".tsv") else ",;\t")
+    except _NotATable as why:
+        return _text_view(text, name, f"Shown as text, because it does not read as a table: {why}.")
+    # A column of numbers, by the rows shown, stands to the right.
+    side = [' class="rd-num"' if any(col) and all(not v or _is_number(v) for v in col) else ""
+            for col in (zip(*rows) if rows else [()] * len(head))]
+    note = (f"Showing all {_plural(total, 'row')}." if total == len(rows) else
+            f"Showing the first {len(rows):,} of {_plural(total, 'row')}. The download has all of them.")
+    heads = "".join(f"<th{c}>{html.escape(v)}</th>" for c, v in zip(side, head))
+    body = "".join(f'<tr><td class="rd-rn">{n}</td>' + "".join(f"<td{c}>{html.escape(v)}</td>" for c, v in zip(side, row))
+                   + "</tr>" for n, row in enumerate(rows, 1))
+    return _View((f'{_note(note)}<div class="rd-view"><div class="rd-csvh" aria-hidden="true"></div><div class="rd-csvw">'
+                  f'<table class="rd-csv"><thead><tr><th class="rd-rn"></th>{heads}</tr></thead><tbody>{body}</tbody></table>'
+                  '</div></div><script>rdTable()</script>').encode("utf-8"), _count(total, "row"))
+
+
+# ---- notebooks ----
+#
+# nbconvert renders the cells with its `basic` template: the classic page's markup
+# without the page. The blocks below change what the Reader's look needs changed and
+# keep the rest: the prompt without its colon, no prompt beside an output, the Reader's
+# own class on rendered markdown, and a mark on HTML that brings its own look.
+#
+# FROM OUTSIDE a notebook gets the scripts nbconvert's classic page loads from the same
+# addresses, each only when the notebook has a use for it (_nb_needs): jQuery and
+# RequireJS for an output that is a program, MathJax for math, Mermaid for its diagrams,
+# the widget manager for saved widgets. They stand here, not in the page's head, because
+# an output's own script may ask for them while the page is still being read, and
+# because the top bar, the tree and the strip are drawn by then: where the network
+# refuses these addresses, the page around the notebook still works.
+# MathJax would read the whole page, the file names in the tree included: it is told to
+# read the notebook alone.
+_NB_TEMPLATE = """
+{%- extends 'basic/index.html.j2' -%}
+{%- from 'mathjax.html.j2' import mathjax -%}
+{%- from 'jupyter_widgets.html.j2' import jupyter_widgets -%}
+{%- block header -%}
+{%- if resources.rd_scripts -%}
+<script src="{{ resources.jquery_url }}"></script><script src="{{ resources.require_js_url }}"></script>
+{%- endif -%}
+{%- if resources.rd_mermaid -%}
+<script type="module">import mermaid from '{{ resources.mermaid_js_url }}'; mermaid.initialize({ startOnLoad: true });</script>
+{%- endif -%}
+{%- if 'widgets' in nb.metadata -%}
+{{ jupyter_widgets(resources.jupyter_widgets_base_url, resources.html_manager_semver_range, resources.widget_renderer_url) }}
+{%- endif -%}
+{%- if resources.rd_math -%}
+<script type="text/x-mathjax-config">MathJax.Hub.Config({ elements: ['rd-nb'] });</script>{{ mathjax(resources.mathjax_url) }}
+{%- endif -%}
+{%- endblock header -%}
+{%- block in_prompt -%}
+<div class="prompt input_prompt">In [{{ cell.execution_count or ' ' }}]</div>
+{%- endblock in_prompt -%}
+{%- block output_area_prompt -%}{%- endblock output_area_prompt -%}
+{%- block markdowncell scoped -%}
+{{ super() | replace('text_cell_render', 'text_cell_render rd-md', 1) }}
+{%- endblock markdowncell -%}
+{%- block data_markdown scoped -%}
+{{ super() | replace('output_markdown', 'output_markdown rd-md', 1) }}
+{%- endblock data_markdown -%}
+{%- block data_html scoped -%}
+{{ super() | replace('output_html', 'output_html rd-own' if output.data['text/html'] | rd_own else 'output_html', 1) }}
+{%- endblock data_html -%}
+"""
+
+# HTML that brings its own look or program: a style sheet, a script, a drawing, or a
+# colour on an element. A plain table (pandas writes an alignment and a style sheet
+# marked `scoped` for its corners) is not, and takes the Reader's look.
+_NB_OWN_LOOK = re.compile(r"""<(?:style(?!\s+scoped)|script|link|svg|canvas|img|iframe)\b"""
+                          r"""|\sstyle\s*=\s*(?:"[^"]*|'[^']*)(?:color|background)""", re.I)
+# Text that MathJax would typeset, or a program that asks for it.
+_NB_MATH = re.compile(r"\$[^$]+\$|\\\(|\\\[|\\begin\{|MathJax")
+_NB_PROGRAMS = {"application/javascript", "application/vnd.jupyter.widget-view+json"}
+
+# What of a notebook's own HTML reaches past the notebook: a style sheet, whose rules
+# would restyle the top bar and the tree, and the tags that speak for a whole page (an
+# output can be one). Scripts and comments are matched first, to be left alone.
+_NB_PAGE_WIDE = re.compile(r"(?P<keep><script\b.*?</script>|<!--.*?-->)|(?P<open><style\b[^>]*>)(?P<css>.*?)</style>"
+                           r"|</?(?:html|head|body|base|meta|plaintext)\b[^>]*>", re.I | re.S)
+
+
+def _nb_contained(m: re.Match) -> str:
+    if m["keep"]:
+        return m["keep"]
+    if m["open"]:
+        css = re.sub(r":root\b", ":scope", m["css"])     # where a package sets its colours
+        return f'{m["open"]}@scope (.rd-nb) {{{css}\n}}</style>'
+    return ""
+
+
+def _nb_needs(nb) -> dict[str, bool]:
+    """Which of the outside scripts the notebook has a use for."""
+    texts, programs = [], False
+    for cell in nb.cells:
+        if cell.cell_type == "markdown":
+            texts.append(cell.source)
+        for output in cell.get("outputs", ()):
+            data = output.get("data", {})
+            texts += [data[kind] for kind in ("text/html", "text/markdown", "text/latex", "application/javascript")
+                      if kind in data]
+            programs = programs or not _NB_PROGRAMS.isdisjoint(data)
+    return {"rd_math": any(map(_NB_MATH.search, texts)), "rd_mermaid": any("mermaid" in t for t in texts),
+            "rd_scripts": programs or any("<script" in t.lower() for t in texts)}
+
+
+def _notebook_view(path: Path) -> _View:
+    """A notebook's cells, in the page like any other file. What an output holds runs
+    as it would in Jupyter: the Reader's own address per project is what contains it.
+    nbconvert writes the whole back from a parsed tree, so a tag an output left open is
+    closed, and one it closes too often is gone, before the frame stands around it."""
     from nbconvert import HTMLExporter  # lazy — heavy import only on first .ipynb
     import nbformat
     nb = nbformat.read(str(path), as_version=4)
-    body, _ = HTMLExporter(template_name="classic").from_notebook_node(nb)
-    # nbconvert emits a standalone doc with its own <head>; inject the viewport
-    # meta so it's legible on a phone (its CSS is desktop-shaped otherwise).
-    if "<head>" in body and "viewport" not in body:
-        body = body.replace("<head>", "<head>" + _VIEWPORT, 1)
-    return body.encode("utf-8")
+    exporter = HTMLExporter(template_name="basic", raw_template=_NB_TEMPLATE,
+                            filters={"rd_own": lambda text: bool(_NB_OWN_LOOK.search(text))})
+    cells, _ = exporter.from_notebook_node(nb, resources=_nb_needs(nb))
+    return _View(f'<div class="rd-view rd-doc"><div class="rd-nb" id="rd-nb">{_NB_PAGE_WIDE.sub(_nb_contained, cells)}</div></div>'
+                 .encode("utf-8"), _count(len(nb.cells), "cell"))
+
+
+def _render(real: Path, size: int, source: bool) -> _View | None:
+    """A file's content as this server renders it, or None: it does not (_bytes_page)."""
+    suffix = real.suffix.lower()
+    if suffix == ".md" and not source:
+        text = real.read_text(errors="replace")
+        return _View(f'<div class="rd-view rd-doc"><article class="rd-md">{_markdown_body(text)}</article></div>'
+                     .encode("utf-8"), _count(len(text.splitlines()), "line"))
+    if suffix == ".ipynb":
+        return _notebook_view(real)
+    if _view_as(real.name) is not None or size > READER_TEXT_RENDER_MAX_BYTES or not _looks_like_text(real):
+        return None
+    # Bytes, not read_text: that would turn every line break into \n, in a table's cells too.
+    text = real.read_bytes().decode("utf-8", errors="replace")
+    return _table_view(text, real.name) if suffix in (".csv", ".tsv") else _text_view(text, real.name)
 
 
 # ---------------------------------------------------------------------------
@@ -1454,9 +1901,10 @@ def _attachment(name: str) -> str:
 _SVG_WIDTH = re.compile(rb"""<svg\b[^>]*\swidth\s*=\s*["'][\d.]+[a-z]*["']""", re.I)
 
 
-def _bytes_page(real: Path, rel: str, st: os.stat_result, shown: str | None) -> bytes:
+def _bytes_page(real: Path, rel: str, st: os.stat_result, shown: str | None, switch: str) -> bytes:
     """The page around a file the Reader does not render: `shown` is _view_as's
-    answer for it, None for a binary or for text over the ceiling."""
+    answer for it, None for a binary or for text over the ceiling. `switch` is
+    _file_main's."""
     src = "/raw/" + urllib.parse.quote(rel)
     none = _empty("bin", "No preview for this kind of file",
                   "You can download it and open it in a program that reads it.")
@@ -1483,7 +1931,7 @@ def _bytes_page(real: Path, rel: str, st: os.stat_result, shown: str | None) -> 
         none = _empty("txt", "This text is too long to show here",
                       f"The Reader shows text up to {_size(READER_TEXT_RENDER_MAX_BYTES)}. "
                       "Raw hands it to the browser as it is; Download saves it.")
-    return _frame(rel, rel, _file_main(rel, st, f'<div class="rd-view">{none}</div>'), wraps_bytes=True)
+    return _frame(rel, rel, _file_main(rel, st, f'<div class="rd-view">{none}</div>', switch=switch), wraps_bytes=True)
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -1593,45 +2041,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._fail(404)
         if not os.access(real, os.R_OK):
             return self._fail(403, _UNREADABLE)
-        suffix = real.suffix.lower()
+        # A markdown file is shown rendered or, with ?source, as the text it is. The
+        # query only chooses between the two; any other query and any other file is
+        # shown as without one.
+        is_md = real.suffix.lower() == ".md"
+        source = is_md and urllib.parse.urlparse(self.path).query == "source"
+        switch = _source_switch(rel, source) if is_md else ""
         # Only the file's rendered CONTENT is cached, with the facts read off it;
         # the page around it shows the folders as they are now (_frame).
-        cached = _CACHE.get(rel, st.st_mtime_ns, st.st_size)
-        shown = _view_as(real.name)
+        key = (rel, source)
+        view = _CACHE.get(key, st.st_mtime_ns, st.st_size)
         # Render INSIDE the try; hand off to raw OUTSIDE it. The hand-off writes
         # headers itself, so leaving it in here would let a later failure append a
         # 422 to a response already on the wire — the same "headers are already
         # sent" hazard the is_file() guard above exists for.
         try:
-            if cached is None:
-                body = None
-                facts = ""
-                if suffix == ".md":
-                    text = real.read_text(errors="replace")
-                    body, facts = _markdown_body(text).encode("utf-8"), _lines(text)
-                elif suffix == ".ipynb":
-                    body = _render_notebook(real, rel)
-                elif shown is None and st.st_size <= READER_TEXT_RENDER_MAX_BYTES and _looks_like_text(real):
-                    text = real.read_text(encoding="utf-8", errors="replace")
-                    body, facts = _text_body(text).encode("utf-8"), _lines(text)
-                if body is not None:
-                    _CACHE.put(rel, st.st_mtime_ns, st.st_size, body, facts)
-                    cached = body, facts
-            if cached is not None:
-                body, facts = cached
-                if suffix == ".ipynb":
-                    page = body                         # nbconvert's own document
-                elif suffix == ".md":
-                    page = _frame(rel, rel, _file_main(
-                        rel, st, f'<div class="rd-view rd-doc"><article class="rd-md">{body.decode("utf-8")}'
-                        '</article></div>', facts))
-                else:
-                    page = _frame(rel, rel, _file_main(
-                        rel, st, f'<div class="rd-view rd-pad">{body.decode("utf-8")}</div>', facts, facts))
+            if view is None:
+                view = _render(real, st.st_size, source)
+                if view is not None:
+                    _CACHE.put(key, st.st_mtime_ns, st.st_size, view)
+            if view is not None:
+                page = _frame(rel, rel, _file_main(rel, st, view.body.decode("utf-8"), view.facts,
+                                                   "" if is_md else view.facts, switch, view.lines))
         except Exception as exc:  # a corrupt notebook / bad markdown must not 500 opaque
             log.warning("render failed for %s: %s", rel, exc)
             return self._fail(422, "This file could not be rendered.")
-        if cached is not None:
+        if view is not None:
             return self._page(page)
         # Not rendered here: an image, a document the browser shows, a binary, text
         # over the ceiling. Someone OPENING the address gets a page around it. A
@@ -1643,7 +2078,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if "text/html" not in self.headers.get("Accept", ""):
             return self._route_raw(sub)
         try:
-            page = _bytes_page(real, rel, st, shown)
+            page = _bytes_page(real, rel, st, _view_as(real.name), switch)
         except UnicodeEncodeError:
             return self._fail(422, "This file's name is not valid UTF-8, so the Reader has no address for it.")
         except OSError as exc:

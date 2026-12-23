@@ -110,12 +110,21 @@ The layout follows the width of the tab, not of the screen:
 
 | File | How it is shown |
 |---|---|
-| Markdown | Rendered, with its figures |
-| Other text (code, CSV, settings) | As plain text, up to 4 MB |
-| Notebook | As a page of its own, without the tree and the actions; the browser's Back returns to the Reader |
+| Markdown | Rendered, with its figures; **Source** shows the text it is written in |
+| Code and other text | With line numbers, and coloured by the language its name says, up to 4 MB |
+| CSV, TSV | As a table, up to 4 MB |
+| Notebook | Its cells with their outputs, figures and tables |
 | Image | Fitted to the page, with its size in pixels |
 | PDF, HTML, video, sound | In the browser's own viewer, inside the page |
 | Anything else | A page that says there is no preview; Raw and Download still work |
+
+**Long lines** of code and text run on to the right on a wide page and wrap on a phone. **Wrap lines**, beside the actions or in the **⋯** menu, switches between the two, and the browser remembers it. A text with so many coloured pieces that a browser would take long to open it, such as a data file of several megabytes, is shown without colours, and a line above it says so.
+
+**Rendered** and **Source** above a Markdown file switch between the page and its text. Figures stand on white in the dark theme too, so that dark lines on a transparent ground can be read. A file of the workspace that the page frames (`<iframe src="analysis.ipynb">`) is drawn there alone, without the tree, the top bar and the line with its name and actions.
+
+**A table** takes the first line of the file as its head, which stays in place while you scroll. The line above it says how many rows there are; the page shows the first 1,000, the download has all of them. The values may be separated by commas, semicolons or tabs. A file whose rows do not all have the same number of values, or with a quote that is never closed, is shown as text under a line that says where it stops being a table.
+
+**A notebook** is shown as it was last saved; nothing in it is run again, but an interactive figure in an output works. Outputs that bring their own colours stand on white in the dark theme. For math, diagrams and interactive figures the browser loads the scripts that draw them from the internet, as Jupyter's own export does; a notebook without them loads nothing from outside.
 
 Chrome, Edge and other Chromium browsers show no PDF inside a tab of the web interface: they draw a grey box in its place. Press **Raw** to read the PDF in a browser tab of its own; a line above the PDF says so too.
 
