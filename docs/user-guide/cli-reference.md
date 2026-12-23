@@ -44,7 +44,7 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 **`project create` options:**
 
 ```
---workflow <name>          Workflow selector (default: research). See `workflow list`.
+--workflow <name>          The project's workflow (required: a create without it is refused). See `workflow list`.
 --mount <paths>            Comma-separated host folders (repeatable), each RO at /workspace/mnt/<basename>/
 --egress {open,locked,allowlist}   Egress policy (default: DEFAULT_EGRESS from .env for research, usually open; locked for the other shipped workflows);
                            allowlist: only the hosts on the Allowlist (`settings allowlist`)
@@ -240,9 +240,8 @@ project worker enable <proj> <name> [--memory M] [--max-concurrent-calls N]
 project worker disable | stop | start | list | status <proj> [<name>]
 ```
 
-### In-supervisor CLIs
+### In-project CLI
 
-The supervisor's Claude uses these; you rarely call them directly.
+The project's agent uses it; you rarely call it directly.
 
-- **`rs-worker`** — analysis-worker lifecycle: `spawn --plan`, `list`, `status`, `wait`, `message`, `finalize`/`accept`/`unstage` (the cycle gates), `shutdown`/`destroy`, `attach`/`tail`.
 - **`rs-sandbox`** — (DIND projects) box lifecycle: `create [name] --preset <type> [--agent claude|pi|none] [--editor] [--repo URL --ref SHA --setup CMD]`, `list [--json]`, `stop`, `start`, `restart`, `discard [--keep-workspace]`. `<type>` is any box type in the catalog: the eight built-in ones (see [Capabilities](capabilities.md#boxes)) or one the operator registered; default `empty`.

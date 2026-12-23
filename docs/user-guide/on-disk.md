@@ -9,16 +9,9 @@ RS keeps everything it writes on the host in one **data folder**, which `RS_DATA
 
 A project's files live under `<data>/projects/<proj>/workspace/`. RS keeps its own records of the project beside that folder, where the agents cannot reach them: `exported-ports.json` (its app tabs and pass-through ports) and, once you change its shared folders, `folders.json`. Change those in the project's ⚙ window, not by hand. The bits you'll actually open, in `workspace/`:
 
-- **`results/<worker>/<NNN>_<slug>/`** — every accepted cycle, numbered. Notebook(s), data, figures, + a snapshot of the plan that produced it.
-- **`logbook/pi/<date>-<slug>.md`** — executive summaries for you, one per topic per session, with `**Source:**` links down to the supervisor's log.
-- **`logbook/supervisor/<date>-<HHMM>.md`** — the supervisor's chronological notes (drill-down).
-- **`workers/<worker>/work/`** — each worker's full sandbox: notebooks (clean + scratch), `research_log.md`, every cycle.
-- **`plan/<worker>.md`** — the canonical plan bound to each worker; **`staging/<worker>`** — present only when a cycle awaits your accept.
-
+- **What the agent writes**: in a `researcher` or `companion` project, the pages and folders listed under [Working with a researcher](workflows.md#working-with-a-researcher). A `lab` project keeps its research in one record, `.rs/track/track.sqlite`: read it in the Research tab, never open the file ([the record and its backups](lab.md#the-record-and-its-backups)).
 - **`.rs/logs/claude/`** and **`.rs/logs/pi/`** — in every project, the agents' own session logs: each conversation you had with Claude Code or pi, as the agent wrote it.
 - **`.rs/usage.json`** — the tokens and dollars the project's agents used, per model ([below](#what-the-agents-used)).
-
-The research logs are append-only; the supervisor never edits worker outputs by hand; plans go through an approve gate.
 
 ## The agents' session logs
 

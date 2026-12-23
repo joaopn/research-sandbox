@@ -5,7 +5,7 @@ nav_order: 7
 ---
 # Networking and egress
 
-Every RS project has its own network. All outbound traffic from a project goes through one shared router, which applies that project's egress rules. The shared services (the box-image registry, Gitea, the web interface) are attached to each project network directly and do not pass through the router. Inside a project, workers and boxes sit on an inner network. They reach their MCP servers through the shared MCP gateway; in a research (legacy) project, workers reach the project's role services through an MCP proxy inside the project.
+Every RS project has its own network. All outbound traffic from a project goes through one shared router, which applies that project's egress rules. The shared services (the box-image registry, Gitea, the web interface) are attached to each project network directly and do not pass through the router. Inside a project, boxes sit on an inner network. They reach their MCP servers through the shared MCP gateway.
 
 ```mermaid
 flowchart TD
@@ -59,7 +59,7 @@ A project has one of three egress modes, Open, Locked or the allowlist, from its
 
 Projects resolve names through the configured resolvers, by default the public Quad9 servers; RS refuses private, loopback and tailnet addresses there. MCP servers are reached through the shared MCP gateway, never through a rule of the project's own: the router opens a named address and port only for a server RS runs and for the search service's VPN exits, on their own networks. Destroying a project removes every rule the router holds for its network range, and creating a project or building an image clears whatever is left on the range before adding its own rules.
 
-The egress mode is chosen in the create form's Security box (Open, Locked or Allowlist; the Allowlist brings the installation's one list). The research workflow defaults to the operator's configured default (open unless changed); every other shipped workflow defaults to locked.
+The egress mode is chosen in the create form's Security box (Open, Locked or Allowlist; the Allowlist brings the installation's one list). Every shipped workflow defaults to locked.
 
 The mode can be changed later from the project's ⚙ window, on its Project tab, whether the project runs or not. The change rewrites the router's record for the project's network range; the router is the only place the mode is stored, so every later start replays the new mode. If a stopped project's network was removed, starting the project makes it again; the mode went with the old network, so the project comes back locked and the start says so. Switching to locked or to the allowlist also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
 
@@ -124,7 +124,7 @@ The web interface joins project networks only to open connections into them; it 
 
 ## Inside a project
 
-A project with an inner Docker daemon runs its workers, role services and boxes on an inner network, and a research (legacy) project also its MCP proxy. Their traffic leaves through the project container, so it also goes through the router. Single-container projects have no inner network.
+A project with an inner Docker daemon runs its boxes on an inner network. Their traffic leaves through the project container, so it also goes through the router. Single-container projects have no inner network.
 
 ```mermaid
 flowchart TD
@@ -132,25 +132,18 @@ flowchart TD
     agent["Project agent"]
     guard["Inner guard"]
     subgraph inner["Inner network"]
-      proxy["MCP proxy (research legacy)"]
-      workers["Workers"]
-      roles["Role services"]
       boxes["Boxes"]
     end
     devbox["Dev box (own network)"]
   end
-  workers -->|"role services"| proxy
-  proxy --> roles
-  agent -->|"starts"| workers
+  agent -->|"can add"| boxes
   inner --> guard
   devbox --> guard
   guard -->|"internet"| router["Router"]
   guard -->|"Gitea, MCP gateway"| shared["Shared services on the project's network"]
 ```
 
-Workers, role services and boxes reach the MCP servers ticked for them under Services → MCP through the shared MCP gateway, which checks every caller's token (see [MCP servers](MCP-servers.md#wiring)).
-
-The **MCP proxy** runs only in a research (legacy) project. It gives each of the project's role services one address, `mcp-proxy:8888/<name>/`, forwards a worker's requests to it, and logs one line per request in the project's workspace. It does not check who calls, so any worker on the inner network can call every role service of the project. Every other project type has no proxy.
+Boxes reach the MCP servers ticked for them under Services → MCP through the shared MCP gateway, which checks every caller's token (see [MCP servers](MCP-servers.md#wiring)).
 
 The **inner guard** is always on in a project with an inner daemon. It drops new connections from inner containers to private and tailnet addresses and to the project container itself, so a box cannot reach its project's SSH server or editor, the host, the registry, or another box's published port. It allows the internet, Gitea's HTTP port and the shared MCP gateway's port. Boxes on the same inner network can still reach each other.
 
@@ -174,9 +167,9 @@ It needs no host rule either. A project network has no side on the host, so a pr
 
 **Private, LAN and tailnet addresses are blocked in every egress mode.** The operator's LAN and tailnet, the host and other Docker networks are never reachable through the router. As a consequence shared services have to be attached directly, and an MCP server at a private or tailnet address is reached through the shared MCP gateway.
 
-**Shared services are attached to project networks, not routed.** The registry and Gitea work offline and stay reachable without opening private ranges in the router. The cost is that they are neighbours of every project, so each has forwarding off, and the inner guard limits what boxes and workers can reach on that network.
+**Shared services are attached to project networks, not routed.** The registry and Gitea work offline and stay reachable without opening private ranges in the router. The cost is that they are neighbours of every project, so each has forwarding off, and the inner guard limits what boxes can reach on that network.
 
-**MCP servers are reached through the shared gateway, never through a rule of the project's own.** The gateway checks each caller, so a server reaches only the agents, boxes and workers it is ticked for, and a project needs no opening in the router for it. A research (legacy) project keeps an MCP proxy for its role services only.
+**MCP servers are reached through the shared gateway, never through a rule of the project's own.** The gateway checks each caller, so a server reaches only the agents and boxes it is ticked for, and a project needs no opening in the router for it.
 
 **A start that cannot confirm its protections fails.** Boxes run code nobody has checked, so they get no connection before the guard is in place, not even for the second it takes to apply it, and a guard that could not be applied is an error rather than a warning in a log. The costs are that such a project stays without inner networking until it is stopped and started again, and that a project image from before the fence is refused until Rebuild all.
 

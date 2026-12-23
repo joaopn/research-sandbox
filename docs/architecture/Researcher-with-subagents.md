@@ -10,8 +10,6 @@ nav_order: 3
 
 A `researcher` project holds one researcher (Claude, pi or both) with the memory, pages and logbook described in [Researcher: memory and pages](Researcher-workflow.md). This page describes how it works by default and what its switches change. By default the researcher hands analyses to short-lived helpers that run in parallel, and a finding is re-run and read by an independent referee before the user can accept it; both are switches, and a third setting splits the work into packages.
 
-It is meant to do what the [Research workflow](Research-workflow.md) does with far fewer parts: no worker containers, no role-service containers, no supervision hook.
-
 ```mermaid
 flowchart TD
   user["User"]
@@ -38,7 +36,7 @@ flowchart TD
 
 ## Creating one
 
-**Researcher** is a project type in the Research group of the New Project window, beside **companion** and **research (legacy)**. It gets the memory, the Reader tab and at least one agent. The helpers are installed into the project's agents when it is created, whatever its switches, so a session can switch them on.
+**Researcher** is a project type in the Research group of the New Project window, beside **companion** and **lab**. It gets the memory, the Reader tab and at least one agent. The helpers are installed into the project's agents when it is created, whatever its switches, so a session can switch them on.
 
 ## Analysts
 

@@ -14,7 +14,7 @@ It is off until the operator turns it on, in the Aldine tab of the Services page
 ```mermaid
 flowchart LR
   browser["Browser"] -->|"Aldine tab, Open"| webui["Web interface"]
-  agent["Agent, box or workers"] -->|"token"| gateway["MCP gateway"]
+  agent["Agent or box"] -->|"token"| gateway["MCP gateway"]
   subgraph front["Aldine's own network"]
     webui
     gateway
@@ -28,16 +28,16 @@ flowchart LR
 | Who | How | Needs |
 |---|---|---|
 | The operator | Services → Aldine (or its Open, in a new browser tab), or the Aldine tab of a project | The webui's Management sign-in |
-| An agent, a box or a research project's workers | The MCP server `aldine`, ticked for them on Services → MCP | A wiring like any other MCP server |
+| An agent or a box | The MCP server `aldine`, ticked for it on Services → MCP | A wiring like any other MCP server |
 | The LaTeX compiler | Only the Aldine app, on a network with no route out | Nothing; nothing else reaches it |
 
-A project gets an **Aldine** tab when Aldine is on and at least one of its consumers (its agent, a box, its workers) is wired to `aldine`. Unwiring the last one, or turning Aldine off, removes the tab. Services → Aldine, the project tab and Open show the same editor.
+A project gets an **Aldine** tab when Aldine is on and at least one of its consumers (its agent, a box) is wired to `aldine`. Unwiring the last one, or turning Aldine off, removes the tab. Services → Aldine, the project tab and Open show the same editor.
 
 ## One shared library
 
 There is one Aldine and one set of papers. Every operator tab and every wired agent sees every paper, whichever project it comes from. Wiring decides who reaches Aldine, not which papers it sees.
 
-The links Aldine's tools return do not open in a browser, so a wired agent is given a short rule, under Claude Code and pi alike: name the paper, say to open it in the Aldine tab, and pass on no link. Single-container projects and a research project's boxes and workers do not get it.
+The links Aldine's tools return do not open in a browser, so a wired agent is given a short rule, under Claude Code and pi alike: name the paper, say to open it in the Aldine tab, and pass on no link. Single-container projects do not get it.
 
 ## Checking a paper's citations
 
@@ -46,8 +46,8 @@ Some agents can check the citations of a paper in Aldine and leave review commen
 | Where | Who has the check |
 |---|---|
 | A `researcher`, `companion` or `lab` project | The project's own agent |
-| A zotero box | The box's agent, in every project type that holds boxes except `research` |
-| A `research` project, other project types, other box types | No one |
+| A zotero box | The box's agent, in every project type that holds boxes |
+| Other project types, other box types | No one |
 
 The agent must be ticked for Aldine on Services → MCP. The user asks it to check a paper: `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. Existing researcher, companion and lab projects and zotero boxes get the check, and later changes to it, after **Rebuild all** on **Host → Software**, a **Pull** on pi's row there, and an Update of the project.
 

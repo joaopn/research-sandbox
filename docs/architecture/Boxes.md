@@ -9,7 +9,7 @@ A box is a long-lived container added to a project. It runs in the project's own
 
 ## Where boxes run
 
-Boxes need a project with its own inner Docker: research, researcher, companion, lab, sandbox-dind, dev, and any store workflow built on them. A project that runs as a single plain container (sandbox and the docker-based store workflows) cannot hold boxes. A project holds up to 12 boxes, added and removed while it runs, from the **+** button on its tab strip.
+Boxes need a project with its own inner Docker: researcher, companion, lab, sandbox-dind, dev, and any store workflow built on them. A project that runs as a single plain container (sandbox and the docker-based store workflows) cannot hold boxes. A project holds up to 12 boxes, added and removed while it runs, from the **+** button on its tab strip.
 
 A box sits on the project's inner network, and its outbound traffic follows the project's egress rules (see [Networking and egress](Networking-and-egress.md)). A dev box has a separate network of its own, which reaches the shared Gitea, the shared MCP gateway and nothing else in the project.
 
@@ -59,10 +59,10 @@ The box window takes a name (default `box-N`), a type, and the options below. Th
 |---|---|---|
 | Agent | None, or an agent the project carries (Claude, pi); model and effort for a Claude box | MCP tools need an agent |
 | Block links to the Anthropic account | On by default: Claude in the box gets no claude.ai connectors, no Remote Control, no Claude in Chrome and no claude.ai artifacts | Claude boxes; changeable later in ⚙ |
-| Working mode | The dev box agent's working mode and Doer/Checker models | Dev boxes with an agent, outside research projects |
+| Working mode | The dev box agent's working mode and Doer/Checker models | Dev boxes with an agent |
 | Test policy | Light (default) or Full, see [Dev lane](Dev-lane.md) | Same as the working mode |
-| Writing style | How the box's agent writes what you read: None (default), one of RS's styles or one of yours from Host → Writing styles, see [Working mode, test policy and writing style](../user-guide/working-mode.md); changeable later in ⚙ | Any box with an agent, outside research projects |
-| MCP tools | The servers under Services → MCP that the project's own agent has (in a research project, its workers), none ticked; the gateway refuses the box every other one, see [MCP servers](MCP-servers.md#wiring) | Needs an agent; changeable later under Services → MCP |
+| Writing style | How the box's agent writes what you read: None (default), one of RS's styles or one of yours from Host → Writing styles, see [Working mode, test policy and writing style](../user-guide/working-mode.md); changeable later in ⚙ | Any box with an agent |
+| MCP tools | The servers under Services → MCP that the project's own agent has, none ticked; the gateway refuses the box every other one, see [MCP servers](MCP-servers.md#wiring) | Needs an agent; changeable later under Services → MCP |
 | Editor | A code-server editor tab for the box | — |
 | Browser | Browser image with Playwright and headless Chromium | Not on dev boxes |
 | Trusted browser | Every browser tool; without it nine risky actions are blocked | Needs Browser; fixed at create |
@@ -90,7 +90,7 @@ A box agent's model can be changed later in the project's ⚙ panel under Box ag
 | Ticked MCP servers | by name | as each server allows | MCP tools, or Services → MCP |
 | The rest of the project | — | none | — |
 
-The project agent, the workers and the other sharing boxes read a sharing box's mailbox. A box sees workers' output only if it is given `shared` as a read-only folder, and a read-only folder exposes everything in it, stored logins included. The project agent can read every box's folder, since it sits under `boxes/` in the project workspace.
+The project agent and the other sharing boxes read a sharing box's mailbox. A read-only folder exposes everything in it, stored logins included. The project agent can read every box's folder, since it sits under `boxes/` in the project workspace.
 
 A box starts with no credentials; its agent signs in inside the box. Inside, the agent has full control, with sudo. What protects the host is the container and the router.
 

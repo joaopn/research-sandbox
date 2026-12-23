@@ -69,11 +69,11 @@ Agents send questions to a search service and collect ranked sources, each with 
 
 </td></tr></table>
 
-<table><tr><td width="60%" valign="top"><img src="assets/d-new-project.svg" alt="The New Project window: cards for companion, lab, research, researcher, dev, sandbox and sandbox-dind"></td><td width="40%" valign="top" markdown="1">
+<table><tr><td width="60%" valign="top"><img src="assets/d-new-project.svg" alt="The New Project window: cards for companion, lab, researcher, dev, sandbox and sandbox-dind"></td><td width="40%" valign="top" markdown="1">
 
 ### Kinds of project
 
-You choose one of twelve workflows when you create a project, among them a lab, a dev project, a notes base and a plain sandbox. [Workflows](user-guide/workflows.md)
+You choose one of eleven workflows when you create a project, among them a lab, a dev project, a notes base and a plain sandbox. [Workflows](user-guide/workflows.md)
 
 </td></tr></table>
 

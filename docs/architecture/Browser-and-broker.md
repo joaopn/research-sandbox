@@ -74,7 +74,7 @@ An open project shows its tabs in the top strip. Each web surface inside a proje
 
 | Tab | Served by | Reached through |
 |---|---|---|
-| Supervisor (CLI) or Shell (CLI) | byobu in the project container | SSH to the project container |
+| Shell (CLI) | byobu in the project container | SSH to the project container |
 | `<box> (CLI)` | A shell in the [box](Boxes.md) | SSH to the project, then into the box |
 | Editor, box editor | code-server | HTTP relay on an origin port |
 | Reader (opt-in) | Read-only viewer of the workspace | HTTP relay on an origin port |
@@ -94,7 +94,7 @@ An earlier RS kept the list inside the workspace. Each such project is taken ove
 
 ## Activity and alerts
 
-Each project row in the rail shows small coloured boxes after its type badge, counting the interactive agent sessions in the project's own container and its boxes. Claude Code and pi are counted alike; headless runs (workers, `claude -p`) are not. The boxes are hidden while the project is down or starting, and OpenKnowledge projects show none. Hovering a box lists where each number comes from.
+Each project row in the rail shows small coloured boxes after its type badge, counting the interactive agent sessions in the project's own container and its boxes. Claude Code and pi are counted alike; headless runs (`claude -p`) are not. The boxes are hidden while the project is down or starting, and OpenKnowledge projects show none. Hovering a box lists where each number comes from.
 
 | Box | Counts |
 |---|---|

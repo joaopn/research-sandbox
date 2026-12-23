@@ -41,7 +41,7 @@ Pi or Claude Code cannot be removed from the project while a role runs on it; se
 2. the Doer's model in the project's ⚙ window (Agents), or the box's;
 3. the Agent's model there. It is the saved one: a model picked in a session does not change it.
 
-Claude Code and pi each have their own Doer and Agent models. With neither set, a subagent runs on the model of the session that launches it; a pi box has no Agent model to set, so there the Doer's model decides alone. A change reaches new sessions and needs no restart, except that a box restarts when its Doer's model changes. This holds for every project with its own inner Docker (all but the legacy `research` workflow) and its boxes.
+Claude Code and pi each have their own Doer and Agent models. With neither set, a subagent runs on the model of the session that launches it; a pi box has no Agent model to set, so there the Doer's model decides alone. A change reaches new sessions and needs no restart, except that a box restarts when its Doer's model changes. This holds for every project with its own inner Docker and its boxes.
 
 **Test policy** — how much testing RS asks for:
 
@@ -52,7 +52,7 @@ Claude Code and pi each have their own Doer and Agent models. With neither set, 
 
 The two are independent: the test policy holds in every working mode, `none` included. The project's own instructions win over both.
 
-**Writing style** — how the agent writes what you read. Unlike the two switches above, every project with its own inner Docker (all but the legacy `research` workflow) and each of its boxes has one, whatever the workflow:
+**Writing style** — how the agent writes what you read. Unlike the two switches above, every project with its own inner Docker and each of its boxes has one, whatever the workflow:
 
 | Style | What the agent's writing does | Where it comes from |
 |---|---|---|

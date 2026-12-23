@@ -8,7 +8,7 @@ has_toc: false
 
 Research Sandbox (RS) runs AI agents in containers on one machine. The user works with it from a browser.
 
-A **project** is one container with its own agent, workspace and network. A **workflow**, chosen at create, decides what the container holds. In a research project the agent is a supervisor: it splits a question into tasks, runs each in a **worker** container, and reviews the results.
+A **project** is one container with its own agent, workspace and network. A **workflow**, chosen at create, decides what the container holds.
 
 A project can also hold **boxes**: extra long-lived containers, such as a literature tool or a second agent.
 
@@ -23,8 +23,7 @@ flowchart TD
   webui -->|"terminals, editor, tabs"| project
   broker --> project
   subgraph project["Project container"]
-    agent["Agent"] --> workers["Workers"]
-    agent --> boxes["Boxes"]
+    agent["Agent"] --> boxes["Boxes"]
   end
   project --> router["Router"]
   router --> internet["Internet"]
@@ -35,14 +34,13 @@ flowchart TD
 | Page | Covers |
 |---|---|
 | [Projects](Projects.md) | What a project is, project types, agents, lifecycle |
-| [Research](Research.md) | The research workflows compared: four built, one planned |
-| ↳ [Research workflow](Research-workflow.md) | Built, research (legacy): how a supervisor plans, runs and reviews workers |
+| [Research](Research.md) | The research workflows compared: three built, one planned |
 | ↳ [Researcher: memory and pages](Researcher-workflow.md) | Built: the researcher, one long-lived agent with a memory, the pages it writes for the user, and a logbook; the companion, the same agent for one-off and mixed tasks |
 | ↳ [Researcher: helpers, checks and work packages](Researcher-with-subagents.md) | Built: the researcher's switches: by default it hands analyses to parallel helpers and has each staged finding re-run and refereed; a planner splits the work into packages |
 | ↳ [Lab workflow](Lab-workflow.md) | Built: the researcher's way of working with its work in one research record, kept by a service in the project and written through one command, read and steered in the Research tab |
 | ↳ [Collective workflow](Collective-workflow.md) | Planned: several researchers, a board, a meeting, budgets, on the lab type's record and Research tab |
 | [Boxes](Boxes.md) | Box types; what a box can see of its project |
-| [MCP servers](MCP-servers.md) | The shared gateway, its server list, wiring to agents, boxes and workers |
+| [MCP servers](MCP-servers.md) | The shared gateway, its server list, wiring to agents and boxes |
 | [Dev lane](Dev-lane.md) | Mirror, one fork per agent, pull requests, landing, collection |
 | ↳ [GitHub mirror](GitHub-mirror.md) | rs-sync: a fork's issues and merged PRs, the wiki and boards when asked, copied to GitHub by hand, reversibly |
 | ↳ [Container commands](Container-commands.md) | rs-wt, rs-land, rs-manifest, rs-board, rs-docs, /rs-mode, /rs-test, /rs-style, rs-fetch, rs-sync, rs-publish, image builds: where each is and how to use it |
@@ -72,16 +70,10 @@ Each page ends with its full list of design decisions and their costs; these are
 
 ### [Research](Research.md)
 
-- The existing research workflow, research (legacy), is the benchmark and is not changed; the lab-agenda workflows are added beside it: the researcher built, the collective planned. The companion and the lab type stand beside them.
+- The lab-agenda workflows are the researcher, built, and the collective, planned. The companion and the lab type stand beside them.
 - The lab-agenda workflows are independent and built in order: a researcher (its memory, then its helpers, checks and work packages, as switches of one type), then a collective.
 - In researcher and companion projects nothing becomes established knowledge without the user's acceptance, and agents write files the user reads; a referee advises the user and binds the agent. A lab project has no acceptance step, and its agents record through one command.
 - Tools before prose, and the same behaviour under Claude and pi.
-
-### [Research workflow](Research-workflow.md)
-
-- Workers run in the project's own Docker; tools are named per worker.
-- Supervision is enforced by checks: an approved plan before every spawn, no report while a finished worker's log is unread, a shape check on every accepted result.
-- Logs are immutable and read from summary down to source.
 
 ### [Researcher: memory and pages](Researcher-workflow.md)
 
@@ -172,13 +164,12 @@ The collective workflow's decisions are proposals until built; they are listed o
 - A server's secrets stay on the host: never in a project, never shown again.
 - The gateway forwards a call only for a wired consumer, from its own project network.
 - RS adds to an agent's own server list and never touches entries it did not add.
-- A research project's workers get only the servers the supervisor names, and their token never touches a file.
 
 ### [Networking and egress](Networking-and-egress.md)
 
 - Egress is enforced outside the project, by one shared router.
 - Private, LAN and tailnet addresses are blocked in every egress mode.
-- MCP servers are reached through the shared gateway, never through a rule of the project's own; a research (legacy) project keeps an MCP proxy for its role services only.
+- MCP servers are reached through the shared gateway, never through a rule of the project's own.
 - RS never touches the host; host hardening is documented for the operator to apply.
 
 ### [Aldine](Aldine.md)
@@ -195,7 +186,6 @@ The collective workflow's decisions are proposals until built; they are listed o
 - The gateway tells RS's own service who called, and no other server; a project sees only its own searches.
 - An agent gets the passages a search located, and a file only when the report names it and the operator allows its kind (PDF by default); the other pages a search read stay in that search.
 - The searcher runs on Claude Code or pi, by the [account](Accounts.md) the operator chooses; no other account takes over when it fails.
-- The `research` workflow keeps its own websearcher unchanged, as the benchmark.
 
 ### [Accounts](Accounts.md)
 

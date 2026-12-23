@@ -54,14 +54,14 @@ flowchart TD
 | `rs-issue-github` | Maintainer | Dev projects, dev boxes |
 | `/rs-mode` | Dev agent's session (pi: `/skill:rs-mode`) | Docker sandbox projects and their boxes |
 | `/rs-test` | Dev agent's session (pi: `/skill:rs-test`) | Same as `/rs-mode` |
-| `/rs-style` | The agent's session (pi: `/skill:rs-style`) | Every project with its own inner Docker (all but `research`) and its boxes, whatever the workflow |
+| `/rs-style` | The agent's session (pi: `/skill:rs-style`) | Every project with its own inner Docker and its boxes, whatever the workflow |
 | `rs-role` | A Claude Code session, or pi's subagent launch | Dev projects where the Doer or the Checker has a chosen agent |
 | `rs-fetch` | Maintainer | Projects and boxes created with the rs-fetch option |
 | `rs-sync` | Maintainer | Same as rs-fetch |
 | `rs-publish` | Maintainer | Same as rs-fetch |
 | `research dev image` | Operator | Host terminal; the Services page's Repos tab does the same |
 | `rs-web-restart` | Anyone in the box | Boxes with a web app (OpenKnowledge) |
-| `rs-worker` | Research supervisor | Research projects ([Research workflow](Research-workflow.md)) |
+| `rs-worker` | Research supervisor | Research projects |
 
 The rs-fetch option is a checkbox in the New Project window (any workflow except dev) and in the box window (any box except a dev box). It needs the shared Gitea to be enabled. A dev box cannot fetch, because it works only on its own fork.
 

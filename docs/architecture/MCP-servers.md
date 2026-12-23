@@ -5,7 +5,7 @@ nav_order: 4
 ---
 # MCP servers
 
-An MCP server gives an agent extra tools (a reference library, a database, a search service). RS keeps one list of them, Services → MCP. It sits behind a shared gateway and is managed and wired in the browser. An agent, a box or a research project's analysis workers reach a server only when it is ticked for them. A new project's agent gets the servers ticked in the New Project window, which opens with the ones marked **Add to new projects** already ticked.
+An MCP server gives an agent extra tools (a reference library, a database, a search service). RS keeps one list of them, Services → MCP. It sits behind a shared gateway and is managed and wired in the browser. An agent or a box reaches a server only when it is ticked for it. A new project's agent gets the servers ticked in the New Project window, which opens with the ones marked **Add to new projects** already ticked.
 
 ## The list (Services → MCP)
 
@@ -18,8 +18,8 @@ The page adds, edits, tests and removes servers. `research mcp list | add | edit
 
 On the page, each server on the list, of either kind, has two controls for projects as a whole:
 
-- **Add to all** switches the server on in every project's own row of the [Wiring](#wiring) table: its agent or, in a research project, its analysis workers. Boxes are never included. It works as if each badge had been clicked: the saves go one after another, a refused one shows its reason in its row and the rest go on. Rows that have the server, and rows that cannot be wired yet, are skipped. The button is greyed out when no row is left to switch on.
-- **Add to new projects** is a tick, off by default and saved at once. While it is on, the New Project window opens with the server ticked, and the user can untick it there. Existing projects are not touched. It does nothing for a research (legacy) project, whose window has no server list, nor for a project created on the command line, which gets no server until it is wired. The tick is kept with the server, so it goes when the server leaves the list: turning search off removes the search servers and their tick, while Restart keeps both.
+- **Add to all** switches the server on in every project's own row of the [Wiring](#wiring) table, its agent's. Boxes are never included. It works as if each badge had been clicked: the saves go one after another, a refused one shows its reason in its row and the rest go on. Rows that have the server, and rows that cannot be wired yet, are skipped. The button is greyed out when no row is left to switch on.
+- **Add to new projects** is a tick, off by default and saved at once. While it is on, the New Project window opens with the server ticked, and the user can untick it there. Existing projects are not touched. It does nothing for a project created on the command line, which gets no server until it is wired. The tick is kept with the server, so it goes when the server leaves the list: turning search off removes the search servers and their tick, while Restart keeps both.
 
 ## Servers RS runs
 
@@ -35,7 +35,7 @@ flowchart LR
     R -->|80, 443, DNS to the resolvers| I[Internet]
     R -->|only the named host:port| D[A named destination: any host:port]
     F[Settings file on the host, 0600] -.->|docker run --env-file| S
-    P[Projects, boxes, workers] -->|token| G
+    P[Projects, boxes] -->|token| G
 ```
 
 - The image is pinned by content digest at Add; the container never runs the floating tag. Update fetches the reference again, shows the old and the new digest, and re-creates the server on the new one. An image that exists only on this host is pinned by its image id.
@@ -99,23 +99,21 @@ Test asks the server to introduce itself and reports one of four results.
 
 ## Wiring
 
-Wiring gives one consumer a set of servers. A consumer is a project's own agent, one of its boxes, or a research project's analysis workers. On the page, a table has one row per project, with a row under it for each of its boxes, and every server on the list as a badge in each row. A highlighted badge is on. Clicking one switches that server for that row and saves at once; it is dimmed until the save is confirmed, and goes back, with the reason in the row, when it is refused. Saves are sent one after another, so several clicks in a row are all kept. A research project's own row is for its analysis workers. From the host: `research mcp wire <project> [--box NAME | --workers] --set a,b`, and `research mcp wiring`, which shows the same rows as the table: what each consumer has, and every project, box and research project's workers that can be given servers.
+Wiring gives one consumer a set of servers. A consumer is a project's own agent or one of its boxes. On the page, a table has one row per project, with a row under it for each of its boxes, and every server on the list as a badge in each row. A highlighted badge is on. Clicking one switches that server for that row and saves at once; it is dimmed until the save is confirmed, and goes back, with the reason in the row, when it is refused. Saves are sent one after another, so several clicks in a row are all kept. From the host: `research mcp wire <project> [--box NAME] --set a,b`, and `research mcp wiring`, which shows the same rows as the table: what each consumer has, and every project and box that can be given servers.
 
-The New Project window is a second place to choose, for a new project's own agent. Its **Extensions & MCPs** box lists every server on this list, each with its description. Ticked when the window opens are the servers marked **Add to new projects** on the list and, where the project blocks its agent's own web, the search servers ([Search service](Search.md#blocking-the-agents-own-web)): dev, researcher, companion and lab projects do that by default while search is on. Any of them can be unticked. A server needs an agent, so with none on nothing can be ticked. The research (legacy) window has no such list, since that project's own agent is not wired. RS checks the choice before it makes anything: the create is refused when a ticked server has left the list or the gateway was never started. The agent has the servers from its first session. If connecting them fails after the project was made, the project stays and the result names the servers to click on this page. On the host, `research mcp wire` connects them after the create.
+The New Project window is a second place to choose, for a new project's own agent. Its **Extensions & MCPs** box lists every server on this list, each with its description. Ticked when the window opens are the servers marked **Add to new projects** on the list and, where the project blocks its agent's own web, the search servers ([Search service](Search.md#blocking-the-agents-own-web)): dev, researcher, companion and lab projects do that by default while search is on. Any of them can be unticked. A server needs an agent, so with none on nothing can be ticked. RS checks the choice before it makes anything: the create is refused when a ticked server has left the list or the gateway was never started. The agent has the servers from its first session. If connecting them fails after the project was made, the project stays and the result names the servers to click on this page. On the host, `research mcp wire` connects them after the create.
 
-A project's ⚙ window has a further place, its **MCP** section: the project's own rows of the table, for its agent (in a research project, its analysis workers) and each of its boxes, with the same badges, clicks and lines, whether the project is stopped, running or opened. When nothing can be wired there yet, it shows one line instead: no server on the list, the gateway never started, the Management sign-in ended, or the wiring table cannot be read (the page offers the remedy for that one).
+A project's ⚙ window has a further place, its **MCP** section: the project's own rows of the table, for its agent and each of its boxes, with the same badges, clicks and lines, whether the project is stopped, running or opened. When nothing can be wired there yet, it shows one line instead: no server on the list, the gateway never started, the Management sign-in ended, or the wiring table cannot be read (the page offers the remedy for that one).
 
-The box window is a third place, when a box is added. It lists the servers the project's own agent has, or in a research project its analysis workers, with their descriptions and none ticked. Only those can be given there. RS checks the choice before it makes anything: the add is refused for a server that is not offered, a name the box type already uses for a server of its own, a box without an agent, a project made before boxes could be wired, or a gateway that was never started. Once the box has started, RS wires it as a click on the page does. If that fails, or the gateway is stopped, the box stays and the add ends with a line saying what is missing. Later changes are made on the page, where a box can be given any server on the list.
+The box window is a third place, when a box is added. It lists the servers the project's own agent has, with their descriptions and none ticked. Only those can be given there. RS checks the choice before it makes anything: the add is refused for a server that is not offered, a name the box type already uses for a server of its own, a box without an agent, a project made before boxes could be wired, or a gateway that was never started. Once the box has started, RS wires it as a click on the page does. If that fails, or the gateway is stopped, the box stays and the add ends with a line saying what is missing. Later changes are made on the page, where a box can be given any server on the list.
 
-The agent sees a change in its next session, in Claude Code and pi alike. A worker spawned after the change can be given the new servers; a running worker keeps what it has until it is spawned again. A research project's wrangler has its workers' servers: when they change (a click, or a server removed from the list), a running wrangler starts again with them, unless it is in the middle of a call; it then gets them at its next start, and after a click the row says so. A parked wrangler stays parked. Nothing else restarts. When the change is saved but the agent's rules on the search service and Aldine or its helper roles could not be brought in line with it, the row says that after the click too, with what to do. Switching a server off takes effect at once at the gateway; when the gateway did not take the change, the row says so.
+The agent sees a change in its next session, in Claude Code and pi alike. Nothing restarts. When the change is saved but the agent's rules on the search service and Aldine or its helper roles could not be brought in line with it, the row says that after the click too, with what to do. Switching a server off takes effect at once at the gateway; when the gateway did not take the change, the row says so.
 
 | Consumer | Wirable |
 |---|---|
 | A plain or Docker-in-Docker project's agent | Yes |
 | A dev project's agent | Yes |
 | A box, dev boxes included | Yes; a project made before wiring needs one Update first |
-| A research project's analysis workers | Yes; each worker gets only the servers the supervisor names when it spawns it, and the project's wrangler gets them all; a project made before this needs Rebuild all, then an Update |
-| A research project's own agent | No; it plans and delegates to its workers |
 
 ```mermaid
 flowchart TD
@@ -127,11 +125,8 @@ flowchart TD
     B --> T[Tool staged in the project]
     T --> A[Agent's own server list]
     T --> X[Box agent's own server list]
-    B --> W[Workers' servers staged in a research project]
-    W --> V[Supervisor spawns a worker with the servers it names]
     A -->|token| G
     X -->|token, via the inner guard| G
-    V -->|token from the worker's environment, via the inner guard| G
     G -->|server's secret headers| S[MCP servers: internet, this machine, LAN]
 ```
 
@@ -147,9 +142,7 @@ A row of the table shows a line of text only when something needs attention:
 | Not applied yet, or could not be applied | The container has not made the change |
 | NOT added | That agent already has a server of that name; it is left as it is |
 | Could not be changed | That agent's server list could not be changed |
-| Reaches the project's workers when it next starts | A research project was stopped when its workers' servers were changed |
-| The wrangler service gets the change at its next start | Its wrangler was in the middle of a call, or could not be started again |
-| Update it first | The project was made before its boxes, or its workers, could be wired; their badges are greyed out until then |
+| Update it first | The project was made before its boxes could be wired; their badges are greyed out until then |
 | The choice is saved, but the MCP gateway did not take it | The gateway still uses the earlier wiring; the line says what to do |
 | Couldn't save | The last save was refused, with the reason; or a server was switched off and saved, but the gateway did not take it and may go on serving it |
 
@@ -171,7 +164,7 @@ A row of the table shows a line of text only when something needs attention:
 
 ## Design decisions
 
-- **One list of MCP servers.** Every server any agent, box or worker can reach is on Services → MCP and reaches it only when ticked for it. Nothing is granted to a project unseen: a server marked **Add to new projects** shows as a tick in the New Project window, which the user can take off. The only proxy inside a project is a research (legacy) project's, and it routes its workers to its own worker services, never to a server of this list.
+- **One list of MCP servers.** Every server any agent or box can reach is on Services → MCP and reaches it only when ticked for it. Nothing is granted to a project unseen: a server marked **Add to new projects** shows as a tick in the New Project window, which the user can take off.
 - **One shared gateway, not one proxy per project.** Server addresses and secrets live in one place outside every project, so wiring is a table entry and needs no restart.
 - **Secrets never enter a project and are never shown again.** They are stored on the host in a file only the operator can read. The page shows header names only.
 - **A consumer holds a token, never a server's secret.** The token is useless outside its own project's network.
@@ -181,8 +174,6 @@ A row of the table shows a line of text only when something needs attention:
 - **One fixed gateway address per project.** It is the last address of the project's network, so nothing is re-configured when the gateway is re-created. This needs Docker 29.0, which is RS's minimum.
 - **RS adds to the agent's own server list and marks its entries.** It never rewrites that list and never touches an entry it did not add. A name already in use is an error, not a replacement.
 - **Each project applies its own wiring.** RS stages a small tool into the project; the tool records what it did for the page.
-- **A worker gets only the servers its supervisor names.** Switching servers on for analysis workers makes them available to the supervisor, not to every worker; the supervisor grants each worker the servers its task needs.
-- **A worker's token is never written to a file.** It reaches the worker, and the wrangler, through its environment, and their server lists refer to it by name. The webui reads every project folder, so a token there would be readable outside the project.
 - **A removed server is refused at once.** Agents' leftover entries are tidied at the next start or wiring change; a box drops it at its own next start.
 - **A server sees its own address as the Host.** The gateway follows no redirect and passes no packets between project networks.
 - **A damaged list or wiring table is an error with one explicit remedy.** A file written by a newer RS is never offered for discarding.

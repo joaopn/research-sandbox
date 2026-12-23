@@ -5,13 +5,12 @@ nav_order: 2
 ---
 # Workflows & the store
 
-Creating a project (a card in the New Project window, or `project create`) selects a **workflow**. The workflow decides what the project's container holds; bare `create <name>` defaults to `research`.
+Creating a project (a card in the New Project window, or `project create`) selects a **workflow**. The workflow decides what the project's container holds. There is no default: on the command line name it with `--workflow`; a create without it is refused.
 
-A workflow runs in one of two container kinds. An **inner-Docker** project has its own Docker daemon, so it can hold containers of its own (workers, [boxes](capabilities.md#boxes), test containers). A **single** project is one plain container with no daemon inside.
+A workflow runs in one of two container kinds. An **inner-Docker** project has its own Docker daemon, so it can hold containers of its own ([boxes](capabilities.md#boxes), test containers). A **single** project is one plain container with no daemon inside.
 
 | Workflow | Container | Agent (default) | Egress (default) | What you get |
 |---|---|---|---|---|
-| **`research`** (default), shown as **research (legacy)** | inner Docker | Claude only | operator default | The full research workflow: a supervisor agent, headless analysis workers and role services; kept until its parts move into the planned collective |
 | **`researcher`** | inner Docker | Claude or pi | locked | One research agent with a memory; by default it hands analyses to helpers running in parallel, and a finding is re-run and read by an independent referee before you accept it; both are switches, and a planner splits the work into packages when you turn it on. The Reader tab is always on, because the agent's pages are read there ([how it works](../architecture/Researcher-with-subagents.md)) |
 | **`companion`** | inner Docker | Claude or pi | locked | A researcher for one-off and mixed tasks (a draft review, a literature check, a quick analysis): one folder per task, your standing preferences remembered, and claims only when you ask ([how it works](../architecture/Researcher-workflow.md#the-companion)) |
 | **`lab`** | inner Docker | Claude or pi | locked | One research agent whose questions, findings, your decisions and each session's report go into one research record, which you read and steer in the project's **Research** tab; helpers, checks and work packages are switches ([how to use it](lab.md)) |
@@ -23,7 +22,7 @@ A workflow runs in one of two container kinds. An **inner-Docker** project has i
 
 A `researcher` or `lab` project's helpers (its analysts, and its surveyor under Claude) run the model and effort set in its ⚙ Agents box, starting from the defaults under **Host → Defaults → Analyst** and **→ Surveyor**. Its planning session and work sessions (with the planner on) likewise start from **Host → Defaults → Planning session** and **→ Work session**, Opus at high effort; under pi they run the model set on pi's tab, or pi's Agent model. A `lab` project's editor, which writes the pages you read from each session's report, starts the same way from **Host → Defaults → Editor**, Sonnet at high effort, and is changed in the Editor rows of its ⚙ Agents box; under pi it runs the Editor row of pi's tab, or pi's Agent model.
 
-The New Project window groups the cards as **Research** (researcher, companion, [lab](lab.md), research (legacy)), **Base** (sandbox-dind, sandbox, dev, dev-local) and **Store** (the rest). The researcher, companion and lab cards show a one-line tagline, and each card's **Details** button opens the full description, or the workflow's explainer where it has one.
+The New Project window groups the cards as **Research** (researcher, companion, [lab](lab.md)), **Base** (sandbox-dind, sandbox, dev, dev-local) and **Store** (the rest). The researcher, companion and lab cards show a one-line tagline, and each card's **Details** button opens the full description, or the workflow's explainer where it has one.
 
 A store workflow clones a public GitHub repository at a fixed branch into the workspace and runs its setup once, at create; `open-knowledge` clones nothing and copies in an app downloaded under Host → Software instead. The shipped store workflows (`research workflow list`):
 
@@ -35,7 +34,7 @@ A store workflow clones a public GitHub repository at a fixed branch into the wo
 | `open-knowledge` | copies in OpenKnowledge, a markdown knowledge base kept in `notes/` and edited in its own tab; its notes' history can be kept on Gitea | single |
 
 ```bash
-python research.py project create pilot --workflow research --mount ~/data
+python research.py project create pilot --workflow lab --mount ~/data
 python research.py project create study --workflow researcher --agent claude
 python research.py project create memo --workflow researcher --agent pi --subagents off --checks off
 python research.py project create helper --workflow companion --agent claude
@@ -43,7 +42,7 @@ python research.py project create pipeline --workflow social-data-pipeline
 python research.py workflow list                 # the full catalog
 ```
 
-Every shipped workflow except `research` defaults to **`--egress locked`** (80/443, and DNS to the configured resolvers only, no ICMP) — containment first. `research` takes the operator's configured default, open unless changed (it needs pip/apt). In both modes the router drops private (LAN) addresses; see [Security model](security-model.md) for what closes the paths around it. Override the mode with `--egress`, or in the create form.
+Every shipped workflow defaults to **`--egress locked`** (80/443, and DNS to the configured resolvers only, no ICMP) — containment first. In every mode the router drops private (LAN) addresses; see [Security model](security-model.md) for what closes the paths around it. Override the mode with `--egress`, or in the create form.
 
 ## Working with a researcher
 
