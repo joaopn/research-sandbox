@@ -2252,10 +2252,10 @@ def mirror_has_branch(host_port: str, repo: str, branch: str) -> bool:
 
 def provision_consumer(host_port: str, repo: str, user: str,
                        default_branch: str = "") -> None:
-    """Create-or-reuse one consumer's identity for one repo: gitea user +
-    mirror read-grant + fork into the consumer namespace + operator read-grant
-    on the fork (the universal-fetch valve) + the fork's issue channel + a
-    user-scoped token file. Every stage is exists-checked/idempotent (the
+    """Create-or-reuse one consumer's identity for one repo: gitea user + a
+    user-scoped token file + mirror read-grant + fork into the consumer
+    namespace + operator read-grant on the fork (the universal-fetch valve) +
+    the fork's issue channel. Every stage is exists-checked/idempotent (the
     add-repo resume discipline), so a re-run heals a fork that predates the
     feature block.
 
@@ -2267,6 +2267,10 @@ def provision_consumer(host_port: str, repo: str, user: str,
     import secrets as _secrets
     client = GiteaClient(api_base(host_port), read_admin_token())
     client.create_user(user, _secrets.token_urlsafe(24))
+    # Writes tokens/<user>.token. Directly after the user: a user without its
+    # token file is refused as a retired identity, so a later step that fails
+    # could otherwise never be tried again under the same name.
+    mint_or_rotate_token(user)
     client.grant_read(ADMIN_USER, repo, user)     # consumer reads the private mirror
     client.fork_repo(ADMIN_USER, repo, user)      # fork into the consumer namespace
     client.grant_read(user, repo, OPERATOR_USER)  # operator reads the fork (fetch)
@@ -2294,7 +2298,6 @@ def provision_consumer(host_port: str, repo: str, user: str,
                       f"it does not carry {default_branch!r} yet; PRs opened by "
                       f"hand in the Gitea tab will pre-select {got!r}",
                       file=sys.stderr)
-    mint_or_rotate_token(user)                    # writes tokens/<user>.token
 
 
 def archive_fork(host_port: str, user: str, repo: str) -> None:

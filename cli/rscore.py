@@ -10915,6 +10915,7 @@ def _restore_project_network(project: str, container: str, progress) -> None:
         progress.step("network", "making the project's network again")
         ensure_project_network(project, Egress.LOCKED.value)
         wire_webui_to_projects()
+        _rejoin_gitea_to_project_network(project, network)
     if remade or held is None:
         # By name: it is how the container knows the removed network.
         run(["docker", "network", "disconnect", "-f", network, container],
@@ -10928,6 +10929,18 @@ PROJECT_NETWORK_HOSTLESS_NOTE = (
     "the project's network was made again without a side on this machine, on "
     "the same address range: its egress setting, its MCP servers and its SSH "
     "port are kept")
+
+
+def _rejoin_gitea_to_project_network(project: str, network: str) -> None:
+    """Attach a running Gitea to a project network that was just made again,
+    and refresh its recorded address, which can change across the move; every
+    field the record does not get here is kept (wire_gitea_to_projects' rule)."""
+    gitea_ip = _connect_gitea_to_project_network(network)
+    if gitea_ip:
+        for e in gitea.project_entries(project):
+            gitea.record_attachment(project, e["class"], e.get("repo"), gitea_ip,
+                                    box=e.get("box"), user=e.get("user") or "",
+                                    branch=e.get("branch") or "")
 
 
 def _heal_project_network(project: str, container: str, progress) -> None:
@@ -10968,14 +10981,7 @@ def _heal_project_network(project: str, container: str, progress) -> None:
         wire_webui_to_projects()
         if container_exists(REGISTRY_CONTAINER):
             _attach_registry_to_all_projects()
-        gitea_ip = _connect_gitea_to_project_network(network)
-        if gitea_ip:
-            # The address can change across the move; every field the record
-            # does not get here is kept (wire_gitea_to_projects' rule).
-            for e in gitea.project_entries(project):
-                gitea.record_attachment(project, e["class"], e.get("repo"), gitea_ip,
-                                        box=e.get("box"), user=e.get("user") or "",
-                                        branch=e.get("branch") or "")
+        _rejoin_gitea_to_project_network(project, network)
         if _container_present(MCP_GATEWAY_CONTAINER):
             try:
                 _mcp_gateway_attach(project, None, dind=(
@@ -17900,7 +17906,7 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
                   + (f" with {what}" if what else ""))
     print(f"=== Updating project: {project}{'' if bare else ' (editor toggle)'} ===")
     _recreate_docker_substrate(project, cfg, service_flags=flags,
-                               progress=progress, heal_gitea=bare, found=found,
+                               progress=progress, found=found,
                                app_pins=app_pins, web_override=web_override,
                                folders=folders)
     _raise_old_instructions(found)
@@ -17911,7 +17917,7 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
 def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[name-defined]
                                service_flags: dict[str, bool] | None,
                                found: "list[OldInstructions]",
-                               progress=None, heal_gitea: bool = False,
+                               progress=None,
                                app_pins: "dict[str, str] | None" = None,
                                web_override: "dict | None" = None,
                                folders: "Sequence[str] | None" = None) -> None:
@@ -18070,10 +18076,9 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
     _remove_mount_points(workspace_path, gone_mounts, container)
-    # An Update may have found the project stopped, so it owes the start path's
-    # Gitea repair, before the web steps below read it.
-    if heal_gitea:
-        _heal_docker_dev_gitea(project, cfg, network)
+    # The new container starts without the project's Gitea sign-ins: the start
+    # path's repair stages them again, before the web steps below read them.
+    _heal_docker_dev_gitea(project, cfg, network)
     # Node seed (STAGE_NODE_SEED, D3): the rm + run wiped ~/.local, so re-deploy node
     # into the fresh container fs. The node bind survived (recovered above; only the
     # EDITOR mount is stripped), so _deploy_node has a live copy-source. WITHOUT this,
@@ -18548,9 +18553,70 @@ def _run_gitea_container(image: str, volume: str, version: str,
         err = (r.stderr or r.stdout or "").strip()
         if "already allocated" in err or "address already in use" in err:
             die(f"host port {host_port} is already in use; set GITEA_HOST_PORT "
-                f"in versions.env to a free port and retry. (docker: "
-                f"{err[-200:]})")
+                f"in versions.env to a free port and retry.")
         die(f"failed to start {gitea.GITEA_CONTAINER}: {err[-300:]}")
+
+
+def _gitea_lacks_port() -> bool:
+    """Whether the gitea container runs without its loopback port: a
+    `docker start` can succeed so while another program holds the port."""
+    if not container_running(gitea.GITEA_CONTAINER):
+        return False
+    r = run(["docker", "port", gitea.GITEA_CONTAINER], capture_output=True)
+    return r.returncode == 0 and not r.stdout.strip()
+
+
+def _start_gitea_container(host_port: str, *, tries: int | None = None,
+                           shared_lock: int | None = None) -> None:
+    """Start the EXISTING gitea container when it is stopped; the one place
+    that does. die()s with the reason when it cannot, a held port by its
+    number. A container that then runs without its port never regains it in
+    place, so it is re-created on its own volume and release, waited for
+    (`tries`) and the projects re-wired: a new container is on none of their
+    networks.
+
+    The caller holds the gitea lock. EXCLUSIVE is what a re-creation needs; a
+    caller that holds it SHARED passes it as `shared_lock`, and it is raised
+    here only for that (_GiteaLockBusy when another action holds it too)."""
+    if not container_running(gitea.GITEA_CONTAINER):
+        r = run(["docker", "start", gitea.GITEA_CONTAINER], capture_output=True)
+        if r.returncode != 0:
+            err = r.stderr or r.stdout or ""
+            if "already allocated" in err or "address already in use" in err:
+                # The port it was created with: the pin can have changed since.
+                b = run(["docker", "container", "inspect", gitea.GITEA_CONTAINER, "-f",
+                         "{{range .HostConfig.PortBindings}}{{range .}}{{.HostPort}}"
+                         "{{end}}{{end}}"], capture_output=True)
+                die(f"Gitea was not started: its port {b.stdout.strip() or host_port} "
+                    f"on this computer is held by another program. Free the port, "
+                    f"then try again")
+            die(f"{gitea.GITEA_CONTAINER} could not be started{_docker_start_cause(r)}")
+    if not _gitea_lacks_port():
+        return
+    if shared_lock is not None:
+        _raise_gitea_lock(shared_lock)
+        if not _gitea_lacks_port():     # re-created by another start meanwhile
+            return
+    print(f"recreating {gitea.GITEA_CONTAINER}: it runs without its loopback port")
+    try:
+        _recreate_gitea_container(host_port)
+    except ValidationError as e:
+        die(f"Gitea runs without its port on this computer, so RS cannot reach it, "
+            f"and it was not re-created: {e}")
+    _wait_for_gitea(host_port, tries=tries)
+    _wire_after_gitea_moved()
+
+
+def _heal_running_gitea_port(host_port: str, *, tries: int | None = None) -> None:
+    """_start_gitea_container for a gitea found RUNNING, by a caller without
+    the lock. A healthy one costs one docker call and takes no lock."""
+    if not _gitea_lacks_port():
+        return
+    try:
+        with _gitea_lock(exclusive=True, blocking=False):
+            _start_gitea_container(host_port, tries=tries)
+    except _GiteaLockBusy:
+        die(GITEA_BUSY_MSG)
 
 
 def _provision_gitea(progress=None) -> None:
@@ -18592,6 +18658,7 @@ def _provision_gitea(progress=None) -> None:
         # bootstrap (leaving no tokens). So fall through to the bootstrap-if-absent
         # step rather than early-returning; the wait+bootstrap runs at most once
         # (bootstrap_present() gates it), so a healthy re-entry is a cheap no-op.
+        _heal_running_gitea_port(host_port)
         progress.step("bootstrap", "checking gitea accounts")
         _bootstrap_gitea_if_absent(host_port)
         return
@@ -18611,14 +18678,10 @@ def _provision_gitea(progress=None) -> None:
             f"remove {gitea.ADMIN_TOKEN_PATH} and {gitea.OPERATOR_TOKEN_PATH} on the "
             f"host, then press Enable Gitea on Services → Gitea")
     try:
-        with _gitea_lock(exclusive=False, blocking=False):
-            if container_running(gitea.GITEA_CONTAINER):
-                progress.step("bootstrap", "checking gitea accounts")
-                _bootstrap_gitea_if_absent(host_port)
-                return
+        with _gitea_lock(exclusive=False, blocking=False) as lock:
             if container_exists(gitea.GITEA_CONTAINER):
                 progress.step("start", "starting gitea")
-                run_check(["docker", "start", gitea.GITEA_CONTAINER])
+                _start_gitea_container(host_port, shared_lock=lock)
             else:
                 version = _gitea_pinned_version(pins)
                 image = "gitea/gitea:" + version
@@ -18649,8 +18712,9 @@ def _provision_gitea(progress=None) -> None:
 
 def _resume_gitea(*, require: bool, tries: int | None = None) -> bool:
     """RESUME an already-enabled gitea (the router/projects precedent) — NEVER
-    creates. running -> ensure-bootstrap; exists-stopped -> docker start + wait +
-    ensure-bootstrap; absent -> die with the enable remedy when `require`, else
+    creates one that is absent. running -> ensure-bootstrap; exists-stopped ->
+    docker start + wait + ensure-bootstrap (either is re-created on its own data
+    when it runs without its port); absent -> die with the enable remedy when `require`, else
     return False (best-effort skip for universal wiring). This is the
     'no lazy-loading' line: adding a repo, syncing, or wiring a project resumes
     an ENABLED backend but never conjures one — only _provision_gitea (the Enable
@@ -18676,9 +18740,11 @@ def _resume_gitea(*, require: bool, tries: int | None = None) -> bool:
         if gitea_upgrading():
             die(GITEA_BUSY_MSG)
         die(_gitea_interrupted_msg(rec))
-    # The running and absent arms take no lock and create no file: a host that
-    # never enabled gitea must stay untouched by `research start`'s wiring pass.
+    # The absent arm, and the running one of a gitea that has its port, take no
+    # lock and create no file: a host that never enabled gitea must stay
+    # untouched by `research start`'s wiring pass.
     if container_running(gitea.GITEA_CONTAINER):
+        _heal_running_gitea_port(host_port, tries=tries)
         _bootstrap_gitea_if_absent(host_port, tries=tries)
         return True
     if container_exists(gitea.GITEA_CONTAINER):
@@ -18686,13 +18752,12 @@ def _resume_gitea(*, require: bool, tries: int | None = None) -> bool:
         # re-checks under it: an upgrade or a restore may have stopped gitea to
         # move its data, and a start now would land on a half-copied volume.
         try:
-            with _gitea_lock(exclusive=False, blocking=False):
-                if not container_running(gitea.GITEA_CONTAINER):
-                    if not container_exists(gitea.GITEA_CONTAINER):
-                        die("Gitea isn't enabled — enable it in Services → "
-                            "Gitea first")
-                    run_check(["docker", "start", gitea.GITEA_CONTAINER])
-                    _wait_for_gitea(host_port, tries=tries)
+            with _gitea_lock(exclusive=False, blocking=False) as lock:
+                if not container_exists(gitea.GITEA_CONTAINER):
+                    die("Gitea isn't enabled — enable it in Services → "
+                        "Gitea first")
+                _start_gitea_container(host_port, tries=tries, shared_lock=lock)
+                _wait_for_gitea(host_port, tries=tries)
                 _bootstrap_gitea_if_absent(host_port, tries=tries)
         except _GiteaLockBusy:
             die(GITEA_BUSY_MSG)
@@ -20046,11 +20111,11 @@ def _refuse_retired_identity(user: str) -> None:
     archived fork it owns. Four states, four remedies, none of them a lie:
       * archived fork(s) only — the page shows a Purge row under each of those
         repos: point at them by name.
-      * a LIVE fork — the create-crashed-after-fork orphan (B52): no row (the
+      * a LIVE fork — a retirement that could not archive it: no row (the
         page lists archived forks only) and the purge verb refuses a live
         fork, so the honest route is archive-in-the-Gitea-tab, THEN the page.
-      * nothing at all — the create-crashed-before-fork orphan (B52): no row
-        anywhere; the browser route is Site Administration in the Gitea tab.
+      * nothing at all — a create that stopped between the user and its token:
+        no row anywhere; the browser route is Site Administration in the Gitea tab.
       * a copy of a history box's notes — the account of an earlier box that
         kept history on Gitea (same `agent-<project>.<box>` name), whose
         deletion Gitea refused after the box user had forked its own notes
@@ -38520,7 +38585,7 @@ def dev_board_import(req: "DevBoardImportRequest",
     # EXCLUSIVE for the whole restore, blocking: an upgrade moving the data at
     # the same moment would copy a half-replaced volume, and a status probe must
     # never make the restore fail. Everything below runs in this process while
-    # it holds the lock, so it starts gitea with plain `docker start`s and the
+    # it holds the lock, so it starts gitea without taking it again and the
     # wiring pass's own resume finds gitea running (or refuses harmlessly).
     with _gitea_lock(exclusive=True, blocking=True):
         # An interrupted upgrade may have left an unverified release running on
@@ -38620,24 +38685,23 @@ def dev_board_import(req: "DevBoardImportRequest",
             # stop/start moves gitea's address on every project network. Without the
             # re-wire each dev box keeps the address baked at its own launch and
             # silently loses push until someone runs a host start.
-            started = run(["docker", "start", gitea.GITEA_CONTAINER],
-                          capture_output=True)
-            if started.returncode == 0:
-                try:
-                    _wait_for_gitea(host_port_for_restore)
-                    wire_gitea_to_projects()
-                except SystemExit:
-                    # Readiness or wiring failed on top of the refusal. Say both
-                    # things rather than replacing the refusal with a vaguer error.
-                    raise HarnessError(
-                        "gitea restore refused, and gitea did not come back",
-                        f"{e} — and gitea did not answer after being started again; "
-                        f"check it before using the dev lane")
-                raise HarnessError("gitea restore refused", str(e))
-            raise HarnessError(
-                "gitea restore refused, and gitea could not be started again",
-                f"{e} — and starting gitea back up failed, so it is currently DOWN"
-                f"{_docker_start_cause(started)}")
+            try:
+                _start_gitea_container(host_port_for_restore)
+            except SystemExit as failed:
+                raise HarnessError(
+                    "gitea restore refused, and gitea could not be started again",
+                    f"{e} — and starting gitea back up failed ({failed.die_message})")
+            try:
+                _wait_for_gitea(host_port_for_restore)
+                wire_gitea_to_projects()
+            except SystemExit:
+                # Readiness or wiring failed on top of the refusal. Say both
+                # things rather than replacing the refusal with a vaguer error.
+                raise HarnessError(
+                    "gitea restore refused, and gitea did not come back",
+                    f"{e} — and gitea did not answer after being started again; "
+                    f"check it before using the dev lane")
+            raise HarnessError("gitea restore refused", str(e))
         except gitea.GiteaError as e:
             # Anything else: the replace may have got part way, or the container
             # doing it may still be running. Starting gitea here would point it at a
@@ -38661,13 +38725,13 @@ def dev_board_import(req: "DevBoardImportRequest",
         # here would die() with "command failed: docker start" and skip the re-wire,
         # never mentioning that the restore itself succeeded.
         progress.step("start", "starting gitea on the restored data")
-        started = run(["docker", "start", gitea.GITEA_CONTAINER], capture_output=True)
-        if started.returncode != 0:
+        try:
+            _start_gitea_container(host_port_for_restore)
+        except SystemExit as failed:
             raise HarnessError(
                 "gitea restored, but it could not be started again",
                 f"the restore COMPLETED and your data is in place — but starting "
-                f"gitea failed, so it is currently DOWN"
-                f"{_docker_start_cause(started)}. Start it and the dev boxes "
+                f"gitea failed ({failed.die_message}). Start it and the dev boxes "
                 f"will pick up its address on the next host start.")
         try:
             # The COLD-BOOT budget, explicitly not the resume budget that
@@ -38737,7 +38801,7 @@ def _live_gitea_image() -> str:
 
     Not `load_versions()["GITEA_VERSION"]`: that pin is consumed ONLY when the
     container is CREATED (see _provision_gitea) — an existing container is
-    `docker start`ed unchanged and _resume_gitea never re-creates — so after a pin
+    started unchanged, or re-created on its own release — so after a pin
     bump the pin names a version the live instance is not running, and a helper
     container built from it would touch this instance's data with a different
     gitea. Not `.Config.Image` either: that is the TAG as given at `docker run`,
@@ -38848,9 +38912,10 @@ class _GiteaLockBusy(Exception):
 
 @contextlib.contextmanager
 def _gitea_lock(*, exclusive: bool, blocking: bool):
-    """Hold the gitea lock. EXCLUSIVE is taken by the actions that replace or
-    move gitea's data (an upgrade, a restore, Discard, the recovery of an
-    interrupted upgrade); SHARED by the arms that start a stopped gitea, so a
+    """Hold the gitea lock; yields it, for _raise_gitea_lock. EXCLUSIVE is taken
+    by the actions that replace gitea's container or move its data (an upgrade,
+    a restore, Discard, the recovery of an interrupted upgrade, a
+    re-creation); SHARED by the arms that start a stopped gitea, so a
     start can never land on data that is being copied or replaced. flock, so
     the kernel releases it when its holder dies — there is no stale state to
     recover. Opened without truncation: the file carries no content."""
@@ -38870,9 +38935,19 @@ def _gitea_lock(*, exclusive: bool, blocking: bool):
             fcntl.flock(fd, op)
         except BlockingIOError:
             raise _GiteaLockBusy()
-        yield
+        yield fd
     finally:
         os.close(fd)
+
+
+def _raise_gitea_lock(fd: int) -> None:
+    """Make a SHARED hold of the gitea lock EXCLUSIVE, without waiting. The
+    kernel lets go of the shared hold first, so what was read under it is read
+    again after this."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise _GiteaLockBusy()
 
 
 def gitea_upgrading() -> bool:
@@ -39113,8 +39188,7 @@ def _start_gitea_unlocked(host_port: str, *, tries: int | None = None) -> None:
     """Start the gitea container and wait until it answers, taking no lock —
     for callers that already hold it EXCLUSIVE (a second open of the lock in
     the same process would refuse itself)."""
-    if not container_running(gitea.GITEA_CONTAINER):
-        run_check(["docker", "start", gitea.GITEA_CONTAINER])
+    _start_gitea_container(host_port, tries=tries)
     _wait_for_gitea(host_port, tries=tries)
 
 
@@ -40499,11 +40573,34 @@ def _recreate_registry_without_forwarding() -> bool:
     return True
 
 
-def _recreate_gitea_without_forwarding() -> bool:
-    """Re-create the shared gitea through its creator when it forwards, on its
-    own data volume and its own release (never the shipped pin, which would
+def _recreate_gitea_container(host_port: str) -> None:
+    """Replace the shared gitea's container with a new one from its creator, on
+    its own data volume and its own release (never the shipped pin, which would
     migrate the data forward), the way an upgrade's rollback and a restore
-    replace the container. Under the gitea lock EXCLUSIVE, so no upgrade,
+    replace it. The new one runs and is on no project network yet. Raises
+    ValidationError with the reason while the old one is untouched, die()s when
+    a later step fails (the data stays on the volume). The caller holds the
+    gitea lock EXCLUSIVE."""
+    version = _running_gitea_version()
+    volume = _container_data_volume(gitea.GITEA_CONTAINER)
+    if not version or not volume:
+        raise ValidationError("its release or its data volume cannot be read")
+    image = "gitea/gitea:" + version
+    # Have the image before the container goes, so an offline host keeps what
+    # it has.
+    if not run_quiet(["docker", "image", "inspect", image]) and run(
+            ["docker", "pull", image], capture_output=True).returncode != 0:
+        raise ValidationError(f"its image {image} could not be downloaded")
+    # Stopped first (gitea closes its database), as a restore does.
+    if container_running(gitea.GITEA_CONTAINER):
+        run_check(["docker", "stop", gitea.GITEA_CONTAINER])
+    run_check(["docker", "rm", gitea.GITEA_CONTAINER])
+    _run_gitea_container(image, volume, version, host_port)
+
+
+def _recreate_gitea_without_forwarding() -> bool:
+    """Re-create the shared gitea (_recreate_gitea_container) when it forwards.
+    Under the gitea lock EXCLUSIVE, so no upgrade,
     restore or start moves the data meanwhile. A running gitea is waited for
     and the projects re-wired; a stopped one is stopped again once it answered.
     Every refusal warns and leaves the container as it was. Returns whether it
@@ -40524,30 +40621,16 @@ def _recreate_gitea_without_forwarding() -> bool:
                 print(warn + "an upgrade did not finish; the start after Recover "
                       "re-creates it", file=sys.stderr)
                 return False
-            version = _running_gitea_version()
             volume = _container_data_volume(gitea.GITEA_CONTAINER)
-            if not version or not volume:
-                print(warn + "its release or its data volume cannot be read, so "
-                      "it was not re-created", file=sys.stderr)
-                return False
-            image = "gitea/gitea:" + version
-            # Have the image before the container goes, so an offline host
-            # keeps what it has.
-            if not run_quiet(["docker", "image", "inspect", image]) and run(
-                    ["docker", "pull", image], capture_output=True).returncode != 0:
-                print(warn + f"its image {image} could not be downloaded",
-                      file=sys.stderr)
-                return False
             was_running = container_running(gitea.GITEA_CONTAINER)
             try:
-                # Stopped first (gitea closes its database), as a restore does.
-                if was_running:
-                    run_check(["docker", "stop", gitea.GITEA_CONTAINER])
-                run_check(["docker", "rm", gitea.GITEA_CONTAINER])
-                _run_gitea_container(image, volume, version, host_port)
+                _recreate_gitea_container(host_port)
                 _wait_for_gitea(host_port)
                 if not was_running:
                     run_check(["docker", "stop", gitea.GITEA_CONTAINER])
+            except ValidationError as e:
+                print(warn + str(e), file=sys.stderr)
+                return False
             except SystemExit:
                 print(f"warning: {gitea.GITEA_CONTAINER} could not be re-created "
                       f"with packet forwarding off (above); its data is kept on "
