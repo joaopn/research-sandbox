@@ -413,7 +413,9 @@ def service_run_argv(*, dind_mode: str, dns: list[str], pins: dict[str, str],
     if dind_mode == "sysbox":
         argv += ["--runtime=sysbox-runc"]
     else:
-        argv += ["--privileged"]
+        # Its own cgroup namespace, as a project's: the dind entrypoint moves
+        # the processes of the root cgroup it sees, never the host's.
+        argv += ["--privileged", "--cgroupns", "private"]
     argv += ["-v", f"{DOCKER_VOLUME}:/var/lib/docker",
              "-v", f"{CONVERSATIONS_VOLUME}:{SERVICE_CONVERSATIONS_DIR}",
              "--tmpfs", "/workspace",
@@ -434,6 +436,8 @@ def service_run_argv(*, dind_mode: str, dns: list[str], pins: dict[str, str],
     for s in dns:
         argv += ["--dns", s]
     if dns:
+        # Not the host's search domain, which Docker copies in otherwise.
+        argv += ["--dns-search", "."]
         # The inner daemon resolves through the same resolvers (the dind
         # entrypoint starts `dockerd --dns <each>` from this), the only ones
         # the locked router rules admit.

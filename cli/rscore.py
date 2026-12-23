@@ -8891,12 +8891,12 @@ def update_env_key(key: str, value: str) -> None:
     env_file.write_text("\n".join(lines) + "\n")
 
 
-def docker_compose(*compose_args: str) -> None:
+def docker_compose(*compose_args: str, env: "dict[str, str] | None" = None) -> None:
     run_check([
         "docker", "compose",
         "-f", str(SCRIPT_DIR / "docker-compose.yml"),
         *compose_args,
-    ])
+    ], env=env)
 
 
 # ---------------------------------------------------------------------------
@@ -9238,6 +9238,93 @@ def _start_infra_container(name: str) -> bool:
     return True
 
 
+# Every WEBUI_* variable docker-compose.yml interpolates.
+_WEBUI_COMPOSE_KEYS = (
+    "WEBUI_BIND", "WEBUI_PORT", "WEBUI_LISTEN_SUBNET", "WEBUI_UID", "WEBUI_GID",
+    "WEBUI_ORIGIN_PORT_LO", "WEBUI_ORIGIN_PORT_HI",
+    "WEBUI_PASSTHROUGH_PORT_LO", "WEBUI_PASSTHROUGH_PORT_HI")
+
+
+def _compose_env_without_webui() -> dict[str, str]:
+    """The environment of the compose calls for the router and the Research
+    viewer. Compose validates the whole file even when only one service is
+    asked for, so a malformed WEBUI_* line in .env would stop them too. They
+    use none of them: each is passed empty, which overrides .env and makes
+    compose take the default the file itself has (`${WEBUI_BIND:-127.0.0.1}`)."""
+    return {**os.environ, **{k: "" for k in _WEBUI_COMPOSE_KEYS}}
+
+
+def warn_unusable_webui_settings() -> None:
+    """`research start`'s one warning for the webui settings in .env that the
+    webui cannot use, each named with its value. Never dies: only the webui
+    needs them."""
+    def port() -> None:
+        value = int(read_env_value("WEBUI_PORT") or "7777")
+        if not _PORT_MIN <= value <= _PORT_MAX:
+            raise ValueError(value)
+
+    bad: list[str] = []
+    for keys, read in (
+            (("WEBUI_BIND",),
+             lambda: webui_bind_address(read_env_value("WEBUI_BIND") or "127.0.0.1")),
+            (("WEBUI_PORT",), port),
+            (("WEBUI_ORIGIN_PORT_LO", "WEBUI_ORIGIN_PORT_HI"),
+             webui_origin_port_range),
+            (("WEBUI_PASSTHROUGH_PORT_LO", "WEBUI_PASSTHROUGH_PORT_HI"),
+             webui_passthrough_port_range)):
+        try:
+            read()
+        except ValueError:              # ValidationError is one
+            bad += [f"{k}={v}" for k in keys if (v := read_env_value(k))]
+    if bad:
+        print(f"warning: the browser UI cannot use {', '.join(bad)}, set in .env; "
+              f"everything else starts, but the browser UI cannot be started until "
+              f"that is fixed", file=sys.stderr)
+
+
+# The name that holds the running router's image while a new one is built.
+ROUTER_KEPT_IMAGE = "rs-router-kept"
+
+
+def start_router() -> None:
+    """Build the router's image from this tree (cached: seconds) and bring the
+    router up, re-creating it only when something changed.
+
+    Built at every start because its firewall scripts live in its image: an
+    older image would hand the current resolver list to a script that ignores
+    it and silently keep the old rules. On Docker's containerd image store
+    every build makes a new image Id even when nothing changed, and Compose
+    can take a new Id for a new image and re-create the container, which cuts
+    every running project's open connections. So the two images are compared
+    by content (layers and configuration, `mcp_run.runner_identity`), and when
+    they are equal the image the container runs gets its name back before the
+    `up`. The `up` still re-creates the router for a changed compose entry.
+
+    The running image is held under a name of its own during the build:
+    otherwise Docker drops it once its name moves to the new one."""
+    def content(ref: str) -> str:
+        r = run(["docker", "image", "inspect", "-f", mcp_run.RUNNER_INSPECT_FORMAT,
+                 ref], capture_output=True)
+        return mcp_run.runner_identity(r.stdout or "")[1] if r.returncode == 0 else ""
+
+    compose = ["docker", "compose", "-f", str(SCRIPT_DIR / "docker-compose.yml")]
+    env = _compose_env_without_webui()
+    r = run(["docker", "container", "inspect", ROUTER_CONTAINER,
+             "-f", "{{.Image}} {{.Config.Image}}"], capture_output=True)
+    image_id, _, name = (r.stdout or "").strip().partition(" ")
+    kept = bool(name) and run_quiet(["docker", "tag", image_id, ROUTER_KEPT_IMAGE])
+    try:
+        run_check(compose + ["build", "router"], env=env)
+        if kept:
+            before = content(ROUTER_KEPT_IMAGE)
+            if before and before == content(name):
+                run_check(["docker", "tag", ROUTER_KEPT_IMAGE, name])
+        run_check(compose + ["up", "-d", "router"], env=env)
+    finally:
+        if kept:
+            run(["docker", "rmi", ROUTER_KEPT_IMAGE], capture_output=True)
+
+
 def _stop_router() -> bool:
     """Stop the compose-managed router. Deliberately a RAW `run`, NOT the
     `docker_compose` helper: that routes through run_check -> die, which would
@@ -9245,7 +9332,7 @@ def _stop_router() -> bool:
     failed, turning "3 survivors" into a bare compose error. An absent router is
     a no-op compose reports as success."""
     r = run(["docker", "compose", "-f", str(SCRIPT_DIR / "docker-compose.yml"),
-             "stop", "router"], capture_output=True)
+             "stop", "router"], capture_output=True, env=_compose_env_without_webui())
     if r.returncode != 0:
         err = (r.stderr or r.stdout or "").strip()
         print(f"warning: could not stop {ROUTER_CONTAINER}: {err[-200:]}",
@@ -11053,6 +11140,10 @@ def build_supervisor_docker_args(
     args += _pi_env_args(pi_pair)
     for s in dns_servers:
         args += ["--dns", s]
+    # No search domain: Docker would otherwise copy the host's into the
+    # container, and every failed lookup would be retried under it.
+    if dns_servers:
+        args += ["--dns-search", "."]
     # The same resolvers for the project's INNER docker daemon (both dind
     # entrypoints start `dockerd --dns <each>` from this): every inner
     # container — default bridge included — then resolves through the
@@ -11064,7 +11155,11 @@ def build_supervisor_docker_args(
     if dind_mode == "sysbox":
         args += ["--runtime=sysbox-runc"]
     elif dind_mode == "privileged":
-        args += ["--privileged"]
+        # A cgroup namespace of its own, whatever the host's Docker defaults
+        # to: the entrypoint moves every process of the root cgroup it sees
+        # into a child group, and in the host's namespace that root is the
+        # host's.
+        args += ["--privileged", "--cgroupns", "private"]
     if not is_docker:
         # What lets a stopped project start again as it is (_dind_shape_current
         # reads both back): its inner Docker's store on a volume of its own,
@@ -18729,8 +18824,9 @@ def wire_gitea_to_projects(progress=None) -> None:
         return
     cfg = load_config()
     issue_token_checked = False
-    for network in nets:
-        project = network[len(PROJECT_NETWORK_PREFIX):]
+
+    def wire(project: str, network: str) -> None:
+        nonlocal issue_token_checked
         ip = _connect_gitea_to_project_network(network)
         if not ip:
             # A reconnect whose inspect came back empty must NOT overwrite the
@@ -18738,7 +18834,7 @@ def wire_gitea_to_projects(progress=None) -> None:
             # leave the prior record for S2 to re-read.
             print(f"warning: rs-gitea reconnect to {network} returned no IP; "
                   f"keeping the recorded gitea_ip", file=sys.stderr)
-            continue
+            return
         # Refresh gitea_ip on every entry of this project (the IP can change
         # across a disconnect/reconnect).
         # record_attachment REPLACES on the key, so every field this loop does
@@ -18774,6 +18870,17 @@ def wire_gitea_to_projects(progress=None) -> None:
         # self-gates (gitea_ip + container_running) and its entry filter skips
         # projects with neither dev nor fetch boxes — the stable no-op.
         _restart_dev_boxes(project, cfg, ip, progress)
+
+    # One project's failure is its own: the others are still wired. SystemExit
+    # is a BaseException: named explicitly or it escapes.
+    for network in nets:
+        project = network[len(PROJECT_NETWORK_PREFIX):]
+        try:
+            wire(project, network)
+        except (Exception, SystemExit) as e:
+            print(f"warning: {project}: its connection to Gitea and its ports could "
+                  f"not be set up again: {getattr(e, 'die_message', e)}",
+                  file=sys.stderr)
 
 
 def _dev_token_missing(who: str, user: str) -> str:
@@ -26248,7 +26355,7 @@ def research_viewer_up(recreate: bool = False) -> None:
         run_check(["docker", "build", "-f", str(RESEARCH_VIEWER_DOCKERFILE),
                    "-t", RESEARCH_VIEWER_IMAGE, str(SCRIPT_DIR)])
     docker_compose("--profile", "webui", "up", "-d", *(["--force-recreate"] if recreate else []),
-                   RESEARCH_VIEWER_SERVICE)
+                   RESEARCH_VIEWER_SERVICE, env=_compose_env_without_webui())
 
 
 def research_viewer_start(recreate: bool = False) -> None:
@@ -37026,11 +37133,13 @@ def _builder_run_argv(builder: str) -> "tuple[list[str], str]":
     for d in cfg.sandbox_dns:
         argv += ["--dns", d]
     if cfg.sandbox_dns:
+        argv += ["--dns-search", "."]       # not the host's search domain
         argv += ["-e", f"RS_SANDBOX_DNS={','.join(cfg.sandbox_dns)}"]
     if dind_mode == "sysbox":
         argv += ["--runtime=sysbox-runc"]
     else:
-        argv += ["--privileged", "-v", "/var/lib/docker"]
+        # its own cgroup namespace, as a project's (build_supervisor_docker_args)
+        argv += ["--privileged", "--cgroupns", "private", "-v", "/var/lib/docker"]
     argv += [f"--pids-limit={pids}"]
     if cfg.default_memory:
         argv += [f"--memory={cfg.default_memory}"]

@@ -630,6 +630,9 @@ def _hardening(dns: list[str]) -> list[str]:
             "--security-opt", "no-new-privileges"]
     for server in dns:
         argv += ["--dns", server]
+    if dns:
+        # Not the host's search domain, which Docker copies in otherwise.
+        argv += ["--dns-search", "."]
     return argv
 
 

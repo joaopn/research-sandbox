@@ -153,17 +153,14 @@ def cmd_start(args: argparse.Namespace) -> None:
         einfo = rscore.editor_pull()
         print(f"pulled code-server {einfo['code_server_version']}")
     print("starting router...")
-    # The router is always built from this tree (cached: seconds): its
-    # firewall scripts live in its image, and a start that reused an older
-    # image would hand the current resolver list to a script that ignores it
-    # and silently keep the old rules. Compose recreates the container only
-    # when the built image id differs; the re-wiring below handles that.
-    compose_up = ["docker", "compose", "-f", str(SCRIPT_DIR / "docker-compose.yml"),
-                  "up", "-d", "--build", "router"]
+    rscore.warn_unusable_webui_settings()
     # First: a shared container attached to a removed network cannot start.
     for c, net in rscore.detach_dead_networks():
         print(f"{c}: detached from {net}, a network that no longer exists")
-    run_check(compose_up)
+    # Built from this tree at every start, re-created only when what it is
+    # built from (or its compose entry) changed: every running project's open
+    # connections pass through it.
+    rscore.start_router()
     # Every shared container RS connects to project networks must keep its
     # default route on rs-sandbox (docker would otherwise pick the first
     # project network by name). New containers are born pinned; this heals the
@@ -175,8 +172,8 @@ def cmd_start(args: argparse.Namespace) -> None:
     # still forwards packets lets a project's root route past the router.
     for c in rscore.recreate_forwarding_shared_containers():
         print(f"re-created {c} with packet forwarding off")
-    # If the router was recreated (compose --build, or simply a fresh `up`
-    # after `stop`), it lost its `docker network connect` attachments to
+    # If the router was re-created (its image or its compose entry changed),
+    # it lost its `docker network connect` attachments to
     # every per-project network. Re-attach so subsequent `project update`
     # calls find rs-router on rs-net-<project>.
     wire_router_to_projects()
