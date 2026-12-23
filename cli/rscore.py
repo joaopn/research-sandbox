@@ -4476,7 +4476,7 @@ def _remove_mount_points(workspace_path: Path, names: Sequence[str],
             os.close(fd)
 
 
-def _make_mount_points(workspace_path: Path, basenames) -> None:
+def _make_mount_points(workspace_path: Path, basenames, progress=None) -> None:
     """mkdir <workspace>/mnt/<basename>/ for every mounted folder, as the
     operator, before the container exists — so docker reuses an operator-owned
     directory instead of creating a root-owned mountpoint (and a root-owned
@@ -4489,9 +4489,9 @@ def _make_mount_points(workspace_path: Path, basenames) -> None:
         try:
             path.mkdir(parents=True, exist_ok=True)
         except OSError as e:
-            print(f"warning: could not prepare the mount point {path} "
-                  f"({e.strerror or e}); the container will create it",
-                  file=sys.stderr)
+            _report_warnings([f"could not prepare the mount point of folder {base!r} "
+                              f"({e.strerror or 'it could not be made'}); the container "
+                              f"will create it"], progress)
 
 
 def _coerce_export_port(value: Any) -> int:
@@ -6083,7 +6083,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # Before any side effect: the Allowlist must be readable and each
         # pinned host must look up to public addresses (looked up again when
         # the list is pushed, at the network step).
-        resolved_allowlist()
+        resolved_allowlist(progress)
 
     # Optional host-folder bind-mounts (the CLI's --mount, or the webui's
     # `mount` field after the broker's data-folder gate — resolve_data_mount_paths
@@ -6126,7 +6126,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     history_claim: dict | None = None
     if req.history:
         try:
-            _resume_gitea(require=True, tries=GITEA_RESUME_WAIT_TRIES)
+            _resume_gitea(require=True, tries=GITEA_RESUME_WAIT_TRIES, progress=progress)
         except SystemExit:
             # An upgrade holding gitea is not fixed by retrying in a moment.
             raise ValidationError(_gitea_held_reason()
@@ -6160,7 +6160,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     (workspace_path / "shared").mkdir(parents=True, exist_ok=True)
     # The mounted folders' mountpoints, made by the operator now so docker does
     # not create them (and mnt/) root-owned inside the workspace bind.
-    _make_mount_points(workspace_path, mount_basenames)
+    _make_mount_points(workspace_path, mount_basenames, progress)
     if not is_docker:
         run_check(["docker", "volume", "create", docker_volume_name_for(project)])
 
@@ -6335,8 +6335,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # 2. Per-project network + router wiring (an allowlist project gets the
     #    Allowlist there).
     progress.step("network", "creating project network")
-    network, router_ip = ensure_project_network(project, egress)
-    wire_webui_to_projects()
+    network, router_ip = ensure_project_network(project, egress, progress)
+    wire_webui_to_projects(progress)
 
     # 3. Build docker run argv. Peel --enable/--disable tokens into service vs
     #    worker registries before computing service flags. The docker substrate
@@ -6471,7 +6471,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if is_docker:
         # Where the mountpoint step above could not make mnt/, docker made it,
         # owned by root; hand it back (a no-op on every other create).
-        _reclaim_mount_root(container_name, workspace_path)
+        _reclaim_mount_root(container_name, workspace_path, progress)
         # No inner dockerd: nothing to stage, no proxy, no worker/extension cone.
         # Node seed (STAGE_NODE_SEED, D2 — the RACE FIX): deploy node HOST-SIDE and
         # SYNCHRONOUSLY, BEFORE the light-path setup runs. `docker run` returns while
@@ -6502,14 +6502,15 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         if req.web:
             _register_project_web_tab(workspace_path, req.web)
             # rs-web-restart onto PATH, before the setup's marker step runs it.
-            _link_rs_commands(container_name, RS_WEB_LINKS, on_old="skip")
+            _link_rs_commands(container_name, RS_WEB_LINKS, on_old="skip",
+                              progress=progress)
         # Gitea history, in the box's order and BEFORE the setup: the setup's
         # marker lets OpenKnowledge start, which must never happen in a notes/
         # that history has not yet cloned (the pending mark holds it back).
         hist_row: dict | None = None
         if history_claim is not None:
             hist_row = _provision_project_history(project, history_claim,
-                                                  container_name, cfg)
+                                                  container_name, cfg, progress)
             if hist_row is not None:
                 _write_marker_history(workspace_path)
                 if not _run_project_history(container_name, hist_row):
@@ -6630,12 +6631,12 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
             # Stage the resolved box-preset catalog so the in-supervisor rs-sandbox
             # can resolve presets for a directly-invoked `rs-sandbox create`
             # (box_add refreshes it live; STAGE_BOX_EXT_UX). Best-effort.
-            _stage_box_catalog(workspace_path, strict=False)
+            _stage_box_catalog(workspace_path, strict=False, progress=progress)
             # The app versions the box types name, for the box tool (a step of
             # its own: the catalog step skips its write when the custom-type
             # registry is broken). Best-effort at create: a box whose setup
             # names a pin refuses until a start or box add stages them.
-            _stage_app_pins_warn(workspace_path, app_pins)
+            _stage_app_pins_warn(workspace_path, app_pins, progress)
             # Optional GitHub SSH auth + git identity, BEFORE the clone (which
             # needs the key). Raises HarnessError on failure.
             _stage_git_auth(container_name, req.github_ssh_key,
@@ -6658,11 +6659,13 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                 # A dev-workflow project NEEDS gitea — resume an enabled one
                 # (never create; deliberate-create model), die with the enable
                 # remedy if it was never enabled.
-                _resume_gitea(require=True)
+                _resume_gitea(require=True, progress=progress)
                 gitea_ip = _connect_gitea_to_project_network(network)
                 if not gitea_ip:
-                    die(f"rs-gitea did not attach to {network} (no IP); "
-                        f"check docker state")
+                    _die_gitea_not_connected(
+                        f"project {project!r} was made, but Gitea could not be "
+                        f"connected to it, so its repository was not cloned",
+                        "destroy the project and create it again")
                 # Per-consumer identity: the PROJECT's own dev agent gets its
                 # user + fork + token here (provisioning lives at the point
                 # that needs an agent, never in shared wiring).
@@ -6678,7 +6681,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                 gitea.record_attachment(project, "agent", req.dev_repo,
                                         gitea_ip, box=None, user=dev_user,
                                         branch=effective_dev_branch)
-                _stage_dev_gitea(project, cfg, gitea_ip=gitea_ip)
+                _stage_dev_gitea(project, cfg, gitea_ip=gitea_ip, progress=progress)
                 _link_dev_commands(project, container_name, progress)
                 clone_dir = _run_dev_clone(container_name, req.dev_repo,
                                            dev_user, effective_dev_branch,
@@ -6730,7 +6733,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         #     makes the rs-inner network the boxes join.
         if project_type == PROJECT_TYPE_RESEARCH:
             stage_worker_image(container_name, MCP_PROXY_IMAGE, match_host=True)
-            _run_rs_helper(container_name, "mcp-reload", on_old="skip")
+            _run_rs_helper(container_name, "mcp-reload", on_old="skip", progress=progress)
 
         # 6d. worker sugar (--enable <worker>). FAIL-EXPLICIT: a worker that
         #     won't enable aborts the create (no swallow). This is the slow tail
@@ -6740,7 +6743,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         #     enabling actually finishes, instead of checking ✓ up front while
         #     the box sits on a silent wait.
         for role in enable_workers:
-            _role_mcp_enable(project, cfg, role, on_old="skip")
+            _role_mcp_enable(project, cfg, role, on_old="skip", progress=progress)
             workers_enabled.append(role)
 
         progress.step("wire", "enabling workers")
@@ -6759,17 +6762,17 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # continue. The dev workflow wired STRICTLY above (require).
     if not req.dev_repo:
         try:
-            if _resume_gitea(require=False):
+            if _resume_gitea(require=False, progress=progress):
                 dev_ip = _connect_gitea_to_project_network(network)
                 if dev_ip:
-                    _stage_dev_gitea(project, cfg, gitea_ip=dev_ip)
+                    _stage_dev_gitea(project, cfg, gitea_ip=dev_ip, progress=progress)
                 else:
-                    print(f"warning: rs-gitea attach to {network} returned no IP; "
-                          f"dev wiring skipped (the next start of RS does it)",
-                          file=sys.stderr)
+                    _report_warnings([f"rs-gitea attach to {network} returned no IP; "
+                                      f"dev wiring skipped (the next start of RS does it)"],
+                                     progress)
         except SystemExit:
-            print("warning: rs-gitea unavailable; dev wiring skipped "
-                  "(the next start of RS does it)", file=sys.stderr)
+            _report_warnings(["rs-gitea unavailable; dev wiring skipped "
+                              "(the next start of RS does it)"], progress)
     # Opt-in rs-fetch (any non-dev workflow; from_kwargs refuses only the dev
     # workflow — on dind this wires the SUPERVISOR, boxes keep their per-box
     # toggle). STRICT, unlike the best-effort universal wiring above: the flag
@@ -6779,16 +6782,24 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # substrate: this container sits on rs-net-<project>, where rs-gitea
     # resolves via the bridge's embedded DNS.
     if req.fetch:
-        _resume_gitea(require=True)
+        _resume_gitea(require=True, progress=progress)
         fetch_ip = _connect_gitea_to_project_network(network)
         if not fetch_ip:
-            die(f"rs-gitea did not attach to {network} (no IP); check docker state")
-        _stage_dev_gitea(project, cfg, gitea_ip=fetch_ip)
+            # An Update connects Gitea again on the docker substrate alone
+            # (_heal_docker_dev_gitea), a start of RS on both
+            # (wire_gitea_to_projects).
+            _die_gitea_not_connected(
+                f"project {project!r} was made, but Gitea could not be "
+                f"connected to it, so its fetch tool was not set up",
+                "Update the project" if is_docker
+                else "destroy the project and create it again, or keep it: the "
+                     "next start of RS sets the tool up")
+        _stage_dev_gitea(project, cfg, gitea_ip=fetch_ip, progress=progress)
         _stage_dev_fetch(container_name, progress=progress)
-        _stage_fetch_wiring(container_name)
+        _stage_fetch_wiring(container_name, progress=progress)
     # F3 Slice 1: bring up loopback forwarders for any already-registered exported
     # ports (inert on a fresh project's empty registry; self-gates on docker).
-    _reconcile_loopback_bridges(project, cfg, on_old="skip")
+    _reconcile_loopback_bridges(project, cfg, on_old="skip", progress=progress)
     # RS's status bar (#524) on the docker substrate: its boot copies the
     # agents into the home after `docker run` returns, so the write waits for
     # the boot marker; a home not ready in time keeps the choice owed for the
@@ -7826,7 +7837,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
             print(f"agent set unchanged; re-staged {', '.join(staged)} into {project!r} "
                   f"and {len(refreshed)} running box(es).")
         if not_refreshed:
-            print(f"warning: not refreshed: {', '.join(not_refreshed)}", file=sys.stderr)
+            _report_warnings([f"not refreshed: {', '.join(not_refreshed)}"], progress)
         _raise_old_instructions(found)
         return UpdateResult(project=project, rebuilt=False,
                             effort_dropped=effort_dropped, agents_added=agents_added,
@@ -7940,7 +7951,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     if disable_workers:
         progress.step("disable", "applying disables")
     for role in disable_workers:
-        _role_mcp_disable(project, cfg, role, on_old="skip")
+        _role_mcp_disable(project, cfg, role, on_old="skip", progress=progress)
         workers_disabled.append(role)
 
     progress.step("recreate", "recreating supervisor")
@@ -7963,14 +7974,14 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # recreate (start, worker-only update) has `touched` empty → the override stays
     # and carries the live choice (it agrees with the freshly-written label).
     if touched:
-        _clear_service_override(workspace_path, touched)
+        _clear_service_override(workspace_path, touched, progress)
 
     # worker enables (idempotent on re-run). Fail-explicit.
     if enable_workers:
         progress.step("enable", "applying enables")
     workers_enabled: list[str] = []
     for role in enable_workers:
-        _role_mcp_enable(project, cfg, role, on_old="skip")
+        _role_mcp_enable(project, cfg, role, on_old="skip", progress=progress)
         workers_enabled.append(role)
 
     # After the last step, so everything above still ran.
@@ -8488,17 +8499,31 @@ READER_PORT = 8445
 # ---------------------------------------------------------------------------
 
 
-def die(msg: str, code: int = 1) -> "NoReturn":  # type: ignore[name-defined]
+def die(msg: str, code: int = 1, *, shown: "str | None" = None) -> "NoReturn":  # type: ignore[name-defined]
     """Print "error: <msg>" to stderr and exit with `code`. The message is also
     recorded on the raised SystemExit as `die_message`: the broker relays
     exactly that text as an operation's failure reason, so an earlier die()
     that a caller caught and recovered from, and any warning printed after it,
-    never reach the reason (cli/broker.py `_exit_reason`)."""
+    never reach the reason (cli/broker.py `_exit_reason`). `shown` is the text
+    recorded in place of `msg`, for a message only the terminal should carry."""
     text = f"{msg}"
     print(f"error: {text}", file=sys.stderr)
     exc = SystemExit(code)          # what sys.exit(code) raises
-    exc.die_message = text
+    exc.die_message = text if shown is None else shown
     raise exc
+
+
+# What the page says when a docker command failed; Docker's own text follows
+# on the next line (_push_failure_text and _dev_image_build read this shape).
+COMMAND_FAILED_SHOWN = "Docker did not finish a step of this action. Try it again."
+
+
+def _die_command_failed(cmd: list[str], stderr: str) -> "NoReturn":  # type: ignore[name-defined]
+    """die() for a failed docker command: the whole command on stderr, never
+    in the text the page gets."""
+    err = stderr.strip()
+    die(f"command failed: {' '.join(cmd)}\n{err}",
+        shown=COMMAND_FAILED_SHOWN + (f"\n{err}" if err else ""))
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -8508,7 +8533,7 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 def run_check(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     r = run(cmd, capture_output=True, **kw)
     if r.returncode != 0:
-        die(f"command failed: {' '.join(cmd)}\n{r.stderr.strip()}")
+        _die_command_failed(cmd, r.stderr)
     return r
 
 
@@ -10312,7 +10337,7 @@ DESTROY_ROUTER_WARNING = ("the router rules for this project's network range cou
                           "project uses that range")
 
 
-def _wait_router_ready() -> bool:
+def _wait_router_ready(progress=None) -> bool:
     """True once the router's boot replay is done (its ready marker exists).
     False at once when the router is not running (a wait for a boot replay
     has no meaning then; the caller's own call fails as it always did) or
@@ -10328,9 +10353,9 @@ def _wait_router_ready() -> bool:
         # `test -e` said no — or the container stopped between the two checks,
         # which docker also reports as rc 1: only the former is an old image.
         if container_running(ROUTER_CONTAINER):
-            print(f"warning: {ROUTER_CONTAINER} runs an image without the resolver-pinned "
-                  f"rule scripts; the next start of RS rebuilds it (rules applied with "
-                  f"the old shape until then)", file=sys.stderr)
+            _report_warnings([f"{ROUTER_CONTAINER} runs an image without the resolver-pinned "
+                              f"rule scripts; the next start of RS rebuilds it (rules applied "
+                              f"with the old shape until then)"], progress)
         return False
     if r.returncode != 0:
         # the exec itself failed (a daemon or runtime error): no wait, no verdict
@@ -10342,15 +10367,15 @@ def _wait_router_ready() -> bool:
         if r.returncode == 0:
             return True
         if time.time() >= deadline:
-            print(f"warning: {ROUTER_CONTAINER} did not report its rule replay done "
-                  f"within {ROUTER_READY_WAIT_S}s; applying rules anyway", file=sys.stderr)
+            _report_warnings([f"{ROUTER_CONTAINER} did not report its rule replay done "
+                              f"within {ROUTER_READY_WAIT_S}s; applying rules anyway"], progress)
             return False
         time.sleep(ROUTER_READY_POLL_S)
 
 
 def apply_firewall_rules(network: str, mode: str, resolvers: "list[str] | None" = None,
                          *, allowlist: "Sequence[str] | None" = None,
-                         pins: "Sequence[tuple[str, int]]" = ()) -> None:
+                         pins: "Sequence[tuple[str, int]]" = (), progress=None) -> None:
     """Apply a bridge's egress rules on the router. `resolvers` defaults to the
     configured `SANDBOX_DNS` — resolved here, inside, so the two callers (and
     their archived pins) stay two-positional. The allowlist mode needs its
@@ -10363,7 +10388,7 @@ def apply_firewall_rules(network: str, mode: str, resolvers: "list[str] | None" 
     if mode == Egress.ALLOWLIST.value and allowlist is None:
         raise ValueError("the allowlist mode is applied with its entries")
     subnet = get_network_subnet(network)
-    _wait_router_ready()
+    _wait_router_ready(progress)
     if mode == Egress.ALLOWLIST.value:
         run_check(["docker", "exec", "-i", ROUTER_CONTAINER,
                    "/scripts/allowlist-set.sh", subnet],
@@ -10390,7 +10415,7 @@ def remove_firewall_rules(network: str) -> None:
         capture_output=True)
 
 
-def purge_router_range(network: str, *, strict: bool = False) -> bool:
+def purge_router_range(network: str, *, strict: bool = False, progress=None) -> bool:
     """Remove every per-MCP allow and its record, and any other rule the router
     still holds, for the network's source range. Run at destroy and BEFORE a
     range gets its rules (project create, an image build): docker hands a
@@ -10409,7 +10434,7 @@ def purge_router_range(network: str, *, strict: bool = False) -> bool:
             die(msg)
         print(f"warning: {msg}", file=sys.stderr)
         return False
-    _wait_router_ready()
+    _wait_router_ready(progress)
     argv = ["docker", "exec", "-i", ROUTER_CONTAINER, "sh", "-s", "--", subnet]
     if strict:
         run_check(argv, input=script)
@@ -10600,7 +10625,7 @@ def _read_pin_record() -> dict:
             and all(isinstance(a, str) for a in rec["addresses"])}
 
 
-def _record_pin_resolution(resolved: "dict[str, list[str]]") -> None:
+def _record_pin_resolution(resolved: "dict[str, list[str]]", progress=None) -> None:
     """Write what each pinned line resolved to now (a fresh temp file renamed
     over the old one). A failed write warns: the push stands without it."""
     at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -10617,11 +10642,11 @@ def _record_pin_resolution(resolved: "dict[str, list[str]]") -> None:
             tmp.unlink()
         except OSError:
             pass
-        print(f"warning: the record of the pinned hosts' addresses could not be "
-              f"written ({e.strerror or e})", file=sys.stderr)
+        _report_warnings([f"the record of the pinned hosts' addresses could not be "
+                          f"written ({e.strerror or 'write failed'})"], progress)
 
 
-def resolved_allowlist() -> dict:
+def resolved_allowlist(progress=None) -> dict:
     """The Allowlist ready for the router: {"entries": every line, "hosts":
     the host entries, "pins": [(address, port)], "resolved": {pin: [addrs]}}.
     Reads the list (fail-closed) and looks each pinned host up now; a refusal
@@ -10629,13 +10654,13 @@ def resolved_allowlist() -> dict:
     entries = current_allowlist()
     hosts, pins = _allowlist_split(entries)
     resolved = resolve_pins(pins)
-    _record_pin_resolution(resolved)
+    _record_pin_resolution(resolved, progress)
     return {"entries": list(entries), "hosts": hosts,
             "pins": [(a, int(p.rpartition(":")[2])) for p in pins for a in resolved[p]],
             "resolved": resolved}
 
 
-def _apply_allowlist(project: str, ready: dict) -> None:
+def _apply_allowlist(project: str, ready: dict, progress=None) -> None:
     """Apply a resolved Allowlist (resolved_allowlist) to one project's range,
     with the allowlist mode."""
     network = project_network_for(project)
@@ -10643,14 +10668,14 @@ def _apply_allowlist(project: str, ready: dict) -> None:
         raise ValidationError(f"the network of project {project!r} is missing, so the "
                               f"Allowlist cannot be applied to it; nothing was changed")
     apply_firewall_rules(network, Egress.ALLOWLIST.value, allowlist=ready["hosts"],
-                         pins=ready["pins"])
+                         pins=ready["pins"], progress=progress)
 
 
-def push_project_allowlist(project: str) -> "list[str]":
+def push_project_allowlist(project: str, progress=None) -> "list[str]":
     """Push the Allowlist to `project`'s range with the allowlist mode (its
     pinned hosts looked up again). Returns the list's lines."""
-    ready = resolved_allowlist()
-    _apply_allowlist(project, ready)
+    ready = resolved_allowlist(progress)
+    _apply_allowlist(project, ready, progress)
     return ready["entries"]
 
 
@@ -10875,7 +10900,7 @@ def remove_old_project_allowlist_files(project: str) -> "list[str]":
     return warnings
 
 
-def ensure_project_network(project: str, mode: str) -> tuple[str, str]:
+def ensure_project_network(project: str, mode: str, progress=None) -> tuple[str, str]:
     """Create the per-project network (hostless: HOSTLESS_NETWORK_DRIVER);
     connect router; purge whatever the router still holds for its range;
     apply firewall rules.
@@ -10905,12 +10930,12 @@ def ensure_project_network(project: str, mode: str) -> tuple[str, str]:
     router_ip = get_router_ip(network)
     # Before the apply (the purge's sweep would take the fresh rules): whatever
     # an earlier network on this range left on the router goes first.
-    purge_router_range(network, strict=True)
+    purge_router_range(network, strict=True, progress=progress)
     if mode == Egress.ALLOWLIST.value:
         # The installation's one Allowlist.
-        push_project_allowlist(project)
+        push_project_allowlist(project, progress)
     else:
-        apply_firewall_rules(network, mode)
+        apply_firewall_rules(network, mode, progress=progress)
     return network, router_ip
 
 
@@ -10933,8 +10958,8 @@ def _restore_project_network(project: str, container: str, progress) -> None:
     remade = not current or (bool(held) and held != current)
     if remade:
         progress.step("network", "making the project's network again")
-        ensure_project_network(project, Egress.LOCKED.value)
-        wire_webui_to_projects()
+        ensure_project_network(project, Egress.LOCKED.value, progress)
+        wire_webui_to_projects(progress)
         _rejoin_gitea_to_project_network(project, network)
     if remade or held is None:
         # By name: it is how the container knows the removed network.
@@ -10998,7 +11023,7 @@ def _heal_project_network(project: str, container: str, progress) -> None:
         # The router first: it takes the range's first address, as at create
         # (no gateway is reserved on a network of this kind).
         run_check(["docker", "network", "connect", network, ROUTER_CONTAINER])
-        wire_webui_to_projects()
+        wire_webui_to_projects(progress)
         if container_exists(REGISTRY_CONTAINER):
             _attach_registry_to_all_projects()
         _rejoin_gitea_to_project_network(project, network)
@@ -11457,14 +11482,15 @@ _APP_DIST_NOT_STAGED = (
     "that use {label} were stopped; Update the project again")
 
 
-def _stage_app_pins_warn(workspace_path: "Path", pins: dict[str, str]) -> bool:
+def _stage_app_pins_warn(workspace_path: "Path", pins: dict[str, str],
+                         progress=None) -> bool:
     """stage_app_pins, warning instead of raising (create and the start's
     relaunch path, mid-operation). False when the file was not written."""
     try:
         stage_app_pins(workspace_path, pins)
         return True
     except (orch_files.Unusable, OSError):
-        print(f"warning: {_APP_PINS_NOT_STAGED}", file=sys.stderr)
+        _report_warnings([_APP_PINS_NOT_STAGED], progress)
         return False
 
 
@@ -16882,7 +16908,7 @@ def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name
     workspace_path = workspace_path_for(project, cfg)
     ssh_port = project_ssh_port(project, cfg)
     md = _read_supervisor_metadata(container)
-    _apply_project_pids_limit(container, project_pids_limit())
+    _apply_project_pids_limit(container, project_pids_limit(), progress)
     run_check(["docker", "start", container])
     for _check, step in _dind_start_steps(project, container, md["dind_mode"], ssh_port,
                                           workspace_path):
@@ -16895,10 +16921,10 @@ def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name
         research=md.get("project_type") != PROJECT_TYPE_SANDBOX_DIND, progress=progress)
     # The wiring before the boxes: a dev or fetch box's start reads it.
     if gitea.project_entries(project):
-        _stage_dev_gitea(project, cfg)
+        _stage_dev_gitea(project, cfg, progress=progress)
     if _project_has_fetch_consumers(workspace_path):
         _stage_dev_fetch(container, progress=progress, tools=False)
-        _stage_fetch_wiring(container)
+        _stage_fetch_wiring(container, progress=progress)
     mcp_sync_project(project, container, progress=progress)
     entry = role_mcp.load_role_mcps(workspace_path).get(ROLE_MCP_GATEWAY_ROLE)
     if (isinstance(entry, dict) and not entry.get("stopped")
@@ -16915,7 +16941,7 @@ def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name
         except SystemExit:
             _report_warnings([f"the worker services {', '.join(roles)} could not all be "
                               "started again with the project's current settings"], progress)
-    _reconcile_loopback_bridges(project, cfg, on_old="skip")
+    _reconcile_loopback_bridges(project, cfg, on_old="skip", progress=progress)
     # The inner Docker restarted the boxes that were running; the box tool
     # brings back what lives outside a box's container (its port forwarders,
     # its MCP wiring, its Gitea address). A box that is not running stays so.
@@ -17810,7 +17836,7 @@ def _recreate_supervisor(
         _stage_rs_sandbox(container)
         # Re-stage the box-preset catalog (best-effort) so a directly-invoked
         # rs-sandbox resolves presets after a recreate (STAGE_BOX_EXT_UX).
-        _stage_box_catalog(workspace_path, strict=False)
+        _stage_box_catalog(workspace_path, strict=False, progress=progress)
         # An image whose own boot still writes into the project's .claude/ or
         # .pi/ would put RS's files back after every removal: the Update fails
         # at its end with the Rebuild all remedy. On a current image, the
@@ -17848,7 +17874,7 @@ def _recreate_supervisor(
         # Update in the middle of its re-creation.
         try:
             _stage_rs_sandbox(container)
-            _stage_box_catalog(workspace_path, strict=False)
+            _stage_box_catalog(workspace_path, strict=False, progress=progress)
             staged_tool = True
         except SystemExit:
             _report_warnings([_RESEARCH_STAGING_FAILED], progress)
@@ -17878,7 +17904,7 @@ def _recreate_supervisor(
     if md_ptype != PROJECT_TYPE_SANDBOX_DIND:
         stage_worker_image(container, MCP_PROXY_IMAGE, force=force_restage,
                            match_host=True)
-        _run_rs_helper(container, "mcp-reload", on_old="skip")
+        _run_rs_helper(container, "mcp-reload", on_old="skip", progress=progress)
 
     # Re-run the enabled role-MCPs from the role-mcps.json snapshot, each on
     # the host's current image: _role_mcp_start brings it in when the inner
@@ -17896,10 +17922,9 @@ def _recreate_supervisor(
             _role_mcp_start(container, project, cfg, role,
                             force_restage=force_restage, match_host=True)
         except SystemExit:
-            print(f"warning: failed to restart role-mcp {role!r}; "
-                  f"the entry in role-mcps.json is intact, retry with "
-                  f"`research project worker enable {project} {role}`",
-                  file=sys.stderr)
+            _report_warnings([f"the worker service {role} could not be started again; it is "
+                              f"still enabled for the project: Update the project to try "
+                              f"again"], progress)
 
     # A dev project's own commands (RS_DEV_LINKS) onto its PATH:
     # the recreate's container starts from the image, which keeps them in
@@ -17911,7 +17936,7 @@ def _recreate_supervisor(
     # order-is-load-bearing class). The staged gitea_ip refreshes from the
     # record too (the network attachment itself survives a recreate).
     if gitea.project_entries(project):
-        _stage_dev_gitea(project, cfg)
+        _stage_dev_gitea(project, cfg, progress=progress)
     # Opt-in fetch surface (universal staging RETIRED): the recreate wiped the
     # supervisor halves the boxes copy from (rs-fetch tool + operator token +
     # the global fetch wiring) — re-stage them iff this project carries any
@@ -17920,11 +17945,11 @@ def _recreate_supervisor(
     # order-is-load-bearing class).
     if _project_has_fetch_consumers(workspace_path):
         _stage_dev_fetch(container, progress=progress)
-        _stage_fetch_wiring(container)
+        _stage_fetch_wiring(container, progress=progress)
     # Preset-field env files (host store → supervisor home): the recreate wiped
     # the supervisor halves; restage BEFORE the box relaunch loop below, whose
     # _rerun_box create→cp→start reads them (the order-is-load-bearing class).
-    _stage_box_env_files(project, container)
+    _stage_box_env_files(project, container, progress)
     # The project's wired MCP servers, BEFORE its boxes come back (each box's
     # start runs the staged tool). A sandbox-dind project was already given
     # them with its instructions above; research (which writes its own
@@ -17933,7 +17958,7 @@ def _recreate_supervisor(
         mcp_sync_project(project, container, progress=progress)
     # F3 Slice 2a: the recreate reset the supervisor's netns/processes —
     # re-establish loopback forwarders for its registered exported ports (Fork-B).
-    _reconcile_loopback_bridges(project, cfg, on_old="skip")
+    _reconcile_loopback_bridges(project, cfg, on_old="skip", progress=progress)
 
     # Restart the project's boxes (kind="sandbox", extensions.json). Boxes are
     # owned by the in-supervisor rs-sandbox CLI; the snapshot is the source of
@@ -17960,7 +17985,7 @@ def _recreate_supervisor(
             found.append(OldInstructions("app-pins", project,
                                          reason=_APP_DIST_NOT_STAGED.format(
                                              label=APP_PINS[key]["label"])))
-    if not _stage_app_pins_warn(workspace_path, app_pins) and boxes:
+    if not _stage_app_pins_warn(workspace_path, app_pins, progress) and boxes:
         found.append(OldInstructions("app-pins", project, reason=_APP_PINS_NOT_STAGED))
     # Boxes are a first-class standing dind utility (STAGE_DIND_UNIFY): research
     # does not stage the box tool at re-creation, so it is staged here when the
@@ -18062,7 +18087,8 @@ def _container_substrate(container: str) -> str:
     return s or Substrate.DIND_SYSBOX.value
 
 
-def _heal_docker_dev_gitea(project: str, cfg: "Config", network: str) -> None:  # type: ignore[name-defined]
+def _heal_docker_dev_gitea(project: str, cfg: "Config", network: str,  # type: ignore[name-defined]
+                           progress=None) -> None:
     """Universal dev-lane heal on a docker project's start and Update
     (STAGE_DEV_GITEA S3): symmetric with the dind start path (whose heal is in _start_dind_plain)
     — a pre-gitea docker project started individually gets wired + staged here
@@ -18070,16 +18096,15 @@ def _heal_docker_dev_gitea(project: str, cfg: "Config", network: str) -> None:  
     sickness must never fail a project start; a gitea-less start is
     byte-equivalent (gate below)."""
     try:
-        if _resume_gitea(require=False):
+        if _resume_gitea(require=False, progress=progress):
             ip = _connect_gitea_to_project_network(network)
             if ip:
-                _stage_dev_gitea(project, cfg, gitea_ip=ip)
+                _stage_dev_gitea(project, cfg, gitea_ip=ip, progress=progress)
     except SystemExit:
-        print("warning: rs-gitea unavailable; dev wiring not refreshed",
-              file=sys.stderr)
+        _report_warnings(["rs-gitea unavailable; dev wiring not refreshed"], progress)
 
 
-def _reclaim_mount_root(container: str, workspace_path: Path) -> None:
+def _reclaim_mount_root(container: str, workspace_path: Path, progress=None) -> None:
     """Hand an old project's root-owned /workspace/mnt back to the project user.
 
     Before mountpoints were pre-created at create, docker made <workspace>/mnt
@@ -18100,11 +18125,11 @@ def _reclaim_mount_root(container: str, workspace_path: Path) -> None:
             capture_output=True)
     if r.returncode != 0:
         reason = (r.stderr or "").strip() or f"exit {r.returncode}"
-        print(f"warning: the project's mnt folder is still owned by root ({reason})",
-              file=sys.stderr)
+        _report_warnings([f"the project's mnt folder is still owned by root ({reason})"],
+                         progress)
 
 
-def _apply_project_pids_limit(container: str, pids_limit: int) -> None:
+def _apply_project_pids_limit(container: str, pids_limit: int, progress=None) -> None:
     """Set a STOPPED project container's task cap (`docker update`
     works on a stopped container; measured). Best-effort: a daemon that cannot
     set pids limits (rootless, or no pids controller) WARNS and the project
@@ -18115,9 +18140,9 @@ def _apply_project_pids_limit(container: str, pids_limit: int) -> None:
             capture_output=True)
     if r.returncode != 0:
         err = (r.stderr or r.stdout or "").strip().splitlines()
-        print(f"warning: could not set the task limit of {container} to "
-              f"{pids_limit}; it starts with its previous limit"
-              + (f" ({err[-1][-200:]})" if err else ""), file=sys.stderr)
+        _report_warnings([f"could not set the task limit of {container} to "
+                          f"{pids_limit}; it starts with its previous limit"
+                          + (f" ({err[-1][-200:]})" if err else "")], progress)
 
 
 def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-defined]
@@ -18135,28 +18160,28 @@ def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-de
     # before it starts: an existing project picks up a changed setting here
     # without a re-creation (which would cost everything installed outside
     # /workspace).
-    _apply_project_pids_limit(container, project_pids_limit())
+    _apply_project_pids_limit(container, project_pids_limit(), progress)
     ssh_port = project_ssh_port(project, cfg)
     run_check(["docker", "start", container])
     # A project created before mountpoints were pre-created: hand its
     # root-owned mnt/ back (no-op otherwise).
-    _reclaim_mount_root(container, workspace_path_for(project, cfg))
+    _reclaim_mount_root(container, workspace_path_for(project, cfg), progress)
     network = project_network_for(project)
     inject_route(container, get_router_ip(network))
     ensure_ssh_relay(project, ssh_port)
     _activity_exec(container, "refresh", [])    # the counts only, no hook
-    _heal_docker_dev_gitea(project, cfg, network)
+    _heal_docker_dev_gitea(project, cfg, network, progress)
     # Opt-in fetch surface (marker-gated; universal staging RETIRED): a stop
     # keeps the container fs, but re-staging keeps the wiring fresh (gitea's
     # IP on this network can change across the stop). The tools stay the ones
     # the last Update brought.
     if _project_has_fetch_consumers(workspace_path_for(project, cfg)):
         _stage_dev_fetch(container, progress=progress, tools=False)
-        _stage_fetch_wiring(container)
+        _stage_fetch_wiring(container, progress=progress)
     mcp_sync_project(project, container, progress=progress)
     # F3 Slice 1: re-establish loopback forwarders for the project's registered
     # exported ports (the container's netns/processes reset on stop/start).
-    _reconcile_loopback_bridges(project, cfg, on_old="skip")
+    _reconcile_loopback_bridges(project, cfg, on_old="skip", progress=progress)
     # A web-app project whose setup did not finish (it failed at create or
     # after a rebuild) retries it now: the home survived the stop, so a
     # finished setup is never re-run. This is what "stop the project and
@@ -18488,13 +18513,13 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
                      *_record_steps(workspace_path, folders)],
                     not_started=not_started)
     _report_warnings(not_kept, progress)
-    _reclaim_mount_root(container, workspace_path)
+    _reclaim_mount_root(container, workspace_path, progress)
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
     _remove_mount_points(workspace_path, gone_mounts, container)
     # The new container starts without the project's Gitea sign-ins: the start
     # path's repair stages them again, before the web steps below read them.
-    _heal_docker_dev_gitea(project, cfg, network)
+    _heal_docker_dev_gitea(project, cfg, network, progress)
     # Node seed (STAGE_NODE_SEED, D3): the rm + run wiped ~/.local, so re-deploy node
     # into the fresh container fs. The node bind survived (recovered above; only the
     # EDITOR mount is stripped), so _deploy_node has a live copy-source. WITHOUT this,
@@ -18508,10 +18533,10 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # fetch-enabled project.
     if _project_has_fetch_consumers(workspace_path):
         _stage_dev_fetch(container, progress=progress)
-        _stage_fetch_wiring(container)
+        _stage_fetch_wiring(container, progress=progress)
     # F3 Slice 1: the rm + run above wiped the container fs + netns — re-establish
     # loopback forwarders for the project's registered exported ports.
-    _reconcile_loopback_bridges(project, cfg, on_old="skip")
+    _reconcile_loopback_bridges(project, cfg, on_old="skip", progress=progress)
     # RS's instructions, before the setup re-run, so a failing setup still
     # leaves the file (the restored home carries the previous one).
     found += _write_project_instructions(project, container, workspace_path,
@@ -18983,7 +19008,7 @@ def _gitea_lacks_port() -> bool:
 
 
 def _start_gitea_container(host_port: str, *, tries: int | None = None,
-                           shared_lock: int | None = None) -> None:
+                           shared_lock: int | None = None, progress=None) -> None:
     """Start the EXISTING gitea container when it is stopped; the one place
     that does. die()s with the reason when it cannot, a held port by its
     number. A container that then runs without its port never regains it in
@@ -19020,17 +19045,18 @@ def _start_gitea_container(host_port: str, *, tries: int | None = None,
         die(f"Gitea runs without its port on this computer, so RS cannot reach it, "
             f"and it was not re-created: {e}")
     _wait_for_gitea(host_port, tries=tries)
-    _wire_after_gitea_moved()
+    _wire_after_gitea_moved(progress)
 
 
-def _heal_running_gitea_port(host_port: str, *, tries: int | None = None) -> None:
+def _heal_running_gitea_port(host_port: str, *, tries: int | None = None,
+                             progress=None) -> None:
     """_start_gitea_container for a gitea found RUNNING, by a caller without
     the lock. A healthy one costs one docker call and takes no lock."""
     if not _gitea_lacks_port():
         return
     try:
         with _gitea_lock(exclusive=True, blocking=False):
-            _start_gitea_container(host_port, tries=tries)
+            _start_gitea_container(host_port, tries=tries, progress=progress)
     except _GiteaLockBusy:
         die(GITEA_BUSY_MSG)
 
@@ -19074,7 +19100,7 @@ def _provision_gitea(progress=None) -> None:
         # bootstrap (leaving no tokens). So fall through to the bootstrap-if-absent
         # step rather than early-returning; the wait+bootstrap runs at most once
         # (bootstrap_present() gates it), so a healthy re-entry is a cheap no-op.
-        _heal_running_gitea_port(host_port)
+        _heal_running_gitea_port(host_port, progress=progress)
         progress.step("bootstrap", "checking gitea accounts")
         _bootstrap_gitea_if_absent(host_port)
         return
@@ -19097,7 +19123,7 @@ def _provision_gitea(progress=None) -> None:
         with _gitea_lock(exclusive=False, blocking=False) as lock:
             if container_exists(gitea.GITEA_CONTAINER):
                 progress.step("start", "starting gitea")
-                _start_gitea_container(host_port, shared_lock=lock)
+                _start_gitea_container(host_port, shared_lock=lock, progress=progress)
             else:
                 version = _gitea_pinned_version(pins)
                 image = "gitea/gitea:" + version
@@ -19126,7 +19152,7 @@ def _provision_gitea(progress=None) -> None:
         die(GITEA_BUSY_MSG)
 
 
-def _resume_gitea(*, require: bool, tries: int | None = None) -> bool:
+def _resume_gitea(*, require: bool, tries: int | None = None, progress=None) -> bool:
     """RESUME an already-enabled gitea (the router/projects precedent) — NEVER
     creates one that is absent. running -> ensure-bootstrap; exists-stopped ->
     docker start + wait + ensure-bootstrap (either is re-created on its own data
@@ -19160,7 +19186,7 @@ def _resume_gitea(*, require: bool, tries: int | None = None) -> bool:
     # lock and create no file: a host that never enabled gitea must stay
     # untouched by `research start`'s wiring pass.
     if container_running(gitea.GITEA_CONTAINER):
-        _heal_running_gitea_port(host_port, tries=tries)
+        _heal_running_gitea_port(host_port, tries=tries, progress=progress)
         _bootstrap_gitea_if_absent(host_port, tries=tries)
         return True
     if container_exists(gitea.GITEA_CONTAINER):
@@ -19172,7 +19198,8 @@ def _resume_gitea(*, require: bool, tries: int | None = None) -> bool:
                 if not container_exists(gitea.GITEA_CONTAINER):
                     die("Gitea isn't enabled — enable it in Services → "
                         "Gitea first")
-                _start_gitea_container(host_port, tries=tries, shared_lock=lock)
+                _start_gitea_container(host_port, tries=tries, shared_lock=lock,
+                                       progress=progress)
                 _wait_for_gitea(host_port, tries=tries)
                 _bootstrap_gitea_if_absent(host_port, tries=tries)
         except _GiteaLockBusy:
@@ -19324,6 +19351,12 @@ def _connect_gitea_to_project_network(network: str) -> str:
     return r.stdout.strip()
 
 
+def _die_gitea_not_connected(what: str, then: str) -> "NoReturn":  # type: ignore[name-defined]
+    """die() where _connect_gitea_to_project_network gave no address: `what`
+    failed for it, and what to press once Gitea runs (`then`)."""
+    die(f"{what}. Look under Services → Gitea whether Gitea runs, then {then}")
+
+
 def wire_gitea_to_projects(progress=None) -> None:
     """Re-attach rs-gitea after a host `start`/recreate — UNIVERSAL network
     wiring, like wire_registry_to_projects (STAGE_DEV_GITEA S3: every project
@@ -19355,7 +19388,7 @@ def wire_gitea_to_projects(progress=None) -> None:
         return
     serving = True
     try:
-        _resume_gitea(require=False, tries=GITEA_RESUME_WAIT_TRIES)
+        _resume_gitea(require=False, tries=GITEA_RESUME_WAIT_TRIES, progress=progress)
     except SystemExit:
         serving = False
         # A resume that could not finish must NOT abandon the wiring pass. The
@@ -19379,9 +19412,9 @@ def wire_gitea_to_projects(progress=None) -> None:
     if not container_running(gitea.GITEA_CONTAINER):
         return
     if not serving:
-        print(f"warning: {gitea.GITEA_CONTAINER} is running but not answering; "
-              f"wiring from the recorded rows and skipping the live fork "
-              f"resolution", file=sys.stderr)
+        _report_warnings([f"{gitea.GITEA_CONTAINER} is running but not answering; "
+                          f"wiring from the recorded rows and skipping the live fork "
+                          f"resolution"], progress)
     r = run(["docker", "network", "ls",
              "--filter", f"name=^{PROJECT_NETWORK_PREFIX}",
              "--format", "{{.Name}}"], capture_output=True)
@@ -19398,8 +19431,8 @@ def wire_gitea_to_projects(progress=None) -> None:
             # A reconnect whose inspect came back empty must NOT overwrite the
             # recorded IP with "" (symmetry with dev_attach's empty-IP guard);
             # leave the prior record for S2 to re-read.
-            print(f"warning: rs-gitea reconnect to {network} returned no IP; "
-                  f"keeping the recorded gitea_ip", file=sys.stderr)
+            _report_warnings([f"rs-gitea reconnect to {network} returned no IP; "
+                              f"keeping the recorded gitea_ip"], progress)
             return
         # Refresh gitea_ip on every entry of this project (the IP can change
         # across a disconnect/reconnect).
@@ -19416,7 +19449,7 @@ def wire_gitea_to_projects(progress=None) -> None:
         # record; the fetch surface is OPT-IN now (universal staging RETIRED) —
         # re-stage the supervisor halves only for a project carrying rs-fetch
         # consumers, BEFORE the box reconcile below (a re-run box copies them).
-        _stage_dev_gitea(project, cfg, gitea_ip=ip, serving=serving)
+        _stage_dev_gitea(project, cfg, gitea_ip=ip, serving=serving, progress=progress)
         if _project_has_fetch_consumers(workspace_path_for(project, cfg)):
             # The issue-reading token is shared by every rs-fetch project:
             # checked (and minted when needed) once per pass, never per project.
@@ -19426,10 +19459,11 @@ def wire_gitea_to_projects(progress=None) -> None:
                 issue_token_checked = True
             _stage_dev_fetch(container_name_for(project), progress=progress,
                              serving=serving, ensure=False)
-            _stage_fetch_wiring(container_name_for(project), serving=serving)
+            _stage_fetch_wiring(container_name_for(project), serving=serving,
+                                progress=progress)
         # F3 Slice 1: heal loopback forwarders on the universal `research start`
         # wiring pass (self-gates on docker; no-op for non-docker projects).
-        _reconcile_loopback_bridges(project, cfg, on_old="skip")
+        _reconcile_loopback_bridges(project, cfg, on_old="skip", progress=progress)
         # UNGATED (was `if gitea.project_entries(project):`): fetch boxes mint
         # no gitea consumer, so a ledger gate would skip exactly the projects
         # the fetch half of the reconcile targets. _restart_dev_boxes
@@ -19444,9 +19478,9 @@ def wire_gitea_to_projects(progress=None) -> None:
         try:
             wire(project, network)
         except (Exception, SystemExit) as e:
-            print(f"warning: {project}: its connection to Gitea and its ports could "
-                  f"not be set up again: {getattr(e, 'die_message', e)}",
-                  file=sys.stderr)
+            _report_warnings([f"{project}: its connection to Gitea and its ports could "
+                              f"not be set up again: {getattr(e, 'die_message', e)}"],
+                             progress)
 
 
 def _dev_token_missing(who: str, user: str) -> str:
@@ -19473,7 +19507,7 @@ def _dev_consumer_label(entry: dict) -> tuple[str, str]:
 
 
 def _stage_dev_git_credentials(container: str, user: str, *,
-                               strict: bool = False) -> str:
+                               strict: bool = False, progress=None) -> str:
     """Write a dev consumer's git credential store (~/.git-credentials) in a
     RUNNING container from the HOST token file — the push/pull half of the dev
     wiring, RE-DERIVED rather than stashed (B62): _stash_git_auth_for_rebuild
@@ -19506,10 +19540,10 @@ def _stage_dev_git_credentials(container: str, user: str, *,
         if strict:
             die(_dev_token_missing("this project's agent", user)
                 + ", so its Gitea fork cannot be cloned")
-        print("warning: " + _dev_token_missing("this project's agent", user)
-              + "; its git credentials were not refreshed, so it cannot push "
-              "to or pull from its Gitea fork after the project's container "
-              "is recreated", file=sys.stderr)
+        _report_warnings([_dev_token_missing("this project's agent", user)
+                          + "; its git credentials were not refreshed, so it cannot push "
+                          "to or pull from its Gitea fork after the project's container "
+                          "is recreated"], progress)
         return ""
     r = run(["docker", "exec", "-i", "-u", "research", container, "sh", "-c",
              '(umask 077 && cat > "$HOME/.git-credentials") && '
@@ -19522,14 +19556,14 @@ def _stage_dev_git_credentials(container: str, user: str, *,
         detail = (r.stderr or r.stdout or "").replace(tok, "***").strip()
         if strict:
             raise HarnessError("dev credentials staging failed", detail)
-        print(f"warning: git credential store staging for {user!r} failed: "
-              f"{detail}", file=sys.stderr)
+        _report_warnings([f"git credential store staging for {user!r} failed: "
+                          f"{detail}"], progress)
         return ""
     return tok
 
 
 def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
-                     *, serving: bool = True) -> None:
+                     *, serving: bool = True, progress=None) -> None:
     """Stage a project's dev-lane wiring (STAGE_DEV_GITEA S2/S3), split by
     secrecy:
 
@@ -19624,10 +19658,10 @@ def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
         except orch_files.Unusable as e:
             # Every caller is mid-operation; the wiring file is not written
             # through a link, and the rest of the staging goes on.
-            print(f"warning: the dev wiring of project {project!r} was not "
-                  f"written: {e}", file=sys.stderr)
+            _report_warnings([f"the dev wiring of project {project!r} was not "
+                              f"written: {e}"], progress)
         else:
-            _rerun_inner_guard(project)
+            _rerun_inner_guard(project, progress)
     container = container_name_for(project)
     if not (entries or hist_entries) or not container_running(container):
         return
@@ -19645,10 +19679,10 @@ def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
             tok = ""
         if not tok:
             who, loss = label_of[user]
-            print("warning: " + _dev_token_missing(who, user)
-                  + f"; its copy in the project was not refreshed, so {who} "
-                  f"{loss} after the project's container is recreated",
-                  file=sys.stderr)
+            _report_warnings([_dev_token_missing(who, user)
+                              + f"; its copy in the project was not refreshed, so {who} "
+                              f"{loss} after the project's container is recreated"],
+                             progress)
             continue
         # Positional-arg sh so the (validated-name-derived) file name never
         # rides string interpolation, and the token rides ONLY stdin.
@@ -19657,8 +19691,8 @@ def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
                  "sh", f"{user}.token"],
                 input=tok + "\n", capture_output=True)
         if r.returncode != 0:
-            print(f"warning: token staging for consumer {user!r} failed: "
-                  f"{(r.stderr or r.stdout).strip()}", file=sys.stderr)
+            _report_warnings([f"token staging for consumer {user!r} failed: "
+                              f"{(r.stderr or r.stdout).strip()}"], progress)
     # The push/pull half (B62): the PROJECT consumer's ~/.git-credentials is
     # container-fs state a recreate wipes, so re-derive it wherever the tokens
     # re-stage. Box-None agent rows all carry the one project consumer, so
@@ -19668,10 +19702,10 @@ def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
     proj_user = next((e.get("user") for e in entries
                       if e.get("box") is None and e.get("user")), "")
     if proj_user:
-        _stage_dev_git_credentials(container, proj_user)
+        _stage_dev_git_credentials(container, proj_user, progress=progress)
 
 
-def _rerun_inner_guard(project: str) -> None:
+def _rerun_inner_guard(project: str, progress=None) -> None:
     """Re-apply the inner-bridge guard inside a RUNNING dind project after the
     dev wiring was staged: the guard's gitea exception is read from that file,
     which is absent at a project's first boot and appears only when the host
@@ -19685,10 +19719,10 @@ def _rerun_inner_guard(project: str) -> None:
         return
     if _container_substrate(container) == Substrate.DOCKER.value:
         return
-    r = _run_rs_helper(container, "rs-inner-guard", on_old="skip")
+    r = _run_rs_helper(container, "rs-inner-guard", on_old="skip", progress=progress)
     if r is not None and r.returncode != 0:
-        print(f"warning: inner guard re-run in {container} failed: "
-              f"{(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        _report_warnings([f"inner guard re-run in {container} failed: "
+                          f"{(r.stderr or r.stdout).strip()}"], progress)
 
 
 def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
@@ -19716,7 +19750,7 @@ def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
     # The tools go into RS's folder (the boxes copy from there); never into a
     # container from before that layout, whose old box tool reads
     # /usr/local/bin. The operator token below is staged either way.
-    tools_ok = tools and _rs_commands_ok(container, "skip", "rs-fetch staging")
+    tools_ok = tools and _rs_commands_ok(container, "skip", "rs-fetch staging", progress)
     src = Path(__file__).resolve().parent / "rs_fetch.py"
     if tools_ok and not src.is_file():
         _report_warnings([f"the fetch tool was not staged into {container}: RS's own "
@@ -19746,12 +19780,12 @@ def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
         _ensure_issue_reader_token(progress, serving)
         _ensure_image_reader_token(progress, serving)
     if not tools:
-        _stage_issue_reader_token(container)
-        _stage_image_reader_token(container)
+        _stage_issue_reader_token(container, progress)
+        _stage_image_reader_token(container, progress)
     if not tools_ok:
         return
-    _stage_rs_sync(container)
-    _stage_rs_publish(container)
+    _stage_rs_sync(container, progress)
+    _stage_rs_publish(container, progress)
     # On PATH only where the container itself fetches; a project whose only
     # fetch consumers are its boxes keeps them in RS's folder as their source.
     if _container_fetches_itself(container):
@@ -19810,7 +19844,7 @@ def _read_issue_reader_token() -> str:
     return tok.decode("ascii") if re.fullmatch(rb"[0-9a-f]{40}", tok) else ""
 
 
-def _stage_rs_sync(container: str) -> None:
+def _stage_rs_sync(container: str, progress=None) -> None:
     """Copy rs-sync and, when the host holds one, the issue-reading token into
     an rs-fetch container (the token 0600 over stdin, never argv). Each half
     warns and is skipped on its own failure; nothing here raises."""
@@ -19818,8 +19852,9 @@ def _stage_rs_sync(container: str) -> None:
     try:
         body = src.read_bytes()
     except OSError as e:
-        print(f"warning: rs-sync not staged into {container}: rs_sync.py could "
-              f"not be read ({e.strerror or type(e).__name__})", file=sys.stderr)
+        _report_warnings([f"rs-sync not staged into {container}: RS's own copy of it could "
+                          f"not be read ({e.strerror or type(e).__name__}); Update the "
+                          f"project to try again"], progress)
         body = None
     proc = None
     if body is not None:
@@ -19830,17 +19865,17 @@ def _stage_rs_sync(container: str) -> None:
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             _, err = proc.communicate(input=body)
         except OSError as e:
-            print(f"warning: staging rs-sync into {container} failed "
-                  f"({e.strerror or type(e).__name__})", file=sys.stderr)
+            _report_warnings([f"staging rs-sync into {container} failed "
+                              f"({e.strerror or type(e).__name__})"], progress)
             proc = None
         if proc is not None and proc.returncode != 0:
             detail = (err.decode(errors="replace") if err else "").strip()
-            print(f"warning: staging rs-sync into {container} failed: "
-                  f"{detail or 'cat returned non-zero'}", file=sys.stderr)
-    _stage_issue_reader_token(container)
+            _report_warnings([f"staging rs-sync into {container} failed: "
+                              f"{detail or 'cat returned non-zero'}"], progress)
+    _stage_issue_reader_token(container, progress)
 
 
-def _stage_issue_reader_token(container: str) -> None:
+def _stage_issue_reader_token(container: str, progress=None) -> None:
     """The issue-reading token's half of _stage_rs_sync."""
     try:
         tok = _read_issue_reader_token()
@@ -19854,12 +19889,12 @@ def _stage_issue_reader_token(container: str) -> None:
                  f'cat > "$HOME/.dev-tokens/{ISSUE_READER_TOKEN_NAME}"'],
                 input=tok + "\n", capture_output=True)
     except (OSError, ValueError) as e:   # ValueError: output that is not text
-        print(f"warning: issue-token staging into {container} failed "
-              f"({type(e).__name__})", file=sys.stderr)
+        _report_warnings([f"issue-token staging into {container} failed "
+                          f"({type(e).__name__})"], progress)
         return
     if r.returncode != 0:
-        print(f"warning: issue-token staging into {container} failed: "
-              f"{(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        _report_warnings([f"issue-token staging into {container} failed: "
+                          f"{(r.stderr or r.stdout).strip()}"], progress)
 
 
 @contextlib.contextmanager
@@ -19996,7 +20031,7 @@ def _read_image_reader_token() -> str:
     return tok.decode("ascii") if re.fullmatch(rb"[0-9a-f]{40}", tok) is not None else ""
 
 
-def _stage_rs_publish(container: str) -> None:
+def _stage_rs_publish(container: str, progress=None) -> None:
     """Copy rs-publish and, when the host holds one, the image-reading token
     into an rs-fetch container (the token 0600 over stdin, never argv). Each
     half warns and is skipped on its own failure; nothing here raises."""
@@ -20004,8 +20039,9 @@ def _stage_rs_publish(container: str) -> None:
     try:
         body = src.read_bytes()
     except OSError as e:
-        print(f"warning: rs-publish not staged into {container}: rs_publish.py "
-              f"could not be read ({e.strerror or type(e).__name__})", file=sys.stderr)
+        _report_warnings([f"rs-publish not staged into {container}: RS's own copy of it "
+                          f"could not be read ({e.strerror or type(e).__name__}); Update the "
+                          f"project to try again"], progress)
         body = None
     if body is not None:
         try:
@@ -20015,17 +20051,17 @@ def _stage_rs_publish(container: str) -> None:
                  f"&& chmod 755 {RS_PUBLISH_BIN}"],
                 input=body, capture_output=True)
         except OSError as e:
-            print(f"warning: staging rs-publish into {container} failed "
-                  f"({e.strerror or type(e).__name__})", file=sys.stderr)
+            _report_warnings([f"staging rs-publish into {container} failed "
+                              f"({e.strerror or type(e).__name__})"], progress)
             r = None
         if r is not None and r.returncode != 0:
             detail = (r.stderr or b"").decode(errors="replace").strip()
-            print(f"warning: staging rs-publish into {container} failed: "
-                  f"{detail or 'cat returned non-zero'}", file=sys.stderr)
-    _stage_image_reader_token(container)
+            _report_warnings([f"staging rs-publish into {container} failed: "
+                              f"{detail or 'cat returned non-zero'}"], progress)
+    _stage_image_reader_token(container, progress)
 
 
-def _stage_image_reader_token(container: str) -> None:
+def _stage_image_reader_token(container: str, progress=None) -> None:
     """The image-reading token's half of _stage_rs_publish."""
     try:
         tok = _read_image_reader_token()
@@ -20039,12 +20075,12 @@ def _stage_image_reader_token(container: str) -> None:
                  f'cat > "$HOME/.dev-tokens/{IMAGE_READER_TOKEN_NAME}"'],
                 input=tok + "\n", capture_output=True)
     except (OSError, ValueError) as e:   # ValueError: output that is not text
-        print(f"warning: image-token staging into {container} failed "
-              f"({type(e).__name__})", file=sys.stderr)
+        _report_warnings([f"image-token staging into {container} failed "
+                          f"({type(e).__name__})"], progress)
         return
     if r.returncode != 0:
-        print(f"warning: image-token staging into {container} failed: "
-              f"{(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        _report_warnings([f"image-token staging into {container} failed: "
+                          f"{(r.stderr or r.stdout).strip()}"], progress)
 
 
 @contextlib.contextmanager
@@ -20138,7 +20174,7 @@ def _ensure_image_reader_token(progress=None, serving: bool = True) -> None:
         report("a Gitea token could not be used")
 
 
-def _stage_fetch_wiring(container: str, *, serving: bool = True) -> None:
+def _stage_fetch_wiring(container: str, *, serving: bool = True, progress=None) -> None:
     """Stage the GLOBAL fetch wiring into a RUNNING rs-fetch-enabled container:
     every mirrored dev repo -> its ACTIVE consumer fork owner, written to
     ~/.dev-tokens/fetch-wiring.json (rs_fetch.BOX_WIRING_JSON — a mirror-pair
@@ -20188,8 +20224,8 @@ def _stage_fetch_wiring(container: str, *, serving: bool = True) -> None:
              'cat > "$HOME/.dev-tokens/fetch-wiring.json"'],
             input=payload, capture_output=True)
     if r.returncode != 0:
-        print(f"warning: fetch-wiring staging into {container} failed: "
-              f"{(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        _report_warnings([f"fetch-wiring staging into {container} failed: "
+                          f"{(r.stderr or r.stdout).strip()}"], progress)
 
 
 # --- F3 loopback->bridge forwarder (Slice 1, docker substrate) --------------
@@ -20214,7 +20250,7 @@ _LOOPBACK_REAP_WAIT_S = 5.0
 _LOOPBACK_REAP_POLL_S = 0.1
 
 
-def _stage_loopback_fwd(container: str) -> None:
+def _stage_loopback_fwd(container: str, progress=None) -> None:
     """Stage the F3 loopback forwarder into a RUNNING container at
     RS_LIB_DIR/rs-loopback-fwd (root-owned 0755 — the _stage_dev_fetch
     single-file stdin idiom, never docker cp). Idempotent (overwrites);
@@ -20223,8 +20259,9 @@ def _stage_loopback_fwd(container: str) -> None:
     _reconcile_loopback_bridges)."""
     src = Path(__file__).resolve().parent / "rs_loopback_fwd.py"
     if not src.is_file():
-        print(f"warning: rs_loopback_fwd.py not found at {src}; loopback forwarder "
-              f"not staged into {container}", file=sys.stderr)
+        _report_warnings([f"the loopback forwarder was not staged into {container}: RS's "
+                          f"own copy of it is missing on this host; Update the project to "
+                          f"try again"], progress)
         return
     install = (f"mkdir -p {RS_LIB_DIR} && cat > {_LOOPBACK_FWD_BIN} && "
                f"chmod 755 {_LOOPBACK_FWD_BIN}")
@@ -20234,11 +20271,12 @@ def _stage_loopback_fwd(container: str) -> None:
     _, err = proc.communicate(input=src.read_bytes())
     if proc.returncode != 0:
         detail = (err.decode(errors="replace") if err else "").strip()
-        print(f"warning: staging rs-loopback-fwd into {container} failed: "
-              f"{detail or 'cat returned non-zero'}", file=sys.stderr)
+        _report_warnings([f"staging rs-loopback-fwd into {container} failed: "
+                          f"{detail or 'cat returned non-zero'}"], progress)
 
 
-def _reconcile_loopback_bridges(project: str, cfg: "Config", *, on_old: str) -> None:  # type: ignore[name-defined]
+def _reconcile_loopback_bridges(project: str, cfg: "Config", *, on_old: str,  # type: ignore[name-defined]
+                                progress=None) -> None:
     """Make the running set of in-box loopback forwarders match a project's
     exported-port registry, for the TOP-LEVEL `rs-project-<name>` container of
     ANY substrate — a docker box (F3 Slice 1) OR a research/sandbox-dind
@@ -20300,7 +20338,7 @@ def _reconcile_loopback_bridges(project: str, cfg: "Config", *, on_old: str) -> 
     # has no exported port to bridge, so a plain start says nothing extra.
     if not desired and _rs_commands_state(container)[0] != "ok":
         return
-    if not _rs_commands_ok(container, on_old, "the loopback forwarders"):
+    if not _rs_commands_ok(container, on_old, "the loopback forwarders", progress):
         return
     # Teardown ALWAYS runs first (even when desired is empty) so a removed port's
     # forwarder is reaped. The kill is GUARDED by a /proc/<pid>/cmdline content
@@ -20349,11 +20387,11 @@ done'''
     r = run(["docker", "exec", "-u", "0", container, "sh", "-c", teardown],
             capture_output=True)
     if r.returncode != 0:
-        print(f"warning: loopback-bridge teardown in {container} failed: "
-              f"{(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        _report_warnings([f"loopback-bridge teardown in {container} failed: "
+                          f"{(r.stderr or r.stdout).strip()}"], progress)
     if not desired:
         return
-    _stage_loopback_fwd(container)
+    _stage_loopback_fwd(container, progress)
     to_launch: list[int] = []
     for port in desired:
         # Liveness: is a genuine rs-loopback-fwd for THIS exact port already
@@ -20384,12 +20422,11 @@ exit 0'''
     # archived pins assert the single-port tail.
     launched = _run_rs_helper(container, "rs-loopback-fwd",
                               [str(p) for p in to_launch], on_old="skip",
-                              user="0", detach=True)
+                              user="0", detach=True, progress=progress)
     if launched is not None and launched.returncode != 0:
-        print(f"warning: launching loopback forwarder for port(s) "
-              f"{', '.join(str(p) for p in to_launch)} in {container} failed: "
-              f"{(launched.stderr or launched.stdout).strip()}",
-              file=sys.stderr)
+        _report_warnings([f"launching loopback forwarder for port(s) "
+                          f"{', '.join(str(p) for p in to_launch)} in {container} failed: "
+                          f"{(launched.stderr or launched.stdout).strip()}"], progress)
 
 
 def _restart_dev_boxes(project: str, cfg: "Config", gitea_ip: str,
@@ -20426,9 +20463,9 @@ def _restart_dev_boxes(project: str, cfg: "Config", gitea_ip: str,
             r = run(["docker", "exec", container, "rs-sandbox", "history-heal",
                      name], capture_output=True)
             if r.returncode != 0:
-                print(f"warning: history box {name!r} could not take the new "
-                      f"Gitea address: {(r.stderr or r.stdout).strip()}",
-                      file=sys.stderr)
+                _report_warnings([f"history box {name!r} could not take the new "
+                                  f"Gitea address: {(r.stderr or r.stdout).strip()}"],
+                                 progress)
             continue
         if not (isinstance(e, dict) and e.get("kind") == extension.SANDBOX_KIND
                 and (e.get("dev") or e.get("fetch"))):
@@ -20448,9 +20485,9 @@ def _restart_dev_boxes(project: str, cfg: "Config", gitea_ip: str,
         r = run(["docker", "exec", container, "rs-sandbox", "restart", name],
                 capture_output=True)
         if r.returncode != 0:
-            print(f"warning: dev/fetch box {name!r} re-run after the gitea "
-                  f"address change failed: {(r.stderr or r.stdout).strip()}",
-                  file=sys.stderr)
+            _report_warnings([f"dev/fetch box {name!r} re-run after the gitea "
+                              f"address change failed: {(r.stderr or r.stdout).strip()}"],
+                             progress)
         else:
             print(f"dev/fetch box {name!r} re-run against the new gitea address")
             # A fetch box may carry read-only folders: report any it lacks.
@@ -22149,7 +22186,7 @@ def _rs_commands_item(project: str, container: str) -> "list[OldInstructions]":
     return [] if state == "ok" else [OldInstructions("rs-commands", project, reason=text)]
 
 
-def _rs_commands_ok(container: str, on_old: str, what: str) -> bool:
+def _rs_commands_ok(container: str, on_old: str, what: str, progress=None) -> bool:
     """The one decision every step that runs a helper makes. `on_old` is
     "raise" (a verb aimed at this container: ValidationError) or "skip" (a
     fleet pass, a start, a warn-and-continue step: one warning, the step is
@@ -22161,21 +22198,22 @@ def _rs_commands_ok(container: str, on_old: str, what: str) -> bool:
         return True
     if on_old == "raise":
         raise ValidationError(text)
-    print(f"warning: {what} skipped in {container}: {text}", file=sys.stderr)
+    _report_warnings([f"{what} skipped in {container}: {text}"], progress)
     return False
 
 
 def _run_rs_helper(container: str, name: str, args: "Sequence[str]" = (), *,
                    on_old: str, user: str = "", detach: bool = False,
                    wrap: "Sequence[str]" = (), timeout: "float | None" = None,
-                   input: "str | None" = None) -> "subprocess.CompletedProcess | None":
+                   input: "str | None" = None,
+                   progress=None) -> "subprocess.CompletedProcess | None":
     """THE way the host runs one of RS's private helpers in a project container
     (a pin forbids any other). None when the container cannot run it (see
     _rs_commands_ok); else the finished exec, output captured. `wrap` goes
     between the container and the helper (a `timeout N` guard)."""
     if name not in RS_PRIVATE_HELPERS:
         raise ValueError(f"{name!r} is not one of RS's private helpers")
-    if not _rs_commands_ok(container, on_old, name):
+    if not _rs_commands_ok(container, on_old, name, progress):
         return None
     argv = ["docker", "exec"]
     if detach:
@@ -22266,7 +22304,7 @@ def _link_rs_commands(container: str, names: "Sequence[str]", *, on_old: str,
     per name: a failure warns, on stderr (with Docker's words where it gave
     any) and as a `warning` step of the caller's `progress` in fixed text (it
     reaches a browser)."""
-    if not names or not _rs_commands_ok(container, on_old, "linking RS's commands"):
+    if not names or not _rs_commands_ok(container, on_old, "linking RS's commands", progress):
         return
     for t in names:
         r = run(["docker", "exec", "-u", "0", container, "test", "-e",
@@ -23128,7 +23166,7 @@ def _apply_activity(container: str, workspace_path: "Path", local: "Sequence[str
         # every agent stays owed (one just added joins them) until the Update
         # the operation's end already asks for. The summary is still
         # reset: the recorder is RS's own staged file, no helper.
-        if not _rs_commands_ok(container, "skip", "the activity counts"):
+        if not _rs_commands_ok(container, "skip", "the activity counts", progress):
             _activity_exec(container, "refresh", [], home)
             added = [a for a in owe if a in ACTIVITY_AGENTS]
             if added and _read_marker_dict(workspace_path):
@@ -23589,7 +23627,7 @@ def _apply_memory_kit(project: str, container: str, workspace_path: "Path",
         text = (MEMORY_KIT_OLD_CONTAINER if _image_memory_kit(SANDBOX_DIND_IMAGE)
                 else MEMORY_KIT_OLD_IMAGE)
         return [OldInstructions("memory-kit", project, reason=text)]
-    _link_rs_commands(container, MEMORY_LINKS, on_old="skip")
+    _link_rs_commands(container, MEMORY_LINKS, on_old="skip", progress=progress)
     items: "list[OldInstructions]" = []
     try:
         linked = run(["docker", "exec", container, "test", "-L", f"/usr/local/bin/{MEMORY_LINKS[0]}"],
@@ -24427,7 +24465,7 @@ def _apply_track_kit(project: str, container: str, workspace_path: "Path",
         text = (TRACK_KIT_OLD_CONTAINER if _image_track_kit(SANDBOX_DIND_IMAGE)
                 else TRACK_KIT_OLD_IMAGE)
         return [OldInstructions("track-kit", project, reason=text)]
-    _link_rs_commands(container, TRACK_LINKS, on_old="skip")
+    _link_rs_commands(container, TRACK_LINKS, on_old="skip", progress=progress)
     try:
         linked = run(["docker", "exec", container, "test", "-L", f"/usr/local/bin/{TRACK_LINKS[0]}"],
                      capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S).returncode == 0
@@ -24592,9 +24630,9 @@ def _update_egress(req: "UpdateRequest", cfg: "Config", project: str,  # type: i
     entries = None
     progress.step("egress", f"switching egress to {mode}")
     if mode == Egress.ALLOWLIST.value:
-        entries = push_project_allowlist(project)
+        entries = push_project_allowlist(project, progress)
     else:
-        apply_firewall_rules(network, mode)
+        apply_firewall_rules(network, mode, progress=progress)
     _report_warnings(remove_old_project_allowlist_files(project), progress)
     if mode in (Egress.LOCKED.value, Egress.ALLOWLIST.value):
         subnet = get_network_subnet(network)
@@ -26493,7 +26531,8 @@ def _report_warnings(lines: "Sequence[str]", progress=None) -> None:
             progress.step("warning", line)
 
 
-def _stage_box_catalog(workspace_path: "Path", *, strict: bool) -> list[dict]:
+def _stage_box_catalog(workspace_path: "Path", *, strict: bool,
+                       progress=None) -> list[dict]:
     """Stage the resolved box-preset catalog into .orchestrator/box-catalog.json
     (STAGE_BOX_EXT_UX) so the in-supervisor rs-sandbox resolves presets offline,
     and RETURN it so a caller can gate against the same bytes without a second
@@ -26521,8 +26560,9 @@ def _stage_box_catalog(workspace_path: "Path", *, strict: bool) -> list[dict]:
         # the built-ins alone would read as complete in the box tool and tell
         # every custom-type box its type is gone. Returned for callers that
         # want the built-ins (none of the non-strict callers gates on it).
-        print("warning: box-registry.json is malformed or unreadable; the box "
-              "types staged before are kept until it is fixed", file=sys.stderr)
+        _report_warnings(["the list of box types is malformed or unreadable; the box types "
+                          "staged before are kept. Once it is fixed, Update the project"],
+                         progress)
         try:
             return [{**m, "source": "builtin"}
                     for m in box_catalog.load_builtins().values()]
@@ -26537,7 +26577,7 @@ def _stage_box_catalog(workspace_path: "Path", *, strict: bool) -> list[dict]:
     except orch_files.Unusable as e:
         if strict:
             raise ValidationError(str(e))
-        print(f"warning: the box types were not staged: {e}", file=sys.stderr)
+        _report_warnings([f"the box types were not staged: {e}"], progress)
     except OSError as e:
         if strict:
             # Browser-reachable: built from strerror, never str(e) (the
@@ -26545,9 +26585,8 @@ def _stage_box_catalog(workspace_path: "Path", *, strict: bool) -> list[dict]:
             raise ValidationError(
                 "the box types could not be written into the project's "
                 f"settings folder ({e.strerror or 'write failed'})") from e
-        print("warning: the box types could not be written into the project's "
-              "settings folder; its boxes keep the ones staged before",
-              file=sys.stderr)
+        _report_warnings(["the box types could not be written into the project's "
+                          "settings folder; its boxes keep the ones staged before"], progress)
     return catalog
 
 
@@ -33053,15 +33092,14 @@ def search_kb_forget(req: SearchKbForgetRequest, deadline: float | None = None) 
     return _search_kb_change("kb-forget", {"site": req.site, "kind": req.kind}, deadline)
 
 
-def _supervisor_mcp_reload(container_name: str) -> None:
+def _supervisor_mcp_reload(container_name: str, progress=None) -> None:
     """Re-render the supervisor's proxy config and SIGHUP the proxy."""
     if not container_running(container_name):
         return
-    r = _run_rs_helper(container_name, "mcp-reload", on_old="skip")
+    r = _run_rs_helper(container_name, "mcp-reload", on_old="skip", progress=progress)
     if r is not None and r.returncode != 0:
         msg = (r.stderr or r.stdout).strip()
-        print(f"warning: mcp-reload in {container_name} failed: {msg}",
-              file=sys.stderr)
+        _report_warnings([f"mcp-reload in {container_name} failed: {msg}"], progress)
 
 
 def _require_project(project: str) -> str:
@@ -33350,7 +33388,7 @@ def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
     ]
     r = _mcp_docker(docker_args, deadline, env=gateway_env)
     if r.returncode != 0:
-        die(f"command failed: {' '.join(docker_args)}\n{r.stderr.strip()}")
+        _die_command_failed(docker_args, r.stderr)
     print(f"role-mcp {role!r}: running at {ip}:{role_mcp.ROLE_MCP_PORT}")
 
 
@@ -33492,7 +33530,7 @@ def _role_mcp_park(supervisor: str, role: str) -> None:
 def _role_mcp_enable(project: str, cfg: "Config", role: str,
                      *, memory: str | None = None,
                      max_concurrent_calls: int | None = None,
-                     on_old: str = "raise") -> None:
+                     on_old: str = "raise", progress=None) -> None:
     """Validate + write the per-project role-mcps.json entry + start the
     container + reload the supervisor's mcp-proxy so its config includes
     the role-MCP route. Idempotent. Enables the worker-facing service only;
@@ -33548,18 +33586,15 @@ def _role_mcp_enable(project: str, cfg: "Config", role: str,
     role_mcp.save_role_mcps(workspace_path, entries)
 
     if parked:
-        print(
-            f"worker {role!r}: entry updated but left parked — start it with "
-            f"`research project worker start {project} {role}`",
-            file=sys.stderr,
-        )
+        _report_warnings([f"the worker service {role} was stopped earlier and stays "
+                          f"stopped; its settings were saved"], progress)
     else:
         _role_mcp_start(supervisor, project, cfg, role)
-        _supervisor_mcp_reload(supervisor)
+        _supervisor_mcp_reload(supervisor, progress)
 
 
 def _role_mcp_disable(project: str, cfg: "Config", role: str, *,
-                      on_old: str = "raise") -> None:
+                      on_old: str = "raise", progress=None) -> None:
     """Stop the container, drop the role-mcps.json entry, reload the
     proxy. Workspace state under /workspace/.role-mcps/<role>/ (daemon
     state: jobs, memories, global.md, creds) and under
@@ -33580,7 +33615,7 @@ def _role_mcp_disable(project: str, cfg: "Config", role: str, *,
     del entries[role]
     role_mcp.save_role_mcps(workspace_path, entries)
     if container_running(supervisor):
-        _supervisor_mcp_reload(supervisor)
+        _supervisor_mcp_reload(supervisor, progress)
 
 
 def _inner_container_states(supervisor: str) -> dict[str, str]:
@@ -33767,7 +33802,7 @@ def _write_service_override(workspace_path: Path, sid: str, value: bool) -> None
         die(str(e))
 
 
-def _clear_service_override(workspace_path: Path, sids) -> None:
+def _clear_service_override(workspace_path: Path, sids, progress=None) -> None:
     cur = _read_service_override(workspace_path)
     if not any(sid in cur for sid in sids):
         return
@@ -33785,8 +33820,7 @@ def _clear_service_override(workspace_path: Path, sids) -> None:
             except FileNotFoundError:
                 pass
     except orch_files.Unusable as e:
-        print(f"warning: the editor/reader choice was not cleared: {e}",
-              file=sys.stderr)
+        _report_warnings([f"the editor/reader choice was not cleared: {e}"], progress)
 
 
 def _apply_service_override(base: dict[str, bool], workspace_path: Path) -> dict[str, bool]:
@@ -33902,7 +33936,7 @@ def _render_box_env(values: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _stage_box_env_files(project: str, container: str) -> None:
+def _stage_box_env_files(project: str, container: str, progress=None) -> None:
     """Re-stream every host-stored box env file into the supervisor's
     ~/.rs-box-env/ (a recreate wiped that copy; _rerun_box's create→cp→start
     reads it). Best-effort per file: a failed restage degrades to a box whose
@@ -33919,9 +33953,9 @@ def _stage_box_env_files(project: str, container: str) -> None:
                  'umask 077 && mkdir -p "$HOME/.rs-box-env" && cat > "$HOME/.rs-box-env/$1"',
                  "sh", f.name], input=content, capture_output=True)
         if r.returncode != 0:
-            print(f"warning: failed to restage box env file {f.name!r}; that "
-                  f"box's preset MCP lacks its field values until a later "
-                  f"restage", file=sys.stderr)
+            _report_warnings([f"failed to restage box env file {f.name!r}; that "
+                              f"box's preset MCP lacks its field values until a later "
+                              f"restage"], progress)
 
 
 # --- Gitea history for a box (OK_BOX slice 3) --------------------------------
@@ -34556,8 +34590,16 @@ def _wait_for_home_restore(container: str) -> bool:
         time.sleep(1)
 
 
+def _history_setup_failure(e: BaseException) -> str:
+    """Why a Gitea history setup failed, for the page: an OSError's own text
+    can name a path on this host, and a SystemExit's is only its code."""
+    if isinstance(e, OSError):
+        return e.strerror or "a file could not be read or written"
+    return str(getattr(e, "die_message", e))
+
+
 def _provision_project_history(project: str, claim: dict, container: str,
-                               cfg: "Config") -> dict | None:  # type: ignore[name-defined]
+                               cfg: "Config", progress=None) -> dict | None:  # type: ignore[name-defined]
     """The box's provisioning order for a project: connect the Gitea, create
     or reuse the repo and the account, record the row (no box), stage the
     token. Any failure cleans up the record and token and returns None."""
@@ -34570,11 +34612,11 @@ def _provision_project_history(project: str, claim: dict, container: str,
                                 leftover=bool(claim.get("leftover")))
         gitea.record_attachment(project, gitea.HISTORY_CLASS, repo, ip,
                                 box=None, user=user)
-        _stage_dev_gitea(project, cfg, gitea_ip=ip)
+        _stage_dev_gitea(project, cfg, gitea_ip=ip, progress=progress)
         return {"user": user, "repo": repo}
     except (gitea.GiteaError, SystemExit, OSError) as e:
-        print(f"warning: Gitea history setup for project {project!r} failed: {e}",
-              file=sys.stderr)
+        _report_warnings([f"Gitea history setup for project {project!r} failed: "
+                          f"{_history_setup_failure(e)}"], progress)
         _cleanup_box_history(project, None, user, repo, container)
         return None
 
@@ -34600,10 +34642,10 @@ def _rebuild_project_steps(project: str, container: str, web: dict,
     start). A pending mark that cannot be written holds the setup back too."""
     # rs-web-restart onto PATH first: the re-created container starts from the
     # image, which keeps it in RS's folder, and the steps below run it.
-    _link_rs_commands(container, RS_WEB_LINKS, on_old="skip")
+    _link_rs_commands(container, RS_WEB_LINKS, on_old="skip", progress=progress)
     row = _project_history_row(project)
     if row is not None:
-        _stage_dev_gitea(project, cfg, serving=False)
+        _stage_dev_gitea(project, cfg, serving=False, progress=progress)
         if _wait_for_home_restore(container):
             held = not _run_project_history(container, row)
         else:
@@ -34844,7 +34886,7 @@ def _gate_box_history(req: "BoxAddRequest", catalog: dict, container: str,
 
 
 def _provision_box_history(req: "BoxAddRequest", claim: dict, container: str,
-                           cfg: "Config") -> bool:
+                           cfg: "Config", progress=None) -> bool:
     """Connect the Gitea to the project's network, create/reuse the repo and the
     account, record the row, stage the token into the project container. Any
     failure cleans up the record and token and returns False."""
@@ -34857,11 +34899,11 @@ def _provision_box_history(req: "BoxAddRequest", claim: dict, container: str,
                                 leftover=bool(claim.get("leftover")))
         gitea.record_attachment(req.project, gitea.HISTORY_CLASS, repo, ip,
                                 box=req.name, user=user)
-        _stage_dev_gitea(req.project, cfg, gitea_ip=ip)
+        _stage_dev_gitea(req.project, cfg, gitea_ip=ip, progress=progress)
         return True
     except (gitea.GiteaError, SystemExit, OSError) as e:
-        print(f"warning: Gitea history setup for box {req.name!r} failed: {e}",
-              file=sys.stderr)
+        _report_warnings([f"Gitea history setup for box {req.name!r} failed: "
+                          f"{_history_setup_failure(e)}"], progress)
         _cleanup_box_history(req.project, req.name, user, repo, container)
         return False
 
@@ -35399,11 +35441,13 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         # Before any Gitea work: an older box tool would refuse the create
         # only after the consumer, fork and ledger row below exist.
         _require_share_aware_box_tool(container)
-        _resume_gitea(require=True)     # a dev box NEEDS gitea; never create
-        network = project_network_for(req.project)
-        ip = _connect_gitea_to_project_network(network)
+        # A dev box NEEDS gitea; never create.
+        _resume_gitea(require=True, progress=progress)
+        ip = _connect_gitea_to_project_network(project_network_for(req.project))
         if not ip:
-            die(f"rs-gitea did not attach to {network} (no IP); check docker state")
+            _die_gitea_not_connected(
+                f"the box was not added: Gitea could not be connected to "
+                f"project {req.project!r}", "add the box again")
         box_user = gitea.agent_username(
             gitea.consumer_for(req.project, req.name))
         try:
@@ -35414,7 +35458,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         gitea.record_attachment(req.project, "agent", req.repo, ip,
                                 box=req.name, user=box_user,
                                 branch=effective_branch)
-        _stage_dev_gitea(req.project, cfg, gitea_ip=ip)
+        _stage_dev_gitea(req.project, cfg, gitea_ip=ip, progress=progress)
     # Opt-in rs-fetch wiring (host side): resume gitea (the authority behind
     # the bootstrap floor above), connect it to this project's network, ensure
     # the workspace wiring carries the gitea_ip (rs_sandbox._staged_gitea_ip's
@@ -35425,14 +35469,15 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     # present by construction before `rs-sandbox create --fetch` runs below.
     # Mutually exclusive with the dev branch above (fetch is rejected there).
     if req.fetch:
-        _resume_gitea(require=True)
-        network = project_network_for(req.project)
-        ip = _connect_gitea_to_project_network(network)
+        _resume_gitea(require=True, progress=progress)
+        ip = _connect_gitea_to_project_network(project_network_for(req.project))
         if not ip:
-            die(f"rs-gitea did not attach to {network} (no IP); check docker state")
-        _stage_dev_gitea(req.project, cfg, gitea_ip=ip)
+            _die_gitea_not_connected(
+                f"the box was not added: Gitea could not be connected to "
+                f"project {req.project!r}", "add the box again")
+        _stage_dev_gitea(req.project, cfg, gitea_ip=ip, progress=progress)
         _stage_dev_fetch(container, progress=progress)
-        _stage_fetch_wiring(container)
+        _stage_fetch_wiring(container, progress=progress)
     # Agent model + effort for this box (STAGE_MODEL_SELECT). Explicit wins;
     # otherwise the project's `box` pair from the marker — which create already
     # wrote CONCRETE and effort-drop-resolved, so it is safe to use as-is. A box
@@ -35487,7 +35532,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     history_args: list[str] = []
     if hist_claim is not None:
         progress.step("history", "setting up Gitea history")
-        if _provision_box_history(req, hist_claim, container, cfg):
+        if _provision_box_history(req, hist_claim, container, cfg, progress):
             history_args = [f"--history-user={hist_claim['user']}",
                             f"--history-repo={hist_claim['repo']}"]
         else:
@@ -36460,7 +36505,7 @@ def _drop_reserved_port_entries(project: str, cfg: "Config",  # type: ignore[nam
         if progress is not None:
             progress.step("warning", line)
     if dropped:
-        _reconcile_loopback_bridges(project, cfg, on_old="skip")
+        _reconcile_loopback_bridges(project, cfg, on_old="skip", progress=progress)
     return [*taken, *lines]
 
 
@@ -38183,11 +38228,11 @@ def _dev_image_build(req, progress, signals: "_BuildSignals") -> DevImageBuildRe
         # are one-line sentences written for the browser and name no path;
         # passed on as the build's reason, or the job's log would only say
         # "build failed". A failed docker command is NOT such a sentence: its
-        # text is the command line plus docker's own output (several lines,
-        # possibly a folder on the machine), and stays in the full log.
+        # text carries docker's own output (several lines, possibly a folder
+        # on the machine), and stays in the full log.
         reason = getattr(e, "die_message", None)
         plain = (isinstance(reason, str) and reason.strip() and "\n" not in reason
-                 and not reason.startswith("command failed"))
+                 and not reason.startswith(COMMAND_FAILED_SHOWN))
         _build_die(reason if plain
                    else "Gitea could not be started, so nothing was built; "
                         "the build's log has the reason")
@@ -38555,7 +38600,9 @@ def dev_attach(req: "DevAttachRequest", _progress=None) -> DevAttachResult:  # t
         gitea.consumer_for(req.project)))
     ip = _connect_gitea_to_project_network(network)
     if not ip:
-        die(f"rs-gitea did not attach to {network} (no IP); check docker state")
+        _die_gitea_not_connected(
+            f"repo {req.repo!r} was not attached: Gitea could not be connected "
+            f"to project {req.project!r}", "run it again")
     # An explicit attach means "this project's OWN agent works this repo" —
     # provision the PROJECT consumer (user + fork + token). Boxes provision
     # their own consumers in box_add, never through here (4c-a).
@@ -38582,7 +38629,7 @@ def dev_attach(req: "DevAttachRequest", _progress=None) -> DevAttachResult:  # t
     gitea.record_attachment(req.project, "agent", req.repo, ip,
                             box=None, user=dev_user, branch=branch)
     cfg = load_config()
-    _stage_dev_gitea(req.project, cfg, gitea_ip=ip)
+    _stage_dev_gitea(req.project, cfg, gitea_ip=ip, progress=_progress)
     _link_dev_commands(req.project, container, _progress)
     # Unconditional reconcile: change detection lives per-box in
     # _restart_dev_boxes (against actual ExtraHosts) — a record-history
@@ -39848,8 +39895,8 @@ def _wire_after_gitea_moved(progress=None) -> None:
     try:
         wire_gitea_to_projects(progress)
     except SystemExit:
-        print("warning: reconnecting the projects to Gitea did not finish; "
-              "a host start reconnects them", file=sys.stderr)
+        _report_warnings(["reconnecting the projects to Gitea did not finish; "
+                          "the next start of RS reconnects them"], progress)
 
 
 def dev_gitea_upgrade(req: "DevGiteaUpgradeRequest", progress=None) -> DevGiteaUpgradeResult:  # type: ignore[name-defined]
@@ -41244,7 +41291,7 @@ def check_engine_floor() -> None:
                 f"default route on {ROUTER_NETWORK}).")
 
 
-def wire_webui_to_projects() -> None:
+def wire_webui_to_projects(progress=None) -> None:
     """Connect rs-webui to every existing per-project network. Idempotent;
     no-op when there is no webui container. Called at webui start and after
     every `project create` so the webui sees fresh projects without a
@@ -41261,8 +41308,7 @@ def wire_webui_to_projects() -> None:
                 capture_output=True)
     # Every path that (re)creates the webui ends here: put it back on
     # Aldine's front network when Aldine is on (a no-op otherwise).
-    for problem in aldine_connect_front():
-        print(f"warning: {problem}", file=sys.stderr)
+    _report_warnings(aldine_connect_front(), progress)
     # The Research viewer's network is joined by research_viewer_start, which
     # every path that brings the webui up runs after this: only once the
     # viewer is up does its network surely exist.
