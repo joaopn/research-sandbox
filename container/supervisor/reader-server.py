@@ -1,12 +1,19 @@
 #!/opt/conda/bin/python
-"""reader-server.py — read-only mobile file reader for a project workspace.
+"""reader-server.py — read-only file reader for a project workspace.
 
-Serves a project's workspace to a mobile browser: markdown rendered via
-python-markdown, notebooks rendered via nbconvert, any other text file rendered as
-a plain page, and everything else streamed raw: images, the documents a browser
-renders natively, binaries, and text above the render ceiling (markdown and
-notebooks have no such ceiling). Ships in the reader dist (`tools/`) and is cp'd
-into a reader-enabled supervisor at boot, run under the container conda python.
+Serves a project's workspace to a browser, on a phone or beside other tabs. Every
+page is a frame of a top bar, the workspace's tree and the item itself: a folder as
+a table with its README below, markdown rendered via python-markdown, any other
+text file as escaped text, an image fitted to the pane, a document the browser
+shows (PDF, HTML, video) in a pane. A notebook is nbconvert's own page. What
+neither the reader nor the browser shows, and text above the render ceiling
+(markdown and notebooks have no such ceiling), gets a page that says so. Ships in
+the reader dist (`tools/`) and is cp'd into a reader-enabled supervisor at boot, run
+under the container conda python.
+
+Addresses: /tree/<path> a folder, /view/<path> a file, /raw/<path> its bytes,
+/download/<path> its bytes as an attachment, /list/<path> one folder's rows for the
+tree.
 
 Every workflow gets the same view — the workspace minus a short deny-list — rather
 than a curated per-workflow surface. A curated allowlist of research folder names
@@ -20,7 +27,9 @@ Design (settled with the PI):
   never mutated. Previews are cached compute, never materialized in the tree.
 - **Rendered previews are cached, invalidated by mtime.** A `stat()` on each
   request IS the freshness check (no inotify watcher, no watch descriptors over
-  thousands of worker files) — a changed file re-renders lazily on next read.
+  thousands of worker files) — a changed file re-renders lazily on next read. The
+  cache holds a file's rendered content alone; the frame around it, with the tree
+  and the folder table, is built for each request.
 - **Cache is thread-safe.** ThreadingHTTPServer serves requests concurrently, so
   one lock guards every cache lookup / insert / evict (byte-accounting + eviction
   ordering race across threads even though CPython dicts won't corrupt). Rendering
@@ -49,9 +58,11 @@ import re
 import shutil
 import socketserver
 import threading
+import time
 import urllib.parse
 from collections import OrderedDict
 from pathlib import Path
+from typing import NamedTuple
 
 # ---- knobs (named, with reasoning — see CLAUDE.md "no magic numbers") -------
 
@@ -71,25 +82,35 @@ WORKSPACE = Path(os.environ.get("READER_WORKSPACE", "/workspace")).resolve()
 # eviction only costs one re-render on the next view.
 READER_CACHE_MAX_BYTES = 256 * 1024 * 1024
 
-# Types the BROWSER renders better than an escaped <pre>, checked BEFORE the
-# content sniff and handed to the raw stream (which is what they got before this
-# server rendered text at all). The sniff alone cannot decide this: SVG and
-# PostScript are NUL-free text, and an uncompressed PDF often is for its first
-# page of bytes, so a content-only rule would turn a figure into its own source
-# — and `results/` is where a worker's accepted .pdf/.svg figures land, i.e.
-# exactly what the reader exists to show. HTML is here for the same reason and
-# on the same terms as a rendered notebook: this server already serves notebook
-# output that can embed arbitrary markup, and origin isolation (not escaping) is
-# what contains it, so escaping a worker's plotly export would cost the figure
-# and buy nothing. Everything else — including the application/* configs
-# (.json, .toml, .xml) — falls through to the sniff and renders as text.
-_RAW_MIME_PREFIXES = ("image/", "video/", "audio/")
-_RAW_MIME_TYPES = frozenset({
-    "application/pdf", "application/postscript",
-    "text/html", "application/xhtml+xml",
+# How a file the Reader does not render itself is shown, decided on its NAME and
+# BEFORE the content sniff. The sniff alone cannot decide this: SVG and PostScript
+# are NUL-free text, and an uncompressed PDF often is for its first page of bytes,
+# so a content-only rule would turn a figure into its own source — and `results/`
+# is where a worker's accepted .pdf/.svg figures land, i.e. exactly what the
+# reader exists to show.
+#   image/*           an <img> in the page, fitted to the pane.
+#   _PANE_MIME_TYPES  the browser's own viewer, in a frame that fills the pane.
+#   _NO_VIEW_*        the "No preview" page: the browser shows none of the other
+#                     video and audio types, nor PostScript, and a frame on one
+#                     starts a download the moment the page opens.
+# Which of the two a type is in was measured in Chromium, one frame per type.
+# HTML is in the pane on the same terms as a rendered notebook: this server
+# already serves notebook output that can embed arbitrary markup, and origin
+# isolation (not escaping) is what contains it, so escaping a worker's plotly
+# export would cost the figure and buy nothing. Everything else — including the
+# application/* configs (.json, .toml, .xml) — falls through to the sniff.
+_PANE_MIME_TYPES = frozenset({
+    "application/pdf", "text/html", "application/xhtml+xml",
+    "video/mp4", "video/webm", "video/ogg", "video/matroska", "video/x-matroska",
+    "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/flac", "audio/webm",
+    "audio/wav", "audio/x-wav",
 })
+# In the web interface's tab, a sandboxed frame, Chromium shows every one of the pane's
+# types but PDF, for which it draws a grey box: a PDF's page says what to do then.
+_NO_VIEW_MIME_PREFIXES = ("video/", "audio/")
+_NO_VIEW_MIME_TYPES = frozenset({"application/postscript"})
 
-# Text render (see _render_text). A file the reader can't render specially is
+# Text render (see _text_body). A file the reader can't render specially is
 # still usually TEXT — source, config, a Dockerfile, a LICENSE — and handing it to
 # the browser raw means a download on a phone rather than a read, because a
 # guessed mimetype for those is either an odd text/* subtype or nothing at all.
@@ -100,7 +121,7 @@ _RAW_MIME_TYPES = frozenset({
 # usefully display anyway, and a larger window only costs latency on every file.
 READER_TEXT_SNIFF_BYTES = 4096
 
-# Ceiling above which a TEXT file streams raw instead of rendering. It bounds this
+# Ceiling above which a TEXT file is not rendered. It bounds this
 # branch only — markdown and notebook rendering are unbounded, as they were before
 # this branch existed, so a huge .ipynb can still buffer whole. The render path
 # holds the whole body in memory and caches it, while a research project's
@@ -110,8 +131,8 @@ READER_TEXT_SNIFF_BYTES = 4096
 # would start evicting a notebook the operator is still scrolling out of the cache
 # budget above — and the cached entry is the ESCAPED body, which a quote-dense
 # file inflates several-fold, so the budget is spent faster than the ceiling
-# suggests. Nothing becomes unreachable — over the ceiling is exactly today's
-# raw stream.
+# suggests. Nothing becomes unreachable — over the ceiling the page says so and
+# offers Raw and Download.
 READER_TEXT_RENDER_MAX_BYTES = 4 * 1024 * 1024
 
 # ---- the deny-list (see _classify) -----------------------------------------
@@ -215,7 +236,7 @@ class _RenderCache:
     def __init__(self, max_bytes: int) -> None:
         self._max = max_bytes
         self._lock = threading.Lock()
-        # key -> (mtime_ns, size, body: bytes, content_type: str)
+        # key -> (mtime_ns, size, body: bytes, facts: str)
         self._d: "OrderedDict[str, tuple[int, int, bytes, str]]" = OrderedDict()
         self._total = 0
 
@@ -228,12 +249,12 @@ class _RenderCache:
             return None
 
     def put(self, key: str, mtime_ns: int, size: int,
-            body: bytes, content_type: str) -> None:
+            body: bytes, facts: str) -> None:
         with self._lock:
             old = self._d.pop(key, None)
             if old is not None:
                 self._total -= len(old[2])
-            self._d[key] = (mtime_ns, size, body, content_type)
+            self._d[key] = (mtime_ns, size, body, facts)
             self._total += len(body)
             while self._total > self._max and len(self._d) > 1:
                 _, ev = self._d.popitem(last=False)
@@ -244,21 +265,16 @@ _CACHE = _RenderCache(READER_CACHE_MAX_BYTES)
 
 
 # ---------------------------------------------------------------------------
-# Rendering — the theme, then the renderers that use it: python-markdown for
-# .md, nbconvert (lazy import) for .ipynb, an escaped <pre> for anything else
-# that is text.
-#
-# Theme: two real palettes, and a button that picks one.
+# The look — palettes, the page's styles, its script and its icons. All of it is
+# inline in every page: no page asks the network for anything but this server's
+# own addresses.
 # ---------------------------------------------------------------------------
 #
 # Every colour is a token, defined three times: light on bare :root, dark under
 # the system preference GUARDED so an explicit light choice still wins, and dark
 # again under an explicit choice. Before the button is ever pressed the page
-# follows the system, which is what it always did.
-#
-# The two dark blocks carry IDENTICAL values, which is the only reason their equal
-# specificity (0-2-0 each) is harmless. Give explicit-dark a palette of its own and
-# source order becomes load-bearing — put it last if you do.
+# follows the system, which is what it always did. The two dark blocks are one
+# string, so their equal specificity (0-2-0 each) is harmless.
 #
 # The button cannot be labelled by the server: one page is built for every viewer
 # and the theme lives in the viewer's browser, so a server-written label is stale
@@ -267,165 +283,766 @@ _CACHE = _RenderCache(READER_CACHE_MAX_BYTES)
 # no flash of the wrong word. The accessible name is deliberately state-neutral —
 # an aria-label cannot be swapped by CSS, and a stale one is worse than a general
 # one.
-_MOBILE_CSS = """
+
+# At this page width and below the Reader is one column with the tree in a drawer.
+# The PAGE's width decides, not the screen's: the Reader is a tab that can stand
+# in a narrow column of a wide screen. 700 is the approved design's value: the
+# 300 px tree beside less than 400 px of page would leave each less room than a
+# phone gives one of them. Half of it would put two panes on a large phone, ten
+# times it would never show the tree beside the page.
+_PHONE_MAX_PX = 700
+
+# The tree pane's narrowest and widest, in px, from the approved design: narrower
+# cuts off most file names, wider leaves too little of the page. (The styles also
+# hold the pane to half the page, for a width stored on a wider screen.)
+_TREE_MIN_PX = 190
+_TREE_MAX_PX = 520
+# One press of an arrow key on the pane's edge: about two characters of a name, so
+# the 330 px of range take some twenty presses, not hundreds.
+_TREE_STEP_PX = 16
+
+# How long "Path copied" stays up, in ms, from the approved design: time to read
+# one line. Half is gone before the eye reaches it; ten times covers the page long
+# after it was read. A copy that FAILED stays until the next click, because its
+# text holds the path to copy by hand.
+_TOAST_MS = 2600
+
+_DARK = """
+    color-scheme: dark;
+    --rd-bg: #121212; --rd-fg: #e6e6e6; --rd-link: #6ea8fe;
+    --rd-soft: #1e1e1e; --rd-rule: #333333; --rd-row: #181818;
+    --rd-btn-bg: #242424; --rd-btn-fg: #e6e6e6; --rd-btn-rule: #5a5a5a;
+    --rd-muted: #a0a4a8; --rd-pane: #171717; --rd-line: #292929; --rd-hover: #242424;
+    --rd-sel: #1d2f4d; --rd-sel-fg: #a9cbff; --rd-shadow: 0 8px 28px rgba(0,0,0,.6);
+    --rd-g-dir: #8fb0de; --rd-g-md: #a0a4a8; --rd-g-code: #6ea8fe; --rd-g-nb: #e9985a;
+    --rd-g-csv: #5cc48d; --rd-g-img: #b698ee; --rd-g-pdf: #ec8a82;
+"""
+
+_CSS = """
 :root {
   color-scheme: light;
   --rd-bg: #ffffff; --rd-fg: #1a1a1a; --rd-link: #0b5ed7;
   --rd-soft: #f4f4f4; --rd-rule: #d8d8d8; --rd-row: #fafafa;
   --rd-btn-bg: #f4f4f4; --rd-btn-fg: #1a1a1a; --rd-btn-rule: #b0b0b0;
+  --rd-muted: #5f6368; --rd-pane: #f8f8f8; --rd-line: #e7e7e7; --rd-hover: #eeeeee;
+  --rd-sel: #e1ebfb; --rd-sel-fg: #0a4aa8; --rd-shadow: 0 8px 28px rgba(0,0,0,.16);
+  --rd-g-dir: #5b7fb5; --rd-g-md: #5f6368; --rd-g-code: #0b5ed7; --rd-g-nb: #b9560f;
+  --rd-g-csv: #1a7f4b; --rd-g-img: #7a4bc4; --rd-g-pdf: #b3372f;
 }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --rd-bg: #121212; --rd-fg: #e6e6e6; --rd-link: #6ea8fe;
-    --rd-soft: #1e1e1e; --rd-rule: #333333; --rd-row: #181818;
-    --rd-btn-bg: #242424; --rd-btn-fg: #e6e6e6; --rd-btn-rule: #5a5a5a;
-  }
-}
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --rd-bg: #121212; --rd-fg: #e6e6e6; --rd-link: #6ea8fe;
-  --rd-soft: #1e1e1e; --rd-rule: #333333; --rd-row: #181818;
-  --rd-btn-bg: #242424; --rd-btn-fg: #e6e6e6; --rd-btn-rule: #5a5a5a;
-}
+/* The dark palette is for the screen: paper is white, and a browser prints no
+   backgrounds unless asked. */
+@media screen and (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {@DARK@} }
+@media screen { :root[data-theme="dark"] {@DARK@} }
 * { box-sizing: border-box; }
-body { margin: 0; padding: 1rem 1.1rem 4rem;
-  font: 16px/1.6 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
-  max-width: 46rem; margin-inline: auto;
-  color: var(--rd-fg); background: var(--rd-bg); overflow-wrap: anywhere; }
+/* THE DOCUMENT SCROLLS, not a pane inside it: the top bar, the tree and a file's
+   strip are held in place around it. So the browser itself brings Back to the place
+   the reader was at, prints the whole document, and scrolls on a key without a click.
+   --rd-th is the top bar's height, --rd-sh a one-line strip's. The padding keeps a
+   `#part` link's target clear of both and PageDown from skipping the lines they cover;
+   it is off while the focus is IN one of the parts held in place, where the browser
+   would take the padding for a reason to scroll the document to a button on screen. */
+:root { --rd-th: 50px; --rd-sh: 60px; --rd-vh: 100vh; scroll-padding-top: calc(var(--rd-th) + var(--rd-sh)); }
+:root:has(:is(.rd-top, .rd-tree, .rd-split, .rd-fh):focus-within) { scroll-padding-top: 0; }
+@supports (height: 100dvh) { :root { --rd-vh: 100dvh; } }
+body { margin: 0; color: var(--rd-fg); background: var(--rd-bg);
+  font: 15px/1.55 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; padding: 0; }
 a { color: var(--rd-link); text-decoration: none; }
 a:hover { text-decoration: underline; }
-img, svg, table { max-width: 100%; } img { height: auto; }
-pre { overflow-x: auto; padding: .75rem; background: var(--rd-soft);
-  border-radius: 6px; }
-code { background: var(--rd-soft); padding: .1em .35em; border-radius: 4px; }
-pre code { padding: 0; background: none; }
-table { border-collapse: collapse; display: block; overflow-x: auto; }
-th, td { border: 1px solid var(--rd-rule); padding: .35rem .6rem; text-align: left; }
-tr:nth-child(even) td { background: var(--rd-row); }
-.rd-crumb { font-size: .9rem; margin: 0 0 1rem; opacity: .8; }
-.rd-list { list-style: none; padding: 0; }
-.rd-list li { padding: .55rem 0; border-bottom: 1px solid var(--rd-rule); }
-.rd-list a { display: block; }
-.rd-dir::before { content: "\\1F4C1  "; } .rd-file::before { content: "\\1F4C4  "; }
-/* The theme button rides in a fixed bar that mirrors the COLUMN's geometry —
-   same max-width, same auto margins — so its right edge tracks the text column
-   instead of the window's corner (on a wide screen a window-anchored button
-   strands itself in the corner, far from anything it belongs to). The bar takes
-   no pointer events, so only the button itself is clickable over the text. */
-.rd-theme-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 9;
-  max-width: 46rem; margin-inline: auto; padding: .5rem .6rem 0 0;
-  display: flex; justify-content: flex-end; pointer-events: none; }
-.rd-theme { pointer-events: auto;
-  min-width: 2.75rem; min-height: 2.75rem; padding: .35rem .7rem;
-  font: inherit; font-size: .85rem; line-height: 1.2; cursor: pointer;
-  color: var(--rd-btn-fg); background: var(--rd-btn-bg);
-  border: 1px solid var(--rd-btn-rule); border-radius: 8px; }
-/* Which word shows is the same three-way question as the palette. */
-.rd-theme .rd-to-dark { display: inline; }
-.rd-theme .rd-to-light { display: none; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .rd-theme .rd-to-dark { display: none; }
-  :root:not([data-theme="light"]) .rd-theme .rd-to-light { display: inline; }
-}
-:root[data-theme="dark"] .rd-theme .rd-to-dark { display: none; }
-:root[data-theme="dark"] .rd-theme .rd-to-light { display: inline; }
-/* The column reserves the corner the button sits in, at EVERY width — the bar
-   above tracks the column, so the button is inside the column box and would
-   otherwise cover the first line of each scrolled screenful. The reserve is
-   wider where it is free (a roomy window) and tight where it is not (a phone),
-   which is also why the word drops on a narrow screen: the glyph alone fits the
-   smaller gutter, and a button that outgrew its gutter would be back on top of
-   the text. */
-body { padding-right: 5.5rem; }
-@media (max-width: 52rem) {
-  body { padding-right: 3.5rem; }
-  .rd-theme .rd-word { display: none; }
-}
-"""
+:focus-visible { outline: 2px solid var(--rd-link); outline-offset: 1px; }
+[hidden] { display: none !important; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+.rd-i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+/* A row's icon (_row_icon): its own colour, cut out by the drawing. Paper and a
+   high-contrast theme drop background colours; the last two lines keep this one. */
+.rd-r { width: 16px; height: 16px; flex: none; background: currentColor;
+  -webkit-mask: var(--rd-r) center / 100% no-repeat; mask: var(--rd-r) center / 100% no-repeat;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact; forced-color-adjust: none; }
+.rd-g-dir { color: var(--rd-g-dir); fill: color-mix(in srgb, var(--rd-g-dir) 22%, transparent); }
+.rd-g-md, .rd-g-txt, .rd-g-bin { color: var(--rd-g-md); } .rd-g-code { color: var(--rd-g-code); }
+.rd-g-nb { color: var(--rd-g-nb); } .rd-g-csv { color: var(--rd-g-csv); }
+.rd-g-img { color: var(--rd-g-img); } .rd-g-pdf { color: var(--rd-g-pdf); }
 
-# The stored choice, and the two scripts that read and write it. Kept OUT of the
-# f-string in _page: a literal brace inside that literal is a replacement field.
+/* top bar */
+.rd-top { display: flex; align-items: center; background: var(--rd-bg); height: var(--rd-th);
+  border-bottom: 1px solid var(--rd-rule); position: sticky; top: 0; z-index: 5; }
+.rd-ib { display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+  border-radius: 7px; color: var(--rd-muted); }
+.rd-ib:hover { background: var(--rd-hover); color: var(--rd-fg); }
+/* Which word shows is the same three-way question as the palette. */
+.rd-to-dark, .rd-to-light { display: inline-flex; align-items: center; gap: .4rem; }
+.rd-to-light { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rd-to-dark { display: none; }
+  :root:not([data-theme="light"]) .rd-to-light { display: inline-flex; }
+}
+:root[data-theme="dark"] .rd-to-dark { display: none; }
+:root[data-theme="dark"] .rd-to-light { display: inline-flex; }
+
+/* tree. A folder's rows stand in a .rd-kids that carries their depth, --d; the
+   rows inherit it. */
+.rd-body { display: flex; align-items: flex-start; }
+.rd-tree { flex: none; display: flex; flex-direction: column; background: var(--rd-pane); }
+.rd-thead { flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: .45rem .5rem .3rem .9rem; font-size: 12.5px; font-weight: 600; color: var(--rd-muted); }
+.rd-tlist { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain;
+  padding: 0 .4rem 1.5rem; }
+.rd-kids { position: relative; }
+.rd-kids .rd-kids::before { content: ""; position: absolute; top: 0; bottom: 0; width: 1px;
+  background: var(--rd-line); z-index: 1; pointer-events: none;
+  left: calc((var(--d) - 1) * var(--rd-step) + var(--rd-guide)); }
+.rd-tr { display: flex; align-items: center; border-radius: 6px; padding-left: calc(var(--d) * var(--rd-step)); }
+.rd-tr:hover { background: var(--rd-hover); }
+.rd-tr.rd-cur { background: var(--rd-sel); } .rd-tr.rd-cur a { color: var(--rd-sel-fg); font-weight: 600; }
+.rd-tw { flex: none; align-self: stretch; display: grid; place-items: center;
+  color: var(--rd-muted); border-radius: 5px; }
+.rd-tw i { width: 12px; height: 12px; transition: transform .12s; }
+.rd-tw[aria-expanded=true] i { transform: rotate(90deg); }
+.rd-tr a { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: .42rem;
+  color: var(--rd-fg); padding-right: .5rem; text-decoration: none; }
+.rd-tr a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-tnone { padding: .3rem .6rem .3rem calc(var(--d) * var(--rd-step) + 20px); font-size: 13.5px;
+  color: var(--rd-muted); }
+
+/* main pane: the strip, then the item. A page whose item is fitted to the pane
+   (.rd-fit: a picture, the browser's own viewer) is as high as the window. */
+.rd-main { flex: 1; min-width: 0; }
+.rd-main:has(> .rd-fit:not([hidden])) { height: calc(var(--rd-vh) - var(--rd-th)); display: flex; flex-direction: column; }
+.rd-fit { flex: 1; min-height: 0; }
+.rd-fh { flex: none; display: flex; align-items: center; gap: .4rem 1rem; background: var(--rd-bg);
+  border-bottom: 1px solid var(--rd-line); position: sticky; top: var(--rd-th); z-index: 3; }
+.rd-note { flex: none; font-size: 13px; color: var(--rd-muted); background: var(--rd-row);
+  border-bottom: 1px solid var(--rd-line); }
+.rd-fh h1 { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; display: flex;
+  align-items: center; gap: .45rem; min-width: 0; overflow-wrap: anywhere; }
+.rd-who { min-width: 0; }
+.rd-meta { font-size: 13px; color: var(--rd-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rd-acts { margin-left: auto; display: flex; align-items: center; gap: .4rem; position: relative; flex: none; }
+.rd-btn { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .6rem; font-size: 13px;
+  border: 1px solid var(--rd-rule); border-radius: 6px; background: var(--rd-bg);
+  color: var(--rd-btn-fg); white-space: nowrap; }
+.rd-btn:hover { background: var(--rd-hover); text-decoration: none; }
+.rd-btn svg { width: 14px; height: 14px; color: var(--rd-muted); }
+.rd-pop { position: absolute; z-index: 40; background: var(--rd-bg); border: 1px solid var(--rd-rule);
+  border-radius: 10px; box-shadow: var(--rd-shadow); padding: .35rem; }
+.rd-pop > * { display: flex; width: 100%; align-items: center; gap: .6rem; border-radius: 6px;
+  color: var(--rd-fg); text-align: left; white-space: nowrap; }
+.rd-pop > :hover { background: var(--rd-hover); text-decoration: none; }
+
+/* folder */
+.rd-ft { border-collapse: collapse; width: 100%; }
+.rd-ft th { text-align: left; font-size: 13px; font-weight: 600; padding: 0; border-bottom: 1px solid var(--rd-rule); }
+.rd-ft th button { padding: .4rem .7rem; width: 100%; text-align: inherit; color: var(--rd-muted);
+  font-weight: 600; border-radius: 5px; }
+.rd-ft th button:hover { color: var(--rd-fg); background: var(--rd-hover); }
+.rd-ft th[aria-sort] button { color: var(--rd-fg); }
+.rd-ft th i { font-style: normal; display: inline-block; width: 1.4em; text-align: center; }
+.rd-ft th[aria-sort=ascending] i::before { content: "\\2191"; }
+.rd-ft th[aria-sort=descending] i::before { content: "\\2193"; }
+.rd-ft td { border-bottom: 1px solid var(--rd-line); }
+.rd-ft tbody tr { cursor: pointer; } .rd-ft tbody tr:hover { background: var(--rd-row); }
+.rd-nm a { display: flex; align-items: center; gap: .55rem; color: var(--rd-fg); }
+.rd-nm span { overflow-wrap: anywhere; }
+.rd-sz, .rd-mo { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rd-readme > header { display: flex; align-items: center; gap: .45rem; font-size: 13px; font-weight: 600; }
+.rd-readme > header a { color: var(--rd-fg); }
+.rd-empty { padding: 4rem 1.5rem; text-align: center; color: var(--rd-muted); }
+.rd-empty svg { width: 34px; height: 34px; stroke-width: .9; color: inherit; fill: none; }
+.rd-empty h2 { margin: .6rem 0 .2rem; font-size: 17px; color: var(--rd-fg); }
+.rd-empty p { margin: 0 auto; max-width: 30rem; }
+
+/* rendered markdown */
+.rd-md { max-width: 46rem; font-size: 16px; line-height: 1.62; overflow-wrap: anywhere; }
+.rd-md > :first-child { margin-top: 0; }
+.rd-md h1 { font-size: 1.7em; line-height: 1.25; margin: 0 0 .7em; letter-spacing: -.01em; }
+.rd-md h2 { font-size: 1.28em; line-height: 1.3; margin: 1.7em 0 .5em; }
+.rd-md h3 { font-size: 1.08em; margin: 1.4em 0 .4em; }
+.rd-md p, .rd-md ul, .rd-md ol { margin: 0 0 .9em; } .rd-md ul, .rd-md ol { padding-left: 1.5em; }
+.rd-md li { margin: .25em 0; }
+.rd-md img, .rd-md svg, .rd-md table { max-width: 100%; } .rd-md img { height: auto; }
+.rd-md code { background: var(--rd-soft); padding: .1em .35em; border-radius: 4px; font-size: .88em; }
+.rd-md pre { overflow-x: auto; padding: .75rem .9rem; background: var(--rd-soft); border-radius: 6px;
+  font-size: 13.5px; line-height: 1.55; margin: 0 0 1em; }
+.rd-md pre code { padding: 0; background: none; font-size: 1em; overflow-wrap: normal; }
+.rd-md blockquote { margin: 0 0 1em; padding: .1em 1em; border-left: 3px solid var(--rd-rule); color: var(--rd-muted); }
+.rd-md blockquote p { margin: .5em 0; }
+.rd-md table { border-collapse: collapse; display: block; overflow-x: auto; margin: 0 0 1.1em; }
+.rd-md th, .rd-md td { border: 1px solid var(--rd-rule); padding: .35rem .7rem; text-align: left; overflow-wrap: normal; }
+.rd-md th { background: var(--rd-soft); }
+
+/* text */
+.rd-text { margin: 0; overflow-x: auto; padding: .75rem .9rem; background: var(--rd-soft);
+  border-radius: 6px; font-size: 13.5px; line-height: 1.55; }
+
+/* An image keeps white behind it in both themes: a figure with a transparent
+   ground is drawn for paper. A drawing (.rd-vec) fills the pane, a picture is
+   only ever made smaller. */
+.rd-imgv { display: flex; align-items: center; justify-content: center; background: var(--rd-soft); }
+.rd-imgv img { max-width: 100%; max-height: 100%; background: #fff; border-radius: 4px;
+  box-shadow: 0 1px 5px rgba(0,0,0,.18); }
+.rd-imgv img.rd-vec { width: 100%; max-width: 66rem; object-fit: contain; }
+/* What the browser shows itself assumes a white page, also in the dark theme. */
+.rd-panev { display: flex; background: var(--rd-soft); }
+.rd-panev iframe { flex: 1; min-width: 0; border: 0; border-radius: 4px; background: #fff; color-scheme: light; }
+
+.rd-toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 60;
+  max-width: 92%; padding: .45rem .9rem; border-radius: 8px; background: var(--rd-fg);
+  color: var(--rd-bg); font-size: 13.5px; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* ---- wide: the tree beside the page ---- */
+@media (min-width: @PHONE@.02px) {
+  .rd-phone { display: none !important; }
+  .rd-top { gap: .55rem; padding: 0 .7rem; }
+  .rd-top .rd-ib { height: 32px; min-width: 32px; padding: 0 .45rem; font-size: 13.5px; }
+  .rd-top .rd-theme { border: 1px solid var(--rd-btn-rule); background: var(--rd-btn-bg);
+    color: var(--rd-btn-fg); padding: 0 .7rem; }
+  .rd-crumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: .4rem; font-size: 14px;
+    padding-left: .35rem; overflow: hidden; white-space: nowrap; }
+  .rd-crumb a { overflow: hidden; text-overflow: ellipsis; min-width: 1.5em; padding: .2rem 0; }
+  .rd-crumb b { overflow: hidden; text-overflow: ellipsis; flex-shrink: .3; font-weight: 600; }
+  .rd-crumb i { color: var(--rd-muted); font-style: normal; }
+  .rd-tree, .rd-split { position: sticky; top: var(--rd-th); height: calc(var(--rd-vh) - var(--rd-th)); }
+  .rd-tree { width: var(--rd-tw, 300px); max-width: 50%; --rd-step: 15px; --rd-guide: 10px; }
+  :root[data-tree=hidden] .rd-tree, :root[data-tree=hidden] .rd-split { display: none; }
+  .rd-split { flex: none; width: 7px; margin: 0 -3px; z-index: 4; cursor: col-resize; touch-action: none; }
+  .rd-split::before { content: ""; position: absolute; inset: 0 3px; background: var(--rd-rule); }
+  .rd-split:hover::before, .rd-split.rd-drag::before, .rd-split:focus-visible::before {
+    inset: 0 2px; background: var(--rd-link); }
+  .rd-thead .rd-ib { width: 26px; height: 26px; }
+  .rd-tr { height: 27px; font-size: 14px; } .rd-tw { width: 20px; }
+  .rd-fh { min-height: 60px; padding: .45rem 1.5rem; } .rd-note { padding: .4rem 1.5rem; }
+  .rd-meta { display: block; padding-left: calc(16px + .45rem); }
+  .rd-pad { padding: 1.5rem 1.5rem 4rem; }
+  .rd-doc { padding: 1.9rem 2rem 5rem; } .rd-doc > .rd-md { margin-inline: auto; }
+  .rd-fold { padding: .6rem .8rem 4rem; }
+  .rd-ft { max-width: 66rem; }
+  .rd-ft td { padding: 0 .7rem; font-size: 14px; color: var(--rd-muted); }
+  .rd-ft td.rd-nm { padding: 0; font-size: 14.5px; } .rd-nm a { padding: .36rem .7rem; }
+  .rd-ft th:first-child { width: 48%; } .rd-ft .rd-sz { text-align: right; } .rd-ft td.rd-sz { padding-right: 1.7rem; }
+  .rd-readme { margin: 2rem .7rem 0; max-width: 64.6rem; border: 1px solid var(--rd-rule); border-radius: 9px; }
+  .rd-readme > header { padding: .55rem 1rem; border-bottom: 1px solid var(--rd-line);
+    background: var(--rd-pane); border-radius: 9px 9px 0 0; }
+  .rd-readme .rd-md { padding: 1.5rem 1.6rem 1rem; max-width: 49rem; }
+  .rd-imgv { padding: 1.5rem; } .rd-panev { padding: 1.25rem; }
+}
+/* Two panes with little room: the buttons keep their icons and drop their words, so
+   that a file's name keeps its line. The width is the approved design's. */
+@media (min-width: @PHONE@.02px) and (max-width: 1020px) { .rd-theme .rd-wide, .rd-btn span { display: none !important; } }
+
+/* ---- phone: one column, the tree in a drawer ---- */
+@media (max-width: @PHONE@px) {
+  :root { --rd-th: 53px; --rd-sh: 50px; }
+  :root.rd-drawer { overflow: hidden; }
+  .rd-wide { display: none !important; }
+  .rd-top { padding: 0 .25rem; }
+  .rd-top > .rd-ib { width: 44px; height: 44px; flex: none; } .rd-top .rd-ib svg { width: 20px; height: 20px; }
+  .rd-here { flex: 1; min-width: 0; display: flex; align-items: center; }
+  .rd-here > a { width: 36px; height: 44px; display: grid; place-items: center; flex: none; }
+  .rd-here > a svg { width: 18px; height: 18px; transform: rotate(180deg); }
+  .rd-here > div { min-width: 0; line-height: 1.25; padding: 0 .3rem; } .rd-here > div:first-child { padding-left: .6rem; }
+  .rd-here b, .rd-here small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rd-here b { font-size: 16px; font-weight: 650; } .rd-here small { font-size: 12px; color: var(--rd-muted); }
+  .rd-shade { position: fixed; inset: var(--rd-th) 0 0; z-index: 19; background: rgba(0,0,0,.45); opacity: 0;
+    pointer-events: none; transition: opacity .18s; }
+  .rd-drawer .rd-shade { opacity: 1; pointer-events: auto; }
+  .rd-tree { position: fixed; inset: var(--rd-th) auto 0 0; width: min(86%, 340px); z-index: 20;
+    transform: translateX(-102%); visibility: hidden; transition: transform .18s, visibility 0s .18s;
+    background: var(--rd-bg); --rd-step: 16px; --rd-guide: 17px; }
+  .rd-drawer .rd-tree { transform: none; visibility: visible; transition: transform .18s; box-shadow: var(--rd-shadow); }
+  .rd-split { display: none; }
+  .rd-thead { height: 52px; padding: 0 .3rem 0 1rem; font-size: 15px; color: var(--rd-fg);
+    border-bottom: 1px solid var(--rd-line); }
+  .rd-thead .rd-ib { width: 44px; height: 44px; } .rd-tlist { padding-top: .4rem; }
+  .rd-tr { height: 42px; font-size: 15.5px; } .rd-tw { width: 34px; }
+  .rd-note { padding: .4rem 1rem; }
+  .rd-fh { min-height: 46px; padding: .2rem .4rem .2rem 1rem; } .rd-fh h1, .rd-fold-h { display: none; }
+  .rd-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rd-dots { width: 42px; height: 42px; }
+  .rd-pop { right: 4px; top: 42px; } .rd-pop > * { min-height: 44px; padding: 0 1.2rem 0 .8rem; }
+  .rd-pad, .rd-doc { padding: 1.1rem 1rem 4rem; } .rd-md h1 { font-size: 1.5em; }
+  .rd-ft, .rd-ft tbody { display: block; } .rd-ft thead { display: none; }
+  .rd-ft tr { display: grid; grid-template-columns: auto 1fr; column-gap: .45rem;
+    padding: .5rem 1rem .55rem; border-bottom: 1px solid var(--rd-line); }
+  .rd-ft td { border: 0; padding: 0; font-size: 13px; color: var(--rd-muted); line-height: 1.3; }
+  .rd-ft td.rd-nm { grid-column: 1 / -1; font-size: 16px; line-height: inherit; } .rd-kd { display: none; }
+  .rd-ft td.rd-sz { padding-left: calc(16px + .55rem); }
+  .rd-ft td.rd-mo::before { content: "\\00b7"; margin-right: .45rem; }
+  .rd-fold { padding-bottom: 4rem; }
+  .rd-readme { padding: 0 1rem; margin-top: 1.6rem; }
+  .rd-readme > header { padding-bottom: .9rem; color: var(--rd-muted); }
+  .rd-imgv { padding: .6rem; } .rd-panev { padding: .7rem; }
+}
+
+/* ---- paper: the item alone, under its name ---- */
+@media print {
+  .rd-top, .rd-tree, .rd-split, .rd-shade, .rd-acts, .rd-note, .rd-toast { display: none !important; }
+  .rd-fh { position: static; } .rd-fh h1 { display: flex; }
+}
+""".replace("@DARK@", _DARK).replace("@PHONE@", str(_PHONE_MAX_PX))
+
+# The page's script. Kept OUT of the f-string in _frame: a literal brace inside
+# that literal is a replacement field.
 #
-# THE HEAD SCRIPT MUST STAY SYNCHRONOUS AND IN THE HEAD, and it carries the click
-# handler for the same reason. Every page here is a fresh document, so a choice
-# applied from the body would paint the wrong theme first on every navigation —
-# and the button is the first node in the body, tappable the moment it paints,
-# while a 4 MiB text render is still arriving over a phone connection. A handler
-# defined at the END of the body does not exist yet for all of that time, so every
-# early tap is silently ignored (measured: throttled to 250 kbps, a real click
-# changed nothing and logged a ReferenceError to a console no phone user opens).
+# IT MUST STAY SYNCHRONOUS AND IN THE HEAD, handlers included. Every page here is a
+# fresh document, so a theme, a tree width or a hidden tree applied from the body
+# would paint wrong first on every navigation — and the top bar is the first thing
+# in the body, tappable the moment it paints, while a 4 MiB text render is still
+# arriving over a phone connection. A handler defined at the END of the body does
+# not exist yet for all of that time, so every early tap is silently ignored
+# (measured: throttled to 250 kbps, a real click changed nothing and logged a
+# ReferenceError to a console no phone user opens). So the listeners sit on the
+# document, and look their element up when they fire.
 #
-# It touches documentElement (body does not exist yet) and validates the stored
-# value, which is why junk in that key never reaches the attribute at all: the
-# page then behaves exactly as it does with nothing stored, following the system,
-# and the first tap flips it normally. WITHOUT the validation the junk would land
-# on the attribute, and the handler — which asks whether it reads "dark", not
-# whether it is valid — would take it for light and write "dark", i.e. no visible
-# change at all on a system that was already dark.
+# Every stored value is validated before it is used, so junk in a key never
+# reaches the page: it then behaves as with nothing stored. Every storage access
+# is wrapped. It is first-party here (the webui frames this on the same host, and
+# partitioning ignores the port), but a private window, a policy, or an opaque
+# origin can still make even a READ throw — in which case a control works for this
+# page and the next page starts from the defaults.
 #
-# Every storage access is wrapped. It is first-party here (the webui frames this
-# on the same host, and partitioning ignores the port), but a private window, a
-# policy, or an opaque origin can still make even a READ throw — in which case the
-# button works for this page and the next page starts from the system preference.
+# What is kept, and where: the theme, the tree's width and whether it is hidden are
+# preferences (localStorage). WHICH FOLDERS ARE OPEN and how far the tree is
+# scrolled belong to this visit (sessionStorage): every folder walked through stays
+# open, and each open one is a request at each page load, so a list kept for good
+# would grow for as long as the project lives.
 _THEME_KEY = "rs-reader-theme"
 
-_THEME_HEAD_JS = """
+_HEAD_JS = """
 (function () {
-  try {
-    var t = window.localStorage.getItem('%(key)s');
-    if (t === 'dark' || t === 'light') {
-      document.documentElement.setAttribute('data-theme', t);
-    }
-  } catch (e) { /* storage unavailable: follow the system, as before */ }
-})();
-function rdToggleTheme() {
   var root = document.documentElement;
-  var dark = root.getAttribute('data-theme') === 'dark'
-    || (!root.hasAttribute('data-theme')
-        && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  var next = dark ? 'light' : 'dark';
-  root.setAttribute('data-theme', next);
-  try { window.localStorage.setItem('%(key)s', next); } catch (e) { /* this page only */ }
-}
-""" % {"key": _THEME_KEY}
+  var phone = window.matchMedia('(max-width: @PHONE@px)');
+  function one(s, within) { return (within || document).querySelector(s); }
+  function read(area, key) { try { return window[area].getItem(key); } catch (e) { return null; } }
+  function write(area, key, value) { try { window[area].setItem(key, value); } catch (e) { /* this page only */ } }
 
-_THEME_BUTTON_HTML = (
-    '<div class="rd-theme-bar">'
-    '<button class="rd-theme" type="button" onclick="rdToggleTheme()"'
-    ' aria-label="Switch between light and dark theme">'
-    '<span class="rd-to-dark">\u263e<span class="rd-word"> Dark</span></span>'
-    '<span class="rd-to-light">\u2600<span class="rd-word"> Light</span></span>'
-    '</button></div>')
+  /* A page that only wraps a file's bytes, opened in a frame by another page of
+     this Reader (a markdown file with an <iframe> or <object> of a figure): the
+     author meant the file, so show it. The web interface frames the Reader from
+     another address, where reading the parent's address throws: stay. */
+  if (root.hasAttribute('data-bytes') && window.parent !== window) {
+    try {
+      if (window.parent.location.host === window.location.host) {
+        window.location.replace(window.location.pathname.replace(/^\\/(view|tree)\\//, '/raw/'));
+      }
+    } catch (e) { /* framed from another address */ }
+  }
+
+  var theme = read('localStorage', '@THEME@');
+  if (theme === 'dark' || theme === 'light') root.setAttribute('data-theme', theme);
+  if (read('localStorage', 'rs-reader-tree') === 'hidden') root.setAttribute('data-tree', 'hidden');
+  function setWidth(w) {
+    w = Math.min(@TREE_MAX@, Math.max(@TREE_MIN@, w));
+    root.style.setProperty('--rd-tw', w + 'px');
+  }
+  var stored = parseInt(read('localStorage', 'rs-reader-tree-width'), 10);
+  if (stored) setWidth(stored);
+  function keepWidth() {
+    var w = one('#rd-tree').offsetWidth;
+    one('#rd-split').setAttribute('aria-valuenow', w);
+    write('localStorage', 'rs-reader-tree-width', w);
+  }
+
+  /* ---- the tree ---- */
+  var open = new Set(), filled = false;
+  function keepOpen() { write('sessionStorage', 'rs-reader-open', JSON.stringify(Array.from(open))); }
+  function kidsOf(tw) { return tw.closest('.rd-tr').nextElementSibling; }
+  function load(tw) {
+    var kids = kidsOf(tw);
+    if (!kids.hasAttribute('data-load')) return Promise.resolve();
+    kids.removeAttribute('data-load');
+    return fetch('/list/' + tw.dataset.p).then(function (r) {
+      if (!r.ok) throw new Error(r.status);
+      return r.text();
+    }).then(function (rows) { kids.innerHTML = rows; }, function () {
+      kids.setAttribute('data-load', '');
+      kids.innerHTML = '<div class="rd-tnone">This folder could not be loaded.</div>';
+    });
+  }
+  function show(tw, on) {
+    tw.setAttribute('aria-expanded', on);
+    kidsOf(tw).hidden = !on;
+    return on ? load(tw) : Promise.resolve();
+  }
+  function toggle(tw) {
+    var on = tw.getAttribute('aria-expanded') !== 'true';
+    if (on) open.add(tw.dataset.p); else open.delete(tw.dataset.p);
+    keepOpen();
+    show(tw, on);
+  }
+  function scrollTree() {
+    var list = one('#rd-tlist'), cur = one('.rd-cur', list);
+    list.scrollTop = parseInt(read('sessionStorage', 'rs-reader-tree-scroll'), 10) || 0;
+    if (!cur) return;
+    var y = cur.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    if (y < 0 || y > list.clientHeight - 40) list.scrollTop += y - list.clientHeight / 3;
+  }
+  /* Opens the folders that were open on the last page and are not drawn yet, one
+     level at a time: a folder's row exists only once its parent's rows do. Runs
+     when the tree is first on screen, so a phone that never opens the drawer asks
+     for nothing. */
+  function fill() {
+    if (filled) return;
+    filled = true;
+    (function level() {
+      var next = Array.from(document.querySelectorAll('.rd-tw[aria-expanded=false]'))
+        .filter(function (tw) { return open.has(tw.dataset.p); });
+      if (!next.length) return scrollTree();
+      Promise.all(next.map(function (tw) { return show(tw, true); })).then(level);
+    })();
+  }
+  function treeShown() { return !phone.matches && root.getAttribute('data-tree') !== 'hidden'; }
+  /* Called by the page right after the tree's markup, before the rest arrives. */
+  window.rdTree = function () {
+    try { open = new Set(JSON.parse(read('sessionStorage', 'rs-reader-open')) || []); } catch (e) { /* junk */ }
+    document.querySelectorAll('.rd-tw[aria-expanded=true]').forEach(function (tw) { open.add(tw.dataset.p); });
+    keepOpen();
+    one('#rd-t-tree').setAttribute('aria-expanded', root.getAttribute('data-tree') !== 'hidden');
+    one('#rd-split').setAttribute('aria-valuenow', one('#rd-tree').offsetWidth);
+    scrollTree();
+    if (treeShown()) fill();
+  };
+  window.addEventListener('pagehide', function () {
+    if (filled) write('sessionStorage', 'rs-reader-tree-scroll', one('#rd-tlist').scrollTop);
+  });
+  phone.addEventListener('change', function () { drawer(false); if (treeShown()) fill(); });
+  function drawer(on) { root.classList.toggle('rd-drawer', on); }
+
+  /* ---- the folder table ---- */
+  function sort(button) {
+    var th = button.closest('th'), col = th.cellIndex, body = one('tbody', th.closest('table'));
+    var way = th.getAttribute('aria-sort') === 'ascending' ? -1 : 1;
+    function key(row, i) { var c = row.cells[i]; return c.dataset.v ? +c.dataset.v : c.textContent.toLowerCase(); }
+    function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+    Array.from(body.rows, function (row) {
+      return { row: row, file: row.dataset.d, by: key(row, col), name: key(row, 0) };
+    }).sort(function (a, b) {
+      return cmp(a.file, b.file) || way * cmp(a.by, b.by) || cmp(a.name, b.name);
+    }).forEach(function (r) { body.appendChild(r.row); });
+    th.parentNode.querySelectorAll('th').forEach(function (t) { t.removeAttribute('aria-sort'); });
+    th.setAttribute('aria-sort', way > 0 ? 'ascending' : 'descending');
+  }
+
+  /* ---- a file ---- */
+  window.rdImage = function (img) {
+    document.querySelectorAll('.rd-dim').forEach(function (d) {
+      d.textContent = ' \\u00b7 ' + img.naturalWidth + ' \\u00d7 ' + img.naturalHeight + ' pixels';
+    });
+  };
+  window.rdNoImage = function (img) {   /* a type this browser does not draw, or a damaged file */
+    var view = img.parentNode;
+    view.hidden = true;
+    view.nextElementSibling.hidden = false;
+  };
+  var timer;
+  function toast(text, stay) {
+    var t = one('#rd-toast');
+    t.textContent = text;
+    t.hidden = false;
+    clearTimeout(timer);
+    if (!stay) timer = setTimeout(function () { t.hidden = true; }, @TOAST@);
+  }
+  function copy(path) {
+    (navigator.clipboard ? navigator.clipboard.writeText(path) : Promise.reject()).then(
+      function () { toast('Path copied: ' + path); },
+      function () { toast('This browser did not allow the copy. The path is ' + path, true); });
+  }
+
+  /* ---- clicks, keys, the pane's edge ---- */
+  document.addEventListener('click', function (e) {
+    function by(s) { return e.target.closest(s); }
+    var b, more = one('#rd-more'), dots = one('#rd-dots');
+    one('#rd-toast') && (one('#rd-toast').hidden = true);
+    if (more) {
+      more.hidden = !(by('#rd-dots') && more.hidden);
+      dots.setAttribute('aria-expanded', !more.hidden);
+    }
+    if (by('#rd-theme')) {
+      var dark = root.getAttribute('data-theme') === 'dark'
+        || (!root.hasAttribute('data-theme')
+            && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      root.setAttribute('data-theme', dark ? 'light' : 'dark');
+      write('localStorage', '@THEME@', dark ? 'light' : 'dark');
+    } else if ((b = by('#rd-t-tree'))) {
+      var hide = root.getAttribute('data-tree') !== 'hidden';
+      root.setAttribute('data-tree', hide ? 'hidden' : 'shown');
+      b.setAttribute('aria-expanded', !hide);
+      write('localStorage', 'rs-reader-tree', hide ? 'hidden' : 'shown');
+      if (!hide) fill();
+    } else if (by('#rd-t-drawer')) {
+      drawer(true); fill(); one('#rd-t-close').focus();
+    } else if (by('#rd-t-close, .rd-shade')) {
+      drawer(false); one('#rd-t-drawer').focus();
+    } else if (by('#rd-t-fold')) {
+      open = new Set(['']); keepOpen();
+      document.querySelectorAll('.rd-tw[aria-expanded]').forEach(function (tw) { show(tw, tw.dataset.p === ''); });
+    } else if ((b = by('.rd-tw[aria-expanded]'))) {
+      toggle(b);
+    } else if ((b = by('.rd-cur a')) && !phone.matches && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+      /* the page is already this one: a second click on a folder opens or closes it */
+      e.preventDefault();
+      b = one('.rd-tw[aria-expanded]', b.parentNode);
+      if (b && b.dataset.p) toggle(b);
+    } else if ((b = by('.rd-ft th button'))) {
+      sort(b);
+    } else if ((b = by('[data-copy]'))) {
+      copy(b.dataset.copy);
+    } else if ((b = by('.rd-ft tbody tr')) && !by('a')) {
+      one('a', b).click();
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    var arrow = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    var row = e.target.closest('.rd-tr');
+    if (e.key === 'Escape') {
+      var more = one('#rd-more');
+      if (more) { more.hidden = true; one('#rd-dots').setAttribute('aria-expanded', false); }
+      if (root.classList.contains('rd-drawer')) { drawer(false); one('#rd-t-drawer').focus(); }
+    } else if (arrow && e.target.id === 'rd-split' && /Left|Right/.test(e.key)) {
+      setWidth(one('#rd-tree').offsetWidth + arrow * @TREE_STEP@);
+      keepWidth();
+    } else if (arrow && row && /Up|Down/.test(e.key)) {
+      e.preventDefault();
+      var rows = Array.from(document.querySelectorAll('.rd-tr')).filter(function (r) { return r.offsetParent; });
+      var to = rows[rows.indexOf(row) + arrow];
+      if (to) one('a', to).focus();
+    } else if (arrow && row) {
+      var tw = one('.rd-tw[aria-expanded]', row);
+      if (tw && (tw.getAttribute('aria-expanded') === 'false') === (arrow > 0)) { e.preventDefault(); toggle(tw); }
+    }
+  });
+  document.addEventListener('pointerdown', function (e) {
+    if (e.target.id !== 'rd-split') return;
+    var split = e.target;
+    function move(m) { setWidth(m.clientX); }
+    function end() {
+      split.classList.remove('rd-drag');
+      split.removeEventListener('pointermove', move);
+      keepWidth();
+    }
+    e.preventDefault();
+    split.setPointerCapture(e.pointerId);
+    split.classList.add('rd-drag');
+    split.addEventListener('pointermove', move);
+    split.addEventListener('lostpointercapture', end, { once: true });
+  });
+})();
+"""
+for _token, _value in (("@PHONE@", _PHONE_MAX_PX), ("@THEME@", _THEME_KEY),
+                       ("@TREE_MIN@", _TREE_MIN_PX), ("@TREE_MAX@", _TREE_MAX_PX),
+                       ("@TREE_STEP@", _TREE_STEP_PX), ("@TOAST@", _TOAST_MS)):
+    _HEAD_JS = _HEAD_JS.replace(_token, str(_value))
 
 _VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">'
 
+# Icons, drawn on a 16x16 grid. Each use carries its whole drawing: a shared
+# <symbol> would be reached by `href="#id"`, which a page with a <base> (a folder
+# with a README, see _readme_section) sends to another address in some browsers.
+_ICONS = {
+    "dir": '<path d="M1.75 4.2a1 1 0 0 1 1-1h3.2l1.5 1.7h5.8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z"/>',
+    "txt": '<path d="M3.5 1.75h6L12.5 5v9.25h-9zM5.7 7.2h4.6M5.7 9.4h4.6M5.7 11.6h2.8"/>',
+    "md": '<rect x="1.5" y="3.5" width="13" height="9" rx="1.2"/>'
+          '<path d="M4 10.2V6l1.9 2.3L7.8 6v4.2M11.2 6v4M9.7 8.6l1.5 1.6 1.5-1.6"/>',
+    "code": '<path d="M5.2 4.2 1.6 8l3.6 3.8M10.8 4.2 14.4 8l-3.6 3.8M9.2 3 6.8 13"/>',
+    "nb": '<rect x="3" y="1.75" width="10.2" height="12.5" rx="1.2"/>'
+          '<path d="M5.8 1.75v12.5M1.8 4.6h2M1.8 8h2M1.8 11.4h2M8 5.2h3M8 7.6h3"/>',
+    "csv": '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1"/>'
+           '<path d="M1.75 6.2h12.5M1.75 9.7h12.5M6 6.2v7"/>',
+    "img": '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1"/><circle cx="5.3" cy="6" r="1.1"/>'
+           '<path d="m2.2 12 3.6-3.4 2.3 2 2.7-3 3.2 3.4"/>',
+    "pdf": '<path d="M3.5 1.75h6L12.5 5v9.25h-9z"/><path d="M5.6 11.6c2-1.2 3.2-4 2.3-5.3-.8-.6-1 '
+           '1.7.6 3.3.8.7 2 .8 1.9.2-.2-.9-3.6-.2-4.8 1.8z"/>',
+    "bin": '<path d="M3.5 1.75h6L12.5 5v9.25h-9z"/><path d="M6 8h.01M8 8h.01M10 8h.01M6 11h.01M8 11h.01M10 11h.01"/>',
+    "chev": '<path d="m6 3.2 4.8 4.8L6 12.8"/>',
+    "pane": '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.4"/><path d="M6.2 2.75v10.5M3.5 5.5h1M3.5 7.8h1"/>',
+    "tree": '<path d="M2 3.2h5M3.5 3.2v9.3h3M3.5 7.8h3M8.8 7.8H14M8.8 12.5H14"/>',
+    "x": '<path d="m3.8 3.8 8.4 8.4M12.2 3.8l-8.4 8.4"/>',
+    "moon": '<path d="M13.5 9.7A6 6 0 0 1 6.3 2.5a6 6 0 1 0 7.2 7.2z"/>',
+    "sun": '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.3v1.6M8 13.1v1.6M1.3 8h1.6M13.1 8h1.6M3.3 3.3l1.1 '
+           '1.1M11.6 11.6l1.1 1.1M12.7 3.3l-1.1 1.1M4.4 11.6l-1.1 1.1"/>',
+    "dots": '<path d="M3.2 8h.01M8 8h.01M12.8 8h.01" stroke-width="2.4"/>',
+    "raw": '<path d="M9 2.5h4.5V7M13.2 2.8 7.5 8.5M11.5 9.5v3.8H2.7V4.5h3.8"/>',
+    "down": '<path d="M8 2v8M4.7 7 8 10.3 11.3 7M2.5 13.5h11"/>',
+    "copy": '<rect x="5.5" y="5.5" width="8.2" height="8.7" rx="1.2"/>'
+            '<path d="M10.5 5.5V2.8a1 1 0 0 0-1-1H3.3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2.2"/>',
+    "fold": '<path d="m4.5 6.5 3.5-3.5 3.5 3.5M4.5 13 8 9.5l3.5 3.5"/>',
+}
 
-def _page(title: str, body_html: str, base: str | None = None) -> bytes:
-    """Every document this server renders itself — listings, markdown, text and
-    the error pages. (A notebook is nbconvert's own document and does not pass
-    through here, so it carries neither the button nor the palette.)
 
-    `base` sets the URL the page's RELATIVE links resolve against; only a listing
-    that embeds a README passes one (see _readme_section). Every link this server
-    writes itself is an absolute path, so a base moves nothing but the author's
-    relative links."""
+# The icons of the ROWS (a folder's table, the tree) are drawn from one definition per
+# page: the page's styles hold each drawing once, as a mask the row's icon is cut from,
+# and a row only names it. Two whole drawings per file, one in the tree and one in
+# the table, were about half of the page of a folder of 10,000 files. A mask keeps the drawing's transparency, so the
+# folder's tint is its own colour at 22%, as in .rd-g-dir.
+_ROW_ICONS = ("dir", "txt", "md", "code", "nb", "csv", "img", "pdf", "bin", "chev")
+
+
+def _row_icon_css() -> str:
+    rules = []
+    for name in _ROW_ICONS:
+        fill = 'fill="#000" fill-opacity=".22"' if name == "dir" else 'fill="none"'
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" {fill} stroke="#000" stroke-width="1.4"'
+               f' stroke-linecap="round" stroke-linejoin="round">{_ICONS[name]}</svg>')
+        rules.append(f'.rd-r.rd-g-{name}{{--rd-r:url("data:image/svg+xml,{urllib.parse.quote(svg)}")}}')
+    return "\n".join(rules)
+
+
+_CSS += _row_icon_css()
+
+
+def _row_icon(name: str) -> str:
+    return f'<i class="rd-r rd-g-{name}"></i>'
+
+
+def _icon(name: str) -> str:
+    return (f'<svg class="rd-i rd-g-{name}" viewBox="0 0 16 16" aria-hidden="true">'
+            f'{_ICONS[name]}</svg>')
+
+
+# What a file is, by its extension: the icon and the words of the Kind column. It
+# only names files; how one is SHOWN is decided by _view_as and the content sniff.
+_KINDS = {
+    ext: (icon, label) for icon, label, exts in (
+        ("md", "Markdown", "md"), ("nb", "Notebook", "ipynb"), ("pdf", "PDF", "pdf"),
+        ("csv", "CSV table", "csv"), ("csv", "TSV table", "tsv"),
+        ("txt", "Text", "txt"), ("txt", "Log", "log"), ("txt", "BibTeX", "bib"),
+        ("code", "Python", "py"), ("code", "R", "r"), ("code", "Julia", "jl"),
+        ("code", "Shell script", "sh bash"), ("code", "SQL", "sql"), ("code", "LaTeX", "tex"),
+        ("code", "JavaScript", "js mjs"), ("code", "TypeScript", "ts tsx"),
+        ("code", "HTML", "html htm"), ("code", "CSS", "css"), ("code", "XML", "xml"),
+        ("code", "C", "c h"), ("code", "C++", "cpp cc hpp"), ("code", "Rust", "rs"),
+        ("code", "Go", "go"), ("code", "Java", "java"),
+        ("code", "YAML", "yml yaml"), ("code", "TOML", "toml"), ("code", "JSON", "json"),
+        ("code", "JSON lines", "jsonl"), ("code", "Settings", "ini cfg conf"),
+        ("bin", "Parquet data", "parquet"), ("bin", "NumPy data", "npy npz"),
+        ("bin", "HDF5 data", "h5 hdf5"), ("bin", "Excel workbook", "xlsx xls"),
+        ("bin", "Word document", "docx doc"), ("bin", "Archive", "zip tar gz bz2 xz 7z zst"),
+    ) for ext in exts.split()}
+
+
+def _kind(name: str) -> tuple[str, str]:
+    """(icon, words) for a file's Kind."""
+    ext = name.rpartition(".")[2].lower() if "." in name else ""
+    if ext in _KINDS:
+        return _KINDS[ext]
+    major = (mimetypes.guess_type(name)[0] or "").partition("/")[0]
+    if major == "image":
+        return "img", "Image"
+    if major in ("video", "audio"):
+        return "bin", major.capitalize()
+    if not ext:
+        return "txt", "File"          # Makefile, LICENSE, Dockerfile
+    return "bin", f"{ext.upper()} file" if ext.isalnum() and not ext.isdigit() else "File"
+
+
+def _size(n: int) -> str:
+    """Bytes in the units a browser's download list and a disk's label use."""
+    if n < 1000:
+        return f"{n} B"
+    if n < 1000 ** 2:
+        return f"{n / 1000:.{1 if n < 10_000 else 0}f} KB"
+    if n < 1000 ** 3:
+        return f"{n / 1000 ** 2:.1f} MB"
+    return f"{n / 1000 ** 3:.1f} GB"
+
+
+def _when(mtime: float, short: bool = False) -> str:
+    """A modification time in this machine's own time zone, i.e. what `ls -l` in
+    the project's terminal says."""
+    try:
+        t = time.localtime(mtime)
+    except (OverflowError, ValueError, OSError):   # a time stamp outside the calendar
+        return "date out of range"
+    return f"{t.tm_mday} " + time.strftime("%b" if short else "%b %Y, %H:%M", t)
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+_NAME_ROOT = "workspace"     # what the Reader calls the workspace folder itself
+
+
+def _frame(title: str, rel: str | None, main: str, base: str | None = None,
+           wraps_bytes: bool = False) -> bytes:
+    """Every document this server draws itself: the top bar, the tree and `main`
+    beside it. (A notebook is nbconvert's own document and does not pass through
+    here, so it carries neither the frame nor the palette.)
+
+    Built fresh for every request, never cached: the tree and the folder table
+    show what is on disk now. `rel` is the item the page shows, None on an error
+    page. `base` sets the URL the page's RELATIVE links resolve against; only a
+    folder that embeds a README passes one (see _readme_section). Every link this
+    server writes itself is an absolute path, so a base moves nothing but the
+    author's relative links. `wraps_bytes` marks a page around a file the browser
+    could have shown alone (see _HEAD_JS)."""
+    parts = rel.split("/") if rel else []
+    names = [_NAME_ROOT] + parts
+    hrefs = ["/"] + ["/tree/" + urllib.parse.quote("/".join(parts[:i + 1]))
+                     for i in range(len(parts))]
+    if rel is None:
+        names, hrefs = [_NAME_ROOT, title], ["/", ""]
+    esc = [html.escape(n) for n in names]
+    crumb = "".join(f'<a href="{h}">{n}</a><i>/</i>' for n, h in zip(esc[:-1], hrefs)) + f"<b>{esc[-1]}</b>"
+    up = above = ""
+    if len(names) > 1:
+        up = f'<a href="{hrefs[-2]}" aria-label="Up to {esc[-2]}">{_icon("chev")}</a>'
+        above = f'<small>{" / ".join(esc[:-1])}</small>'
     base_tag = f'<base href="{html.escape(base)}">' if base is not None else ""
-    return (f"<!doctype html><html><head><meta charset='utf-8'>{_VIEWPORT}{base_tag}"
-            f"<title>{html.escape(title)}</title><style>{_MOBILE_CSS}</style>"
-            f"<script>{_THEME_HEAD_JS}</script>"
-            f"</head><body>{_THEME_BUTTON_HTML}{body_html}"
-            f"</body></html>").encode("utf-8")
+    return (
+        f'<!doctype html><html lang="en"{" data-bytes" if wraps_bytes else ""}><head><meta charset="utf-8">'
+        f'{_VIEWPORT}{base_tag}<link rel="icon" href="data:,"><title>{html.escape(title)}</title>'
+        f'<style>{_CSS}</style><script>{_HEAD_JS}</script></head><body>'
+        '<header class="rd-top">'
+        '<button class="rd-ib rd-wide" id="rd-t-tree" type="button" aria-controls="rd-tree"'
+        f' aria-label="Show or hide the file tree" title="Show or hide the file tree">{_icon("pane")}</button>'
+        '<button class="rd-ib rd-phone" id="rd-t-drawer" type="button"'
+        f' aria-label="Open the file tree">{_icon("tree")}</button>'
+        f'<nav class="rd-crumb rd-wide" aria-label="Path">{crumb}</nav>'
+        f'<div class="rd-here rd-phone">{up}<div><b>{esc[-1]}</b>{above}</div></div>'
+        '<button class="rd-ib rd-theme" id="rd-theme" type="button"'
+        ' aria-label="Switch between light and dark theme">'
+        f'<span class="rd-to-dark">{_icon("moon")}<span class="rd-wide">Dark</span></span>'
+        f'<span class="rd-to-light">{_icon("sun")}<span class="rd-wide">Light</span></span></button>'
+        '</header><div class="rd-body"><div class="rd-shade rd-phone"></div>'
+        '<nav class="rd-tree" id="rd-tree" aria-label="Files"><div class="rd-thead"><span>Files</span><span>'
+        '<button class="rd-ib" id="rd-t-fold" type="button" aria-label="Collapse all folders"'
+        f' title="Collapse all folders">{_icon("fold")}</button>'
+        '<button class="rd-ib rd-phone" id="rd-t-close" type="button"'
+        f' aria-label="Close the file tree">{_icon("x")}</button></span></div>'
+        f'<div class="rd-tlist" id="rd-tlist">{_tree(rel)}</div></nav>'
+        '<div class="rd-split" id="rd-split" role="separator" aria-orientation="vertical"'
+        f' aria-label="Width of the file tree" aria-valuemin="{_TREE_MIN_PX}" aria-valuemax="{_TREE_MAX_PX}"'
+        ' tabindex="0"></div><script>rdTree()</script>'
+        f'<main class="rd-main">{main}</main></div>'
+        '<div class="rd-toast" id="rd-toast" role="status" hidden></div></body></html>').encode("utf-8")
 
 
-def _breadcrumb(rel: str) -> str:
-    parts = [p for p in rel.split("/") if p]
-    links = ['<a href="/">workspace</a>']
-    acc = ""
-    for p in parts:
-        acc = f"{acc}/{p}" if acc else p
-        links.append(f'<a href="/tree/{urllib.parse.quote(acc)}">{html.escape(p)}</a>')
-    return f'<div class="rd-crumb">{" / ".join(links)}</div>'
+def _empty(icon: str, head: str, text: str) -> str:
+    return f'<div class="rd-empty">{_icon(icon)}<h2>{html.escape(head)}</h2><p>{html.escape(text)}</p></div>'
+
+
+def _file_main(rel: str, st: os.stat_result, view: str, facts: str = "", short_facts: str = "") -> str:
+    """A file's page below the top bar: the strip (name, size, date, `facts`, the
+    three actions) and `view`. `facts` is already HTML."""
+    name = rel.rpartition("/")[2]
+    url = urllib.parse.quote(rel)
+    path = html.escape(f"{WORKSPACE}/{rel}")
+    acts = ((f'a href="/raw/{url}" target="_blank" rel="noopener"', "raw", "Raw"),
+            (f'a href="/download/{url}"', "down", "Download"),
+            (f'button type="button" data-copy="{path}"', "copy", "Copy path"))
+    wide = "".join(f'<{tag} class="rd-btn rd-wide" title="{t}">{_icon(i)}<span>{t}</span></{tag.split()[0]}>'
+                   for tag, i, t in acts)
+    menu = "".join(f'<{tag}>{_icon(i)}{t}</{tag.split()[0]}>' for tag, i, t in acts)
+    return (
+        f'<div class="rd-fh"><div class="rd-who"><h1>{_icon(_kind(name)[0])}{html.escape(name)}</h1>'
+        f'<span class="rd-meta rd-wide">{_size(st.st_size)} · {_when(st.st_mtime)}{facts}</span>'
+        f'<span class="rd-meta rd-phone">{_size(st.st_size)} · {_when(st.st_mtime, short=True)}{short_facts}</span>'
+        f'</div><div class="rd-acts">{wide}'
+        '<button class="rd-ib rd-dots rd-phone" id="rd-dots" type="button" aria-label="File actions"'
+        f' aria-haspopup="true" aria-expanded="false">{_icon("dots")}</button>'
+        f'<div class="rd-pop rd-phone" id="rd-more" hidden>{menu}</div></div></div>{view}')
 
 
 # Markdown inside an HTML wrapper. A README commonly wraps its title, badges and
@@ -546,9 +1163,11 @@ def _markdown_extensions() -> list:
     return _MD_EXTENSIONS
 
 
-def _render_markdown(text: str, rel: str) -> bytes:
-    """Render a `.md` file as GitHub would, including markdown inside a block-level
-    HTML wrapper (see `_markdown_extensions`).
+def _markdown_body(text: str) -> str:
+    """The rendered HTML of a markdown text, without the page around it: the ONE
+    markdown renderer, used by a viewed `.md` file and by a folder's README alike.
+    Renders as GitHub would, including markdown inside a block-level HTML wrapper
+    (see `_markdown_extensions`).
 
     Trust posture, unchanged by the wrapper handling: raw HTML in a `.md` has
     always passed through verbatim (python-markdown has no sanitizer and none is
@@ -572,22 +1191,24 @@ def _render_markdown(text: str, rel: str) -> bytes:
     and a `<td>` with a blank line inside gets span-level parsing. As on GitHub,
     a line indented 4+ columns AFTER that blank line is a code block. A
     multi-line opening tag is left as it was."""
-    return _page(rel or "workspace", _breadcrumb(rel) + _markdown_body(text))
-
-
-def _markdown_body(text: str) -> str:
-    """The rendered HTML of a markdown text, without the page around it: the ONE
-    markdown renderer, used by a viewed `.md` file and by a listing's README alike
-    (same extensions, same raw-HTML posture — see `_render_markdown`)."""
     import markdown  # stdlib-cheap once installed; part of the dist
     return markdown.markdown(text, extensions=_markdown_extensions())
 
 
-def _browser_renders(name: str) -> bool:
-    """True for a file whose type the browser displays better than escaped
-    source (see _RAW_MIME_TYPES) — checked before the content sniff."""
-    mime = mimetypes.guess_type(name)[0] or ""
-    return mime in _RAW_MIME_TYPES or mime.startswith(_RAW_MIME_PREFIXES)
+def _view_as(name: str) -> str | None:
+    """"image", "pane" or "none" for a file whose TYPE decides how it is shown (see
+    _PANE_MIME_TYPES) — asked before the content sniff — or None: its content
+    decides."""
+    mime, encoding = mimetypes.guess_type(name)
+    if mime is None or encoding is not None:    # `plot.svg.gz` is not a picture
+        return None
+    if mime.startswith("image/"):
+        return "image"
+    if mime in _PANE_MIME_TYPES:
+        return "pane"
+    if mime in _NO_VIEW_MIME_TYPES or mime.startswith(_NO_VIEW_MIME_PREFIXES):
+        return "none"
+    return None
 
 
 def _looks_like_text(path: Path) -> bool:
@@ -599,15 +1220,15 @@ def _looks_like_text(path: Path) -> bool:
         return False
 
 
-def _render_text(path: Path, rel: str) -> bytes:
-    """Render a text file as a plain page: escaped into a <pre>, wrapped in the
-    same mobile shell as markdown. Unlike markdown this content is NEVER trusted
-    markup — a source file full of angle brackets must read as source, and a
-    workspace can hold files a worker or a cloned repo wrote."""
-    text = path.read_text(encoding="utf-8", errors="replace")
-    return _page(rel or "workspace",
-                 _breadcrumb(rel)
-                 + f"<pre><code>{html.escape(text)}</code></pre>")
+def _text_body(text: str) -> str:
+    """A text file's content, escaped. Unlike markdown this content is NEVER
+    trusted markup — a source file full of angle brackets must read as source, and
+    a workspace can hold files a worker or a cloned repo wrote."""
+    return f"<pre class='rd-text'><code>{html.escape(text)}</code></pre>"
+
+
+def _lines(text: str) -> str:
+    return " · " + _plural(len(text.splitlines()), "line")
 
 
 def _render_notebook(path: Path, rel: str) -> bytes:
@@ -623,48 +1244,147 @@ def _render_notebook(path: Path, rel: str) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Directory listing.
+# A folder's entries, and what is drawn from them: the tree and the folder's page.
 # ---------------------------------------------------------------------------
-def _listing(real: Path, rel: str) -> bytes:
-    rows: list[tuple[bool, str, str]] = []   # (is_dir, name, href)
+class _Entry(NamedTuple):
+    name: str
+    is_dir: bool
+    rel: str            # the RESOLVED workspace path; differs from the folder's for a link
+    item: os.DirEntry
+
+    @property
+    def href(self) -> str:
+        return ("/tree/" if self.is_dir else "/view/") + urllib.parse.quote(self.rel)
+
+
+def _entries(real: Path, rel: str) -> list[_Entry]:
+    """The visible entries of the folder _resolve gave as (`real`, `rel`), folders
+    first, then by name: the ONE answer to what a folder shows, used by its page,
+    by its count in the page above it and by the tree, so they cannot disagree.
+    Raises OSError when the folder cannot be read."""
+    out = []
+    with os.scandir(real) as it:
+        for e in it:
+            if e.name.startswith("."):
+                continue
+            child = f"{rel}/{e.name}" if rel else e.name
+            # _resolve unquotes (its callers hand it URL sub-paths), so a real
+            # filename containing '%' must be quoted on the way in or it is decoded
+            # as an escape — which yields a dead link, or points the row at an
+            # unrelated file, or drops the row.
+            try:
+                if e.is_symlink():
+                    got = _resolve(urllib.parse.quote(child))    # classify the realpath
+                    if got is None:
+                        continue
+                    child = got[1]
+                elif _classify(child) is None:
+                    # Not a link, in a folder that is resolved already: its real path
+                    # IS `child`, so the hide rules alone decide, as they do last in
+                    # _resolve. Asking _resolve costs 44 us an entry against under 1,
+                    # and a folder's page counts the entries of every folder in it.
+                    continue
+                urllib.parse.quote(child)
+            except UnicodeEncodeError:
+                # scandir decodes names with surrogateescape, so a name carrying
+                # non-UTF-8 bytes has no URL form at all. Skip the row rather than
+                # lose the whole page to one foreign file (a clone, a share in mnt/).
+                continue
+            try:
+                is_dir = e.is_dir()
+            except OSError:       # a link whose target cannot be looked at
+                is_dir = False
+            out.append(_Entry(e.name, is_dir, child, e))
+    return sorted(out, key=lambda e: (not e.is_dir, e.name.lower()))
+
+
+def _tree_rows(real: Path, rel: str, shown: str, current: str | None) -> str:
+    """The tree's rows for one folder. `shown` is the folder's place IN THE TREE —
+    the names clicked through to reach it, which for a folder behind a link is not
+    its resolved `rel`. The open folders are remembered by that place: by the
+    resolved path, a link to a folder above itself would open without end.
+
+    Folders on the way to `current` are drawn open with their rows inside; every
+    other one is drawn closed and empty (`data-load`), for the page to fill from
+    /list/. `current` is a resolved path and so never runs through a link."""
     try:
-        entries = sorted(os.scandir(real), key=lambda e: (not e.is_dir(), e.name.lower()))
-    except OSError:
-        entries = []
+        entries = _entries(real, rel)
+    except OSError as exc:
+        return f'<div class="rd-tnone">This folder cannot be read: {html.escape(exc.strerror or str(exc))}.</div>'
+    rows = []
     for e in entries:
-        if e.name.startswith("."):
-            continue
-        child_rel = f"{rel}/{e.name}" if rel else e.name
-        # _resolve unquotes (its callers hand it URL sub-paths), so a real filename
-        # containing '%' must be quoted on the way in or it is decoded as an escape
-        # — which yields a dead link, or points the row at an unrelated file, or
-        # drops the row. Rare in a curated research tree; ordinary in a repo clone.
-        try:
-            quoted = urllib.parse.quote(child_rel)
-        except UnicodeEncodeError:
-            # scandir decodes names with surrogateescape, so a name carrying
-            # non-UTF-8 bytes has no URL form at all. Skip the row: before the
-            # deny-list, only the handful of agent-written folders could hold such
-            # a name, and now one foreign file anywhere (a clone, a share dropped
-            # in mnt/) would otherwise take the whole listing down with an
-            # unsent response rather than lose one row.
-            continue
-        got = _resolve(quoted)                  # re-classify on realpath
-        if got is None:
-            continue
-        is_dir = e.is_dir()
-        href = ("/tree/" if is_dir else "/view/") + urllib.parse.quote(got[1])
-        rows.append((is_dir, e.name, href))
-    items = "".join(
-        f'<li><a class="{"rd-dir" if d else "rd-file"}" href="{h}">{html.escape(n)}</a></li>'
-        for d, n, h in rows)
-    body = _breadcrumb(rel) + (f'<ul class="rd-list">{items}</ul>' if items
-                               else "<p><em>(nothing to show here)</em></p>")
-    readme = _readme_section(rel)
-    if readme is None:
-        return _page(rel or "workspace", body)
-    section, base = readme
-    return _page(rel or "workspace", body + section, base=base)
+        place = f"{shown}/{e.name}" if shown else e.name
+        cur = place == current
+        inside = e.is_dir and current is not None and (cur or current.startswith(place + "/"))
+        rows.append(_tree_row(e.name, e.href, _kind(e.name)[0], cur, place if e.is_dir else None, inside))
+        if e.is_dir:
+            depth = place.count("/") + 2
+            rows.append(f'<div class="rd-kids" style="--d:{depth}">{_tree_rows(real / e.name, e.rel, place, current)}</div>'
+                        if inside else f'<div class="rd-kids" style="--d:{depth}" data-load hidden></div>')
+    return "".join(rows)
+
+
+def _tree_row(name: str, href: str, icon: str, cur: bool, place: str | None, is_open: bool) -> str:
+    """One row; `place` (a folder's place in the tree) gives it the open/close button."""
+    label = html.escape(name)
+    twist = '<span class="rd-tw"></span>'
+    if place is not None:
+        icon = "dir"
+        twist = (f'<button class="rd-tw" type="button" data-p="{urllib.parse.quote(place)}"'
+                 f' aria-expanded="{"true" if is_open else "false"}" aria-label="{label}">{_row_icon("chev")}</button>')
+    return (f'<div class="rd-tr{" rd-cur" if cur else ""}">{twist}<a href="{href}" title="{label}"'
+            f'{" aria-current=page" if cur else ""}>{_row_icon(icon)}<span>{label}</span></a></div>')
+
+
+def _tree(current: str | None) -> str:
+    """The whole tree as a page carries it, drawn down to `current`."""
+    return ('<div class="rd-kids" style="--d:0">'
+            + _tree_row(_NAME_ROOT, "/", "dir", current == "", "", True)
+            + f'<div class="rd-kids" style="--d:1">{_tree_rows(WORKSPACE, "", "", current)}</div></div>')
+
+
+def _folder_row(e: _Entry) -> str:
+    icon, kind = ("dir", "Folder") if e.is_dir else _kind(e.name)
+    try:
+        st = e.item.stat()
+    except OSError:                     # a link to nothing, or a file gone since the scan
+        kind, amount, size, mtime, when = "Broken link", -1, "–", 0.0, "–"
+    else:
+        amount, size, mtime, when = st.st_size, _size(st.st_size), st.st_mtime, _when(st.st_mtime)
+        if e.is_dir:
+            try:
+                amount = len(_entries(WORKSPACE / e.rel, e.rel))
+                size = _plural(amount, "item") if amount else "empty"
+            except OSError:
+                amount, size = -1, "not readable"
+    return (f'<tr data-d="{0 if e.is_dir else 1}"><td class="rd-nm">'
+            f'<a href="{e.href}">{_row_icon(icon)}<span>{html.escape(e.name)}</span></a></td>'
+            f'<td class="rd-kd">{kind}</td><td class="rd-sz" data-v="{amount}">{size}</td>'
+            f'<td class="rd-mo" data-v="{mtime:.0f}">{when}</td></tr>')
+
+
+def _folder_page(real: Path, rel: str) -> bytes:
+    """A folder: its entries as a table (rows on a phone), its README below them.
+    Raises OSError when the folder cannot be read."""
+    entries = _entries(real, rel)
+    folders = sum(e.is_dir for e in entries)
+    counts = ", ".join(_plural(n, w) for n, w in ((folders, "folder"), (len(entries) - folders, "file")) if n)
+    name = rel.rpartition("/")[2] or _NAME_ROOT
+    main = (f'<div class="rd-fh rd-fold-h"><div class="rd-who"><h1>{_icon("dir")}{html.escape(name)}</h1>'
+            f'<span class="rd-meta">{counts or "Nothing here"}</span></div></div><div class="rd-view">')
+    base = None
+    if entries:
+        heads = "".join(f'<th{attrs}><button type="button">{t}<i></i></button></th>' for t, attrs in (
+            ("Name", ' aria-sort="ascending"'), ("Kind", ""), ("Size", ' class="rd-sz"'),
+            ("Modified", ' class="rd-mo"')))
+        main += (f'<div class="rd-fold"><table class="rd-ft"><thead><tr>{heads}</tr></thead>'
+                 f'<tbody>{"".join(map(_folder_row, entries))}</tbody></table>')
+        section, base = _readme_section(rel) or ("", None)
+        main += section + "</div>"
+    else:
+        main += _empty("dir", "This folder is empty", "Files that appear here will be listed. "
+                       "Names that start with a dot are never shown.")
+    return _frame(rel or _NAME_ROOT, rel, main + "</div>", base=base)
 
 
 # The file a listing renders below its rows, the way Gitea and GitHub show a
@@ -708,14 +1428,64 @@ def _readme_section(rel: str) -> tuple[str, str] | None:
     except Exception as exc:  # a broken README must not take the listing down
         log.warning("README render failed for %s: %s", child, exc)
         return None
-    heading = (f'<h2 class="rd-crumb"><a class="rd-file" href="{href}">'
-               f'{html.escape(_README_NAME)}</a></h2>')
-    return f"<section>{heading}{body}</section>", base
+    return (f'<section class="rd-readme"><header>{_icon("md")}<a href="{href}">{_README_NAME}</a></header>'
+            f'<div class="rd-md">{body}</div></section>'), base
 
 
 # ---------------------------------------------------------------------------
 # HTTP handler.
 # ---------------------------------------------------------------------------
+_NOT_FOUND = "Nothing to show at this address: there is no such file or folder, or the Reader does not show it."
+_UNREADABLE = "This file cannot be read: the Reader has no permission to open it."
+
+
+def _attachment(name: str) -> str:
+    """The Content-Disposition of a download. A file name is untrusted text and may
+    hold a quote or a line break, so neither form carries it as it is: the plain
+    one keeps only characters that mean nothing in a header, and the UTF-8 one,
+    which every current browser prefers, is percent-encoded."""
+    plain = re.sub(r"[^A-Za-z0-9._ -]", "_", name)
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{urllib.parse.quote(name, safe='', errors='replace')}"
+
+
+# An SVG that states its own width in a unit. One that does not (only a viewBox, or a
+# percentage) has no size in pixels, and a browser asked for one answers with its
+# default of 300 x 150, so the strip leaves the size out.
+_SVG_WIDTH = re.compile(rb"""<svg\b[^>]*\swidth\s*=\s*["'][\d.]+[a-z]*["']""", re.I)
+
+
+def _bytes_page(real: Path, rel: str, st: os.stat_result, shown: str | None) -> bytes:
+    """The page around a file the Reader does not render: `shown` is _view_as's
+    answer for it, None for a binary or for text over the ceiling."""
+    src = "/raw/" + urllib.parse.quote(rel)
+    none = _empty("bin", "No preview for this kind of file",
+                  "You can download it and open it in a program that reads it.")
+    if shown == "image":
+        # The browser decides whether it can draw the type; if not, the second view.
+        vector, dim = "", '<span class="rd-dim"></span>'
+        if real.suffix.lower() == ".svg":
+            vector = ' class="rd-vec"'
+            with open(real, "rb") as f:
+                if not _SVG_WIDTH.search(f.read(READER_TEXT_SNIFF_BYTES)):
+                    dim = ""
+        return _frame(rel, rel, _file_main(
+            rel, st, f'<div class="rd-fit rd-imgv"><img{vector} src="{src}" alt="{html.escape(real.name)}"'
+            f' onload="rdImage(this)" onerror="rdNoImage(this)"></div><div class="rd-view" hidden>{none}</div>',
+            dim, dim), wraps_bytes=True)
+    if shown == "pane":
+        note = ""
+        if mimetypes.guess_type(real.name)[0] == "application/pdf":
+            note = ('<div class="rd-note">If the document does not appear here, Raw opens it in a browser tab '
+                    'of its own.</div>')
+        view = note + f'<div class="rd-fit rd-panev"><iframe src="{src}" title="{html.escape(real.name)}"></iframe></div>'
+        return _frame(rel, rel, _file_main(rel, st, view), wraps_bytes=True)
+    if shown is None and st.st_size > READER_TEXT_RENDER_MAX_BYTES and _looks_like_text(real):
+        none = _empty("txt", "This text is too long to show here",
+                      f"The Reader shows text up to {_size(READER_TEXT_RENDER_MAX_BYTES)}. "
+                      "Raw hands it to the browser as it is; Download saves it.")
+    return _frame(rel, rel, _file_main(rel, st, f'<div class="rd-view">{none}</div>'), wraps_bytes=True)
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     server_version = "rs-reader/1"
 
@@ -730,13 +1500,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         # our own origin is unnecessary (the webui frames it cross-origin by
         # design), but block content-type sniffing of raw artifacts.
         self.send_header("X-Content-Type-Options", "nosniff")
+        # A page shows the folders as they are now, so the browser's Back must ask
+        # again too. Vary: /view/ of an image is a page or the bytes (_route_view).
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Vary", "Accept")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _fail(self, code: int, msg: str) -> None:
-        self._send(code, _page(f"{code}", f"<h1>{code}</h1><p>{html.escape(msg)}</p>"),
+    def _page(self, body: bytes) -> None:
+        self._send(200, body, "text/html; charset=utf-8")
+
+    def _fail(self, code: int, msg: str = _NOT_FOUND) -> None:
+        head = f"{code} {http.HTTPStatus(code).phrase}"
+        self._send(code, _frame(head, None, f'<div class="rd-view">{_empty("txt", head, msg)}</div>'),
                    "text/html; charset=utf-8")
+
+    def _send_folder(self, real: Path, rel: str) -> None:
+        try:
+            body = _folder_page(real, rel)
+        except OSError as exc:
+            return self._fail(403, f"This folder cannot be read: {exc.strerror or exc}.")
+        self._page(body)
 
     def do_HEAD(self) -> None:
         self.do_GET()
@@ -748,7 +1533,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._route_tree("")
         for prefix, handler in (("/tree/", self._route_tree),
                                 ("/view/", self._route_view),
-                                ("/raw/", self._route_raw)):
+                                ("/raw/", self._route_raw),
+                                ("/list/", self._route_list),
+                                ("/download/", self._route_download)):
             if path.startswith(prefix):
                 return handler(path[len(prefix):])
         # Bare "/tree" etc. → treat as root of that verb.
@@ -763,75 +1550,116 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = _reject_write
+    do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_TRACE = _reject_write
 
     def _route_tree(self, sub: str) -> None:
         got = _resolve(sub)
         if got is None:
-            return self._fail(404, "not found")
+            return self._fail(404)
         real, rel = got
         if real.is_dir():
-            return self._send(200, _listing(real, rel), "text/html; charset=utf-8")
+            return self._send_folder(real, rel)
         # A file hit on /tree → redirect intent: just view it.
         return self._route_view(sub)
+
+    def _route_list(self, sub: str) -> None:
+        """One folder's rows for the tree, a piece of HTML. `sub` is the folder's
+        place in the tree; the rows are the same ones a page draws itself."""
+        got = _resolve(sub)
+        if got is None or not got[0].is_dir():
+            return self._send(404, b"not found", "text/plain; charset=utf-8")
+        self._page(_tree_rows(*got, urllib.parse.unquote(sub).strip("/"), None).encode("utf-8"))
 
     def _route_view(self, sub: str) -> None:
         got = _resolve(sub)
         if got is None:
-            return self._fail(404, "not found")
+            return self._fail(404)
         real, rel = got
         # A rendered markdown file lives under /view/, so its relative link to a
-        # folder lands here: show the folder's listing, the twin of a file hit on
+        # folder lands here: show the folder's page, the twin of a file hit on
         # /tree/ being viewed. (/raw/ of a folder stays a 404.)
         if real.is_dir():
-            return self._send(200, _listing(real, rel), "text/html; charset=utf-8")
+            return self._send_folder(real, rel)
         # _resolve already applied the deny-list; this guard is the directory
         # check. It must stay: without it a /view/ or /raw/ of a DIRECTORY reaches
         # the raw path, which sends Content-Length + a content type and only then
         # hits IsADirectoryError — headers already on the wire, so the OSError
         # swallow below would turn a clean 404 into a truncated body.
         if not real.is_file():
-            return self._fail(404, "not found")
+            return self._fail(404)
         try:
             st = real.stat()
         except OSError:
-            return self._fail(404, "not found")
-        cached = _CACHE.get(rel, st.st_mtime_ns, st.st_size)
-        if cached is not None:
-            return self._send(200, cached[0], cached[1])
+            return self._fail(404)
+        if not os.access(real, os.R_OK):
+            return self._fail(403, _UNREADABLE)
         suffix = real.suffix.lower()
-        body = None
-        ctype = "text/html; charset=utf-8"
+        # Only the file's rendered CONTENT is cached, with the facts read off it;
+        # the page around it shows the folders as they are now (_frame).
+        cached = _CACHE.get(rel, st.st_mtime_ns, st.st_size)
+        shown = _view_as(real.name)
         # Render INSIDE the try; hand off to raw OUTSIDE it. The hand-off writes
         # headers itself, so leaving it in here would let a later failure append a
         # 422 to a response already on the wire — the same "headers are already
         # sent" hazard the is_file() guard above exists for.
         try:
-            if suffix == ".md":
-                body = _render_markdown(real.read_text(errors="replace"), rel)
-            elif suffix == ".ipynb":
-                body = _render_notebook(real, rel)
-            elif (not _browser_renders(real.name)
-                    and st.st_size <= READER_TEXT_RENDER_MAX_BYTES
-                    and _looks_like_text(real)):
-                body = _render_text(real, rel)          # text, small enough
+            if cached is None:
+                body = None
+                facts = ""
+                if suffix == ".md":
+                    text = real.read_text(errors="replace")
+                    body, facts = _markdown_body(text).encode("utf-8"), _lines(text)
+                elif suffix == ".ipynb":
+                    body = _render_notebook(real, rel)
+                elif shown is None and st.st_size <= READER_TEXT_RENDER_MAX_BYTES and _looks_like_text(real):
+                    text = real.read_text(encoding="utf-8", errors="replace")
+                    body, facts = _text_body(text).encode("utf-8"), _lines(text)
+                if body is not None:
+                    _CACHE.put(rel, st.st_mtime_ns, st.st_size, body, facts)
+                    cached = body, facts
+            if cached is not None:
+                body, facts = cached
+                if suffix == ".ipynb":
+                    page = body                         # nbconvert's own document
+                elif suffix == ".md":
+                    page = _frame(rel, rel, _file_main(
+                        rel, st, f'<div class="rd-view rd-doc"><article class="rd-md">{body.decode("utf-8")}'
+                        '</article></div>', facts))
+                else:
+                    page = _frame(rel, rel, _file_main(
+                        rel, st, f'<div class="rd-view rd-pad">{body.decode("utf-8")}</div>', facts, facts))
         except Exception as exc:  # a corrupt notebook / bad markdown must not 500 opaque
             log.warning("render failed for %s: %s", rel, exc)
-            return self._fail(422, "could not render this file")
-        if body is None:
-            # Images, documents the browser renders, binaries, oversized text:
-            # hand off to raw, which streams rather than buffering.
+            return self._fail(422, "This file could not be rendered.")
+        if cached is not None:
+            return self._page(page)
+        # Not rendered here: an image, a document the browser shows, a binary, text
+        # over the ceiling. Someone OPENING the address gets a page around it. A
+        # figure EMBEDDED in a markdown file or a notebook by a relative link comes
+        # to this same address and must get the bytes: a browser says which by its
+        # Accept header, which names text/html for a page and never for an <img>, a
+        # <video> or a stylesheet. (A frame or an <object> asks like a page does;
+        # _HEAD_JS sends those on.)
+        if "text/html" not in self.headers.get("Accept", ""):
             return self._route_raw(sub)
-        _CACHE.put(rel, st.st_mtime_ns, st.st_size, body, ctype)
-        self._send(200, body, ctype)
+        try:
+            page = _bytes_page(real, rel, st, shown)
+        except UnicodeEncodeError:
+            return self._fail(422, "This file's name is not valid UTF-8, so the Reader has no address for it.")
+        except OSError as exc:
+            return self._fail(403, f"This file cannot be read: {exc.strerror or exc}.")
+        self._page(page)
 
-    def _route_raw(self, sub: str) -> None:
+    def _route_download(self, sub: str) -> None:
+        self._route_raw(sub, download=True)
+
+    def _route_raw(self, sub: str, download: bool = False) -> None:
         got = _resolve(sub)
         if got is None:
-            return self._fail(404, "not found")
+            return self._fail(404)
         real, rel = got
         if not real.is_file():          # see the same guard in _route_view
-            return self._fail(404, "not found")
+            return self._fail(404)
         # STREAM raw bytes rather than read the whole file into memory: mnt/
         # routinely holds multi-GB research files, and a few concurrent large GETs
         # would OOM the memory-capped supervisor. stat FIRST (a failure there 404s
@@ -841,12 +1669,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             size = real.stat().st_size
         except OSError:
-            return self._fail(404, "not found")
+            return self._fail(404)
+        if not os.access(real, os.R_OK):
+            return self._fail(403, _UNREADABLE)
         ctype = mimetypes.guess_type(real.name)[0] or "application/octet-stream"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(size))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Vary", "Accept")       # the same address as a page: see _send
+        if download:
+            self.send_header("Content-Disposition", _attachment(real.name))
         self.end_headers()
         if self.command != "HEAD":
             try:

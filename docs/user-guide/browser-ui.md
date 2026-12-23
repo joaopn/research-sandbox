@@ -89,6 +89,40 @@ The left rail lists your projects, with New Project, Services, Host and Settings
   Under **What runs on it**, **Search** has its own switch: switched on, `search` is on the MCP tab and you can tick it for projects and boxes. Switching it off disconnects them all, and switching it on again does not reconnect them; Quick Search and the reviews go on. The same switch is in Search → Settings. **Security review** shows the account and model reviews use, or why none can start. See [Runner](../architecture/Runner.md).
 - **Sign-in.** One **master password** covers the browser. You choose it when the browser's vault is first created, and it must match the password set on the host with `broker passwd`. The browser derives two values from it: one encrypts your saved project bookmarks and interface settings *in the browser* and never leaves it; the other signs in to the broker. Neither the webui nor the broker receives the password. Unlocking signs in for eight hours; locking signs out. Signing in to an **agent** is still per-project, inside it (`claude` then `/login`, or `pi` then `/login` with an API key).
 
+## The Reader
+
+A project with the Reader on (⚙ → Extensions) has a **Reader** tab, which shows the files of its workspace. It only reads: nothing in the project can be changed from it. Names that start with a dot are never shown, nor are `__pycache__` and `node_modules` folders or links that lead out of the workspace.
+
+The layout follows the width of the tab, not of the screen:
+
+- **Wide.** The tree of the workspace stands on the left, the open folder or file beside it. The button at the left of the top bar hides the tree and brings it back; drag the tree's edge to make it wider or narrower. The browser remembers both.
+- **On a phone, or in a narrow column.** One column. The button at the left of the top bar opens the tree over the page, and the arrow beside the name goes up one folder.
+
+**The tree.** The arrow before a folder opens and closes it in place, and the open folder or file is marked. The folders you opened stay open while you move from page to page in the same browser tab. The button above the tree closes all of them.
+
+**A folder** is a table of its entries with name, kind, size and the date of the last change, folders first; click a column head to sort by it, and again to turn the order round. The size of a folder is the number of entries it shows. On a phone each entry is a row with its size and date below the name. The folder's `README.md` is shown below the entries. Dates are in the project's own time zone, as its terminal shows them.
+
+**A file** opens under a line with its name, size and date, and three actions, which a phone keeps behind the **⋯** button:
+
+- **Raw** opens the file as it is in a new browser tab.
+- **Download** saves it.
+- **Copy path** copies its path in the project, such as `/workspace/results/report.pdf`, to paste to the agent. When the browser does not allow the copy, a line at the bottom shows the path instead.
+
+| File | How it is shown |
+|---|---|
+| Markdown | Rendered, with its figures |
+| Other text (code, CSV, settings) | As plain text, up to 4 MB |
+| Notebook | As a page of its own, without the tree and the actions; the browser's Back returns to the Reader |
+| Image | Fitted to the page, with its size in pixels |
+| PDF, HTML, video, sound | In the browser's own viewer, inside the page |
+| Anything else | A page that says there is no preview; Raw and Download still work |
+
+Chrome, Edge and other Chromium browsers show no PDF inside a tab of the web interface: they draw a grey box in its place. Press **Raw** to read the PDF in a browser tab of its own; a line above the PDF says so too.
+
+The top bar, the tree and the line with a file's name and actions stay in place while you scroll. The browser's Back returns to the place you were reading at. Printing a page prints the whole folder or file under its name, without the tree, the top bar and the buttons, and dark on white in either theme.
+
+The button at the right of the top bar switches between the light and the dark theme. Until you press it, the Reader follows the system.
+
 ## Backup
 
 **Backup**, after the tabs of Services, takes one encrypted backup of every service the projects share.
