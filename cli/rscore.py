@@ -19483,7 +19483,9 @@ def _stage_dev_git_credentials(container: str, user: str, *,
     gitea.consumer_token_path (the host bridge), stream over stdin as the
     container's own user — never argv, never the workspace. Overwrite, not
     append (the box entrypoint's every-boot rewrite is the precedent; the
-    file is agent-owned on any container that has an agent row).
+    file is agent-owned on any container that has an agent row). git is told to
+    read it for Gitea's address only, so a helper the user set for other hosts
+    keeps its place.
 
     Two postures. strict=True (the create path): an empty/missing/unreadable
     token die()s and a failed write raises HarnessError with the token literal
@@ -19510,7 +19512,9 @@ def _stage_dev_git_credentials(container: str, user: str, *,
               "is recreated", file=sys.stderr)
         return ""
     r = run(["docker", "exec", "-i", "-u", "research", container, "sh", "-c",
-             'umask 077 && cat > "$HOME/.git-credentials"'],
+             '(umask 077 && cat > "$HOME/.git-credentials") && '
+             'git config --global --replace-all "$1" store', "sh",
+             f"credential.http://{gitea.GITEA_CONTAINER}:{gitea.GITEA_INNER_PORT}.helper"],
             input=f"http://{user}:{tok}@"
                   f"{gitea.GITEA_CONTAINER}:{gitea.GITEA_INNER_PORT}\n",
             capture_output=True)
