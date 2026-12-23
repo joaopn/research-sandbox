@@ -743,8 +743,9 @@ def _name(a, text):
     return a.get('name') or text.split('\n')[0]
 
 
-# The types of the pieces `_name` names: recorded without a name, one is named by its main text's first line.
-NAMED_BY_TEXT = ('finding', 'question', 'note', 'reference', 'decision')
+# The types of the pieces named by their main text's first line: those `_name` names when they are recorded without a
+# name, and a report, by its headline.
+NAMED_BY_TEXT = ('finding', 'question', 'note', 'reference', 'decision', 'report')
 
 
 def rename_with_text(s, actor_id, p, text, *, verb, note):
@@ -2126,6 +2127,8 @@ def v_report(ctx, a):
         changed = [f for f, v in given.items() if mine['data'].get(f) != v]
         for f in changed:
             s.edit(ctx.me, rid, f, given[f], verb=AMENDED, note='by rs-track report')
+            if f == 'headline':
+                rename_with_text(s, ctx.me, mine, given[f], verb=AMENDED, note='by rs-track report')
         done = 'written again (%s)' % ('changed: ' + ' and '.join(changed) if changed else 'no field changed')
     # The bullets: every major finding here that is not withdrawn, after the ones the report has; then the minor
     # findings --add puts in and the bullets --drop takes off (a major finding is never taken off).
