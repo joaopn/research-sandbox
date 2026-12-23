@@ -7423,7 +7423,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     if not here:
         # An Update cut off before its new container was made: only the
         # previous one is there, and everything below reads the project's.
-        _put_back_previous(project)
+        _put_back_previous(project, workspace_path_for(project, cfg))
     # Taken out of the request, which is compared with an empty one below.
     keep, req = req.keep_installs, _dc_replace(req, keep_installs=True)
     # RS's status bar (#524): its own change, live, on both substrates.
@@ -16644,6 +16644,23 @@ HOME_COPY_FAILED = (
     "fixed (a full disk, for example).")
 
 
+# What an Update copies out of the home, each (path under the home, name in the
+# workspace): the agents' sign-ins and settings, and git's.
+HOME_COPY_AGENTS = (
+    (".claude/.", ".creds-stash"),
+    (".claude.json", ".creds-stash-home.json"),
+    (".local/share/pi-agent/agent/.", ".creds-stash-pi"))
+HOME_COPY_GIT = (
+    (".ssh/.", ".ssh-stash"),
+    (".gitconfig", ".gitconfig-stash"))
+HOME_COPY_NOT_REMOVED = (
+    "the Update did not finish, and the copy of the sign-ins and settings it made "
+    "could not be removed ({path}: {reason}). That copy may be incomplete and a "
+    "start would use it, so the project cannot start for now; its previous version "
+    "is kept, with everything in it. Update the project again once the cause is "
+    "fixed (the permissions of that file or folder, for example).")
+
+
 def _remove_home_copy(path: Path) -> None:
     """Remove what a copy out of the home left at `path` (one of the fixed
     names in the workspace): each file by its name in its own folder, then the
@@ -16723,10 +16740,7 @@ def _stash_creds_for_rebuild(container: str, workspace_path: Path) -> None:
     copies: the container keeps its own, for a re-creation that fails, and
     creds never touch /tmp. Copied whole or not at all (_copy_home_out); the
     entrypoint moves them back at next start."""
-    _copy_home_out(container, workspace_path, (
-        (".claude/.", ".creds-stash"),
-        (".claude.json", ".creds-stash-home.json"),
-        (".local/share/pi-agent/agent/.", ".creds-stash-pi")))
+    _copy_home_out(container, workspace_path, HOME_COPY_AGENTS)
 
 
 def _stash_git_auth_for_rebuild(container: str, workspace_path: Path) -> None:
@@ -16759,9 +16773,7 @@ def _stash_git_auth_for_rebuild(container: str, workspace_path: Path) -> None:
 
     Same copy out of the stopped container as _stash_creds_for_rebuild; the
     entrypoints move both pieces back (and re-assert modes) at next start."""
-    _copy_home_out(container, workspace_path, (
-        (".ssh/.", ".ssh-stash"),
-        (".gitconfig", ".gitconfig-stash")))
+    _copy_home_out(container, workspace_path, HOME_COPY_GIT)
 
 
 def _end_record_reader(project: str) -> None:
@@ -17151,13 +17163,29 @@ def _settle_switched_services(container: str, workspace_path: Path) -> None:
         switch(container, want[sid])
 
 
-def _put_back_previous(project: str) -> None:
+def _put_back_previous(project: str, workspace_path: Path) -> None:
     """Undo an Update whose new container did not pass, or that was cut off:
-    remove the new container, when there is one, and give the previous one its
-    name back. It stays stopped."""
+    remove the new container, when there is one, then what is left of the copy
+    of the home in the workspace, and give the previous one its name back. It
+    stays stopped. The previous container has its own files, and its next start
+    would replace them by that copy, of which the new container may have taken
+    a part. A copy that cannot be removed ends the Update with the previous
+    container still set aside, so nothing starts on it and the next Update
+    comes back here."""
     container = container_name_for(project)
     if container_exists(container):
         run_check(["docker", "rm", "-f", container])
+    for _rel, name in HOME_COPY_AGENTS + HOME_COPY_GIT:
+        for left in (name, name + HOME_COPY_PARTIAL):
+            try:
+                _remove_home_copy(workspace_path / left)
+            except OSError as e:
+                # Its SSH port closes with it, as at a stop.
+                stop_ssh_relay(project)
+                die(HOME_COPY_NOT_REMOVED.format(
+                    path=f"/workspace/{left}",
+                    reason=f"{e.strerror} at {e.filename}".replace(
+                        str(workspace_path), "/workspace")))
     run_check(["docker", "rename", previous_container_name_for(project), container])
 
 
@@ -17513,7 +17541,7 @@ def _keep_steps(project: str, container: str, workspace_path: Path, agents: "Seq
     return [(KEEP_CHECK, keep)]
 
 
-def _swap_container(project: str, create_args: "list[str]",
+def _swap_container(project: str, workspace_path: Path, create_args: "list[str]",
                     start_steps: "list[tuple[str, Callable[[], None]]]", *,
                     not_started: str, post_create_hook=None) -> None:
     """An Update's swap, once the project is stopped and its sign-ins are copied
@@ -17545,7 +17573,7 @@ def _swap_container(project: str, create_args: "list[str]",
             check += f": {getattr(e, 'die_message', '') or e}"
         print(f"error: the new container of {project!r} did not pass its start "
               f"checks: {check}: {e!r}", file=sys.stderr)
-        _put_back_previous(project)
+        _put_back_previous(project, workspace_path)
         stop_ssh_relay(project)
         die(not_started.format(check=check) + (KEEP_OR_UNTICK if not_kept else ""))
     # The new version passed: the previous one goes.
@@ -17594,11 +17622,11 @@ def _recreate_supervisor(
     written there); the calling verb raises them once, after its last step."""
     found: list[OldInstructions] = []
     container = container_name_for(project)
+    workspace_path = workspace_path_for(project, cfg)
     # An Update that was cut off: back to its previous container first.
     if container_exists(previous_container_name_for(project)):
-        _put_back_previous(project)
+        _put_back_previous(project, workspace_path)
     was_running = container_running(container)
-    workspace_path = workspace_path_for(project, cfg)
 
     # A file-only update copies RS's helpers into the folder the image keeps
     # them in; an image from before that layout has none, and the copy would
@@ -17704,7 +17732,7 @@ def _recreate_supervisor(
     not_started = (UPDATE_NOT_STARTED if _dind_shape_current(container, project)
                    else UPDATE_NOT_STARTED_OLD_SHAPE)
     not_kept: "list[str]" = []
-    _swap_container(project, create_args,
+    _swap_container(project, workspace_path, create_args,
                     [*_dind_start_steps(project, container, md["dind_mode"], ssh_port,
                                         workspace_path),
                      *(_keep_steps(project, container, workspace_path,
@@ -18320,11 +18348,11 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     re-applies). `folders` and `keep` as in _recreate_supervisor. An old instructions file met is appended to `found` (the verb
     raises)."""
     container = container_name_for(project)
+    workspace_path = workspace_path_for(project, cfg)
     # An Update that was cut off: back to its previous container first.
     if container_exists(previous_container_name_for(project)):
-        _put_back_previous(project)
+        _put_back_previous(project, workspace_path)
     was_running = container_running(container)
-    workspace_path = workspace_path_for(project, cfg)
     md = _read_supervisor_metadata(container)
     if md.get("substrate") != Substrate.DOCKER.value:
         die(f"_recreate_docker_substrate called for non-docker project {project!r}")
@@ -18452,7 +18480,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # the entrypoint's restore would be deleted by it, or would make it move
     # the stash INTO a re-created ~/.claude.
     not_kept: "list[str]" = []
-    _swap_container(project, ["create"] + docker_args[2:],
+    _swap_container(project, workspace_path, ["create"] + docker_args[2:],
                     [*_network_start_steps(project, container, ssh_port),
                      ("its home folder was not restored in time", home_restored),
                      *(_keep_steps(project, container, workspace_path, agents, not_kept,
