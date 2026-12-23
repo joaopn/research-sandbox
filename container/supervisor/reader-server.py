@@ -15,7 +15,9 @@ boot, run under the container conda python.
 Addresses: /tree/<path> a folder, /view/<path> a file (/view/<path>?source a
 markdown file's source), /raw/<path> its bytes,
 /download/<path> its bytes as an attachment, /list/<path> one folder's rows for the
-tree.
+tree. /search?q=<text>&in=names|files the results of a search, /names?q=<text> the tree
+narrowed to matching names, /lines/<path>?q=<text> the rest of one file's matching lines.
+Any page's address may carry the search box's `q` and `in`; the page's script reads them.
 
 Every workflow gets the same view — the workspace minus a short deny-list — rather
 than a curated per-workflow surface. A curated allowlist of research folder names
@@ -41,7 +43,8 @@ Design (settled with the PI):
   AND survive the deny-list — a symlink pointing outside the workspace or at a
   denied path is rejected (404). `..` segments are rejected before resolution.
   Because the deny test runs on the RESOLVED path, an innocently-named symlink
-  cannot smuggle a denied target.
+  cannot smuggle a denied target. A search walks the workspace through the function
+  that lists a folder (_entries), so it finds nothing a folder's page does not show.
 - **Isolation.** Notebook outputs can embed arbitrary HTML/JS; this server runs on
   its own per-project origin port (the webui origin-isolation lane), so embedded
   scripts are contained to that origin and can't reach the webui/vault origin.
@@ -58,16 +61,20 @@ import html
 import http.server
 import io
 import itertools
+import json
 import logging
 import mimetypes
 import os
 import re
 import shutil
+import socket
 import socketserver
+import stat
 import threading
 import time
 import urllib.parse
-from collections import OrderedDict
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -156,6 +163,42 @@ READER_COLOUR_MAX_PIECES = 100_000
 # times is a page of megabytes and a hundred thousand cells for a phone to lay out,
 # for rows nobody finds by scrolling. The file's own ceiling is the one above.
 READER_TABLE_MAX_ROWS = 1000
+
+# ---- the bounds of a search. It has no index: each one reads the workspace anew, so each
+# one ends at the first of these, and its page says where it ended. ----
+
+# How long one search may take, in seconds, names and contents alike. Measured, it reads
+# 10,000 small files in one to four seconds and long ones at 120 to 560 MB a second (the
+# slower where letters are not plain English), so ten reach some 25,000 files or a gigabyte. Half
+# would stop in a project that holds a few large repositories; ten times is a page that
+# looks dead, and a processor kept from the project's own work for as long.
+SEARCH_MAX_SECONDS = 10
+# How many files with a match a page of results lists; the search ends at the next one.
+# Two hundred are some twenty screens. Half would end a search for a common name in a
+# medium repository; ten times is a page of megabytes that nobody reads to its end.
+SEARCH_MAX_FILES = 200
+# How many of a file's matching lines are shown before "n more in this file": the approved
+# design's value. Two hide what kind of match it is; forty put one file on each screen.
+SEARCH_FILE_LINES = 4
+# How many more that button brings: enough for a name in any source file. A tenth would
+# leave out lines of a long log one does read; ten times is a list as long as the file,
+# which is the better place to read them.
+SEARCH_MORE_LINES = 1000
+# How many matching names the tree or the page lists; the count goes on past it. A thousand
+# rows are some thirty screens and 300 KB, sent again at each pause in typing. Half would
+# cut a plain listing such as ".png" in a project of figures; ten times is felt at each pause.
+SEARCH_MAX_NAMES = 1000
+# The largest notebook a search reads. One is parsed whole, in about three times its size
+# of memory, and figures make most of its size. This holds some hundred figures; half
+# would leave out notebooks people do have, ten times could take a gigabyte from the
+# project's container for one file.
+SEARCH_NOTEBOOK_MAX_BYTES = 32 * 1024 * 1024
+# How much of a matching line is shown, in characters, and how much of it may stand before
+# the match. A results row on a wide page holds about 115 characters, so the match is on
+# it; the rest is for a phone, where the row wraps. A tenth shows no context, ten times
+# makes one line of a data file a screen of its own.
+SEARCH_LINE_CHARS = 200
+SEARCH_LINE_BEFORE = 80
 
 # ---- the deny-list (see _classify) -----------------------------------------
 
@@ -337,13 +380,23 @@ _TREE_STEP_PX = 16
 # text holds the path to copy by hand.
 _TOAST_MS = 2600
 
+# How long after the last key the names are looked through, in ms: shorter than the pause
+# after a word, longer than the one between two letters, so a word asks once or twice and
+# not once per letter. Half would ask for most letters; ten times reads as a tree that
+# does not answer.
+_TYPE_MS = 150
+# How long a search inside the files runs before the page says "Searching", in ms. A
+# short search answers sooner, and the line would only flash; ten times leaves the reader
+# of a large workspace wondering whether Enter was taken.
+_BUSY_MS = 400
+
 _DARK = """
     color-scheme: dark;
     --rd-bg: #121212; --rd-fg: #e6e6e6; --rd-link: #6ea8fe;
     --rd-soft: #1e1e1e; --rd-rule: #333333; --rd-row: #181818;
     --rd-btn-bg: #242424; --rd-btn-fg: #e6e6e6; --rd-btn-rule: #5a5a5a;
     --rd-muted: #a0a4a8; --rd-pane: #171717; --rd-line: #292929; --rd-hover: #242424;
-    --rd-sel: #1d2f4d; --rd-sel-fg: #a9cbff; --rd-shadow: 0 8px 28px rgba(0,0,0,.6);
+    --rd-sel: #1d2f4d; --rd-sel-fg: #a9cbff; --rd-mark: #6b5310; --rd-mark-fg: #fff3cf; --rd-shadow: 0 8px 28px rgba(0,0,0,.6);
     --rd-g-dir: #8fb0de; --rd-g-md: #a0a4a8; --rd-g-code: #6ea8fe; --rd-g-nb: #e9985a;
     --rd-g-csv: #5cc48d; --rd-g-img: #b698ee; --rd-g-pdf: #ec8a82;
     --rd-s-c: #8e969e; --rd-s-s: #8fd0a0; --rd-s-k: #d0a3f0; --rd-s-m: #eab070; --rd-s-f: #8ab8ff; --rd-s-b: #7fd0d8;
@@ -356,7 +409,7 @@ _CSS = """
   --rd-soft: #f4f4f4; --rd-rule: #d8d8d8; --rd-row: #fafafa;
   --rd-btn-bg: #f4f4f4; --rd-btn-fg: #1a1a1a; --rd-btn-rule: #b0b0b0;
   --rd-muted: #5f6368; --rd-pane: #f8f8f8; --rd-line: #e7e7e7; --rd-hover: #eeeeee;
-  --rd-sel: #e1ebfb; --rd-sel-fg: #0a4aa8; --rd-shadow: 0 8px 28px rgba(0,0,0,.16);
+  --rd-sel: #e1ebfb; --rd-sel-fg: #0a4aa8; --rd-mark: #ffe58a; --rd-mark-fg: #1a1a1a; --rd-shadow: 0 8px 28px rgba(0,0,0,.16);
   --rd-g-dir: #5b7fb5; --rd-g-md: #5f6368; --rd-g-code: #0b5ed7; --rd-g-nb: #b9560f;
   --rd-g-csv: #1a7f4b; --rd-g-img: #7a4bc4; --rd-g-pdf: #b3372f;
   --rd-s-c: #66707a; --rd-s-s: #0a6b3d; --rd-s-k: #8a2fb0; --rd-s-m: #994500; --rd-s-f: #0b5ed7; --rd-s-b: #0a6d78;
@@ -369,7 +422,8 @@ _CSS = """
 /* THE DOCUMENT SCROLLS, not a pane inside it: the top bar, the tree and a file's
    strip are held in place around it. So the browser itself brings Back to the place
    the reader was at, prints the whole document, and scrolls on a key without a click.
-   --rd-th is the top bar's height, --rd-sh a one-line strip's. The padding keeps a
+   --rd-th is the top bar's height, --rd-sh a one-line strip's, which a file's page
+   replaces by its own strip's (rdStrip). The padding keeps a
    `#part` link's target clear of both and PageDown from skipping the lines they cover;
    it is off while the focus is IN one of the parts held in place, where the browser
    would take the padding for a reason to scroll the document to a button on screen. */
@@ -415,6 +469,12 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 :root[data-theme="dark"] .rd-to-dark { display: none; }
 :root[data-theme="dark"] .rd-to-light { display: inline-flex; }
 
+/* search */
+.rd-find { display: flex; align-items: center; }
+.rd-find input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; color: inherit; }
+.rd-find input::placeholder { color: var(--rd-muted); opacity: 1; }
+:is(.rd-tree, .rd-res) mark { background: var(--rd-mark); color: var(--rd-mark-fg); border-radius: 2px; }
+
 /* tree. A folder's rows stand in a .rd-kids that carries their depth, --d; the
    rows inherit it. */
 .rd-body { display: flex; align-items: flex-start; }
@@ -438,7 +498,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   color: var(--rd-fg); padding-right: .5rem; text-decoration: none; }
 .rd-tr a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rd-tnone { padding: .3rem .6rem .3rem calc(var(--d) * var(--rd-step) + 20px); font-size: 13.5px;
-  color: var(--rd-muted); }
+  color: var(--rd-muted); overflow-wrap: anywhere; }
+.rd-tnone button { color: var(--rd-link); } .rd-tnone button:hover { text-decoration: underline; }
 
 /* main pane: the strip, then the item. A page whose item is fitted to the pane
    (.rd-fit: a picture, the browser's own viewer) is as high as the window. */
@@ -462,10 +523,10 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-btn[aria-pressed=true] { background: var(--rd-sel); border-color: transparent; color: var(--rd-sel-fg); font-weight: 600; }
 .rd-btn[aria-pressed=true] svg { color: inherit; }
 .rd-seg { display: flex; border: 1px solid var(--rd-rule); border-radius: 6px; overflow: hidden; flex: none; }
-.rd-seg a { display: flex; align-items: center; padding: .1rem .6rem; font-size: 12.5px; color: var(--rd-muted); white-space: nowrap; }
-.rd-seg a:hover { text-decoration: none; background: var(--rd-hover); } .rd-seg a + a { border-left: 1px solid var(--rd-rule); }
-.rd-seg a[aria-current] { background: var(--rd-sel); color: var(--rd-sel-fg); font-weight: 600; }
-.rd-seg a:focus-visible { outline-offset: -2px; }
+.rd-seg :is(a, button) { display: flex; align-items: center; justify-content: center; padding: .1rem .6rem; font-size: 12.5px; color: var(--rd-muted); white-space: nowrap; }
+.rd-seg :is(a, button):hover { text-decoration: none; background: var(--rd-hover); } .rd-seg :is(a + a, button + button) { border-left: 1px solid var(--rd-rule); }
+.rd-seg :is([aria-current], [aria-pressed=true]) { background: var(--rd-sel); color: var(--rd-sel-fg); font-weight: 600; }
+.rd-seg :is(a, button):focus-visible { outline-offset: -2px; }
 .rd-pop { position: absolute; z-index: 40; background: var(--rd-bg); border: 1px solid var(--rd-rule);
   border-radius: 10px; box-shadow: var(--rd-shadow); padding: .35rem; }
 .rd-pop > * { display: flex; width: 100%; align-items: center; gap: .6rem; border-radius: 6px;
@@ -492,7 +553,23 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-empty { padding: 4rem 1.5rem; text-align: center; color: var(--rd-muted); }
 .rd-empty svg { width: 34px; height: 34px; stroke-width: .9; color: inherit; fill: none; }
 .rd-empty h2 { margin: .6rem 0 .2rem; font-size: 17px; color: var(--rd-fg); }
-.rd-empty p { margin: 0 auto; max-width: 30rem; }
+.rd-empty p { margin: 0 auto; max-width: 30rem; overflow-wrap: anywhere; } .rd-empty .rd-btn { margin-top: 1rem; }
+
+/* the results of a search */
+.rd-res { max-width: 62rem; }
+.rd-res h2 { margin: 0 0 .2rem; font-size: 16px; overflow-wrap: anywhere; }
+.rd-res .rd-sub { margin: 0 0 1.2rem; font-size: 13.5px; color: var(--rd-muted); }
+.rd-rf { border: 1px solid var(--rd-line); border-radius: 8px; margin: 0 0 .9rem; overflow: hidden; }
+.rd-rf > .rd-rh { display: flex; align-items: center; gap: .5rem; padding: .45rem .8rem; background: var(--rd-pane);
+  color: var(--rd-fg); font-weight: 600; font-size: 14px; }
+.rd-rh span { overflow-wrap: anywhere; } .rd-rh small { flex: none; max-width: 50%; margin-left: auto; font-weight: 400; color: var(--rd-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-rl { display: flex; gap: .9rem; padding: .3rem .8rem; border-top: 1px solid var(--rd-line); color: var(--rd-fg); font-size: 13px; }
+:is(a, button).rd-rl:hover { background: var(--rd-hover); text-decoration: none; }
+.rd-rl b { flex: none; min-width: 3.1rem; text-align: right; font-weight: 400; color: var(--rd-muted); }
+.rd-rl span { overflow: hidden; text-overflow: ellipsis; white-space: pre; min-width: 0; }
+.rd-rl :is(b, span) { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+.rd-rest { color: var(--rd-link); padding-left: 4.8rem; width: 100%; } div.rd-rest { color: var(--rd-muted); }
 
 /* rendered markdown */
 .rd-md { max-width: 46rem; font-size: 16px; line-height: 1.62; overflow-wrap: anywhere; }
@@ -534,6 +611,9 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-lines > div::before { counter-increment: line; content: counter(line); position: sticky; left: 0;   /* off where it has no use: it costs a long file time */
   display: inline-block; box-sizing: border-box; width: var(--rd-no); margin-left: calc(-1 * var(--rd-no)); padding-right: 1rem;
   text-align: right; color: var(--rd-muted); background: var(--rd-bg); }
+/* The line the address names (#L43), a little below the bars so that what leads to it shows. */
+.rd-lines > :target { scroll-margin-top: 20vh; }
+.rd-lines > :target, .rd-lines > :target::before { background: color-mix(in srgb, var(--rd-mark) 45%, var(--rd-bg)); }
 :root[data-wrap] .rd-lines { width: auto; } :root[data-wrap] .rd-lines > div::before { position: static; }
 :root[data-wrap] .rd-lines > div { white-space: pre-wrap; overflow-wrap: anywhere; }
 :root[data-wrap] .rd-wrap-on, :root:not([data-wrap]) .rd-wrap-off { display: none; }
@@ -612,9 +692,13 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
     color: var(--rd-btn-fg); padding: 0 .7rem; }
   .rd-crumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: .4rem; font-size: 14px;
     padding-left: .35rem; overflow: hidden; white-space: nowrap; }
-  .rd-crumb a { overflow: hidden; text-overflow: ellipsis; min-width: 1.5em; padding: .2rem 0; }
-  .rd-crumb b { overflow: hidden; text-overflow: ellipsis; flex-shrink: .3; font-weight: 600; }
+  .rd-crumb a { overflow: hidden; text-overflow: ellipsis; flex-shrink: 3; min-width: 1.5em; padding: .2rem 0; }
+  .rd-crumb b { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
   .rd-crumb i { color: var(--rd-muted); font-style: normal; }
+  .rd-find { flex: 0 1 27rem; min-width: 15rem; height: 34px; gap: .45rem; padding: 0 .3rem 0 .6rem; font-size: 14px;
+    border: 1px solid var(--rd-btn-rule); border-radius: 8px; background: var(--rd-bg); }
+  .rd-find:focus-within { border-color: var(--rd-link); box-shadow: 0 0 0 1px var(--rd-link); } .rd-find > svg { color: var(--rd-muted); }
+  .rd-top #rd-clear { width: 22px; height: 22px; min-width: 0; padding: 0; }
   .rd-tree, .rd-split { position: sticky; top: var(--rd-th); height: calc(var(--rd-vh) - var(--rd-th)); }
   .rd-tree { width: var(--rd-tw, 300px); max-width: 50%; --rd-step: 15px; --rd-guide: 10px; }
   :root[data-tree=hidden] .rd-tree, :root[data-tree=hidden] .rd-split { display: none; }
@@ -624,7 +708,12 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
     inset: 0 2px; background: var(--rd-link); }
   .rd-thead .rd-ib { width: 26px; height: 26px; }
   .rd-tr { height: 27px; font-size: 14px; } .rd-tw { width: 20px; }
-  .rd-fh { min-height: 60px; padding: .45rem 1.5rem; } .rd-note { padding: .4rem 1.5rem; }
+  /* The strip gives way by its OWN width, which the tree's edge changes too: first the
+     buttons drop their words (sooner beside a markdown file's switch), then, where the
+     facts and the buttons do not fit side by side, the buttons take a second row. */
+  .rd-fh { min-height: 60px; padding: .45rem 1.5rem; column-gap: .7rem; flex-wrap: wrap; container-type: inline-size; }
+  .rd-who { flex: 1 1 min-content; } .rd-acts { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; }
+  .rd-note { padding: .4rem 1.5rem; }
   .rd-meta { display: block; padding-left: calc(16px + .45rem); }
   .rd-pad { padding: 1.5rem 1.5rem 4rem; }
   .rd-doc { padding: 1.9rem 2rem 5rem; } .rd-doc > .rd-md { margin-inline: auto; }
@@ -642,9 +731,13 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-nb .input { display: grid; grid-template-columns: 3.6rem minmax(0, 1fr); }
   .rd-nb .input_prompt { justify-self: end; padding: .7rem .6rem 0 0; } .rd-nb :is(.output_wrapper, .text_cell) { margin-left: 3.6rem; }
 }
-/* Two panes with little room: the buttons keep their icons and drop their words, so
-   that a file's name keeps its line. The width is the approved design's. */
-@media (min-width: @PHONE@.02px) and (max-width: 1020px) { .rd-theme .rd-wide, .rd-btn span { display: none !important; } }
+/* Two panes with little room: the theme button drops its word at the approved design's
+   width; the strip's buttons do at the width where theirs no longer fit (see .rd-fh). */
+@media (min-width: @PHONE@.02px) and (max-width: 1020px) {
+  .rd-theme .rd-wide { display: none !important; } .rd-find { flex-basis: 21rem; } .rd-crumb { min-width: 7rem; } }
+@container (max-width: 910px) { .rd-acts:has(.rd-seg) .rd-btn span { display: none; } }
+@container (max-width: 740px) { .rd-acts .rd-btn span { display: none; } }
+@container (max-width: 400px) { .rd-who { flex-basis: 100%; } .rd-meta { white-space: normal; } }
 
 /* ---- phone: one column, the tree in a drawer ---- */
 @media (max-width: @PHONE@px) {
@@ -652,7 +745,12 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   :root.rd-drawer { overflow: hidden; }
   .rd-wide { display: none !important; }
   .rd-top { padding: 0 .25rem; }
-  .rd-top > .rd-ib { width: 44px; height: 44px; flex: none; } .rd-top .rd-ib svg { width: 20px; height: 20px; }
+  .rd-top .rd-ib { width: 44px; height: 44px; flex: none; } .rd-top .rd-ib svg { width: 20px; height: 20px; }
+  /* The search takes the bar's place, in two rows: the box, then where to look. */
+  .rd-find { display: none; } .rd-finding { --rd-th: 101px; } .rd-finding .rd-top > :not(.rd-find) { display: none; }
+  .rd-finding .rd-find { display: flex; flex-wrap: wrap; width: 100%; }
+  .rd-find input { height: 52px; font-size: 16px; } #rd-t-back svg { transform: rotate(180deg); }
+  .rd-find .rd-seg { flex: 1 0 90%; margin: 0 .6rem .6rem; } .rd-find .rd-seg button { flex: 1; height: 36px; font-size: 14px; }
   .rd-here { flex: 1; min-width: 0; display: flex; align-items: center; }
   .rd-here > a { width: 36px; height: 44px; display: grid; place-items: center; flex: none; }
   .rd-here > a svg { width: 18px; height: 18px; transform: rotate(180deg); }
@@ -690,6 +788,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-imgv { padding: .6rem; } .rd-panev { padding: .7rem; }
   .rd-seg a { height: 32px; padding: 0 .7rem; font-size: 13px; }
   .rd-code { font-size: 12.5px; --rd-no: calc(var(--rd-digits) * 1ch + 1.1rem); }
+  .rd-rf > .rd-rh { padding: .65rem .7rem; } .rd-rl { padding: .55rem .7rem; } .rd-rl b { min-width: 2.4rem; }
+  .rd-rl span { white-space: pre-wrap; overflow-wrap: anywhere; } .rd-rest { padding-left: 4rem; }
   .rd-lines > div { padding-right: .7rem; } .rd-lines > div::before { padding-right: .6rem; }
   .rd-csv { font-size: 13px; } .rd-csv th, .rd-csv td { padding: .4rem .7rem; } .rd-csv .rd-rn { min-width: 2.6rem; }
   .rd-nb .input_prompt { margin: 0 0 .2rem; } .rd-nb .input_area pre { font-size: 12.5px; }
@@ -699,10 +799,10 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 /* ---- paper: the item alone, under its name. Paper does not scroll sideways, so long
    lines wrap; a note stays, because it says what of the file is not there. ---- */
 @media print {
-  .rd-top, .rd-tree, .rd-split, .rd-shade, .rd-acts, .rd-note:has(+ .rd-panev), .rd-toast, .rd-csvh { display: none !important; }
+  .rd-top, .rd-tree, .rd-split, .rd-shade, .rd-acts, .rd-note:has(+ .rd-panev), .rd-toast, .rd-csvh, button.rd-rest, .rd-empty .rd-btn { display: none !important; }
   .rd-fh { position: static; } .rd-fh h1 { display: flex; }
   .rd-code, .rd-csvw, .rd-nb .output_subarea { overflow: visible; }
-  .rd-lines, .rd-csv { width: auto; } .rd-lines > div, .rd-nb pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .rd-lines, .rd-csv { width: auto; } .rd-lines > div, .rd-rl span, .rd-nb pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .rd-nb { contain: none; }
 }
 """.replace("@DARK@", _DARK).replace("@PHONE@", str(_PHONE_MAX_PX))
@@ -810,12 +910,16 @@ _HEAD_JS = """
   }
   function toggle(tw) {
     var on = tw.getAttribute('aria-expanded') !== 'true';
-    if (on) open.add(tw.dataset.p); else open.delete(tw.dataset.p);
-    keepOpen();
+    if (!tw.closest('#rd-hits')) {      /* the narrowed tree is not the one to remember */
+      if (on) open.add(tw.dataset.p); else open.delete(tw.dataset.p);
+      keepOpen();
+    }
     show(tw, on);
   }
+  function keepScroll() { write('sessionStorage', 'rs-reader-tree-scroll', one('#rd-tlist').scrollTop); }
   function scrollTree() {
     var list = one('#rd-tlist'), cur = one('.rd-cur', list);
+    if (one('#rd-full').hidden) return;
     list.scrollTop = parseInt(read('sessionStorage', 'rs-reader-tree-scroll'), 10) || 0;
     if (!cur) return;
     var y = cur.getBoundingClientRect().top - list.getBoundingClientRect().top;
@@ -829,7 +933,7 @@ _HEAD_JS = """
     if (filled) return;
     filled = true;
     (function level() {
-      var next = Array.from(document.querySelectorAll('.rd-tw[aria-expanded=false]'))
+      var next = Array.from(document.querySelectorAll('#rd-full .rd-tw[aria-expanded=false]'))
         .filter(function (tw) { return open.has(tw.dataset.p); });
       if (!next.length) return scrollTree();
       Promise.all(next.map(function (tw) { return show(tw, true); })).then(level);
@@ -844,13 +948,109 @@ _HEAD_JS = """
     one('#rd-t-tree').setAttribute('aria-expanded', root.getAttribute('data-tree') !== 'hidden');
     one('#rd-split').setAttribute('aria-valuenow', one('#rd-tree').offsetWidth);
     scrollTree();
-    if (treeShown()) fill();
+    narrow();
   };
-  window.addEventListener('pagehide', function () {
-    if (filled) write('sessionStorage', 'rs-reader-tree-scroll', one('#rd-tlist').scrollTop);
-  });
-  phone.addEventListener('change', function () { drawer(false); window.rdWrap(); if (treeShown()) fill(); });
+  window.addEventListener('pagehide', function () { if (filled && !one('#rd-full').hidden) keepScroll(); });
+  phone.addEventListener('change', function () { drawer(false); window.rdWrap(); narrow(); });
   function drawer(on) { root.classList.toggle('rd-drawer', on); }
+
+  /* ---- search. What is looked for (q) and where (in) stand in the page's address, so that
+     Back and a reload keep them; the box is filled from there. Names narrow the tree as they
+     are typed where a tree is on screen. Everything else is a page of results, /search,
+     which knows the page it was asked from (at) and leads back to it. ---- */
+  var mode = 'names', results = window.location.pathname === '/search', typing, asking, busy;
+  root.classList.toggle('rd-finding', results);
+  function text() { return one('#rd-q').value.trim(); }
+  function address(to, q) {
+    var u = new URL(to, window.location.href);
+    if (q) { u.searchParams.set('q', q); u.searchParams.set('in', mode); }
+    else { u.searchParams.delete('q'); u.searchParams.delete('in'); }
+    return u;
+  }
+  function drawBox() {
+    one('#rd-q').placeholder = mode === 'names' ? 'Filter file names' : 'Search inside files';
+    one('#rd-clear').hidden = !one('#rd-q').value;
+    document.querySelectorAll('[data-in]').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.in === mode); });
+  }
+  /* Called by the page right after the box's markup. */
+  window.rdFind = function () {
+    var asked = new URLSearchParams(window.location.search);
+    if (asked.get('in') === 'files') mode = 'files';
+    one('#rd-q').value = asked.get('q') || '';
+    drawBox();
+  };
+  /* The tree as the box asks for it: whole, or narrowed to the names that match. */
+  function narrow() {
+    var q = mode === 'names' && treeShown() ? text() : '', full = one('#rd-full'), hits = one('#rd-hits');
+    if (asking) asking.abort();
+    if (q && !full.hidden && filled) keepScroll();
+    var back = !q && full.hidden;
+    full.hidden = !!q;
+    hits.hidden = !q;
+    if (back) scrollTree();
+    if (!q) { if (treeShown()) fill(); return Promise.resolve(); }
+    asking = new AbortController();
+    return fetch(address('/names', q), { signal: asking.signal }).then(function (r) {
+      if (!r.ok) throw new Error(r.status);
+      return r.text();
+    }).then(function (rows) {
+      var cur = one('.rd-cur a', full);
+      hits.innerHTML = rows;
+      hits.querySelectorAll('.rd-tr').forEach(function (row) {
+        row.classList.toggle('rd-cur', !!cur && one('a', row).getAttribute('href') === cur.getAttribute('href'));
+      });
+      one('#rd-tlist').scrollTop = 0;
+    }).catch(function (e) {
+      if (e.name !== 'AbortError') hits.innerHTML = '<div class="rd-tnone" style="--d:0">The names could not be looked through.</div>';
+    });
+  }
+  function search() {
+    var q = text(), form = one('#rd-find'), to;
+    clearTimeout(typing);
+    if (q && (mode === 'files' || !treeShown())) {
+      to = address('/search', q);
+      to.searchParams.set('at', form.dataset.at);
+      clearTimeout(busy);
+      busy = setTimeout(function () { if (one('#rd-toast')) toast('Searching\u2026', true); }, @BUSY@);
+      window.location.assign(to);
+    } else if (results) {
+      window.location.assign(address(form.dataset.back, q));
+    } else {
+      window.history.replaceState(null, '', address(window.location.href, q));
+      return narrow();
+    }
+    return Promise.resolve();
+  }
+  window.addEventListener('pageshow', function (e) {       /* a page the browser kept, brought back */
+    if (e.persisted) { clearTimeout(busy); one('#rd-toast').hidden = true; }
+  });
+  document.addEventListener('input', function (e) {
+    if (e.target.id !== 'rd-q') return;
+    drawBox();
+    clearTimeout(typing);
+    if (!results && (!text() || (mode === 'names' && treeShown()))) typing = setTimeout(search, @TYPE@);
+  });
+  document.addEventListener('submit', function (e) {
+    if (e.target.id !== 'rd-find') return;
+    e.preventDefault();
+    var first = !results && text() && mode === 'names' && treeShown();
+    search().then(function () {
+      var hit = first && (one('#rd-hits .rd-tr:not(:has(button)) a') || one('#rd-hits mark'));
+      if (hit) hit.closest('a').click();
+    });
+  });
+  function look(where) {
+    mode = where;
+    drawBox();
+    if (text()) search(); else if (!results) narrow();
+    one('#rd-q').focus({ preventScroll: true });
+  }
+  /* The numbered line the address names (#L43) gets its name when it is there: the browser
+     then goes to it by itself, and Back to a place further on stays the browser's too. */
+  window.rdLine = function () {
+    var n = /^#L([0-9]+)$/.exec(window.location.hash), line = n && one('.rd-lines').children[n[1] - 1];
+    if (line) line.id = n[0].slice(1);
+  };
 
   /* ---- the folder table ---- */
   function sort(button) {
@@ -878,6 +1078,14 @@ _HEAD_JS = """
     view.hidden = true;
     view.nextElementSibling.hidden = false;
   };
+  /* Called by the page right after a file's strip: what is held below it, and what the
+     browser scrolls to, starts where the strip ends, however many rows it takes. */
+  window.rdStrip = function () {
+    var strip = one('.rd-fh');
+    function keep() { root.style.setProperty('--rd-sh', strip.offsetHeight + 'px'); }
+    new ResizeObserver(keep).observe(strip);
+    keep();
+  };
   /* A table's head, copied to where the page can hold it in place, as wide as the head
      it covers and moved sideways with the table. */
   window.rdTable = function () {
@@ -885,7 +1093,6 @@ _HEAD_JS = """
     copy.appendChild(table.tHead.cloneNode(true));
     held.appendChild(copy);
     function fit() {
-      root.style.setProperty('--rd-sh', one('.rd-fh').offsetHeight + 'px');
       copy.style.width = table.getBoundingClientRect().width + 'px';
       Array.from(table.tHead.rows[0].cells).map(function (c) { return c.getBoundingClientRect().width; })
         .forEach(function (w, i) { copy.rows[0].cells[i].style.width = w + 'px'; });
@@ -894,7 +1101,7 @@ _HEAD_JS = """
     }
     box.addEventListener('scroll', function () { held.scrollLeft = box.scrollLeft; });
     var watch = new ResizeObserver(fit);
-    [box, table, one('.rd-fh')].forEach(function (e) { watch.observe(e); });
+    [box, table].forEach(function (e) { watch.observe(e); });
     fit();
   };
   var timer;
@@ -915,6 +1122,11 @@ _HEAD_JS = """
   document.addEventListener('click', function (e) {
     function by(s) { return e.target.closest(s); }
     var b, more = one('#rd-more'), dots = one('#rd-dots');
+    /* On a wide page what is looked for goes along to the page a link opens. */
+    var link = by('a[href]'), asked = new URLSearchParams(window.location.search).get('q');
+    if (link && asked && !phone.matches && link.host === window.location.host && /^\\/$|^\\/(view|tree)\\//.test(link.pathname)) {
+      link.href = address(link.href, asked);
+    }
     one('#rd-toast') && (one('#rd-toast').hidden = true);
     if (more) {
       more.hidden = !(by('#rd-dots') && more.hidden);
@@ -931,7 +1143,25 @@ _HEAD_JS = """
       root.setAttribute('data-tree', hide ? 'hidden' : 'shown');
       b.setAttribute('aria-expanded', !hide);
       write('localStorage', 'rs-reader-tree', hide ? 'hidden' : 'shown');
-      if (!hide) fill();
+      if (mode === 'names' && text()) search(); else narrow();
+    } else if (by('#rd-t-find')) {
+      root.classList.add('rd-finding'); one('#rd-q').focus({ preventScroll: true });
+    } else if (by('#rd-t-back')) {
+      one('#rd-q').value = ''; drawBox(); root.classList.remove('rd-finding'); search();
+    } else if (by('#rd-clear')) {
+      one('#rd-q').value = ''; drawBox(); one('#rd-q').focus({ preventScroll: true });
+      if (!results || !phone.matches) search();       /* on a phone the box stays, for the next text */
+    } else if ((b = by('[data-in]'))) {
+      look(b.dataset.in);
+    } else if (by('[data-inside]')) {
+      look('files');
+    } else if ((b = by('[data-rest]'))) {
+      b.disabled = true;
+      fetch(address('/lines/' + b.dataset.rest, asked)).then(function (r) {
+        if (!r.ok) throw new Error(r.status);
+        return r.text();
+      }).then(function (rows) { b.insertAdjacentHTML('afterend', rows); b.remove(); },
+        function () { b.textContent = 'The other lines could not be loaded.'; });
     } else if (by('#rd-t-drawer')) {
       drawer(true); fill(); one('#rd-t-close').focus();
     } else if (by('#rd-t-close, .rd-shade')) {
@@ -969,6 +1199,7 @@ _HEAD_JS = """
       var more = one('#rd-more');
       if (more) { more.hidden = true; one('#rd-dots').setAttribute('aria-expanded', false); }
       if (root.classList.contains('rd-drawer')) { drawer(false); one('#rd-t-drawer').focus(); }
+      else if (e.target.id === 'rd-q' && e.target.value) one('#rd-clear').click();
     } else if (arrow && e.target.id === 'rd-split' && /Left|Right/.test(e.key)) {
       setWidth(one('#rd-tree').offsetWidth + arrow * @TREE_STEP@);
       keepWidth();
@@ -1001,7 +1232,8 @@ _HEAD_JS = """
 """
 for _token, _value in (("@PHONE@", _PHONE_MAX_PX), ("@THEME@", _THEME_KEY),
                        ("@TREE_MIN@", _TREE_MIN_PX), ("@TREE_MAX@", _TREE_MAX_PX),
-                       ("@TREE_STEP@", _TREE_STEP_PX), ("@TOAST@", _TOAST_MS)):
+                       ("@TREE_STEP@", _TREE_STEP_PX), ("@TOAST@", _TOAST_MS),
+                       ("@TYPE@", _TYPE_MS), ("@BUSY@", _BUSY_MS)):
     _HEAD_JS = _HEAD_JS.replace(_token, str(_value))
 
 _VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -1027,6 +1259,7 @@ _ICONS = {
     "chev": '<path d="m6 3.2 4.8 4.8L6 12.8"/>',
     "pane": '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.4"/><path d="M6.2 2.75v10.5M3.5 5.5h1M3.5 7.8h1"/>',
     "tree": '<path d="M2 3.2h5M3.5 3.2v9.3h3M3.5 7.8h3M8.8 7.8H14M8.8 12.5H14"/>',
+    "find": '<circle cx="7" cy="7" r="4.5"/><path d="m10.4 10.4 3.8 3.8"/>',
     "x": '<path d="m3.8 3.8 8.4 8.4M12.2 3.8l-8.4 8.4"/>',
     "moon": '<path d="M13.5 9.7A6 6 0 0 1 6.3 2.5a6 6 0 1 0 7.2 7.2z"/>',
     "sun": '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.3v1.6M8 13.1v1.6M1.3 8h1.6M13.1 8h1.6M3.3 3.3l1.1 '
@@ -1128,15 +1361,15 @@ def _when(mtime: float, short: bool = False) -> str:
     return f"{t.tm_mday} " + time.strftime("%b" if short else "%b %Y, %H:%M", t)
 
 
-def _plural(n: int, word: str) -> str:
-    return f"{n:,} {word}{'' if n == 1 else 's'}"
+def _plural(n: int, word: str, many: str = "") -> str:
+    return f"{n:,} {word if n == 1 else many or word + 's'}"
 
 
 _NAME_ROOT = "workspace"     # what the Reader calls the workspace folder itself
 
 
 def _frame(title: str, rel: str | None, main: str, base: str | None = None,
-           wraps_bytes: bool = False) -> bytes:
+           wraps_bytes: bool = False, back: str = "") -> bytes:
     """Every document this server draws itself: the top bar, the tree and `main`
     beside it.
 
@@ -1146,7 +1379,9 @@ def _frame(title: str, rel: str | None, main: str, base: str | None = None,
     folder that embeds a README passes one (see _readme_section). Every link this
     server writes itself is an absolute path, so a base moves nothing but the
     author's relative links. `wraps_bytes` marks a page around a file the browser
-    could have shown alone (see _HEAD_JS)."""
+    could have shown alone (see _HEAD_JS). `back` is given by a page of search results:
+    the address of `rel`, the page the search was asked from, which is then not the page
+    on screen, so the tree marks nothing."""
     parts = rel.split("/") if rel else []
     names = [_NAME_ROOT] + parts
     hrefs = ["/"] + ["/tree/" + urllib.parse.quote("/".join(parts[:i + 1]))
@@ -1171,6 +1406,14 @@ def _frame(title: str, rel: str | None, main: str, base: str | None = None,
         f' aria-label="Open the file tree">{_icon("tree")}</button>'
         f'<nav class="rd-crumb rd-wide" aria-label="Path">{crumb}</nav>'
         f'<div class="rd-here rd-phone">{up}<div><b>{esc[-1]}</b>{above}</div></div>'
+        f'<button class="rd-ib rd-phone" id="rd-t-find" type="button" aria-label="Search">{_icon("find")}</button>'
+        f'<form class="rd-find" id="rd-find" role="search" data-at="{html.escape(rel or "")}" data-back="{back}">'
+        f'{_icon("find").replace("rd-i ", "rd-i rd-wide ")}'
+        f'<button class="rd-ib rd-phone" id="rd-t-back" type="button" aria-label="Close search">{_icon("chev")}</button>'
+        '<input id="rd-q" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"'
+        f' aria-label="Search"><button class="rd-ib" id="rd-clear" type="button" aria-label="Clear" hidden>{_icon("x")}</button>'
+        '<span class="rd-seg" role="group" aria-label="Where to look"><button type="button" data-in="names">Names</button>'
+        '<button type="button" data-in="files">Inside files</button></span></form><script>rdFind()</script>'
         '<button class="rd-ib rd-theme" id="rd-theme" type="button"'
         ' aria-label="Switch between light and dark theme">'
         f'<span class="rd-to-dark">{_icon("moon")}<span class="rd-wide">Dark</span></span>'
@@ -1181,7 +1424,8 @@ def _frame(title: str, rel: str | None, main: str, base: str | None = None,
         f' title="Collapse all folders">{_icon("fold")}</button>'
         '<button class="rd-ib rd-phone" id="rd-t-close" type="button"'
         f' aria-label="Close the file tree">{_icon("x")}</button></span></div>'
-        f'<div class="rd-tlist" id="rd-tlist">{_tree(rel)}</div></nav>'
+        f'<div class="rd-tlist" id="rd-tlist"><div id="rd-full">{_tree(None if back else rel)}</div>'
+        '<div id="rd-hits" hidden></div></div></nav>'
         '<div class="rd-split" id="rd-split" role="separator" aria-orientation="vertical"'
         f' aria-label="Width of the file tree" aria-valuemin="{_TREE_MIN_PX}" aria-valuemax="{_TREE_MAX_PX}"'
         ' tabindex="0"></div><script>rdTree()</script>'
@@ -1189,8 +1433,8 @@ def _frame(title: str, rel: str | None, main: str, base: str | None = None,
         '<div class="rd-toast" id="rd-toast" role="status" hidden></div></body></html>').encode("utf-8")
 
 
-def _empty(icon: str, head: str, text: str) -> str:
-    return f'<div class="rd-empty">{_icon(icon)}<h2>{html.escape(head)}</h2><p>{html.escape(text)}</p></div>'
+def _empty(icon: str, head: str, text: str, action: str = "") -> str:
+    return f'<div class="rd-empty">{_icon(icon)}<h2>{html.escape(head)}</h2><p>{html.escape(text)}</p>{action}</div>'
 
 
 def _file_main(rel: str, st: os.stat_result, view: str, facts: str = "", short_facts: str = "",
@@ -1207,7 +1451,7 @@ def _file_main(rel: str, st: os.stat_result, view: str, facts: str = "", short_f
     wide = "".join(f'<{tag} class="rd-btn rd-wide" title="{t}">{_icon(i)}<span>{t}</span></{tag.split()[0]}>'
                    for tag, i, t in acts)
     menu = "".join(f'<{tag}>{_icon(i)}{t}</{tag.split()[0]}>' for tag, i, t in acts)
-    state = ""
+    state, mark = "<script>rdStrip()</script>", ""
     if lines:
         # Whether lines wrap is the browser's to say: rdWrap, run as soon as the
         # button is there, sets its state; the menu's two wordings are the styles'.
@@ -1215,7 +1459,7 @@ def _file_main(rel: str, st: os.stat_result, view: str, facts: str = "", short_f
                 '<span>Wrap lines</span></button>') + wide
         menu = (f'<button type="button" data-wraps>{_icon("wrap")}<span class="rd-wrap-on">Wrap lines</span>'
                 '<span class="rd-wrap-off">Do not wrap lines</span></button>') + menu
-        state = "<script>rdWrap()</script>"
+        state, mark = "<script>rdWrap(); rdStrip()</script>", "<script>rdLine()</script>"
     return (
         f'<div class="rd-fh"><div class="rd-who"><h1>{_icon(_kind(name)[0])}{html.escape(name)}</h1>'
         f'<span class="rd-meta rd-wide">{_size(st.st_size)} · {_when(st.st_mtime)}{facts}</span>'
@@ -1223,7 +1467,7 @@ def _file_main(rel: str, st: os.stat_result, view: str, facts: str = "", short_f
         f'</div><div class="rd-acts">{switch}{wide}'
         '<button class="rd-ib rd-dots rd-phone" id="rd-dots" type="button" aria-label="File actions"'
         f' aria-haspopup="true" aria-expanded="false">{_icon("dots")}</button>'
-        f'<div class="rd-pop rd-phone" id="rd-more" hidden>{menu}</div></div></div>{state}{view}')
+        f'<div class="rd-pop rd-phone" id="rd-more" hidden>{menu}</div></div></div>{state}{view}{mark}')
 
 
 def _source_switch(rel: str, source: bool) -> str:
@@ -1465,6 +1709,10 @@ def _coloured_lines(text: str, lexer) -> list[str]:
     return lines + ["".join(line)]
 
 
+def _unix_lines(text: str) -> str:
+    return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _text_view(text: str, name: str, note: str = "") -> _View:
     """A text file's content, one numbered block per line, in the colours of the
     language its name says (none when Pygments knows none). Unlike markdown this
@@ -1475,7 +1723,7 @@ def _text_view(text: str, name: str, note: str = "") -> _View:
     from pygments.util import ClassNotFound
     # Lines end as Pygments and an editor end them: at a line break of any of the
     # three systems, never at a form feed. The file's last one opens no new line.
-    text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n")
+    text = _unix_lines(text).removesuffix("\n")
     if name.endswith(".r"):      # to Pygments REBOL's; here, as in the Kind column, R's
         name = name[:-1] + "R"
     try:
@@ -1771,8 +2019,9 @@ def _tree_rows(real: Path, rel: str, shown: str, current: str | None) -> str:
     return "".join(rows)
 
 
-def _tree_row(name: str, href: str, icon: str, cur: bool, place: str | None, is_open: bool) -> str:
-    """One row; `place` (a folder's place in the tree) gives it the open/close button."""
+def _tree_row(name: str, href: str, icon: str, cur: bool, place: str | None, is_open: bool, marked: str = "") -> str:
+    """One row; `place` (a folder's place in the tree) gives it the open/close button.
+    `marked` is the name as HTML with a search's matches marked."""
     label = html.escape(name)
     twist = '<span class="rd-tw"></span>'
     if place is not None:
@@ -1780,7 +2029,7 @@ def _tree_row(name: str, href: str, icon: str, cur: bool, place: str | None, is_
         twist = (f'<button class="rd-tw" type="button" data-p="{urllib.parse.quote(place)}"'
                  f' aria-expanded="{"true" if is_open else "false"}" aria-label="{label}">{_row_icon("chev")}</button>')
     return (f'<div class="rd-tr{" rd-cur" if cur else ""}">{twist}<a href="{href}" title="{label}"'
-            f'{" aria-current=page" if cur else ""}>{_row_icon(icon)}<span>{label}</span></a></div>')
+            f'{" aria-current=page" if cur else ""}>{_row_icon(icon)}<span>{marked or label}</span></a></div>')
 
 
 def _tree(current: str | None) -> str:
@@ -1880,6 +2129,264 @@ def _readme_section(rel: str) -> tuple[str, str] | None:
 
 
 # ---------------------------------------------------------------------------
+# Search: in the names, and inside the files.
+# ---------------------------------------------------------------------------
+#
+# Plain text, whatever its case. Both sides are folded in a way that keeps every
+# character's place, so that a match found in the folded text is marked in the real one:
+# the dotted capital I is the one character whose lower case is longer, and a Greek
+# word's last s has a letter of its own.
+def _fold(text: str) -> str:
+    return text.replace("\u0130", "i").lower().replace("\u03c2", "\u03c3")
+
+
+def _marked(text: str, q: str) -> str:
+    """`text` as HTML with every place where the folded `q` stands in it marked."""
+    folded, out, at = _fold(text), [], 0
+    while (i := folded.find(q, at)) >= 0:
+        out.append(f"{html.escape(text[at:i])}<mark>{html.escape(text[i:i + len(q)])}</mark>")
+        at = i + len(q)
+    return "".join(out) + html.escape(text[at:])
+
+
+class _NotSearched(Exception):
+    """A file a search would read and does not: (word for it, why)."""
+
+
+def _searched_text(path: Path) -> list[tuple[str, str]] | None:
+    """What a search looks through in a file: [("", its text)], for a notebook one
+    ("cell 3", the cell's text) per cell, None when the Reader does not show it as text
+    (the same tests as _render's). Only a regular file is opened: opening a pipe wakes or
+    waits for its other end. The two flags are for a name that became a link or a pipe
+    since it was looked at."""
+    notebook = path.suffix.lower() == ".ipynb"
+    if not notebook and _view_as(path.name) is not None:
+        return None
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            most = SEARCH_NOTEBOOK_MAX_BYTES if notebook else READER_TEXT_RENDER_MAX_BYTES
+            head = f.read(READER_TEXT_SNIFF_BYTES)
+            if not notebook and b"\0" in head:
+                return None
+            if st.st_size > most:
+                raise _NotSearched("notebook" if notebook else "text file", f"larger than {_size(most)}")
+            data = head + f.read(most - len(head))
+    except OSError:
+        raise _NotSearched("file", "that could not be read") from None
+    if not notebook:
+        return [("", _unix_lines(data.decode("utf-8", errors="replace")))]
+    try:
+        return [(f"cell {n}", _unix_lines("".join(cell["source"])))
+                for n, cell in enumerate(json.loads(data)["cells"], 1)]
+    except (ValueError, LookupError, TypeError, RecursionError):
+        raise _NotSearched("notebook", "that could not be read") from None
+
+
+def _matching_lines(texts: list[tuple[str, str]], q: str, first: int, most: int) -> tuple[int, list[tuple[str, int, str]]]:
+    """How many lines of _searched_text's answer hold the folded `q`, and `most` of them
+    from the `first` on: (cell, line number, the line as HTML)."""
+    count, rows = 0, []
+    for cell, text in texts:
+        folded = _fold(text)
+        number, at, i = 1, 0, folded.find(q)
+        while i >= 0:
+            end = folded.find("\n", i)
+            end = len(text) if end < 0 else end
+            if first <= count < first + most:
+                start = folded.rfind("\n", 0, i) + 1
+                number += folded.count("\n", at, start)
+                at = start
+                rows.append((cell, number, _shown_line(text[start:end], i - start, q)))
+            count += 1
+            i = folded.find(q, end)
+    return count, rows
+
+
+def _shown_line(line: str, i: int, q: str) -> str:
+    """The part of `line` around its first match, at `i`, that a results row shows."""
+    begin = len(line) - len(line.lstrip())
+    start = begin if i - begin <= SEARCH_LINE_BEFORE else i - SEARCH_LINE_BEFORE
+    part = line[start:start + SEARCH_LINE_CHARS].encode("utf-8", errors="replace").decode()    # half a character, from a notebook
+    return (("\u2026" if start > begin else "") + _marked(part, q)
+            + ("\u2026" if start + SEARCH_LINE_CHARS < len(line.rstrip()) else ""))
+
+
+class _Search:
+    """One search: its walk through the workspace, where that ended, what it left out."""
+
+    def __init__(self, gone: Callable[[], bool]) -> None:
+        self._gone = gone                    # whether the browser still waits for the answer
+        self._until = time.monotonic() + SEARCH_MAX_SECONDS
+        self.stopped = ""                    # where and why it ended before the end
+        self.empty = True                    # the workspace shows nothing at all
+        self.left_out: Counter[tuple[str, str]] = Counter()
+
+    def _walk(self) -> Iterator[tuple[str, _Entry]]:
+        """(folder, entry) for everything the folder pages list, in the tree's order. A link
+        is given like any entry, and never followed: what it leads to is in the workspace
+        and not hidden, so it comes at its own place, once."""
+        folders = [("", self._list(""))]
+        while folders:
+            folder, entries = folders[-1]
+            e = next(entries, None)
+            if e is None:
+                folders.pop()
+                continue
+            self.empty = False
+            if time.monotonic() > self._until or self._gone():
+                self.stopped = f"Stopped after {SEARCH_MAX_SECONDS} seconds, at {self._place(folder, e)}. {_REST}"
+                return
+            yield folder, e
+            if e.is_dir and not e.item.is_symlink():
+                folders.append((e.rel, self._list(e.rel)))
+
+    def _list(self, rel: str) -> Iterator[_Entry]:
+        try:
+            return iter(_entries(WORKSPACE / rel, rel))
+        except OSError:
+            self.left_out["folder", "that could not be read"] += 1
+            return iter(())
+
+    @staticmethod
+    def _place(folder: str, e: _Entry) -> str:
+        return f"{folder}/{e.name}" if folder else e.name
+
+    def names(self, q: str) -> tuple[int, list[tuple[str, _Entry]]]:
+        """How many names hold `q`, and the first SEARCH_MAX_NAMES of them."""
+        total, hits = 0, []
+        for folder, e in self._walk():
+            if q in _fold(e.name):
+                total += 1
+                if total <= SEARCH_MAX_NAMES:
+                    hits.append((folder, e))
+        return total, hits
+
+    def files(self, q: str) -> list[tuple[_Entry, int, list[tuple[str, int, str]]]]:
+        """The files that hold `q`, each with how many of its lines do and the first ones."""
+        hits = []
+        for folder, e in self._walk():
+            if e.is_dir or not e.item.is_file(follow_symlinks=False):
+                continue
+            try:
+                texts = _searched_text(WORKSPACE / e.rel)
+            except _NotSearched as why:
+                self.left_out[why.args] += 1
+                continue
+            count, rows = _matching_lines(texts or [], q, 0, SEARCH_FILE_LINES)
+            if count and len(hits) == SEARCH_MAX_FILES:
+                self.stopped = (f"Stopped at {self._place(folder, e)}: {SEARCH_MAX_FILES} files with a match are listed. "
+                                f"{_REST} A longer text finds fewer.")
+                break
+            if count:
+                hits.append((e, count, rows))
+        return hits
+
+    def not_searched(self) -> str:
+        left = ", ".join(f"{_plural(n, word)} {why}" for (word, why), n in self.left_out.items())
+        return left and f"Not searched: {left}."
+
+
+def _quoted(asked: str) -> str:
+    """The text looked for, as a sentence names it; the box holds all of it."""
+    return f"“{asked[:SEARCH_LINE_BEFORE]}{'…' if len(asked) > SEARCH_LINE_BEFORE else ''}”"
+
+
+_ASK = "Type part of a name, or a text that stands in a file, into the box above and press Enter."
+_REST = "What comes after it in the tree was not searched."
+_INSIDE = '<button type="button" class="{}" data-inside>Search inside files instead</button>'
+
+
+def _names_tree(total: int, hits: list[tuple[str, _Entry]], q: str, asked: str, search: _Search) -> str:
+    """The tree narrowed to the names found, with the folders that lead to them, for the
+    page's script to put in the whole one's place."""
+    def says(text: str) -> str:
+        return f'<div class="rd-tnone" style="--d:0">{text}</div>' if text else ""
+
+    above, below = says(html.escape(search.stopped)), says(html.escape(search.not_searched()))
+    if not hits:
+        none = "None of the names searched" if search.stopped else "No file name"
+        what = "The workspace is empty." if search.empty else f"{none} contains {html.escape(_quoted(asked))}. {_INSIDE.format('')}"
+        return above + says(what) + below
+    if total > len(hits):
+        above += says(f"The first {len(hits):,} of {_plural(total, 'name')}.")
+    rows, path = [], []                      # `path`: the folders whose rows are still being written
+
+    def folder_row(place: str, name: str, href: str, inside: bool) -> str:
+        return (_tree_row(name, href, "dir", False, place, inside, _marked(name, q))
+                + f'<div class="rd-kids" style="--d:{place.count("/") + 2}"' + (">" if inside else " data-load hidden></div>"))
+
+    for i, (folder, e) in enumerate(hits):
+        parts = folder.split("/") if folder else []
+        same = len(os.path.commonprefix([path, parts]))
+        rows.append("</div>" * (len(path) - same))
+        for n in range(same, len(parts)):
+            place = "/".join(parts[:n + 1])
+            rows.append(folder_row(place, parts[n], "/tree/" + urllib.parse.quote(place), True))
+        path = parts
+        if e.is_dir:
+            place = _Search._place(folder, e)
+            inside = i + 1 < len(hits) and (hits[i + 1][0] + "/").startswith(place + "/")
+            rows.append(folder_row(place, e.name, e.href, inside))
+            if inside:
+                path = parts + [e.name]
+        else:
+            rows.append(_tree_row(e.name, e.href, _kind(e.name)[0], False, None, False, _marked(e.name, q)))
+    return (f'{above}<div class="rd-kids" style="--d:0">{_tree_row(_NAME_ROOT, "/", "dir", False, "", True)}'
+            f'<div class="rd-kids" style="--d:1">{"".join(rows)}{"</div>" * len(path)}</div></div>{below}')
+
+
+def _result(e: _Entry, name: str, aside: str, rows: str = "") -> str:
+    """One file or folder of the results; `name` is HTML."""
+    return (f'<div class="rd-rf"><a class="rd-rh" href="{e.href}">{_row_icon("dir" if e.is_dir else _kind(e.name)[0])}'
+            f'<span>{name}</span><small>{html.escape(aside)}</small></a>{rows}</div>')
+
+
+def _line_rows(rel: str, rows: list[tuple[str, int, str]]) -> str:
+    """Matching lines, each a link to its place in the file: the address names the line
+    (#L43) where the file's page numbers them. That is a markdown file's source; a
+    notebook opens at its top."""
+    href = "/view/" + urllib.parse.quote(rel) + ("?source" if rel.lower().endswith(".md") else "")
+    return "".join(f'<a class="rd-rl" href="{href}{"" if cell else f"#L{number}"}"><b>{cell or number}</b><span>{line}</span></a>'
+                   for cell, number, line in rows)
+
+
+def _results(asked: str, inside: bool, search: _Search) -> str:
+    """The page of results for the text `asked`, below the top bar."""
+    q, said = _fold(asked), _quoted(asked)
+    if not asked:
+        return f'<div class="rd-view">{_empty("find", "Search the workspace", _ASK)}</div>'
+    if inside:
+        files = search.files(q)
+        head, sub = _plural(sum(n for _, n, _ in files), "match", "matches") + " for", "in " + _plural(len(files), "file")
+        found = "".join(_result(e, html.escape(e.rel), f"{n:,}", _line_rows(e.rel, rows) + (
+            f'<button type="button" class="rd-rl rd-rest" data-rest="{urllib.parse.quote(e.rel)}">{n - len(rows):,} more in this file</button>'
+            if n > len(rows) else "")) for e, n, rows in files)
+    else:
+        total, hits = search.names(q)
+        head, sub = _plural(total, "name") + " with", "Files and folders in this project"
+        if total > len(hits):
+            sub = f"The first {len(hits):,} of them"
+        found = "".join(_result(e, _marked(e.name, q), folder or _NAME_ROOT) for folder, e in hits)
+    if found:
+        view = f'<div class="rd-pad"><div class="rd-res"><h2>{head} {html.escape(said)}</h2><p class="rd-sub">{sub}</p>{found}</div></div>'
+    elif search.empty:
+        view = _empty("find", "Nothing to search", "The workspace is empty. Names that start with a dot are never shown.")
+    elif inside:
+        none = "None of the files searched" if search.stopped else "No file"
+        view = _empty("find", "Nothing matches", f"{none} contains {said}. Images, PDF files and data files that are not text are not searched.")
+    else:
+        none = "None of the names searched" if search.stopped else "No file or folder name"
+        view = _empty("find", "Nothing matches", f"{none} contains {said}.", _INSIDE.format("rd-btn"))
+    note = " ".join(filter(None, (search.stopped, search.not_searched())))
+    return f'{_note(note)}<div class="rd-view">{view}</div>'
+
+
+# ---------------------------------------------------------------------------
 # HTTP handler.
 # ---------------------------------------------------------------------------
 _NOT_FOUND = "Nothing to show at this address: there is no such file or folder, or the Reader does not show it."
@@ -1975,17 +2482,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self) -> None:
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
+        path = urllib.parse.urlparse(self.path).path
         if path == "/" or path == "":
             return self._route_tree("")
         for prefix, handler in (("/tree/", self._route_tree),
                                 ("/view/", self._route_view),
                                 ("/raw/", self._route_raw),
                                 ("/list/", self._route_list),
+                                ("/lines/", self._route_lines),
                                 ("/download/", self._route_download)):
             if path.startswith(prefix):
                 return handler(path[len(prefix):])
+        if path == "/search":
+            return self._route_search()
+        if path == "/names":
+            return self._route_names()
         # Bare "/tree" etc. → treat as root of that verb.
         if path in ("/tree", "/view", "/raw"):
             return self._route_tree("")
@@ -2018,6 +2529,63 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._send(404, b"not found", "text/plain; charset=utf-8")
         self._page(_tree_rows(*got, urllib.parse.unquote(sub).strip("/"), None).encode("utf-8"))
 
+    def _query(self) -> dict[str, str]:
+        query = urllib.parse.urlparse(self.path).query
+        return {k: v[0] for k, v in urllib.parse.parse_qs(query, keep_blank_values=True, errors="replace").items()}
+
+    def _asked(self) -> str:
+        """The text looked for. It is looked for in one line, so it is one."""
+        return " ".join(self._query().get("q", "").splitlines()).strip()
+
+    def _gone(self) -> bool:
+        """Whether the browser gave up on this request: each pause in typing, and each page
+        left while its search runs, would otherwise leave a search running to its bound."""
+        try:
+            return not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+
+    def _found(self, body: bytes) -> None:
+        if not self._gone():
+            self._page(body)
+
+    def _route_search(self) -> None:
+        """The page of results. `at` is the page it was asked from, which the top bar goes
+        on naming and which the box leads back to."""
+        query = self._query()
+        got = _resolve(urllib.parse.quote(query.get("at", "")))
+        if got is None or not got[0].exists():
+            return self._fail(404)
+        if query.get("in", "names") not in ("names", "files"):
+            return self._fail(400, "This address asks for a kind of search the Reader does not have.")
+        real, at = got
+        asked = self._asked()
+        self._found(_frame(f"{asked or 'Search'} - {_NAME_ROOT}", at, _results(asked, query.get("in") == "files", _Search(self._gone)),
+                           back=("/tree/" if real.is_dir() else "/view/") + urllib.parse.quote(at)))
+
+    def _route_names(self) -> None:
+        """The tree narrowed to the names that hold the text, a piece of HTML."""
+        asked, search = self._asked(), _Search(self._gone)
+        if not asked:
+            return self._send(400, b"no text to look for", "text/plain; charset=utf-8")
+        self._found(_names_tree(*search.names(_fold(asked)), _fold(asked), asked, search).encode("utf-8"))
+
+    def _route_lines(self, sub: str) -> None:
+        """One file's matching lines after the ones its place in the results shows."""
+        got, q = _resolve(sub), _fold(self._asked())
+        try:
+            texts = _searched_text(got[0]) if got and q else None
+        except _NotSearched:
+            texts = None
+        if texts is None:
+            return self._send(404, b"not found", "text/plain; charset=utf-8")
+        count, rows = _matching_lines(texts, q, SEARCH_FILE_LINES, SEARCH_MORE_LINES)
+        rest = count - SEARCH_FILE_LINES - len(rows)
+        self._page((_line_rows(got[1], rows) + (f'<div class="rd-rl rd-rest">{_plural(rest, "further line")} not listed here</div>'
+                                                if rest > 0 else "")).encode("utf-8"))
+
     def _route_view(self, sub: str) -> None:
         got = _resolve(sub)
         if got is None:
@@ -2041,11 +2609,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._fail(404)
         if not os.access(real, os.R_OK):
             return self._fail(403, _UNREADABLE)
-        # A markdown file is shown rendered or, with ?source, as the text it is. The
-        # query only chooses between the two; any other query and any other file is
-        # shown as without one.
+        # A markdown file is shown rendered or, with ?source, as the text it is. Nothing
+        # else in the query matters here (the search box's part is the script's), and any
+        # other file is shown as without one.
         is_md = real.suffix.lower() == ".md"
-        source = is_md and urllib.parse.urlparse(self.path).query == "source"
+        source = is_md and "source" in self._query()
         switch = _source_switch(rel, source) if is_md else ""
         # Only the file's rendered CONTENT is cached, with the facts read off it;
         # the page around it shows the folders as they are now (_frame).

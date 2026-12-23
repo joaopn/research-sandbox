@@ -102,7 +102,18 @@ The layout follows the width of the tab, not of the screen:
 
 **A folder** is a table of its entries with name, kind, size and the date of the last change, folders first; click a column head to sort by it, and again to turn the order round. The size of a folder is the number of entries it shows. On a phone each entry is a row with its size and date below the name. The folder's `README.md` is shown below the entries. Dates are in the project's own time zone, as its terminal shows them.
 
-**A file** opens under a line with its name, size and date, and three actions, which a phone keeps behind the **⋯** button:
+**Search.** The box in the top bar looks for a text, whatever its case; on a phone the magnifier opens it. The two buttons in it say where to look:
+
+- **Names** looks at the names of all files and folders of the workspace. Where the tree is on screen it narrows as you type, to the names that match and the folders that lead to them; Enter opens the first file found, and clearing the box brings the whole tree back. On a phone, or with the tree hidden, press Enter and the names are listed in the page. Past 1,000 names the first 1,000 are listed, under a line that says how many there are.
+- **Inside files** looks through the text of the files when you press Enter. The page lists each file with its matching lines and how many there are; a line counts once, however often the text stands in it. The first four lines are shown, and **more in this file** adds the others, up to 1,000. Click a file to open it, or a line to open the file at that line, which is marked. A Markdown file opens there in its **Source**; a table and a notebook open at their top.
+
+A search inside files covers code and other text, Markdown, CSV and TSV files up to 4 MB, and the text of a notebook's cells, not their outputs, in notebooks up to 34 MB. Images, PDF and HTML files, and data files that are not text are not searched. Names the Reader does not show are never found, and a linked folder is searched at its own place only.
+
+The files are read anew at each search, so a search in a large workspace can stop before the end: after 10 seconds, or when 200 files with a match are listed. A line at the top of the results then says at which file it stopped; what comes after that file in the tree was not searched. The same line counts the files and folders left out because they are too large or cannot be read.
+
+What you look for stands in the page's address, so the browser's Back and a reload keep it, and on a wide page it stays in the box while you open files.
+
+**A file** opens under a line with its name, size and date, and three actions, which a phone keeps behind the **⋯** button (where there is little room beside the tree, they show their icons alone, in a row of their own if need be):
 
 - **Raw** opens the file as it is in a new browser tab.
 - **Download** saves it.
