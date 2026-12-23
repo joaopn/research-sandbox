@@ -1,17 +1,18 @@
 """accounts — the operator's accounts for the agents RS runs in its services.
 
-Stdlib only; of RS it imports only `search` (for the numbers of runs at once and
-the atomic write). RS runs throwaway agents for two services, the security
-review and the search service. Each signs in with an account the operator enters
-once, under Services → Accounts, and both services use the same ones.
+Stdlib only; of RS it imports only `paths` and `search` (for the numbers of runs
+at once and the atomic write). RS runs throwaway agents for two services, the
+security review and the search service. Each signs in with an account the
+operator enters once, under Services → Accounts, and both services use the same
+ones.
 
 An account is a harness (Claude Code or pi), a provider and a kind of sign-in.
 Those three are its identity: there is one account of each, so one Claude
 account and one API account per provider of pi's.
 
-Host state lives under ``~/.research-sandbox/accounts/`` (0700, never mounted
-into a container): the list, which holds no credential, and one file per
-account with its credential (0600), named by the account's id.
+Host state lives in ``services/search/accounts/`` of the data folder (0700,
+never mounted into a container): the list, which holds no credential, and one
+file per account with its credential (0600), named by the account's id.
 
 Refusal texts reach the browser verbatim: they name an account or a page, never
 a credential, a host path outside RS's own folder or a host command.
@@ -28,13 +29,9 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
+import paths
 import search
 
-STATE_ROOT = Path.home() / ".research-sandbox"
-STATE_DIR = STATE_ROOT / "accounts"
-LIST_PATH = STATE_DIR / "accounts.json"
-# Serializes the writers between the broker and the host command.
-LOCK_PATH = STATE_DIR / "accounts.lock"
 CREDENTIAL_SUFFIX = ".credential"
 LIST_VERSION = 1
 # The version of what the search service is handed (service.py ACCOUNTS_VERSION
@@ -93,8 +90,9 @@ CREDENTIAL_DAMAGED = ("the credential of the account {label} kept on the host {w
                       "takes the account away")
 BUSY = "the accounts are being changed, try again"
 
-# Where the two services kept their own credentials before there were accounts
-# (names below STATE_ROOT). Nothing reads them.
+# Where the two services kept their own credentials before there were accounts, by
+# the names a services backup gives them (`_earlier_path` is their place on the
+# host). Nothing reads them.
 EARLIER_FILES = ("dev/reviewer/token", "dev/reviewer/pi-keys.json",
                  "search/claude.env", "search/pi-keys.json")
 
@@ -221,7 +219,7 @@ def read(path: Path | None = None) -> list[dict[str, Any]]:
     whose limit's time has passed is `ready`. ListDamaged when the list is there
     but not one RS wrote."""
     try:
-        data = json.loads((path or LIST_PATH).read_bytes())
+        data = json.loads((path or paths.accounts_file()).read_bytes())
     except FileNotFoundError:
         return []
     except OSError as e:
@@ -239,7 +237,7 @@ def read(path: Path | None = None) -> list[dict[str, Any]]:
 
 
 def credential_path(aid: str) -> Path:
-    return STATE_DIR / (aid + CREDENTIAL_SUFFIX)
+    return paths.accounts_dir() / (aid + CREDENTIAL_SUFFIX)
 
 
 def read_credential(aid: str, path: Path | None = None) -> str:
@@ -324,11 +322,12 @@ def _worded(what: str) -> Iterator[None]:
 
 @contextlib.contextmanager
 def lock(blocking: bool = True) -> Iterator[None]:
-    """Serialize the writers. Holders do FILE work only. `blocking=False` is the
-    broker's form: one attempt, then a refusal."""
+    """Serialize the writers, between the broker and the host command. Holders do
+    FILE work only. `blocking=False` is the broker's form: one attempt, then a
+    refusal."""
     with _worded("the accounts on the host cannot be locked"):
-        STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        paths.accounts_lock().parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(paths.accounts_lock(), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         with _worded("the accounts on the host cannot be locked"):
             try:
@@ -344,10 +343,10 @@ def _write(accounts: list[dict]) -> None:
     """Store the list; none left removes the file."""
     with _worded("the list of accounts cannot be stored on the host"):
         if accounts:
-            search._write_atomic(LIST_PATH, json.dumps(
+            search._write_atomic(paths.accounts_file(), json.dumps(
                 {"version": LIST_VERSION, "accounts": accounts}, indent=2, sort_keys=True) + "\n")
         else:
-            LIST_PATH.unlink(missing_ok=True)
+            paths.accounts_file().unlink(missing_ok=True)
 
 
 def _change(aid: str, **fields: Any) -> None:
@@ -367,7 +366,7 @@ def store(harness: str, provider: str, credential: str) -> str:
     except ListDamaged:
         accounts = []
         with _worded("the credentials of the damaged list cannot be deleted"):
-            for path in list(STATE_DIR.iterdir()):
+            for path in list(paths.accounts_dir().iterdir()):
                 if re.fullmatch(CREDENTIAL_NAME, path.name):
                     path.unlink()
     old = next((a for a in accounts if _id_of(a) == aid), None)
@@ -405,13 +404,18 @@ def remove(aid: str) -> None:
 
 # --- the earlier stores ----------------------------------------------------------------
 
+def _earlier_path(name: str) -> Path:
+    folder, _, rest = name.partition("/")
+    return {"dev": paths.gitea_dir, "search": paths.search_dir}[folder]() / rest
+
+
 def _earlier_shown(name: str) -> str:
-    return f"~/.research-sandbox/{name}"
+    return f"{_earlier_path(name).relative_to(paths.data_root())} in RS's data folder"
 
 
 def earlier_files() -> list[str]:
     """Those of EARLIER_FILES that are still there, as they are shown."""
-    return [_earlier_shown(n) for n in EARLIER_FILES if os.path.lexists(STATE_ROOT / n)]
+    return [_earlier_shown(n) for n in EARLIER_FILES if os.path.lexists(_earlier_path(n))]
 
 
 def delete_earlier_files() -> list[str]:
@@ -419,5 +423,5 @@ def delete_earlier_files() -> list[str]:
     there = earlier_files()
     for name in EARLIER_FILES:
         with _worded(f"{_earlier_shown(name)} cannot be deleted"):
-            (STATE_ROOT / name).unlink(missing_ok=True)
+            _earlier_path(name).unlink(missing_ok=True)
     return there

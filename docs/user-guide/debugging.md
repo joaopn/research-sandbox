@@ -15,7 +15,7 @@ rs-worker attach <name>        # byobu exec into the worker for poking around
 rs-worker status <name>        # JSON: container + registry + log tail
 ```
 
-The host can also browse `container_volumes/<proj>/workspace/workers/<name>/work/` directly — `outputs/`, `research_log.md`, `log.jsonl` are all plain files.
+The host can also browse `projects/<proj>/workspace/workers/<name>/work/` in the [data folder](on-disk.md#the-data-folder) directly — `outputs/`, `research_log.md`, `log.jsonl` are all plain files.
 
 ### Worker crashed
 
@@ -36,6 +36,10 @@ docker exec rs-project-<proj> tail /workspace/.orchestrator/logs/mcp-proxy.jsonl
 ```
 
 If the proxy isn't logging the request at all, the worker isn't reaching it (check `.mcp.json` URL). If the proxy logs a 404, the name is not a worker service of the project (`python research.py project worker list <proj>`).
+
+### "RS_DATA is not set"
+
+`.env` has no `RS_DATA` line. Set it to the folder RS keeps its data in, an absolute path: `RS_DATA=${HOME}/.research-sandbox` is what `.env.example` ships.
 
 ### Supervisor itself
 

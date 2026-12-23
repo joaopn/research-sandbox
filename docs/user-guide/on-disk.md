@@ -5,7 +5,9 @@ nav_order: 6
 ---
 # What you get on disk
 
-The project's files live under `container_volumes/<proj>/workspace/`. RS keeps its own records of the project beside that folder, where the agents cannot reach them: `exported-ports.json` (its app tabs and pass-through ports) and, once you change its shared folders, `folders.json`. Change those in the project's ⚙ window, not by hand. The bits you'll actually open, in `workspace/`:
+RS keeps everything it writes on the host in one **data folder**, which `RS_DATA` in `.env` names (`~/.research-sandbox` as shipped). `<data>` below stands for it. [The data folder](#the-data-folder) lists the rest of it.
+
+A project's files live under `<data>/projects/<proj>/workspace/`. RS keeps its own records of the project beside that folder, where the agents cannot reach them: `exported-ports.json` (its app tabs and pass-through ports) and, once you change its shared folders, `folders.json`. Change those in the project's ⚙ window, not by hand. The bits you'll actually open, in `workspace/`:
 
 - **`results/<worker>/<NNN>_<slug>/`** — every accepted cycle, numbered. Notebook(s), data, figures, + a snapshot of the plan that produced it.
 - **`logbook/pi/<date>-<slug>.md`** — executive summaries for you, one per topic per session, with `**Source:**` links down to the supervisor's log.
@@ -38,3 +40,23 @@ The numbers of [Host → Usage](browser-ui.md#usage) are added up from the sessi
 - **`.rs/usage-removed.json`**: the sums of the boxes you removed together with their folder, so their use stays in the project's numbers. It exists once you have removed such a box.
 
 Destroying a project deletes its folder, so its usage goes with it.
+
+## The data folder
+
+This is the folder to back up. `RS_DATA` must be an absolute path and has no default: without it RS stops with an error.
+
+| Folder | What is in it |
+|---|---|
+| `projects/<proj>/` | The project: `workspace/`, `exported-ports.json` and `folders.json`. The browser UI's container reads this folder, and the broker's `run/` in the cache, and nothing else here |
+| `project-keys/` | Secrets of the projects: the settings and API keys of their boxes (`<proj>/box-env/`), and the table of which project may call which MCP server (`mcp-grants.json`) |
+| `services/gitea/`, `services/aldine/`, `services/search/`, `services/mcp/` | RS's own records and keys of each shared service: Gitea's tokens and the reviews, the accounts of the runner, the MCP servers and their settings |
+| `node/` | This machine's settings: Host → Defaults, your writing styles, your own box types and workflows, the versions you moved with Refresh (`versions.local.env`), the master password's hash and the audit log |
+| `backups/` | The backup of the services, and the copies a restore or an upgrade took first |
+| `datasets/` | The folders you can share with projects from the browser (**Share folders**). `RS_DATASETS` names another place |
+| `cache/` | What RS can make again. `RS_CACHE` names another place |
+
+The cache folder holds `downloads/` (the agents, the editor, the reader, Node.js, OpenKnowledge), `registry/` (the box images), `gateway/` (what the MCP gateway reads), `run/` (the broker's socket and the progress of operations), `logs/` (`broker.log` and the full log of each operation) and `locks/`. A copy of the data folder can leave it out. Do not empty it while RS is running: the broker's socket and the locks of running operations are in it.
+
+What the containers themselves write is not here but in Docker volumes: Gitea's repositories, Aldine's papers, the runner's conversations, the MCP servers' data and each project's inner Docker. The [backup of the services](browser-ui.md#backup) covers the services' part.
+
+**Choose the places before you create the first project.** Changing a setting later moves nothing: RS then looks in the new place, while the projects and services made before keep using the old one.

@@ -7,12 +7,14 @@ nav_order: 23
 
 The complete `research.py` surface. Every subcommand also has `--help`; this is the map, not a substitute for it.
 
+Every command needs `RS_DATA` in `.env` ([Install](install.md)) and stops with an error without it. `<data>` below stands for that folder.
+
 ### Infrastructure
 
 ```
 start [--rebuild]                  Build images (if missing) + start the shared fleet (router, registry, gitea,
                                    enabled MCPs, and the webui if it was stopped) + cache agent/editor dists.
-                                   A webui created with another address, port, port range or projects folder
+                                   A webui created with another address, port, port range, data or cache folder
                                    than the settings now give stays down, with a warning; webui start re-creates it
 stop                               Stop the whole shared fleet: webui, shared MCPs, gitea, registry, router.
                                    Projects, images and volumes untouched. Non-zero exit if anything survives
@@ -162,11 +164,11 @@ See [Runner](../architecture/Runner.md).
 
 ```
 services backup                    Write one encrypted backup of Gitea, Aldine, the runner and the MCP servers to
-                                   ~/.research-sandbox/backups/services.gpg, replacing the earlier one. Asks for a
+                                   <data>/backups/services.gpg, replacing the earlier one. Asks for a
                                    passphrase (reads one line when piped)
 services restore <file> [--only gitea]
                                    Replace the services by what the backup holds, after backing up what is there to
-                                   ~/.research-sandbox/backups/pre-restore/. --only gitea restores Gitea alone
+                                   <data>/backups/pre-restore/. --only gitea restores Gitea alone
 dev board import <file> [--no-safety-export]
                                    Restore a backup of Gitea alone (gitea-instance.gpg), taken by an earlier RS
 dev board discard                  Remove the kept backup of Gitea alone
@@ -207,7 +209,7 @@ style set <name> --description TEXT --file PATH
 style remove <name>                Remove one of your own styles (refused while a project or box is set to it)
 ```
 
-Your styles are kept in `~/.research-sandbox/styles/`, one `<name>.json` per style. A change reaches each project, and its boxes, at the project's next start.
+Your styles are kept in `<data>/node/styles/`, one `<name>.json` per style. A change reaches each project, and its boxes, at the project's next start.
 
 ### `mcp` — the MCP servers of Services → MCP (the one list, behind the shared gateway)
 

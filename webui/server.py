@@ -132,7 +132,7 @@ HTTP_CHECK_REPLY_TIMEOUT_S = 10.0
 # waits forever behind others — and costs the webui at most 32 sockets.
 HTTP_CHECK_CONCURRENCY = 32
 
-# Read-side mount of the host PROJECTS_DIR. The per-project markers (the
+# Read-side mount of the host projects folder. The per-project markers (the
 # rail badge, the config box's flavor), the services/ports registries and the
 # user-triggered disk sizing all read from this tree. Compose mounts it `:ro`;
 # the server further enforces project names match a strict regex and resolve
@@ -523,16 +523,16 @@ def from_own_page(request: web.Request) -> bool:
 # that catches drift between the two implementations.
 # ===========================================================================
 
-# The broker's parent dir (~/.research-sandbox) is bind-mounted into the webui;
-# point this at the socket inside it. Parent-dir mount (not the socket file):
+# The broker's run folder on the host is bind-mounted into the webui; this is the
+# socket inside it. Parent-dir mount (not the socket file):
 # the daemon recreates the socket on restart, and a single-file bind-mount pins
 # the original inode.
 RS_BROKER_SOCKET = os.environ.get("RS_BROKER_SOCKET", "/run/rs-broker/broker.sock")
 
 # The shared Aldine's tab record: written by RS on the host (atomically, never
 # by a project) into the broker's run folder, the one folder of host state
-# this container mounts (read-only). MIRROR of cli/aldine.py TAB_RECORD_PATH /
-# TAB_RECORD_VERSION; shape {"version": 1, "on": bool, "projects": [names]}.
+# this container mounts (read-only). MIRROR of paths.aldine_tab_record_file /
+# aldine.TAB_RECORD_VERSION; shape {"version": 1, "on": bool, "projects": [names]}.
 ALDINE_TAB_RECORD = Path(RS_BROKER_SOCKET).parent / "aldine.json"
 ALDINE_TAB_RECORD_VERSION = 1
 # The record is read on every tab-set request (GET /services/<p>), so a read
@@ -2791,7 +2791,7 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       # "allowlist")
                       "egress",
                       # the ⚙ Sharing box's project folders (relative to RS's
-                      # data folder)
+                      # datasets folder)
                       "folders",
                       # the Update window's tickbox
                       "keep_installs"):
@@ -3015,7 +3015,7 @@ async def broker_box_settings_handler(request: web.Request) -> web.Response:
 async def broker_project_folders_handler(request: web.Request) -> web.Response:
     """GET /broker/project/{name}/folders — the ⚙ Sharing box's read (gated).
     POST {folders} — record the project's folders, paths relative to RS's
-    data folder, for its next Update (gated, origin-checked). Both relay
+    datasets folder, for its next Update (gated, origin-checked). Both relay
     synchronously; the broker's PROJECT_FOLDERS*_WEBUI_FIELDS are the input
     boundary and these dicts the hand-picked second filter in front of them
     (keep the two in lockstep)."""
@@ -4199,7 +4199,7 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
                                        "doer_agent", "checker_agent")},
             # The agent set; an absent key relays as None ⇒ the workflow preset.
             "agents": body.get("agents"),
-            # Read-only folders, relative to RS's data folder (the broker gates).
+            # Read-only folders, relative to RS's datasets folder (the broker gates).
             "mount": body.get("mount"),
             # RS's status bar (#524) — RAW, absent ⇒ on.
             "status_bar": body.get("status_bar"),

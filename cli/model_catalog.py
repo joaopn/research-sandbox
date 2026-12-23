@@ -14,7 +14,7 @@ Two data files, two jobs:
 
   * ``models/defaults.json`` — the default (model, effort) pair for each container
     TYPE, layered exactly like ``versions.env``: this tracked file is the base and
-    an untracked ``~/.research-sandbox/model-defaults.json`` overrides it per key.
+    an untracked ``model-defaults.json`` (paths.model_defaults_file) overrides it per key.
     Types resolve independently; there is NO inheritance between them. The
     ``reviewer`` type (the ephemeral dev-lane reviewer) is the one type never
     frozen into a project marker — ``rscore.read_reviewer_choice`` reads it live
@@ -48,13 +48,13 @@ import re
 from pathlib import Path
 from typing import Any
 
+import paths
+
 # Catalog + base defaults are tracked product data at the repo root; the operator
-# override is host-side, mirroring the other ~/.research-sandbox registries.
+# override is host-side, beside the other host-side registries.
 BUILTIN_DIR = Path(__file__).resolve().parent.parent / "models"
 CATALOG_PATH = BUILTIN_DIR / "catalog.json"
 DEFAULTS_PATH = BUILTIN_DIR / "defaults.json"
-OVERRIDE_DIR = Path.home() / ".research-sandbox"
-OVERRIDE_PATH = OVERRIDE_DIR / "model-defaults.json"
 
 # The container types that run an agent, plus the ephemeral dev-lane reviewer.
 # Each resolves its own pair; a box does NOT inherit the supervisor's, a worker
@@ -218,7 +218,7 @@ def load_override(catalog: dict | None = None,
     silently clobbered.
 
     The path defaults at CALL time, not at import — see load_catalog."""
-    path = path or OVERRIDE_PATH
+    path = path or paths.model_defaults_file()
     catalog = catalog or load_catalog()
     if not path.is_file():
         return {}
@@ -257,7 +257,7 @@ def load_defaults(base_path: Path | None = None,
     Paths default at CALL time, not at import — see load_catalog.
     """
     base_path = base_path or DEFAULTS_PATH
-    override_path = override_path or OVERRIDE_PATH
+    override_path = override_path or paths.model_defaults_file()
     catalog = catalog or load_catalog()
 
     base = _load_json(base_path, "model defaults")

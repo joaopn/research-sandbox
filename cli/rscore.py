@@ -85,6 +85,7 @@ import defaults  # noqa: E402
 import image_registry  # noqa: E402  (the image shelf's registry client; stdlib only)
 import mcp_servers  # noqa: E402  (the MCP gateway's server list; stdlib only)
 import mcp_run  # noqa: E402  (MCP servers RS runs from an image: names, file, argv)
+import paths  # noqa: E402  (where RS keeps its own files; stdlib only)
 import mcp_paste  # noqa: E402  (a pasted MCP configuration → drafts of the Add form)
 import model_catalog  # noqa: E402  (agent model/effort catalog + per-type defaults; HOST-side only — never staged/baked into a container, see _read_models)
 import role_mcp  # noqa: E402
@@ -1226,7 +1227,7 @@ def _stage_git_auth(container: str, ssh_key: str, user_name: str,
 # ---------------------------------------------------------------------------
 # Agent model + effort (STAGE_MODEL_SELECT). Four container types — supervisor,
 # worker, role, box — each resolving its OWN (model, effort) pair from
-# models/defaults.json ⊕ the operator's ~/.research-sandbox/model-defaults.json.
+# models/defaults.json ⊕ the operator's paths.model_defaults_file.
 # There is deliberately NO inheritance between types: a box does not follow the
 # supervisor, a worker follows nothing. One type, one lookup.
 #
@@ -1353,7 +1354,7 @@ def _model_defaults_checked(catalog: dict) -> dict[str, dict[str, str]]:
 
 def model_default_set(req: "ModelDefaultSetRequest") -> dict:  # type: ignore[name-defined]
     """Write one container type's default (model, effort) pair into the
-    operator's untracked override file (model_catalog.OVERRIDE_PATH), or clear
+    operator's untracked override file (paths.model_defaults_file), or clear
     it back to the tracked base. Read-modify-write over the VALIDATING reader
     (load_override): a hand-corrupted file REFUSES here with a host-side
     remedy — fail-closed, never clobbered (the unreadable-state-file lesson).
@@ -1369,15 +1370,13 @@ def model_default_set(req: "ModelDefaultSetRequest") -> dict:  # type: ignore[na
     except model_catalog.ModelCatalogError as e:
         raise ValidationError(
             "cannot edit model defaults: the override file is invalid — fix "
-            f"or remove it on the host ({model_catalog.OVERRIDE_PATH}): {e}"
+            f"or remove it on the host ({paths.model_defaults_file()}): {e}"
         ) from e
     if req.clear:
         data.pop(req.type, None)
     else:
         data[req.type] = {"model": req.model, "effort": req.effort}
-    # OVERRIDE_PATH is read at call time (not captured) so tests can repoint
-    # the module attribute; the parent dir derives from it for the same reason.
-    target = model_catalog.OVERRIDE_PATH
+    target = paths.model_defaults_file()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.parent / (target.name + ".tmp")
@@ -2434,17 +2433,16 @@ def harness_test_policies_public() -> list[dict]:
 
 # The writing style: how the agent writes what the user reads. Its own catalog
 # (container/harness/styles.json, read lazily like the test policies), the
-# default first, then the user's own styles (USER_STYLES_DIR). The default is
+# default first, then the user's own styles (paths.styles_dir). The default is
 # the unset state: nothing recorded, no rule laid; every other style is a text
 # staged as styles/<id>.md that the installer lays as
 # ~/.claude/rules/rs-style.md.
 STYLE_DEFAULT = "none"
-# The user's own writing styles, one for the whole installation: one file
-# <name>.json per style, holding its one-line description and its text. Read
-# at call time through the module attribute (never at import), like the
-# shipped catalog. A name starting with a dot is a save in progress (a fresh
+# The user's own writing styles (paths.styles_dir), one for the whole
+# installation: one file <name>.json per style, holding its one-line description
+# and its text. Read at call time (never at import), like the shipped catalog. A
+# name starting with a dot is a save in progress (a fresh
 # temporary name, renamed into place) and is not a style.
-USER_STYLES_DIR = Path.home() / ".research-sandbox" / "styles"
 USER_STYLE_KEYS = frozenset({"description", "text"})
 # Where the browser offers the user's own styles; named by every refusal whose
 # remedy is there.
@@ -2547,13 +2545,13 @@ def _style_value(key: str, value: Any) -> str:
 
 
 def _user_styles(shipped: "set[str]") -> list[dict]:
-    """The user's own writing styles (USER_STYLES_DIR), sorted by name: each
+    """The user's own writing styles (paths.styles_dir), sorted by name: each
     {id, label (its name), description, shipped: False, text}. No folder = none.
     Every other entry of the folder but a dot-named one must be a readable
     <name>.json of the stored shape whose name RS does not ship: anything else
     raises the catalog's ValidationError naming the style (never a host path)."""
     try:
-        names = sorted(os.listdir(USER_STYLES_DIR))
+        names = sorted(os.listdir(paths.styles_dir()))
     except FileNotFoundError:
         return []
     except OSError as e:
@@ -2579,7 +2577,7 @@ def _user_styles(shipped: "set[str]") -> list[dict]:
                 f"the folder of your own writing styles holds a style named {sid!r}, "
                 f"the name of one of RS's own styles")
         try:
-            raw = (USER_STYLES_DIR / fn).read_bytes()
+            raw = (paths.styles_dir() / fn).read_bytes()
         except OSError as e:
             raise bad(f"cannot be read ({e.strerror or type(e).__name__})") from None
         try:
@@ -2681,11 +2679,11 @@ def style_set(req: StyleSetRequest) -> dict:
     if req.name in _shipped_style_ids():
         raise ValidationError(f"{req.name!r} is one of RS's own writing styles, and RS's "
                               f"own styles cannot be replaced: give yours another name")
-    target = USER_STYLES_DIR / f"{req.name}.json"
+    target = paths.styles_dir() / f"{req.name}.json"
     tmp = None
     try:
-        USER_STYLES_DIR.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=USER_STYLES_DIR, prefix=f".{req.name}.",
+        paths.styles_dir().mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=paths.styles_dir(), prefix=f".{req.name}.",
                                    suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps({"description": req.description, "text": req.text},
@@ -2709,7 +2707,7 @@ def _style_users(name: str) -> list[str]:
     are the folders under the projects folder holding a workspace (as
     list_projects finds them); the readers are the tolerant ones the start
     uses (_read_harness, extension.load)."""
-    root = Path(load_config().projects_dir).expanduser().resolve()
+    root = load_config().projects_dir.resolve()
     try:
         children = sorted(root.iterdir(), key=lambda c: c.name) if root.is_dir() else []
     except OSError as e:
@@ -2736,7 +2734,7 @@ def style_remove(req: StyleNameRequest) -> dict:
     if req.name in _shipped_style_ids():
         raise ValidationError(f"{req.name!r} is one of RS's own writing styles, which "
                               f"cannot be removed")
-    target = USER_STYLES_DIR / f"{req.name}.json"
+    target = paths.styles_dir() / f"{req.name}.json"
     missing = ValidationError(f"there is no writing style named {req.name!r} among "
                               f"your own")
     if not os.path.lexists(target):
@@ -3864,7 +3862,7 @@ class ProjectFoldersRequest:
 
 @dataclass(frozen=True)
 class ProjectFoldersSetRequest:
-    """Record a project's folders (paths relative to RS's data folder; the
+    """Record a project's folders (paths relative to RS's datasets folder; the
     whole new set, empty clears). Applied at the project's next Update, never
     here. The paths are checked by the data-folder gate in the verb."""
     project: str
@@ -4043,28 +4041,19 @@ def project_ssh_port_range() -> tuple[int, int]:
 
 
 # The browser's project folders (the create dialog's "Add folders", on every
-# workflow, dev included) are paths RELATIVE to RS's own data folder,
-# <RS folder>/data/ — fixed, never a setting (maintainer, 2026-11-05). A
-# configurable base would be exactly the widening the host-root ruling forbids
-# ("only accept relative paths, and in the backend append the host's path").
+# workflow, dev included) are paths RELATIVE to RS's own datasets folder
+# (paths.datasets_root, the RS_DATASETS setting): the browser gives relative
+# paths only, and the backend appends the host's.
 # The projects folder is NOT a usable base: a project's workspace carries its
 # logins while it restarts and its git/ssh material, so mounting another
-# project's folder would hand over its credentials. The folder is gitignored.
+# project's folder would hand over its credentials.
 # Datasets are put there; a host bind mount of another disk into it works, a
 # link pointing out of it does not (links are refused at every level, below).
 # The host CLI's --mount is NOT gated: that caller already holds a host shell.
-DATA_DIR_NAME = "data"
-
-
-def rs_data_dir() -> Path:
-    """<RS folder>/data — a pure function of the repo root. Reading it never
-    creates it: the folder appears when the first create mounts something
-    (``_prepare_mounts`` makes a missing path, parents included)."""
-    return SCRIPT_DIR / DATA_DIR_NAME
 
 
 def _data_folder_problem(data: Path) -> str:
-    """Why RS's data folder cannot take mounts right now, or "". Absent is
+    """Why RS's datasets folder cannot take mounts right now, or "". Absent is
     fine (the first create makes it). Wording names the folder by role only:
     the text reaches the browser verbatim."""
     try:
@@ -4072,16 +4061,16 @@ def _data_folder_problem(data: Path) -> str:
     except FileNotFoundError:
         return ""
     except OSError:
-        return "RS's data folder could not be read"
+        return "RS's datasets folder could not be read"
     if stat.S_ISLNK(st.st_mode):
-        return "RS's data folder is a link; it must be a real folder"
+        return "RS's datasets folder is a link; it must be a real folder"
     if not stat.S_ISDIR(st.st_mode):
-        return "RS's data folder is not a folder"
+        return "RS's datasets folder is not a folder"
     return ""
 
 
 def _data_level_problem(data: Path, parts: Sequence[str]) -> str:
-    """Why the path ``parts`` under the data folder cannot be mounted, or "":
+    """Why the path ``parts`` under the datasets folder cannot be mounted, or "":
     every EXISTING level must be a real folder (lstat only, nothing followed);
     the first missing level ends the walk (create makes the rest). Wording
     names only the relative path. A link's refusal ends with the command that
@@ -4100,7 +4089,7 @@ def _data_level_problem(data: Path, parts: Sequence[str]) -> str:
             return f"folder {here!r} could not be read"
         if stat.S_ISLNK(st.st_mode):
             return (f"{here!r} is a link. Bind-mount the folder instead, in "
-                    f"RS's data folder on the host:\n"
+                    f"RS's datasets folder on the host:\n"
                     f"rm {rel} && mkdir {rel} && "
                     f"sudo mount --bind /path/to/folder {rel}")
         if not stat.S_ISDIR(st.st_mode):
@@ -4108,7 +4097,7 @@ def _data_level_problem(data: Path, parts: Sequence[str]) -> str:
     return ""
 
 
-def resolve_data_mount_paths(paths: Sequence[str]) -> tuple[str, ...]:
+def resolve_data_mount_paths(folders: Sequence[str]) -> tuple[str, ...]:
     """The browser mount gate: each requested path is RELATIVE to RS's data
     folder; the backend appends the folder. Returns the absolute host paths,
     de-duplicated, in request order — what CreateRequest.mount takes.
@@ -4119,20 +4108,20 @@ def resolve_data_mount_paths(paths: Sequence[str]) -> tuple[str, ...]:
     docker's ``-v src:dst:ro`` spec, where ``:`` and ``,`` carry meaning); a
     link or a file at any EXISTING level (a link could point anywhere the RS
     user can read; the host daemon follows it); a location that does not
-    resolve strictly under the data folder (belt and braces over the level
+    resolve strictly under the datasets folder (belt and braces over the level
     walk, which already rules it out); two paths with the same last name
-    (both would mount at /workspace/mnt/<name>/); and a data folder that is a
+    (both would mount at /workspace/mnt/<name>/); and a datasets folder that is a
     link, not a folder, or overlaps the projects folder (either inside the
     other). A missing tail is fine — create makes it, as before.
     Residual (accepted): a level swapped for a link between this check and
-    create's mount needs write access inside the data folder on the host."""
+    create's mount needs write access inside the datasets folder on the host."""
     # Nothing asked for ⇒ nothing to check: a create with no folders must never
-    # be refused over the data folder's state.
-    if not any(isinstance(p, str) and p.strip() for p in paths):
-        if any(not isinstance(p, str) for p in paths):
+    # be refused over the datasets folder's state.
+    if not any(isinstance(p, str) and p.strip() for p in folders):
+        if any(not isinstance(p, str) for p in folders):
             raise ValidationError("invalid folder path")
         return ()
-    data = rs_data_dir()
+    data = paths.datasets_root()
     problem = _data_folder_problem(data)
     if problem:
         raise ValidationError(problem)
@@ -4147,34 +4136,36 @@ def resolve_data_mount_paths(paths: Sequence[str]) -> tuple[str, ...]:
         raise ValidationError("RS's settings could not be read")
     try:
         data_real = data.resolve()
-        projects = Path(cfg.projects_dir).expanduser().resolve()
+        projects = cfg.projects_dir.resolve()
     except (OSError, RuntimeError, ValueError):
-        raise ValidationError("RS's data folder could not be resolved")
-    # A data-folder path that is not valid UTF-8 would fail every later step
+        raise ValidationError("RS's datasets folder could not be resolved")
+    # A datasets-folder path that is not valid UTF-8 would fail every later step
     # that prints, logs or records it (after a folder was already made), so it
     # is refused here, once.
     try:
         str(data_real).encode()
     except UnicodeEncodeError:
         raise ValidationError(
-            "RS's folder path is not valid UTF-8, so folders cannot be "
+            "the datasets folder's path is not valid UTF-8, so folders cannot be "
             "mounted from the browser")
     # The file system's own limits (a level's name, the whole path), read from
-    # the existing RS folder: a path over them is refused here rather than
+    # the datasets folder or the nearest folder above it that exists: a path
+    # over them is refused here rather than
     # failing half-made in create's mkdir with a host path in its text.
     try:
-        name_max = os.pathconf(SCRIPT_DIR, "PC_NAME_MAX")
-        path_max = os.pathconf(SCRIPT_DIR, "PC_PATH_MAX")
+        there = next(p for p in (data_real, *data_real.parents) if p.exists())
+        name_max = os.pathconf(there, "PC_NAME_MAX")
+        path_max = os.pathconf(there, "PC_PATH_MAX")
     except (OSError, ValueError):
         name_max = path_max = None
     if (projects == data_real or projects in data_real.parents
             or data_real in projects.parents):
         raise ValidationError(
-            "RS's data folder and the projects folder overlap, so folders "
+            "RS's datasets folder and the projects folder overlap, so folders "
             "cannot be mounted from the browser")
     out: list[str] = []
     lasts: dict[str, str] = {}
-    for raw in paths:
+    for raw in folders:
         shown = raw[:64] if isinstance(raw, str) else type(raw).__name__
         if not isinstance(raw, str):
             raise ValidationError(f"invalid folder path {shown!r}")
@@ -4183,7 +4174,7 @@ def resolve_data_mount_paths(paths: Sequence[str]) -> tuple[str, ...]:
             continue
         if n.startswith(("/", "~")):
             raise ValidationError(
-                f"folder path {shown!r} must be relative to RS's data folder "
+                f"folder path {shown!r} must be relative to RS's datasets folder "
                 f"(for example my-dataset or surveys/2024)")
         rel = n.rstrip("/")
         parts = rel.split("/")
@@ -4206,7 +4197,7 @@ def resolve_data_mount_paths(paths: Sequence[str]) -> tuple[str, ...]:
             raise ValidationError(f"folder path {shown!r} could not be resolved")
         if data_real not in target.parents:
             raise ValidationError(
-                f"folder path {shown!r} is not inside RS's data folder")
+                f"folder path {shown!r} is not inside RS's datasets folder")
         s = str(target)
         if s in out:
             continue
@@ -4220,11 +4211,11 @@ def resolve_data_mount_paths(paths: Sequence[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _prepare_mounts(paths: Sequence[str]) -> tuple[dict[str, Path], list[str]]:
+def _prepare_mounts(folders: Sequence[str]) -> tuple[dict[str, Path], list[str]]:
     """Turn the requested host folders into (basename → host source, docker -v
     args), each landing read-only at /workspace/mnt/<basename>/, creating a
     missing directory (so a producer can start writing into it later). Shared
-    by both front-ends — the CLI's --mount and the webui's data-folder-gated
+    by both front-ends — the CLI's --mount and the webui's datasets-folder-gated
     `mount` field — so every refusal text here reaches the browser
     verbatim: flag-neutral, no host-filesystem remedy. Refusals are die()
     (a `failed` envelope through the broker; the CLI's normal exit), and a
@@ -4235,15 +4226,15 @@ def _prepare_mounts(paths: Sequence[str]) -> tuple[dict[str, Path], list[str]]:
     happens for a path the caller was allowed to name."""
     extra_mounts: list[str] = []
     basenames: dict[str, Path] = {}
-    for raw in paths:
+    for raw in folders:
         raw = raw.strip()
         if not raw:
             continue
         p = Path(raw).expanduser().resolve()
-        # A path inside RS's data folder (the browser's) is named relative to
+        # A path inside RS's datasets folder (the browser's) is named relative to
         # it, so no host path reaches the browser through these texts.
         try:
-            shown = f"{p.relative_to(rs_data_dir().resolve())} (in RS's data folder)"
+            shown = f"{p.relative_to(paths.datasets_root().resolve())} (in RS's datasets folder)"
         except (ValueError, OSError, RuntimeError):
             shown = str(p)
         try:
@@ -4271,7 +4262,7 @@ def _prepare_mounts(paths: Sequence[str]) -> tuple[dict[str, Path], list[str]]:
 # container is re-created (an Update, a docker editor toggle). Beside the
 # workspace, never inside it: the project's agent can write its workspace, and
 # a record it could edit would let it add folders to itself. The record holds
-# paths relative to RS's data folder and is re-checked by the same gate when
+# paths relative to RS's datasets folder and is re-checked by the same gate when
 # it is applied. No record = the old container's folders are kept, as before.
 FOLDERS_RECORD_NAME = "folders.json"
 _MNT_DST_PREFIX = "/workspace/mnt/"
@@ -4320,11 +4311,11 @@ def _bind_spec(spec: str) -> "tuple[str, str, bool]":
 
 def _split_folder_binds(extra_mounts: Sequence[str], data_real: Path) -> "tuple[list[str], dict[str, str], list[str]]":
     """Split a container's recovered binds (``_read_supervisor_metadata``'s
-    flat ``-v`` list) into (binds kept as they are, the data-folder folders
+    flat ``-v`` list) into (binds kept as they are, the datasets-folder folders
     {/workspace/mnt name: source}, the other /workspace/mnt names). A
-    data-folder folder lands at exactly /workspace/mnt/<one name> from a
-    source strictly inside RS's data folder; every other bind — agent and
-    editor caches, folders from outside the data folder — is kept untouched."""
+    datasets-folder folder lands at exactly /workspace/mnt/<one name> from a
+    source strictly inside RS's datasets folder; every other bind — agent and
+    editor caches, folders from outside the datasets folder — is kept untouched."""
     keep: list[str] = []
     data: dict[str, str] = {}
     fixed: list[str] = []
@@ -4355,7 +4346,7 @@ def _split_folder_binds(extra_mounts: Sequence[str], data_real: Path) -> "tuple[
 class _FolderPlan:
     record: "tuple[str, ...] | None"   # what was saved (None: nothing)
     sources: "tuple[str, ...] | None"  # the saved set, checked (None: no record / refused)
-    mounted: dict                      # {name: source} mounted from the data folder now
+    mounted: dict                      # {name: source} mounted from the datasets folder now
     fixed: list                        # other /workspace/mnt names
     keep: list                         # binds kept as they are
     problem: str                       # why the saved set cannot apply, or ""
@@ -4382,7 +4373,7 @@ def _folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
                  folders: "Sequence[str] | None" = None) -> _FolderPlan:
     """What the next re-creation does with the project's folders: `folders`
     (an Update that carries them), else the recorded ones. No record ⇒
-    nothing is read beyond the record's absence (no settings, no data folder),
+    nothing is read beyond the record's absence (no settings, no datasets folder),
     so a project never saved in ⚙ behaves exactly as before. A record is
     re-checked by the browser gate and the fixed-name check; a refusal is
     returned as ``problem`` (the saved set is then not applied)."""
@@ -4394,10 +4385,10 @@ def _folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
     if record is None:
         return _FolderPlan(None, None, {}, [], list(extra_mounts), "")
     try:
-        data_real = rs_data_dir().resolve()
+        data_real = paths.datasets_root().resolve()
     except (OSError, RuntimeError, ValueError):
         return _FolderPlan(record, None, {}, [], list(extra_mounts),
-                           "RS's data folder could not be resolved")
+                           "RS's datasets folder could not be resolved")
     keep, mounted, fixed = _split_folder_binds(extra_mounts, data_real)
     try:
         sources = resolve_data_mount_paths(record)
@@ -4949,7 +4940,7 @@ class DevReviewsRequest:
     ARGUMENT-LESS: with no operator-supplied repo there is no name to
     interpolate into a filesystem path, and the surface lists everything
     anyway. (Add a filter here only with the DevRepoStatusRequest name
-    validation, never a raw string into REVIEWS_DIR.)"""
+    validation, never a raw string into paths.gitea_reviews_dir.)"""
 
     @classmethod
     def from_kwargs(cls, **_kw: Any) -> "DevReviewsRequest":
@@ -5537,7 +5528,7 @@ class DevProjectProvisionRequest:
     # key); an explicit list is validated by the CreateRequest delegation below
     # (known agents, pulled dists, and the dev floor: at least one agent).
     agents: tuple[str, ...] | None = None
-    # Read-only project folders: relayed RELATIVE to RS's data folder and
+    # Read-only project folders: relayed RELATIVE to RS's datasets folder and
     # resolved here, so the broker's pre-spawn check and the child's re-run
     # both pass the same gate; holds the absolute host paths afterwards.
     mount: tuple[str, ...] = ()
@@ -5856,12 +5847,12 @@ class BoxSettingsResult:
 @dataclass
 class ProjectFoldersResult:
     """The ⚙ Sharing box's view of a project's folders. Paths are relative to
-    RS's data folder and names are /workspace/mnt/<name> names: no host path,
-    except ``data_dir`` — the data folder's own location, shown so the operator
+    RS's datasets folder and names are /workspace/mnt/<name> names: no host path,
+    except ``data_dir`` — the datasets folder's own location, shown so the operator
     knows where to put datasets (the create dialog shows it too)."""
     project: str
     folders: list          # the saved set, or the mounted one when none was saved
-    mounted: list          # data-folder folders the container has right now
+    mounted: list          # datasets-folder folders the container has right now
     fixed: list            # other /workspace/mnt names, set at creation
     pending: bool          # the saved set applies at the next Update
     problem: str           # why the saved set cannot be applied now, or ""
@@ -6475,7 +6466,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         docker_args = docker_args[:-1] + agent_args + [docker_args[-1]]
     # Editor dist for the docker box (STAGE_EDITOR_DIST slice 2): a single runc box
     # has no inner dockerd to stage into, so it RO-mounts the HOST editor cache
-    # directly (source = EDITOR_DIST_DIR, NOT the supervisor-side EDITOR_DIST_MOUNT).
+    # directly (source = paths.editor_dist_dir, NOT the supervisor-side EDITOR_DIST_MOUNT).
     # Flag-gated like the agent mount above — a default-off sandbox mounts nothing
     # (lean); --enable code-server + a pulled dist wires it, and the entrypoint
     # dist block cp's it into the box's own ~/.local at first boot.
@@ -6486,7 +6477,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # _deploy_node at create/recreate), never while running.
     if is_docker and service_flags.get("code-server") and editor_dist_present():
         docker_args = (docker_args[:-1]
-                       + ["-v", f"{EDITOR_DIST_DIR}:{EDITOR_DIST_MOUNT}:ro"]
+                       + ["-v", f"{paths.editor_dist_dir()}:{EDITOR_DIST_MOUNT}:ro"]
                        + [docker_args[-1]])
     # Node seed for the docker box (STAGE_NODE_SEED): same host-cache RO mount as the
     # editor. The mount is a copy-source; _deploy_node (D2 below) cp's it into the
@@ -6497,7 +6488,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # _without_mount + re-derive shape.
     if is_docker and service_flags.get("node") and node_dist_present():
         docker_args = (docker_args[:-1]
-                       + ["-v", f"{NODE_DIST_DIR}:{NODE_DIST_MOUNT}:ro"]
+                       + ["-v", f"{paths.node_dist_dir()}:{NODE_DIST_MOUNT}:ro"]
                        + [docker_args[-1]])
     # App downloads for a web-app project whose setup names them: the host
     # download RO-mounted at app_dist_mount, the copy-source of the setup (it
@@ -7097,7 +7088,7 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
     # Preset-field env store for this project's boxes — host-only, never
     # mounted; the boxes died with the project, so their keys go too (each
     # key file by name, never a recursive delete; anything else is reported).
-    for w in _remove_box_env_store(BOX_ENV_DIR, project):
+    for w in _remove_box_env_store(project):
         print(f"warning: {w}", file=sys.stderr)
         progress.step("warning", w)
 
@@ -7184,25 +7175,27 @@ def _project_folder_refusal(project_root: Path, reason: str) -> str:
             f"removed, so destroy left it in place")
 
 
-def _remove_box_env_store(env_root: Path, project: str) -> list[str]:
-    """Remove the project's preset-field key store <env_root>/<project> WITHOUT
-    a recursive delete: only RS writes there, one `<box>.env` file per box, so
+def _remove_box_env_store(project: str) -> list[str]:
+    """Remove the project's preset-field key store (paths.box_env_dir), and the
+    project's key folder it is in once that is empty, WITHOUT a recursive
+    delete: only RS writes there, one `<box>.env` file per box, so
     each such file (or link: the link itself, never its target) is unlinked by
     name and the folder is rmdir'd. Anything else found there — a `.env` that
     is a folder, any other entry, or a store that is itself a link or a file —
     is left untouched and reported. Never raises (destroy's last step must not
     fail the op); returns the warning lines."""
-    store = env_root / project
-    try:
-        st = os.lstat(store)
-    except FileNotFoundError:
-        return []
-    except OSError:
-        return [f"the box key store {store} could not be read, so it was left "
-                f"in place"]
-    if not stat.S_ISDIR(st.st_mode):
-        return [f"the box key store {store} is not a plain folder (a link or "
-                f"a file), so it was left in place untouched"]
+    store = paths.box_env_dir(project)
+    for folder in (store.parent, store):
+        try:
+            st = os.lstat(folder)
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return [f"the box key store {folder} could not be read, so it was left "
+                    f"in place"]
+        if not stat.S_ISDIR(st.st_mode):
+            return [f"the box key store {folder} is not a plain folder (a link or "
+                    f"a file), so it was left in place untouched"]
     try:
         names = sorted(os.listdir(store))
     except OSError:
@@ -7232,6 +7225,8 @@ def _remove_box_env_store(env_root: Path, project: str) -> list[str]:
         os.rmdir(store)
     except OSError:
         return [f"the box key store {store} could not be removed"]
+    with contextlib.suppress(OSError):          # it holds something else
+        store.parent.rmdir()
     return []
 
 
@@ -7407,7 +7402,7 @@ def list_projects(cfg: "Config" | None = None) -> list[ProjectSummary]:  # type:
             have.add(name)
             out.append(ProjectSummary(project=name, state="exited", ssh=None))
     orphans: set[str] = set()
-    root = Path(cfg.projects_dir).expanduser().resolve()
+    root = cfg.projects_dir.resolve()
     if root.is_dir():
         for child in root.iterdir():
             if valid_project_name(child.name) and _has_workspace_dir(child):
@@ -8168,7 +8163,6 @@ ROUTER_NETWORK = "rs-sandbox"
 REGISTRY_CONTAINER = "rs-registry"
 REGISTRY_INNER_PORT = "5000"
 DEFAULT_REGISTRY_VERSION = "2.8.3"
-REGISTRY_CACHE_DIR = Path.home() / ".research-sandbox" / "registry"
 # Two registry instances over the one storage directory (B155): `rs-registry`
 # is READ-ONLY — the instance every project's inner daemon pulls from, on
 # rs-sandbox and every project network, publishing nothing — and
@@ -8350,11 +8344,10 @@ AGENT_LABEL = "research.agents"  # comma-joined agent-dist set a docker box depl
 # Dockerfile ARG defaults. `_build_images` threads them as `docker build
 # --build-arg`; see versions.env for the workflow + per-pin caveats.
 VERSIONS_FILE = SCRIPT_DIR / "versions.env"
-# Untracked per-instance override (gitignored). load_versions() overlays it on
-# top of the tracked base (override wins per-key), so a local pin bump (`research
+# Its per-instance override is paths.versions_local_file. load_versions() overlays
+# it on top of the tracked base (override wins per-key), so a local pin bump (`research
 # agent/editor refresh`) lands ONLY here and never mutates committed source —
 # versions.env stays in lockstep with the repo.
-VERSIONS_LOCAL_FILE = SCRIPT_DIR / "versions.local.env"
 
 # Open VSX metadata API for the claude-code editor extension (platform-pinned
 # linux-x64 — the extension is platform-specific and our containers are x86_64
@@ -8649,9 +8642,6 @@ def validated_sandbox_dns(raw: str) -> list[str]:
 
 class Config:
     def __init__(self) -> None:
-        self.projects_dir: str = (
-            os.environ.get("PROJECTS_DIR") or str(SCRIPT_DIR / "container_volumes")
-        )
         self.sandbox_dns: list[str] = validated_sandbox_dns(
             os.environ.get("SANDBOX_DNS", DEFAULT_SANDBOX_DNS))
         self.default_profile: str = os.environ.get("DEFAULT_PROFILE", "python")
@@ -8686,6 +8676,10 @@ class Config:
         self.default_dind: str = os.environ.get("DEFAULT_DIND", "auto")
         self.default_egress: str = os.environ.get(DEFAULT_EGRESS_KEY, "open")
 
+    @property
+    def projects_dir(self) -> Path:
+        return paths.projects_dir()
+
 
 def load_config() -> Config:
     env = SCRIPT_DIR / ".env"
@@ -8702,13 +8696,11 @@ def load_config() -> Config:
 
 # ---------------------------------------------------------------------------
 # Host settings — operator choices edited in Host → Defaults (the task
-# limit, the hold on new releases, the Allowlist) (and `research settings`). They live in the
-# operator's home, outside every project, so nothing inside a project can
-# change them.
+# limit, the hold on new releases, the Allowlist) (and `research settings`). They
+# live in paths.host_settings_file, outside every project, so nothing inside a
+# project can change them.
 # ---------------------------------------------------------------------------
 
-# Read at call time through the module attribute, so tests can repoint it.
-HOST_SETTINGS_PATH = Path.home() / ".research-sandbox" / "settings.json"
 # The task cap (threads and processes together) of every project container
 # unless the operator saves another. Measured for B175: a dev project running a
 # nested review demo plus four private harness runners holds about 8,000 tasks
@@ -8787,7 +8779,7 @@ def _read_host_settings() -> tuple[dict, str | None, dict[str, str]]:
     until its own setting is saved or reset). Problem texts carry no host path
     (they reach the browser verbatim)."""
     try:
-        raw = HOST_SETTINGS_PATH.read_bytes()
+        raw = paths.host_settings_file().read_bytes()
     except FileNotFoundError:
         return {}, None, {}
     except OSError as e:
@@ -8962,7 +8954,7 @@ def host_settings_set(req: HostSettingsSetRequest) -> dict:
         data["release_min_age_days"] = req.release_min_age_days
     else:
         data["pids_limit"] = req.pids_limit
-    target = HOST_SETTINGS_PATH
+    target = paths.host_settings_file()
     tmp = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -9101,7 +9093,7 @@ def _refuse_unwritable_projects_dir(project: str, workspace_path: "Path") -> Non
     except (FileNotFoundError, NotADirectoryError):
         pass
     except OSError:
-        raise ValidationError(_UNWRITABLE_PROJECTS_DIR.format(project=project))
+        raise ValidationError(_UNWRITABLE_PROJECTS.format(project=project))
     p = workspace_path.parent
     while True:
         try:
@@ -9110,27 +9102,27 @@ def _refuse_unwritable_projects_dir(project: str, workspace_path: "Path") -> Non
         except (FileNotFoundError, NotADirectoryError):
             if p == p.parent:
                 raise ValidationError(
-                    _UNWRITABLE_PROJECTS_DIR.format(project=project))
+                    _UNWRITABLE_PROJECTS.format(project=project))
             p = p.parent
         except OSError:
             raise ValidationError(
-                _UNWRITABLE_PROJECTS_DIR.format(project=project))
+                _UNWRITABLE_PROJECTS.format(project=project))
     try:
         is_dir = stat.S_ISDIR(os.stat(p).st_mode)
     except OSError:
         is_dir = False  # a link that leads nowhere
     if not is_dir:
-        raise ValidationError(_NOT_A_FOLDER_PROJECTS_DIR.format(project=project))
+        raise ValidationError(_NOT_A_FOLDER_PROJECTS.format(project=project))
     if not os.access(p, os.W_OK | os.X_OK):
-        raise ValidationError(_UNWRITABLE_PROJECTS_DIR.format(project=project))
+        raise ValidationError(_UNWRITABLE_PROJECTS.format(project=project))
 
 
-_NOT_A_FOLDER_PROJECTS_DIR = (
+_NOT_A_FOLDER_PROJECTS = (
     "cannot create project {project!r}: something on the path to the "
     "project's folder (the projects folder, the project's folder in it, or a "
     "folder above them) exists but is not a folder; RS needs folders there "
     "that the user RS runs as can write in")
-_UNWRITABLE_PROJECTS_DIR = (
+_UNWRITABLE_PROJECTS = (
     "cannot create project {project!r}: the user RS runs as cannot write in "
     "the projects folder or in the project's folder in it (or, when the "
     "projects folder does not exist yet, in the folder it would be created "
@@ -9243,7 +9235,7 @@ def _recorded_marker_ports(cfg: "Config", *, exclude: str = "") -> dict[str, int
     overwrite that marker, so a stale record left by an earlier failed
     create of the same name must not count as another owner."""
     out: dict[str, int] = {}
-    root = Path(cfg.projects_dir).expanduser().resolve()
+    root = cfg.projects_dir.resolve()
     if not root.is_dir():
         return out
     for pdir in sorted(p for p in root.iterdir() if p.is_dir()):
@@ -9390,8 +9382,16 @@ def _compose_env_without_webui() -> dict[str, str]:
     viewer. Compose validates the whole file even when only one service is
     asked for, so a malformed WEBUI_* line in .env would stop them too. They
     use none of them: each is passed empty, which overrides .env and makes
-    compose take the default the file itself has (`${WEBUI_BIND:-127.0.0.1}`)."""
-    return {**os.environ, **{k: "" for k in _WEBUI_COMPOSE_KEYS}}
+    compose take the default the file itself has (`${WEBUI_BIND:-127.0.0.1}`).
+    The webui's two folders have no default there, so they are passed as they
+    are."""
+    return {**os.environ, **{k: "" for k in _WEBUI_COMPOSE_KEYS}, **_webui_folder_env()}
+
+
+def _webui_folder_env() -> dict[str, str]:
+    """The two host folders the webui mounts, as docker-compose.yml takes them."""
+    return {"RS_PROJECTS_DIR": str(paths.projects_dir()),
+            "RS_BROKER_DIR": str(paths.run_dir())}
 
 
 def warn_unusable_webui_settings() -> None:
@@ -9494,7 +9494,7 @@ def _container_present(name: str) -> bool:
     return run_quiet(["docker", "container", "inspect", name])
 
 
-def _resume_webui(broker_run_dir: Path) -> bool:
+def _resume_webui() -> bool:
     """Bring the browser UI back if `research stop` took it down. EXISTENCE is
     the operator's signal: `research webui stop` REMOVES the container, so "I do
     not want the UI" survives a start while "I stopped the whole system" does
@@ -9512,15 +9512,13 @@ def _resume_webui(broker_run_dir: Path) -> bool:
     same holds for a webui whose container publishes on every address, or
     whose published address cannot be read (B162; fail closed). A stopped
     webui created with another address, port, origin or pass-through range or
-    projects folder than the settings (.env, or the environment) say now is
+    other host folders than the settings (.env, or the environment) say now is
     not resumed either, with a warning naming what differs; nor is one when a
-    setting holds a value `research webui start` would refuse, or a
-    PROJECTS_DIR compose cannot use (warned, never a die: `research start`
-    carries on).
+    setting holds a value `research webui start` would refuse (warned, never a
+    die: `research start` carries on).
     A webui that passed those checks but forwards packets (created before
     forwarding was turned off in it, B142) is re-created through the in-place
-    path instead of resumed, running or stopped (`broker_run_dir` is the
-    compose environment's; the caller passes it, rscore cannot import broker).
+    path instead of resumed, running or stopped.
     Returns False in those cases and when a start failed, True otherwise."""
     # Container-scoped: bare `docker inspect` would match the rs-webui IMAGE and
     # turn a deliberate `research webui stop` into a "could not start" warning on
@@ -9539,8 +9537,7 @@ def _resume_webui(broker_run_dir: Path) -> bool:
             state = webui_bind_state()
             if state == "ok":
                 if _forwards_packets(WEBUI_CONTAINER):
-                    return _recreate_webui_without_forwarding(broker_run_dir,
-                                                              running=True)
+                    return _recreate_webui_without_forwarding(running=True)
                 return True
             # "absent" right after the container was seen is a failed read:
             # fail closed, like an unreadable bind
@@ -9586,7 +9583,7 @@ def _resume_webui(broker_run_dir: Path) -> bool:
               f"start`, which recreates it", file=sys.stderr)
         return False
     if _forwards_packets(WEBUI_CONTAINER):
-        return _recreate_webui_without_forwarding(broker_run_dir, running=False)
+        return _recreate_webui_without_forwarding(running=False)
     if not _start_infra_container(WEBUI_CONTAINER):
         print(f"warning: run `research webui start` to rebind {WEBUI_CONTAINER}",
               file=sys.stderr)
@@ -9594,7 +9591,7 @@ def _resume_webui(broker_run_dir: Path) -> bool:
     return True
 
 
-def _recreate_webui_without_forwarding(broker_run_dir: Path, *, running: bool) -> bool:
+def _recreate_webui_without_forwarding(*, running: bool) -> bool:
     """`_resume_webui`'s arm for a webui that forwards packets: re-created in
     place on the current settings, so it comes back with forwarding off. A
     running one is first held to the stopped one's settings check (a running
@@ -9613,7 +9610,7 @@ def _recreate_webui_without_forwarding(broker_run_dir: Path, *, running: bool) -
                   f"`research webui start`, which recreates it", file=sys.stderr)
             return False
     try:
-        _webui_recreate_in_place(broker_run_dir)
+        _webui_recreate_in_place()
     except (SystemExit, Exception) as e:
         if not isinstance(e, SystemExit):
             print(f"error: {e}", file=sys.stderr)
@@ -9628,12 +9625,11 @@ def _recreate_webui_without_forwarding(broker_run_dir: Path, *, running: bool) -
 
 def _webui_resume_changes() -> "tuple[list[str], str]":
     """What the existing webui container was created with that the settings
-    (.env, or the environment for PROJECTS_DIR) no longer say: (names of what
-    differs, "") — empty when nothing does — or ([], problem) when a setting
-    holds a value `research webui start` would refuse, or a PROJECTS_DIR
-    compose cannot use. Every value is read with the reader and the default
-    that command uses (the projects folder as compose resolves it), so an
-    unchanged .env never reads as changed; the address is compared as an
+    (.env, or the environment for the host folders) no longer say: (names of
+    what differs, "") — empty when nothing does — or ([], problem) when a
+    setting holds a value `research webui start` would refuse. Every value is
+    read with the reader and the default that command uses, so an unchanged
+    .env never reads as changed; the address is compared as an
     address (`localhost` is 127.0.0.1, `[::1]` is ::1). Whether the ports
     differ is judged from the container's own port bindings; which of them is
     named from the values compose recorded in its environment, since a port
@@ -9675,17 +9671,8 @@ def _webui_resume_changes() -> "tuple[list[str], str]":
                 ports.append("pass-through port range "
                              "(WEBUI_PASSTHROUGH_PORT_LO/HI)")
         changed += ports or ["published ports"]
-    # compose asked with the values `research webui start` would export to it
-    # (webui_compose_env), so a bind it takes only as a literal is no refusal
-    projects = webui_projects_changed({
-        "WEBUI_BIND": webui_bind_literal(bind), "WEBUI_PORT": port,
-        "WEBUI_ORIGIN_PORT_LO": str(origin[0]), "WEBUI_ORIGIN_PORT_HI": str(origin[1]),
-        "WEBUI_PASSTHROUGH_PORT_LO": str(passthrough[0]),
-        "WEBUI_PASSTHROUGH_PORT_HI": str(passthrough[1])})
-    if projects is None:
-        return [], "Docker Compose cannot read the webui's settings; PROJECTS_DIR, for one, must name a folder"
-    if projects:
-        changed.append("projects folder (PROJECTS_DIR)")
+    if webui_folders_changed():
+        changed.append("projects or broker folder (RS_DATA, RS_CACHE)")
     return changed, ""
 
 
@@ -9826,7 +9813,7 @@ def docker_volume_name_for(project: str) -> str:
 
 
 def project_root_for(project: str, cfg: "Config") -> Path:
-    return Path(cfg.projects_dir).expanduser().resolve() / project
+    return cfg.projects_dir.resolve() / project
 
 
 def workspace_path_for(project: str, cfg: "Config") -> Path:
@@ -10667,16 +10654,14 @@ def resolve_pins(pins: "Sequence[str]") -> "dict[str, list[str]]":
 # What each pinned line of the Allowlist was last resolved to, for the panels
 # that show the list: {"host:port": {"addresses": [...], "at": ISO time}}. A
 # record for display only, outside every project, rewritten at each
-# resolution; nothing is pushed from it. Read at call time through the module
-# attribute, so tests can repoint it.
-ALLOWLIST_PINS_PATH = Path.home() / ".research-sandbox" / "allowlist-pins.json"
+# resolution; nothing is pushed from it (paths.allowlist_pins_file).
 
 
 def _read_pin_record() -> dict:
     """The last resolution of each pinned line; {} when there is none yet or
     the record cannot be read as one (the next resolution rewrites it)."""
     try:
-        data = json.loads(ALLOWLIST_PINS_PATH.read_text(encoding="utf-8"))
+        data = json.loads(paths.allowlist_pins_file().read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return {}
     if not isinstance(data, dict):
@@ -10691,7 +10676,7 @@ def _record_pin_resolution(resolved: "dict[str, list[str]]", progress=None) -> N
     """Write what each pinned line resolved to now (a fresh temp file renamed
     over the old one). A failed write warns: the push stands without it."""
     at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    path = ALLOWLIST_PINS_PATH
+    path = paths.allowlist_pins_file()
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -10936,27 +10921,26 @@ def _allowlist_admits(hosts: "Sequence[str]", name: "str | None") -> bool:
 
 # Per-project allowlist files that an earlier version of RS kept on the host
 # for a few hours, on its development fork only (`<project>.allowlist` and
-# `<project>.layers.json` in this folder). Nothing reads them any more: a
+# `<project>.layers.json` in paths.old_egress_lists_dir). Nothing reads them any more: a
 # project's destroy and its egress switches remove its own two, by name.
-OLD_EGRESS_LIST_DIR = Path.home() / ".research-sandbox" / "egress"
 OLD_EGRESS_LIST_SUFFIXES = (".allowlist", ".layers.json")
 
 
 def remove_old_project_allowlist_files(project: str) -> "list[str]":
-    """Remove `project`'s files of OLD_EGRESS_LIST_DIR, by name, and the
+    """Remove `project`'s files of paths.old_egress_lists_dir, by name, and the
     folder once it is empty. Absent files are no error; one that cannot be
     removed is a warning returned (the operation goes on)."""
     warnings = []
     for suffix in OLD_EGRESS_LIST_SUFFIXES:
         try:
-            (OLD_EGRESS_LIST_DIR / f"{_require_name(project)}{suffix}").unlink()
+            (paths.old_egress_lists_dir() / f"{_require_name(project)}{suffix}").unlink()
         except FileNotFoundError:
             pass
         except OSError as e:
             warnings.append(f"an allowlist file an earlier version kept for project "
                             f"{project!r} could not be removed ({e.strerror or e})")
     try:
-        OLD_EGRESS_LIST_DIR.rmdir()
+        paths.old_egress_lists_dir().rmdir()
     except OSError:
         pass
     return warnings
@@ -11107,8 +11091,8 @@ def _lifecycle_flock_if_free():
     broker, or a lane action that touches other projects)."""
     lock_f = None
     try:
-        LIFECYCLE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-        lock_f = open(LIFECYCLE_LOCK_PATH, "a")
+        paths.lifecycle_lock().parent.mkdir(parents=True, exist_ok=True)
+        lock_f = open(paths.lifecycle_lock(), "a")
         fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         if lock_f is not None:
@@ -11379,7 +11363,7 @@ def load_versions() -> dict[str, str]:
     missing override is a no-op. SOLE read path for pins — every consumer
     (build-arg threading, the status panel, the CLI) sees the merged view."""
     pins = _parse_env_pins(VERSIONS_FILE)
-    pins.update(_parse_env_pins(VERSIONS_LOCAL_FILE))
+    pins.update(_parse_env_pins(paths.versions_local_file()))
     return pins
 
 
@@ -11396,7 +11380,7 @@ def load_versions() -> dict[str, str]:
 # types and typed setups are the operator's shell text, run exactly as
 # written). `label` is the Software card's name, `pkg` the npm package its
 # Refresh checks, `name` the CLI's (`research app refresh <name>`) and the
-# host download's folder (`~/.research-sandbox/<name>-dist`, app_dist_dir),
+# host download's folder (app_dist_dir),
 # `bin` the command the download's build checks (a relative link that prints
 # the version).
 APP_PINS: dict[str, dict[str, str]] = {
@@ -12009,7 +11993,7 @@ def _warn_pins_below_base(what: str, bundled: dict[str, str]) -> list[str]:
     lines: list[str] = []
     try:
         base = _parse_env_pins(VERSIONS_FILE)
-        override = _parse_env_pins(VERSIONS_LOCAL_FILE)
+        override = _parse_env_pins(paths.versions_local_file())
         for key, value in bundled.items():
             if key not in base or not value or not _version_older(value, base[key]):
                 continue
@@ -12037,8 +12021,6 @@ def _warn_pins_below_base(what: str, bundled: dict[str, str]) -> list[str]:
 # rs-minimal-base container (no host ~/.local pollution, no host-tool dependency).
 # ---------------------------------------------------------------------------
 
-AGENT_DIST_DIR = Path.home() / ".research-sandbox" / "agent-dist"
-
 # Where the dist is staged (supervisor: real files) / RO-mounted (every container
 # that deploys an agent) — the single in-container copy-source path. The fleet
 # agent the supervisor + worker homes deploy (no bake; STAGE_AGENT_DIST slice 2).
@@ -12057,10 +12039,8 @@ STAGE_MARKER = ".rs-stage-complete"
 # The box MCP render (one source: baked into the box image for the boot, and
 # streamed into a running box when an agent change gives it pi).
 BOX_RENDER_SCRIPT = Path(__file__).resolve().parent.parent / "agent" / "box-render-mcp.py"
-# The build lane's lock (broker binds its BUILD_LOCK to this one path; rscore
-# cannot import broker). An agent update refuses while an AGENT build holds it:
-# the update reads the cached downloads that build is swapping.
-BUILD_LOCK_PATH = Path.home() / ".research-sandbox" / "build.lock"
+# An agent update refuses while an AGENT build holds the build lane's lock
+# (paths.build_lock): the update reads the cached downloads that build is swapping.
 _AGENT_BUILD_VERBS = frozenset({"agent_pull", "agent_refresh"})
 # The build lane child's argv marker (broker `__run-build`): a live pid must
 # also carry it, so a reused pid can never block an agent update forever.
@@ -12567,7 +12547,6 @@ del _f   # a module global would ride `from rscore import *`
 # flips it to the dist.
 # ---------------------------------------------------------------------------
 
-EDITOR_DIST_DIR = Path.home() / ".research-sandbox" / "editor-dist"
 # Staged (supervisor: real files) / RO-mounted (interactive inner containers).
 EDITOR_DIST_MOUNT = "/opt/editor-dist"
 EDITOR_DIST_MOUNT_ARGS = ["-v", f"{EDITOR_DIST_MOUNT}:{EDITOR_DIST_MOUNT}:ro"]
@@ -12584,7 +12563,6 @@ _CODE_SERVER_VERSION_KEY = "CODE_SERVER_VERSION"
 # CPython-ABI-coupled — the dist records the build ABI (sidecar + an in-tree
 # PYTHON_ABI file) and reader-deploy.sh fails loud on a mismatch (see that
 # script).
-READER_DIST_DIR = Path.home() / ".research-sandbox" / "reader-dist"
 READER_DIST_MOUNT = "/opt/reader-dist"
 _READER_BIN = "jupyter-nbconvert"   # console script present iff nbconvert installed
 _NBCONVERT_VERSION_KEY = "NBCONVERT_VERSION"
@@ -12607,7 +12585,6 @@ _CONDA_PY = "/opt/conda/bin/python"
 # it has NO CPython-ABI coupling — the FIRST dist with zero home-coupling.
 # _node_build_dist ASSERTS that relocatability at build time (dies if it fails).
 # Tarball is .tar.gz (rs-minimal-base has no xz-utils, so .tar.xz can't extract).
-NODE_DIST_DIR = Path.home() / ".research-sandbox" / "node-dist"
 NODE_DIST_MOUNT = "/opt/node-dist"
 _NODE_BIN = "node"
 _NODE_VERSION_KEY = "NODE_VERSION"
@@ -12676,11 +12653,11 @@ _UPSTREAM_SPLIT_SENTINEL = "---rs-upstream-split---"
 
 
 def agent_dist_path(agent: str) -> Path:
-    return AGENT_DIST_DIR / agent
+    return paths.agent_dist_dir() / agent
 
 
 def _agent_sidecar(agent: str) -> Path:
-    return AGENT_DIST_DIR / f"{agent}.json"
+    return paths.agent_dist_dir() / f"{agent}.json"
 
 
 def agent_build_running() -> bool:
@@ -12689,7 +12666,7 @@ def agent_build_running() -> bool:
     AND its pid is alive AND that pid is the build lane's child. Tolerant: no
     lock, an unreadable lock or a foreign pid reads as not running."""
     try:
-        holder = json.loads(BUILD_LOCK_PATH.read_text())
+        holder = json.loads(paths.build_lock().read_text())
     except (OSError, ValueError):
         return False
     if not isinstance(holder, dict) or holder.get("verb") not in _AGENT_BUILD_VERBS:
@@ -12819,8 +12796,8 @@ def _agent_build_dist(agent: str, version: str) -> None:
         ext_dl = (f" && mkdir -p ~/.local/{AGENT_EXT_SUBDIR}"
                   f" && curl -fsSL --compressed -o "
                   f"~/.local/{AGENT_EXT_SUBDIR}/{ext['file']} {shlex.quote(ext_url)}")
-    AGENT_DIST_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(dir=str(AGENT_DIST_DIR)))   # same fs ⇒ cheap rename
+    paths.agent_dist_dir().mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(dir=str(paths.agent_dist_dir())))   # same fs ⇒ cheap rename
     try:
         bin_ = spec["bin"]
         # pipefail + an in-container `test -x` so a failed `curl | bash` surfaces
@@ -14738,12 +14715,12 @@ def _set_version_pin(key: str, value: str) -> None:
     """Write KEY=value to the untracked versions.local.env override — the
     SANCTIONED `agent refresh` / `editor refresh` write. It NEVER touches the
     tracked versions.env base (which stays in lockstep with the repo); a local
-    bump lands only in the gitignored override, which load_versions overlays on
+    bump lands only in the override, which load_versions overlays on
     top. Rewrites the key in place if the override already carries it, else
     appends; a missing override file starts empty. Key-match stays aligned with
     _parse_env_pins for well-formed lines."""
-    lines = (VERSIONS_LOCAL_FILE.read_text().splitlines()
-             if VERSIONS_LOCAL_FILE.exists() else [])
+    path = paths.versions_local_file()
+    lines = path.read_text().splitlines() if path.exists() else []
     out, found = [], False
     for ln in lines:
         s = ln.strip()
@@ -14754,7 +14731,8 @@ def _set_version_pin(key: str, value: str) -> None:
             out.append(ln)
     if not found:
         out.append(f"{key}={value}")
-    VERSIONS_LOCAL_FILE.write_text("\n".join(out) + "\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(out) + "\n")
 
 
 # Pins the webui's "Use repo version" button (the `pin_reset` verb) never resets,
@@ -14842,9 +14820,9 @@ def _remove_version_pin(key: str) -> bool:
     str(e)): the text reaches the browser verbatim."""
     tmp = None
     try:
-        if not VERSIONS_LOCAL_FILE.exists():
+        if not paths.versions_local_file().exists():
             return False
-        target = VERSIONS_LOCAL_FILE.resolve()
+        target = paths.versions_local_file().resolve()
         tmp = target.with_name("." + target.name + ".tmp")
         lines = target.read_text(encoding="utf-8").splitlines()
         out = [ln for ln in lines
@@ -15078,7 +15056,7 @@ def app_refresh(key: str, progress=None) -> dict:
 
 # ---- app downloads -----------------------------------------------------------
 # An app pin's package, installed ONCE on the host at the pin into
-# ~/.research-sandbox/<name>-dist/ (`name` from APP_PINS) with the sidecar
+# app_dist_dir (`name` from APP_PINS) with the sidecar
 # <name>-dist.json beside it. Fixed tree: .local/bin/ (the package's command
 # links), .local/lib/node_modules/… (the installed package) and VERSION (the
 # version + "\n", written LAST, so a build that stopped part-way reads as no
@@ -15095,7 +15073,7 @@ _APP_DIST_BUILD_PREFIX = "/tmp/rs-app-dist"
 
 def app_dist_dir(key: str) -> Path:
     """The host download folder of app pin `key` (KeyError for an unknown key)."""
-    return Path.home() / ".research-sandbox" / f"{APP_PINS[key]['name']}-dist"
+    return paths.app_dist_dir(APP_PINS[key]["name"])
 
 
 def app_dist_mount(key: str) -> str:
@@ -15189,7 +15167,7 @@ def _app_build_dist(key: str, version: str) -> None:
     built, last_err = False, ""
     for _ in range(_AGENT_BUILD_ATTEMPTS):
         r = run(["docker", "run", "--rm",
-                 "-v", f"{NODE_DIST_DIR}:{NODE_DIST_MOUNT}:ro",
+                 "-v", f"{paths.node_dist_dir()}:{NODE_DIST_MOUNT}:ro",
                  "-v", f"{dist}:/out",
                  MINIMAL_BASE_IMAGE, "sh", "-lc", script], capture_output=True)
         if r.returncode == 0:
@@ -15362,13 +15340,13 @@ def agent_list() -> list[dict]:
 # ---- editor dist (code-server) — the service twin of the agent dist --------
 
 def _editor_sidecar() -> Path:
-    return EDITOR_DIST_DIR.parent / "editor-dist.json"
+    return paths.editor_dist_dir().parent / "editor-dist.json"
 
 
 def editor_dist_present() -> bool:
     """True iff a usable editor dist is cached. lexists, not exists: the launcher
     is a relativized symlink that dangles on the host but resolves in a box."""
-    return os.path.lexists(EDITOR_DIST_DIR / ".local" / "bin" / _CODE_SERVER_BIN)
+    return os.path.lexists(paths.editor_dist_dir() / ".local" / "bin" / _CODE_SERVER_BIN)
 
 
 def _editor_build_dist(cs_version: str) -> None:
@@ -15413,8 +15391,8 @@ def _editor_build_dist(cs_version: str) -> None:
     for p in (stub_src, deploy_src, settings_src, machine_settings_src):
         if not p.is_file():
             die(f"editor dist build: missing repo file {p}")
-    EDITOR_DIST_DIR.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = Path(tempfile.mkdtemp(dir=str(EDITOR_DIST_DIR.parent)))
+    paths.editor_dist_dir().parent.mkdir(parents=True, exist_ok=True)
+    tmp: Path | None = Path(tempfile.mkdtemp(dir=str(paths.editor_dist_dir().parent)))
     try:
         # Strip the Tier-2 extensions in the standalone install's extensions dir
         # (|| true so a missing extension can't abort under set -e).
@@ -15472,9 +15450,9 @@ def _editor_build_dist(cs_version: str) -> None:
             os.replace(ext_dir / fn, exts_out / fn)
         ext_dir.rmdir()
         _relativize_launcher(captured_local / "bin" / _CODE_SERVER_BIN)
-        if EDITOR_DIST_DIR.exists():
-            shutil.rmtree(EDITOR_DIST_DIR)
-        os.replace(tmp, EDITOR_DIST_DIR)   # same fs (mkdtemp under the parent)
+        if paths.editor_dist_dir().exists():
+            shutil.rmtree(paths.editor_dist_dir())
+        os.replace(tmp, paths.editor_dist_dir())   # same fs (mkdtemp under the parent)
         tmp = None                         # moved into place; skip the finally rmtree
     finally:
         if tmp is not None:
@@ -15497,7 +15475,7 @@ def editor_pull(cs_version: str | None = None, progress=None) -> dict:
         die(f"no pinned {_CODE_SERVER_VERSION_KEY} in versions.env")
     progress.step("build-dist", f"building code-server {cs} dist")
     _editor_build_dist(cs)
-    return {"code_server_version": cs, "path": str(EDITOR_DIST_DIR)}
+    return {"code_server_version": cs, "path": str(paths.editor_dist_dir())}
 
 
 def editor_show() -> dict:
@@ -15661,7 +15639,7 @@ def _stage_editor_dist(supervisor: str, *, deploy_local: bool = False) -> None:
     its box RO-mounts, never the supervisor's own editor."""
     if not editor_dist_present():
         die("no cached editor dist to stage — pull it under Host → Software first")
-    _stage_dist_tree(supervisor, EDITOR_DIST_DIR, EDITOR_DIST_MOUNT, "editor")
+    _stage_dist_tree(supervisor, paths.editor_dist_dir(), EDITOR_DIST_MOUNT, "editor")
     if deploy_local:
         _deploy_supervisor_editor(supervisor)
 
@@ -15740,14 +15718,14 @@ def _stage_dist_tree(supervisor: str, src: Path, mount: str, label: str) -> None
 # can fail loud on a base-image Python bump instead of a silent import crash.
 
 def _reader_sidecar() -> Path:
-    return READER_DIST_DIR.parent / "reader-dist.json"
+    return paths.reader_dist_dir().parent / "reader-dist.json"
 
 
 def reader_dist_present() -> bool:
     """True iff a usable reader dist is cached. lexists mirrors the editor/agent
     dists — a pip console script may be a symlink; an inode compare is meaningless
     host-side."""
-    return os.path.lexists(READER_DIST_DIR / ".local" / "bin" / _READER_BIN)
+    return os.path.lexists(paths.reader_dist_dir() / ".local" / "bin" / _READER_BIN)
 
 
 def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
@@ -15777,8 +15755,8 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
     # pip then takes only distributions uploaded at least N days ago.
     hold_days = _release_min_age_or_die()
     pip_hold = f" --uploaded-prior-to P{hold_days}D" if hold_days else ""
-    READER_DIST_DIR.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = Path(tempfile.mkdtemp(dir=str(READER_DIST_DIR.parent)))
+    paths.reader_dist_dir().parent.mkdir(parents=True, exist_ok=True)
+    tmp: Path | None = Path(tempfile.mkdtemp(dir=str(paths.reader_dist_dir().parent)))
     py_abi = ""
     try:
         # set -e + pipefail (mirror _editor_build_dist) so a pip failure aborts with a
@@ -15828,9 +15806,9 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
             dst = tmp / "tools" / src.name
             shutil.copy2(src, dst)
             os.chmod(dst, 0o755)   # entrypoint runs the deploy; server is nohup'd by it
-        if READER_DIST_DIR.exists():
-            shutil.rmtree(READER_DIST_DIR)
-        os.replace(tmp, READER_DIST_DIR)   # same fs (mkdtemp under the parent)
+        if paths.reader_dist_dir().exists():
+            shutil.rmtree(paths.reader_dist_dir())
+        os.replace(tmp, paths.reader_dist_dir())   # same fs (mkdtemp under the parent)
         tmp = None                         # moved into place; skip the finally rmtree
     finally:
         if tmp is not None:
@@ -15860,7 +15838,7 @@ def reader_pull(nbconvert_ver: str | None = None, markdown_ver: str | None = Non
     progress.step("build-dist", f"building reader dist (nbconvert {nb}, markdown {md})")
     _reader_build_dist(nb, md)
     return {"nbconvert_version": nb, "markdown_version": md,
-            "path": str(READER_DIST_DIR)}
+            "path": str(paths.reader_dist_dir())}
 
 
 def reader_show() -> dict:
@@ -15997,7 +15975,7 @@ def _stage_reader_dist(supervisor: str, *, deploy_local: bool = False) -> None:
     RS_SERVICE_READER)."""
     if not reader_dist_present():
         die("no cached reader dist to stage — pull it under Host → Software first")
-    _stage_dist_tree(supervisor, READER_DIST_DIR, READER_DIST_MOUNT, "reader")
+    _stage_dist_tree(supervisor, paths.reader_dist_dir(), READER_DIST_MOUNT, "reader")
     if deploy_local:
         _deploy_supervisor_reader(supervisor)
 
@@ -16007,14 +15985,14 @@ def _stage_reader_dist(supervisor: str, *, deploy_local: bool = False) -> None:
 # `node_pull` + `node_show` is the WHOLE public surface.
 
 def _node_sidecar() -> Path:
-    return NODE_DIST_DIR.parent / "node-dist.json"
+    return paths.node_dist_dir().parent / "node-dist.json"
 
 
 def node_dist_present() -> bool:
     """True iff a usable node seed is cached. lexists (not exists) for symmetry
     with the other dists; node's bin/node is a regular file so exists would also
     work, but the shared idiom is lexists."""
-    return os.path.lexists(NODE_DIST_DIR / ".local" / "bin" / _NODE_BIN)
+    return os.path.lexists(paths.node_dist_dir() / ".local" / "bin" / _NODE_BIN)
 
 
 def _node_build_dist(node_ver: str) -> None:
@@ -16039,8 +16017,8 @@ def _node_build_dist(node_ver: str) -> None:
     if not _AGENT_VERSION_RE.match(node_ver):
         die(f"refusing to build node seed with suspicious version {node_ver!r}")
     _require_base_image("the node download is built")
-    NODE_DIST_DIR.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = Path(tempfile.mkdtemp(dir=str(NODE_DIST_DIR.parent)))
+    paths.node_dist_dir().parent.mkdir(parents=True, exist_ok=True)
+    tmp: Path | None = Path(tempfile.mkdtemp(dir=str(paths.node_dist_dir().parent)))
     node_ver_full = node_ver if node_ver.startswith("v") else f"v{node_ver}"
     tarname = f"node-{node_ver_full}-{_NODE_ARCH}.tar.gz"
     url = f"https://nodejs.org/dist/{node_ver_full}/{tarname}"
@@ -16091,9 +16069,9 @@ def _node_build_dist(node_ver: str) -> None:
                 f"{last_err[-_AGENT_ERR_TAIL:] or 'no output'}")
         npm_ver = npm_file.read_text().strip()
         npm_file.unlink()
-        if NODE_DIST_DIR.exists():
-            shutil.rmtree(NODE_DIST_DIR)
-        os.replace(tmp, NODE_DIST_DIR)     # same fs (mkdtemp under the parent)
+        if paths.node_dist_dir().exists():
+            shutil.rmtree(paths.node_dist_dir())
+        os.replace(tmp, paths.node_dist_dir())     # same fs (mkdtemp under the parent)
         tmp = None                         # moved into place; skip the finally rmtree
     finally:
         if tmp is not None:
@@ -16118,7 +16096,7 @@ def node_pull(node_ver: str | None = None, progress=None) -> dict:
         die(f"no pinned {_NODE_VERSION_KEY} in versions.env")
     progress.step("build-dist", f"seeding node {nv}")
     _node_build_dist(nv)
-    return {"node_version": nv, "path": str(NODE_DIST_DIR)}
+    return {"node_version": nv, "path": str(paths.node_dist_dir())}
 
 
 def node_show() -> dict:
@@ -16217,7 +16195,7 @@ def _stage_node_dist(supervisor: str, *, deploy_local: bool = False) -> None:
     editor/reader there is no server to launch and no deploy script — just the cp."""
     if not node_dist_present():
         die("no cached node seed to stage — pull it under Host → Software first")
-    _stage_dist_tree(supervisor, NODE_DIST_DIR, NODE_DIST_MOUNT, "node")
+    _stage_dist_tree(supervisor, paths.node_dist_dir(), NODE_DIST_MOUNT, "node")
     if deploy_local:
         _deploy_node(supervisor)
 
@@ -16350,7 +16328,7 @@ def software_status() -> dict:
     unhandled exception. No writes, no network (the upstream-freshness check is a
     separate, slower surface — `research images outdated` / a future verb)."""
     base = _parse_env_pins(VERSIONS_FILE)
-    override = _parse_env_pins(VERSIONS_LOCAL_FILE)
+    override = _parse_env_pins(paths.versions_local_file())
     effective = dict(base)
     effective.update(override)
 
@@ -16851,7 +16829,7 @@ def _stash_git_auth_for_rebuild(container: str, workspace_path: Path) -> None:
 
     ~/.git-credentials is deliberately NOT carried — it is RE-DERIVED instead
     (B62): _stage_dev_gitea re-writes it from the host token file
-    (~/.research-sandbox/dev/tokens/, where the same token already lives)
+    (paths.gitea_tokens_dir, where the same token already lives)
     whenever a project with an agent row re-stages, so every heal path that
     restores ~/.dev-tokens restores the credential store with it. On a
     dev-workflow supervisor _run_dev_clone writes `credential.helper store`
@@ -18554,7 +18532,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # host cache directory is swapped; see the mount comment in create()).
     extra = _without_mount(folder_mounts, EDITOR_DIST_MOUNT)
     if service_flags.get("code-server") and editor_dist_present():
-        extra += ["-v", f"{EDITOR_DIST_DIR}:{EDITOR_DIST_MOUNT}:ro"]
+        extra += ["-v", f"{paths.editor_dist_dir()}:{EDITOR_DIST_MOUNT}:ro"]
     # The app downloads the same way: any recovered one is dropped and the
     # mounts are re-derived from the setup the NEW container runs (a labelled
     # app only: its pins were checked above; mirrors create).
@@ -18779,7 +18757,7 @@ def _run_registry_instance(name: str, role: str, image: str) -> bool:
             "--network", GATEWAY_NETWORK_RUN_ARG,
             "--restart", "unless-stopped",
             "--label", f"{REGISTRY_ROLE_LABEL}={role}",
-            "-v", f"{REGISTRY_CACHE_DIR}:/var/lib/registry"]
+            "-v", f"{paths.registry_dir()}:/var/lib/registry"]
     if role == REGISTRY_ROLE_READONLY:
         # It sits on every project's network (the push instance never does).
         args += ["-e", REGISTRY_READONLY_ENV, *NO_FORWARDING_RUN_ARGS]
@@ -18863,7 +18841,7 @@ def _ensure_readonly_registry() -> None:
         run(["docker", "rm", "-f", REGISTRY_CONTAINER], capture_output=True)
         converted = True
     _pull_registry_image_if_needed(image)
-    REGISTRY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    paths.registry_dir().mkdir(parents=True, exist_ok=True)
     created = False
     if container_running(REGISTRY_CONTAINER):
         pass
@@ -18893,7 +18871,7 @@ def _ensure_push_registry() -> None:
     attempt, brings it up without the port (measured)."""
     image = _registry_image()
     _pull_registry_image_if_needed(image)
-    REGISTRY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    paths.registry_dir().mkdir(parents=True, exist_ok=True)
     port_held = False
     if (container_exists(REGISTRY_PUSH_CONTAINER)
             and not container_running(REGISTRY_PUSH_CONTAINER)):
@@ -19017,10 +18995,10 @@ def _gitea_env(version: str, webui_port: str | None = None) -> dict[str, str]:
     return env
 
 
-# What a restore from the browser wrote down it was about to make, for as long as
-# not all of it is in place (cli/service_backup.py). One that is there while no
-# restore runs is of a restore that was cut off (killed, or a power loss).
-SERVICE_RESTORE_RECORD = Path.home() / ".research-sandbox" / "service-restore-record.json"
+# paths.service_restore_record_file: what a restore from the browser wrote down it
+# was about to make, for as long as not all of it is in place
+# (cli/service_backup.py). One that is there while no restore runs is of a restore
+# that was cut off (killed, or a power loss).
 
 
 def _clear_cut_off_restore(progress=None, deadline: float | None = None) -> None:
@@ -19028,7 +19006,7 @@ def _clear_cut_off_restore(progress=None, deadline: float | None = None) -> None
     turns a shared service on or makes its data volume: it would start on
     half-restored data. One file check when there is nothing. Raises
     ValidationError with the reason when it cannot, a running restore included."""
-    if not os.path.lexists(SERVICE_RESTORE_RECORD):
+    if not os.path.lexists(paths.service_restore_record_file()):
         return
     import service_backup       # not at the top: it imports this module
     service_backup.clear_cut_off_restore(progress, deadline)
@@ -19192,7 +19170,7 @@ def _provision_gitea(progress=None) -> None:
             and rec is None and not _gitea_data_volume_candidates()):
         die(f"{gitea.GITEA_CONTAINER} and its data are gone, but the tokens of its "
             f"accounts are still on the host, and a new Gitea would refuse them: "
-            f"remove {gitea.ADMIN_TOKEN_PATH} and {gitea.OPERATOR_TOKEN_PATH} on the "
+            f"remove {paths.gitea_admin_token_file()} and {paths.gitea_operator_token_file()} on the "
             f"host, then press Enable Gitea on Services → Gitea")
     try:
         with _gitea_lock(exclusive=False, blocking=False) as lock:
@@ -19372,12 +19350,11 @@ BOARD_REPLACE_MIN_RUN_S = 300
 # path already shows for the same container's failed start.
 _GITEA_START_ERR_TAIL_CHARS = 300
 
-# Where the backups are kept. This is the ONLY definition — the webui is told the
-# path rather than deriving one, because it runs in a container and cannot know
-# the operator's home. The folder is OUTSIDE anything the webui container has
+# The backups are kept in paths.backups_dir — the webui is told the path rather
+# than deriving one, because it runs in a container and cannot know the operator's
+# settings. The folder is OUTSIDE anything the webui container has
 # mounted: the encrypted file reaches the webui only when the operator downloads
 # it (cli/service_backup.py copies it into a volume of its own).
-BOARD_EXPORT_DIR = Path.home() / ".research-sandbox" / "backups"
 # The kept backup of Gitea alone. Nothing writes it any more (a backup covers
 # every service now, cli/service_backup.py); one taken before is still shown on
 # the page, discarded by dev_board_discard and restored by dev_board_import.
@@ -19824,7 +19801,7 @@ def _stage_dev_fetch(container: str, progress=None, serving: bool = True,
     fetch. `tools=False` (a plain start) refreshes the tokens alone: the tools
     in the container stay the version its last Update brought."""
     try:
-        tok = gitea.OPERATOR_TOKEN_PATH.read_text().strip()
+        tok = paths.gitea_operator_token_file().read_text().strip()
     except OSError:
         return
     if not tok or not container_running(container):
@@ -19919,7 +19896,7 @@ def _read_issue_reader_token() -> str:
     next check mints over it. Other OSErrors (a folder there, no permission)
     propagate for the caller to report."""
     try:
-        raw = gitea.issue_reader_token_path().read_bytes()
+        raw = paths.gitea_issue_reader_token_file().read_bytes()
     except FileNotFoundError:
         return ""
     tok = raw.strip()
@@ -19988,15 +19965,15 @@ def _issue_reader_locks():
     is an OSError for the caller to report."""
     fds = []
     try:
-        gitea.DEV_DIR.mkdir(parents=True, exist_ok=True)
-        g = os.open(_gitea_lock_path(), os.O_RDWR | os.O_CREAT, 0o600)
+        paths.gitea_locks_dir().mkdir(parents=True, exist_ok=True)
+        g = os.open(paths.gitea_lock(), os.O_RDWR | os.O_CREAT, 0o600)
         fds.append(g)
         try:
             fcntl.flock(g, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             yield False
             return
-        m = os.open(gitea.issue_reader_lock_path(), os.O_RDWR | os.O_CREAT, 0o600)
+        m = os.open(paths.gitea_issue_reader_lock(), os.O_RDWR | os.O_CREAT, 0o600)
         fds.append(m)
         # The holder's locked work: the re-probe, the mint and the new token's
         # probe (the write is local and quick). Waiting that long lets the
@@ -20032,7 +20009,7 @@ def _ensure_issue_reader_token(progress=None, serving: bool = True) -> None:
         (its own message is relayed), the admin token does not answer 200 on
         the same route, or the locks are busy; re-probe under the locks; the
         new token is written only after it answers 200 itself."""
-    path = gitea.issue_reader_token_path()
+    path = paths.gitea_issue_reader_token_file()
 
     def report(why: str) -> None:
         _report_warnings([f"the Gitea access for issues that rs-fetch projects "
@@ -20106,7 +20083,7 @@ def _read_image_reader_token() -> str:
     """The host's image-reading token, or "" when the file is absent or does
     not hold exactly one 40-hex token. Other OSErrors propagate."""
     try:
-        raw = gitea.image_reader_token_path().read_bytes()
+        raw = paths.gitea_image_reader_token_file().read_bytes()
     except FileNotFoundError:
         return ""
     tok = raw.strip()
@@ -20173,15 +20150,15 @@ def _image_reader_locks():
     mint."""
     fds = []
     try:
-        gitea.DEV_DIR.mkdir(parents=True, exist_ok=True)
-        g = os.open(_gitea_lock_path(), os.O_RDWR | os.O_CREAT, 0o600)
+        paths.gitea_locks_dir().mkdir(parents=True, exist_ok=True)
+        g = os.open(paths.gitea_lock(), os.O_RDWR | os.O_CREAT, 0o600)
         fds.append(g)
         try:
             fcntl.flock(g, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             yield False
             return
-        m = os.open(gitea.image_reader_lock_path(), os.O_RDWR | os.O_CREAT, 0o600)
+        m = os.open(paths.gitea_image_reader_lock(), os.O_RDWR | os.O_CREAT, 0o600)
         fds.append(m)
         deadline = (time.monotonic() + gitea.ISSUE_TOKEN_MINT_TIMEOUT_S
                     + 2 * gitea.STATUS_TIMEOUT_S)
@@ -20205,7 +20182,7 @@ def _ensure_image_reader_token(progress=None, serving: bool = True) -> None:
     when it does not — _ensure_issue_reader_token's rules over the package
     probe. Never aborts the caller: every failure is a warning, and only when
     a mint was needed and was skipped or failed."""
-    path = gitea.image_reader_token_path()
+    path = paths.gitea_image_reader_token_file()
 
     def report(why: str) -> None:
         _report_warnings([f"the Gitea access to built images that rs-fetch "
@@ -20274,7 +20251,7 @@ def _stage_fetch_wiring(container: str, *, serving: bool = True, progress=None) 
     fork F5). Best-effort: a failure warns and leaves the container usable
     without fetch."""
     try:
-        mirrors = sorted(p.name for p in gitea.MIRRORS_DIR.iterdir()
+        mirrors = sorted(p.name for p in paths.gitea_mirrors_dir().iterdir()
                          if p.is_file())
     except OSError:
         mirrors = []
@@ -21948,7 +21925,7 @@ def _resolve_workflow_three_way(wf: str) -> "tuple[str, dict]":
 def _read_attachments_three_way() -> "tuple[bool, list]":
     """(readable, rows) of the dev lane's attachment ledger: a missing file is
     readable and empty; anything unreadable is (False, [])."""
-    path = gitea.ATTACHMENTS_PATH
+    path = paths.gitea_attachments_file()
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -26865,7 +26842,7 @@ def _track_record_open(project: str, cfg: "Config") -> "list[tuple[str, int, int
     where = "the projects folder"
     try:
         try:
-            dirs.append(os.open(Path(cfg.projects_dir).expanduser().resolve(), path_flags))
+            dirs.append(os.open(cfg.projects_dir.resolve(), path_flags))
             for i, level in enumerate(levels):
                 where = "/".join(levels[1:i + 1]) or "the project's folder"
                 dirs.append(os.open(level, path_flags, dir_fd=dirs[-1]))
@@ -27287,7 +27264,7 @@ def _mcp_gateway_up(deadline: float | None = None) -> tuple[bool, str]:
             "--sysctl", "net.ipv4.ip_forward=0",
             "--restart", "unless-stopped",
             # The DIRECTORY: the rendered file is replaced by rename.
-            "-v", f"{mcp_servers.GATEWAY_DIR}:/etc/mcp-gateway:ro",
+            "-v", f"{paths.gateway_dir()}:/etc/mcp-gateway:ro",
             MCP_GATEWAY_IMAGE,
         ], deadline)
     if r.returncode != 0:
@@ -28332,7 +28309,7 @@ def _mcp_run_env_names() -> list[str]:
     none is opened)."""
     names = []
     try:
-        with os.scandir(mcp_run.ENV_DIR) as it:
+        with os.scandir(paths.mcp_run_env_dir()) as it:
             for e in it:
                 n = e.name[:-len(mcp_run.ENV_SUFFIX)]
                 if e.name.endswith(mcp_run.ENV_SUFFIX) and mcp_servers.NAME_RE.fullmatch(n):
@@ -29395,10 +29372,6 @@ MCP_APPLIED_FILE = "mcp-applied.json"
 MCP_APPLIED_MAX_BYTES = 256 * 1024     # a few hundred consumers' worth of short lines
 _MCP_APPLIED_STATES = frozenset({"applied", "pending", "no agent", "failed"})
 _MCP_APPLIED_OUTCOMES = frozenset({"added", "kept", "removed", "conflict", "failed"})
-# The host-wide lifecycle flock (the broker's lane lock lives here so the host
-# verbs can take it too: a fleet-wide gateway attach and a destroy removing a
-# network must not interleave).
-LIFECYCLE_LOCK_PATH = Path.home() / ".research-sandbox" / "lifecycle.lock"
 # Networks that ALWAYS exist inside a Docker-in-Docker project: its inner
 # docker0 and the pinned inner bridges (rs-inner .99, the dev bridges .100-.111).
 # A project whose own network range overlaps one of them cannot reach its last
@@ -29517,8 +29490,8 @@ def mcp_gateway_attach_all() -> None:
     network. Every failure is a warning."""
     subnets: dict = {}
     try:
-        LIFECYCLE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(LIFECYCLE_LOCK_PATH, "a") as lock_f:
+        paths.lifecycle_lock().parent.mkdir(parents=True, exist_ok=True)
+        with open(paths.lifecycle_lock(), "a") as lock_f:
             fcntl.flock(lock_f, fcntl.LOCK_EX)
             for network in _project_networks():
                 project = network[len(PROJECT_NETWORK_PREFIX):]
@@ -30429,7 +30402,7 @@ def _aldine_up(progress, *, restart: bool = False) -> None:
     for role, name, argv in (
             ("compiler", aldine.COMPILER_CONTAINER, aldine.compiler_run_argv(pins)),
             ("app", aldine.APP_CONTAINER,
-             aldine.app_run_argv(pins, aldine.ENV_FILE_PATH))):
+             aldine.app_run_argv(pins, paths.aldine_env_file()))):
         state, labels = _aldine_container(name, None)
         if restart and state == "running":
             print(f"stopping {name}", flush=True)
@@ -30796,8 +30769,8 @@ def _search_lock(blocking: bool):
     exits). Holders do FILE work only. On the broker one non-blocking attempt;
     every OSError of the lock itself is a refusal that names no path."""
     try:
-        search.STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(search.LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        paths.search_settings_lock().parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(paths.search_settings_lock(), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError as e:
         raise search.SearchError("the search settings on the host cannot be locked "
                                  f"({e.strerror or 'open failed'})") from None
@@ -31296,7 +31269,7 @@ def _search_up(progress, *, restart: bool = False) -> None:
         argv = search.service_run_argv(
             dind_mode=select_dind_mode(load_config().default_dind),
             dns=load_config().sandbox_dns, pins=pins, image_content=want_id,
-            agent_dist_dir=AGENT_DIST_DIR, pids_limit=project_pids_limit())
+            agent_dist_dir=paths.agent_dist_dir(), pids_limit=project_pids_limit())
         r = _search_docker(argv, None)
         if r.returncode != 0:
             raise _search_failed(f"{search.SERVICE_CONTAINER} could not be created", r)
@@ -31798,7 +31771,7 @@ def search_clear(deadline: float | None = None) -> dict:
 # An ordered list of exits for the whole service, each a name and a WireGuard
 # configuration pasted as the provider's file or typed field by field,
 # normalized and checked in cli/search.py, stored on the host (0600,
-# VPN_PATH) with each VPN server's name resolved once here, and handed to the
+# paths.search_vpn_file) with each VPN server's name resolved once here, and handed to the
 # running service over stdin; the service hands each exit's configuration to
 # that exit's VPN gateway the same way. The first exit is where every VPN
 # search starts. No reply, log or command line carries a key.
@@ -34031,13 +34004,12 @@ def _running_dind_supervisor(project: str) -> str:
     return container
 
 
-# Host store for preset-field env files: ~/.research-sandbox/box-env/<project>/
-# <box>.env — HOST-ONLY (never mounted anywhere; same tier as the dev consumer
+# Host store for preset-field env files: paths.box_env_dir(project)/<box>.env —
+# HOST-ONLY (never mounted anywhere; same tier as the dev consumer
 # tokens), 0700 dirs / 0600 files. The durable root that survives supervisor
 # recreates: _recreate_supervisor re-streams it into the supervisor's
 # ~/.rs-box-env/, which rs-sandbox's create→cp→start reads. Swept at box remove
 # (its file) and project destroy (the project dir).
-BOX_ENV_DIR = Path.home() / ".research-sandbox" / "box-env"
 
 
 def _render_box_env(values: dict) -> str:
@@ -34054,7 +34026,7 @@ def _stage_box_env_files(project: str, container: str, progress=None) -> None:
     ~/.rs-box-env/ (a recreate wiped that copy; _rerun_box's create→cp→start
     reads it). Best-effort per file: a failed restage degrades to a box whose
     preset MCP errors visibly in-session — never a failed recreate."""
-    env_dir = BOX_ENV_DIR / project
+    env_dir = paths.box_env_dir(project)
     if not env_dir.is_dir():
         return
     for f in sorted(env_dir.glob("*.env")):
@@ -35623,9 +35595,9 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     # ONLY: never this argv, never docker -e, never the workspace.
     if req.field_values:
         env_text = _render_box_env(dict(req.field_values))
-        host_dir = BOX_ENV_DIR / req.project
+        host_dir = paths.box_env_dir(req.project)
         host_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(BOX_ENV_DIR, 0o700)
+        os.chmod(paths.project_keys_dir(), 0o700)
         os.chmod(host_dir, 0o700)
         host_file = host_dir / f"{req.name}.env"
         fd = os.open(host_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -35713,7 +35685,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         # A failed add must not orphan staged secrets (both copies best-effort;
         # the box itself never ran or was rm'd by rs-sandbox's own die path).
         if req.field_values:
-            (BOX_ENV_DIR / req.project / f"{req.name}.env").unlink(missing_ok=True)
+            (paths.box_env_dir(req.project) / f"{req.name}.env").unlink(missing_ok=True)
             run(["docker", "exec", "-u", "research", container, "sh", "-c",
                  'rm -f "$HOME/.rs-box-env/$1"', "sh", f"{req.name}.env"],
                 capture_output=True)
@@ -35954,7 +35926,7 @@ def box_remove(req: "BoxRemoveRequest", progress=None) -> BoxRemoveResult:  # ty
     # Preset-field env cleanup (best-effort, the dev-token posture): the host
     # store copy AND the supervisor-home copy the box was staged from — a
     # removed box must not leave its key at rest anywhere.
-    (BOX_ENV_DIR / req.project / f"{req.name}.env").unlink(missing_ok=True)
+    (paths.box_env_dir(req.project) / f"{req.name}.env").unlink(missing_ok=True)
     key = mcp_servers.consumer_key(req.name)
     rows = mcp_servers.read_grants()[1]["projects"].get(req.project) or {"consumers": {}}
     dropped, warn = _mcp_drop_rows(req.project, req.name)
@@ -36012,11 +35984,11 @@ def _project_folders_view(project: str, workspace_path: Path,
                           md: dict) -> ProjectFoldersResult:
     """The ⚙ view of one project's folders from its container metadata and
     its record. Names only — never a host path (``data_dir`` aside)."""
-    data = rs_data_dir()
+    data = paths.datasets_root()
     try:
         data_real = data.resolve()
     except (OSError, RuntimeError, ValueError):
-        raise ValidationError("RS's data folder could not be resolved")
+        raise ValidationError("RS's datasets folder could not be resolved")
     _keep, mounted, fixed = _split_folder_binds(md["extra_mounts"], data_real)
     mounted_rel = [str(Path(src).relative_to(data_real)) for src in mounted.values()]
     plan = _folder_plan(workspace_path, md["extra_mounts"])
@@ -36056,16 +36028,16 @@ def _checked_project_folders(md: dict, folders: Sequence[str]) -> list[str]:
     place)."""
     sources = resolve_data_mount_paths(folders)
     try:
-        data_real = rs_data_dir().resolve()
+        data_real = paths.datasets_root().resolve()
     except (OSError, RuntimeError, ValueError):
-        raise ValidationError("RS's data folder could not be resolved")
+        raise ValidationError("RS's datasets folder could not be resolved")
     _keep, _mounted, fixed = _split_folder_binds(md["extra_mounts"], data_real)
     _check_fixed_names(sources, fixed)
     return [str(Path(s).relative_to(data_real)) for s in sources]
 
 
 def project_folders_set(req: "ProjectFoldersSetRequest", _progress=None) -> ProjectFoldersResult:  # type: ignore[name-defined]
-    """Record a project's folders (paths relative to RS's data folder) for its
+    """Record a project's folders (paths relative to RS's datasets folder) for its
     next Update. Nothing restarts here; the browser's save is an Update that
     carries them instead (UpdateRequest.folders). A refusal records nothing.
     The record is written beside the workspace, whole."""
@@ -36628,7 +36600,6 @@ def _drop_reserved_port_entries(project: str, cfg: "Config",  # type: ignore[nam
 # gets one from that file, once; the old file stays there and is never read
 # again. The new file is written even when nothing is taken over: its presence
 # is what makes this happen once.
-PORT_LISTS_LOCK_PATH = Path.home() / ".research-sandbox" / "port-lists.lock"
 # Warnings one project's old list can cause; the rest are counted in one more
 # line. Each reaches the browser. A list RS wrote holds at most the origin
 # ports and the pass-through block (165 by default), nearly all of which pass,
@@ -36638,12 +36609,12 @@ PORT_TAKEOVER_LINES_MAX = 100
 
 @contextlib.contextmanager
 def _port_lists_lock():
-    """Hold PORT_LISTS_LOCK_PATH, waiting for it. The wait is one takeover long
+    """Hold paths.port_lists_lock, waiting for it. The wait is one takeover long
     and only a host with a list still to take over comes here. Its own lock,
     not the lifecycle one: a project's start already holds that."""
     try:
-        PORT_LISTS_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-        lock_f = open(PORT_LISTS_LOCK_PATH, "a")
+        paths.port_lists_lock().parent.mkdir(parents=True, exist_ok=True)
+        lock_f = open(paths.port_lists_lock(), "a")
     except OSError as e:
         die(f"the port lists could not be locked ({e.strerror or 'I/O error'})")
     try:
@@ -36659,7 +36630,7 @@ def _port_lists_lock():
 def _projects_by_port_list(cfg: "Config") -> tuple[list[str], list[str]]:  # type: ignore[name-defined]
     """(projects without a port list beside their workspace, projects with
     one), by name. Two stats per project."""
-    root = Path(cfg.projects_dir).expanduser().resolve()
+    root = cfg.projects_dir.resolve()
     try:
         names = sorted(os.listdir(root))
     except OSError:
@@ -36920,7 +36891,7 @@ def port_add(req: "PortAddRequest", _progress=None) -> PortAddResult:  # type: i
         # GLOBAL fail-closed collision gate over every project's registry.
         # Refusal text is browser-verbatim: it names the holder + the webui
         # surfaces, never a CLI verb or a file (the webui-CLI-mention rule).
-        root = Path(cfg.projects_dir).expanduser().resolve()
+        root = cfg.projects_dir.resolve()
         if root.is_dir():
             for pdir in sorted(p for p in root.iterdir() if p.is_dir()):
                 for e in read_exported_ports(pdir / "workspace"):
@@ -37692,9 +37663,6 @@ IMAGE_BUILD_PREFIX = "rs-image-build-"
 # Every builder container and network carries this label; one that does not is
 # not RS's, and the build refuses rather than removing it.
 IMAGE_BUILD_LABEL = "research.image-build"
-# Serialises the builders' network setup and the leftover sweep across builds
-# (separate processes). Host-only.
-IMAGE_BUILD_NET_LOCK = Path.home() / ".research-sandbox" / "image-build-net.lock"
 # Everything the shelf relies on (who may read a private organisation's image,
 # what the registry stores per version, the dump's skip switch) was measured on
 # Gitea 28. An instance still on an older release is refused until upgraded.
@@ -37906,11 +37874,12 @@ def _has_build_label(kind: str, name: str) -> bool:
 
 @contextlib.contextmanager
 def _build_net_lock():
-    """Hold IMAGE_BUILD_NET_LOCK, waiting for it (read at call time). A dead
-    holder releases it through the kernel."""
+    """Hold paths.image_build_net_lock, waiting for it. It serialises the builders'
+    network setup and the leftover sweep across builds (separate processes). A
+    dead holder releases it through the kernel."""
     try:
-        IMAGE_BUILD_NET_LOCK.parent.mkdir(parents=True, exist_ok=True)
-        lock_f = open(IMAGE_BUILD_NET_LOCK, "a")
+        paths.image_build_net_lock().parent.mkdir(parents=True, exist_ok=True)
+        lock_f = open(paths.image_build_net_lock(), "a")
     except OSError as e:
         _build_die(f"the builders' network lock could not be opened "
                    f"({e.strerror or 'I/O error'})")
@@ -39491,8 +39460,8 @@ def dev_board_discard(_req: "DevBoardDiscardRequest",
     progress = progress or _NULL_PROGRESS
     progress.step("discard", "removing the backup")
     removed = 0
-    for p in (BOARD_EXPORT_DIR / BOARD_EXPORT_NAME,
-              BOARD_EXPORT_DIR / (BOARD_EXPORT_NAME + ".part")):
+    for p in (paths.backups_dir() / BOARD_EXPORT_NAME,
+              paths.backups_dir() / (BOARD_EXPORT_NAME + ".part")):
         try:
             p.unlink()
             removed += 1
@@ -39604,15 +39573,6 @@ def _gitea_held_reason() -> str | None:
     return None
 
 
-def _gitea_lock_path() -> Path:
-    # Derived at CALL time, not import: archived pins redirect gitea.DEV_DIR.
-    return gitea.DEV_DIR / "gitea.lock"
-
-
-def _gitea_upgrade_record_path() -> Path:
-    return gitea.DEV_DIR / "gitea-upgrade.json"
-
-
 class _GiteaLockBusy(Exception):
     """A non-blocking acquisition of the gitea lock found it held."""
 
@@ -39629,9 +39589,8 @@ def _gitea_lock(*, exclusive: bool, blocking: bool):
     # An OS failure here becomes a die(): every caller is a verb, and a raw
     # OSError would escape the broker's dispatch as a truncated reply.
     try:
-        if not gitea.DEV_DIR.is_dir():
-            gitea.DEV_DIR.mkdir(parents=True, exist_ok=True)
-        fd = os.open(_gitea_lock_path(), os.O_RDWR | os.O_CREAT, 0o600)
+        paths.gitea_locks_dir().mkdir(parents=True, exist_ok=True)
+        fd = os.open(paths.gitea_lock(), os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as e:
         die(f"the Gitea lock could not be opened ({e.strerror or 'I/O error'})")
     try:
@@ -39663,7 +39622,7 @@ def gitea_upgrading() -> bool:
     another start. A missing lock file means nothing ever held it — and the probe
     creates none, so a host that never enabled gitea stays file-free."""
     try:
-        fd = os.open(_gitea_lock_path(), os.O_RDONLY)
+        fd = os.open(paths.gitea_lock(), os.O_RDONLY)
     except OSError:
         return False
     try:
@@ -39681,7 +39640,7 @@ def _read_upgrade_record() -> dict | None:
     A record that exists but cannot be read is NOT treated as absent: it is
     the one thing that says which volume holds the data, and guessing could
     point a start at the wrong one. It raises, and every caller refuses."""
-    path = _gitea_upgrade_record_path()
+    path = paths.gitea_upgrade_record_file()
     try:
         raw = path.read_text()
     except FileNotFoundError:
@@ -39704,9 +39663,9 @@ def _read_upgrade_record() -> dict | None:
 
 def _write_upgrade_record(rec: dict) -> None:
     """Atomically replace the record (a fixed temp name, then rename)."""
-    path = _gitea_upgrade_record_path()
+    path = paths.gitea_upgrade_record_file()
     tmp = path.with_name(path.name + ".tmp")
-    gitea.DEV_DIR.mkdir(parents=True, exist_ok=True)
+    paths.gitea_dir().mkdir(parents=True, exist_ok=True)
     tmp.write_text(json.dumps(rec, indent=2) + "\n")
     os.chmod(tmp, 0o600)
     tmp.replace(path)
@@ -39719,7 +39678,7 @@ def _set_upgrade_phase(rec: dict, phase: str) -> None:
 
 def _clear_upgrade_record() -> None:
     with contextlib.suppress(FileNotFoundError):
-        _gitea_upgrade_record_path().unlink()
+        paths.gitea_upgrade_record_file().unlink()
 
 
 def _container_data_volume(name: str) -> str | None:
@@ -39823,7 +39782,7 @@ def gitea_version_info() -> dict:
 def _gitea_upgrade_backup_path(to_version: str) -> Path:
     # One file per kept upgrade, at a name derived from the release it went to;
     # a second upgrade cannot start while one is kept, so these never pile up.
-    return (BOARD_EXPORT_DIR / "pre-upgrade"
+    return (paths.backups_dir() / "pre-upgrade"
             / f"{Path(BOARD_EXPORT_NAME).stem}-before-{to_version}.gpg")
 
 
@@ -40536,7 +40495,7 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
 # the reviewer as a job of its queue: a throwaway container with the prompt, the
 # diff and the credential of one account, no gitea token and no route to
 # gitea (container/search/service.py run_review). The host waits for the answer,
-# parses the verdict and writes it to the HOST ledger only (gitea.REVIEWS_DIR) —
+# parses the verdict and writes it to the HOST ledger only (paths.gitea_reviews_dir) —
 # never to gitea, never into a container (invariant 4). Any number of reviews
 # may be started; how many run is the account's number, searches included. The
 # review is advisory, the human diff-read is the gate.
@@ -40707,7 +40666,7 @@ def read_reviewer_choice(path: Path | None = None) -> dict:
     damaged file is refused, never taken for any of these."""
     problem, on_default = None, False
     try:
-        data = _read_reviewer_file(path or gitea.REVIEWER_CHOICE_PATH)
+        data = _read_reviewer_file(path or paths.gitea_reviewer_choice_file())
         if data is None:
             data = {"agent": "claude", "model": "", "thinking": ""}
         if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
@@ -40795,7 +40754,7 @@ def reviewer_settings() -> dict:
 
 def reviewer_set(req: ReviewerSetRequest) -> dict:
     """Store the choice, over a damaged one too."""
-    _write_reviewer_file(gitea.REVIEWER_CHOICE_PATH, {
+    _write_reviewer_file(paths.gitea_reviewer_choice_file(), {
         "account": req.account, "model": req.model, "effort": req.effort})
     return reviewer_settings()
 
@@ -41692,10 +41651,9 @@ def _ensure_webui_volume_ownership(uid: int, gid: int) -> None:
 
 # The webui TLS renewal (B58). The TLS volume is mounted read-write into the
 # webui, so the host trusts nothing it finds there: the tailnet name comes only
-# from this HOST-side record of what RS last staged (written by
+# from the HOST-side record (paths.webui_tls_record_file) of what RS last staged (written by
 # `_stage_webui_cert`, i.e. by `research webui cert-tailscale` and by the
 # renewal), JSON {"provider": "tailscale:<fqdn>", "cert_sha256": "<hex>"}.
-WEBUI_TLS_RECORD_PATH = Path.home() / ".research-sandbox" / "webui-tls-provider"
 
 # RFC 1035: a name is at most 255 octets on the wire, 253 characters in dotted
 # text. A longer "name" cannot have come from `tailscale status`, so it is
@@ -41787,7 +41745,7 @@ def _record_webui_tls_provider(provider: str, cert_pem: bytes) -> None:
     """Record, host-side, what `_stage_webui_cert` just staged. The old record
     is removed first, so a failed write leaves renewal OFF rather than a stale
     certificate hash that would restage at every start. Never dies."""
-    path = WEBUI_TLS_RECORD_PATH
+    path = paths.webui_tls_record_file()
     tmp = path.with_name(path.name + ".tmp")
     try:
         path.unlink(missing_ok=True)
@@ -41817,7 +41775,7 @@ def _record_webui_tls_provider(provider: str, cert_pem: bytes) -> None:
 def _read_webui_tls_record() -> dict | None:
     """The host-side record: None when absent; {} when present but not a
     record RS wrote (unreadable, not ASCII, not JSON, wrong shape)."""
-    path = WEBUI_TLS_RECORD_PATH
+    path = paths.webui_tls_record_file()
     try:
         text = path.read_text(encoding="ascii")
     except FileNotFoundError:
@@ -41908,7 +41866,7 @@ def refresh_webui_tailscale_cert() -> bool:
     volume = _webui_tls_volume()
     if not run_quiet(["docker", "volume", "inspect", volume]):
         return False
-    path = WEBUI_TLS_RECORD_PATH
+    path = paths.webui_tls_record_file()
     if not rec:
         print(f"warning: {path} is not a record RS wrote; renewal skipped "
               f"(run 'research webui cert-tailscale' to rewrite it)", file=sys.stderr)
@@ -42211,101 +42169,41 @@ def _clean_abs_path(p: str) -> str:
     return "/" + p.lstrip("/") if p.startswith("//") else p
 
 
-def webui_compose_projects_source(env: "dict[str, str] | None" = None) -> "str | None":
-    """The folder docker compose would bind into the webui at /projects now,
-    asked of compose itself (`config`, no daemon work), so both sides read the
-    setting the same way: this process's environment first (load_config's raw
-    copy of each .env line it could read), then .env by compose's own rules
-    (a line with spaces around `=`, or `export`). `env` adds the variables a
-    caller has not exported (webui_compose_env's set), so compose sees what
-    `up` would see. None when compose cannot say: it refuses the
-    file (a PROJECTS_DIR that names no folder is an undefined volume to it) or
-    does not bind a folder there. Compose's output is never printed."""
-    r = run(["docker", "compose", "-f", str(SCRIPT_DIR / "docker-compose.yml"),
-             "--profile", "webui", "config", "--format", "json"],
-            capture_output=True,
-            env={**os.environ, **env} if env else None)
-    if r.returncode != 0:
-        return None
-    try:
-        vols = json.loads(r.stdout)["services"]["webui"]["volumes"]
-        found = [v for v in vols if v.get("target") == "/projects"]
-    except (json.JSONDecodeError, AttributeError, TypeError, KeyError):
-        return None
-    if len(found) != 1 or found[0].get("type") != "bind" \
-            or not isinstance(found[0].get("source"), str) \
-            or not found[0]["source"].startswith("/"):
-        return None
-    return _clean_abs_path(found[0]["source"])
-
-
-def webui_projects_changed(env: "dict[str, str] | None" = None) -> "bool | None":
-    """Does the existing webui CONTAINER bind another folder at /projects than
-    compose would bind now (PROJECTS_DIR changed since it was created)? The
+def webui_folders_changed() -> bool:
+    """Does the existing webui CONTAINER bind other host folders than the
+    settings name now (RS_DATA or RS_CACHE changed since it was created)? The
     container's side is read from its own .Mounts, like webui_ports_changed
-    reads its ports; the other side is compose's own answer
-    (webui_compose_projects_source). Docker records a bind source unresolved,
-    with a trailing slash and a leading `//` removed, so both sides are
-    cleaned lexically and no link is resolved.
+    reads its ports. Docker records a bind source unresolved, with a trailing
+    slash and a leading `//` removed, so both sides are cleaned lexically and no
+    link is resolved.
 
     False when there is no webui container (the container-scoped inspect is
-    the presence read); True when its /projects mount cannot be read (fail
-    closed, as webui_ports_changed does); None when compose cannot say which
-    folder it would bind — the caller decides what that means. `env` as
-    for webui_compose_projects_source."""
+    the presence read); True when its mounts cannot be read (fail closed, as
+    webui_ports_changed does)."""
     r = run(["docker", "container", "inspect", WEBUI_CONTAINER,
              "-f", "{{json .Mounts}}"], capture_output=True)
     if r.returncode != 0:
         return False
     try:
-        sources = [m["Source"] for m in json.loads(r.stdout or "null")
-                   if m.get("Destination") == "/projects"]
+        have = {m["Destination"]: m["Source"] for m in json.loads(r.stdout or "null")
+                if m["Destination"] in ("/projects", "/run/rs-broker")}
+        have = {dst: _clean_abs_path(src) for dst, src in have.items()}
     except (json.JSONDecodeError, AttributeError, TypeError, KeyError):
         return True
-    want = webui_compose_projects_source(env)
-    if want is None:
-        return None
-    if len(sources) != 1 or not isinstance(sources[0], str):
-        return True
-    return _clean_abs_path(sources[0]) != want
+    return have != {"/projects": _clean_abs_path(str(paths.projects_dir())),
+                    "/run/rs-broker": _clean_abs_path(str(paths.run_dir()))}
 
 
-def webui_projects_dir() -> "Path | None":
-    """The folder docker compose binds into the webui at /projects, resolved
-    the way compose resolves `${PROJECTS_DIR:-./container_volumes}` (no I/O):
-    an empty or unset value takes compose's default; a value whose first
-    character is not `/`, `.` or `~` is a volume NAME to compose (it rejects
-    the file), so None; a leading `~` becomes $HOME with the rest joined (no
-    `~user` lookup); a relative value is anchored at the compose file's folder
-    (SCRIPT_DIR, which `docker_compose` passes as `-f`). Relative and `~`
-    values are cleaned lexically, as compose's join does (`./a/../b` is
-    SCRIPT_DIR/b); an absolute value is kept as written, as compose keeps it.
-    The webui start creates this folder before `up`, so the two must agree."""
-    raw = os.environ.get("PROJECTS_DIR") or "./container_volumes"
-    if raw[0] not in "/.~":
-        return None
-    if raw.startswith("/"):
-        return Path(raw)
-    if raw.startswith("~"):
-        return Path(os.path.normpath(str(Path.home() / raw[1:].lstrip("/"))))
-    return Path(os.path.normpath(str(SCRIPT_DIR / raw)))
-
-
-def webui_compose_env(bind: str, port: str, listen_subnet: str,
-                      broker_run_dir: Path) -> dict[str, str]:
+def webui_compose_env(bind: str, port: str, listen_subnet: str) -> dict[str, str]:
     """Every variable the webui's compose service takes from the caller, so
     each path that brings the webui up (`research webui start`, the in-place
     recreate) passes the same set: the listen subnet, bind and port, the
     origin and pass-through port ranges from .env, the operator's uid/gid
     (the webui must run as the operator to reach the broker's 0700 run dir
-    and pass its SO_PEERCRED check; compose would fall back to 1000) and the
-    broker's run dir, mounted read-only as the socket's parent.
-
-    PROJECTS_DIR and HOME are not in the set: compose reads PROJECTS_DIR from
-    .env (or the environment) itself, resolving it exactly as
-    `webui_projects_dir` does, and HOME is the operator's own. `broker_run_dir`
-    is passed in because this module cannot import the broker (it imports this
-    module).
+    and pass its SO_PEERCRED check; compose would fall back to 1000), and the
+    two host folders it mounts read-only: the projects folder and the broker's
+    run dir, the socket's parent. The compose file has no default for those two,
+    so a path that forgets them fails instead of mounting another folder.
 
     Side effects, after every read has succeeded: the broker run dir and the
     projects folder are created, operator-owned, so both bind-mount sources
@@ -42313,17 +42211,10 @@ def webui_compose_env(bind: str, port: str, listen_subnet: str,
     (running as the operator) cannot bind its socket there, and no project can
     be created in the projects folder. A malformed origin range dies; a
     malformed pass-through block raises ValidationError (the caller adds the
-    .env remedy); a PROJECTS_DIR compose would not read as a folder dies;
-    none of these leaves anything behind. A projects folder that cannot be
+    .env remedy); neither leaves anything behind. A projects folder that cannot be
     created dies naming it (the broker run dir may already exist then)."""
     origin_lo, origin_hi = _webui_origin_port_range()
     pt_lo, pt_hi = webui_passthrough_port_range()
-    projects_dir = webui_projects_dir()
-    if projects_dir is None:
-        raw = os.environ.get("PROJECTS_DIR", "")
-        die(f"PROJECTS_DIR (in .env or the environment) must be an absolute "
-            f"path or start with ./ or ~ (got {raw!r}); docker compose reads "
-            f"any other value as a volume name, not a folder")
     env = {
         "WEBUI_LISTEN_SUBNET": listen_subnet,
         "WEBUI_BIND": bind,
@@ -42334,19 +42225,20 @@ def webui_compose_env(bind: str, port: str, listen_subnet: str,
         "WEBUI_PASSTHROUGH_PORT_HI": str(pt_hi),
         "WEBUI_UID": str(os.getuid()),
         "WEBUI_GID": str(os.getgid()),
-        "RS_BROKER_DIR": str(broker_run_dir),
+        **_webui_folder_env(),
     }
-    broker_run_dir.mkdir(parents=True, exist_ok=True)
+    paths.run_dir().mkdir(parents=True, exist_ok=True)
+    projects_dir = paths.projects_dir()
     try:
         projects_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         die(f"cannot create the projects folder {projects_dir}: {e.strerror}. "
-            f"Create it as the user running RS, or point PROJECTS_DIR in .env "
+            f"Create it as the user running RS, or point RS_DATA in .env "
             f"at a folder that user can write in.")
     return env
 
 
-def _webui_recreate_in_place(broker_run_dir: Path) -> None:
+def _webui_recreate_in_place() -> None:
     """Tear down + bring up the webui container so it re-reads the TLS
     volume on next start. No image rebuild; passes the same compose
     environment `research webui start` does (webui_compose_env: bind, port,
@@ -42369,8 +42261,7 @@ def _webui_recreate_in_place(broker_run_dir: Path) -> None:
             "`research webui start`, which rebuilds it and picks up the staged "
             "certificate")
     try:
-        env = webui_compose_env(webui_bind_literal(bind), port, webui_listen_subnet(),
-                                broker_run_dir)
+        env = webui_compose_env(webui_bind_literal(bind), port, webui_listen_subnet())
     except ValidationError as e:
         die(f"{e} — fix WEBUI_PASSTHROUGH_PORT_LO/HI in .env")
     os.environ.update(env)

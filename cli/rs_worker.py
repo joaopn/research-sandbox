@@ -1810,7 +1810,7 @@ def cmd_finalize(args: argparse.Namespace) -> None:
             f"if the pending cycle is good."
         )
 
-    # Relative symlink so it's portable across renames of PROJECTS_DIR.
+    # Relative symlink so it's portable across renames of the projects folder.
     target = Path("..") / "workers" / args.name / "work" / "outputs" / args.slug
     os.symlink(target, sl)
 

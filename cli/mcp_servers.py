@@ -4,8 +4,8 @@ Stdlib only. The list is the set of MCP servers the shared gateway container
 (`rs-mcpgw`) knows, each with optional secret request headers. A server is
 either an ADDRESS the operator typed (`url`) or a server RS RUNS from a
 container image or an npm or PyPI package (`run`, cli/mcp_run.py), whose
-address is derived from its name. The list lives in ~/.research-sandbox/mcp-servers.json (0600); what the
-gateway needs of it (name, address, headers) is rendered into the one folder
+address is derived from its name. The list lives in services/mcp/servers.json of
+the data folder (0600); what the gateway needs of it (name, address, headers) is rendered into the one folder
 the gateway container mounts read-only. A run server's setting values are in
 neither file: they live in its own settings file (mcp_run.env_path).
 
@@ -33,14 +33,12 @@ from typing import Any, Iterator
 
 import aldine
 import mcp_run
+import paths
 import search
 
-STATE_DIR = Path.home() / ".research-sandbox"
-LIST_PATH = STATE_DIR / "mcp-servers.json"
-LOCK_PATH = STATE_DIR / "mcp-servers.lock"
-# The only folder the gateway container sees (a directory bind, read-only: the
-# rendered file is replaced by rename, which a single-file bind would not follow).
-GATEWAY_DIR = STATE_DIR / "mcp-gateway"
+# In paths.gateway_dir, the only folder the gateway container sees (a directory
+# bind, read-only: the rendered file is replaced by rename, which a single-file
+# bind would not follow).
 RENDERED_NAME = "servers.json"
 
 # The version the writer writes. 2 added servers RS runs from an image (`run`
@@ -226,7 +224,7 @@ def judge(raw: bytes) -> tuple[str, dict[str, Any], str | None]:
 
 def read(path: Path | None = None) -> tuple[str, dict[str, Any], str | None]:
     """The ONE reader: (state, data, why). An absent file is an empty list."""
-    path = LIST_PATH if path is None else path
+    path = paths.mcp_servers_file() if path is None else path
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -270,7 +268,7 @@ def _dump(data: dict[str, Any]) -> str:
 def save(data: dict[str, Any]) -> None:
     """Always written at VERSION, whatever version it was read at."""
     try:
-        _write_private(LIST_PATH, _dump(dict(data, version=VERSION)))
+        _write_private(paths.mcp_servers_file(), _dump(dict(data, version=VERSION)))
     except OSError as e:
         raise ServerListError("cannot save the MCP server list on the host "
                               f"({e.strerror or 'write failed'})") from e
@@ -300,9 +298,9 @@ def rendered(data: dict[str, Any]) -> dict[str, Any]:
 def render(data: dict[str, Any]) -> None:
     """Write the list where the gateway container reads it."""
     try:
-        GATEWAY_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(GATEWAY_DIR, 0o700)
-        _write_private(GATEWAY_DIR / RENDERED_NAME, _dump(rendered(data)))
+        paths.gateway_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(paths.gateway_dir(), 0o700)
+        _write_private(paths.gateway_dir() / RENDERED_NAME, _dump(rendered(data)))
     except OSError as e:
         raise ServerListError("cannot write the MCP gateway's server list on "
                               f"the host ({e.strerror or 'write failed'})") from e
@@ -314,8 +312,8 @@ def lock(blocking: bool = True) -> Iterator[None]:
     a docker call, never a read from a terminal). `blocking=False` is the
     broker's form: one attempt, then Busy — its accept thread must not wait."""
     try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+        paths.mcp_servers_lock().parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(paths.mcp_servers_lock(), os.O_CREAT | os.O_RDWR, 0o600)
     except OSError as e:
         raise ServerListError("cannot lock the MCP server list on the host "
                               f"({e.strerror or 'open failed'})") from e
@@ -379,7 +377,6 @@ def public_view(data: dict[str, Any]) -> list[dict[str, Any]]:
 # list. The table holds the tokens in clear (0600, host only); what the gateway
 # mounts holds their SHA-256.
 
-GRANTS_PATH = STATE_DIR / "mcp-grants.json"
 GRANTS_RENDERED_NAME = "grants.json"
 # The version the writer writes. 2 added the workers consumer; the shape is
 # otherwise that of 1, which is still read. Bumped so that an RS that knows
@@ -484,7 +481,7 @@ def judge_grants(raw: bytes) -> tuple[str, dict[str, Any], str | None]:
 
 def read_grants(path: Path | None = None) -> tuple[str, dict[str, Any], str | None]:
     """The ONE reader of the wiring table: (state, data, why). Absent = empty."""
-    path = GRANTS_PATH if path is None else path
+    path = paths.mcp_grants_file() if path is None else path
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -506,7 +503,7 @@ def load_grants() -> dict[str, Any]:
 def save_grants(data: dict[str, Any]) -> None:
     """Always written at GRANTS_VERSION, whatever version it was read at."""
     try:
-        _write_private(GRANTS_PATH, _dump(dict(data, version=GRANTS_VERSION)))
+        _write_private(paths.mcp_grants_file(), _dump(dict(data, version=GRANTS_VERSION)))
     except OSError as e:
         raise ServerListError("cannot save the MCP wiring table on the host "
                               f"({e.strerror or 'write failed'})") from e
@@ -531,9 +528,9 @@ def rendered_grants(data: dict[str, Any]) -> dict[str, Any]:
 
 def render_grants(data: dict[str, Any]) -> None:
     try:
-        GATEWAY_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(GATEWAY_DIR, 0o700)
-        _write_private(GATEWAY_DIR / GRANTS_RENDERED_NAME, _dump(rendered_grants(data)))
+        paths.gateway_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(paths.gateway_dir(), 0o700)
+        _write_private(paths.gateway_dir() / GRANTS_RENDERED_NAME, _dump(rendered_grants(data)))
     except OSError as e:
         raise ServerListError("cannot write the MCP gateway's wiring table on "
                               f"the host ({e.strerror or 'write failed'})") from e

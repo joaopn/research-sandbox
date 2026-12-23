@@ -15954,17 +15954,17 @@ function boxShareLine(rows) {
 
 // The ⚙ Project folders line under its field (the long form rides the ⓘ).
 const PROJECT_FOLDERS_SHORT =
-    "Paths in RS's data folder, comma-separated. Read-only in the project " +
+    "Paths in RS's datasets folder, comma-separated. Read-only in the project " +
     "at /workspace/mnt/<name>/.";
 
-// The ⓘ beside both fields that take folders in RS's data folder (New
+// The ⓘ beside both fields that take folders in RS's datasets folder (New
 // Project's Share folders, ⚙ Project folders). It names a host command, as the
 // refusal of a link does (rscore._data_level_problem): the maintainer's
 // exception to the no-host-command rule, for these texts only (2026-12-20).
 function dataFoldersInfo(dataDir) {
-    return (dataDir ? "RS's data folder is " + dataDir + ". " : "") +
+    return (dataDir ? "RS's datasets folder is " + dataDir + ". " : "") +
         "A missing folder is created, a link is refused.\n" +
-        "To use a folder from elsewhere, run in the data folder on the host:\n" +
+        "To use a folder from elsewhere, run in the datasets folder on the host:\n" +
         "mkdir my-dataset && sudo mount --bind /path/to/my-dataset my-dataset";
 }
 
@@ -19221,7 +19221,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
 
     // Share folders (read-only, at /workspace/mnt/<name>/ — the webui path to
     // what the host CLI's --mount does), on every workflow, dev included, in
-    // the Settings box. Paths are RELATIVE to RS's data folder; the broker
+    // the Settings box. Paths are RELATIVE to RS's datasets folder; the broker
     // appends the folder and refuses anything else (an absolute path, "..", a
     // link, a location outside it), so the check below is an affordance. Same
     // shape as the clone group: a `.mgmt-check` toggle OUTSIDE any `.field`
@@ -19233,7 +19233,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                                 placeholder: "my-dataset, surveys/2024" });
     const mountInfo = infoIcon(dataFoldersInfo(dataDir));
     const mountGroup = el("div", { class: "mgmt-docker-group" }, [
-        el("div", { class: "box-opt-caption" }, ["Folders in RS's data folder ", mountInfo.icon]),
+        el("div", { class: "box-opt-caption" }, ["Folders in RS's datasets folder ", mountInfo.icon]),
         mountInfo.detail,
         // Wrapped in a .field for the shared input style (and the 16px mobile
         // rule that stops iOS zooming on focus); no <label> inside, so the
@@ -19465,7 +19465,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 if (!paths.length) {
                     return "Enter at least one folder, or untick \"Share folders\".";
                 }
-                if (bad) return "Folder paths are relative to RS's data folder (got: " + bad + ").";
+                if (bad) return "Folder paths are relative to RS's datasets folder (got: " + bad + ").";
             }
             // Mirror the from_kwargs auth refusals so they surface in the form
             // rather than as a failed op. Read the key the same way the payload
@@ -19536,7 +19536,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 if (nodeCb.checked) devEnable.push("node");
                 if (devEnable.length) payload.enable = devEnable;
                 // Folders ride as a LIST only when ticked and non-empty; the
-                // dev request resolves them against RS's data folder.
+                // dev request resolves them against RS's datasets folder.
                 if (mountCb.checked) {
                     const paths = mountPaths();
                     if (paths.length) payload.mount = paths;
@@ -19609,7 +19609,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             // Folders ride as a LIST only when ticked and non-empty.
             // Lockstep: `mount` is deliberately NOT in CREATE_WEBUI_FIELDS — the
             // broker honours it through its data-folder gate (_create_kwargs) and
-            // refuses anything outside RS's data folder before creating anything.
+            // refuses anything outside RS's datasets folder before creating anything.
             if (mountCb.checked) {
                 const paths = mountPaths();
                 if (paths.length) payload.mount = paths;
@@ -19721,7 +19721,7 @@ function renderWorkflowsScreen(view, result) {
     }
     agents.forEach((a) => { if (a) a.isDefault = a.name === defaultAgent; });
     const nodePresent = !!result.node_present;   // STAGE_NODE_SEED: Node tickbox affordance
-    // RS's data folder, named in the create dialog's "Share folders" ⓘ (every
+    // RS's datasets folder, named in the create dialog's "Share folders" ⓘ (every
     // browser folder path is relative to it). Refetched per render (no cache).
     const dataDir = typeof result.data_dir === "string" ? result.data_dir : "";
     const giteaEnabled = !!result.gitea_enabled;   // offers a history workflow's switch
@@ -25844,10 +25844,10 @@ function mgmtProjectFolders(name, folders) {
     });
 }
 
-// ⚙ Project folders: the project's folders in RS's data folder, read-only at
+// ⚙ Project folders: the project's folders in RS's datasets folder, read-only at
 // /workspace/mnt/<last name>/. Saving a changed list asks for an Update that
 // carries it (mgmtProjectFolders).
-// Folders set when the project was created from outside the data folder are
+// Folders set when the project was created from outside the datasets folder are
 // listed by name and cannot be changed here.
 function appendProjectFoldersSection(box, project) {
     const section = el("div", { class: "config-section" });
@@ -25900,7 +25900,7 @@ function appendProjectFoldersSection(box, project) {
             const bad = folders.find((p) => p.startsWith("/") || p.startsWith("~"));
             if (bad) {
                 status.replaceChildren(el("div", {}, [
-                    "Folder paths are relative to RS's data folder (got: " + bad + ")."]));
+                    "Folder paths are relative to RS's datasets folder (got: " + bad + ")."]));
                 return;
             }
             const has = first.mounted || [];

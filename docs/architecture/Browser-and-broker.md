@@ -32,7 +32,7 @@ All traffic is HTTPS. By default the webui generates a self-signed certificate c
 
 The webui also publishes two port ranges on the same address. The **origin range** (default 10100–10164) gives each web surface inside a project its own port; the **pass-through range** (default 10200–10299) carries raw TCP. Behind a firewall, both ranges must be open.
 
-A change to the address, the port or either range in `.env`, or to the projects folder (`PROJECTS_DIR`, in `.env` or the environment), takes effect at the next `research webui start`, which re-creates a running webui. `research start` brings back a webui that `research stop` stopped only when it was created with the values the settings in `.env` (or the environment) give now; otherwise, or when one of those settings holds a value the webui cannot use, it leaves the webui down, warns which one, and carries on with the rest, and `research webui start` then re-creates it with the new values.
+A change to the address, the port or either range in `.env`, or to the data or cache folder (`RS_DATA`, `RS_CACHE`, in `.env` or the environment), takes effect at the next `research webui start`, which re-creates a running webui. `research start` brings back a webui that `research stop` stopped only when it was created with the values the settings in `.env` (or the environment) give now; otherwise, or when one of those settings holds a value the webui cannot use, it leaves the webui down, warns which one, and carries on with the rest, and `research webui start` then re-creates it with the new values.
 
 ## The installable app and the offline library
 

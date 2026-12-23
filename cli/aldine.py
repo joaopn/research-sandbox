@@ -19,7 +19,7 @@ ONE Aldine for the whole installation, beside the shared Gitea:
     ``rs-aldine-secrets`` (the app only). Turning Aldine off removes the
     containers and the network and keeps both volumes.
 
-Host state lives under ``~/.research-sandbox/aldine/`` (never mounted into a
+Host state lives in ``services/aldine/`` of the data folder (never mounted into a
 container): the "on" record, and the app's environment file holding the MCP
 token (0600, read only by `docker run --env-file`). The tab record for the
 webui lives in the broker's run folder, which the webui mounts read-only.
@@ -38,6 +38,8 @@ import secrets
 import tempfile
 from pathlib import Path
 from typing import Any
+
+import paths
 
 # --- names -------------------------------------------------------------------
 
@@ -98,13 +100,12 @@ RESTART_POLICY = "unless-stopped"
 
 # --- host state ----------------------------------------------------------------
 
-STATE_DIR = Path.home() / ".research-sandbox" / "aldine"
-# Present = the operator turned Aldine on (from Services → Aldine or the
-# CLI). `research start` resumes Aldine only then — never creates it on its own.
-ON_RECORD_PATH = STATE_DIR / "on"
-# The app's environment file (0600): the MCP token, generated once and kept
-# across off/on so nothing about the connection changes when Aldine comes back.
-ENV_FILE_PATH = STATE_DIR / "app.env"
+# paths.aldine_on_file: present = the operator turned Aldine on (from Services →
+# Aldine or the CLI). `research start` resumes Aldine only then — never creates it
+# on its own.
+# paths.aldine_env_file: the app's environment file (0600): the MCP token,
+# generated once and kept across off/on so nothing about the connection changes
+# when Aldine comes back.
 TOKEN_ENV = "ALDINE_MCP_TOKEN"
 # 32 random bytes, the same strength as the gateway's consumer tokens
 # (mcp_servers.new_token); token_urlsafe gives 43 characters of [A-Za-z0-9_-],
@@ -112,13 +113,9 @@ TOKEN_ENV = "ALDINE_MCP_TOKEN"
 TOKEN_BYTES = 32
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
-# The webui's tab record: in the broker's run folder (the only part of the
-# host state the webui mounts, read-only), never under a project folder
+# The webui's tab record (paths.aldine_tab_record_file): in the broker's run
+# folder, which the webui mounts read-only, never under a project folder
 # (project folders are written by the projects' agents and are untrusted).
-# MIRROR of broker.BROKER_RUN_DIR (the folder compose mounts as RS_BROKER_DIR;
-# this module cannot import broker) — pinned equal by the unit test.
-RUN_DIR = Path.home() / ".research-sandbox" / "run"
-TAB_RECORD_PATH = RUN_DIR / "aldine.json"
 # The tab record's shape (for the webui; version bumps on any change):
 #   {"version": 1,
 #    "on": true | false,            # the operator turned Aldine on
@@ -320,7 +317,7 @@ _TOKEN_DAMAGED = ("the Aldine access key kept on the host is not one RS wrote, "
 def read_token(path: Path | None = None) -> str | None:
     """The MCP token from the env file, or None when there is none yet.
     AldineError when the file holds anything but the one line RS writes."""
-    path = ENV_FILE_PATH if path is None else path
+    path = paths.aldine_env_file() if path is None else path
     try:
         text = path.read_text()
     except FileNotFoundError:
@@ -335,7 +332,7 @@ def read_token(path: Path | None = None) -> str | None:
 
 def ensure_token(path: Path | None = None) -> str:
     """The MCP token, generated and written (0600) the first time."""
-    path = ENV_FILE_PATH if path is None else path
+    path = paths.aldine_env_file() if path is None else path
     token = read_token(path)
     if token is None:
         token = secrets.token_urlsafe(TOKEN_BYTES)
@@ -344,11 +341,11 @@ def ensure_token(path: Path | None = None) -> str:
 
 
 def is_on(path: Path | None = None) -> bool:
-    return (ON_RECORD_PATH if path is None else path).exists()
+    return (paths.aldine_on_file() if path is None else path).exists()
 
 
 def set_on(on: bool, path: Path | None = None) -> None:
-    path = ON_RECORD_PATH if path is None else path
+    path = paths.aldine_on_file() if path is None else path
     if on:
         if not path.exists():
             _write_atomic(path, "")
@@ -377,9 +374,9 @@ def tab_record(grants: dict[str, Any], on: bool) -> dict[str, Any]:
 
 def write_tab_record(grants: dict[str, Any], *, on: bool | None = None,
                      path: Path | None = None) -> None:
-    """Write the webui's tab record (see TAB_RECORD_PATH). `on` defaults to the
+    """Write the webui's tab record (see paths.aldine_tab_record_file). `on` defaults to the
     on record. Raises OSError on a write failure (the caller words it)."""
-    path = TAB_RECORD_PATH if path is None else path
+    path = paths.aldine_tab_record_file() if path is None else path
     record = tab_record(grants, is_on() if on is None else on)
     # The run folder is the broker's (0700 or as the broker made it); only
     # create it when absent, never change its mode.

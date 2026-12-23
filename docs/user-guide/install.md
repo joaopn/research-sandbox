@@ -7,6 +7,16 @@ nav_order: 4
 
 Three surfaces. The **host CLI** is the foundation; the **browser UI** and the **dists** layer on top.
 
+**Before the first start: where RS keeps its files.** Three settings in `.env` decide it. The first `start` makes `.env` from `.env.example`, which puts everything in `~/.research-sandbox`; to use another disk, copy the file yourself first (`cp .env.example .env`) and edit it.
+
+| Setting | What it names | When it is not set |
+|---|---|---|
+| `RS_DATA` | The data folder: the projects, their keys, the services' records, this machine's settings and the backups | RS stops with an error; it has no default |
+| `RS_CACHE` | What RS can make again: the downloads, the box images, the logs | `cache/` in the data folder |
+| `RS_DATASETS` | The folders that projects created in the browser may share | `datasets/` in the data folder |
+
+Each is an absolute path; `${HOME}` may be used in it. Choose them before you create the first project: changing one later does not move what is already there. [What you get on disk](on-disk.md) lists what is in each folder.
+
 **1. Shared infrastructure + images** (required, once):
 
 ```bash
@@ -17,7 +27,7 @@ Builds all container images, starts the small **`rs-router`** egress-filter cont
 
 **2. Agent + editor dists** (auto on `start`):
 
-The two agents — Claude Code and pi — and the code-server editor are **not baked into images**: they're built once into a host cache and `cp`-deployed into every container at boot. `start` pulls Claude Code and the editor if missing; pull pi before you give a project pi, and touch the rest only to upgrade (the same downloads are on Host → Software):
+The two agents — Claude Code and pi — and the code-server editor are **not baked into images**: they're built once into RS's cache folder and `cp`-deployed into every container at boot. `start` pulls Claude Code and the editor if missing; pull pi before you give a project pi, and touch the rest only to upgrade (the same downloads are on Host → Software):
 
 ```bash
 python research.py agent show | pull | refresh [--agent claude|pi]   # the agent dists (default claude)

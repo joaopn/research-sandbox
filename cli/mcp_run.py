@@ -14,8 +14,8 @@ it). A server RS runs is an entry of the gateway's server list
     ``--internal`` (no route out until RS injects one through the router), and
     shared only with the MCP gateway and RS's egress router;
   - its settings (environment values, secret or not) reach it ONLY through
-    ``docker run --env-file`` from a 0600 file RS writes under
-    ``~/.research-sandbox/mcp-run/`` — never a command line, never the folder
+    ``docker run --env-file`` from a 0600 file RS writes in
+    ``services/mcp/run/`` of the data folder — never a command line, never the folder
     the gateway mounts, never a project;
   - its gateway address is derived, never typed:
     ``http://rs-mcpsrv-<name>:<port><path>``.
@@ -47,6 +47,8 @@ import stat
 import tempfile
 from pathlib import Path
 from typing import Any
+
+import paths
 
 # --- names -------------------------------------------------------------------
 
@@ -263,15 +265,14 @@ def install_problem(install: Any) -> str | None:
 
 # --- host state ------------------------------------------------------------------
 
-STATE_DIR = Path.home() / ".research-sandbox"
-# One settings file per server, OUTSIDE mcp-gateway/ (the folder the gateway
-# container mounts): no setting value may ever land where a container reads.
-ENV_DIR = STATE_DIR / "mcp-run"
+# One settings file per server in paths.mcp_run_env_dir, OUTSIDE paths.gateway_dir
+# (the folder the gateway container mounts): no setting value may ever land where
+# a container reads.
 ENV_SUFFIX = ".env"
 
 
 def env_path(name: str) -> Path:
-    return ENV_DIR / (name + ENV_SUFFIX)
+    return paths.mcp_run_env_dir() / (name + ENV_SUFFIX)
 
 
 class RunError(Exception):
@@ -522,10 +523,10 @@ def write_env(name: str, values: dict[str, str]) -> None:
     temp file and a rename (never opens an existing name). OSError on a write
     failure (the caller words it)."""
     text = render_env(values)
-    ENV_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(ENV_DIR, 0o700)
+    paths.mcp_run_env_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(paths.mcp_run_env_dir(), 0o700)
     target = env_path(name)
-    fd, tmp = tempfile.mkstemp(dir=ENV_DIR, prefix=target.name + ".")
+    fd, tmp = tempfile.mkstemp(dir=paths.mcp_run_env_dir(), prefix=target.name + ".")
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as f:

@@ -42,8 +42,9 @@ the label `research-sandbox.lifecycle-tests=daemon`.
 3. Removes the containers, volumes and networks an earlier run left in that
    daemon, with Docker's own commands. Images stay: they are the build cache.
 4. Copies the tree's files (tracked, plus new files git does not ignore) into
-   the container, with a `.env` made from `.env.example` whose projects folder
-   is inside the container.
+   the container, with a `.env` made from `.env.example` whose data folder
+   (`RS_DATA`) is inside the container and whose cache folder (`RS_CACHE`) is
+   the kept volume.
 5. Runs `research.py start --rebuild`, `research.py agent pull` and
    `research.py reader pull` there, then `pytest tests/lifecycle` inside.
 6. Prints how long each step took and pytest's counts, and stops the
@@ -60,7 +61,7 @@ the lock file `rs-lifecycle-tests.lock` in the system's temporary folder.
 |---|---|---|
 | `rs-lifecycle-tests` | the environment's container (privileged) | replaced at each run |
 | `rs-lifecycle-tests-docker` | volume: the inner daemon's store (images, build cache) | yes |
-| `rs-lifecycle-tests-rs-home` | volume: the inner user's `~/.research-sandbox` (agent, editor and reader downloads) | yes |
+| `rs-lifecycle-tests-rs-home` | volume: RS's cache folder inside (agent, editor and reader downloads) | yes |
 | `rs-lifecycle-tests:29.5.3` | the environment's image | yes (`docker image rm` it by hand) |
 
 The container and both volumes carry the label

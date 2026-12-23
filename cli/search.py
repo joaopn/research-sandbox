@@ -33,7 +33,7 @@ first one first), both only while search is switched on; each is wired
 to projects on its own. The gateway passes the caller's project and consumer
 on to these two (CALLER_HEADER) and to no other server.
 
-Host state lives under ``~/.research-sandbox/search/`` (never mounted into a
+Host state lives in ``services/search/`` of the data folder (never mounted into a
 container): the "on" record, the searcher's settings, the operator's
 provider API keys for the scholarly databases (0600) and the VPN's exits
 (0600, an ordered list of named WireGuard configurations: they hold the
@@ -67,6 +67,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+import paths
 
 # --- names -------------------------------------------------------------------
 
@@ -222,24 +224,16 @@ _PIN_BAD = ("the runner's version setting ({key}) is {what}; under "
 
 # --- host state ----------------------------------------------------------------
 
-STATE_DIR = Path.home() / ".research-sandbox" / "search"
-# Present = the operator turned the service on. `research start` resumes it
-# only then — never creates it on its own.
-ON_RECORD_PATH = STATE_DIR / "on"
-SETTINGS_PATH = STATE_DIR / "settings.json"
-# The VPN's exits: an ordered list of named WireGuard configurations, each
-# normalized by RS from the provider's file or the fields typed by hand, with
-# its VPN server's address resolved once at save (0600: they hold the tunnels'
-# private keys). Handed to the service over stdin, never mounted, never on a
-# command line.
-VPN_PATH = STATE_DIR / "vpn.json"
-# The operator's provider API keys ({"version", "keys": {provider id: key}},
-# 0600): handed to the service over stdin, never mounted, never on a command
-# line, never in an answer.
-PROVIDER_KEYS_PATH = STATE_DIR / "provider-keys.json"
-# Serializes the writers of the host files (settings, VPN, keys) between the
-# broker and the host command. One non-blocking attempt on the broker.
-LOCK_PATH = STATE_DIR / "settings.lock"
+# paths.search_on_file: present = the operator turned the service on.
+# `research start` resumes it only then — never creates it on its own.
+# paths.search_vpn_file: the VPN's exits, an ordered list of named WireGuard
+# configurations, each normalized by RS from the provider's file or the fields
+# typed by hand, with its VPN server's address resolved once at save (0600: they
+# hold the tunnels' private keys). Handed to the service over stdin, never
+# mounted, never on a command line.
+# paths.search_provider_keys_file: the operator's provider API keys ({"version",
+# "keys": {provider id: key}}, 0600): handed to the service over stdin, never
+# mounted, never on a command line, never in an answer.
 
 # --- the searcher ------------------------------------------------------------------
 
@@ -659,7 +653,7 @@ def read_settings(choice_problem, account_for, path: Path | None = None) -> dict
     settings_problem, and `account_for(agent, model)` the id of the account a
     searcher saved before it named one signs in with. SearchError when the file
     is there but unreadable or not one RS wrote."""
-    path = SETTINGS_PATH if path is None else path
+    path = paths.search_settings_file() if path is None else path
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -726,7 +720,7 @@ def _write_atomic(target: Path, text: str) -> None:
 
 def write_settings(data: dict[str, Any], path: Path | None = None) -> None:
     """Raises OSError (the caller words it)."""
-    _write_atomic(SETTINGS_PATH if path is None else path,
+    _write_atomic(paths.search_settings_file() if path is None else path,
                   json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
@@ -911,7 +905,7 @@ def check_provider_key(pid: str, key: str) -> None:
 def read_provider_keys(path: Path | None = None) -> dict[str, str]:
     """The stored keys ({provider id: key}; {} when none is stored).
     SearchError when the file is there but not one RS wrote."""
-    path = PROVIDER_KEYS_PATH if path is None else path
+    path = paths.search_provider_keys_file() if path is None else path
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -935,7 +929,7 @@ def read_provider_keys(path: Path | None = None) -> dict[str, str]:
 def write_provider_keys(keys: dict[str, str], path: Path | None = None) -> None:
     """Store the keys; none left removes the file. Raises OSError (the
     caller words it). 0600, through a fresh temp."""
-    path = PROVIDER_KEYS_PATH if path is None else path
+    path = paths.search_provider_keys_file() if path is None else path
     if not keys:
         clear_provider_keys(path)
         return
@@ -944,7 +938,7 @@ def write_provider_keys(keys: dict[str, str], path: Path | None = None) -> None:
 
 
 def clear_provider_keys(path: Path | None = None) -> None:
-    path = PROVIDER_KEYS_PATH if path is None else path
+    path = paths.search_provider_keys_file() if path is None else path
     try:
         path.unlink()
     except FileNotFoundError:
@@ -996,11 +990,11 @@ def pi_keys_record(keys: dict[str, str]) -> str:
 
 
 def is_on(path: Path | None = None) -> bool:
-    return (ON_RECORD_PATH if path is None else path).exists()
+    return (paths.search_on_file() if path is None else path).exists()
 
 
 def set_on(on: bool, path: Path | None = None) -> None:
-    path = ON_RECORD_PATH if path is None else path
+    path = paths.search_on_file() if path is None else path
     if on:
         if not path.exists():
             _write_atomic(path, "")
@@ -1016,7 +1010,7 @@ def set_on(on: bool, path: Path | None = None) -> None:
 # types its fields by hand; both become ONE normalized configuration, checked
 # here (pure), which is one exit of the VPN: a name and that configuration.
 # The host resolves the VPN server's name once, at save (rscore), and stores
-# the exits, in their order, in VPN_PATH (0600). What RS applies is IPv4 only
+# the exits, in their order, in paths.search_vpn_file (0600). What RS applies is IPv4 only
 # (the service's networks are IPv4): an IPv6 address, resolver or allowed
 # range is kept out and the status says so.
 
@@ -1339,7 +1333,7 @@ def exits_from_record(data: Any) -> list[dict[str, Any]] | None:
 def read_exits_file(path: Path | None = None) -> list[dict[str, Any]]:
     """The stored exits, the first one first ([] when none is stored).
     SearchError when the file is there but not one RS wrote."""
-    path = VPN_PATH if path is None else path
+    path = paths.search_vpn_file() if path is None else path
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -1360,7 +1354,7 @@ def write_exits_file(exits: list[dict[str, Any]], path: Path | None = None) -> N
     """Store the exits in their order (the exits record); none left removes
     the file. Raises OSError (the caller words it). 0600, through a fresh
     temp."""
-    path = VPN_PATH if path is None else path
+    path = paths.search_vpn_file() if path is None else path
     if not exits:
         clear_exits_file(path)
         return
@@ -1369,7 +1363,7 @@ def write_exits_file(exits: list[dict[str, Any]], path: Path | None = None) -> N
 
 
 def clear_exits_file(path: Path | None = None) -> None:
-    path = VPN_PATH if path is None else path
+    path = paths.search_vpn_file() if path is None else path
     try:
         path.unlink()
     except FileNotFoundError:

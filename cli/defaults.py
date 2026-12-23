@@ -2,9 +2,8 @@
 
 The worker surface's catalog is a code constant (``role_mcp.ROLE_IMAGES``)
 with no per-entry host file to carry an "enabled" flag, so the flag lives as
-a host-level set:
+a host-level set, paths.worker_defaults_file (defaults.json):
 
-    ~/.research-sandbox/defaults.json
     {"worker": {"on": [...], "off": [...]}}
 
 A name's default-enabled state = ``(BUILTIN ∪ on) − off``. ``BUILTIN`` ships
@@ -13,16 +12,15 @@ operator extras, ``off`` overrides a builtin back off. A default-enabled entry
 is auto-applied to every NEW project at `project create` (subject to per-project
 `--disable`); it's create-time only — `project update` does not re-apply it.
 
-Stdlib only.
+Stdlib only (and `paths`).
 """
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
-REGISTRY_DIR = Path.home() / ".research-sandbox"
-PATH = REGISTRY_DIR / "defaults.json"
+import paths
+
 SURFACES = ("worker",)
 
 # Entries shipped default-on. Workers: just websearcher — an image-baked
@@ -42,10 +40,11 @@ def load() -> dict[str, dict[str, list[str]]]:
     """Read the overrides file (on/off per surface). Tolerant of missing or
     malformed content so it never blocks `project create`."""
     out = _empty()
-    if not PATH.is_file():
+    path = paths.worker_defaults_file()
+    if not path.is_file():
         return out
     try:
-        data = json.loads(PATH.read_text())
+        data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
         return out
     if isinstance(data, dict):
@@ -61,13 +60,14 @@ def load() -> dict[str, dict[str, list[str]]]:
 
 def save(data: dict) -> None:
     """Atomic-rename write; normalize to sorted unique on/off per surface."""
-    PATH.parent.mkdir(parents=True, exist_ok=True)
+    path = paths.worker_defaults_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
     clean = {s: {"on": sorted(set(data.get(s, {}).get("on", []))),
                  "off": sorted(set(data.get(s, {}).get("off", [])))}
              for s in SURFACES}
-    tmp = PATH.with_suffix(".json.tmp")
+    tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(clean, indent=2, sort_keys=True) + "\n")
-    tmp.replace(PATH)
+    tmp.replace(path)
 
 
 def enabled(surface: str) -> list[str]:

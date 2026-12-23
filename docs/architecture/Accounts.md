@@ -102,7 +102,7 @@ A search or review that started before the credential was replaced or Resume was
 
 | Place | What is there |
 |---|---|
-| The host, `~/.research-sandbox/accounts/` | A list without credentials, and one file per account with its token or key. Not encrypted; only the operator's user can read them. The folder is not mounted into any container |
+| The host, `services/search/accounts/` in RS's [data folder](../user-guide/on-disk.md#the-data-folder) | A list without credentials, and one file per account with its token or key. Not encrypted; only the operator's user can read them. The folder is not mounted into any container |
 | The web interface | A token or key passes through it once, when it is saved. The page empties the field at every try and never shows a stored one |
 | The runner | The list and the tokens and keys of every account, in memory only. It gets them when it starts, and at once when an account is added, replaced or removed or its number of runs at once changes |
 | A search agent's container | The Claude token, or the API key of its model's provider. Never both, and no other provider's key |

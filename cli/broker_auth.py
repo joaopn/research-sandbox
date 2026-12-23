@@ -35,11 +35,7 @@ import secrets
 import time
 from pathlib import Path
 
-# Same host-side tree as the broker socket + MCP server list (~/.research-sandbox/).
-# Computed here, not imported from broker.py, to avoid an import cycle.
-BROKER_DIR = Path.home() / ".research-sandbox"
-PASSWD_FILE = BROKER_DIR / "broker-passwd.json"
-AUDIT_FILE = BROKER_DIR / "broker-audit.log"
+import paths
 
 # The single-admin identity baked now. The token is principal-bearing from day
 # one (the seam for step 4's per-user authz); today every valid token maps to
@@ -126,12 +122,13 @@ def derive_login_proof(password: str) -> str:
     return _b64(digest)
 
 
-def set_password(password: str, *, path: Path = PASSWD_FILE) -> None:
+def set_password(password: str, *, path: "Path | None" = None) -> None:
     """Hash `password` with a fresh salt and write the versioned 0600 record.
     Under unified login the stored secret is the LOGIN PROOF (derive_login_proof
     of the master password), never the raw password — this stays a generic
     string hasher; callers derive first. Raises ValueError on an empty password
     (an empty secret = no auth)."""
+    path = paths.broker_passwd_file() if path is None else path
     if not password:
         raise ValueError("password must not be empty")
     salt = secrets.token_bytes(SALT_BYTES)
@@ -157,16 +154,18 @@ def set_password(password: str, *, path: Path = PASSWD_FILE) -> None:
         path.chmod(0o600)
 
 
-def password_is_set(*, path: Path = PASSWD_FILE) -> bool:
+def password_is_set(*, path: "Path | None" = None) -> bool:
+    path = paths.broker_passwd_file() if path is None else path
     return path.exists()
 
 
-def verify_password(password: str, *, path: Path = PASSWD_FILE) -> bool:
+def verify_password(password: str, *, path: "Path | None" = None) -> bool:
     """Constant-time verify against the stored record. Fail closed: a missing
     or unreadable/garbled record returns False (never authenticates). Under
     unified login the verified string is the login proof, so a pre-merge
     record hashed over a raw password simply stops verifying — the remedy is
     re-running `research broker passwd`."""
+    path = paths.broker_passwd_file() if path is None else path
     try:
         record = json.loads(path.read_text())
     except (FileNotFoundError, ValueError, OSError):
@@ -225,9 +224,10 @@ class TokenStore:
 # ===========================================================================
 
 
-def audit_event(principal, verb, outcome, *, path: Path = AUDIT_FILE) -> None:
+def audit_event(principal, verb, outcome, *, path: "Path | None" = None) -> None:
     """Append one JSON line: {ts, principal, verb, outcome}. Best-effort — an
     audit-write failure must never break request handling."""
+    path = paths.broker_audit_file() if path is None else path
     line = json.dumps({
         "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "principal": principal,

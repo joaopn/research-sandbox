@@ -9,7 +9,7 @@ A **project** is one container on the RS host, with its own agent, workspace fol
 
 ## What a project is
 
-A project's files live on the host under the projects folder (`PROJECTS_DIR`, by default `container_volumes/` in the RS folder), at `<project>/workspace/`. That folder is the container's `/workspace`, so its contents survive stops, starts and updates. Beside it RS keeps the records the project must not change, such as its [list of ports](Browser-and-broker.md#project-tabs). Host folders chosen at create ("Share folders", in the New Project window's Settings box, or later under ⚙ Project folders) appear read-only at `/workspace/mnt/<name>/`.
+A project's files live on the host in `projects/<project>/workspace/` of RS's [data folder](../user-guide/on-disk.md#the-data-folder) (`RS_DATA` in `.env`). That folder is the container's `/workspace`, so its contents survive stops, starts and updates. Beside it RS keeps the records the project must not change, such as its [list of ports](Browser-and-broker.md#project-tabs). The secrets of its boxes are in a folder of their own, `project-keys/<project>/`, which the web interface's container cannot read. Host folders chosen at create ("Share folders", in the New Project window's Settings box, or later under ⚙ Project folders) appear read-only at `/workspace/mnt/<name>/`.
 
 A project starts without credentials. The user signs its agent in once, inside the project, and the login is kept with the project. All of a project's outbound traffic passes through the router (see [Networking and egress](Networking-and-egress.md)); its terminal and editor are described in [Browser and broker](Browser-and-broker.md).
 

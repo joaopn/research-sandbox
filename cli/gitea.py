@@ -15,8 +15,7 @@ imports it, so it must NOT import rscore (that would be circular). It holds:
     is connected once gitea exists, like the registry; the record is no longer
     what selects the wire set.)
 
-Host state lives under ``~/.research-sandbox/dev/`` — OUTSIDE the webui-mounted
-``run/`` subdir, never bind-mounted. Secrets (the GitHub PAT, the gitea agent
+Host state lives in ``services/gitea/`` of the data folder, never bind-mounted. Secrets (the GitHub PAT, the gitea agent
 tokens) never enter a `GiteaError` message: API errors carry only
 method/path/status, never request or response bodies.
 
@@ -47,6 +46,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import paths
+
 # --- constants --------------------------------------------------------------
 
 GITEA_CONTAINER = "rs-gitea"
@@ -55,39 +56,29 @@ GITEA_DATA_VOLUME = "rs-gitea-data"
 DEFAULT_GITEA_VERSION = "28.2.0"
 DEFAULT_GITEA_HOST_PORT = "3000"
 
-DEV_DIR = Path.home() / ".research-sandbox" / "dev"
-ADMIN_TOKEN_PATH = DEV_DIR / "admin.token"
-OPERATOR_TOKEN_PATH = DEV_DIR / "operator.token"
-ATTACHMENTS_PATH = DEV_DIR / "attachments.json"
-TOKENS_DIR = DEV_DIR / "tokens"                 # per-CONSUMER agent tokens, 0700 dir
-# Mirror stamps: one empty file per added mirror — the host-side "repo is
-# added" floor (from_kwargs / attach / the box dev gate). Replaces the old
-# token-file floor: `dev repo add` is mirror-only now and mints no tokens.
-MIRRORS_DIR = DEV_DIR / "mirrors"
-# The global per-repo ACTIVE fork map {repo: agent username}. Steers the
-# Services-page reads, the reviewer's fork resolution, and the staged
-# dev-gitea.json `user` rows. Absent entry = derived (single live fork, else
-# the most recently created live fork).
-ACTIVE_FORKS_PATH = DEV_DIR / "active-forks.json"
-# Per-repo rs-fetch VISIBILITY, the sibling of the active-fork map above: a
-# {repo: bool} preference read with a default of True, so a repo that has never
-# been touched is visible and the file only ever records deliberate choices.
-# Display state ONLY — it steers which repos the webui's rs-fetch LISTS render
-# and nothing else. Deliberately NOT gitea's own `archived` flag: archiving a
+# Host files, all in paths.gitea_dir:
+# paths.gitea_tokens_dir: per-CONSUMER agent tokens, a 0700 folder.
+# paths.gitea_mirrors_dir, the mirror stamps: one empty file per added mirror — the
+# host-side "repo is added" floor (from_kwargs / attach / the box dev gate).
+# paths.gitea_active_forks_file: the global per-repo ACTIVE fork map {repo: agent
+# username}. Steers the Services-page reads, the reviewer's fork resolution, and
+# the staged dev-gitea.json `user` rows. Absent entry = derived (single live fork,
+# else the most recently created live fork).
+# paths.gitea_fetch_prefs_file: per-repo rs-fetch VISIBILITY, the sibling of the
+# active-fork map: a {repo: bool} preference read with a default of True, so a repo
+# that has never been touched is visible and the file only ever records deliberate
+# choices. Display state ONLY — it steers which repos the webui's rs-fetch LISTS
+# render and nothing else. Deliberately NOT gitea's own `archived` flag: archiving a
 # repo makes it read-only (a mirror would stop syncing), and `archived` already
 # means "retired consumer identity" to the Remove gate, the purge gate and the
 # active-fork resolver. A display preference must not change what the backend does.
-FETCH_PREFS_PATH = DEV_DIR / "fetch-repos.json"
-
-# Reviewer surface (STAGE_DEV_GITEA S4). The verdict ledger is HOST-ONLY state:
-# never bind-mounted, never written into gitea or any container (invariant 4 —
-# verdicts are not agent-visible; the Services page, via the authenticated
-# broker relay, is the only surface). Sibling of dev/, not inside it, so the
-# webui-adjacent dev/ tree and the ledger stay separate concerns.
-REVIEWS_DIR = Path.home() / ".research-sandbox" / "reviews"
-# Which account reviews, and on which model (absent = Claude Code's). Read, checked and written in
-# rscore (read_reviewer_choice).
-REVIEWER_CHOICE_PATH = DEV_DIR / "reviewer" / "choice.json"
+# paths.gitea_reviews_dir: the review verdict ledger, HOST-ONLY state: never
+# bind-mounted, never written into gitea or any container (verdicts are not
+# agent-visible; the Services page, via the authenticated broker relay, is the only
+# surface).
+# paths.gitea_reviewer_choice_file: which account reviews, and on which model
+# (absent = Claude Code's). Read, checked and written in rscore
+# (read_reviewer_choice).
 
 # Bounded so an unresponsive gitea can't wedge the broker's serial accept thread:
 # must be < the webui's 30s BROKER_CALL_TIMEOUT_S (rscore._UPSTREAM_RESOLVE_MAX_TIME_S
@@ -302,28 +293,21 @@ def agent_username(consumer: str) -> str:
 def consumer_token_path(user: str) -> Path:
     """Host token file for a consumer's gitea user (the file name IS the
     username, already prefix+capped by agent_username)."""
-    return TOKENS_DIR / f"{user}.token"
+    return paths.gitea_tokens_dir() / f"{user}.token"
 
 
 def mirror_stamp_path(repo: str) -> Path:
-    return MIRRORS_DIR / repo
-
-
-# Per-repo ADD locks: one empty file per repo ever added, held (flock) for the
-# whole of add_repo so two adds of the same repo on this host run one after the
-# other. A SIBLING of MIRRORS_DIR, never inside it: every FILE in MIRRORS_DIR
-# reads as a mirrored repo (the rs-fetch wiring enumerates it), and a dot-prefix
-# would not set a lock apart (`.github` is a legal repo name).
-MIRROR_LOCKS_DIRNAME = "mirror-locks"
+    return paths.gitea_mirrors_dir() / repo
 
 
 def mirror_lock_path(repo: str) -> Path:
-    """Derived from MIRRORS_DIR at CALL time (archived pins redirect
-    MIRRORS_DIR, not DEV_DIR — in production its parent IS DEV_DIR), and
-    lower-cased because gitea repo names are case-insensitive: `Hello-World`
-    and `hello-world` are one gitea repo and must share one lock. The name is
-    already validated (no separators, no dot names) by the request parser."""
-    return MIRRORS_DIR.parent / MIRROR_LOCKS_DIRNAME / f"{repo.lower()}.lock"
+    """The per-repo ADD lock: one empty file per repo ever added, held (flock)
+    for the whole of add_repo so two adds of the same repo on this host run one
+    after the other. Lower-cased because gitea repo names are case-insensitive:
+    `Hello-World` and `hello-world` are one gitea repo and must share one lock.
+    The name is already validated (no separators, no dot names) by the request
+    parser."""
+    return paths.gitea_mirror_lock(repo.lower())
 
 
 @contextlib.contextmanager
@@ -479,7 +463,7 @@ def source_refs(repo: str, timeout: int = MIGRATE_TIMEOUT_S) -> dict[str, str]:
 # operator token stays read:repository only. It is minted on demand when an
 # rs-fetch surface is staged (rscore._ensure_issue_reader_token) and staged
 # beside the operator token; rs-sync reads issues, comments and boards with
-# it. Paths are built at call time (archived pins redirect DEV_DIR).
+# it.
 
 ISSUE_READER_SCOPES = "read:repository,read:issue"
 # Bound for minting it through the Gitea admin CLI (a docker exec). The other
@@ -489,14 +473,6 @@ ISSUE_READER_SCOPES = "read:repository,read:issue"
 # mint (a warning, retried at the next start); at ten times a wedged Gitea
 # would stall a start for ten minutes.
 ISSUE_TOKEN_MINT_TIMEOUT_S = 60
-
-
-def issue_reader_token_path() -> Path:
-    return DEV_DIR / "issue-reader.token"
-
-
-def issue_reader_lock_path() -> Path:
-    return DEV_DIR / "issue-reader.lock"
 
 
 def probe_issue_read(host_port: str, token: str) -> int | None:
@@ -592,14 +568,6 @@ def write_secret_atomic(path: Path, value: str) -> None:
 # reasoning (a docker exec of the admin CLI) is the same.
 
 IMAGE_READER_SCOPES = "read:package"
-
-
-def image_reader_token_path() -> Path:
-    return DEV_DIR / "image-reader.token"
-
-
-def image_reader_lock_path() -> Path:
-    return DEV_DIR / "image-reader.lock"
 
 
 def probe_package_read(host_port: str, token: str) -> int | None:
@@ -2161,7 +2129,7 @@ class GiteaClient:
 # --- bootstrap (first stand-up) ---------------------------------------------
 
 def bootstrap_present() -> bool:
-    return ADMIN_TOKEN_PATH.is_file()
+    return paths.gitea_admin_token_file().is_file()
 
 
 def bootstrap_accounts(host_port: str, admin_password: str,
@@ -2178,7 +2146,7 @@ def bootstrap_accounts(host_port: str, admin_password: str,
                   "--password", admin_password, "--email", f"{ADMIN_USER}@rs.invalid",
                   "--admin", "--must-change-password=false"])
     admin_tok = _mint_token(ADMIN_USER, "all")
-    _write_secret(ADMIN_TOKEN_PATH, admin_tok)
+    _write_secret(paths.gitea_admin_token_file(), admin_tok)
     # Operator: create + mint a read-only token (fetch-side identity; per-fork
     # read grants are added at repo-add).
     _gitea_admin(["user", "create", "--username", OPERATOR_USER,
@@ -2186,7 +2154,7 @@ def bootstrap_accounts(host_port: str, admin_password: str,
                   "--email", f"{OPERATOR_USER}@rs.invalid",
                   "--must-change-password=false"])
     op_tok = _mint_token(OPERATOR_USER, "read:repository")
-    _write_secret(OPERATOR_TOKEN_PATH, op_tok)
+    _write_secret(paths.gitea_operator_token_file(), op_tok)
 
 
 def _mint_token(username: str, scopes: str) -> str:
@@ -2229,9 +2197,9 @@ def mint_or_rotate_token(user: str) -> str:
 
 
 def read_admin_token() -> str:
-    if not ADMIN_TOKEN_PATH.is_file():
+    if not paths.gitea_admin_token_file().is_file():
         raise GiteaError("gitea admin token missing (rs-gitea not bootstrapped)")
-    return ADMIN_TOKEN_PATH.read_text().strip()
+    return paths.gitea_admin_token_file().read_text().strip()
 
 
 # --- repo lifecycle (composed sequences) ------------------------------------
@@ -2253,7 +2221,7 @@ def add_repo(host_port: str, url: str, repo: str, pat: str | None = None) -> Non
         # early-returns on a healthy existing mirror, so THIS call — not the
         # migrate — is what heals an already-added mirror's units on a re-add.
         client.set_repo_features(ADMIN_USER, repo, MIRROR_FEATURES)
-        MIRRORS_DIR.mkdir(parents=True, exist_ok=True)
+        paths.gitea_mirrors_dir().mkdir(parents=True, exist_ok=True)
         mirror_stamp_path(repo).write_text("")
 
 
@@ -2708,20 +2676,20 @@ def list_forks(host_port: str, repo: str) -> list[dict]:
 
 
 def load_active_forks() -> dict:
-    if not ACTIVE_FORKS_PATH.is_file():
+    if not paths.gitea_active_forks_file().is_file():
         return {}
     try:
-        data = json.loads(ACTIVE_FORKS_PATH.read_text())
+        data = json.loads(paths.gitea_active_forks_file().read_text())
     except (json.JSONDecodeError, OSError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
 def save_active_forks(entries: dict) -> None:
-    DEV_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = ACTIVE_FORKS_PATH.with_suffix(".json.tmp")
+    paths.gitea_dir().mkdir(parents=True, exist_ok=True)
+    tmp = paths.gitea_active_forks_file().with_suffix(".json.tmp")
     tmp.write_text(json.dumps(entries, indent=2, sort_keys=True))
-    tmp.replace(ACTIVE_FORKS_PATH)
+    tmp.replace(paths.gitea_active_forks_file())
 
 
 def load_fetch_prefs() -> dict:
@@ -2730,20 +2698,20 @@ def load_fetch_prefs() -> dict:
     preferences recorded" rather than raising — this is consulted on every
     Services-page read, and a corrupt preference file must never take the
     page down. Its worst case is that everything shows, which is the default."""
-    if not FETCH_PREFS_PATH.is_file():
+    if not paths.gitea_fetch_prefs_file().is_file():
         return {}
     try:
-        data = json.loads(FETCH_PREFS_PATH.read_text())
+        data = json.loads(paths.gitea_fetch_prefs_file().read_text())
     except (json.JSONDecodeError, OSError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
 def save_fetch_prefs(entries: dict) -> None:
-    DEV_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = FETCH_PREFS_PATH.with_suffix(".json.tmp")
+    paths.gitea_dir().mkdir(parents=True, exist_ok=True)
+    tmp = paths.gitea_fetch_prefs_file().with_suffix(".json.tmp")
     tmp.write_text(json.dumps(entries, indent=2, sort_keys=True))
-    tmp.replace(FETCH_PREFS_PATH)
+    tmp.replace(paths.gitea_fetch_prefs_file())
 
 
 def fetch_enabled(repo: str) -> bool:
@@ -3400,16 +3368,9 @@ def _images_org_collision() -> str:
 
 
 def image_build_lock_path(repo: str) -> Path:
-    """The lock one build of `repo` holds for its whole life. Beside the
-    mirror locks, derived the same way and lower-cased for the same reason
-    (mirror_lock_path); never inside MIRRORS_DIR, whose every file reads as a
-    mirrored repo."""
-    return MIRRORS_DIR.parent / "image-build-locks" / f"{repo.lower()}.lock"
-
-
-def _image_dockerfiles_path() -> Path:
-    # Derived at CALL time: archived pins redirect DEV_DIR.
-    return DEV_DIR / "image-dockerfiles.json"
+    """The lock one build of `repo` holds for its whole life, lower-cased for
+    the same reason as the mirror lock (mirror_lock_path)."""
+    return paths.gitea_image_build_lock(repo.lower())
 
 
 def _load_image_dockerfiles() -> dict:
@@ -3417,7 +3378,7 @@ def _load_image_dockerfiles() -> dict:
     files: absent, unreadable or malformed reads as nothing remembered, whose
     worst case is the default path."""
     try:
-        data = json.loads(_image_dockerfiles_path().read_text())
+        data = json.loads(paths.gitea_image_dockerfiles_file().read_text())
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -3439,9 +3400,10 @@ def set_image_dockerfile(repo: str, path: "str | None") -> None:
         return repo not in entries if path is None else entries.get(repo) == path
     if unchanged(_load_image_dockerfiles()):
         return
-    DEV_DIR.mkdir(parents=True, exist_ok=True)
-    target = _image_dockerfiles_path()
-    with open(target.with_suffix(".lock"), "a") as lock:
+    target = paths.gitea_image_dockerfiles_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    paths.gitea_image_dockerfiles_lock().parent.mkdir(parents=True, exist_ok=True)
+    with open(paths.gitea_image_dockerfiles_lock(), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         entries = _load_image_dockerfiles()
         if unchanged(entries):
@@ -3725,20 +3687,20 @@ NO_MIRROR_CLASSES = (HISTORY_CLASS, LOCAL_CLASS)
 
 
 def load_attachments() -> list[dict]:
-    if not ATTACHMENTS_PATH.is_file():
+    if not paths.gitea_attachments_file().is_file():
         return []
     try:
-        data = json.loads(ATTACHMENTS_PATH.read_text())
+        data = json.loads(paths.gitea_attachments_file().read_text())
     except (json.JSONDecodeError, OSError):
         return []
     return data if isinstance(data, list) else []
 
 
 def save_attachments_atomic(entries: list[dict]) -> None:
-    DEV_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = ATTACHMENTS_PATH.with_suffix(".json.tmp")
+    paths.gitea_dir().mkdir(parents=True, exist_ok=True)
+    tmp = paths.gitea_attachments_file().with_suffix(".json.tmp")
     tmp.write_text(json.dumps(entries, indent=2, sort_keys=True))
-    tmp.replace(ATTACHMENTS_PATH)
+    tmp.replace(paths.gitea_attachments_file())
 
 
 def record_attachment(project: str, klass: str, repo: str | None,
@@ -3806,7 +3768,7 @@ def attached_projects(repo: str) -> list[str]:
 
 # --- review verdict ledger (STAGE_DEV_GITEA S4) -------------------------------
 #
-# Host-only (see the REVIEWS_DIR comment). Three file shapes share one per-repo
+# Host-only (paths.gitea_reviews_dir). Three file shapes share one per-repo
 # directory, kept disjoint by their name prefixes under every loader's glob:
 #
 #   pr-<pr>-<fork id>-<head sha>.json   one PR review, named by WHAT it read
@@ -3867,7 +3829,7 @@ def _fork_token(fork_id: Any) -> str:
 
 
 def pr_verdict_path(repo: str, pr: int, fork_id: Any, head_sha: Any) -> Path:
-    return (REVIEWS_DIR / repo
+    return (paths.gitea_reviews_dir() / repo
             / f"{PR_ENTRY_PREFIX}{int(pr)}-{_fork_token(fork_id)}"
               f"-{_sha_token(head_sha)}.json")
 
@@ -3910,7 +3872,7 @@ def load_repo_pr_verdicts(repo: str) -> list[dict]:
     A list, not a map: one PR can now hold several verdicts (one per head it
     was reviewed at, per fork), which is exactly the history that was being
     thrown away before."""
-    d = REVIEWS_DIR / repo
+    d = paths.gitea_reviews_dir() / repo
     if not d.is_dir():
         return []
     out: list[dict] = []
@@ -3980,10 +3942,10 @@ def load_all_verdicts() -> list[dict]:
     pure filesystem walk: no gitea call, no docker, nothing to start, so the
     history stands with gitea stopped and after the last repo mirror is gone
     (which is the durability the badges never had)."""
-    if not REVIEWS_DIR.is_dir():
+    if not paths.gitea_reviews_dir().is_dir():
         return []
     out: list[dict] = []
-    for d in sorted(REVIEWS_DIR.iterdir()):
+    for d in sorted(paths.gitea_reviews_dir().iterdir()):
         if not d.is_dir():
             continue
         for e in load_repo_pr_verdicts(d.name):
@@ -4007,7 +3969,7 @@ def load_all_verdicts() -> list[dict]:
 #    findings?, reviewed_at}
 
 def commit_verdict_path(repo: str, sha: str) -> Path:
-    return REVIEWS_DIR / repo / f"commit-{sha}.json"
+    return paths.gitea_reviews_dir() / repo / f"commit-{sha}.json"
 
 
 def save_commit_verdict(repo: str, sha: str, payload: dict) -> Path:
@@ -4018,7 +3980,7 @@ def save_commit_verdict(repo: str, sha: str, payload: dict) -> Path:
 def load_repo_commit_verdicts(repo: str) -> dict[str, dict]:
     """All of a repo's COMMIT ledger entries keyed by sha — the dev_commits
     merge. Pure host-file reads (the page read stays structurally no-start)."""
-    d = REVIEWS_DIR / repo
+    d = paths.gitea_reviews_dir() / repo
     if not d.is_dir():
         return {}
     out: dict[str, dict] = {}

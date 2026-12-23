@@ -106,13 +106,15 @@ services:
       # writes to. Enables the rail's per-project status sub-line (worker
       # counts, disk, last activity) without granting docker socket access
       # or running a sidecar. Filesystem is the only data plane.
-      - ${PROJECTS_DIR:-./container_volumes}:/projects:ro
+      # RS passes this folder and the next one, from RS_DATA and RS_CACHE in
+      # .env, to every compose call; there is no default to fall back to.
+      - ${RS_PROJECTS_DIR:?is set by RS; start the webui with research webui start}:/projects:ro
       # Broker control socket (opt-in management lifecycle). RO mount of ONLY
-      # the broker's socket subdir — not all of ~/.research-sandbox, so the
-      # password hash / registries stay off the network-facing container. The
+      # the broker's socket subdir — nothing else of the data or cache folder,
+      # so the password hash / keys stay off the network-facing container. The
       # parent-dir (not socket-file) mount survives the daemon recreating the
       # socket. Broker off ⇒ the dir is empty/absent and management is inert.
-      - ${RS_BROKER_DIR:-${HOME}/.research-sandbox/run}:/run/rs-broker:ro
+      - ${RS_BROKER_DIR:?is set by RS; start the webui with research webui start}:/run/rs-broker:ro
       # The readers of stopped lab projects' records: one folder per project,
       # each holding its reader's socket file. Mounted whole and read-only
       # (connecting to a socket needs no write to its folder); the webui opens

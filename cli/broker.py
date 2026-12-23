@@ -39,7 +39,7 @@ while they work.
 
 The daemon imports its `cli/` modules once, at start, and serves those bytes
 until it is restarted. So it records what it loaded (a content hash per loaded
-`cli/` file, in BROKER_CODE_STAMP) and says when the files on disk no longer
+`cli/` file, in paths.broker_code_file) and says when the files on disk no longer
 match: `broker status` / `broker start` print it, and every reply from such a
 daemon carries `"stale": true` (absent otherwise). It keeps serving either way;
 restarting is the operator's call.
@@ -72,6 +72,7 @@ import rscore  # noqa: E402
 import broker_auth  # noqa: E402
 import gitea  # noqa: E402  (the dev lane's host file checks before a spawn)
 import workflow  # noqa: E402
+import paths  # noqa: E402
 import model_catalog  # noqa: E402  (agent model/effort catalog + per-type defaults)
 import service_backup  # noqa: E402
 
@@ -79,31 +80,21 @@ import service_backup  # noqa: E402
 # Constants
 # ---------------------------------------------------------------------------
 
-# Same host-side tree as the MCP server list (~/.research-sandbox/). User-owned.
-BROKER_DIR = Path.home() / ".research-sandbox"
-# The socket lives in a dedicated subdir so the webui can bind-mount *only* the
-# socket (parent-dir mount — inode-safe across daemon restarts) WITHOUT exposing
-# the rest of ~/.research-sandbox (the password hash, MCP/sandbox registries,
-# audit log) to a network-facing container.
-BROKER_RUN_DIR = BROKER_DIR / "run"
-BROKER_SOCKET = BROKER_RUN_DIR / "broker.sock"
-BROKER_PIDFILE = BROKER_DIR / "broker.pid"
-# What the running daemon loaded: {"pid", "root", "files": {"cli/x.py": sha256}}.
-# Host-only (NOT under run/): it names repo paths. Written by serve() before the
-# socket exists, removed by name with the pidfile.
-BROKER_CODE_STAMP = BROKER_DIR / "broker.code.json"
-BROKER_LOG = BROKER_DIR / "broker.log"
-
-# Per-operation progress logs (WEBUI_OPLOG). Two dirs straddling the webui mount
-# boundary on purpose:
-#   * View log → under run/ (RO-mounted into the webui at /run/rs-broker). Holds
-#     only allowlist-emit milestones (step key + safe description). Webui-visible.
-#   * Full log → under BROKER_DIR (the parent — HOST-ONLY, never mounted). Holds
+# The daemon's files. The webui mounts paths.run_dir read-only and nothing else of
+# the cache folder, so what sits where decides what a network-facing container can
+# read. The socket (paths.broker_socket_file) lives in that folder: a folder mount
+# is inode-safe across daemon restarts, a mount of the socket file is not.
+# paths.broker_code_file: what the running daemon loaded, {"pid", "root", "files":
+# {"cli/x.py": sha256}}. Host-only (NOT under run/): it names repo paths. Written
+# by serve() before the socket exists, removed by name with the pidfile.
+#
+# Per-operation progress logs, on both sides of that mount on purpose:
+#   * View log → paths.broker_oplogs_dir (in the webui at /run/rs-broker/oplogs).
+#     Holds only allowlist-emit milestones (step key + safe description).
+#   * Full log → paths.broker_full_oplogs_dir (HOST-ONLY, never mounted). Holds
 #     the verb's raw stdout+stderr, which carries host paths ("created mount
 #     directory: <abs path>", "=== Creating project: … ==="). Must stay outside
 #     the mount.
-BROKER_OPLOG_DIR = BROKER_RUN_DIR / "oplogs"        # .view.log — webui-visible
-BROKER_FULLLOG_DIR = BROKER_DIR / "oplogs-full"     # .full.log — host-only
 
 # Verbs that get a per-op progress log: the long-running lifecycle writes. Reads
 # (OPEN_VERBS) and auth verbs never produce one. op_id-driven from the webui.
@@ -136,22 +127,19 @@ MAX_REQUEST_BYTES = 64 * 1024
 
 # The build lane (software pulls / refreshes / the fleet rebuild) runs one build
 # at a time; a later one waits its turn. Three host-only files, never under run/:
-#   * BUILD_LOCK — the HOLDER {pid, op_id, verb} of the build that is RUNNING.
+#   * paths.build_lock — the HOLDER {pid, op_id, verb} of the build that is RUNNING.
 #     The child writes it with its own pid once it holds the queue flock and
 #     clears it (only if it still names its op) before releasing the flock.
-#     ONE path, rscore's: an agent update (rscore, which cannot import broker)
-#     reads it to refuse while an agent download is being built — a build that
-#     is only waiting never appears in it.
-#   * BUILD_LOCKS_DIR — one {pid, verb, target, agent?} file per op, written by
-#     the PARENT after a successful spawn and unlinked by the child's finally.
+#     An agent update (rscore, which cannot import broker) reads it to refuse
+#     while an agent download is being built — a build that is only waiting never
+#     appears in it.
+#   * paths.build_locks_dir — one {pid, verb, target, agent?} file per op, written
+#     by the PARENT after a successful spawn and unlinked by the child's finally.
 #     It is what makes a build "in flight" (waiting or running) for the
 #     same-target refusal, build_active and build_alive.
-#   * BUILD_QUEUE_LOCK — the host-wide flock a build child BLOCKS on (that wait
-#     is the queue). The kernel drops it when its holder dies, so a hard-killed
+#   * paths.build_queue_lock — the host-wide flock a build child BLOCKS on (that
+#     wait is the queue). The kernel drops it when its holder dies, so a hard-killed
 #     build can never wedge the builds behind it.
-BUILD_LOCK = rscore.BUILD_LOCK_PATH
-BUILD_LOCKS_DIR = BROKER_DIR / "build-locks"
-BUILD_QUEUE_LOCK = BROKER_DIR / "build-queue.lock"
 
 # The argv marker each detached lane child carries (`research.py broker <marker>
 # <op_id> …`). The spawn puts it there and the liveness check reads it back from
@@ -161,50 +149,45 @@ _BUILD_CHILD_ARG = rscore._BUILD_CHILD_ARG.decode()
 _REVIEW_CHILD_ARG = "__run-review"
 _DEV_BOX_CHILD_ARG = "__run-dev-box"
 
-# Per-op liveness markers for the PARALLEL review lane (STAGE_DEV_GITEA S4).
+# Per-op liveness markers for the PARALLEL review lane (paths.review_locks_dir).
 # Reviews deliberately do NOT ride the build lane (any number is in flight by PI
 # decision, and the build lane runs one build at a time — a review there would
 # wait behind every build). One file per op_id, its child's pid and what it
 # reviews (repo, and pr or commit),
 # written by the PARENT after a successful spawn, unlinked by the child's
 # finally — build_alive covers review ops through these. Host-only, never
-# under run/ (same reasoning as BUILD_LOCK).
-REVIEW_LOCKS_DIR = BROKER_DIR / "review-locks"
+# under run/ (same reasoning as paths.build_lock).
 
-# Per-op liveness markers for the PARALLEL detached dev-box lane (webui-first
-# B) — the review-locks sibling: one {pid} file per op_id, parent-written after
-# a successful spawn, child-unlinked in finally; build_alive covers dev-box ops
+# Per-op liveness markers for the PARALLEL detached dev-box lane
+# (paths.dev_box_locks_dir) — the review-locks sibling: one {pid} file per op_id,
+# parent-written after a successful spawn, child-unlinked in finally; build_alive covers dev-box ops
 # through these. Host-only, never under run/.
-DEV_BOX_LOCKS_DIR = BROKER_DIR / "dev-box-locks"
 
 # The lifecycle lane (project start/stop/update off the accept thread). Three
 # host-only files, never under run/:
-#   * LIFECYCLE_LOCKS_DIR — one {pid, project, verb} file per op, written by the
-#     PARENT after a successful spawn and unlinked by the child's finally. It is
+#   * paths.lifecycle_locks_dir — one {pid, project, verb} file per op, written by
+#     the PARENT after a successful spawn and unlinked by the child's finally. It is
 #     what makes an op "in flight" (queued or running) for the same-project
 #     refusals, lifecycle_active and build_alive.
-#   * LIFECYCLE_LOCK — the host-wide flock that makes project lifecycle actions
-#     run one at a time: a lane child BLOCKS on it (that wait is the queue), a
+#   * paths.lifecycle_lock — the host-wide flock that makes project lifecycle
+#     actions run one at a time: a lane child BLOCKS on it (that wait is the queue), a
 #     create/destroy takes it non-blocking and refuses when it is held. The
 #     kernel drops an flock when its holder dies, so a hard-killed child can
 #     never wedge the queue.
-#   * LIFECYCLE_HOLDER — {op_id} of the lane op currently holding the flock, so a
-#     reader can tell running from queued.
-LIFECYCLE_LOCKS_DIR = BROKER_DIR / "lifecycle-locks"
-LIFECYCLE_LOCK = rscore.LIFECYCLE_LOCK_PATH      # one path for the lane and the host verbs
-LIFECYCLE_HOLDER = BROKER_DIR / "lifecycle.holder"
+#   * paths.lifecycle_holder_file — {op_id} of the lane op currently holding the
+#     flock, so a reader can tell running from queued.
 
 # Every create and every destroy relayed by the browser runs in a detached
 # child the browser tails, never on the accept thread (a create takes tens of
 # seconds, one that imports a researcher project as long as its data; inline,
 # either froze every other click for that long). The child holds
-# LIFECYCLE_LOCK for its whole run: the parent takes the flock non-blocking
+# paths.lifecycle_lock for its whole run: the parent takes the flock non-blocking
 # (refusing busy when another project action holds it) and hands its
 # descriptor to the child, which keeps it until it ends. One
 # {pid, project, verb} file per op, written by the PARENT after a successful
 # spawn and unlinked by the child's finally; build_alive and lifecycle_active
-# cover these ops. (The folder and marker keep their create-import names.)
-CREATE_IMPORT_LOCKS_DIR = BROKER_DIR / "create-import-locks"
+# cover these ops. (Their folder, paths.create_import_locks_dir, and the marker
+# keep their create-import names.)
 _CREATE_IMPORT_CHILD_ARG = "__run-create-import"
 
 # Max bytes returned per op_full_tail poll. Bounds ONE reply frame — a fleet-build
@@ -300,15 +283,15 @@ class _OpLog:
     and closes both in a finally."""
 
     def __init__(self, op_id: str, action: str, project):
-        BROKER_OPLOG_DIR.mkdir(parents=True, exist_ok=True)
-        BROKER_FULLLOG_DIR.mkdir(parents=True, exist_ok=True)
+        paths.broker_oplogs_dir().mkdir(parents=True, exist_ok=True)
+        paths.broker_full_oplogs_dir().mkdir(parents=True, exist_ok=True)
         # Open the view sink first; if the full-log open then fails, close it so
         # the half-built _OpLog leaks no handle (dispatch maps the OSError to
         # bad_request and never sees an `op` to .close()).
         self.progress = _Progress(op_id, project, action,
-                                  BROKER_OPLOG_DIR / f"{op_id}.view.log")
+                                  paths.broker_oplogs_dir() / f"{op_id}.view.log")
         try:
-            self.full = open(BROKER_FULLLOG_DIR / f"{op_id}.full.log", "w")
+            self.full = open(paths.broker_full_oplogs_dir() / f"{op_id}.full.log", "w")
         except OSError:
             self.progress.close()
             raise
@@ -411,7 +394,7 @@ def _verb_host_settings_set(args: dict, _progress=None) -> dict:
 
 
 # --- the user's own writing styles (Host → Writing styles) ------------------
-# All inline and token-gated: file work under ~/.research-sandbox/styles only
+# All inline and token-gated: file work under paths.styles_dir only
 # (no docker call, no network, no lock). A change reaches a project or a box at
 # its next start. Every failure is a ValidationError (path-free text).
 
@@ -1103,11 +1086,10 @@ def _verb_workflows(_args: dict, _progress=None) -> dict:
         # real gate is from_kwargs' node floor. Same "only offer what's deployable"
         # motive as `agents` staged-state.
         "node_present": rscore.node_dist_present(),
-        # RS's data folder, the base every browser folder path is relative to
+        # RS's datasets folder, the base every browser folder path is relative to
         # (the create form's "Add folders" names it in its hint so the operator
-        # knows where datasets go). Fixed, never a setting; reading it never
-        # creates it.
-        "data_dir": str(rscore.rs_data_dir()),
+        # knows where datasets go). Reading it never creates it.
+        "data_dir": str(paths.datasets_root()),
         # Whether the install's Gitea is enabled: the create form offers a
         # history workflow's "Keep history on Gitea" switch only then (the
         # box window's listing carries the same bit).
@@ -1221,7 +1203,7 @@ def _verb_op_full_tail(args: dict, _progress=None) -> dict:
         frm = max(0, int(args.get("from", 0)))
     except (TypeError, ValueError):
         frm = 0
-    path = BROKER_FULLLOG_DIR / f"{op_id}.full.log"
+    path = paths.broker_full_oplogs_dir() / f"{op_id}.full.log"
     try:
         with open(path, "rb") as f:
             f.seek(frm)
@@ -1327,7 +1309,7 @@ def _verb_start(args: dict, progress=None) -> list[dict]:
 # manifest, never relayed); the old `type` flag is gone (WORKFLOW_TAXONOMY_S3).
 # ONE gated exception lives OUTSIDE this set: `mount` (a bind-mount SOURCE) is
 # honoured by _create_kwargs only through rscore's data-folder gate — every
-# relayed path is RELATIVE to RS's data folder, which the backend appends — and
+# relayed path is RELATIVE to RS's datasets folder, which the backend appends — and
 # is never forwarded raw. It stays absent here on purpose: this set's contract ("never a
 # path/host-shaped field") is byte-for-byte unchanged, and the gate is the one
 # visibly-special line a reviewer has to look at.
@@ -1516,7 +1498,7 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # stopped (update refuses it with any other setting).
     "egress",
     # The ⚙ Sharing box's project folders, saved as an Update that mounts them:
-    # paths RELATIVE to RS's data folder, which update() passes through the same
+    # paths RELATIVE to RS's datasets folder, which update() passes through the same
     # gate as create (rscore.resolve_data_mount_paths), so no request can name a
     # host path (update refuses it with any other setting).
     "folders",
@@ -1534,7 +1516,7 @@ def _create_kwargs(args: dict) -> dict:
     # The webui's mounted folders (the maintainer-ruled host-root boundary:
     # "only accept relative paths, and in the backend append the host's
     # path"): a relayed `mount` never reaches from_kwargs raw. Each path is
-    # RELATIVE to RS's data folder and refused unless it stays a real folder
+    # RELATIVE to RS's datasets folder and refused unless it stays a real folder
     # inside it (rscore.resolve_data_mount_paths). What from_kwargs receives is
     # the absolute tuple. A refusal is a ValidationError BEFORE any side effect
     # (dispatch's validation envelope; nothing created). The coercion mirrors
@@ -1661,7 +1643,7 @@ BOX_SETTINGS_WEBUI_FIELDS = frozenset({
 # stays OUT of the set (verified + consumed in dispatch, never forwarded).
 BOX_REMOVE_WEBUI_FIELDS = BOX_TARGET_WEBUI_FIELDS | {"keep_workspace"}
 # The ⚙ Sharing box's project folders. The read takes the project only; the
-# write takes the whole new set of paths RELATIVE to RS's data folder — the
+# write takes the whole new set of paths RELATIVE to RS's datasets folder — the
 # backend appends the folder and runs the same gate as create
 # (rscore.resolve_data_mount_paths), so no request can name a host path. The
 # write only records the set (applied at the project's next Update) and is
@@ -1950,7 +1932,7 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       # delegation, which refuses an empty set.
                                       "agents",
                                       # Read-only project folders: RELATIVE to
-                                      # RS's data folder, never a host path —
+                                      # RS's datasets folder, never a host path —
                                       # the request's own from_kwargs resolves
                                       # them (rscore.resolve_data_mount_paths),
                                       # so the pre-spawn check and the child
@@ -2728,7 +2710,7 @@ _MCP_RUN_TARGET = "mcp-run"
 def _build_lock_holder() -> dict | None:
     """The current build.lock {pid, op_id, verb}, or None if absent/unreadable."""
     try:
-        return json.loads(BUILD_LOCK.read_text())
+        return json.loads(paths.build_lock().read_text())
     except (FileNotFoundError, ValueError, OSError):
         return None
 
@@ -2750,13 +2732,13 @@ def _build_in_progress() -> bool:
 
 
 def _write_build_lock(pid: int, op_id: str, verb: str) -> None:
-    BROKER_DIR.mkdir(parents=True, exist_ok=True)
-    BUILD_LOCK.write_text(json.dumps({"pid": pid, "op_id": op_id, "verb": verb}))
+    paths.build_lock().parent.mkdir(parents=True, exist_ok=True)
+    paths.build_lock().write_text(json.dumps({"pid": pid, "op_id": op_id, "verb": verb}))
 
 
 def _release_build_lock() -> None:
     with contextlib.suppress(FileNotFoundError):
-        BUILD_LOCK.unlink()
+        paths.build_lock().unlink()
 
 
 def _clear_build_holder(op_id: str) -> None:
@@ -2824,12 +2806,12 @@ def _build_target_name(target: str) -> str:
 
 
 def _build_op_lock_path(op_id: str) -> Path:
-    return BUILD_LOCKS_DIR / f"{op_id}.json"
+    return paths.build_locks_dir() / f"{op_id}.json"
 
 
 def _write_build_op_lock(op_id: str, pid: int, verb: str, target: str,
                          agent: str | None) -> None:
-    BUILD_LOCKS_DIR.mkdir(parents=True, exist_ok=True)
+    paths.build_locks_dir().mkdir(parents=True, exist_ok=True)
     rec = {"pid": pid, "verb": verb, "target": target}
     if agent is not None:
         rec["agent"] = agent
@@ -2878,7 +2860,7 @@ def _live_build_ops() -> list[dict]:
     """Every build in flight, oldest first: {op_id, verb, target, agent?, state}.
     A read — never creates the directory, never raises on a bad file."""
     try:
-        found = list(BUILD_LOCKS_DIR.glob("*.json"))
+        found = list(paths.build_locks_dir().glob("*.json"))
     except (FileNotFoundError, OSError):
         return []
     stamped = []
@@ -2924,13 +2906,13 @@ def _prune_dead_op_locks(locks_dir: Path, in_flight) -> None:
 
 
 def _prune_dead_build_locks() -> None:
-    _prune_dead_op_locks(BUILD_LOCKS_DIR, lambda op_id: _build_op(op_id) is not None)
+    _prune_dead_op_locks(paths.build_locks_dir(), lambda op_id: _build_op(op_id) is not None)
 
 
 def _spawn_build_child(op_id: str, verb: str, args: dict) -> int:
     """Spawn the DETACHED build child (`broker __run-build`). Mirrors start()'s
     Popen: start_new_session=True so a SIGTERM to the daemon's process group (or a
-    broker restart) doesn't kill an in-flight build; stdout/stderr → BROKER_LOG is
+    broker restart) doesn't kill an in-flight build; stdout/stderr → paths.broker_log_file is
     only a startup backstop — run_build re-points fd 1/2 at its host-only full log
     once it has an _OpLog. Returns the child pid the parent records in the op's
     per-op build lock. The args JSON rides the child's STDIN, never argv (as the
@@ -2938,9 +2920,9 @@ def _spawn_build_child(op_id: str, verb: str, args: dict) -> int:
     is readable in /proc/<pid>/cmdline for the child's lifetime. The write+close
     is BrokenPipe-tolerant (a child dying at exec must not raise on the accept
     thread)."""
-    BROKER_DIR.mkdir(parents=True, exist_ok=True)
+    paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
     research_py = rscore.SCRIPT_DIR / "research.py"
-    log = open(BROKER_LOG, "a")
+    log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
             [sys.executable, str(research_py), "broker", _BUILD_CHILD_ARG,
@@ -2999,8 +2981,8 @@ def run_build(op_id: str, verb: str, args_json: str | None = None) -> None:
         os.dup2(op.full.fileno(), 2)
         sys.stdout = os.fdopen(1, "w", buffering=1, closefd=False)
         sys.stderr = os.fdopen(2, "w", buffering=1, closefd=False)
-        BROKER_DIR.mkdir(parents=True, exist_ok=True)
-        lock_f = open(BUILD_QUEUE_LOCK, "a")      # close-on-exec: no build subprocess inherits it
+        paths.build_queue_lock().parent.mkdir(parents=True, exist_ok=True)
+        lock_f = open(paths.build_queue_lock(), "a")      # close-on-exec: no build subprocess inherits it
         try:
             fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -3061,11 +3043,11 @@ REVIEW_DISPATCH = {
 
 
 def _review_lock_path(op_id: str) -> Path:
-    return REVIEW_LOCKS_DIR / f"{op_id}.json"
+    return paths.review_locks_dir() / f"{op_id}.json"
 
 
 def _write_review_lock(op_id: str, pid: int, req: "rscore.ReviewRequest") -> None:
-    REVIEW_LOCKS_DIR.mkdir(parents=True, exist_ok=True)
+    paths.review_locks_dir().mkdir(parents=True, exist_ok=True)
     _review_lock_path(op_id).write_text(json.dumps({
         "pid": pid, "repo": req.repo,
         **({"commit": req.commit} if req.commit else {"pr": req.pr})}))
@@ -3093,17 +3075,17 @@ def _review_lock_alive(op_id: str) -> bool:
 
 
 def _prune_dead_review_locks() -> None:
-    _prune_dead_op_locks(REVIEW_LOCKS_DIR, _review_lock_alive)
+    _prune_dead_op_locks(paths.review_locks_dir(), _review_lock_alive)
 
 
 def _spawn_review_child(op_id: str, args: dict) -> int:
     """Spawn the DETACHED review child (`broker __run-review`). Mirrors
     _spawn_build_child: start_new_session so a daemon restart doesn't kill an
-    in-flight review; BROKER_LOG is only the startup backstop — run_review
+    in-flight review; paths.broker_log_file is only the startup backstop — run_review
     re-points fd 1/2 at its host-only full log."""
-    BROKER_DIR.mkdir(parents=True, exist_ok=True)
+    paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
     research_py = rscore.SCRIPT_DIR / "research.py"
-    log = open(BROKER_LOG, "a")
+    log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
             [sys.executable, str(research_py), "broker", _REVIEW_CHILD_ARG,
@@ -3122,7 +3104,7 @@ def run_review(op_id: str, args_json: str) -> None:
     lives in the LEDGER entry review_pr writes), calls the review verb DIRECTLY
     from REVIEW_DISPATCH (never dispatch() — re-entry), writes a terminal
     done/fail to the mounted view-log, and unlinks ITS OWN review lock in
-    finally (never BUILD_LOCK). Terminal-first: done/fail lands before the lock
+    finally (never paths.build_lock). Terminal-first: done/fail lands before the lock
     release, so build_alive's alive:false always trails a written terminal on
     every in-process path. View-log fail reasons are COARSE tokens; the full log
     gets the detail — a RAW exception print_exc()s there (it prints nothing on
@@ -3278,7 +3260,7 @@ DEV_BOX_DISPATCH = {v: spec[2] for v, spec in _DEV_LANE_VERBS.items()}
 
 
 def _dev_box_lock_path(op_id: str) -> Path:
-    return DEV_BOX_LOCKS_DIR / f"{op_id}.json"
+    return paths.dev_box_locks_dir() / f"{op_id}.json"
 
 
 def _write_dev_box_lock(op_id: str, pid: int, verb: str = "",
@@ -3287,7 +3269,7 @@ def _write_dev_box_lock(op_id: str, pid: int, verb: str = "",
     # before its child reaches the gitea lock; the target (a build's repo) so
     # a reader can say what each job works on; `cancelled` is the Cancel
     # verb's record, which the job reads to say how it ended.
-    DEV_BOX_LOCKS_DIR.mkdir(parents=True, exist_ok=True)
+    paths.dev_box_locks_dir().mkdir(parents=True, exist_ok=True)
     record = {"pid": pid, "verb": verb}
     if target:
         record["target"] = target
@@ -3317,7 +3299,7 @@ def _live_dev_lane_ops() -> list[dict]:
     (the repo) for an image build."""
     out = []
     try:
-        names = sorted(DEV_BOX_LOCKS_DIR.glob("*.json"))
+        names = sorted(paths.dev_box_locks_dir().glob("*.json"))
     except OSError:
         return out
     for path in names:
@@ -3335,7 +3317,7 @@ def _live_dev_lane_ops() -> list[dict]:
 def _live_review_ops() -> list[str]:
     """The op_ids of every review whose child is alive."""
     try:
-        names = sorted(REVIEW_LOCKS_DIR.glob("*.json"))
+        names = sorted(paths.review_locks_dir().glob("*.json"))
     except OSError:
         return []
     return [p.stem for p in names if _review_lock_alive(p.stem)]
@@ -3418,7 +3400,7 @@ def _dev_box_lock_alive(op_id: str) -> bool:
 
 
 def _prune_dead_dev_box_locks() -> None:
-    _prune_dead_op_locks(DEV_BOX_LOCKS_DIR, _dev_box_lock_alive)
+    _prune_dead_op_locks(paths.dev_box_locks_dir(), _dev_box_lock_alive)
 
 
 def _spawn_dev_box_child(op_id: str, verb: str, args: dict) -> int:
@@ -3432,9 +3414,9 @@ def _spawn_dev_box_child(op_id: str, verb: str, args: dict) -> int:
     raise on the serial accept thread (an uncaught error would escape dispatch
     into socketserver and truncate the client reply) — the op then degrades
     through the never-alive per-op lock into the tail's wedge-escape."""
-    BROKER_DIR.mkdir(parents=True, exist_ok=True)
+    paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
     research_py = rscore.SCRIPT_DIR / "research.py"
-    log = open(BROKER_LOG, "a")
+    log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
             [sys.executable, str(research_py), "broker", _DEV_BOX_CHILD_ARG,
@@ -3455,7 +3437,7 @@ def run_dev_box(op_id: str, verb: str) -> None:
     <verb>`). Mirrors run_review: owns the op-log, points fd 1/2 at the
     HOST-ONLY full log, calls the verb DIRECTLY from DEV_BOX_DISPATCH (never
     dispatch() — re-entry), writes a terminal done/fail to the mounted
-    view-log, and unlinks ITS OWN dev-box lock in finally (never BUILD_LOCK).
+    view-log, and unlinks ITS OWN dev-box lock in finally (never paths.build_lock).
     Terminal-first: done/fail lands before the lock release. The args JSON
     arrives on STDIN (never argv — it carries the PAT; see
     _spawn_dev_box_child); the verb rides argv (fixed lane vocabulary). An
@@ -3555,7 +3537,7 @@ def run_dev_box(op_id: str, verb: str) -> None:
 # lifecycle branch: gate → validate → same-project refusal → spawn a DETACHED
 # child (`broker __run-lifecycle`) → the parent writes the per-op lock → reply
 # started:true at once. The child owns the op-log and waits its turn on the
-# host-wide LIFECYCLE_LOCK flock (one lifecycle action at a time; the wait is
+# host-wide paths.lifecycle_lock flock (one lifecycle action at a time; the wait is
 # the queue, announced by a `queue` milestone). Its view-log failure text is
 # the SAME text the inline path wrote before (ValidationError text, the die()
 # message, HarnessError.log_msg) — lifecycle messages are operator-facing, and
@@ -3603,11 +3585,11 @@ _INLINE_EXCLUSIVE = frozenset()
 
 
 def _lifecycle_lock_path(op_id: str) -> Path:
-    return LIFECYCLE_LOCKS_DIR / f"{op_id}.json"
+    return paths.lifecycle_locks_dir() / f"{op_id}.json"
 
 
 def _write_lifecycle_lock(op_id: str, pid: int, project: str, verb: str) -> None:
-    LIFECYCLE_LOCKS_DIR.mkdir(parents=True, exist_ok=True)
+    paths.lifecycle_locks_dir().mkdir(parents=True, exist_ok=True)
     _lifecycle_lock_path(op_id).write_text(
         json.dumps({"pid": pid, "project": project, "verb": verb}))
 
@@ -3660,7 +3642,7 @@ def _lifecycle_op(op_id: str) -> dict | None:
 
 def _lifecycle_holder_op() -> str | None:
     try:
-        rec = json.loads(LIFECYCLE_HOLDER.read_text())
+        rec = json.loads(paths.lifecycle_holder_file().read_text())
     except (FileNotFoundError, ValueError, OSError):
         return None
     op = rec.get("op_id") if isinstance(rec, dict) else None
@@ -3671,7 +3653,7 @@ def _live_lifecycle_ops() -> list[dict]:
     """Every lane op in flight, oldest first: {op_id, project, verb, state}. A
     read — never creates the directory, never raises on a bad file."""
     try:
-        found = list(LIFECYCLE_LOCKS_DIR.glob("*.json"))
+        found = list(paths.lifecycle_locks_dir().glob("*.json"))
     except (FileNotFoundError, OSError):
         return []
     stamped = []
@@ -3703,7 +3685,7 @@ def _project_in_flight(project) -> bool:
 
 
 def _prune_dead_lifecycle_locks() -> None:
-    _prune_dead_op_locks(LIFECYCLE_LOCKS_DIR, lambda op_id: _lifecycle_op(op_id) is not None)
+    _prune_dead_op_locks(paths.lifecycle_locks_dir(), lambda op_id: _lifecycle_op(op_id) is not None)
 
 
 def _try_lifecycle_flock():
@@ -3712,8 +3694,8 @@ def _try_lifecycle_flock():
     thread). Returns the open
     file holding the lock, or None when another action holds it. OSError
     propagates to the caller, which maps it to an error envelope."""
-    BROKER_DIR.mkdir(parents=True, exist_ok=True)
-    f = open(LIFECYCLE_LOCK, "a")
+    paths.lifecycle_lock().parent.mkdir(parents=True, exist_ok=True)
+    f = open(paths.lifecycle_lock(), "a")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -3728,12 +3710,12 @@ def _try_lifecycle_flock():
 def _spawn_lifecycle_child(op_id: str, verb: str, args: dict) -> int:
     """Spawn the DETACHED lifecycle child (`broker __run-lifecycle <op_id> <verb>
     <args_json>`). Mirrors _spawn_review_child: start_new_session so a daemon
-    restart doesn't kill an in-flight start; BROKER_LOG is only the startup
+    restart doesn't kill an in-flight start; paths.broker_log_file is only the startup
     backstop. The args ride argv — the filtered start/stop/update fields carry
     no secret (a name, component tokens, model choices, an agent set)."""
-    BROKER_DIR.mkdir(parents=True, exist_ok=True)
+    paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
     research_py = rscore.SCRIPT_DIR / "research.py"
-    log = open(BROKER_LOG, "a")
+    log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
             [sys.executable, str(research_py), "broker", _LIFECYCLE_CHILD_ARG,
@@ -3746,7 +3728,7 @@ def _spawn_lifecycle_child(op_id: str, verb: str, args: dict) -> int:
 
 
 def _write_lifecycle_holder(op_id: str) -> None:
-    LIFECYCLE_HOLDER.write_text(json.dumps({"op_id": op_id}))
+    paths.lifecycle_holder_file().write_text(json.dumps({"op_id": op_id}))
 
 
 def _clear_lifecycle_holder(op_id: str) -> None:
@@ -3755,7 +3737,7 @@ def _clear_lifecycle_holder(op_id: str) -> None:
     # hold it.
     if _lifecycle_holder_op() == op_id:
         with contextlib.suppress(FileNotFoundError, OSError):
-            LIFECYCLE_HOLDER.unlink()
+            paths.lifecycle_holder_file().unlink()
 
 
 def run_lifecycle(op_id: str, verb: str, args_json: str) -> None:
@@ -3790,8 +3772,8 @@ def run_lifecycle(op_id: str, verb: str, args_json: str) -> None:
         os.dup2(op.full.fileno(), 2)
         sys.stdout = os.fdopen(1, "w", buffering=1, closefd=False)
         sys.stderr = os.fdopen(2, "w", buffering=1, closefd=False)
-        BROKER_DIR.mkdir(parents=True, exist_ok=True)
-        lock_f = open(LIFECYCLE_LOCK, "a")
+        paths.lifecycle_lock().parent.mkdir(parents=True, exist_ok=True)
+        lock_f = open(paths.lifecycle_lock(), "a")
         try:
             fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -3848,11 +3830,11 @@ _CREATE_LANE_VERBS = frozenset({"create", "destroy"})
 
 
 def _create_import_lock_path(op_id: str) -> Path:
-    return CREATE_IMPORT_LOCKS_DIR / f"{op_id}.json"
+    return paths.create_import_locks_dir() / f"{op_id}.json"
 
 
 def _write_create_import_lock(op_id: str, pid: int, project, verb: str) -> None:
-    CREATE_IMPORT_LOCKS_DIR.mkdir(parents=True, exist_ok=True)
+    paths.create_import_locks_dir().mkdir(parents=True, exist_ok=True)
     _create_import_lock_path(op_id).write_text(
         json.dumps({"pid": pid, "project": project, "verb": verb}))
 
@@ -3875,7 +3857,7 @@ def _create_import_lock_alive(op_id: str) -> bool:
 def _live_create_import_ops() -> list[str]:
     """The op_ids of every create or destroy whose child is alive."""
     try:
-        names = sorted(CREATE_IMPORT_LOCKS_DIR.glob("*.json"))
+        names = sorted(paths.create_import_locks_dir().glob("*.json"))
     except OSError:
         return []
     return [p.stem for p in names if _create_import_lock_alive(p.stem)]
@@ -3914,7 +3896,7 @@ def _create_lane_busy_msg(project: str, verb: str) -> str:
 
 
 def _prune_dead_create_import_locks() -> None:
-    _prune_dead_op_locks(CREATE_IMPORT_LOCKS_DIR, _create_import_lock_alive)
+    _prune_dead_op_locks(paths.create_import_locks_dir(), _create_import_lock_alive)
 
 
 def _spawn_create_import_child(op_id: str, verb: str, args: dict, lock_fd: int) -> int:
@@ -3924,9 +3906,9 @@ def _spawn_create_import_child(op_id: str, verb: str, args: dict, lock_fd: int) 
     the child holds the lock the parent took. start_new_session so a daemon
     restart does not kill an in-flight create. BrokenPipe-tolerant like the
     dev lane's spawn."""
-    BROKER_DIR.mkdir(parents=True, exist_ok=True)
+    paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
     research_py = rscore.SCRIPT_DIR / "research.py"
-    log = open(BROKER_LOG, "a")
+    log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
             [sys.executable, str(research_py), "broker", _CREATE_IMPORT_CHILD_ARG,
@@ -4749,23 +4731,24 @@ class _Server(socketserver.UnixStreamServer):
 
 def serve() -> None:
     """Run the daemon loop in the foreground (what `start` spawns detached)."""
-    BROKER_DIR.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        BROKER_DIR.chmod(0o700)
-    BROKER_RUN_DIR.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        BROKER_RUN_DIR.chmod(0o700)
+    # Every folder of RS's own records and keys is the operator's alone. Not the
+    # data folder itself: the projects and the datasets are in it.
+    for folder in (paths.node_dir(), paths.project_keys_dir(), paths.services_dir(),
+                   paths.backups_dir(), paths.cache_root(), paths.run_dir()):
+        folder.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            folder.chmod(0o700)
     # Pre-create the op-log dirs (the factory also does, lazily). View log lives
-    # under run/ (webui-mounted RO); full log under BROKER_DIR (host-only).
-    BROKER_OPLOG_DIR.mkdir(parents=True, exist_ok=True)
-    BROKER_FULLLOG_DIR.mkdir(parents=True, exist_ok=True)
+    # under run/ (webui-mounted RO); full log under logs/ (host-only).
+    paths.broker_oplogs_dir().mkdir(parents=True, exist_ok=True)
+    paths.broker_full_oplogs_dir().mkdir(parents=True, exist_ok=True)
     # Record what this daemon loaded BEFORE binding: `start()` reports the
     # broker started as soon as the socket exists, and a `status` right after
     # must find the record. A failed bind removes our own record again.
     stamp = _CodeStamp.capture()
     _write_code_stamp(stamp)
     try:
-        server = _Server(str(BROKER_SOCKET), _Handler)
+        server = _Server(str(paths.broker_socket_file()), _Handler)
     except BaseException:
         _drop_own_code_stamp()
         raise
@@ -4780,13 +4763,13 @@ def serve() -> None:
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    print(f"broker listening on {BROKER_SOCKET}", flush=True)
+    print(f"broker listening on {paths.broker_socket_file()}", flush=True)
     try:
         server.serve_forever()
     finally:
         server.server_close()
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(BROKER_SOCKET)
+            os.unlink(paths.broker_socket_file())
         print("broker stopped", flush=True)
 
 
@@ -4814,7 +4797,7 @@ def client_call(verb: str, args: dict | None = None, *,
     attached only when given (read verbs omit it; write verbs need it). `op_id`,
     likewise optional + backward-compatible, keys the per-op progress log for a
     write verb."""
-    path = str(socket_path or BROKER_SOCKET)
+    path = str(socket_path or paths.broker_socket_file())
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
         s.connect(path)
@@ -4876,7 +4859,7 @@ class _CodeStamp:
 
     @classmethod
     def from_record(cls, record, root=None) -> "_CodeStamp":
-        """Rebuild from a BROKER_CODE_STAMP record. `root` compares the SAME
+        """Rebuild from a paths.broker_code_file record. `root` compares the SAME
         loaded hashes against another tree's files (default: the record's)."""
         if not isinstance(record, dict):
             raise ValueError("code record is not an object")
@@ -4918,29 +4901,29 @@ def _write_code_stamp(stamp: _CodeStamp) -> None:
     """Best-effort: a failed write is logged and the daemon carries on (the
     in-memory stamp still marks its replies). The tmp name is pid-unique and
     removed by name on failure."""
-    tmp = BROKER_CODE_STAMP.with_name(f"{BROKER_CODE_STAMP.name}.{os.getpid()}.tmp")
+    tmp = paths.broker_code_file().with_name(f"{paths.broker_code_file().name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(json.dumps(stamp.to_record(os.getpid())))
-        os.replace(tmp, BROKER_CODE_STAMP)
+        os.replace(tmp, paths.broker_code_file())
     except OSError as e:
         with contextlib.suppress(OSError):
             tmp.unlink()
-        print(f"broker: could not record the loaded code in {BROKER_CODE_STAMP}: {e}",
+        print(f"broker: could not record the loaded code in {paths.broker_code_file()}: {e}",
               flush=True)
 
 
 def _drop_own_code_stamp() -> None:
-    """Remove BROKER_CODE_STAMP only when it is THIS process's record (another
+    """Remove paths.broker_code_file only when it is THIS process's record (another
     daemon's survives). Never raises: it runs while an exception propagates."""
     try:
-        rec = json.loads(BROKER_CODE_STAMP.read_text())
+        rec = json.loads(paths.broker_code_file().read_text())
         pid = rec.get("pid") if isinstance(rec, dict) else None
         if type(pid) is int and pid == os.getpid():
-            BROKER_CODE_STAMP.unlink()
+            paths.broker_code_file().unlink()
     except FileNotFoundError:
         pass
     except Exception as e:
-        print(f"broker: could not clear {BROKER_CODE_STAMP}: {e}", flush=True)
+        print(f"broker: could not clear {paths.broker_code_file()}: {e}", flush=True)
 
 
 _RESTART = "research broker stop && research broker start"
@@ -4952,7 +4935,7 @@ def _code_report(pid: int, caller_root=None) -> tuple:
     when the caller is in another tree, that tree is compared too."""
     caller = Path(caller_root if caller_root is not None else rscore.SCRIPT_DIR).resolve()
     try:
-        rec = json.loads(BROKER_CODE_STAMP.read_text())
+        rec = json.loads(paths.broker_code_file().read_text())
         rec_pid = rec.get("pid") if isinstance(rec, dict) else None
         if type(rec_pid) is not int or rec_pid != pid:
             raise ValueError("record names another daemon")
@@ -4983,7 +4966,7 @@ def _code_report(pid: int, caller_root=None) -> tuple:
 
 def _read_pid():
     try:
-        return int(BROKER_PIDFILE.read_text().strip())
+        return int(paths.broker_pid_file().read_text().strip())
     except (FileNotFoundError, ValueError):
         return None
 
@@ -5005,37 +4988,37 @@ def _running() -> bool:
 
 def _clear_pidfile() -> None:
     with contextlib.suppress(FileNotFoundError):
-        BROKER_PIDFILE.unlink()
+        paths.broker_pid_file().unlink()
     with contextlib.suppress(FileNotFoundError):
-        BROKER_CODE_STAMP.unlink()
+        paths.broker_code_file().unlink()
 
 
 def start() -> None:
     if _running():
         pid = _read_pid()
-        print(f"broker already running (pid {pid}, socket {BROKER_SOCKET})")
+        print(f"broker already running (pid {pid}, socket {paths.broker_socket_file()})")
         lines, alarm = _code_report(pid)
         if alarm:
             print("\n".join(lines))
         return
-    BROKER_DIR.mkdir(parents=True, exist_ok=True)
+    paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
     research_py = rscore.SCRIPT_DIR / "research.py"
-    log = open(BROKER_LOG, "a")
+    log = open(paths.broker_log_file(), "a")
     proc = subprocess.Popen(
         [sys.executable, str(research_py), "broker", "serve"],
         stdout=log, stderr=log, start_new_session=True, cwd=str(rscore.SCRIPT_DIR))
-    BROKER_PIDFILE.write_text(str(proc.pid))
+    paths.broker_pid_file().write_text(str(proc.pid))
     for _ in range(BROKER_WAIT_S * 10):
-        if BROKER_SOCKET.exists():
-            print(f"broker started (pid {proc.pid}, socket {BROKER_SOCKET})")
+        if paths.broker_socket_file().exists():
+            print(f"broker started (pid {proc.pid}, socket {paths.broker_socket_file()})")
             return
         if proc.poll() is not None:
             _clear_pidfile()
-            print(f"broker failed to start (exited {proc.returncode}); see {BROKER_LOG}")
+            print(f"broker failed to start (exited {proc.returncode}); see {paths.broker_log_file()}")
             return
         time.sleep(0.1)
     print(f"broker started (pid {proc.pid}) but socket did not appear within "
-          f"{BROKER_WAIT_S}s; see {BROKER_LOG}")
+          f"{BROKER_WAIT_S}s; see {paths.broker_log_file()}")
 
 
 def stop() -> None:
@@ -5043,7 +5026,7 @@ def stop() -> None:
     if pid is None or not _alive(pid):
         _clear_pidfile()
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(BROKER_SOCKET)
+            os.unlink(paths.broker_socket_file())
         print("broker not running")
         return
     with contextlib.suppress(ProcessLookupError):
@@ -5054,16 +5037,16 @@ def stop() -> None:
         time.sleep(0.1)
     _clear_pidfile()
     with contextlib.suppress(FileNotFoundError):
-        os.unlink(BROKER_SOCKET)
+        os.unlink(paths.broker_socket_file())
     print("broker stopped")
 
 
 def status() -> None:
     pid = _read_pid()
     if pid is not None and _alive(pid):
-        missing = "" if BROKER_SOCKET.exists() else "  (MISSING!)"
+        missing = "" if paths.broker_socket_file().exists() else "  (MISSING!)"
         print(f"broker running (pid {pid})")
-        print(f"  socket: {BROKER_SOCKET}{missing}")
+        print(f"  socket: {paths.broker_socket_file()}{missing}")
         print("\n".join(_code_report(pid)[0]))
     else:
         print("broker not running")
@@ -5093,7 +5076,7 @@ def passwd() -> None:
         print("aborted: passwords do not match")
         return
     broker_auth.set_password(broker_auth.derive_login_proof(pw))
-    print(f"broker password set ({broker_auth.PASSWD_FILE})")
+    print(f"broker password set ({paths.broker_passwd_file()})")
     # Tokens live only in the running daemon's memory and are not bound to the
     # password — rotating the secret does NOT drop sessions already issued.
     if _running():

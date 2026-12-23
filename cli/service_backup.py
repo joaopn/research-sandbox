@@ -57,6 +57,7 @@ import aldine
 import gitea
 import mcp_run
 import mcp_servers
+import paths
 import rscore
 import search
 from rscore import HarnessError, ValidationError
@@ -67,14 +68,15 @@ ARCHIVE_FORMAT = 2
 MANIFEST = "manifest.json"
 STATE = "state"
 
-STATE_ROOT = Path.home() / ".research-sandbox"
-BACKUP_DIR = rscore.BOARD_EXPORT_DIR
 # One fixed name: the rename onto it is what keeps exactly one backup.
 BACKUP_NAME = "services.gpg"
-# What a restore replaces is kept here first, one dated file per restore, so a
-# second attempt never overwrites the first one's way back.
-SAFETY_DIR = BACKUP_DIR / "pre-restore"
-LOCK_PATH = STATE_ROOT / "service-backup.lock"
+
+
+def _safety_dir() -> Path:
+    """What a restore replaces is kept here first, one dated file per restore, so a
+    second attempt never overwrites the first one's way back."""
+    return paths.backups_dir() / "pre-restore"
+
 
 # The volume the stopped services are copied into before anything is encrypted,
 # and the helper container. Both by fixed name, so what a killed backup left is
@@ -148,9 +150,9 @@ def _read_problem(read: Callable[[Path], Any]) -> Callable[[Path], "str | None"]
 # One path component: never `.` or `..`, no separator.
 _NAME = r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+"
 _SERVER = r"[a-z][a-z0-9-]*"
-# Every state file there is: (service, its name below ~/.research-sandbox, the
-# check its reader in RS applies). Nothing else is backed up, and a restore
-# writes no other name.
+# Every state file there is: (service, its name in the backup, the check its
+# reader in RS applies). Nothing else is backed up, and a restore writes no other
+# name. The first part of a name says where the file is on the host (_PLACES).
 _STATE_FILES = tuple((service, re.compile(name), problem) for service, name, problem in (
     ("gitea", r"dev/(?:admin|operator|issue-reader|image-reader)\.token", _token_problem),
     ("gitea", rf"dev/tokens/{_NAME}\.token", _token_problem),
@@ -181,6 +183,12 @@ _STATE_FILES = tuple((service, re.compile(name), problem) for service, name, pro
 _STATE_ROOTS = {"gitea": ("dev", "reviews"), "aldine": ("aldine",),
                 "search": ("search", "accounts"),
                 "mcp": ("mcp-run", "mcp-servers.json", "mcp-grants.json")}
+_PLACES: dict[str, Callable[[], Path]] = {
+    "dev": paths.gitea_dir, "reviews": paths.gitea_reviews_dir,
+    "aldine": paths.aldine_dir,
+    "search": paths.search_dir, "accounts": paths.accounts_dir,
+    "mcp-run": paths.mcp_run_env_dir, "mcp-servers.json": paths.mcp_servers_file,
+    "mcp-grants.json": paths.mcp_grants_file}
 # The older list of MCP servers, which RS no longer has. A backup an earlier
 # RS made may hold it: a restore leaves it out and says so.
 OLDER_MCP_LIST = "mcp-registry.json"
@@ -191,40 +199,58 @@ OLDER_MCP_LIST_LEFT_OUT = ("the older list of MCP servers (RS no longer has it; 
 EARLIER_CREDENTIALS_LEFT_OUT = ("the tokens and API keys the security review and the search "
                                 "service signed in with (RS now keeps accounts; add them under "
                                 "Services → Accounts)")
-# In those folders and left out on purpose: lock files, the record of a Gitea
-# upgrade (it describes volumes of this host) and a writer's temporary file.
-_STATE_LEFT_OUT = re.compile(
-    r"dev/gitea-upgrade\.json|dev/(?:mirror-locks|image-build-locks)/.*|.*\.(?:lock|tmp)")
+# In those folders and left out on purpose: the record of a Gitea upgrade (it
+# describes volumes of this host) and a writer's temporary file.
+_STATE_LEFT_OUT = re.compile(r"dev/gitea-upgrade\.json|.*\.tmp")
 
 
 def _state_rule(name: str) -> tuple | None:
     return next((r for r in _STATE_FILES if r[1].fullmatch(name)), None)
 
 
+def _state_path(name: str) -> Path:
+    """Where the state file of that name in a backup is on the host."""
+    root, _, rest = name.partition("/")
+    return _PLACES[root]() / rest
+
+
+def _in_data_folder(path: Path) -> str:
+    """A host file as a text for the browser names it."""
+    return f"{path.relative_to(paths.data_root())} in RS's data folder"
+
+
 def _state_names(service: str, *, warn: bool = False) -> list[str]:
     """The state files a service has now, by their fixed names."""
     found = []
+    places = {place() for place in _PLACES.values()}
     for root in _STATE_ROOTS[service]:
-        top = STATE_ROOT / root
-        paths = ([top] if os.path.lexists(top) else []) if root.endswith(".json") else [
-            Path(d) / f for d, dirs, files in os.walk(top)
-            for f in files + [x for x in dirs if os.path.islink(os.path.join(d, x))]]
-        for path in paths:
-            name = path.relative_to(STATE_ROOT).as_posix()
+        top = _PLACES[root]()
+        here: list[tuple[str, Path]] = []
+        if root.endswith(".json"):
+            here = [(root, top)] if os.path.lexists(top) else []
+        else:
+            for d, dirs, files in os.walk(top):
+                # A folder inside this one with names of its own is its root's.
+                dirs[:] = [x for x in dirs if Path(d) / x not in places]
+                here += [(f"{root}/{(Path(d) / f).relative_to(top).as_posix()}", Path(d) / f)
+                         for f in files + [x for x in dirs
+                                           if os.path.islink(os.path.join(d, x))]]
+        for name, path in here:
             if _state_rule(name):
                 if not stat.S_ISREG(path.lstat().st_mode):
-                    raise ValidationError(f"{name} in RS's state is not a plain file, so "
+                    raise ValidationError(f"{_in_data_folder(path)} is not a plain file, so "
                                           "it can neither be backed up nor replaced; "
                                           "nothing was changed")
                 found.append(name)
             elif warn and not _STATE_LEFT_OUT.fullmatch(name):
-                print(f"warning: {name} in RS's state is not a file RS knows; it is not "
+                print(f"warning: {_in_data_folder(path)} is not a file RS knows; it is not "
                       "in the backup", file=sys.stderr)
     return sorted(found)
 
 
-def _check_state(name: str, path: Path, where: str, check: Callable | None = None) -> None:
-    """Read one state file through the check its own reader applies, or `check`."""
+def _check_state(name: str, path: Path, shown: str, check: Callable | None = None) -> None:
+    """Read one state file through the check its own reader applies, or `check`.
+    `shown` names the file in the refusal."""
     try:
         problem = (check or _state_rule(name)[2])(path)
     except OSError as e:
@@ -234,7 +260,7 @@ def _check_state(name: str, path: Path, where: str, check: Callable | None = Non
     except _REFUSALS as e:
         problem = str(e)
     if problem:
-        raise ValidationError(f"{name} {where} cannot be used ({problem}); "
+        raise ValidationError(f"{shown} cannot be used ({problem}); "
                               "nothing was changed")
 
 
@@ -336,8 +362,8 @@ def _drop_leftovers(deadline: float | None = None) -> None:
 def _lock() -> Iterator[None]:
     """One backup or restore at a time: two would start each other's stopped
     services in the middle of a copy."""
-    STATE_ROOT.mkdir(parents=True, exist_ok=True)
-    fd = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT, 0o600)
+    paths.service_backup_lock().parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(paths.service_backup_lock(), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -520,7 +546,7 @@ def copy_for_download(progress=None) -> None:
         _drop_leftovers()
         _require_image()
         _require_transfer_volume()
-        kept = BACKUP_DIR / BACKUP_NAME
+        kept = paths.backups_dir() / BACKUP_NAME
         if not kept.is_file():
             raise ValidationError("no backup is kept any more")
         progress.step("copy", "copying the backup for the download")
@@ -596,10 +622,10 @@ def found_here(deadline: float | None = None) -> list[str]:
         volumes = sorted(set(r.stdout.split()) - set(left["volumes"]))
         for s in SERVICES:
             found = [f"the volume {v}" for v in volumes if _data_volume_service(v) == s]
-            records = [n for n in _state_names(s) if not _empty_record(n, STATE_ROOT / n)
-                       and _digest(STATE_ROOT / n) != left["state"].get(n)]
+            records = [n for n in _state_names(s) if not _empty_record(n, _state_path(n))
+                       and _digest(_state_path(n)) != left["state"].get(n)]
             if records:
-                found.append(f"the record {records[0]}" + (
+                found.append(f"the record {_in_data_folder(_state_path(records[0]))}" + (
                     f" and {len(records) - 1} more" if records[1:] else ""))
             if found:
                 out.append(f"{TITLES[s]} ({', '.join(found)})")
@@ -619,12 +645,12 @@ def refuse_found(deadline: float | None = None) -> None:
 #
 # A restore from the browser that fails removes what it had put in place. One that
 # is killed, or that loses power, cannot: so it first writes down what it is about
-# to make (rscore.SERVICE_RESTORE_RECORD), and the next operation that would meet
+# to make (paths.service_restore_record_file), and the next operation that would meet
 # the leftovers removes them. The record names each state file with the digest of
 # what the restore puts there: a file the operator has stored since, or an empty
 # list the restore had not replaced yet, is not the restore's and stays.
 
-_RECORD_DAMAGED = ("the record of a restore that was cut off, {name} in RS's state, is damaged, "
+_RECORD_DAMAGED = ("the record of a restore that was cut off, {name} in RS's data folder, is damaged, "
                    "so what that restore had left cannot be told from other data; nothing was "
                    "removed, and the record has to be removed on the host first")
 
@@ -649,7 +675,7 @@ def _sync_folder(folder: Path) -> None:
 
 def _write_record(volumes: list[str], files: dict[str, Path]) -> None:
     """Record what the restore is about to make, on the disk before it makes it."""
-    record = rscore.SERVICE_RESTORE_RECORD
+    record = paths.service_restore_record_file()
     part = record.with_name(record.name + ".tmp")
     with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600),
               "w") as f:
@@ -665,14 +691,14 @@ def _drop_record() -> None:
     record is gone from the disk before a service starts: one that came back
     after a power loss would name data in use."""
     os.sync()
-    rscore.SERVICE_RESTORE_RECORD.unlink()
-    _sync_folder(rscore.SERVICE_RESTORE_RECORD.parent)
+    paths.service_restore_record_file().unlink()
+    _sync_folder(paths.service_restore_record_file().parent)
 
 
 def _read_record() -> dict | None:
     """The record, or None without one. It decides what is removed, so one that
     names anything but data of a service is refused whole."""
-    path = rscore.SERVICE_RESTORE_RECORD
+    path = paths.service_restore_record_file()
     try:
         data = json.loads(path.read_bytes()) if stat.S_ISREG(path.lstat().st_mode) else None
     except FileNotFoundError:
@@ -717,8 +743,8 @@ def _finish_cut_off(progress, deadline: float | None = None) -> None:
         _docker(["volume", "rm", volume], f"the volume {volume}, which a restore that did not "
                                           "finish had left, could not be removed", deadline)
     for name, digest in record["state"].items():
-        if _digest(STATE_ROOT / name) == digest:
-            (STATE_ROOT / name).unlink()
+        if _digest(_state_path(name)) == digest:
+            _state_path(name).unlink()
     rscore._aldine_write_tab_record()
     _drop_record()
 
@@ -736,12 +762,12 @@ def _remove_staged_folders() -> None:
         mode = path.lstat().st_mode
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
             raise ValidationError(
-                f"{path.relative_to(STATE_ROOT)} in RS's state, left by a restore that was cut "
+                f"{_in_data_folder(path)}, left by a restore that was cut "
                 "off, is neither a file nor a folder; RS never puts one there, so nothing was "
                 "removed or changed, and it has to be removed on the host first")
         (folders if stat.S_ISDIR(mode) else files).append(path)
 
-    for root in sorted(STATE_ROOT.glob(_STAGED_PREFIX + "*")):
+    for root in sorted(paths.data_root().glob(_STAGED_PREFIX + "*")):
         take(root)
         for d, dirs, names in os.walk(root, onerror=fail):      # never into a link
             for name in dirs + names:
@@ -841,7 +867,7 @@ def _require_room(volumes_kib: int, file_kib: int) -> None:
                   "df -Pk /probe | awk 'END {print $4}'\n"
                   "df -Pk /backups | awk 'END {print $4}'\n"
                   "stat -c %d /probe /backups\n",
-                  mounts=("/probe", f"{BACKUP_DIR}:/backups:ro"))
+                  mounts=("/probe", f"{paths.backups_dir()}:/backups:ro"))
     docker_free, backups_free, docker_fs, backups_fs = (int(n) for n in out.split())
     if docker_fs == backups_fs:
         short = docker_free < volumes_kib + file_kib
@@ -931,7 +957,7 @@ def _put_in_copy(files: list[tuple[str, bytes, int]]) -> None:
 def _copy_state(service: str) -> None:
     files = []
     for name in _state_names(service):
-        fd = os.open(STATE_ROOT / name, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(_state_path(name), os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as f:
             files.append((f"{STATE}/{name}", f.read(),
                           stat.S_IMODE(os.fstat(f.fileno()).st_mode)))
@@ -1022,7 +1048,7 @@ def _take_backup(services: tuple, passphrase: str, dest: Path, progress, *,
                                       "used here yet")
             if not safety:
                 for name in (n for s in services for n in names[s]):
-                    _check_state(name, STATE_ROOT / name, "on the host")
+                    _check_state(name, _state_path(name), _in_data_folder(_state_path(name)))
             contents = {f: _size_kib(s, v) for s in services for f, v in volumes[s].items()}
             total = sum(contents.values())
             manifest = {
@@ -1076,7 +1102,7 @@ def backup(req: ServiceBackupRequest, progress=None, *,
         _clear_cut_off(progress)
         _drop_leftovers()
         progress.step("wait", "waiting for other Gitea work to finish")
-        return _take_backup(SERVICES, req.passphrase, BACKUP_DIR / BACKUP_NAME, progress,
+        return _take_backup(SERVICES, req.passphrase, paths.backups_dir() / BACKUP_NAME, progress,
                             gitea_lock=rscore._gitea_lock(exclusive=True, blocking=True),
                             gitea_done=gitea_done)
 
@@ -1094,21 +1120,21 @@ def _file_facts(path: Path) -> dict:
 
 
 def _safety_dir_fd() -> int | None:
-    """SAFETY_DIR opened as a folder, never through a link; None when there is
+    """_safety_dir() opened as a folder, never through a link; None when there is
     no such folder."""
     try:
-        return os.open(SAFETY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        return os.open(_safety_dir(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as e:
-        if e.errno == errno.ELOOP:      # SAFETY_DIR is a link
+        if e.errno == errno.ELOOP:      # it is a link
             return None
         raise
 
 
 def _kept_by_restores() -> list[dict]:
     """The copies restores took of what they replaced: each regular file
-    directly in SAFETY_DIR, newest first. A link, a folder or anything else is
+    directly in _safety_dir(), newest first. A link, a folder or anything else is
     left out."""
     fd = _safety_dir_fd()
     if fd is None:
@@ -1120,7 +1146,7 @@ def _kept_by_restores() -> list[dict]:
                 st = entry.stat(follow_symlinks=False)
                 if not stat.S_ISREG(st.st_mode):
                     continue
-                copies.append({"name": entry.name, "path": str(SAFETY_DIR / entry.name),
+                copies.append({"name": entry.name, "path": str(_safety_dir() / entry.name),
                                "size": st.st_size, "mtime": st.st_mtime})
     finally:
         os.close(fd)
@@ -1135,8 +1161,8 @@ def status() -> dict:
     """The kept backup, the backup of Gitea alone an earlier RS took, and the
     copies restores kept. File stats only: the broker runs this on its one
     accept thread."""
-    return {"backup": _file_facts(BACKUP_DIR / BACKUP_NAME),
-            "gitea_only": _file_facts(BACKUP_DIR / rscore.BOARD_EXPORT_NAME),
+    return {"backup": _file_facts(paths.backups_dir() / BACKUP_NAME),
+            "gitea_only": _file_facts(paths.backups_dir() / rscore.BOARD_EXPORT_NAME),
             "kept_by_restores": _kept_by_restores()}
 
 
@@ -1145,7 +1171,7 @@ _GONE = "that copy is no longer here"
 
 def _discard_copy(name: Any) -> None:
     """Remove one copy a restore kept: `name` is a plain file name of a regular
-    file directly in SAFETY_DIR, anything else is refused."""
+    file directly in _safety_dir(), anything else is refused."""
     if (not isinstance(name, str) or not name or "/" in name or "\0" in name
             or name.startswith(".")):
         raise ValidationError(_GONE)
@@ -1176,7 +1202,7 @@ def discard(progress=None, name: Any = None) -> dict:
             return {"removed": 1}
         for kept in (BACKUP_NAME, BACKUP_NAME + ".part"):
             with contextlib.suppress(FileNotFoundError):
-                (BACKUP_DIR / kept).unlink()
+                (paths.backups_dir() / kept).unlink()
                 removed += 1
     return {"removed": removed}
 
@@ -1270,7 +1296,8 @@ class _Staged:
     rename). What it made is removed by name at the end."""
 
     def __init__(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix=_STAGED_PREFIX, dir=STATE_ROOT))
+        paths.data_root().mkdir(parents=True, exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(prefix=_STAGED_PREFIX, dir=paths.data_root()))
         self.folders = [self.root]
         self.files: dict[str, Path] = {}
         self.manifest: dict = {}
@@ -1608,9 +1635,9 @@ def _refuse_contents(staged: _Staged, services: tuple, here: dict, *, uploaded: 
     and nothing replaced by nothing."""
     for s in services:
         for name, path in staged.of(s).items():
-            _check_state(name, path, "in the backup")
+            _check_state(name, path, f"{name} in the backup")
             if uploaded:
-                _check_state(name, path, "in the backup", _upload_check(name))
+                _check_state(name, path, f"{name} in the backup", _upload_check(name))
     if uploaded and not all(map(_text, (staged.manifest["created_at"],
                                         *(v["version"] for v in
                                           staged.manifest["services"].values())))):
@@ -1694,12 +1721,12 @@ def _put_state(service: str, staged: _Staged, *, uploaded: bool) -> None:
     which stay)."""
     files = staged.of(service)
     for name, path in files.items():
-        target = STATE_ROOT / name
+        target = _state_path(name)
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.replace(path, target)
     for name in [] if uploaded else _state_names(service):
         if name not in files:
-            (STATE_ROOT / name).unlink()
+            _state_path(name).unlink()
 
 
 def _start_restored_gitea() -> None:
@@ -1840,7 +1867,7 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
             _docker(["pull", image], "Gitea could not be downloaded; nothing was changed")
 
     progress.step("space", "checking there is room for the restore")
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    paths.backups_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     old = sum(_size_kib(s, v) for s in services for v in here[s].values())
     new = sum(staged.manifest["contents"][f] for f in folders)
     # The safety backup's copies are gone before the new data is written; its
@@ -1853,7 +1880,7 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
     elif any(here[s] or _state_names(s) for s in services):
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
         progress.step("safety", "backing up what is here now")
-        safety = _take_backup(services, req.passphrase, SAFETY_DIR / f"services-{stamp}.gpg",
+        safety = _take_backup(services, req.passphrase, _safety_dir() / f"services-{stamp}.gpg",
                               progress, gitea_lock=contextlib.nullcontext(),
                               safety=True).path
         progress.step("safety", "what is here now is kept in pre-restore, beside the backup, "

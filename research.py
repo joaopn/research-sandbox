@@ -19,7 +19,7 @@ Stdlib only. Subcommand layout:
 
 State is stored in ``.env`` beside this script, plus Docker labels on the
 supervisor container (``sandbox.project=<name>``). Per-project host
-directory ``<PROJECTS_DIR>/<name>/workspace/`` is bind-mounted into the
+directory ``<RS_DATA>/projects/<name>/workspace/`` is bind-mounted into the
 supervisor's ``/workspace``; named volume ``rs-docker-<name>`` holds the
 inner Docker daemon state of a Docker-in-Docker project.
 """
@@ -137,6 +137,8 @@ def cmd_start(args: argparse.Namespace) -> None:
     and re-wire gitea last."""
     rscore.check_user_id()
     _preflight()
+    load_config()           # a .env the preflight just made was not read yet
+    _require_locations()
     rscore.check_engine_floor()
     _build_images(force=args.rebuild)
     # Ensure the fleet agent dist exists so research projects can deploy claude at
@@ -219,7 +221,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     wire_registry_to_projects()
     # Bring the browser UI back if `research stop` took it down (existence is the
     # operator's signal — `research webui stop` removes the container).
-    _resume_webui(broker.BROKER_RUN_DIR)
+    _resume_webui()
     # Renew a Tailscale certificate the operator staged, restarting a running
     # webui onto it (B58); a self-signed install makes no docker call here.
     rscore.renew_webui_cert_at_start()
@@ -602,8 +604,8 @@ def cmd_project_create(args: argparse.Namespace) -> None:
     )
     # The host-wide lock the browser's creates hold too: a create picks its SSH
     # port well before it takes it, so two at once would pick the same one.
-    rscore.LIFECYCLE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(rscore.LIFECYCLE_LOCK_PATH, "a") as lock_f:
+    paths.lifecycle_lock().parent.mkdir(parents=True, exist_ok=True)
+    with open(paths.lifecycle_lock(), "a") as lock_f:
         try:
             fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -898,7 +900,7 @@ def cmd_app_check(args: argparse.Namespace) -> None:
 
 def cmd_app_pull(args: argparse.Namespace) -> None:
     # The row's Pull: build the app's host download at the version
-    # in effect (~/.research-sandbox/<name>-dist).
+    # in effect (paths.app_dist_dir).
     key = _app_pin_key(args.app)
     try:
         r = rscore.app_pull(key)
@@ -2332,7 +2334,7 @@ def cmd_webui_cert_tailscale() -> None:
 
     if container_running(WEBUI_CONTAINER):
         print("recreating webui to pick up new cert...")
-        _webui_recreate_in_place(broker.BROKER_RUN_DIR)
+        _webui_recreate_in_place()
 
     port = read_env_value("WEBUI_PORT") or "7777"
     print()
@@ -2559,15 +2561,12 @@ def cmd_webui(args: argparse.Namespace) -> None:
         # and the broker's socket subdir included, from the ONE helper the
         # in-place recreate uses too (it also pre-creates that subdir).
         try:
-            os.environ.update(rscore.webui_compose_env(bind, port, listen_subnet, broker.BROKER_RUN_DIR))
+            os.environ.update(rscore.webui_compose_env(bind, port, listen_subnet))
         except ValidationError as e:
             die(f"{e} — fix WEBUI_PASSTHROUGH_PORT_LO/HI in .env")
-        # A container binding another folder at /projects than compose would
-        # bind now (PROJECTS_DIR edited since) is recreated too. Asked of
-        # compose after the export above, so in the environment `up` will see.
-        # None (compose cannot name a folder) is no change: the refusal stays
-        # where it is today (webui_compose_env above, or compose at `up`).
-        projects_changed = rscore.webui_projects_changed() is True
+        # A container binding other host folders than the settings name now
+        # (RS_DATA or RS_CACHE edited since) is recreated too.
+        folders_changed = rscore.webui_folders_changed()
         # A webui created before forwarding was turned off in it would let a
         # project's root route through it past the router (B142).
         forwards = rscore._forwards_packets(WEBUI_CONTAINER)
@@ -2579,14 +2578,14 @@ def cmd_webui(args: argparse.Namespace) -> None:
         # ones an earlier RS kept inside it are taken over before it starts.
         _call(rscore.take_over_port_lists, rscore.load_config())
         if (recreate or user_changed or renewed or rebuild or ports_changed
-                or projects_changed or forwards) \
+                or folders_changed or forwards) \
                 and rscore._container_present(WEBUI_CONTAINER):
             reason = ("bind/port/listen subnet changed" if recreate
                       else "the webui runs as another user" if user_changed
                       else "the Tailscale certificate was renewed" if renewed
                       else "rebuild requested" if rebuild
                       else "the published ports changed" if ports_changed
-                      else "the projects folder changed" if projects_changed
+                      else "the projects or broker folder changed" if folders_changed
                       else "the webui forwards packets")
             print(f"{reason}; recreating webui...")
             run(["docker", "rm", "-f", WEBUI_CONTAINER], capture_output=True)
@@ -3309,7 +3308,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "e.g. `--disable websearcher` skips a default-enabled "
                         "worker for this one project.")
     # Agent model/effort per container type. Unset = the type's default from
-    # models/defaults.json ⊕ ~/.research-sandbox/model-defaults.json.
+    # models/defaults.json ⊕ paths.model_defaults_file.
     _add_model_flags(c, unset_note="unset = the type's configured default")
     # Light-path harness — runs on the docker substrate AND on a sandbox-dind
     # supervisor (create() calls it from both branches). These override the
@@ -4336,8 +4335,8 @@ def build_parser() -> argparse.ArgumentParser:
     apc.add_argument("app", choices=app_names)
     apc.set_defaults(func=cmd_app_check)
     app_ = ap_sub.add_parser("pull",
-                             help="download the app at the version in effect into "
-                                  "~/.research-sandbox/<app>-dist")
+                             help="download the app at the version in effect into RS's "
+                                  "cache folder")
     app_.add_argument("app", choices=app_names)
     app_.set_defaults(func=cmd_app_pull)
     apr = ap_sub.add_parser("refresh",
@@ -4453,6 +4452,13 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _require_locations() -> None:
+    try:
+        paths.check()
+    except paths.LocationError as e:
+        die(str(e))
+
+
 def main() -> None:
     try:
         load_config()
@@ -4461,6 +4467,10 @@ def main() -> None:
         # IPv4 address) is one line, before anything is touched, on every verb.
         die(str(e))
     args = build_parser().parse_args()
+    # Where RS keeps its files, checked before anything is touched, on every verb;
+    # `start` checks it itself, once it has made a missing .env.
+    if args.func is not cmd_start:
+        _require_locations()
     args.func(args)
 
 

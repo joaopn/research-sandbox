@@ -7,7 +7,7 @@ the host, into another project's records or anywhere the operator can write.
 So the host never reaches that folder by path:
 
   * the workspace is opened normally (its path is the host's own, under
-    PROJECTS_DIR), and ``.orchestrator`` is opened RELATIVE to it with
+    the projects folder), and ``.orchestrator`` is opened RELATIVE to it with
     ``O_NOFOLLOW | O_DIRECTORY`` — a link or anything but a folder there is
     refused, never followed;
   * every file in it is opened relative to that folder's descriptor with
@@ -67,7 +67,7 @@ def folder_path(workspace) -> Path:
 
 # Messages name the folder as the project sees it, never the host path: the
 # remedy is applied from inside the project, and a refusal reaches the browser,
-# which never shows the operator's PROJECTS_DIR.
+# which never shows where the operator keeps the projects.
 SHOWN_FOLDER = "/workspace/" + ORCH_DIR
 
 

@@ -3,8 +3,8 @@
 # below but the agent and its launcher.
 #
 # The agent, Claude Code or pi, is NOT baked: the service mounts the host's
-# download of the one the search runs on (~/.research-sandbox/agent-dist/claude
-# or /pi) read-only at /opt/claude or /opt/pi, so a search runs the version the
+# download of the one the search runs on (downloads/agent-dist/claude or /pi in
+# RS's cache folder) read-only at /opt/claude or /opt/pi, so a search runs the version the
 # operator pulled under Host → Software (pi's download brings its own Node.js,
 # which runs in this base).
 # What is baked: the plain tier's tool server (agent/tools.py, stdlib), the

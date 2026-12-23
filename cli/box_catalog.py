@@ -16,7 +16,7 @@ registry entry carries `instructions` inline (no sibling file).
 
 Two on-disk shapes, ONE in-memory validator:
   • built-in file  boxes/<name>.json (+ optional boxes/<name>.instructions.md)
-  • BYO registry   ~/.research-sandbox/box-registry.json — a {version, boxes}
+  • BYO registry   paths.box_registry_file (box-registry.json) — a {version, boxes}
     envelope keyed by name; entries do NOT repeat the name
 `load_catalog()` normalizes both to a single list of name-bearing manifests
 (injecting the registry key as `name`, folding the sibling .md into
@@ -31,15 +31,15 @@ import stat
 from pathlib import Path
 from typing import Any
 
+import paths
+
 # Built-in presets are tracked product data at the repo root; the BYO registry is
 # host-side, mirroring the MCP / workflow registries.
 BUILTIN_DIR = Path(__file__).resolve().parent.parent / "boxes"
-REGISTRY_DIR = Path.home() / ".research-sandbox"
-REGISTRY_PATH = REGISTRY_DIR / "box-registry.json"
 # How a refusal names the registry. Browser-reachable (the broker relays a
 # BoxCatalogError's text verbatim), so it carries the file's NAME only, never
 # its folder: a host path must not reach the browser.
-REGISTRY_TEXT = f"the box type registry on the host ({REGISTRY_PATH.name})"
+REGISTRY_TEXT = "the box type registry on the host (box-registry.json)"
 
 VERSION = 1
 
@@ -558,7 +558,7 @@ def load_builtins(builtin_dir: Path = BUILTIN_DIR) -> dict[str, dict]:
     return out
 
 
-def load_registry(path: Path = REGISTRY_PATH) -> dict[str, dict]:
+def load_registry(path: "Path | None" = None) -> dict[str, dict]:
     """Read + validate the host-side BYO box registry. Missing file → {}. Entries
     are keyed by name and must NOT repeat it; the key is injected as `name` before
     per-entry validation so one validator serves both shapes.
@@ -570,6 +570,7 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, dict]:
     types", never a refusal. The existence check is an explicit stat() rather
     than is_file(), whose handling of an unreadable folder differs across
     Python versions (3.14 swallows it and would hide the operator's types)."""
+    path = paths.box_registry_file() if path is None else path
     try:
         st = path.stat()
     except (FileNotFoundError, NotADirectoryError):
@@ -647,7 +648,7 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, dict]:
 
 
 def load_catalog(builtin_dir: Path = BUILTIN_DIR,
-                 registry_path: Path = REGISTRY_PATH) -> list[dict]:
+                 registry_path: "Path | None" = None) -> list[dict]:
     """The box-preset catalog: built-ins + BYO, normalized to a single list of
     manifests sorted by name, each tagged with a non-schema `source`
     ('builtin'|'byo'). A BYO name shadowing a built-in is an error, not a silent

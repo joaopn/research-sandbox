@@ -57,7 +57,7 @@ Untested, and on macOS refused for most accounts: RS works only for user id 1000
 <details markdown="1">
 <summary><strong>How do I share results with collaborators?</strong></summary>
 
-`results/<name>/<NNN>_<slug>/` is plain files in `<PROJECTS_DIR>/<proj>/workspace/results/`. Copy them, sync them, commit them — whatever your group does. Stage 4 will add a per-project Git layer; until then, manual.
+`results/<name>/<NNN>_<slug>/` is plain files in `projects/<proj>/workspace/results/` of the [data folder](on-disk.md#the-data-folder). Copy them, sync them, commit them — whatever your group does. Stage 4 will add a per-project Git layer; until then, manual.
 
 </details>
 

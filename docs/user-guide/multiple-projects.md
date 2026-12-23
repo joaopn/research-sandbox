@@ -12,7 +12,7 @@ Projects are fully independent. They share:
 
 They don't share:
 - Networks (each project has its own `rs-net-<proj>`)
-- Workspaces (each in `<PROJECTS_DIR>/<proj>/`)
+- Workspaces (each in `projects/<proj>/` of the [data folder](on-disk.md#the-data-folder))
 - Credentials (each does its own OAuth)
 - MCP wiring (each project, box and research project's workers is ticked for its own servers)
 

@@ -14,7 +14,7 @@ are *shape-validated but unconsumed* here, and there is intentionally no `lock()
 
 Two on-disk shapes, ONE in-memory validator:
   • built-in file  workflows/<name>.json  — a bare, name-BEARING manifest object
-  • BYO registry   ~/.research-sandbox/workflow-registry.json — a {version,
+  • BYO registry   paths.workflow_registry_file (workflow-registry.json) — a {version,
     workflows} envelope keyed by name; entries do NOT repeat the name
 `load_catalog()` normalizes both to one `{name: manifest}` map (injecting the
 registry key as `name` for BYO entries), so `_validate_entry` only ever sees a
@@ -29,11 +29,11 @@ import stat
 from pathlib import Path
 from typing import Any
 
+import paths
+
 # Built-in manifests are tracked product data at the repo root; the BYO registry
 # is host-side, mirroring the MCP / sandbox registries.
 BUILTIN_DIR = Path(__file__).resolve().parent.parent / "workflows"
-REGISTRY_DIR = Path.home() / ".research-sandbox"
-REGISTRY_PATH = REGISTRY_DIR / "workflow-registry.json"
 # How a refusal names the registry. Browser-reachable (the broker relays a
 # WorkflowError's text), so it names neither the file nor its folder.
 REGISTRY_TEXT = "the workflow registry on the host"
@@ -467,7 +467,7 @@ def load_builtins(builtin_dir: Path = BUILTIN_DIR) -> dict[str, dict]:
     return out
 
 
-def load_registry(path: Path = REGISTRY_PATH) -> dict[str, dict]:
+def load_registry(path: "Path | None" = None) -> dict[str, dict]:
     """Read + validate the host-side BYO registry. Missing file → {}. Entries
     are keyed by name and must NOT repeat it; the key is injected as `name`
     before per-entry validation so one validator serves both shapes.
@@ -478,6 +478,7 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, dict]:
     or text that is not JSON. Missing (a dangling link included) is "no custom
     workflows", never a refusal. An explicit stat() rather than is_file(),
     which would hide an unreadable folder as a missing file."""
+    path = paths.workflow_registry_file() if path is None else path
     try:
         st = path.stat()
     except (FileNotFoundError, NotADirectoryError):
@@ -539,7 +540,7 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, dict]:
 
 
 def load_catalog(builtin_dir: Path = BUILTIN_DIR,
-                 registry_path: Path = REGISTRY_PATH) -> list[dict]:
+                 registry_path: "Path | None" = None) -> list[dict]:
     """The store catalog: built-ins + BYO, normalized to a single list of
     manifests sorted by name, each tagged with a non-schema `source`
     ('builtin'|'byo'). A BYO name shadowing a built-in is an error, not a silent

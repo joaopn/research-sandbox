@@ -14,10 +14,10 @@ all named after ENV_NAME. conftest.py refuses to run the tests against any
 daemon that does not carry DAEMON_LABEL, which only the environment's has.
 
 Between runs two named volumes are kept: the environment's Docker store (so a
-later run reuses the images and the build cache) and the RS home of the user
-inside (so the agent, editor and reader downloads are not fetched again). The
-container itself is replaced at every run, so the copy of the tree and the
-projects folder, which live in the container's own filesystem, start empty.
+later run reuses the images and the build cache) and RS's cache folder inside
+(so the agent, editor and reader downloads are not fetched again). The
+container itself is replaced at every run, so the copy of the tree and RS's
+data folder, which live in the container's own filesystem, start empty.
 What the previous run left in the store (containers, volumes, networks) is
 removed with Docker's own commands at the start of the next run; images stay.
 No path is ever deleted.
@@ -48,7 +48,7 @@ TREE = Path(__file__).resolve().parents[2]
 # Every name the environment creates on the outer daemon derives from this.
 ENV_NAME = "rs-lifecycle-tests"
 DOCKER_VOLUME = f"{ENV_NAME}-docker"      # the inner daemon's store
-HOME_VOLUME = f"{ENV_NAME}-rs-home"       # the inner user's ~/.research-sandbox
+HOME_VOLUME = f"{ENV_NAME}-rs-home"       # RS's cache folder inside (RS_CACHE)
 
 # The label on the environment's container and volumes (outer daemon), and on
 # its inner daemon (`docker info` Labels). conftest.py reads DAEMON_LABEL.
@@ -84,13 +84,13 @@ INNER_NETWORK_POOL = "10.220.0.0/16"
 # far more than a lifecycle run creates.
 INNER_NETWORK_SLICE = 24
 
-# Paths inside the environment. The tree and the projects folder live in the
-# container's filesystem, fresh at every run; the RS home is HOME_VOLUME.
+# Paths inside the environment. The tree and RS's data folder live in the
+# container's filesystem, fresh at every run; RS's cache folder is HOME_VOLUME.
 INNER_USER = "research"
 INNER_HOME = "/home/research"
-INNER_RS_HOME = f"{INNER_HOME}/.research-sandbox"
+INNER_RS_DATA = "/work/data"
+INNER_RS_CACHE = f"{INNER_HOME}/.research-sandbox"
 INNER_TREE = "/work/research-sandbox"
-INNER_PROJECTS = "/work/projects"
 INNER_RESULTS = "/work/pytest-results.xml"
 
 # How long the inner daemon may take to answer after the container starts.
@@ -211,7 +211,7 @@ def start_env() -> None:
     docker("run", "-d", "--privileged", "--name", ENV_NAME,
            "--label", CONTAINER_LABEL,
            "-v", f"{DOCKER_VOLUME}:/var/lib/docker",
-           "-v", f"{HOME_VOLUME}:{INNER_RS_HOME}",
+           "-v", f"{HOME_VOLUME}:{INNER_RS_CACHE}",
            ENV_IMAGE,
            "dockerd", "--host=unix:///var/run/docker.sock",
            "--default-runtime", "runc",
@@ -230,8 +230,8 @@ def start_env() -> None:
     if DAEMON_LABEL not in (labels or []):
         raise EnvError(f"the environment's daemon does not carry {DAEMON_LABEL}")
     # A volume made empty takes the ownership of the image's folder, but one
-    # made by an older image may not: the RS home must be the inner user's.
-    in_env("chown", f"{INNER_USER}:{INNER_USER}", INNER_RS_HOME)
+    # made by an older image may not: the cache folder must be the inner user's.
+    in_env("chown", f"{INNER_USER}:{INNER_USER}", INNER_RS_CACHE)
 
 
 def clear_inner_daemon() -> None:
@@ -269,16 +269,17 @@ def tree_files() -> list[str]:
 
 
 def env_file_text() -> str:
-    """The inner stack's .env: the template's defaults, with the projects
-    folder inside the environment."""
+    """The inner stack's .env: the template's lines, with RS's data folder
+    inside the environment and its cache folder on the kept volume."""
     example = (TREE / ".env.example").read_text()
-    return (example.rstrip("\n") + "\n\n# Written by tests/lifecycle/run.py for the "
-            "throwaway environment.\n" + f"PROJECTS_DIR={INNER_PROJECTS}\n")
+    lines = [line for line in example.splitlines() if not line.startswith("RS_DATA=")]
+    return ("\n".join(lines) + "\n\n# Written by tests/lifecycle/run.py for the "
+            "throwaway environment.\n" + f"RS_DATA={INNER_RS_DATA}\nRS_CACHE={INNER_RS_CACHE}\n")
 
 
 def copy_tree() -> None:
     """Stream the tree and its .env into the fresh container as the inner user."""
-    in_env("mkdir", "-p", INNER_TREE, INNER_PROJECTS, user=INNER_USER)
+    in_env("mkdir", "-p", INNER_TREE, INNER_RS_DATA, user=INNER_USER)
     files = tree_files()
     p = subprocess.Popen(["docker", "exec", "-i", "-u", INNER_USER, ENV_NAME,
                           "tar", "-xf", "-", "-C", INNER_TREE],
