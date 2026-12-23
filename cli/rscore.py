@@ -21145,7 +21145,9 @@ AGENT_SETTINGS_FAILED = "RS_AGENT_SETTINGS_NOT_APPLIED"
 AGENT_SETTINGS_MAX_BYTES = 1024 * 1024
 # A `docker exec` of `head`/`jq` on that file answers in well under a second;
 # the bound only stops a wedged exec from freezing the serial broker (the read
-# is a broker verb). Same class and value as HISTORY_STATUS_READ_TIMEOUT_S.
+# is a broker verb). For reads, whose caller goes on without the answer; a write
+# into an agent's settings has RS_INSTR_EXEC_TIMEOUT_S. Same class and value as
+# HISTORY_STATUS_READ_TIMEOUT_S.
 AGENT_SETTINGS_EXEC_TIMEOUT_S = 5
 _AGENT_SETTINGS_WARNING = ("the {agent} model could not be written into its settings in the "
                            "project; it is saved and applied at the project's next start")
@@ -21309,7 +21311,7 @@ def _write_agent_settings(container: str, agent: str, pair: "dict | None",
     try:
         r = run(["docker", "exec", "-u", "1000", "-e", f"HOME={home}", container,
                  "sh", "-c", _AGENT_SETTINGS_SCRIPT, "sh", _agent_settings_path(agent, home),
-                 *args], capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+                 *args], capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         return "failed"
     out = r.stdout or ""
@@ -21395,11 +21397,13 @@ RS_INSTR_WRITTEN = "RS_INSTRUCTIONS_WRITTEN"
 RS_INSTR_FAILED = "RS_INSTRUCTIONS_NOT_WRITTEN"
 RS_INSTR_OLD = "RS_INSTRUCTIONS_OLD_FILE"
 RS_INSTR_KEPT = "RS_INSTRUCTIONS_KEPT"
-# One `docker exec` writing a few KB into the container's home answers in well
+# One `docker exec` writing a few KB into the container (RS's instructions, an
+# agent's settings: its model, the status bar, the activity counts, the kits'
+# hooks, the account links) or checking what such a step needs answers in well
 # under a second; the bound only stops a wedged exec from holding a start (and
 # the serial broker) forever. Generous on purpose: a timeout here costs a
-# warning and leaves the file to the next start, so it must not fire on a box
-# that is merely slow under a parallel image build.
+# warning and leaves the write to a later start or Update, so it must not fire on
+# a machine that is merely slow under a parallel image build.
 RS_INSTR_EXEC_TIMEOUT_S = 30
 # The parts of RS's text a `doer` or `checker` subagent starts with. A template
 # marks where a part begins with a whole line `<!-- rs-part: NAME -->` outside a
@@ -22814,7 +22818,7 @@ def _stage_status_bar(container: str) -> bool:
                      f"mkdir -p {STATUS_BAR_DIR} && cat > {dst}.rs-tmp && "
                      f"chmod {mode:o} {dst}.rs-tmp && mv -f {dst}.rs-tmp {dst}"],
                     input=text, encoding="utf-8", capture_output=True,
-                    timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+                    timeout=RS_INSTR_EXEC_TIMEOUT_S)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return False
         if r.returncode != 0:
@@ -22833,7 +22837,9 @@ def _status_bar_exec(container: str, op: str, agents: "Sequence[str]",
     try:
         r = run(["docker", "exec", "-u", "1000", "-e", f"HOME={home}", container,
                  "sh", "-c", STATUS_BAR_SCRIPT, "sh", op, *agents],
-                capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+                capture_output=True,
+                timeout=(AGENT_SETTINGS_EXEC_TIMEOUT_S if op == "read"
+                         else RS_INSTR_EXEC_TIMEOUT_S))
         out = r.stdout or ""
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         out = ""
@@ -23049,7 +23055,7 @@ def _activity_exec(container: str, op: str, agents: "Sequence[str]",
     try:
         r = run(["docker", "exec", "-u", "1000", "-e", f"HOME={home}", container,
                  "sh", "-c", ACTIVITY_SCRIPT, "sh", op, *agents],
-                capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+                capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
         out = r.stdout or ""
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         out = ""
@@ -23547,7 +23553,7 @@ def _memory_kit_exec(container: str, agents: "Sequence[str]",
         r = run(["docker", "exec", "-i", "-u", "1000", "-e", f"HOME={home}", container,
                  "sh", "-c", MEMORY_KIT_SCRIPT, "sh", json.dumps(_memory_claude_hooks(subagents)),
                  log_cmd, json.dumps(list(MEMORY_CLAUDE_RETIRED_HOOKS)), *agents],
-                input=ext, capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+                input=ext, capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
         out = r.stdout or ""
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError, ValueError):
         out = ""
@@ -23587,7 +23593,7 @@ def _apply_memory_kit(project: str, container: str, workspace_path: "Path",
     items: "list[OldInstructions]" = []
     try:
         linked = run(["docker", "exec", container, "test", "-L", f"/usr/local/bin/{MEMORY_LINKS[0]}"],
-                     capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S).returncode == 0
+                     capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         linked = False
     if not linked:
@@ -23605,7 +23611,7 @@ def _apply_memory_kit(project: str, container: str, workspace_path: "Path",
         env += ["-e", f"PI_CODING_AGENT_DIR={home}/.local/share/pi-agent/agent"]
     try:
         r = run(["docker", "exec", "-u", "1000", *env, container, MEMORY_TOOL, "skill", "sync"],
-                capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+                capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
         if r.returncode != 0:
             _report_warnings([f"the project's earned skills were not copied into its agents' "
                               f"homes ({(r.stderr or r.stdout or '').strip()[:200]})"], progress)
@@ -24381,7 +24387,7 @@ def _track_kit_exec(container: str, agents: "Sequence[str]",
         r = run(["docker", "exec", "-i", "-u", "1000", "-e", f"HOME={home}", container,
                  "sh", "-c", TRACK_KIT_SCRIPT, "sh", json.dumps(list(TRACK_CLAUDE_HOOKS)),
                  *agents],
-                input=ext, capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+                input=ext, capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
         out = r.stdout or ""
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError, ValueError):
         out = ""
@@ -24424,7 +24430,7 @@ def _apply_track_kit(project: str, container: str, workspace_path: "Path",
     _link_rs_commands(container, TRACK_LINKS, on_old="skip")
     try:
         linked = run(["docker", "exec", container, "test", "-L", f"/usr/local/bin/{TRACK_LINKS[0]}"],
-                     capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S).returncode == 0
+                     capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         linked = False
     if not linked:
@@ -24830,7 +24836,9 @@ def _account_links_exec(container: str, op: str, agents: "Sequence[str]",
     try:
         r = run(["docker", "exec", "-u", "1000", "-e", f"HOME={home}", container,
                  "sh", "-c", ACCOUNT_LINKS_SCRIPT, "sh", op, *agents],
-                capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+                capture_output=True,
+                timeout=(AGENT_SETTINGS_EXEC_TIMEOUT_S if op == "read"
+                         else RS_INSTR_EXEC_TIMEOUT_S))
         out = r.stdout or ""
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         out = ""
