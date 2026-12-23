@@ -5972,7 +5972,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # side effect (docker creates a missing projects folder root-owned).
     _refuse_unwritable_projects_dir(project, workspace_path)
     # Wiring left behind by an earlier project of this name belongs to nothing.
-    mcp_forget_dead_project(project)
+    mcp_forget_dead_project(project, progress)
     # No workspace folder is there (refused above); something else under its
     # name (a link that leads nowhere, a file) is refused here, before any side
     # effect. The check runs again once the workspace is made, before anything
@@ -6980,7 +6980,7 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
     # The project's MCP wiring goes BEFORE its network: the range returns to
     # docker's pool, and no token may stay valid for it. A table that cannot
     # be changed is a warning — the dead project's tokens exist nowhere else.
-    warn = _mcp_drop_rows(project)
+    _dropped, warn = _mcp_drop_rows(project)
     if warn:
         print(f"warning: {warn}", file=sys.stderr)
         progress.step("warning", warn)
@@ -26976,6 +26976,11 @@ MCP_PROBE_EXEC_TIMEOUT_S = 20
 # so no verb on the broker's accept thread can outlast the 30 s relay however
 # many calls it makes (5 s of margin for the relay's own queueing).
 MCP_INLINE_DEADLINE_S = 25
+# What the gateway's signal may take of that deadline. docker answers it in
+# milliseconds; a docker that hangs on it must leave time for the steps after
+# it (staging a project measures under a second per server and agent). At half,
+# a busy docker is reported as one that did not answer; at twice, 5 s are left.
+MCP_SIGNAL_TIMEOUT_S = 10
 
 MCP_GATEWAY_IMAGE_MISSING = "the MCP gateway's image is not built yet"
 _MCP_HOST_SLOW = "the host's container service did not answer in time"
@@ -27019,13 +27024,24 @@ def _mcp_gateway_image_id(deadline: float | None) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def _mcp_no_container(r: subprocess.CompletedProcess) -> bool:
+    """Whether docker refused because there is no such container."""
+    said = (r.stderr or "").lower()
+    return "no such container" in said or "no such object" in said
+
+
 def _mcp_gateway_container(deadline: float | None) -> tuple[str, str]:
     """(state, image id) of the gateway CONTAINER: state is running | stopped |
-    absent. `docker container inspect`: the image shares the name."""
+    absent. `docker container inspect`: the image shares the name. Any other
+    refusal of docker's is a ValidationError, never "absent"."""
     r = _mcp_docker(["docker", "container", "inspect", "-f",
                      "{{.State.Running}} {{.Image}}", MCP_GATEWAY_CONTAINER], deadline)
     if r.returncode != 0:
-        return "absent", ""
+        if _mcp_no_container(r):
+            return "absent", ""
+        raise ValidationError(str(_mcp_run_failed(
+            "the host's container service could not say whether the MCP gateway "
+            "runs; try again in a moment", r)))
     running, _, image = r.stdout.strip().partition(" ")
     return ("running" if running == "true" else "stopped"), image
 
@@ -27180,10 +27196,55 @@ def mcp_gateway_start(progress=None) -> dict:
     return {"gateway": "running"}
 
 
-def _mcp_gateway_hup(deadline: float | None) -> None:
+# What was saved, and a running gateway did not take. After an addition or a
+# change it is a warning in the result; after a removal it is an error, since
+# the gateway may go on serving what was taken away. Each names an action that
+# signals the gateway again.
+MCP_LIST_NOT_TAKEN = (
+    "the MCP server list is saved, but the MCP gateway did not take it and still uses "
+    "the earlier one; open any server with Edit under Services → MCP and press Save to "
+    "tell it again")
+MCP_REMOVED_NOT_TAKEN = (
+    "{name} is off the list, but the MCP gateway did not take the change and may go on "
+    "serving it; add or edit any server under Services → MCP to tell it again")
+MCP_RESET_NOT_TAKEN = (
+    "the damaged list is replaced by an empty one, but the MCP gateway did not take the "
+    "change and may go on serving the earlier servers; add a server under Services → "
+    "MCP to tell it again")
+MCP_WIRED_NOT_TAKEN = (
+    "the choice of MCP servers is saved, but the MCP gateway did not take it and still "
+    "uses the earlier one; switch any server on or off in the Wiring table under "
+    "Services → MCP to tell it again")
+MCP_UNWIRED_NOT_TAKEN = (
+    "the MCP gateway did not take the change and may go on serving {servers} to {who}, "
+    "though the saved wiring has it switched off; switch any server on or off in the "
+    "Wiring table under Services → MCP to tell it again")
+MCP_WIRING_RESET_NOT_TAKEN = (
+    "the damaged wiring table is replaced by an empty one, but the MCP gateway did not "
+    "take the change and may go on serving by the earlier one; switch a server on in the "
+    "Wiring table under Services → MCP to tell it again")
+MCP_DROPPED_NOT_TAKEN = (
+    "the MCP wiring of {who} is removed, but the MCP gateway did not take the change and "
+    "may go on accepting it; add or edit any server under Services → MCP to tell it again")
+MCP_SUBNETS_NOT_TAKEN = (
+    "the network range of {projects} is recorded for the MCP gateway, but the gateway did "
+    "not take it and may refuse the MCP calls from there; open any server with Edit under "
+    "Services → MCP and press Save to tell it again")
+
+
+def _mcp_gateway_hup(deadline: float | None) -> bool:
     """Tell a RUNNING gateway to re-read the list. Never creates or starts it:
-    a stopped fleet stays stopped (the failure of the signal is that case)."""
-    _mcp_docker(["docker", "kill", "-s", "HUP", MCP_GATEWAY_CONTAINER], deadline)
+    a stopped fleet stays stopped, and a gateway reads the list when it starts.
+    False when a gateway that may be running did not take the signal (docker
+    refused for another reason, or did not answer in time)."""
+    if deadline is not None:
+        deadline = min(deadline, time.monotonic() + MCP_SIGNAL_TIMEOUT_S)
+    try:
+        r = _mcp_docker(["docker", "kill", "-s", "HUP", MCP_GATEWAY_CONTAINER], deadline)
+    except ValidationError:
+        return False
+    return (r.returncode == 0 or _mcp_no_container(r)
+            or "is not running" in (r.stderr or "").lower())
 
 
 def _mcp_list_error(e: "mcp_servers.ServerListError") -> ValidationError:
@@ -27191,9 +27252,10 @@ def _mcp_list_error(e: "mcp_servers.ServerListError") -> ValidationError:
 
 
 def _mcp_change(change: Callable[[dict], None], *, blocking: bool,
-                deadline: float | None) -> None:
+                deadline: float | None) -> list[str]:
     """Read, change, save and render the list under its lock (file work only),
-    then signal the gateway. `blocking=False` is the broker's form."""
+    then signal the gateway. `blocking=False` is the broker's form. Returns the
+    warnings for the caller's result: the change is saved whatever they say."""
     try:
         with mcp_servers.lock(blocking=blocking):
             data = mcp_servers.load()
@@ -27202,7 +27264,12 @@ def _mcp_change(change: Callable[[dict], None], *, blocking: bool,
             mcp_servers.render(data)
     except mcp_servers.ServerListError as e:
         raise _mcp_list_error(e) from None
-    _mcp_gateway_hup(deadline)
+    return [] if _mcp_gateway_hup(deadline) else [MCP_LIST_NOT_TAKEN]
+
+
+def _mcp_warned(result: dict, warnings: list[str]) -> dict:
+    """A verb's result with its `warnings`, one line each, when there are any."""
+    return {**result, "warnings": warnings} if warnings else result
 
 
 def _mcp_name(value: Any) -> str:
@@ -27377,8 +27444,8 @@ def mcp_server_add(req: McpServerAddRequest, *, blocking: bool = True,
             entry["headers"] = dict(req.headers)
         data["servers"][req.name] = entry
     _clear_cut_off_restore(deadline=deadline)
-    _mcp_change(change, blocking=blocking, deadline=deadline)
-    return mcp_server_list(deadline)
+    warnings = _mcp_change(change, blocking=blocking, deadline=deadline)
+    return _mcp_warned(mcp_server_list(deadline), warnings)
 
 
 # --- a pasted configuration → drafts of the Add form (cli/mcp_paste.py) --------
@@ -27485,8 +27552,8 @@ def mcp_server_edit(req: McpServerEditRequest, *, blocking: bool = True,
             entry["headers"] = headers
         else:
             entry.pop("headers", None)
-    _mcp_change(change, blocking=blocking, deadline=deadline)
-    return mcp_server_list(deadline)
+    warnings = _mcp_change(change, blocking=blocking, deadline=deadline)
+    return _mcp_warned(mcp_server_list(deadline), warnings)
 
 
 def mcp_server_default(req: McpServerDefaultRequest, *, blocking: bool = True) -> dict:
@@ -27598,10 +27665,12 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
         raise _mcp_list_error(e) from None
     # Docker calls only after the lock is released.
     if removed:
-        _mcp_gateway_hup(deadline)
+        taken = _mcp_gateway_hup(deadline)
         _mcp_restage_unwired(unwired, deadline)
         _mcp_restage_boxes(box_wanted, deadline)
         _mcp_wranglers_follow(workers_lost, deadline)
+        if not taken:
+            raise ValidationError(MCP_REMOVED_NOT_TAKEN.format(name=req.name))
     return mcp_server_list(deadline)
 
 
@@ -27687,9 +27756,11 @@ def mcp_server_list_reset(*, blocking: bool = True,
             mcp_servers.render(mcp_servers.empty())
     except mcp_servers.ServerListError as e:
         raise _mcp_list_error(e) from None
-    _mcp_gateway_hup(deadline)
+    taken = _mcp_gateway_hup(deadline)
     _mcp_restage_unwired(unwired, deadline)
     _mcp_wranglers_follow(workers_lost, deadline)
+    if not taken:
+        raise ValidationError(MCP_RESET_NOT_TAKEN)
     return mcp_server_list(deadline)
 
 
@@ -28240,11 +28311,12 @@ def _mcp_run_resolve(destinations: list) -> dict:
     return resolved
 
 
-def _mcp_run_save(name: str, change: Callable[[dict], "dict | None"]) -> dict:
+def _mcp_run_save(name: str, change: Callable[[dict], "dict | None"], progress) -> dict:
     """Change the list under its lock (file work only); `change` returns the
     server's setting values when the settings file is to be rewritten (it is
     written BEFORE the list, so the list never names settings the file lacks).
-    Signals the gateway after the lock. Returns the server's saved entry."""
+    Signals the gateway after the lock; one that did not take it is a warning.
+    Returns the server's saved entry."""
     with mcp_servers.lock():
         data = mcp_servers.load()
         values = change(data)
@@ -28258,7 +28330,8 @@ def _mcp_run_save(name: str, change: Callable[[dict], "dict | None"]) -> dict:
         mcp_servers.save(data)
         mcp_servers.render(data)
         entry = data["servers"][name]
-    _mcp_gateway_hup(None)
+    if not _mcp_gateway_hup(None):
+        _report_warnings([MCP_LIST_NOT_TAKEN], progress)
     return entry
 
 
@@ -28688,7 +28761,7 @@ def mcp_run_add(req: McpRunAddRequest, progress=None) -> dict:
                     f"a server named {req.name} is already on the list")
             data["servers"][req.name] = entry
             return {sn: spec["value"] for sn, spec in req.settings.items()}
-        entry = _mcp_run_save(req.name, change)
+        entry = _mcp_run_save(req.name, change, progress)
         progress.step("start", f"starting the MCP server {req.name}")
         _mcp_run_up(req.name, entry, recreate=False)
         print(f"the MCP server {req.name} runs {pinned}", flush=True)
@@ -28794,7 +28867,7 @@ def mcp_run_edit(req: McpRunEditRequest, progress=None) -> dict:
             data["servers"][req.name] = new
             return values
         try:
-            entry = _mcp_run_save(req.name, change)
+            entry = _mcp_run_save(req.name, change, progress)
         except mcp_servers.ServerListError:
             if reinstall:
                 _mcp_run_forget_volume(req.name, old_install + 1)
@@ -28877,7 +28950,7 @@ def mcp_run_update(req: McpServerNameRequest, progress=None) -> dict:
                 raise mcp_servers.ServerListError(
                     f"the MCP server {req.name} was changed meanwhile; try again")
             e["run"]["digest"] = new
-        entry = _mcp_run_save(req.name, change)
+        entry = _mcp_run_save(req.name, change, progress)
         progress.step("start", f"applying the image to the MCP server {req.name}")
         state = _mcp_run_apply(req.name, entry)
         return {"server": req.name, "state": state, "old": old, "new": new}
@@ -28906,7 +28979,7 @@ def _mcp_run_reinstall(name: str, entry: dict, progress) -> dict:
                 f"the MCP server {name} was changed meanwhile; try again")
         e["run"].update(install=old_install + 1, runner_id=runner_id)
     try:
-        entry = _mcp_run_save(name, change)
+        entry = _mcp_run_save(name, change, progress)
     except mcp_servers.ServerListError:
         _mcp_run_forget_volume(name, old_install + 1)
         raise
@@ -29210,28 +29283,30 @@ def _mcp_gateway_attach(project: str, deadline: float | None, *,
     return subnet
 
 
-def _mcp_note_subnets(subnets: dict) -> None:
+def _mcp_note_subnets(subnets: dict, progress=None) -> None:
     """Record each wired project's network range (file work only) and re-render
-    when one changed. A table that cannot be used is left alone."""
+    when one changed. A table that cannot be used is left alone; a gateway that
+    did not take the change is a warning."""
     try:
         with mcp_servers.lock():
             state, data, _why = mcp_servers.read_grants()
             if state != mcp_servers.OK:
                 return
-            changed = False
+            changed = []
             for project, subnet in subnets.items():
                 row = data["projects"].get(project)
                 if row is not None and row["subnet"] != subnet:
                     row["subnet"] = subnet
-                    changed = True
+                    changed.append(project)
             if changed:
                 mcp_servers.save_grants(data)
                 mcp_servers.render_grants(data)
     except mcp_servers.ServerListError as e:
         print(f"warning: {e}", file=sys.stderr)
         return
-    if changed:
-        _mcp_gateway_hup(None)
+    if changed and not _mcp_gateway_hup(None):
+        _report_warnings([MCP_SUBNETS_NOT_TAKEN.format(
+            projects=", ".join(f"project {p}" for p in changed))], progress)
 
 
 def _project_networks() -> list[str]:
@@ -29365,8 +29440,15 @@ def mcp_sync_project(project: str, container: str, *, progress=None) -> None:
     labels = _container_layout_labels(container)
     dind = labels is not None and labels[0] != Substrate.DOCKER.value
     try:
-        if _mcp_gateway_container(None)[0] != "absent":
-            _mcp_note_subnets({project: _mcp_gateway_attach(project, None, dind=dind)})
+        gateway = _mcp_gateway_container(None)[0]
+    except ValidationError as e:
+        # Its servers are staged all the same.
+        _report_warnings([f"{e}; the project was not connected to it again"], progress)
+        gateway = "absent"
+    try:
+        if gateway != "absent":
+            _mcp_note_subnets({project: _mcp_gateway_attach(project, None, dind=dind)},
+                              progress)
         descriptions = (_mcp_descriptions_tolerant()
                         if mcp_servers.WORKERS_CONSUMER in row["consumers"] else None)
         if not _mcp_stage(container, _mcp_wanted(row, descriptions), None):
@@ -29501,6 +29583,13 @@ class McpWireRequest:
                    workers=workers)
 
 
+def _mcp_consumer_text(project: str, box: str | None, workers: bool = False) -> str:
+    """One consumer as a message names it."""
+    if box is not None:
+        return f"box {box} of project {project}"
+    return f"the analysis workers of project {project}" if workers else f"project {project}"
+
+
 def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
              deadline: float | None = None) -> dict:
     """Wire one consumer. Order: refuse what cannot work → the gateway into
@@ -29514,7 +29603,9 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
     flight, a failure, out of time), the result also carries
     {"wrangler": "next start"}: it follows at its next start. What had to
     follow an agent's or a box's change and did not is in the result's
-    "warnings", one line each."""
+    "warnings", one line each, and so is a gateway that did not take the saved
+    change; when the change took a server away, that is an error instead,
+    raised once the project has been told."""
     container = container_name_for(req.project)
     r = _mcp_docker(["docker", "container", "inspect", "-f",
                      "{{.State.Running}} {{json .Config.Labels}}", container], deadline)
@@ -29570,6 +29661,7 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
                 req.project, {"subnet": subnet, "consumers": {}})
             row["subnet"] = subnet
             consumer = row["consumers"].get(key)
+            lost = sorted(set((consumer or {}).get("servers") or []) - set(req.servers))
             # Whether this change touches RS's search servers or Aldine (a box's
             # rules follow them; a consumer that did not exist had none).
             rules_before = {n for n in (consumer or {}).get("servers") or []
@@ -29593,7 +29685,11 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
             wanted = _mcp_wanted(row, _mcp_descriptions(known))
     except mcp_servers.ServerListError as e:
         raise _mcp_list_error(e) from None
-    _mcp_gateway_hup(deadline)
+    taken = _mcp_gateway_hup(deadline)
+    not_taken = MCP_WIRED_NOT_TAKEN
+    if lost:
+        not_taken = MCP_UNWIRED_NOT_TAKEN.format(
+            servers=", ".join(lost), who=_mcp_consumer_text(req.project, req.box, req.workers))
     if req.workers:
         # Nothing in the project applies it: the supervisor's spawn tool reads
         # the staged set when it next spawns a worker. A stopped project (or
@@ -29604,6 +29700,10 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
         applied = {"state": "staged" if staged else "pending"}
         if running and workers_changed and not _mcp_wrangler_follow(req.project, deadline):
             applied[MCP_WRANGLER_KEY] = MCP_WRANGLER_NEXT_START
+        if not taken:
+            if lost:
+                raise ValidationError(not_taken)
+            applied["warnings"] = [not_taken]
         return {"wiring": mcp_wiring(req.project), "consumer": key, "applied": applied}
     applied: dict = {"state": "pending"}
     if running and _mcp_stage(container, wanted, deadline):
@@ -29629,6 +29729,10 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
         warnings = _mcp_restage_helpers(req.project, container, deadline)
     elif running and rules_changed:
         warnings = _mcp_restage_box_harness(req.project, container, req.box, deadline)
+    if not taken:
+        warnings = [not_taken, *warnings]
+        if lost:
+            raise ValidationError("; ".join(warnings))
     if warnings:
         applied["warnings"] = warnings
     return {"wiring": mcp_wiring(req.project), "consumer": key, "applied": applied}
@@ -29834,38 +29938,38 @@ def mcp_grants_reset(*, blocking: bool = True, deadline: float | None = None) ->
             mcp_servers.render_grants(mcp_servers.grants_empty())
     except mcp_servers.ServerListError as e:
         raise _mcp_list_error(e) from None
-    _mcp_gateway_hup(deadline)
+    if not _mcp_gateway_hup(deadline):
+        raise ValidationError(MCP_WIRING_RESET_NOT_TAKEN)
     return mcp_wiring()
 
 
-def _mcp_drop_rows(project: str, box: str | None = None) -> str | None:
-    """Forget a destroyed project's wiring, or a removed box's. Returns a
-    warning sentence when the table could not be changed, else None."""
+def _mcp_drop_rows(project: str, box: str | None = None) -> tuple[bool, str | None]:
+    """Forget a destroyed project's wiring, or a removed box's. Returns whether
+    the table is free of it, and a warning sentence when it is not or when the
+    gateway did not take the change, else None."""
     try:
         with mcp_servers.lock():
             state, data, _why = mcp_servers.read_grants()
             if state != mcp_servers.OK:
-                return ("the MCP wiring table could not be read, so this "
-                        "wiring was not removed from it")
+                return False, ("the MCP wiring table could not be read, so this "
+                               "wiring was not removed from it")
             row = data["projects"].get(project)
             if row is None:
-                return None
+                return True, None
             if box is None:
                 del data["projects"][project]
             elif row["consumers"].pop(mcp_servers.consumer_key(box), None) is None:
-                return None
+                return True, None
             mcp_servers.save_grants(data)
             mcp_servers.render_grants(data)
     except mcp_servers.ServerListError as e:
-        return str(e)
-    try:
-        _mcp_gateway_hup(None)
-    except ValidationError:
-        pass
-    return None
+        return False, str(e)
+    if not _mcp_gateway_hup(None):
+        return True, MCP_DROPPED_NOT_TAKEN.format(who=_mcp_consumer_text(project, box))
+    return True, None
 
 
-def mcp_forget_dead_project(project: str) -> None:
+def mcp_forget_dead_project(project: str, progress=None) -> None:
     """A project is about to be CREATED under this name: wiring recorded for an
     earlier project of the same name (a destroy that could not drop it) belongs
     to nothing — that project's containers, and with them its tokens, are gone.
@@ -29879,12 +29983,14 @@ def mcp_forget_dead_project(project: str) -> None:
     length of one small file write.)"""
     if not mcp_project_has_rows(project):
         return
-    warn = _mcp_drop_rows(project)
-    if warn:
+    dropped, warn = _mcp_drop_rows(project)
+    if not dropped:
         raise ValidationError(
             f"MCP wiring from an earlier project named {project} is still "
             f"recorded and could not be removed ({warn}); repair the wiring "
             "under Services → MCP, then create this project")
+    if warn:
+        _report_warnings([warn], progress)
 
 
 def mcp_project_has_rows(project: str) -> bool:
@@ -30177,7 +30283,7 @@ def _aldine_up(progress, *, restart: bool = False) -> None:
         except aldine.AldineError as e:
             raise mcp_servers.ServerListError(str(e)) from None
     try:
-        _mcp_change(change, blocking=True, deadline=None)
+        _report_warnings(_mcp_change(change, blocking=True, deadline=None), progress)
     except ValidationError as e:
         raise aldine.AldineError(str(e)) from None
     _aldine_write_tab_record()
@@ -30572,17 +30678,18 @@ def _search_vpn_wanted() -> bool:
     return bool(_search_settings()["vpn"]) and bool(search.read_exits_file())
 
 
-def _search_vpn_entry(want: bool, *, blocking: bool, deadline: float | None) -> None:
+def _search_vpn_entry(want: bool, *, blocking: bool, deadline: float | None) -> list[str]:
     """Put RS's `search-vpn` entry on the gateway's list (`want`) or take it
     off (only RS's own: another server of that name is left as it is, and
     taking it off unwires it everywhere). Nothing changes when the list
-    already says so. SearchError on a refusal."""
+    already says so. Returns the warnings of a change that is saved (_mcp_change);
+    SearchError on a refusal."""
     name = search.MCP_VPN_SERVER_NAME
     state, data, _why = mcp_servers.read()
     if state == mcp_servers.OK:
         entry = data["servers"].get(name)
         if (want and search.is_rs_entry(name, entry)) or (not want and entry is None):
-            return
+            return []
     try:
         if want:
             def change(data: dict) -> None:
@@ -30590,10 +30697,10 @@ def _search_vpn_entry(want: bool, *, blocking: bool, deadline: float | None) -> 
                     search.apply_gateway_entry(data, name)
                 except search.SearchError as e:
                     raise mcp_servers.ServerListError(str(e)) from None
-            _mcp_change(change, blocking=blocking, deadline=deadline)
-        else:
-            mcp_server_remove(McpServerNameRequest(name=name), blocking=blocking,
-                              deadline=deadline, if_url=search.MCP_VPN_URL)
+            return _mcp_change(change, blocking=blocking, deadline=deadline)
+        mcp_server_remove(McpServerNameRequest(name=name), blocking=blocking,
+                          deadline=deadline, if_url=search.MCP_VPN_URL)
+        return []
     except ValidationError as e:
         raise search.SearchError(str(e)) from None
 
@@ -31136,11 +31243,12 @@ def search_on(*, blocking: bool = True, deadline: float | None = None) -> dict:
                 search.apply_gateway_entry(data)
             except search.SearchError as e:
                 raise mcp_servers.ServerListError(str(e)) from None
-        _mcp_change(change, blocking=blocking, deadline=deadline)
-        _search_vpn_entry(vpn, blocking=blocking, deadline=deadline)
+        warnings = _mcp_change(change, blocking=blocking, deadline=deadline)
+        # The same words when neither was taken: said once.
+        warnings = _search_vpn_entry(vpn, blocking=blocking, deadline=deadline) or warnings
     except search.SearchError as e:
         raise ValidationError(str(e)) from None
-    return {"search": "on"}
+    return _mcp_warned({"search": "on"}, warnings)
 
 
 def search_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
@@ -31469,11 +31577,11 @@ def search_settings_set(req: SearchSettingsRequest, *, blocking: bool = True,
         out = _search_deliver_if_running(deadline)
         if out["delivered"] and was_vpn != req.vpn:
             _search_tunnels(deadline, apply=True)   # the gateways up, or gone
-        if search.is_on():
-            _search_vpn_entry(want, blocking=blocking, deadline=deadline)
+        warnings = (_search_vpn_entry(want, blocking=blocking, deadline=deadline)
+                    if search.is_on() else [])
     except search.SearchError as e:
         raise ValidationError(str(e)) from None
-    return {"settings": data, **out}
+    return _mcp_warned({"settings": data, **out}, warnings)
 
 
 def search_clear(deadline: float | None = None) -> dict:
@@ -31727,11 +31835,11 @@ def search_vpn_set(req: SearchVpnRequest, *, blocking: bool = True,
                                          f"({e.strerror or 'write failed'})") from None
         _search_exits_changed(old, new, deadline)
         reply = _search_exits_reply(new, deadline, apply=True, renew=req.name)
-        if want:
-            _search_vpn_entry(True, blocking=blocking, deadline=deadline)
+        warnings = (_search_vpn_entry(True, blocking=blocking, deadline=deadline)
+                    if want else [])
     except search.SearchError as e:
         raise ValidationError(str(e)) from None
-    return reply
+    return _mcp_warned(reply, warnings)
 
 
 def search_vpn_clear(req: SearchVpnNameRequest, *, blocking: bool = True,
@@ -31760,13 +31868,14 @@ def search_vpn_clear(req: SearchVpnNameRequest, *, blocking: bool = True,
                                          f"({e.strerror or 'remove failed'})") from None
         _search_exits_changed(old, new, deadline)
         reply = _search_exits_reply(new, deadline, apply=True)
+        warnings = []
         if search.is_on():
             # Another exit stored meanwhile keeps `search-vpn` listed.
-            _search_vpn_entry(_search_vpn_wanted() and _search_switched_on(),
-                              blocking=blocking, deadline=deadline)
+            warnings = _search_vpn_entry(_search_vpn_wanted() and _search_switched_on(),
+                                         blocking=blocking, deadline=deadline)
     except search.SearchError as e:
         raise ValidationError(str(e)) from None
-    return reply
+    return _mcp_warned(reply, warnings)
 
 
 def search_vpn_order(req: SearchVpnOrderRequest, *, blocking: bool = True,
@@ -35650,11 +35759,11 @@ def box_remove(req: "BoxRemoveRequest", progress=None) -> BoxRemoveResult:  # ty
     (BOX_ENV_DIR / req.project / f"{req.name}.env").unlink(missing_ok=True)
     key = mcp_servers.consumer_key(req.name)
     rows = mcp_servers.read_grants()[1]["projects"].get(req.project) or {"consumers": {}}
-    warn = _mcp_drop_rows(req.project, req.name)
+    dropped, warn = _mcp_drop_rows(req.project, req.name)
     if warn:
         progress.step("warning", warn)
         warnings.append(warn)
-    elif key in rows["consumers"]:
+    if dropped and key in rows["consumers"]:
         # The project's staged sets still name it: a new box of this name would
         # start with the removed box's entries, which the gateway refuses.
         rows["consumers"].pop(key)

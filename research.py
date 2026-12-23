@@ -1391,8 +1391,9 @@ def cmd_mcp_add(args: argparse.Namespace) -> None:
             die(f"only a server RS runs (--image) takes {', '.join(given)}")
         req = _build(rscore.McpServerAddRequest, name=args.name, url=args.url,
                      description=args.description, headers=_mcp_cli_headers(args))
-        _call(rscore.mcp_server_add, req)
+        out = _call(rscore.mcp_server_add, req)
         print(f"added MCP server {req.name!r}")
+        rscore._report_warnings(out.get("warnings"))
         return
     if args.url is not None:
         die("--url and --image exclude each other: a server RS runs has its address "
@@ -1423,8 +1424,9 @@ def cmd_mcp_edit(args: argparse.Namespace) -> None:
         req = _build(rscore.McpServerEditRequest, name=args.name, url=args.url,
                      description=args.description, headers_set=_mcp_cli_headers(args),
                      headers_remove=args.remove_header or [])
-        _call(rscore.mcp_server_edit, req)
+        out = _call(rscore.mcp_server_edit, req)
         print(f"changed MCP server {req.name!r}")
+        rscore._report_warnings(out.get("warnings"))
         return
     if args.url is not None:
         die("a server RS runs has its address made from its name; --url does not apply")
@@ -1782,8 +1784,9 @@ def cmd_runner_off(_args: argparse.Namespace) -> None:
 
 
 def cmd_search_on(_args: argparse.Namespace) -> None:
-    _call(rscore.search_on)
+    out = _call(rscore.search_on)
     print("search is switched on (it is on the MCP gateway's list)")
+    rscore._report_warnings(out.get("warnings"))
 
 
 def cmd_search_off(_args: argparse.Namespace) -> None:
@@ -1874,6 +1877,7 @@ def cmd_search_settings(args: argparse.Namespace) -> None:
                  file_kinds=file_kinds)
     out = _call(rscore.search_settings_set, req)
     print(json.dumps(out["settings"], indent=2, sort_keys=True))
+    rscore._report_warnings(out.get("warnings"))
 
 
 def cmd_search_clear(_args: argparse.Namespace) -> None:

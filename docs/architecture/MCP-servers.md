@@ -107,7 +107,7 @@ A project's ⚙ window has a further place, its **MCP** section: the project's o
 
 The box window is a third place, when a box is added. It lists the servers the project's own agent has, or in a research project its analysis workers, with their descriptions and none ticked. Only those can be given there. RS checks the choice before it makes anything: the add is refused for a server that is not offered, a name the box type already uses for a server of its own, a box without an agent, a project made before boxes could be wired, or a gateway that was never started. Once the box has started, RS wires it as a click on the page does. If that fails, or the gateway is stopped, the box stays and the add ends with a line saying what is missing. Later changes are made on the page, where a box can be given any server on the list.
 
-The agent sees a change in its next session, in Claude Code and pi alike. A worker spawned after the change can be given the new servers; a running worker keeps what it has until it is spawned again. A research project's wrangler has its workers' servers: when they change (a click, or a server removed from the list), a running wrangler starts again with them, unless it is in the middle of a call; it then gets them at its next start, and after a click the row says so. A parked wrangler stays parked. Nothing else restarts. When the change is saved but the agent's rules on the search service and Aldine or its helper roles could not be brought in line with it, the row says that after the click too, with what to do. Switching a server off takes effect at once at the gateway.
+The agent sees a change in its next session, in Claude Code and pi alike. A worker spawned after the change can be given the new servers; a running worker keeps what it has until it is spawned again. A research project's wrangler has its workers' servers: when they change (a click, or a server removed from the list), a running wrangler starts again with them, unless it is in the middle of a call; it then gets them at its next start, and after a click the row says so. A parked wrangler stays parked. Nothing else restarts. When the change is saved but the agent's rules on the search service and Aldine or its helper roles could not be brought in line with it, the row says that after the click too, with what to do. Switching a server off takes effect at once at the gateway; when the gateway did not take the change, the row says so.
 
 | Consumer | Wirable |
 |---|---|
@@ -150,7 +150,8 @@ A row of the table shows a line of text only when something needs attention:
 | Reaches the project's workers when it next starts | A research project was stopped when its workers' servers were changed |
 | The wrangler service gets the change at its next start | Its wrangler was in the middle of a call, or could not be started again |
 | Update it first | The project was made before its boxes, or its workers, could be wired; their badges are greyed out until then |
-| Couldn't save | The last save was refused, with the reason |
+| The choice is saved, but the MCP gateway did not take it | The gateway still uses the earlier wiring; the line says what to do |
+| Couldn't save | The last save was refused, with the reason; or a server was switched off and saved, but the gateway did not take it and may go on serving it |
 
 ## What starts and stops the gateway and the servers RS runs
 
@@ -165,7 +166,7 @@ A row of the table shows a line of text only when something needs attention:
 | Start on the page, or `research mcp gateway start` | Starts it; builds the image first if missing; attaches it to every project |
 | `research start` (package servers' image) | Builds `rs-mcp-runner` (cached); a failure warns and does not stop the start |
 | Software → Rebuild all | Rebuilds the gateway image and moves a running gateway onto it, and rebuilds `rs-mcp-runner`; servers RS runs are not touched (their images are pinned; a package server moves to a changed runner at its Update) |
-| A change to the list or the wiring | A running gateway re-reads both; a stopped one stays stopped |
+| A change to the list or the wiring | A running gateway re-reads both; a stopped one stays stopped and reads them when it starts. When a running gateway does not take the change, the change stays saved: an addition or an edit succeeds with a warning, and a removal ends with an error, since the gateway may go on serving what was removed. Both say what to do so that RS tells the gateway again |
 | A project starts, or a box starts | Its agents get their wired servers again |
 
 ## Design decisions

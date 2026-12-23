@@ -3826,6 +3826,22 @@ function mcpPasteArea(view, backdrop) {
     ]);
 }
 
+// What the result of a saved change warns about, one line each, in a box over
+// the page; nothing when it carries no warnings.
+function mcpShowWarnings(title, result) {
+    const warnings = (result && Array.isArray(result.warnings)) ? result.warnings : [];
+    if (!warnings.length) return;
+    const backdrop = el("div", { class: "modal-backdrop" });
+    const close = el("button", { class: "btn" }, ["Close"]);
+    close.onclick = () => backdrop.remove();
+    backdrop.appendChild(el("div", { class: "card" }, [
+        el("h2", {}, [title]),
+        ...warnings.map((w) => el("p", { class: "config-box-warn" }, ["⚠ " + w])),
+        el("div", { class: "btn-row" }, [close]),
+    ]));
+    document.body.appendChild(backdrop);
+}
+
 // The Add / Edit dialog. `existing` is the list row being edited, or null.
 // Secret values are password inputs that start EMPTY in both modes: the page
 // never holds a saved secret, so there is nothing to refill them with.
@@ -3911,6 +3927,7 @@ function mcpServerDialog(view, existing, prefill) {
         if (prefill) mcpPasteTaken(prefill);
         backdrop.remove();
         rerenderView(view);
+        mcpShowWarnings("MCP server saved", body.result);
     };
     const card = el("div", { class: "card mcp-server-card" }, [
         el("h2", {}, [existing ? "Edit MCP server" : "Add an MCP server"]),
@@ -4654,6 +4671,7 @@ const MCP_APPLY_STATE_TEXT = {
 // it could not be, and follows at its next start. A save's answer also carries
 // `warnings`: the host's own lines on what did not follow the change.
 function mcpAppliedLines(applied, workers) {
+    const warnings = (applied && applied.warnings) || [];
     if (workers) {
         const lines = applied && applied.state === "staged" ? []
             : ["The change reaches the project’s workers when the project next starts."];
@@ -4661,10 +4679,9 @@ function mcpAppliedLines(applied, workers) {
             lines.push("The wrangler service gets the change at its next start: it was "
                        + "in the middle of a call, or could not be started again now.");
         }
-        return lines;
+        return lines.concat(warnings);
     }
     if (!applied) return ["Not applied yet."];
-    const warnings = applied.warnings || [];
     if (applied.state !== "applied") {
         return [MCP_APPLY_STATE_TEXT[applied.state] || "Not applied yet.", ...warnings];
     }
@@ -11705,6 +11722,7 @@ function searchSwitchParts(view, a) {
                 errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
                 return undefined;
             }
+            mcpShowWarnings("Search is switched on", body.result);
             return rerenderView(view);
         };
     }
@@ -11902,10 +11920,12 @@ let searchVpnPoll = null;
 let searchFlash = null;
 
 // A change's confirmation, plus the broker's note when the service did not
-// receive it (it is off or stopped).
+// receive it (it is off or stopped) and the warnings its result carries.
 function searchSavedText(first, result) {
-    return result && result.delivered === false && result.note
+    const text = result && result.delivered === false && result.note
         ? `${first} Note: ${result.note}.` : first;
+    const warnings = (result && Array.isArray(result.warnings)) ? result.warnings : [];
+    return [text, ...warnings.map((w) => `⚠ ${w}.`)].join(" ");
 }
 
 function searchFlashEl(where, flash) {
@@ -12750,7 +12770,10 @@ function searchVpnSection(view, vpn, vpnErr, flash) {
             confirmLabel: "Remove",
             path: "/broker/search/vpn-clear",
             payload: { name },
-            onOk: () => { searchFlash = { where: "vpn", text: "The exit " + name + " is removed." }; },
+            onOk: (body) => {
+                searchFlash = { where: "vpn",
+                                text: searchSavedText("The exit " + name + " is removed.", body.result) };
+            },
         });
         list.appendChild(el("div", { class: "mgmt-row mgmt-infra-row searchsvc-vpn-exit" }, [
             el("span", { class: "searchsvc-vpn-name" }, [name]),
@@ -12919,8 +12942,9 @@ function searchVpnExitForm(view, landing) {
             errEl.textContent = code === 200 ? mgmtErrText(body) : "Connection failed.";
             return;
         }
-        searchFlash = { where: "vpn", text: replaced ? "The configuration of " + name + " is replaced."
-                                                     : "The exit " + name + " is stored." };
+        searchFlash = { where: "vpn", text: searchSavedText(
+            replaced ? "The configuration of " + name + " is replaced."
+                     : "The exit " + name + " is stored.", body.result) };
         rerenderView(view);
     };
     const node = el("div", { class: "searchsvc-vpn-add" }, [
