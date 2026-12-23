@@ -5868,8 +5868,12 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # What an earlier project of this name left of its inner Docker, of an
     # Update that did not finish or of its files is never taken over.
     project_root = project_root_for(project, cfg)
+    docker_volume = docker_volume_name_for(project)
+    with _place_refusals():
+        inner_folder = places.in_folder(docker_volume)
     for what, name, there in (
-            ("volume", docker_volume_name_for(project), volume_exists),
+            ("folder" if inner_folder else "volume", inner_folder or docker_volume,
+             lambda _name: _item_exists(docker_volume)),
             ("container", previous_container_name_for(project), container_exists),
             ("folder", project_root, _has_workspace_dir)):
         if there(name):
@@ -6043,7 +6047,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     ssh_port = allocate_ssh_port(cfg, req.ssh_port, project=project)
     ssh_pass = gen_password()
 
-    # 1. Workspace dir (host bind-mount) + the inner Docker's volume.
+    # 1. Workspace dir (host bind-mount) + the inner Docker's store.
     workspace_path.mkdir(parents=True, exist_ok=True)
     os.chmod(workspace_path, 0o2770)
     _refuse_leftover_settings(project, workspace_path, unopenable_ok=False)
@@ -6054,7 +6058,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # not create them (and mnt/) root-owned inside the workspace bind.
     _make_mount_points(workspace_path, mount_basenames, progress)
     if not is_docker:
-        run_check(["docker", "volume", "create", docker_volume_name_for(project)])
+        with _place_refusals():
+            places.make(docker_volume, image=substrate_image, path=INNER_DOCKER_DIR)
 
     # 1c. Project-flavor + substrate + workflow marker on the volume (survives a
     #     supervisor recreate via the bind-mount; "type" is read by the webui off
@@ -6659,6 +6664,12 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     )
 
 
+# What a removal leaves where it is.
+_LEFT_FOLDER = ("{what} stays in {folder}, which {setting} in .env does not name any more: "
+                "RS deletes nothing there, so remove that folder yourself when you no longer "
+                "need it")
+
+
 def destroy(req: DestroyRequest, cfg: "Config" | None = None,
             progress=None) -> None:  # type: ignore[name-defined]
     """Tear a project down: container + workspace dir + DIND volume + network,
@@ -6722,6 +6733,21 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
     # Its SSH relay with it (the port is free again).
     remove_ssh_relay(project)
     progress.step("cleanup", "removing workspace, volume and network")
+    # Before the project's folder, which holds RS's note of where this is.
+    inner_warning = ""
+    try:
+        old_folder = places.left_behind(docker_volume)
+        if old_folder:
+            places.forget(docker_volume)
+            inner_warning = _LEFT_FOLDER.format(what="the project's inner Docker data",
+                                                folder=old_folder, setting="RS_INNER_DOCKER")
+        elif places.exists(docker_volume):
+            places.remove(docker_volume)
+    except places.PlaceError as e:
+        inner_warning = str(e)
+    if inner_warning:
+        print(f"warning: {inner_warning}", file=sys.stderr)
+        progress.step("warning", inner_warning)
     # The project folder goes only when it holds RS's workspace (or the
     # container still stood, the reach destroy always had): a stale network
     # or volume must never delete an unrelated folder that shares the name.
@@ -6754,8 +6780,6 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
             for path in stuck:
                 print(f"  left: {path}", file=sys.stderr)
             progress.step("warning", msg)
-    if volume_exists(docker_volume):
-        run(["docker", "volume", "rm", docker_volume], capture_output=True)
     # The project's MCP wiring goes BEFORE its network: the range returns to
     # docker's pool, and no token may stay valid for it. A table that cannot
     # be changed is a warning — the dead project's tokens exist nowhere else.
@@ -7078,6 +7102,13 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
                 reason=PROJECT_OTHER_PLACE))
             continue
         dind = record["substrate"] != Substrate.DOCKER.value
+        if dind:
+            # Its inner Docker's data where RS does not use it.
+            try:
+                _item_exists(docker_volume_name_for(c["project"]))
+            except ValidationError as e:
+                found.append(OldInstructions("start-refused", c["project"], reason=str(e)))
+                continue
         # A plain Docker container whose labels cannot be read is not known to
         # be old, so it starts.
         if (not _dind_shape_current(c["name"], c["project"]) if dind
@@ -7177,6 +7208,9 @@ def list_projects(cfg: "Config" | None = None) -> list[ProjectSummary]:  # type:
             name = line.strip()
             if name.startswith(prefix) and valid_project_name(name[len(prefix):]):
                 orphans.add(name[len(prefix):])
+    with contextlib.suppress(places.PlaceError):        # as a failed `ls`
+        orphans |= {item[len(DOCKER_VOLUME_PREFIX):]
+                    for item in places.folder_items("RS_INNER_DOCKER")}
     for name in sorted(orphans - have):
         out.append(ProjectSummary(project=name, state=ORPHANED_STATE, ssh=None))
     return out
@@ -7886,7 +7920,9 @@ PREVIOUS_CONTAINER_PREFIX = "rs-previous-"
 # the project container, by name, over the project network. It carries no
 # project label: it is never taken for a project.
 SSH_RELAY_PREFIX = "rs-ssh-"
-DOCKER_VOLUME_PREFIX = "rs-docker-"
+DOCKER_VOLUME_PREFIX = paths.INNER_DOCKER_PREFIX
+# Where a project's inner Docker keeps its store.
+INNER_DOCKER_DIR = "/var/lib/docker"
 PROJECT_NETWORK_PREFIX = "rs-net-"
 # Host-side interface name of every bridge RS creates (the MCP container
 # servers' networks, the search service's egress network; project and
@@ -9431,6 +9467,7 @@ def previous_container_name_for(project: str) -> str:
 
 
 def docker_volume_name_for(project: str) -> str:
+    """The item (places) that holds the project's inner Docker's store."""
     return f"{DOCKER_VOLUME_PREFIX}{project}"
 
 
@@ -9467,7 +9504,7 @@ def project_remnants(project: str, cfg: "Config") -> list[str]:
     """What of this project is still on the host, in teardown order: any of
     "container", "workspace", "volume", "network". Empty = nothing to
     destroy. "container" is the project's own, or the one a cut-off Update
-    kept. The probe is `docker container inspect` (a bare inspect falls through
+    kept; "volume" is its inner Docker's store, in a folder too. The probe is `docker container inspect` (a bare inspect falls through
     to an image of the same name)."""
     out: list[str] = []
     if any(run_quiet(["docker", "container", "inspect", name])
@@ -9475,8 +9512,10 @@ def project_remnants(project: str, cfg: "Config") -> list[str]:
         out.append("container")
     if _has_workspace_dir(project_root_for(project, cfg)):
         out.append("workspace")
-    if volume_exists(docker_volume_name_for(project)):
-        out.append("volume")
+    inner = docker_volume_name_for(project)
+    with _place_refusals():
+        if places.left_behind(inner) or places.exists(inner):
+            out.append("volume")
     if network_exists(project_network_for(project)):
         out.append("network")
     return out
@@ -10879,13 +10918,14 @@ def build_supervisor_docker_args(
         args += ["--privileged", "--cgroupns", "private"]
     if not is_docker:
         # What lets a stopped project start again as it is (_dind_shape_current
-        # reads both back): its inner Docker's store on a volume of its own,
+        # reads both back): its inner Docker's store on a volume (or folder) of its own,
         # which sysbox would otherwise copy into the container at every stop
         # and could not mount again, and a /run that is new at every boot (a
         # pid file of the last boot can name a live process of this one, and
         # dockerd then refuses to start).
-        args += ["-v", f"{docker_volume_name_for(project)}:/var/lib/docker",
-                 "--tmpfs", f"{RUN_TMPFS}:rw,exec,mode=755"]
+        with _place_refusals():
+            args += places.mount(docker_volume_name_for(project), INNER_DOCKER_DIR)
+        args += ["--tmpfs", f"{RUN_TMPFS}:rw,exec,mode=755"]
     # The task cap (threads + processes) — every substrate, the docker one
     # included (it had none before B175). The host setting, default 16384.
     args.append(f"--pids-limit="
@@ -16289,12 +16329,16 @@ def _workspace_source(container: str) -> str:
 def _dind_shape_current(container: str, project: str) -> bool:
     """Whether a Docker-in-Docker project's container can start again as it is:
     made with the inner fence, its inner Docker's store on the project's
-    volume, and a /run that is new at every boot (what
+    volume or in its folder, and a /run that is new at every boot (what
     build_supervisor_docker_args gives it)."""
+    item = docker_volume_name_for(project)
+    with _place_refusals():
+        folder = places.in_folder(item)
+    store = ("bind", "Source", str(folder)) if folder else ("volume", "Name", item)
     data = json.loads(run_check(["docker", "container", "inspect", container]).stdout)[0]
     return ("RS_INNER_FENCE=1" in (data["Config"].get("Env") or [])
-            and any(m.get("Type") == "volume" and m.get("Destination") == "/var/lib/docker"
-                    and m.get("Name") == docker_volume_name_for(project)
+            and any(m.get("Destination") == INNER_DOCKER_DIR
+                    and (m.get("Type"), m.get(store[1])) == (store[0], store[2])
                     for m in data.get("Mounts") or [])
             and RUN_TMPFS in (data["HostConfig"].get("Tmpfs") or {}))
 
@@ -17102,6 +17146,11 @@ def _recreate_supervisor(
     # box tool with the downloads before the relaunch below; never a refusal).
     if app_pins is None:
         app_pins = read_app_pins()
+    # A container from before its inner Docker had a store of its own gets one
+    # here; one RS cannot use where it is refuses before anything is touched.
+    with _place_refusals():
+        places.make_for_first_use(docker_volume_name_for(project), image=substrate_image,
+                                  path=INNER_DOCKER_DIR)
     # The reader of the stopped project's record ends before anything of the
     # project is touched: the record changes once the project runs. One that
     # will not end stops the update here.
@@ -26216,6 +26265,11 @@ def _mcp_docker(cmd: list[str], deadline: float | None,
         raise ValidationError(_MCP_HOST_DOWN) from None
 
 
+def _mcp_docker_by(deadline: float | None) -> places.Docker:
+    """_mcp_docker with this deadline, as `places` takes it."""
+    return lambda cmd: _mcp_docker(cmd, deadline)
+
+
 def _mcp_gateway_image_id(deadline: float | None) -> str:
     r = _mcp_docker(["docker", "image", "inspect", "-f", "{{.Id}}",
                      MCP_GATEWAY_IMAGE], deadline)
@@ -26800,6 +26854,7 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
     unwired: set[str] = set()
     # Each project whose boxes lost the server → its complete wanted sets.
     box_wanted: dict[str, dict] = {}
+    warnings: list[str] = []
     if if_url is None:
         # A server RS runs: everything RS made for it goes FIRST, each by its
         # name, while it is still on the list — a refusal half-way leaves it
@@ -26810,7 +26865,7 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
                 ldata["servers"].get(req.name) or {}):
             try:
                 mcp_servers.load_grants()
-                _mcp_run_teardown(req.name, deadline)
+                warnings = _mcp_run_teardown(req.name, deadline)
             except (mcp_servers.ServerListError, mcp_run.RunError) as e:
                 raise ValidationError(str(e)) from None
         elif lstate == mcp_servers.OK and req.name not in ldata["servers"]:
@@ -26863,8 +26918,9 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
         _mcp_restage_unwired(unwired, deadline)
         _mcp_restage_boxes(box_wanted, deadline)
         if not taken:
+            _report_warnings(warnings)
             raise ValidationError(MCP_REMOVED_NOT_TAKEN.format(name=req.name))
-    return mcp_server_list(deadline)
+    return _mcp_warned(mcp_server_list(deadline), warnings)
 
 
 def _mcp_restage_boxes(wanted: "dict[str, dict]", deadline: float | None) -> None:
@@ -27221,6 +27277,8 @@ def _mcp_run_entry(data: dict, name: str) -> dict:
 
 
 def _mcp_run_foreign(kind: str, obj: str, name: str, remedy: str = "") -> mcp_run.RunError:
+    if kind == "volume" and places.in_folder(obj):
+        kind = "folder"
     return mcp_run.RunError(_MCP_RUN_FOREIGN.format(
         kind=kind, obj=obj, name=name, remedy=remedy or _MCP_RUN_FOREIGN_REMEDY))
 
@@ -27286,10 +27344,15 @@ def _mcp_run_check_network(name: str, info: dict) -> None:
 
 def _mcp_run_volume(name: str, deadline: float | None,
                     volume: str | None = None) -> str | None:
-    """The server name the data volume's (or `volume`'s) label names; None =
-    no volume."""
-    r = _mcp_docker(["docker", "volume", "inspect", "-f", "{{json .Labels}}",
-                     volume or mcp_run.volume_name(name)], deadline)
+    """The server name the label of the data volume (or of `volume`) names, or
+    what RS wrote down when it made the folder (places); None = neither is there."""
+    item = volume or mcp_run.volume_name(name)
+    with _place_refusals(mcp_run.RunError):
+        labels = places.labels(item)
+        if labels is not None:
+            places.exists(item, _mcp_docker_by(deadline))   # refuses one that is also a volume
+            return labels.get(mcp_run.NAME_LABEL) or ""
+    r = _mcp_docker(["docker", "volume", "inspect", "-f", "{{json .Labels}}", item], deadline)
     if r.returncode != 0:
         return None
     return _mcp_run_labels(r.stdout.strip()).get(mcp_run.NAME_LABEL) or ""
@@ -27351,22 +27414,39 @@ def _mcp_run_volume_kind(obj: str, name: str) -> str | None:
     return None
 
 
-def _mcp_run_pkg_volumes(name: str, deadline: float | None) -> list[str]:
-    """The package volumes RS made for the run server `name` (by its name
-    label and the package-volume names), sorted."""
+def _mcp_run_left_behind(name: str, deadline: float | None) -> dict[str, Path]:
+    """{item: its folder} of what RS made for the run server `name` in a folder
+    RS_MCP_DATA does not name any more."""
+    with _place_refusals(mcp_run.RunError):
+        found = {v: places.left_behind(v, _mcp_docker_by(deadline))
+                 for v in places.folder_items("RS_MCP_DATA") if _mcp_run_volume_kind(v, name)}
+    return {v: p for v, p in found.items() if p}
+
+
+def _mcp_run_pkg_volumes(name: str, deadline: float | None, left: Iterable = ()) -> list[str]:
+    """The package volumes (or folders) RS made for the run server `name` (by
+    its name label and the package-volume names), sorted; without those in
+    `left` (_mcp_run_left_behind)."""
     r = _mcp_docker(["docker", "volume", "ls", "--filter",
                      f"label={mcp_run.NAME_LABEL}={name}", "--format", "{{.Name}}"],
                     deadline)
     if r.returncode != 0:
         raise mcp_run.RunError(_MCP_HOST_DOWN)
-    return sorted(v for v in (r.stdout or "").split() if mcp_run.is_pkg_volume_of(name, v))
+    found = {v for v in (r.stdout or "").split() if mcp_run.is_pkg_volume_of(name, v)}
+    with _place_refusals(mcp_run.RunError):
+        found |= {v for v in places.folder_items("RS_MCP_DATA")
+                  if mcp_run.is_pkg_volume_of(name, v) and v not in left
+                  and (places.labels(v) or {}).get(mcp_run.NAME_LABEL) == name}
+    return sorted(found)
 
 
 def _mcp_run_found(deadline: float | None) -> tuple[dict, str]:
     """({server name: [kinds found]}, the container listing's output) of
     everything RS made for any run server: one listing by label each for
-    containers, networks and volumes, and the settings files' names. A
-    listing that fails raises ValidationError (nothing can be said then)."""
+    containers, networks and volumes, the folders of RS_MCP_DATA and the
+    settings files' names. A listing that fails raises ValidationError
+    (nothing can be said then); a folder RS cannot use adds nothing (what
+    needs it says why)."""
     found: dict = {}
 
     def note(name: str, kind: str) -> None:
@@ -27391,6 +27471,13 @@ def _mcp_run_found(deadline: float | None) -> tuple[dict, str]:
             kind = kind_of(parts[0], parts[1]) if len(parts) >= 2 else None
             if kind:
                 note(parts[1], kind)
+    with contextlib.suppress(places.PlaceError):
+        for item in places.folder_items("RS_MCP_DATA"):
+            with contextlib.suppress(places.PlaceError):
+                owner = (places.labels(item) or {}).get(mcp_run.NAME_LABEL) or ""
+                kind = _mcp_run_volume_kind(item, owner)
+                if kind:
+                    note(owner, kind)
     for name in _mcp_run_env_names():
         note(name, "settings file")
     return found, ps_out
@@ -27731,10 +27818,8 @@ def _mcp_run_drop_pkg_volume(name: str, volume: str, deadline: float | None) -> 
         return
     if owner != name:
         raise _mcp_run_foreign("volume", volume, name)
-    r = _mcp_docker(["docker", "volume", "rm", volume], deadline)
-    if r.returncode != 0:
-        raise _mcp_run_failed(f"a package volume of the MCP server {name} could not "
-                              "be removed", r)
+    with _place_refusals(mcp_run.RunError):
+        places.remove(volume, _mcp_docker_by(deadline))
 
 
 def _mcp_run_install(name: str, run_: dict, install: int, runner_image: str) -> None:
@@ -27746,18 +27831,22 @@ def _mcp_run_install(name: str, run_: dict, install: int, runner_image: str) -> 
     and the container are removed and RunError is raised; the server's
     running container and its current volume are never touched."""
     volume = mcp_run.pkg_volume_name(name, install)
+    # What the server has must be usable where it is, before a new package is
+    # made where the setting says now: no setting would fit both then.
+    _mcp_run_volume(name, None)
+    _mcp_run_pkg_volumes(name, None)
     _mcp_run_net_up(name, run_)
     _mcp_run_drop_install(name, None)
     # A volume of that number left by an install that was cut short.
     _mcp_run_drop_pkg_volume(name, volume, None)
     ok = False
     try:
-        r = _mcp_docker(mcp_run.volume_create_argv(name, volume), None)
-        if r.returncode != 0:
-            raise _mcp_run_failed(f"the package volume of the MCP server {name} could "
-                                  "not be created", r)
-        r = _mcp_docker(mcp_run.install_run_argv(name, runner_image, install,
-                                                 load_config().sandbox_dns), None)
+        with _place_refusals(mcp_run.RunError):
+            places.make(volume, image=runner_image, path=mcp_run.PKG_MOUNT,
+                        labels=mcp_run.labels(name), docker=_mcp_docker_by(None))
+            argv = mcp_run.install_run_argv(name, runner_image, install,
+                                            load_config().sandbox_dns)
+        r = _mcp_docker(argv, None)
         if r.returncode != 0:
             raise _mcp_run_failed(f"the install of the MCP server {name}'s package "
                                   "could not be started", r)
@@ -27808,10 +27897,10 @@ def _mcp_run_up(name: str, entry: dict, *, recreate: bool) -> None:
     if "data" in run_:
         vowner = _mcp_run_volume(name, None)
         if vowner is None:
-            r = _mcp_docker(mcp_run.volume_create_argv(name), None)
-            if r.returncode != 0:
-                raise _mcp_run_failed(f"the data volume of the MCP server {name} "
-                                      "could not be created", r)
+            with _place_refusals(mcp_run.RunError):
+                places.make(mcp_run.volume_name(name), image=runner_image or run_["digest"],
+                            path=run_["data"], labels=mcp_run.labels(name),
+                            docker=_mcp_docker_by(None))
         elif vowner != name:
             raise _mcp_run_foreign("volume", mcp_run.volume_name(name), name)
     # A container whose network was removed while it was stopped cannot start:
@@ -27825,8 +27914,9 @@ def _mcp_run_up(name: str, entry: dict, *, recreate: bool) -> None:
                                   "not be removed", r)
         state = "absent"
     if state == "absent":
-        r = _mcp_docker(mcp_run.run_argv(name, run_, load_config().sandbox_dns,
-                                         runner_image), None)
+        with _place_refusals(mcp_run.RunError):
+            argv = mcp_run.run_argv(name, run_, load_config().sandbox_dns, runner_image)
+        r = _mcp_docker(argv, None)
         if r.returncode != 0:
             raise _mcp_run_failed(f"the MCP server {name} could not be started", r)
     elif state not in ("running", "restarting"):
@@ -28230,13 +28320,19 @@ def mcp_server_logs(req: McpServerNameRequest, deadline: float | None = None) ->
             "log": r.stdout[-MCP_RUN_LOG_MAX_BYTES:].decode("utf-8", errors="replace")}
 
 
-def _mcp_run_teardown(name: str, deadline: float | None) -> None:
+def _mcp_run_teardown(name: str, deadline: float | None) -> list[str]:
     """Remove everything RS made for a run server, each by its name: the
     container (and a package's install container), the router's rules for
     its range, the network (after the gateway and the router leave it), the
-    data volume, every package volume, the settings file.
+    data volume, every package volume, the settings file. Data in a folder
+    RS_MCP_DATA does not name any more stays there and RS forgets it, as a
+    project's inner Docker at Destroy: one warning each, returned.
     Idempotent; a thing of that name RS did not make refuses (RunError)."""
     cname, net = mcp_run.container_name(name), mcp_run.network_name(name)
+    # Read first: data RS cannot remove where it is refuses with the server whole.
+    left = _mcp_run_left_behind(name, deadline)
+    vowner = None if mcp_run.volume_name(name) in left else _mcp_run_volume(name, deadline)
+    packages = _mcp_run_pkg_volumes(name, deadline, left)
     state, owner = _mcp_run_container(name, deadline)
     if state != "absent":
         if owner != name:
@@ -28272,21 +28368,22 @@ def _mcp_run_teardown(name: str, deadline: float | None) -> None:
         if r.returncode != 0:
             raise _mcp_run_failed(f"the network of the MCP server {name} could not "
                                   "be removed", r)
-    vowner = _mcp_run_volume(name, deadline)
     if vowner is not None:
         if vowner != name:
             raise _mcp_run_foreign("volume", mcp_run.volume_name(name), name)
-        r = _mcp_docker(["docker", "volume", "rm", mcp_run.volume_name(name)], deadline)
-        if r.returncode != 0:
-            raise _mcp_run_failed(f"the data volume of the MCP server {name} could "
-                                  "not be removed", r)
-    for volume in _mcp_run_pkg_volumes(name, deadline):
+        with _place_refusals(mcp_run.RunError):
+            places.remove(mcp_run.volume_name(name), _mcp_docker_by(deadline))
+    for volume in packages:
         _mcp_run_drop_pkg_volume(name, volume, deadline)
+    for volume in left:
+        places.forget(volume)
     try:
         mcp_run.remove_env(name)
     except OSError as e:
         raise mcp_run.RunError("cannot delete the server's settings on the host "
                                f"({e.strerror or 'delete failed'})") from None
+    return [_LEFT_FOLDER.format(what=f"what the MCP server {name} kept", folder=folder,
+                                setting="RS_MCP_DATA") for folder in left.values()]
 
 
 def _mcp_run_states(deadline: float | None, listing: str | None = None) -> dict:

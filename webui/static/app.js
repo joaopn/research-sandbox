@@ -4554,6 +4554,7 @@ function mcpRunRow(view, srv, cell, paints, addAll) {
             confirmLabel: "Remove",
             path: "/broker/mcp/servers/remove",
             payload: { name: srv.name },
+            onOk: (b) => mcpShowWarnings("Removed " + srv.name, b.result),
         });
         actions.push(logs, edit, remove);
     }

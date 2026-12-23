@@ -282,15 +282,24 @@ def mcp_run_env_dir() -> Path:
     return mcp_dir() / "run"
 
 
-# Where RS made what a service's container writes, when that is a folder
-# (places.py): one small file per item.
+# Where RS made what a container writes, when that is a folder (places.py): one
+# small file per item, with the services' records, or, for a project's inner
+# Docker, beside that project's workspace.
 
-def item_records_dir() -> Path:
-    return services_dir() / "places"
+INNER_DOCKER_PREFIX = "rs-docker-"          # its item: this and the project's name
 
 
 def item_record_file(item: str) -> Path:
-    return item_records_dir() / f"{item}.json"
+    if item.startswith(INNER_DOCKER_PREFIX):
+        return projects_dir() / item[len(INNER_DOCKER_PREFIX):] / "inner-docker.json"
+    return services_dir() / "places" / f"{item}.json"
+
+
+def recorded_items() -> list[str]:
+    """The name of each item there is such a file of."""
+    return ([f.stem for f in (services_dir() / "places").glob("*.json")]
+            + [INNER_DOCKER_PREFIX + f.parent.name
+               for f in projects_dir().glob("*/inner-docker.json")])
 
 
 # --- backups/ and a restore's own files ---------------------------------------

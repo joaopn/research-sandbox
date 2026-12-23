@@ -7,7 +7,7 @@ nav_order: 6
 
 RS keeps everything it writes on the host in one **data folder**, which `RS_DATA` in `.env` names (`~/.research-sandbox` as shipped). `<data>` below stands for it. [The data folder](#the-data-folder) lists the rest of it.
 
-A project's files live under `<data>/projects/<proj>/workspace/`. RS keeps its own records of the project beside that folder, where the agents cannot reach them: `container.json` (what its container is built from: its kind, memory and CPU limits, SSH port, egress, editor and Reader switches, web app, and folders mounted by their full path), `folders.json` (its shared folders) and `exported-ports.json` (its app tabs and pass-through ports). Change those in the project's ⚙ window, not by hand. Without `container.json` a project cannot be started or updated. The bits you'll actually open, in `workspace/`:
+A project's files live under `<data>/projects/<proj>/workspace/`. RS keeps its own records of the project beside that folder, where the agents cannot reach them: `container.json` (what its container is built from: its kind, memory and CPU limits, SSH port, egress, editor and Reader switches, web app, and folders mounted by their full path), `folders.json` (its shared folders), `inner-docker.json` (only when its inner Docker is kept in a folder: where that is) and `exported-ports.json` (its app tabs and pass-through ports). Change those in the project's ⚙ window, not by hand. Without `container.json` a project cannot be started or updated. The bits you'll actually open, in `workspace/`:
 
 - **What the agent writes**: in a `researcher` or `companion` project, the pages and folders listed under [Working with a researcher](workflows.md#working-with-a-researcher). A `lab` project keeps its research in one record, `.rs/track/track.sqlite`: read it in the Research tab, never open the file ([the record and its backups](lab.md#the-record-and-its-backups)).
 - **`.rs/logs/claude/`** and **`.rs/logs/pi/`** — in every project, the agents' own session logs: each conversation you had with Claude Code or pi, as the agent wrote it.
@@ -40,7 +40,7 @@ This is the folder to back up. `RS_DATA` must be an absolute path and has no def
 
 | Folder | What is in it |
 |---|---|
-| `projects/<proj>/` | The project: `workspace/`, `container.json`, `folders.json` and `exported-ports.json`. The browser UI's container reads this folder, and the broker's `run/` in the cache, and nothing else here |
+| `projects/<proj>/` | The project: `workspace/`, `container.json`, `folders.json`, `exported-ports.json` and, when its inner Docker is kept in a folder, `inner-docker.json`. The browser UI's container reads this folder, and the broker's `run/` in the cache, and nothing else here |
 | `project-keys/` | Secrets of the projects: in `<proj>/`, its SSH password (`ssh-password`), the settings and API keys of its boxes (`box-env/`), the Gitea keys of its agent and boxes (`gitea/`), and which MCP servers they may call (`mcp.json`) |
 | `services/gitea/`, `services/aldine/`, `services/search/`, `services/mcp/` | RS's own records and keys of each shared service: the keys of Gitea's own accounts and the reviews, the accounts of the runner, the MCP servers and their settings |
 | `node/` | This machine's settings: Host → Defaults, your writing styles, your own box types and workflows, the versions you moved with Refresh (`versions.local.env`), the master password's hash and the audit log |
@@ -56,26 +56,32 @@ What the containers themselves write is not here but in Docker volumes: Gitea's 
 
 ## The services' data in a folder
 
-For Gitea, Aldine and the runner you can have the data in a folder of your choice instead of a Docker volume, for example on a larger disk. Each has a setting in `.env`; a service without one uses Docker volumes.
+For Gitea, Aldine, the runner, the MCP servers RS runs and the projects' inner Docker you can have the data in a folder of your choice instead of a Docker volume, for example on a larger disk. Each has a setting in `.env`; what has none is in Docker volumes.
 
 | Setting | What RS makes in the folder it names |
 |---|---|
 | `RS_GITEA_DATA` | `rs-gitea-data/`; after an upgrade also `rs-gitea-data-<version>/`, while the previous version's data is kept beside it |
 | `RS_ALDINE_DATA` | `rs-aldine-data/` (the papers) and `rs-aldine-secrets/` |
 | `RS_SEARCH_DATA` | `rs-search-conversations/` and `rs-search-docker/` (the runner's own Docker, with its images) |
+| `RS_MCP_DATA` | `rs-mcpsrv-<server>-data/` for an MCP server with a data folder, and `rs-mcpsrv-<server>-pkg-<n>/` for one installed from a package |
+| `RS_INNER_DOCKER` | `rs-docker-<project>/` for each project with inner Docker: its images, its containers and its boxes |
 
-**Choose before you first turn the service on.** Make the folder yourself and put its absolute path in `.env` (`${HOME}` may be used). RS makes the folders inside it; a folder that is not there is an error, so a disk that is not connected is noticed. The files belong to the users the services run as, so reading them on the host can need root. The runner's own Docker does not work on an overlay filesystem, which matters only when RS itself runs in a container.
+**Choose before you first turn the service on**, add the first MCP server or create the first project. Make the folder yourself and put its absolute path in `.env` (`${HOME}` may be used). RS makes the folders inside it; a folder that is not there is an error, so a disk that is not connected is noticed. The files belong to the users the services run as, so reading them on the host can need root. The runner's own Docker and a project's inner Docker do not work on an overlay filesystem, which matters only when RS itself runs in a container.
 
-**Changing the setting later moves nothing.** It decides where new data is made. Data still in a Docker volume goes on being used from there. Data in a folder the setting no longer names is not used: RS stops with an error that says where it is. Data found both in a volume and in the folder is an error too.
+**Changing the setting later moves nothing.** It decides where new data is made. Data still in a Docker volume goes on being used from there. Data in a folder the setting no longer names is not used: RS stops with an error that says where it is. Data found both in a volume and in the folder is an error too. A change in `.env` reaches what you do in the browser only after the broker is started again; until then the browser's actions go on using the folders the broker was started with.
+
+For an MCP server or a project the error comes when you start or update it; what is running goes on running. Removing the server or destroying the project works also then: its folder stays where it is, and a warning names it.
 
 **To move a service, back it up and restore it**, with the [host commands](cli-reference.md#backup-of-the-services):
 
 1. Take a backup.
 2. Change the setting.
-3. Restore the backup. The data is made anew where the setting says.
+3. Restore the backup. The data is made anew where the setting says; an MCP server's package is installed again.
+
+A project's inner Docker is not in that backup and cannot be moved: a project keeps it where it was made.
 
 Data that was in a Docker volume is removed by the restore, like all data a restore replaces. Data that was in a folder stays there, because RS deletes nothing in a folder the setting does not name; remove it yourself when you no longer need it.
 
 A backup does not hold the runner's own Docker. A runner that has it in a volume keeps using that volume after a restore.
 
-**What RS deletes there.** Only the folder of data you remove: the previous Gitea's data at **Discard**, the newer release's when you go back to the previous one, and a service's old data when a restore replaces it. RS never deletes the folder you named or anything else in it, and refuses when a link stands in the place of one of its folders.
+**What RS deletes there.** Only the folder of data you remove: the previous Gitea's data at **Discard**, the newer release's when you go back to the previous one, a service's old data when a restore replaces it, an MCP server's data and packages when you **Remove** it, its old package when an update or a new version replaces it, and a project's inner Docker when you **Destroy** the project. What an install or a restore that failed had made goes too. RS never deletes the folder you named or anything else in it, and refuses when a link stands in the place of one of its folders.

@@ -20,8 +20,9 @@ Stdlib only. Subcommand layout:
 State is stored in ``.env`` beside this script, plus Docker labels on the
 supervisor container (``sandbox.project=<name>``). Per-project host
 directory ``<RS_DATA>/projects/<name>/workspace/`` is bind-mounted into the
-supervisor's ``/workspace``; named volume ``rs-docker-<name>`` holds the
-inner Docker daemon state of a Docker-in-Docker project.
+supervisor's ``/workspace``; named volume ``rs-docker-<name>`` (or a folder of that name
+where ``RS_INNER_DOCKER`` says) holds the inner Docker daemon state of a
+Docker-in-Docker project.
 """
 
 from __future__ import annotations
@@ -1125,7 +1126,7 @@ def cmd_project_destroy(args: argparse.Namespace) -> None:
     reqs = [_build(rscore.DestroyRequest, name=nm) for nm in names]
     remnants = {}
     for req in reqs:
-        remnants[req.name] = rscore.project_remnants(req.name, cfg)
+        remnants[req.name] = _call(rscore.project_remnants, req.name, cfg)
         if not remnants[req.name]:
             die(f"project {req.name!r} does not exist")
 
@@ -1144,7 +1145,7 @@ def cmd_project_destroy(args: argparse.Namespace) -> None:
             print(f"    - workspace directory on host: {root}")
             print("        (includes .claude/ creds snapshot, plans, all outputs)")
         if "volume" in left:
-            print(f"    - DIND volume ({docker_volume_name_for(req.name)})")
+            print(f"    - inner Docker data ({docker_volume_name_for(req.name)})")
         if "network" in left:
             print(f"    - per-project network ({project_network_for(req.name)})")
     print()
@@ -1155,7 +1156,7 @@ def cmd_project_destroy(args: argparse.Namespace) -> None:
     # Fail-fast: if a destroy dies mid-batch, earlier ones are already gone and the
     # rest stay standing for a re-run.
     for req in reqs:
-        rscore.destroy(req, cfg)
+        _call(rscore.destroy, req, cfg)
         print(f"destroyed {req.name}.")
 
 
@@ -1497,7 +1498,8 @@ def cmd_mcp_logs(args: argparse.Namespace) -> None:
 
 def cmd_mcp_remove(args: argparse.Namespace) -> None:
     req = _build(rscore.McpServerNameRequest, name=args.name)
-    _call(rscore.mcp_server_remove, req)
+    out = _call(rscore.mcp_server_remove, req)
+    rscore._report_warnings(out.get("warnings"))
     print(f"removed MCP server {req.name!r}")
 
 
@@ -3458,7 +3460,8 @@ def build_parser() -> argparse.ArgumentParser:
                             + (" (default: /mcp)" if add else ""))
         p.add_argument("--data", default=None, metavar="PATH",
                        help="(a server RS runs) a folder inside the server kept "
-                            "across restarts (a docker volume RS makes)")
+                            "across restarts (in a docker volume, or in a folder "
+                            "where RS_MCP_DATA says)")
         p.add_argument("--setting", action="append", metavar="NAME=VALUE",
                        help="(a server RS runs) an environment setting that is NOT "
                             "secret (repeatable)")

@@ -101,7 +101,11 @@ Update gives the project a new container from RS's current images, with the agen
 | Update | A new container with RS's current software and instructions, running or stopped before; workspace (the session logs in it), logins, folders, limits, inner Docker and, unless unticked, installs outside `/workspace` kept; running work interrupted | The same, with its app's downloaded version; refused, with nothing changed, while the app is not downloaded or RS's image for it is too old. Switching the editor on or off also gives it a new container, in the same way |
 | Destroy | Container, workspace, inner Docker data, network and router rules deleted | The same |
 
-Destroy asks for the project name and the master password, and cannot be undone. Files in the workspace that the operator's user cannot delete (folders without write permission, files owned by root) are first given back to that user by a short-lived container that sees only the project's folder and has no network. Creating a project is refused while an earlier project of the same name has left its inner Docker's data or its folder behind; destroying that project removes both.
+Destroy asks for the project name and the master password, and cannot be undone. Files in the workspace that the operator's user cannot delete (folders without write permission, files owned by root) are first given back to that user by a short-lived container that sees only the project's folder and has no network.
+
+A project's inner Docker keeps its data in a Docker volume, or in a folder of its own where `RS_INNER_DOCKER` in `.env` says; choose it before you create the project ([The services' data in a folder](../user-guide/on-disk.md#the-services-data-in-a-folder)). Destroy deletes that folder. If the setting names another place by then, the folder stays where it is and a warning names it.
+
+Creating a project is refused while an earlier project of the same name has left its inner Docker's data or its folder behind; destroying that project removes both.
 
 A project whose folder is missing on the host, for example because its disk is not mounted, is neither started nor updated: Docker would make an empty folder in its place. The error names the folder; once it is back, Start works again. A project without a `container.json` was made by an RS from before that file. It is neither started, updated nor changed in the ⚙ window, and the error says what is missing: RS does not work the record out from the old container.
 

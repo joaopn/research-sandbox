@@ -568,6 +568,8 @@ def _left_behind(services: tuple) -> dict[str, Path]:
         names += _FIXED_VOLUMES["aldine"].values()
     if "search" in services:            # its inner Docker is filled again at its start
         names += [search.CONVERSATIONS_VOLUME, search.DOCKER_VOLUME]
+    if "mcp" in services:               # their packages are installed again at the start
+        names += places.folder_items("RS_MCP_DATA")
     found = {v: places.left_behind(v) for v in names}
     return {v: p for v, p in found.items() if p}
 
@@ -582,6 +584,8 @@ def _volumes(service: str, left: Iterable = ()) -> dict[str, str]:
     if service == "mcp":
         out = {}
         for name in _run_servers():
+            if mcp_run.volume_name(name) in left:
+                continue
             owner = rscore._mcp_run_volume(name, None)
             if owner not in (None, name):
                 raise rscore._mcp_run_foreign("volume", mcp_run.volume_name(name), name)
@@ -1622,7 +1626,8 @@ def _refuse_contents(staged: _Staged, services: tuple, here: dict, left: Iterabl
                if _folder_service(f) == "mcp"):
             raise ValidationError(_DAMAGED)
         for name in servers:
-            if rscore._mcp_run_volume(name, None) not in (None, name):
+            if mcp_run.volume_name(name) not in left \
+                    and rscore._mcp_run_volume(name, None) not in (None, name):
                 raise rscore._mcp_run_foreign("volume", mcp_run.volume_name(name), name)
     for s in services:
         if s != "mcp" and here[s] and not any(_folder_service(f) == s for f in contents):
@@ -1865,12 +1870,12 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
                           {n: p for s in services for n, p in staged.of(s).items()})
         else:
             progress.step("replace", "removing the services' old data")
-            for s in services:
-                _remove_old(s, here[s], staged)
-            for volume, folder in left.items():
+            for volume, folder in left.items():     # first: a server's removal refuses it
                 places.forget(volume)
                 progress.step("replace", f"the old {volume} stays as it is in {folder.parent}, "
                                          "which its setting does not name any more")
+            for s in services:
+                _remove_old(s, here[s], staged)
         progress.step("unpack", "unpacking the backup")
         for f in folders:
             made.append(_fresh_volume(f))

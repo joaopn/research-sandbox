@@ -45,11 +45,14 @@ _KINDS = {
 # What removes an item's folder: it needs nothing but a shell.
 REMOVE_IMAGE = "alpine:3.20"
 
-# The first use of an item in a folder: what the image has at the data path,
-# owners and modes included, as Docker fills a new volume; else an empty folder
-# of root's. $1 the item, $2 the path.
-_MAKE_SCRIPT = ('set -e; mkdir "/place/$1"; '
-                'if [ -d "$2" ]; then cp -a "$2/." "/place/$1/"; fi')
+# What makes one: RS's base image, which RS always has (rscore.MINIMAL_BASE_IMAGE).
+MAKE_IMAGE = "rs-minimal-base:latest"
+
+# The first use of an item in a folder: the archive on stdin is what the item's
+# image has at the data path, owners and modes included, the folder's own too.
+_MAKE_SCRIPT = 'mkdir "/place/$1" && tar -xpf - --numeric-owner -C "/place/$1"'
+# What Docker says when the image has nothing at the path.
+_NO_SUCH_PATH = "Could not find the file"
 # The one recursive delete, of the item's own folder. `rm` follows no link
 # inside it.
 _REMOVE_SCRIPT = 'cd /place && [ -d "$1" ] && [ ! -L "$1" ] && rm -rf -- "$1"'
@@ -124,8 +127,11 @@ def in_folder(item: str) -> "Path | None":
         raise PlaceError(
             f"{item} is in the folder {record['folder']}, which {setting} in .env does not "
             f"name any more, so RS does not use it and makes no new one. Set {setting} to "
-            "that folder again. To move the data instead: back up the services with the old "
-            "setting, change it, and restore over them; RS leaves the old folder as it is")
+            "that folder again. " + (
+                "A project's inner Docker is not moved to another folder: destroying the "
+                "project leaves this one as it is" if setting == "RS_INNER_DOCKER" else
+                "To move the data instead: back up the services with the old setting, change "
+                "it, and restore over them; RS leaves the old folder as it is"))
     return folder / item if folder and _is_there(folder / item) else None
 
 
@@ -181,12 +187,10 @@ def folder_items(*settings: str) -> dict[str, Path]:
         except OSError as e:
             raise PlaceError(f"the folder {folder}, which {setting} in .env names, cannot be "
                              f"read ({e.strerror or 'read failed'})") from None
-    if paths.item_records_dir().is_dir():
-        for file in paths.item_records_dir().glob("*.json"):
-            item = file.name[:-len(".json")]
-            record = _record(item) if _setting(item) in settings else None
-            if record and os.path.lexists(record["folder"] / item):
-                found.setdefault(item, record["folder"] / item)
+    for item in paths.recorded_items():
+        record = _record(item) if _setting(item) in settings else None
+        if record and os.path.lexists(record["folder"] / item):
+            found.setdefault(item, record["folder"] / item)
     return found
 
 
@@ -221,10 +225,40 @@ def make(item: str, *, image: str, path: str, labels: Sequence[str] = (),
             raise PlaceError(f"{item} exists already, so no new one was made")
         # First, so that a folder RS was cut off making is still known as RS's.
         _write_record(item, folder, labels)
-        r = docker(["docker", "run", "--rm", "--network", "none", "--user", "0:0",
-                    *_bind(folder, "/place"), "--entrypoint", "sh", image,
-                    "-c", _MAKE_SCRIPT, "sh", item, path])
+        r = _fill(item, folder, image, path, docker)
+        if r.returncode != 0 and not _is_there(folder / item):
+            forget(item)
     _refuse_failed(r, f"{item} could not be made")
+
+
+def _fill(item: str, folder: Path, image: str, path: str,
+          docker: Docker) -> subprocess.CompletedProcess:
+    """Make the item's folder with what the image has at `path`, as Docker fills
+    a new volume; else empty, root's. Nothing of the image runs (it may have no
+    shell): Docker copies out of a container that is never started."""
+    source = f"{item}_image"            # no other container of RS's has such a name
+    docker(["docker", "rm", "-f", "-v", source])        # one a cut-off make left
+    r = docker(["docker", "create", "--name", source, "--network", "none", image, "sh"])
+    if r.returncode != 0:
+        return r
+    try:
+        copy = subprocess.Popen(["docker", "cp", f"{source}:{path}/.", "-"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r = subprocess.run(["docker", "run", "--rm", "-i", "--pull", "never", "--network",
+                            "none", "--user", "0:0", "--cap-drop", "MKNOD",
+                            *_bind(folder, "/place"), "--entrypoint", "sh", MAKE_IMAGE,
+                            "-c", _MAKE_SCRIPT, "sh", item],
+                           stdin=copy.stdout, capture_output=True, text=True)
+        copy.stdout.close()             # a helper that ended early ends the copy too
+        said = copy.stderr.read()
+        failed = copy.wait() != 0
+    finally:
+        docker(["docker", "rm", "-f", "-v", source])
+    if failed and _NO_SUCH_PATH in said and _is_there(folder / item):
+        return subprocess.CompletedProcess(r.args, 0, "", "")       # an empty folder
+    if failed and r.returncode == 0:
+        return subprocess.CompletedProcess(copy.args, 1, "", said)
+    return r
 
 
 def make_for_first_use(item: str, *, image: str, path: str) -> None:

@@ -2,14 +2,15 @@
 or PyPI package: names, shapes, the settings file and the docker argv (pure
 helpers).
 
-Stdlib only, and it imports nothing from RS (mcp_servers and rscore import
+Stdlib only; of RS it imports paths and places (mcp_servers and rscore import
 it). A server RS runs is an entry of the gateway's server list
 (cli/mcp_servers.py) carrying a ``run`` object instead of a typed address:
 
   - its container ``rs-mcpsrv-<name>`` runs the image pinned by content digest
     at Add (or Update), with every capability dropped, no privilege
-    escalation, no published port and no host folder — only the optional named
-    volume ``rs-mcpsrv-<name>-data`` at the operator's data folder;
+    escalation, no published port and no host folder but its own data's — the
+    optional item ``rs-mcpsrv-<name>-data`` (a volume or a folder: places) at
+    the operator's data folder;
   - it sits on a network of its own, ``rs-mcpsrv-<name>``, created
     ``--internal`` (no route out until RS injects one through the router), and
     shared only with the MCP gateway and RS's egress router;
@@ -49,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 import paths
+import places
 
 # --- names -------------------------------------------------------------------
 
@@ -605,7 +607,7 @@ def env_matches(run: dict[str, Any], values: dict[str, str]) -> bool:
                for sn, spec in settings.items())
 
 
-# --- docker argv (pure) ------------------------------------------------------------
+# --- docker argv ------------------------------------------------------------
 
 def labels(name: str) -> list[str]:
     return ["--label", f"{RUN_LABEL}=1", "--label", f"{NAME_LABEL}={name}"]
@@ -618,11 +620,6 @@ def network_create_argv(name: str, base: list[str]) -> list[str]:
     host reboot — reaches nothing."""
     assert base[:3] == ["docker", "network", "create"] and base[-1] == network_name(name)
     return base[:3] + ["--internal"] + labels(name) + base[3:]
-
-
-def volume_create_argv(name: str, volume: str | None = None) -> list[str]:
-    """The data volume, or (`volume`) one of the server's package volumes."""
-    return ["docker", "volume", "create"] + labels(name) + [volume or volume_name(name)]
 
 
 def _hardening(dns: list[str]) -> list[str]:
@@ -645,8 +642,8 @@ def install_run_argv(name: str, runner_image: str, install: int, dns: list[str])
     server's configuration. It idles until the install is run in it."""
     return (["docker", "run", "-d", "--name", install_container_name(name),
              "--network", network_name(name)] + _hardening(dns) + labels(name)
-            + ["-v", f"{pkg_volume_name(name, install)}:{PKG_MOUNT}",
-               runner_image] + INSTALL_IDLE)
+            + places.mount(pkg_volume_name(name, install), PKG_MOUNT)
+            + [runner_image] + INSTALL_IDLE)
 
 
 def install_exec_argv(name: str, run: dict[str, Any]) -> list[str]:
@@ -668,15 +665,15 @@ def run_argv(name: str, run: dict[str, Any], dns: list[str],
     argv += labels(name)
     argv += ["--env-file", str(env_path(name))]
     if "data" in run:
-        argv += ["-v", f"{volume_name(name)}:{run['data']}"]
+        argv += places.mount(volume_name(name), run["data"])
     if is_package(run):
         # RS's runner by the image Id checked to hold the content the
         # package was installed with (`runner_image`), the installed package
         # read-only (a start installs and fetches nothing), and the bridge in
         # front of the package's command.
         assert _RUNNER_ID_RE.fullmatch(runner_image)
-        argv += ["-v", f"{pkg_volume_name(name, run['install'])}:{PKG_MOUNT}:ro",
-                 runner_image, "python3", SERVE_PROGRAM,
+        argv += places.mount(pkg_volume_name(name, run["install"]), PKG_MOUNT, read_only=True)
+        argv += [runner_image, "python3", SERVE_PROGRAM,
                  "--port", str(BRIDGE_PORT), "--path", BRIDGE_PATH,
                  "--idle-s", str(BRIDGE_SESSION_IDLE_S), "--", command_path(run)]
         return argv + list(run["args"])
