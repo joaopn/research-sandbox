@@ -702,7 +702,7 @@ that a detail was left out.
   never through the runtime's question-popup tool. The maintainer reads this tab
   intermittently; a popup times out unanswered and the work stalls.
 - **Never write the runtime's memory files** (Claude Code's `~/.claude/projects/<…>/memory/`, any `MEMORY.md`).
-  That directory survives a re-run, on a dev box and on a supervisor alike, but
+  That directory survives a re-run, on a dev box and in a dev project alike, but
   nobody reads it. Durable notes go into the project memory under `/workspace` (see "Project
   memory"), never into the repo.
 
@@ -711,7 +711,7 @@ that a detail was left out.
 
 Your Gitea API token is in `$GITEA_TOKEN`, the base URL is `$GITEA_URL/api/v1`,
 and your repo path is `$GITEA_USER/$REPO_NAME`. On a dev box these are container
-env (always set). On a dev project's supervisor they are not set: read the wiring from
+env (always set). In a dev project's own container they are not set: read the wiring from
 `/workspace/.orchestrator/dev-gitea.json` (`agent_user` is your user, its
 `token_file` names your token under `~/.dev-tokens/`; the base URL is
 `http://rs-gitea:3000/api/v1`). Git push/pull authenticate via the credential

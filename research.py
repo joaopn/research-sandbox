@@ -125,7 +125,7 @@ def cmd_images_outdated(args: argparse.Namespace) -> None:
         print("\nbump a pin in versions.env, then propagate:")
         print("  new projects:      `research start --rebuild`")
         print("  running projects:  `research project update --rebuild <name>` "
-              "(recreates the supervisor + re-stages inner images)")
+              "(recreates the project's container + re-stages inner images)")
 
 
 def cmd_start(args: argparse.Namespace) -> None:
@@ -1130,7 +1130,7 @@ def cmd_project_destroy(args: argparse.Namespace) -> None:
         left = remnants[req.name]
         print(f"  {req.name}:")
         if "container" in left:
-            print(f"    - supervisor container ({container_name_for(req.name)})")
+            print(f"    - project container ({container_name_for(req.name)})")
         else:
             print("    (its container is already gone)")
         # Same condition destroy deletes the project folder under.
@@ -2956,7 +2956,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "/workspace/mnt/raw and .../parsed). "
                         "Missing paths are mkdir -p'd. Basename collisions "
                         "across all the folders named are a hard error.")
-    c.add_argument("--profile", default="python", help="supervisor image profile")
+    c.add_argument("--profile", default="python", help="project container image profile")
     c.add_argument("--dind", choices=["auto", "sysbox", "privileged"],
                    help="DIND mode (default: auto — sysbox if available, else privileged)")
     c.add_argument("--memory", help="memory limit (e.g. 8g)")
@@ -3007,7 +3007,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "read-only fetch tool + operator token + dev-lane "
                         "wiring so agent commits can be fetched from the "
                         "shared gitea into a local clone (any workflow except "
-                        "dev; on dind this wires the supervisor — boxes have "
+                        "dev; on dind this wires the project's container — boxes have "
                         "their own per-box toggle). Requires the dev lane "
                         "(gitea) enabled.")
     c.add_argument("--history", action="store_true",
@@ -3024,13 +3024,13 @@ def build_parser() -> argparse.ArgumentParser:
                           "`research agent pull` first). Repeatable, or a comma "
                           f"list. Known: {', '.join(rscore.KNOWN_AGENTS)}. Unset "
                           "=> the workflow's agent preset. Docker boxes deploy "
-                          "the full set; a sandbox-dind or dev supervisor "
+                          "the full set; a sandbox-dind or dev project's container "
                           "deploys exactly the chosen set (its boxes can still "
                           "be given claude).")
     cag.add_argument("--no-agents", dest="no_agents", action="store_true",
                      help="create with NO agent wired (an explicit empty set — "
                           "overrides the workflow's agent preset; on sandbox-dind "
-                          "the supervisor boots without claude while boxes keep "
+                          "the project's container boots without claude while boxes keep "
                           "their own agent toggle). Refused on the dev workflow.")
     c.add_argument("--pi-model", dest="pi_model", default="", metavar="PROVIDER/MODEL",
                    help="pi's starting model, e.g. openrouter/anthropic/claude-opus-latest "
@@ -3195,7 +3195,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.set_defaults(func=cmd_project_status)
 
     for op in ("stop", "start"):
-        sp = proj_sub.add_parser(op, help=f"{op} the supervisor")
+        sp = proj_sub.add_parser(op, help=f"{op} the project's container")
         g = sp.add_mutually_exclusive_group(required=True)
         g.add_argument("name", nargs="?")
         g.add_argument("--all", action="store_true")
@@ -3858,7 +3858,7 @@ def build_parser() -> argparse.ArgumentParser:
     rd = sub.add_parser("reader",
                         help="host-cached mobile artifact reader (the Reader tab) — "
                              "nbconvert + markdown dist deployed into reader-enabled "
-                             "supervisors at boot via cp, not baked")
+                             "project containers at boot via cp, not baked")
     rd_sub = rd.add_subparsers(dest="subcommand", required=True)
     rdp = rd_sub.add_parser("pull",
                             help="build + cache the versions.env-pinned reader dist")

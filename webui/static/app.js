@@ -1075,7 +1075,7 @@ function renderSetup() {
     const card = el("div", { class: "card" }, [
         el("h2", {}, ["Set master password"]),
         el("p", {}, [
-            "One password for everything: it encrypts your saved supervisor credentials and signs you in to Host and Services. There is no recovery — if you forget it, you'll need to re-add each project.",
+            "One password for everything: it encrypts your saved project credentials and signs you in to Host and Services. There is no recovery — if you forget it, you'll need to re-add each project.",
         ]),
         el("p", { class: "hint" }, [
             "For Host and Services, set the same password on the host with ",
@@ -14963,7 +14963,7 @@ const OP_CHECKLISTS = {
     create: [
         { key: "validate", label: "checking prerequisites" },
         { key: "network", label: "creating project network" },
-        { key: "create-container", label: "creating supervisor container" },
+        { key: "create-container", label: "creating project container" },
         { key: "stage-images", label: "staging inner images" },
         { key: "wire", label: "connecting shared services" },
     ],
@@ -14988,7 +14988,7 @@ const OP_CHECKLISTS = {
     ],
     update: [
         { key: "validate", label: "validating update" },
-        { key: "recreate", label: "recreating supervisor" },
+        { key: "recreate", label: "recreating project container" },
     ],
     // Update's progress lines are its REPORT (each box refreshed or not, the
     // editor extension): they all share one step key, so the tail renders each
@@ -23005,7 +23005,7 @@ function makeProjectConfigBox(project) {
     tabsBox.appendChild(section);
     if (enabled) {
         tabsBox.appendChild(el("div", { class: "config-hint" }, [
-            "Hidden tabs stay enabled on the supervisor — this only controls what shows here.",
+            "Hidden tabs stay enabled in the project's container — this only controls what shows here.",
         ]));
     }
     // The other panes share the Agents pane's read of the project's agents (one
@@ -25923,7 +25923,7 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
     let boxSel = null;
     if (boxNames.length) {
         boxSel = el("select", { class: "config-port-box" });
-        boxSel.appendChild(el("option", { value: "" }, ["supervisor"]));
+        boxSel.appendChild(el("option", { value: "" }, ["project container"]));
         for (const b of boxNames) boxSel.appendChild(el("option", { value: b }, [b]));
     }
 
@@ -26083,7 +26083,7 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
     }
     section.appendChild(el("div", { class: "config-hint" }, [
         boxSel
-            ? "Web-page tabs relay one HTTP port (serve on 127.0.0.1 in the supervisor or the selected box) and appear as soon as the port is registered; pass-through claims add a launcher tab that opens the app in a new browser tab."
+            ? "Web-page tabs relay one HTTP port (serve on 127.0.0.1 in the project's container or the selected box) and appear as soon as the port is registered; pass-through claims add a launcher tab that opens the app in a new browser tab."
             : "Web-page tabs relay one HTTP port (serve on 127.0.0.1 inside the container) and appear as soon as the port is registered; pass-through claims add a launcher tab that opens the app in a new browser tab.",
     ]));
     box.appendChild(section);

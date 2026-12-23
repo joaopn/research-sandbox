@@ -1578,7 +1578,7 @@ class CreateRequest:
         if fetch and manifest.get("dev"):
             raise ValidationError(
                 "a dev project does not take the rs-fetch option (its "
-                "supervisor is the working agent's own container; fetch from "
+                "container is the working agent's own; fetch from "
                 "a separate project or box instead)")
         if fetch and not gitea.bootstrap_present():
             raise ValidationError(
@@ -4386,7 +4386,7 @@ def _coerce_export_port(value: Any) -> int:
         raise ValidationError(f"port must be between {_PORT_MIN} and {_PORT_MAX}")
     if port in _EXPORT_RESERVED_PORTS:
         raise ValidationError(
-            f"port {port} is reserved (the supervisor's ssh / editor / reader ports)")
+            f"port {port} is reserved (the project container's ssh / editor / reader ports)")
     if _EXPORT_BOX_EDITOR_PORT_LO <= port <= _EXPORT_BOX_EDITOR_PORT_HI:
         raise ValidationError(
             f"port {port} is reserved for box editors "
@@ -7601,7 +7601,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
             found += _project_files_check(project, workspace_path, progress=progress)
         found += _box_tool_home_skills(project, container, ["--boxes"], progress)
         if agents_added:
-            print(f"added {', '.join(agents_added)} to {project!r}: the supervisor tab can "
+            print(f"added {', '.join(agents_added)} to {project!r}: the project's terminal can "
                   f"run it now; {len(refreshed)} running box(es) got it too; a stopped box "
                   f"gets it at the next add or update while it runs, or when re-created.")
         else:
@@ -7690,7 +7690,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         flags_override = _compute_service_flags(
             enable_services, disable_services, base=base)
 
-    progress.step("recreate", "recreating supervisor")
+    progress.step("recreate", "recreating project container")
     found += _recreate_supervisor(
         project, cfg,
         post_create_hook=hook,
@@ -33957,7 +33957,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
                  "sh", f"{req.name}.env"], input=env_text, capture_output=True)
         if r.returncode != 0:
             host_file.unlink(missing_ok=True)
-            die(f"failed to stage the box env file into the supervisor: "
+            die(f"failed to stage the box env file into the project's container: "
                 f"{(r.stderr or r.stdout).strip()}")
     # Gitea history provisioning — LAST before the create, so no refusal can
     # follow it. A failure here drops the history record and token, leaves the
@@ -37007,7 +37007,7 @@ def dev_attach(req: "DevAttachRequest", _progress=None) -> DevAttachResult:  # t
     _require_rs_commands(container)
     if not container_running(container):
         die(f"project {req.project!r} is not running; start it first (an "
-            f"agent attach stages the gitea token into the live supervisor)")
+            f"agent attach stages the gitea token into the project's running container)")
     # ONE REPO PER DEV CONTAINER (hard invariant): a project's own agent works
     # exactly one repo. Same-repo re-attach (the gitea-IP heal below) is fine; a
     # DIFFERENT repo is the retired multi-repo flow and is refused here — the

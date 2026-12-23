@@ -29,8 +29,8 @@ project attach <name>              docker exec + byobu attach (sign in to Claude
 project ssh <name>                 Print SSH connection info (host port + password)
 project list                       Show all projects
 project status <name>              Detailed state + the containers inside the project
-project stop  <name|--all>         Stop the supervisor without destroying
-project start <name|--all>         Start a stopped supervisor as it was left; brings nothing new from RS
+project stop  <name|--all>         Stop the project's container without destroying
+project start <name|--all>         Start a stopped project's container as it was left; brings nothing new from RS
 project update <name> [--rebuild] [--fresh] [--enable IDS] [--disable IDS]
                [--egress open|locked|allowlist]
                [--[no-]block-own-web] [--[no-]block-handmade-subagents]
@@ -52,8 +52,8 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --memory / --cpus <limit>  Docker resource limits (e.g. 16g / 4)
 --dind {auto,sysbox,privileged}   Container runtime (default: auto)
 --ssh-port <port>          Explicit SSH host port
---agent / --agents <a[,b]> agent dist(s) to deploy at boot (docker boxes: the full set; a sandbox-dind or dev supervisor: exactly the set, with claude still offered to its boxes)
---repo URL --ref SHA       clone repo@ref into /workspace/<name> at create (docker boxes and sandbox-dind supervisors)
+--agent / --agents <a[,b]> agent dist(s) to deploy at boot (docker boxes: the full set; a sandbox-dind or dev project's container: exactly the set, with claude still offered to its boxes)
+--repo URL --ref SHA       clone repo@ref into /workspace/<name> at create (docker boxes and sandbox-dind projects)
 --setup-script <snippet>   Shell snippet run once after checkout (RS_GITHUB_PAT for a private clone)
 --git-user-name / --git-user-email   git commit identity configured in the box at create
 --harness-mode <mode>      Working mode a dev project's agent starts in (none, direct, doer-checker, checker-doer, planner-doer-checker)

@@ -2376,7 +2376,7 @@ def _stage_box_fetch(cname: str) -> list[dict]:
         if not tok:
             warnings.append({"kind": "fetch", "part": "operator-token",
                              "reason": "not-staged"})
-        print(f"warning: rs-fetch box {cname!r}: the supervisor-side fetch "
+        print(f"warning: rs-fetch box {cname!r}: the project container's fetch "
               f"halves are not staged (tool "
               f"{'present' if os.path.isfile(RS_FETCH_BIN) else 'missing'}, "
               f"operator token {'present' if tok else 'missing'}); Update "
@@ -5195,7 +5195,7 @@ def build_parser() -> argparse.ArgumentParser:
         # rscore's box-add gate looks for (BOX_APP_PINS_HELP_TOKEN). Keep it in
         # this text, hyphen-free: help wrapping may break a line at a hyphen
         # and split the token.
-        description="Sandbox-project box lifecycle (runs inside the supervisor); "
+        description="Sandbox-project box lifecycle (runs inside the project's container); "
                     "fills app versions and mounts app downloads (app_dists).")
     sub = p.add_subparsers(dest="cmd", required=True)
 
