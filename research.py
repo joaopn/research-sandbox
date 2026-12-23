@@ -1230,6 +1230,8 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
     )
     res = _call(rscore.update, req)
+    if res.unchanged:
+        return
     print(f"\nproject {req.name!r} updated.")
     if res.egress:
         print(f"  egress: {res.egress}")

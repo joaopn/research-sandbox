@@ -3475,6 +3475,8 @@ class UpdateResult:
     # Agents this update ADDED to the project (STAGE_PI_AGENT); empty when
     # the request carried no agent change or the set was already complete.
     agents_added: list[str] = field(default_factory=list)
+    # The request named only settings the project already has: nothing was done.
+    unchanged: bool = False
     # Running boxes a live agent change (an Add, or an Update) refreshed in
     # place, and the ones it could not — box NAMES only (a nested exec's output
     # carries inner paths and never leaves the host).
@@ -4374,6 +4376,20 @@ def _folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
     except ValidationError as e:
         return _FolderPlan(record, None, mounted, fixed, keep, str(e))
     return _FolderPlan(record, sources, mounted, fixed, keep, "")
+
+
+def _folders_in_place(workspace_path: Path, extra_mounts: Sequence[str],
+                      folders: Sequence[str]) -> bool:
+    """Whether the project's container mounts exactly `folders` and no other
+    set is saved for its next Update."""
+    plan = _folder_plan(workspace_path, extra_mounts, folders)
+    if plan.sources is None or plan.pending:
+        return False
+    try:
+        saved = _read_folders_record(workspace_path)
+    except ValueError:
+        return False
+    return saved is None or set(saved) == set(folders)
 
 
 def _apply_folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
@@ -7412,13 +7428,16 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # The project's folders: an Update with nothing else in it, whose new
     # container mounts them.
     folders = None
+    folders_same = True
     if req.folders is not None:
         asked, req = req.folders, _dc_replace(req, folders=None)
         if req != UpdateRequest(name=req.name):
             raise ValidationError("change the project's folders on their own, not together "
                                   "with other settings")
-        folders = _checked_project_folders(_read_supervisor_metadata(container),
-                                           asked)
+        md = _read_supervisor_metadata(container)
+        folders = _checked_project_folders(md, asked)
+        folders_same = _folders_in_place(workspace_path_for(project, cfg),
+                                         md["extra_mounts"], folders)
     # The docker substrate has no worker/extension cone and no inner Docker to
     # re-stage: its Update has its own path (_update_docker_substrate).
     docker = _container_substrate(container) == Substrate.DOCKER.value
@@ -7477,6 +7496,20 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     claude_in_settings = claude_asked and _label_is_set("container", container)
     plan = _agent_settings_plan(req, container, workspace_path, docker=docker,
                                 claude_in_settings=claude_in_settings)
+    # Settings the project already has, and nothing else asked: nothing to do. A
+    # request that names none is an Update. The same agents on a running project
+    # are deployed into it again below (the live update of its agents).
+    if ((folders is not None or req != UpdateRequest(name=req.name))
+            and folders_same and not plan.any()
+            and not (req.rebuild or req.enable or req.disable or req.model_changes()
+                     or pi_analyst_asked or pi_referee_asked or pi_editor_asked
+                     or pi_roles_asked)
+            and (req.agents is None
+                 or not (docker or container_running(container)
+                         or _validate_agents_update(req, container, workspace_path)))):
+        progress.step("unchanged", "the project already has these values")
+        print(f"{project!r} already has these values; nothing was changed.")
+        return UpdateResult(project=project, rebuilt=False, unchanged=True)
     if docker:
         return _update_docker_substrate(req, cfg, project, container, progress, plan=plan,
                                         folders=folders)
@@ -16575,6 +16608,74 @@ def _read_supervisor_metadata(container: str) -> dict:
     }
 
 
+# What a piece of the home is named in the workspace while it is being copied:
+# the entrypoints restore the final names only, so never a copy that was cut off.
+HOME_COPY_PARTIAL = ".partial"
+HOME_COPY_FAILED = (
+    "the agents' sign-ins and settings could not be copied out of the project "
+    "({path}: {reason}), so no new container was made. The project is as it was, "
+    "stopped, with everything still in it. Update it again once the cause is "
+    "fixed (a full disk, for example).")
+
+
+def _remove_home_copy(path: Path) -> None:
+    """Remove what a copy out of the home left at `path` (one of the fixed
+    names in the workspace): each file by its name in its own folder, then the
+    emptied folders, never through a link."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        os.unlink(path)
+        return
+    for _folder, dirs, files, fd in os.fwalk(path, topdown=False):
+        for name in files:
+            os.unlink(name, dir_fd=fd)
+        for name in dirs:           # a link to a folder is listed here too
+            if stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                os.unlink(name, dir_fd=fd)
+            else:
+                os.rmdir(name, dir_fd=fd)
+    os.rmdir(path)
+
+
+def _copy_home_out(container: str, workspace_path: Path,
+                   pieces: "Sequence[tuple[str, str]]") -> None:
+    """Copy pieces of the STOPPED container's home into the workspace, each
+    (path under the home, name in the workspace); a path ending in `/.` is a
+    folder, copied by its contents. The container's files are the authority: a
+    copy an earlier Update left is removed first, under the temporary name, so
+    a start never sees half of it. Each piece gets its final name once it is
+    whole. A piece the container does not have is skipped; anything else that
+    goes wrong ends the Update here, with the container as it was."""
+    for rel, name in pieces:
+        src = f"{_AGENT_HOME}/{rel}"
+        final = workspace_path / name
+        partial = workspace_path / (name + HOME_COPY_PARTIAL)
+        try:
+            _remove_home_copy(partial)
+            if os.path.lexists(final):
+                os.rename(final, partial)
+                _remove_home_copy(partial)
+            r = run(["docker", "cp", f"{container}:{src}", str(partial)],
+                    capture_output=True)
+            if r.returncode == 0:
+                os.rename(partial, final)
+                continue
+            # The same words as for a chats folder that is not there.
+            if IMPORT_CHATS_ABSENT_DOCKER.format(path=src, container=container) in r.stderr:
+                continue
+            reason = r.stderr.strip() or "the copy was cut off"
+        except OSError as e:
+            reason = f"{e.strerror} at {e.filename}"
+        # Its SSH port closes with it, as at a stop.
+        stop_ssh_relay(container.removeprefix(CONTAINER_PREFIX))
+        die(HOME_COPY_FAILED.format(
+            path="~/" + rel.removesuffix("/."),
+            reason=reason.replace(str(workspace_path), "/workspace")))
+
+
 def _stash_creds_for_rebuild(container: str, workspace_path: Path) -> None:
     """Bring agent auth state into the workspace bind-mount so it survives
     container destruction. Three pieces:
@@ -16594,28 +16695,12 @@ def _stash_creds_for_rebuild(container: str, workspace_path: Path) -> None:
 
     The container is stopped (both re-creations stop it first), and `docker cp`
     copies: the container keeps its own, for a re-creation that fails, and
-    creds never touch /tmp.
-
-    Idempotent: skips any stash points that already exist from a prior
-    failed update. The entrypoint will move them back at next start."""
-    host_stash = workspace_path / ".creds-stash"
-    host_home_stash = workspace_path / ".creds-stash-home.json"
-    host_pi_stash = workspace_path / ".creds-stash-pi"
-    if not host_stash.exists():
-        run(["docker", "cp",
-             f"{container}:/home/research/.claude",
-             str(host_stash)],
-            capture_output=True)
-    if not host_home_stash.exists():
-        run(["docker", "cp",
-             f"{container}:/home/research/.claude.json",
-             str(host_home_stash)],
-            capture_output=True)
-    if not host_pi_stash.exists():
-        run(["docker", "cp",
-             f"{container}:/home/research/.local/share/pi-agent/agent",
-             str(host_pi_stash)],
-            capture_output=True)
+    creds never touch /tmp. Copied whole or not at all (_copy_home_out); the
+    entrypoint moves them back at next start."""
+    _copy_home_out(container, workspace_path, (
+        (".claude/.", ".creds-stash"),
+        (".claude.json", ".creds-stash-home.json"),
+        (".local/share/pi-agent/agent/.", ".creds-stash-pi")))
 
 
 def _stash_git_auth_for_rebuild(container: str, workspace_path: Path) -> None:
@@ -16646,21 +16731,11 @@ def _stash_git_auth_for_rebuild(container: str, workspace_path: Path) -> None:
     operator's own ~/.gitconfig tweaks survive a recreate too); the store
     file itself follows the re-derivation, never the stash.
 
-    Same copy out of the stopped container and idempotent skip as
-    _stash_creds_for_rebuild; the entrypoints move both pieces back (and
-    re-assert modes) at next start."""
-    host_ssh_stash = workspace_path / ".ssh-stash"
-    host_gitconfig_stash = workspace_path / ".gitconfig-stash"
-    if not host_ssh_stash.exists():
-        run(["docker", "cp",
-             f"{container}:/home/research/.ssh",
-             str(host_ssh_stash)],
-            capture_output=True)
-    if not host_gitconfig_stash.exists():
-        run(["docker", "cp",
-             f"{container}:/home/research/.gitconfig",
-             str(host_gitconfig_stash)],
-            capture_output=True)
+    Same copy out of the stopped container as _stash_creds_for_rebuild; the
+    entrypoints move both pieces back (and re-assert modes) at next start."""
+    _copy_home_out(container, workspace_path, (
+        (".ssh/.", ".ssh-stash"),
+        (".gitconfig", ".gitconfig-stash")))
 
 
 def _end_record_reader(project: str) -> None:
@@ -17482,8 +17557,19 @@ def _recreate_supervisor(
     # are stopped, not relaunched, and the operation fails at its end.
     not_current = _bring_box_images_at_start(project, container, network,
                                              workspace_path, boxes, found)
+    states = _inner_container_states(container)
     for name in sorted(boxes):
         if _box_image_of(boxes[name]) in not_current:
+            continue
+        # Stopped on purpose (the box tool's record): it stays stopped, and
+        # its container goes, so that its next start makes a new one.
+        cname = extension.container_name(name)
+        if boxes[name].get("stopped") is True and states.get(cname) != "running":
+            print(f"box {_shown_box(name)} was stopped and stays stopped; its next "
+                  "start runs it on the current image")
+            if not run_quiet(["docker", "exec", container, "docker", "rm", "-f", cname]):
+                _report_warnings([f"the old container of box {_shown_box(name)} could not "
+                                  "be removed, so its next start runs that one"], progress)
             continue
         r = run(["docker", "exec", container, "rs-sandbox", "restart", name],
                 capture_output=True)
@@ -17497,7 +17583,6 @@ def _recreate_supervisor(
                 # (--restart unless-stopped), so it would keep running its old
                 # setup: stopped here, as a box whose image could not be
                 # brought up to date is (error, don't work around).
-                cname = extension.container_name(name)
                 stopped = (not run_quiet(["docker", "exec", container, "docker",
                                           "container", "inspect", cname])
                            or run_quiet(["docker", "exec", container, "docker",
@@ -34939,8 +35024,10 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     boot, boot_state, boot_finished = _wait_for_box_boot(
         container, info["container"], info["name"])
     if boot == "failed":
-        stopped = run(["docker", "exec", container, "rs-sandbox", "stop",
-                       info["name"]], capture_output=True).returncode == 0
+        # By docker, not by the box tool, whose stop records that the operator
+        # wants the box stopped: the project's next Update tries it again.
+        stopped = run_quiet(["docker", "exec", container, "docker", "stop",
+                             info["container"]])
         secrets = [v for f in (catalog.get(req.preset, {}).get("fields") or [])
                    if isinstance(f, dict) and f.get("secret") is True
                    for v in [req.field_values.get(f.get("name"))] if v]

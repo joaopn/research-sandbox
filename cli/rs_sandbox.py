@@ -3679,11 +3679,13 @@ def _rerun_box(name: str, entry: dict) -> list[dict]:
         _fill_pinned_setup(name, entry.get("preset_setup") or "")
     is_dev = bool(entry.get("dev"))
     if entry.get("model_pending") or entry.get("status_bar_pending") \
-            or entry.get(BOX_ACCOUNT_LINKS_PENDING):
+            or entry.get(BOX_ACCOUNT_LINKS_PENDING) or entry.get("stopped"):
         # This run lays the entry's pair, status bar and account-links choice
-        # into the fresh home: nothing is owed.
+        # into the fresh home: nothing is owed. And the box runs: it is no
+        # longer one stopped on purpose.
         entries = load()
         if isinstance(entries.get(name), dict):
+            entries[name].pop("stopped", None)
             entries[name].pop("model_pending", None)
             entries[name].pop("status_bar_pending", None)
             entries[name].pop(BOX_ACCOUNT_LINKS_PENDING, None)
@@ -4156,11 +4158,18 @@ def cmd_unexpose(args: argparse.Namespace) -> None:
 
 
 def cmd_stop(args: argparse.Namespace) -> None:
+    """Stop a box and record it as stopped on purpose (`stopped` on its entry),
+    so that an Update of the project does not run it again; the next start or
+    re-run clears the record."""
     _require_dind_project()
     _box_entry(load(), args.name)  # validate it's our box
     r = _docker("stop", box_container(args.name))
     if r.returncode != 0:
         die(f"failed to stop box {args.name!r}: {(r.stderr or r.stdout).strip()}")
+    entries = load()
+    if isinstance(entries.get(args.name), dict):
+        entries[args.name]["stopped"] = True
+        save(entries)
     print(f"box {args.name!r}: stopped (workspace preserved; "
           f"`rs-sandbox start {args.name}` to resume)")
 
@@ -4286,6 +4295,11 @@ def cmd_start(args: argparse.Namespace) -> None:
         if r.returncode != 0:
             die(f"failed to start box {args.name!r}: "
                 f"{(r.stderr or r.stdout).strip()}")
+        if entry.get("stopped"):
+            entries = load()
+            if isinstance(entries.get(args.name), dict):
+                entries[args.name].pop("stopped", None)
+                save(entries)
         # RS's instructions: this branch never reaches _run_box, so it writes
         # them itself (the home was kept; an unreadable catalog leaves the
         # file as it is).

@@ -108,7 +108,7 @@ Each box adds a terminal tab (`<box> (CLI)`). It can also add an editor tab, a `
 | Folders, working mode, test policy, writing style or ports changed in ⚙ | The box restarts fresh |
 | Project stop | The boxes stop with it |
 | Project start | Every box that was running runs again as it was: the same container, with its login and its installs. A stopped box stays stopped |
-| Project Update | Every box runs again from its saved settings (a fresh restart), on the box image Rebuild all last built |
+| Project Update | Every box runs again from its saved settings (a fresh restart), on the box image Rebuild all last built. A box stopped with `rs-sandbox stop` stays stopped; its next start is a fresh restart on that image |
 | Remove | Asks for the master password; deletes the container and the box's folder unless "preserve artifacts" is ticked; files RS cannot delete (such as ones made as root inside the box) stay behind, and the remove warns where they are |
 | Project destroy | All boxes go; dev forks and history repos are archived |
 
@@ -124,7 +124,7 @@ Removing a box keeps its mailbox, so a sharing box added later under the same na
 
 **Box types are data over two images.** A type is a JSON preset whose instructions, MCP servers and setup are written into the box when it is added; the only image choice is base or browser. New types need no image build, and operators can register their own. Other software has to come from a setup script, which runs again at every fresh restart.
 
-**A box is rebuilt from its saved settings; only its workspace persists.** At a project's Update, and when a setting that needs it changes, RS runs a box again from its saved settings in a new container. A box therefore gets the settings it was given, whatever happened inside it. The cost is a fresh login and a repeated setup each time. A project's stop and start keeps its boxes as they are.
+**A box is rebuilt from its saved settings; only its workspace persists.** At a project's Update, and when a setting that needs it changes, RS runs a box again from its saved settings in a new container; a box that was stopped on purpose gets its new container at its next start. A box therefore gets the settings it was given, whatever happened inside it. The cost is a fresh login and a repeated setup each time. A project's stop and start keeps its boxes as they are.
 
 **A project's boxes run the current box image from its Update.** RS compares the image a project holds with the one Rebuild all last built, by the image itself rather than a version number, and brings the new one in at the project's Update. Start never switches image. If the image cannot be brought in, the boxes that use it are stopped rather than run on the old image, and the Update ends with an error naming the cause. The cost is a slower Update after each box image change.
 
