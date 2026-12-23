@@ -21,14 +21,14 @@
   <text class="edge-label" x="240" y="306">egress</text>
 
   <a href="#what-it-is">
-    <g class="node"><title>You — drive the management shell + rs-sandbox to create and tear down boxes yourself.</title>
+    <g class="node"><title>You — drive the project's shell + rs-sandbox to create and tear down boxes yourself.</title>
       <rect x="160" y="22" width="160" height="44" rx="8"/>
       <text x="240" y="44">Operator</text></g>
   </a>
   <a href="#components">
-    <g class="node"><title>rs-sandbox-dind: agent-less DIND host. Runs the inner Docker daemon + rs-inner bridge; you drive it via its shell + rs-sandbox.</title>
+    <g class="node"><title>rs-sandbox-dind: the project's container, with the agents you picked. Runs the inner Docker daemon + rs-inner bridge; you drive it via its shell + rs-sandbox.</title>
       <rect x="140" y="110" width="200" height="52" rx="8"/>
-      <text x="240" y="136">Management host (dind)</text></g>
+      <text x="240" y="136">Project container (dind)</text></g>
   </a>
   <a href="#components">
     <g class="node"><title>rs-box-&lt;name&gt; boxes you create/destroy via rs-sandbox; isolated from each other and the host; boot un-authed.</title>
