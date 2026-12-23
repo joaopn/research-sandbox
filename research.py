@@ -190,16 +190,21 @@ def cmd_start(args: argparse.Namespace) -> None:
     # The network reviews ran on before they ran in the search service.
     if rscore.remove_old_reviewer_network():
         print("removed the network security reviews no longer use")
-    # Every bridge's rules re-applied with the configured resolvers (the
-    # router keeps each bridge's mode in its own records): a SANDBOX_DNS
-    # change, or an upgrade whose records predate the resolver-pinned rules,
-    # takes effect here. Projects keep their previous resolvers until their
+    # Every bridge's rules re-applied with the configured resolvers, from the
+    # router's own records (the shared services' bridges have no other): a
+    # SANDBOX_DNS change, or an upgrade whose records predate the
+    # resolver-pinned rules, takes effect here. Projects keep their previous resolvers until their
     # Update, so say so when something moved.
     changed = rscore.reapply_firewall_rules(rscore.load_config().sandbox_dns)
     if changed:
         print(f"re-applied the router's rules: {len(changed)} bridge(s) now allow DNS "
               f"to {','.join(rscore.load_config().sandbox_dns)} only; a project keeps "
               f"the resolvers its container was made with until its Update")
+    # Each project's egress from its own record: the rules the router kept are a
+    # copy, which can be gone.
+    for project, reason in rscore.apply_recorded_egress():
+        print(f"warning: {project}: its egress could not be applied: {reason}",
+              file=sys.stderr)
     # The Allowlist pushed again to every allowlist project, its pinned hosts
     # looked up again: the router's replay kept the last list it was given.
     # One that fails is named; the others still get theirs.
@@ -2117,16 +2122,20 @@ def cmd_webui(args: argparse.Namespace) -> None:
             container = container_name_for(target)
             if not container_exists(container):
                 die(f"project {target!r} does not exist")
-            ssh_pass = _supervisor_ssh_pass(container)
-            if not ssh_pass:
-                die(f"could not read SSH password from {container}")
+            try:
+                ssh_pass = rscore.read_ssh_password(target)
+            except rscore.ValidationError as e:
+                die(str(e))
             print(_webui_import_string(target, ssh_pass))
             return
         rows: list[tuple[str, str]] = []
         for c in get_supervisor_containers():
-            sp = _supervisor_ssh_pass(c["name"])
-            if sp:
-                rows.append((c["project"], _webui_import_string(c["project"], sp)))
+            try:
+                sp = rscore.read_ssh_password(c["project"])
+            except rscore.ValidationError as e:
+                print(f"warning: {e}", file=sys.stderr)
+                continue
+            rows.append((c["project"], _webui_import_string(c["project"], sp)))
         if not rows:
             print("no projects with SSH info available.")
             return

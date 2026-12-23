@@ -4130,109 +4130,160 @@ def _prepare_mounts(folders: Sequence[str]) -> tuple[dict[str, Path], list[str]]
     return basenames, extra_mounts
 
 
-# A project's folders, recorded by the Update that carries them (⚙ Sharing) once
-# its new container passed, or by project_folders_set for the next time the
-# container is re-created (an Update, a docker editor toggle). Beside the
-# workspace, never inside it: the project's agent can write its workspace, and
-# a record it could edit would let it add folders to itself. The record holds
-# paths relative to RS's datasets folder and is re-checked by the same gate when
-# it is applied. No record = the old container's folders are kept, as before.
+# A project's container is built from its record, paths.container_record_file:
+# create writes it, every change of one of its fields writes it, and Start and
+# Update read it, never the container that is there. It is beside the workspace
+# because it decides what the project may take of the machine and reach outside
+# it, and the project's agent can write everything in the workspace. The fields:
+#   type, substrate, dind_mode    what kind of container
+#   memory, cpus                  its limits, as docker takes them ("" = none)
+#   ssh_port                      the host port the project owns until destroy
+#   egress                        an Egress value
+#   services                      {service id: on}
+#   web                           a plain Docker project's web app, or null:
+#                                 {workflow, start, port, setup, pins}
+#   mounts                        folders mounted by absolute path at create
+#   mounted_folders               the folders.json folders the container has
+CONTAINER_RECORD_VERSION = 1
+CONTAINER_RECORD_FIELDS = (
+    "type", "substrate", "dind_mode", "memory", "cpus", "ssh_port", "egress",
+    "services", "web", "mounts", "mounted_folders")
+CONTAINER_RECORD_MISSING = (
+    "project {project!r} was made by an earlier version of RS: it has no container.json "
+    "beside its workspace, the file this version builds a project's container from, so "
+    "it cannot be started, updated or changed")
+CONTAINER_RECORD_UNREADABLE = (
+    "container.json of project {project!r}, the file beside its workspace that RS builds "
+    "its container from, cannot be used: {why}")
+SSH_PASSWORD_MISSING = (
+    "project {project!r} was made by an earlier version of RS: it has no ssh-password "
+    "file among its keys, so RS can neither connect to it nor update it")
+
+
+def read_container_record(project: str) -> dict:
+    """The project's container record. ValidationError, naming the project,
+    when it has none or one this version cannot use."""
+    try:
+        record = json.loads(paths.container_record_file(project).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValidationError(CONTAINER_RECORD_MISSING.format(project=project)) from None
+    except OSError as e:
+        why = e.strerror or "it could not be read"
+    except ValueError:
+        why = "it is not valid JSON"
+    else:
+        if not isinstance(record, dict) or record.get("version") != CONTAINER_RECORD_VERSION:
+            why = f"it is not a version {CONTAINER_RECORD_VERSION} record"
+        else:
+            missing = [f for f in CONTAINER_RECORD_FIELDS if f not in record]
+            if not missing:
+                return record
+            why = f"it lacks {', '.join(missing)}"
+    raise ValidationError(CONTAINER_RECORD_UNREADABLE.format(project=project, why=why))
+
+
+def _write_whole(path: Path, text: str, mode: int = 0o644) -> None:
+    """Write a file whole: a fresh name beside it, renamed over the old one."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "w",
+                       encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _write_container_record(project: str, fields: dict) -> None:
+    _write_whole(paths.container_record_file(project), json.dumps(
+        {"version": CONTAINER_RECORD_VERSION, **{f: fields[f] for f in CONTAINER_RECORD_FIELDS}},
+        indent=2) + "\n")
+
+
+def _change_container_record(project: str, **changes: Any) -> None:
+    """Change fields of the record, read again here: an Update runs for minutes
+    and another field may have been changed since it began."""
+    try:
+        _write_container_record(project, {**read_container_record(project), **changes})
+    except OSError as e:
+        raise ValidationError(f"the change could not be saved for project {project!r} "
+                              f"({e.strerror or 'write failed'})") from None
+
+
+def _write_ssh_password(project: str, password: str) -> None:
+    f = paths.ssh_password_file(project)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(paths.project_keys_dir(), 0o700)
+    os.chmod(f.parent, 0o700)
+    _write_whole(f, password + "\n", 0o600)
+
+
+def read_ssh_password(project: str) -> str:
+    try:
+        return paths.ssh_password_file(project).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        raise ValidationError(SSH_PASSWORD_MISSING.format(project=project)) from None
+    except (OSError, ValueError):
+        raise ValidationError(f"the SSH password of project {project!r} could not be "
+                              f"read") from None
+
+
+# A project's folders in RS's datasets folder: written at create, by the Update
+# that carries a new set (⚙ Sharing) once its new container passed, or by
+# project_folders_set for the next Update. Beside the workspace like the
+# container record, and for the same reason. The record holds paths relative to
+# RS's datasets folder and is re-checked by the same gate when it is applied.
 FOLDERS_RECORD_NAME = "folders.json"
-_MNT_DST_PREFIX = "/workspace/mnt/"
 
 
 def _folders_record_path(workspace_path: Path) -> Path:
     return workspace_path.parent / FOLDERS_RECORD_NAME
 
 
-def _read_folders_record(workspace_path: Path) -> "tuple[str, ...] | None":
-    """The saved folder set, or None when nothing was saved. Raises ValueError
-    on a record that cannot be read or is not the shape this module writes."""
-    f = _folders_record_path(workspace_path)
+def _read_folders_record(workspace_path: Path) -> "tuple[str, ...]":
+    """The saved folder set. Raises ValidationError on a record that is not
+    there, cannot be read or is not the shape this module writes."""
     try:
-        raw = f.read_text()
-    except FileNotFoundError:
-        return None
-    except (OSError, UnicodeDecodeError) as e:
-        raise ValueError("the saved folders could not be read") from e
-    try:
-        data = json.loads(raw)
-    except ValueError as e:
-        raise ValueError("the saved folders could not be read") from e
+        data = json.loads(_folders_record_path(workspace_path).read_text())
+    except (OSError, ValueError):
+        data = None
     folders = data.get("folders") if isinstance(data, dict) else None
     if not isinstance(folders, list) or not all(isinstance(x, str) for x in folders):
-        raise ValueError("the saved folders could not be read")
+        raise ValidationError("the saved folders could not be read")
     return tuple(folders)
 
 
 def _write_folders_record(workspace_path: Path, folders: Sequence[str]) -> None:
     """Write the record whole (a fresh name renamed over the old one)."""
-    f = _folders_record_path(workspace_path)
-    tmp = f.with_name(f.name + ".tmp")
-    tmp.write_text(json.dumps({"folders": list(folders)}, indent=2) + "\n")
-    os.replace(tmp, f)
+    _write_whole(_folders_record_path(workspace_path),
+                 json.dumps({"folders": list(folders)}, indent=2) + "\n")
 
 
-def _bind_spec(spec: str) -> "tuple[str, str, bool]":
-    """(source, destination, read-only) of a docker ``-v src:dst[:ro]`` spec.
-    A destination never holds ':'; a source may."""
-    ro = spec.endswith(":ro")
-    body = spec[:-3] if ro else spec
-    src, _, dst = body.rpartition(":")
-    return src, dst, ro
+def _split_mounts(sources: "Iterable[Path]") -> "tuple[list[str], list[str]]":
+    """A create's folders as they are recorded: (those in RS's datasets folder,
+    relative to it, for folders.json; every other one by its absolute path, for
+    the container record). One in the datasets folder under a name the browser
+    could not give stays with the others."""
+    data_real = paths.datasets_root().resolve()
+    folders: "list[str]" = []
+    mounts: "list[str]" = []
+    for p in sources:
+        if data_real in p.parents and all(
+                _valid_box_folder(c) for c in p.relative_to(data_real).parts):
+            folders.append(str(p.relative_to(data_real)))
+        else:
+            mounts.append(str(p))
+    return folders, mounts
 
 
-def _split_folder_binds(extra_mounts: Sequence[str], data_real: Path) -> "tuple[list[str], dict[str, str], list[str]]":
-    """Split a container's recovered binds (``_read_supervisor_metadata``'s
-    flat ``-v`` list) into (binds kept as they are, the datasets-folder folders
-    {/workspace/mnt name: source}, the other /workspace/mnt names). A
-    datasets-folder folder lands at exactly /workspace/mnt/<one name> from a
-    source strictly inside RS's datasets folder; every other bind — agent and
-    editor caches, folders from outside the datasets folder — is kept untouched."""
-    keep: list[str] = []
-    data: dict[str, str] = {}
-    fixed: list[str] = []
-    i = 0
-    while i < len(extra_mounts):
-        a = extra_mounts[i]
-        if a != "-v" or i + 1 >= len(extra_mounts):
-            keep.append(a)
-            i += 1
-            continue
-        spec = extra_mounts[i + 1]
-        i += 2
-        src, dst, _ro = _bind_spec(spec)
-        name = dst[len(_MNT_DST_PREFIX):] if dst.startswith(_MNT_DST_PREFIX) else ""
-        if name and "/" not in name.rstrip("/"):
-            name = name.rstrip("/")
-            if data_real in Path(src).parents:
-                data[name] = src
-            else:
-                fixed.append(name)
-                keep += ["-v", spec]
-            continue
-        keep += ["-v", spec]
-    return keep, data, fixed
-
-
-@dataclass
-class _FolderPlan:
-    record: "tuple[str, ...] | None"   # what was saved (None: nothing)
-    sources: "tuple[str, ...] | None"  # the saved set, checked (None: no record / refused)
-    mounted: dict                      # {name: source} mounted from the datasets folder now
-    fixed: list                        # other /workspace/mnt names
-    keep: list                         # binds kept as they are
-    problem: str                       # why the saved set cannot apply, or ""
-
-    @property
-    def pending(self) -> bool:
-        return (self.sources is not None
-                and set(self.sources) != set(self.mounted.values()))
-
-
-def _check_fixed_names(sources: Sequence[str], fixed: Sequence[str]) -> None:
-    """Refuse a data-folder folder whose last name is already a folder set
-    when the project was created (both would mount at one place)."""
+def _folder_sources(record: dict, folders: Sequence[str]) -> "tuple[str, ...]":
+    """The host folders of a set of project folders. The paths pass the same
+    gate as create, plus a check against the folders mounted by absolute path
+    (a shared last name would mount both at one place)."""
+    sources = resolve_data_mount_paths(folders)
+    fixed = {Path(m).name for m in record["mounts"]}
     for s in sources:
         name = Path(s).name
         if name in fixed:
@@ -4240,79 +4291,21 @@ def _check_fixed_names(sources: Sequence[str], fixed: Sequence[str]) -> None:
                 f"{name!r} would mount at /workspace/mnt/{name}/, which a folder "
                 f"set when the project was created already uses; pick a "
                 f"folder with another last name")
+    return sources
 
 
-def _folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
-                 folders: "Sequence[str] | None" = None) -> _FolderPlan:
-    """What the next re-creation does with the project's folders: `folders`
-    (an Update that carries them), else the recorded ones. No record ⇒
-    nothing is read beyond the record's absence (no settings, no datasets folder),
-    so a project never saved in ⚙ behaves exactly as before. A record is
-    re-checked by the browser gate and the fixed-name check; a refusal is
-    returned as ``problem`` (the saved set is then not applied)."""
+def _folder_binds(record: dict, folders: Sequence[str]) -> "tuple[list[str], list[str]]":
+    """(the binds of a new container with these project folders, the
+    /workspace/mnt names it no longer has). Runs BEFORE the project is touched:
+    a folder that cannot be mounted refuses the Update."""
+    sources = _folder_sources(record, folders)
     try:
-        record = (tuple(folders) if folders is not None
-                  else _read_folders_record(workspace_path))
-    except ValueError as e:
-        return _FolderPlan(None, None, {}, [], list(extra_mounts), str(e))
-    if record is None:
-        return _FolderPlan(None, None, {}, [], list(extra_mounts), "")
-    try:
-        data_real = paths.datasets_root().resolve()
-    except (OSError, RuntimeError, ValueError):
-        return _FolderPlan(record, None, {}, [], list(extra_mounts),
-                           "RS's datasets folder could not be resolved")
-    keep, mounted, fixed = _split_folder_binds(extra_mounts, data_real)
-    try:
-        sources = resolve_data_mount_paths(record)
-        _check_fixed_names(sources, fixed)
-    except ValidationError as e:
-        return _FolderPlan(record, None, mounted, fixed, keep, str(e))
-    return _FolderPlan(record, sources, mounted, fixed, keep, "")
-
-
-def _folders_in_place(workspace_path: Path, extra_mounts: Sequence[str],
-                      folders: Sequence[str]) -> bool:
-    """Whether the project's container mounts exactly `folders` and no other
-    set is saved for its next Update."""
-    plan = _folder_plan(workspace_path, extra_mounts, folders)
-    if plan.sources is None or plan.pending:
-        return False
-    try:
-        saved = _read_folders_record(workspace_path)
-    except ValueError:
-        return False
-    return saved is None or set(saved) == set(folders)
-
-
-def _apply_folder_plan(workspace_path: Path, extra_mounts: Sequence[str],
-                       progress=None, folders: "Sequence[str] | None" = None
-                       ) -> "tuple[list[str], list[str]]":
-    """(the binds the re-created container gets, the /workspace/mnt names it no
-    longer has). Runs BEFORE the old container is touched: any refusal or
-    error leaves the old binds, with a warning line, and nothing else; with
-    `folders` (the Update that carries them) it refuses that Update."""
-    plan = _folder_plan(workspace_path, extra_mounts, folders)
-    if plan.problem and folders is not None:
-        raise ValidationError(plan.problem)
-    if plan.problem:
-        _report_warnings([f"the project keeps its current folders; the saved "
-                          f"ones were not applied: {plan.problem}"], progress)
-        return list(extra_mounts), []
-    if plan.sources is None or not plan.pending:
-        return list(extra_mounts), []
-    try:
-        names, new_binds = _prepare_mounts(plan.sources)
+        names, binds = _prepare_mounts([*record["mounts"], *sources])
     except (SystemExit, OSError, RuntimeError, ValueError):
-        if folders is not None:
-            raise ValidationError("a folder could not be prepared; the project was not "
-                                  "updated and keeps its current folders")
-        _report_warnings(["the saved project folders were not applied: a folder "
-                          "could not be prepared; the project keeps its current "
-                          "folders"], progress)
-        return list(extra_mounts), []
-    gone = [n for n in plan.mounted if n not in names and n not in plan.fixed]
-    return plan.keep + new_binds, gone
+        raise ValidationError("a folder could not be prepared; the project was not "
+                              "updated and keeps its current folders")
+    return binds, [n for n in (Path(f).name for f in record["mounted_folders"])
+                   if n not in names]
 
 
 def _remove_mount_points(workspace_path: Path, names: Sequence[str],
@@ -5723,8 +5716,8 @@ class ProjectFoldersResult:
     except ``data_dir`` — the datasets folder's own location, shown so the operator
     knows where to put datasets (the create dialog shows it too)."""
     project: str
-    folders: list          # the saved set, or the mounted one when none was saved
-    mounted: list          # datasets-folder folders the container has right now
+    folders: list          # the saved set
+    mounted: list          # datasets-folder folders the container was made with
     fixed: list            # other /workspace/mnt names, set at creation
     pending: bool          # the saved set applies at the next Update
     problem: str           # why the saved set cannot be applied now, or ""
@@ -5942,11 +5935,10 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # host's downloads, read once. A web-app setup naming an app this host has
     # not downloaded refuses the create here, before anything exists (the
     # not-downloaded text). A web-app project's setup is filled with them where
-    # it runs, and its container records them (APP_PINS_LABEL); a
-    # Docker-in-Docker project hands them to its box tool. `web_pins` is the
-    # label value ("" when none is named).
+    # it runs, and its container record holds them (`web_pins`, "" when none is
+    # named); a Docker-in-Docker project hands them to its box tool.
     app_pins = read_app_pins()
-    web_pins = (app_pins_label_value(req.setup, app_pins)
+    web_pins = (app_pins_text(req.setup, app_pins)
                 if is_docker and req.web else "")
 
     # The `docker` substrate is a single runc container — no sysbox runtime, no
@@ -6034,7 +6026,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
 
     print(f"=== Creating project: {project} ===")
     # Pre-flight (raises ValidationError, nothing standing yet): the port the
-    # project owns until destroy, recorded in its marker below.
+    # project owns until destroy, recorded in its container record below.
     ssh_port = allocate_ssh_port(cfg, req.ssh_port, project=project)
     ssh_pass = gen_password()
 
@@ -6081,9 +6073,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     marker = {"type": project_type, "substrate": substrate.value,
               "workflow": req.workflow, "agents": deployed_agents,
               "models": model_pairs,
-              # The project's own record of its SSH host port (allocate_ssh_port
-              # keys on it across stops; start/recreate read it back).
-              "ssh_port": ssh_port,
               # Whether the workflow is a dev one, resolved once here: RS's
               # instructions for the project are decided from this record, so a
               # custom workflow removed later cannot change them.
@@ -6211,7 +6200,33 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     except orch_files.Unusable as e:
         die(str(e))
 
-    # 1d. The import: the source's workspace copied into the new one, then
+    # 1d. The records the container is built from.
+    # base = per-flavor manifest defaults (STAGE_EDITOR_DIST slice 2): the sandbox
+    # workflow declares code-server off so a bare box is lean; --enable flips it on.
+    service_flags = _compute_service_flags(
+        ",".join(req.enable), ",".join(req.disable), base=(req.service_defaults or None))
+    # The setup is the manifest's (from_kwargs refuses any other for a web-app
+    # workflow), so the container carries exactly what create runs.
+    web = ({"workflow": req.workflow, "start": req.web["start"], "port": req.web["port"],
+            "setup": req.setup, "pins": web_pins}
+           if is_docker and req.web else None)
+    # What the container is built from, recorded before it exists: every later
+    # start and Update reads these files, never the container.
+    folders, mounts = _split_mounts(mount_basenames.values())
+    container_record = {
+        "type": project_type, "substrate": substrate.value, "dind_mode": dind_mode,
+        "memory": req.memory or cfg.default_memory, "cpus": req.cpus or "",
+        "ssh_port": ssh_port, "egress": egress, "services": service_flags, "web": web,
+        "mounts": mounts, "mounted_folders": folders}
+    try:
+        _write_ssh_password(project, ssh_pass)
+        _write_folders_record(workspace_path, folders)
+        _write_container_record(project, container_record)
+    except OSError as e:
+        die(f"the records of project {project!r} could not be written "
+            f"({e.strerror or 'write failed'})")
+
+    # 1e. The import: the source's workspace copied into the new one, then
     #     the request the tracking service imports at its start — both before
     #     the container exists.
     if import_plan is not None:
@@ -6226,10 +6241,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     wire_webui_to_projects(progress)
 
     # 3. Build docker run argv.
-    # base = per-flavor manifest defaults (STAGE_EDITOR_DIST slice 2): the sandbox
-    # workflow declares code-server off so a bare box is lean; --enable flips it on.
-    service_flags = _compute_service_flags(
-        ",".join(req.enable), ",".join(req.disable), base=(req.service_defaults or None))
     docker_args = build_supervisor_docker_args(
         container_name=container_name,
         project=project,
@@ -6237,8 +6248,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         workspace_path=workspace_path,
         ssh_pass=ssh_pass,
         dns_servers=cfg.sandbox_dns,
-        memory=req.memory or cfg.default_memory,
-        cpus=req.cpus or "",
+        memory=container_record["memory"],
+        cpus=container_record["cpus"],
         image=substrate_image,
         dind_mode=dind_mode,
         tracking=req.research_tracking,
@@ -6252,67 +6263,11 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # pair from this env; a dind supervisor gets it on the host-side deploy.
         pi_pair=pi_pair if is_docker else None,
         pids_limit=pids_limit,
-        # The setup is the manifest's (from_kwargs refuses any other for a
-        # web-app workflow), so the env carries exactly what create runs.
-        web=({"start": req.web["start"], "port": req.web["port"],
-              "setup": req.setup, "pins": web_pins}
-             if is_docker and req.web else None),
+        web=web,
     )
-    if extra_mounts:
-        docker_args = docker_args[:-1] + extra_mounts + [docker_args[-1]]
-    # Agent dists: one RO copy-source mount per enabled agent at
-    # /opt/agent-dist/<agent> + a comma-joined provenance label (STAGE_MULTI_AGENT).
-    # docker-substrate only BY GATE (deployed_agents is non-empty on sandbox-dind
-    # too now, where the host-cache mount would be fatal: _stage_agent_dist's
-    # re-stage delete on a live mountpoint + host-uid files foreign-owned
-    # under the sysbox userns — dind gets the flat staged tree instead). The
-    # entrypoint loops over the mounted subdirs and cp's each into the box's OWN
-    # writable ~/.local on first boot. The mounts ARE the enabled set (the
-    # entrypoint reads the mounts, not the label) — empty set => no mount =>
-    # /opt/agent-dist absent => the boot loop no-ops (lean box). Inserted before
-    # the image (last arg).
-    if is_docker and deployed_agents:
-        agent_args = ["--label", f"{AGENT_LABEL}={','.join(deployed_agents)}"]
-        for a in deployed_agents:
-            agent_args += ["-v", f"{agent_dist_path(a)}:/opt/agent-dist/{a}:ro"]
-        docker_args = docker_args[:-1] + agent_args + [docker_args[-1]]
-    # Editor dist for the docker box (STAGE_EDITOR_DIST slice 2): a single runc box
-    # has no inner dockerd to stage into, so it RO-mounts the HOST editor cache
-    # directly (source = paths.editor_dist_dir, NOT the supervisor-side EDITOR_DIST_MOUNT).
-    # Flag-gated like the agent mount above — a default-off sandbox mounts nothing
-    # (lean); --enable code-server + a pulled dist wires it, and the entrypoint
-    # dist block cp's it into the box's own ~/.local at first boot.
-    # A re-download REPLACES the host cache directory, so a RUNNING docker box's
-    # mount of it (editor here, node below) reads empty until the box's next
-    # start or recreate, which binds the new directory. Harmless by design: the
-    # box copies from these mounts only at boot (the entrypoint dist block, and
-    # _deploy_node at create/recreate), never while running.
-    if is_docker and service_flags.get("code-server") and editor_dist_present():
-        docker_args = (docker_args[:-1]
-                       + ["-v", f"{paths.editor_dist_dir()}:{EDITOR_DIST_MOUNT}:ro"]
-                       + [docker_args[-1]])
-    # Node seed for the docker box (STAGE_NODE_SEED): same host-cache RO mount as the
-    # editor. The mount is a copy-source; _deploy_node (D2 below) cp's it into the
-    # box's own ~/.local. This mount survives a _recreate_docker_substrate as a
-    # RECOVERED bind (never re-derived from the flag — _without_mount strips only
-    # EDITOR_DIST_MOUNT), which is correct ONLY because node has no post-create
-    # toggle; a future live-node-toggle slice must convert it to the editor's
-    # _without_mount + re-derive shape.
-    if is_docker and service_flags.get("node") and node_dist_present():
-        docker_args = (docker_args[:-1]
-                       + ["-v", f"{paths.node_dist_dir()}:{NODE_DIST_MOUNT}:ro"]
-                       + [docker_args[-1]])
-    # App downloads for a web-app project whose setup names them: the host
-    # download RO-mounted at app_dist_mount, the copy-source of the setup (it
-    # checks the VERSION, then copies `.local` into the home). The label value
-    # above already refused an app with no download. The host folder is
-    # refilled in place, so the mount stays live across a Pull or Refresh; a
-    # re-creation drops it and re-derives it from the setup the new container
-    # runs (_recreate_docker_substrate).
-    if is_docker and req.web:
-        docker_args = (docker_args[:-1]
-                       + _app_dist_mount_args(req.setup, app_pins)
-                       + [docker_args[-1]])
+    if is_docker:
+        extra_mounts += _download_mounts(deployed_agents, service_flags, web, app_pins)
+    docker_args = docker_args[:-1] + extra_mounts + [docker_args[-1]]
 
     # 4. Create container.
     progress.step("create-container", "creating project container")
@@ -6380,8 +6335,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         #     failure (box left standing). Create-time only, except for a web-app
         #     workflow: its marker is written here, the rebuild and a start re-run
         #     the setup while the marker is missing (_rerun_project_setup).
-        # A web-app setup runs with its app pins filled in (the env keeps the
-        # unfilled text, the label the values); any other setup runs as typed.
+        # A web-app setup runs with its app pins filled in (the record keeps the
+        # unfilled text and the values); any other setup runs as typed.
         clone_dir = _run_light_harness(
             container_name, req.repo, req.ref,
             fill_app_pins(req.setup, app_pins) if req.web else req.setup,
@@ -6832,10 +6787,11 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
         gitea.prune_project(project)
     except Exception:
         pass
-    # Preset-field env store for this project's boxes — host-only, never
-    # mounted; the boxes died with the project, so their keys go too (each
-    # key file by name, never a recursive delete; anything else is reported).
-    for w in _remove_box_env_store(project):
+    # The project's SSH password and the preset-field env store of its boxes —
+    # host-only, never mounted; they died with the project, so its keys go too
+    # (each key file by name, never a recursive delete; anything else is
+    # reported).
+    for w in [*_remove_ssh_password(project), *_remove_box_env_store(project)]:
         print(f"warning: {w}", file=sys.stderr)
         progress.step("warning", w)
 
@@ -6920,6 +6876,20 @@ def _project_folder_refusal(project_root: Path, reason: str) -> str:
                 f"destroy deleted nothing there")
     return (f"the project folder {project_root} could not be examined or "
             f"removed, so destroy left it in place")
+
+
+def _remove_ssh_password(project: str) -> list[str]:
+    """Remove the project's SSH password file by name, and the project's key
+    folder once that is empty. Never raises; returns the warning lines."""
+    f = paths.ssh_password_file(project)
+    try:
+        f.unlink(missing_ok=True)
+    except OSError as e:
+        return [f"the project's SSH password file {f} could not be removed "
+                f"({e.strerror or e})"]
+    with contextlib.suppress(OSError):          # its boxes' keys are in it, or it is gone
+        f.parent.rmdir()
+    return []
 
 
 def _remove_box_env_store(project: str) -> list[str]:
@@ -7013,9 +6983,10 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     plain Docker one _start_docker_substrate. A project whose container an older
     RS made (a Docker-in-Docker one in another shape, a plain Docker one from
     before RS's helper-command layout), one of the old research type, one whose
-    last Update did not finish, one whose folder is missing from the host, and
-    one the machine's Sysbox is too old for, are refused before anything of them
-    is touched, and the refusals are raised once, after every other project
+    last Update did not finish, one whose folder or container record is missing
+    from the host, one whose container was made for another data folder, and one
+    the machine's Sysbox is too old for, are refused before anything of them is
+    touched, and the refusals are raised once, after every other project
     started. What was saved for a project while it was stopped is applied as it
     starts; what cannot be is reported and waits for the next start.
     Fail-explicit: a start that dies aborts (no swallow)."""
@@ -7061,45 +7032,57 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
         if not container_exists(c["name"]):
             results.append(ActionResult(c["name"], c.get("project"), "start", "skip:absent"))
             continue
-        if not container_running(c["name"]) and not _has_workspace_dir(
-                project_root_for(c["project"], cfg)):
+        if container_running(c["name"]):
+            # A reserved entry left in the port list is dropped and said once,
+            # and the sweep's own reconcile reaps its forwarder.
+            if valid_project_name(c.get("project") or ""):
+                _drop_reserved_port_entries(c["project"], cfg, progress)
+            results.append(ActionResult(c["name"], c.get("project"), "start", "skip:already"))
+            continue
+        if not _has_workspace_dir(project_root_for(c["project"], cfg)):
             found.append(OldInstructions(
                 "start-refused", c["project"], reason=PROJECT_FOLDER_MISSING.format(
                     folder=workspace_path_for(c["project"], cfg))))
             continue
-        dind = _container_substrate(c["name"]) != Substrate.DOCKER.value
+        try:
+            record = read_container_record(c["project"])
+        except ValidationError as e:
+            found.append(OldInstructions("start-refused", c["project"], reason=str(e)))
+            continue
+        # Docker would make the folder of a container made for another place
+        # again, empty.
+        if _workspace_source(c["name"]) != str(workspace_path_for(c["project"], cfg)):
+            found.append(OldInstructions(
+                "start-refused", c["project"],
+                reason=PROJECT_OTHER_PLACE))
+            continue
+        dind = record["substrate"] != Substrate.DOCKER.value
         # A plain Docker container whose labels cannot be read is not known to
         # be old, so it starts.
-        if not container_running(c["name"]) and (
-                not _dind_shape_current(c["name"], c["project"]) if dind
+        if (not _dind_shape_current(c["name"], c["project"]) if dind
                 else _rs_commands_state(c["name"])[0] == "old-container"):
             found.append(OldInstructions("start-refused", c["project"],
                                          reason=PROJECT_OLD_SHAPE))
             continue
-        if dind and not container_running(c["name"]):
-            refusal = sysbox_refusal(_read_supervisor_metadata(c["name"])["dind_mode"])
+        if dind:
+            refusal = sysbox_refusal(record["dind_mode"])
             if refusal:
                 found.append(OldInstructions("start-refused", c["project"],
                                              reason=refusal))
                 continue
-        # A reserved entry left in the port list is dropped and said once. On a
-        # running project the sweep's own reconcile reaps its forwarder; on a
-        # stopped one the start reconciles from the clean file.
-        if valid_project_name(c.get("project") or ""):
-            _drop_reserved_port_entries(c["project"], cfg, progress)
-        if container_running(c["name"]):
-            results.append(ActionResult(c["name"], c.get("project"), "start", "skip:already"))
-            continue
+        # A reserved entry left in the port list is dropped and said once; the
+        # start reconciles from the clean file.
+        _drop_reserved_port_entries(c["project"], cfg, progress)
         print(f"=== Starting project: {c['project']} ===")
         if dind:
             _end_record_reader(c["project"])
-        _heal_project_network(c["project"], c["name"], progress)
-        _restore_project_network(c["project"], c["name"], progress)
+        _heal_project_network(c["project"], c["name"], record["substrate"], progress)
+        _restore_project_network(c["project"], c["name"], record["egress"], progress)
         progress.step("start", "starting container")
         if dind:
-            found += _start_dind_plain(c["project"], cfg, progress)
+            found += _start_dind_plain(c["project"], cfg, record, progress)
         else:
-            _start_docker_substrate(c["project"], cfg, progress)
+            _start_docker_substrate(c["project"], cfg, record, progress)
         results.append(ActionResult(c["name"], c["project"], "start", "ok"))
     _raise_old_instructions(found, name_project=bool(req.all))
     return results
@@ -7228,11 +7211,13 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         die(f"project {project!r} does not exist")
     if _is_old_research(project):
         raise ValidationError(PROJECT_OLD_RESEARCH)
-    # Docker would make a missing folder, empty. The egress is the router's
-    # alone and is switched without it.
-    if req.egress is None and not _has_workspace_dir(project_root_for(project, cfg)):
+    # Docker would make a missing folder, empty.
+    if not _has_workspace_dir(project_root_for(project, cfg)):
         raise ValidationError(PROJECT_FOLDER_MISSING.format(
             folder=workspace_path_for(project, cfg)))
+    # What the project's container is built from; a project without it is
+    # refused here, before anything of it is touched.
+    record = read_container_record(project)
     if not here:
         # An Update cut off before its new container was made: only the
         # previous one is there, and everything below reads the project's.
@@ -7266,13 +7251,15 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         if req != UpdateRequest(name=req.name):
             raise ValidationError("change the project's folders on their own, not together "
                                   "with other settings")
-        md = _read_supervisor_metadata(container)
-        folders = _checked_project_folders(md, asked)
-        folders_same = _folders_in_place(workspace_path_for(project, cfg),
-                                         md["extra_mounts"], folders)
+        folders = _checked_project_folders(record, asked)
+        try:
+            saved = set(_read_folders_record(workspace_path_for(project, cfg)))
+        except ValidationError:
+            saved = None                # this Update writes it anew
+        folders_same = set(folders) == set(record["mounted_folders"]) == saved
     # The docker substrate has no inner Docker to
     # re-stage: its Update has its own path (_update_docker_substrate).
-    docker = _container_substrate(container) == Substrate.DOCKER.value
+    docker = record["substrate"] == Substrate.DOCKER.value
     # The agents' models, the working mode and an agent removal (I33 slice 3):
     # checked against the project before anything is written. Whether Claude's
     # model goes into its settings file is a property of the container's image
@@ -7343,7 +7330,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         print(f"{project!r} already has these values; nothing was changed.")
         return UpdateResult(project=project, rebuilt=False, unchanged=True)
     if docker:
-        return _update_docker_substrate(req, cfg, project, container, progress, plan=plan,
+        return _update_docker_substrate(req, cfg, project, container, record, progress, plan=plan,
                                         folders=folders, keep=keep)
     # The agents' settings, an agent added and model changes on a STOPPED
     # project: saved in the record and applied at its next start
@@ -7405,7 +7392,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # (docker exec), skipping the multi-minute _recreate_supervisor. (Docker already
     # returned via _update_docker_substrate at the gate above.) A MIXED flip
     # ({"code-server","reader"}) falls through to the full recreate, which stages +
-    # deploys per the resolved flags and clears both overrides — no live path needed.
+    # deploys per the resolved flags — no live path needed.
     touched = _parse_service_list(enable_services) | _parse_service_list(disable_services)
     # Node is create-time only (STAGE_NODE_SEED, E2). It joins KNOWN_SERVICES, so
     # `project update --enable`'s help advertises it — but node has no live-toggle
@@ -7418,7 +7405,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # side effect on a rejected request. Message names NO CLI verb (it reaches the
     # browser via the enable/disable relay) and the remedy is TRUE in the seed model:
     # node detaches after delivery, so a box can install node itself. A bare update
-    # (no node token) still preserves node via label → _read_service_flags →
+    # (no node token) still preserves node via the container record →
     # _stage_node_dist. (Docker substrate is already covered — _update_docker_substrate
     # early-returns at the gate above, so this line is dind-only.)
     if "node" in touched:
@@ -7519,10 +7506,10 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
                and not pi_editor_asked and not pi_roles_asked)
     if live_ok and touched == {"code-server"}:
         enable = "code-server" in _parse_service_list(enable_services)
-        return _live_toggle_editor(project, cfg, container, workspace_path, enable, progress)
+        return _live_toggle_editor(project, cfg, container, enable, progress)
     if live_ok and touched == {"reader"}:
         enable = "reader" in _parse_service_list(enable_services)
-        return _live_toggle_reader(project, cfg, container, workspace_path, enable, progress)
+        return _live_toggle_reader(project, cfg, container, enable, progress)
     # Every validation has passed (the live toggles above sweep after their own
     # last refusal): drop a reserved entry left in the port list, said once,
     # before any of the paths below returns.
@@ -7668,7 +7655,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
 
     # Everything below makes the new container: a Sysbox it cannot run on is
     # refused here, before the rebuild and before the project is touched.
-    refusal = sysbox_refusal(_read_supervisor_metadata(container)["dind_mode"])
+    refusal = sysbox_refusal(record["dind_mode"])
     if refusal:
         raise ValidationError(refusal)
 
@@ -7686,9 +7673,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
 
     flags_override: dict[str, bool] | None = None
     if enable_services or disable_services:
-        base = _apply_service_override(_read_service_flags(container), workspace_path)
         flags_override = _compute_service_flags(
-            enable_services, disable_services, base=base)
+            enable_services, disable_services, base=record["services"])
 
     progress.step("recreate", "recreating project container")
     found += _recreate_supervisor(
@@ -7702,14 +7688,6 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         record=save if plan.removed else None,
         keep=keep,
     ) or []
-
-    # The recreate wrote authoritative service labels, so a live-toggle override for
-    # any EXPLICITLY-changed service is now redundant — clear it so a stale override
-    # can't resurrect the just-applied value on the next recreate. A non-explicit
-    # recreate has `touched` empty → the override stays
-    # and carries the live choice (it agrees with the freshly-written label).
-    if touched:
-        _clear_service_override(workspace_path, touched, progress)
 
     # After the last step, so everything above still ran.
     _raise_old_instructions(found)
@@ -7798,6 +7776,10 @@ PROJECT_FOLDER_MISSING = (
     "The project's folder {folder} is missing on the host, so the project would "
     "come up empty. Bring the folder back (for example, mount the disk it is "
     "on), then start or update the project again.")
+PROJECT_OTHER_PLACE = (
+    "The project's container was made for another data folder, so it would come up "
+    "without the project's files. Update the project: it gets a new container that "
+    "has them.")
 # An Update whose new container did not pass its start checks ({check}: a text
 # of the start steps or of _swap_container).
 UPDATE_NOT_STARTED = (
@@ -8176,9 +8158,8 @@ VERSION_SOURCES: dict[str, dict[str, str]] = {
 # `node` (STAGE_NODE_SEED) is the FIRST tab-less service: a container capability
 # (a node runtime seeded into ~/.local so a node workflow works out of the box),
 # with NO webui tab, NO port, NO probe — so it has no `webui/services.py` entry.
-# It is also unusual in that its flag is consumed HOST-SIDE ONLY: the label is the
-# durable state _read_service_flags recovers to decide the mount + deploy, and the
-# node deploy is host-driven (see _deploy_node / D-delivery), so NOTHING
+# It is also unusual in that its flag is consumed HOST-SIDE ONLY: the container
+# record's switch decides the mount + deploy, and the node deploy is host-driven (see _deploy_node / D-delivery), so NOTHING
 # in-container reads RS_SERVICE_NODE. build_supervisor_docker_args still emits it
 # for free (lockstep with the label); it is a harmless free rider, not a bug —
 # don't hunt for an in-container consumer.
@@ -8198,6 +8179,11 @@ def _service_default(sid: str) -> bool:
     ON unless it's in DEFAULT_OFF_SERVICES."""
     return sid not in DEFAULT_OFF_SERVICES
 SERVICE_LABEL_PREFIX = "research.service."
+
+
+def _service_env_name(sid: str) -> str:
+    """The container's environment variable of a service's switch."""
+    return "RS_SERVICE_" + sid.upper().replace("-", "_")
 
 # In-supervisor ports for code-server's lazy-start stub. The stub listens on
 # CODE_SERVER_STUB_PORT (the port the webui reverse-proxy hits via container
@@ -8848,24 +8834,12 @@ def _require_settings_folder(workspace_path: "Path") -> None:
         die(refusal)
 
 
-def _read_marker_ssh_port(workspace_path: "Path") -> int | None:
-    """The SSH port recorded in .orchestrator/project.json at create — the
-    project's OWN record of its port, authoritative for start/recreate.
-    Tolerant read (through _read_marker_dict): missing/unreadable/malformed
-    marker or key, or a non-int, reads as None (a pre-change project; its
-    container binding is then the only record — see _recreate_supervisor). A
-    link at the marker or at the settings folder reads as unreadable
-    (orch_files)."""
-    port = _read_marker_dict(workspace_path).get("ssh_port")
-    return port if isinstance(port, int) and not isinstance(port, bool) else None
-
-
-def _recorded_marker_ports(cfg: "Config", *, exclude: str = "") -> dict[str, int]:
-    """project -> SSH port, from every project workspace's marker under
-    projects_dir (stopped projects included — the record outlives the
-    container). `exclude` skips one project's dir: create is about to
-    overwrite that marker, so a stale record left by an earlier failed
-    create of the same name must not count as another owner."""
+def _recorded_ssh_ports(cfg: "Config", *, exclude: str = "") -> dict[str, int]:
+    """project -> SSH port, from every project's container record (stopped
+    projects included — the record outlives the container). One that cannot be
+    read names no port. `exclude` skips one project: create is about to
+    overwrite that record, so a stale one left by an earlier failed create of
+    the same name must not count as another owner."""
     out: dict[str, int] = {}
     root = cfg.projects_dir.resolve()
     if not root.is_dir():
@@ -8873,28 +8847,8 @@ def _recorded_marker_ports(cfg: "Config", *, exclude: str = "") -> dict[str, int
     for pdir in sorted(p for p in root.iterdir() if p.is_dir()):
         if pdir.name == exclude:
             continue
-        port = _read_marker_ssh_port(pdir / "workspace")
-        if port is not None:
-            out[pdir.name] = port
-    return out
-
-
-def _recorded_container_ports() -> dict[str, int]:
-    """project -> published 22/tcp host port of every supervisor container
-    (running, exited or created — HostConfig.PortBindings is the REQUEST,
-    present in every state). The second ownership source: a pre-change
-    project has no marker key, and a container whose workspace was removed
-    by hand still holds its port. Reads through _read_supervisor_metadata,
-    the one reader of the requested binding (get_ssh_port reads the LIVE
-    NetworkSettings — running-only — and is never an allocation source)."""
-    out: dict[str, int] = {}
-    for c in get_supervisor_containers():
-        try:
-            port = _read_supervisor_metadata(c["name"]).get("ssh_port") or 0
-        except SystemExit:
-            continue   # vanished between ps and inspect
-        if port:
-            out[c["project"]] = int(port)
+        with contextlib.suppress(ValidationError):
+            out[pdir.name] = read_container_record(pdir.name)["ssh_port"]
     return out
 
 
@@ -8914,9 +8868,8 @@ def allocate_ssh_port(cfg: "Config", explicit: int | None = None, *,
                       project: str = "") -> int:
     """The SSH host port a new project owns until destroy.
 
-    `taken` = every existing project's recorded port (marker scan + every
-    supervisor container's published binding, stopped ones included) plus
-    the product's own host ports. An explicit port (the hidden --ssh-port)
+    `taken` = every existing project's recorded port (stopped ones included)
+    plus the product's own host ports. An explicit port (the hidden --ssh-port)
     must be inside the block, not taken, and not live-busy — refused with
     ValidationError BEFORE any side effect (nothing is created on refusal);
     the text names keys/holders only (browser-verbatim). Otherwise the
@@ -8924,9 +8877,7 @@ def allocate_ssh_port(cfg: "Config", explicit: int | None = None, *,
     first, so a destroyed project's port is reused by the next create."""
     lo, hi = project_ssh_port_range()
     holders: dict[int, str] = {}
-    for name, port in _recorded_marker_ports(cfg, exclude=project).items():
-        holders.setdefault(port, name)
-    for name, port in _recorded_container_ports().items():
+    for name, port in _recorded_ssh_ports(cfg, exclude=project).items():
         holders.setdefault(port, name)
     taken = set(holders) | _reserved_host_ports()
     if explicit is not None:
@@ -9850,34 +9801,6 @@ def ssh_relay_name_for(project: str) -> str:
     return f"{SSH_RELAY_PREFIX}{project}"
 
 
-def _ssh_relay_port_binding(project: str) -> int:
-    """The host port the project's relay is made to publish (its request,
-    present whether it runs or not); 0 when there is no relay."""
-    r = run(["docker", "container", "inspect", "-f",
-             "{{json .HostConfig.PortBindings}}", ssh_relay_name_for(project)],
-            capture_output=True)
-    if r.returncode != 0:
-        return 0
-    try:
-        ssh_b = (json.loads(r.stdout or "null") or {}).get(
-            f"{PROJECT_SSH_CONTAINER_PORT}/tcp") or []
-        return int(ssh_b[0]["HostPort"]) if ssh_b else 0
-    except (ValueError, TypeError, KeyError, IndexError):
-        return 0
-
-
-def project_ssh_port(project: str, cfg: "Config") -> int:  # type: ignore[name-defined]
-    """The SSH port the project owns: its record (the marker), else the port
-    its container or relay was made with (a project from before the record).
-    Dies when none of them names one."""
-    port = (_read_marker_ssh_port(workspace_path_for(project, cfg))
-            or _read_supervisor_metadata(container_name_for(project))["ssh_port"])
-    if not port:
-        die(f"project {project!r} has no recorded SSH port, so it cannot be "
-            f"reached over SSH; destroy it and create it again")
-    return port
-
-
 def ensure_ssh_relay(project: str, ssh_port: int) -> None:
     """(Re)make and start the project's SSH relay: on rs-sandbox with gateway
     priority, publishing `ssh_port` as the project container did before the
@@ -10315,21 +10238,51 @@ def push_project_allowlist(project: str, progress=None) -> "list[str]":
     return ready["entries"]
 
 
-def allowlist_projects() -> "list[str]":
-    """The projects whose egress the router holds as the allowlist (from its
-    rule records, the one place the mode lives), by name. [] when the router
-    is not running."""
+def project_egress_mode(project: str) -> str:
+    """The project's egress mode (an Egress value), from its container record.
+    The router's own copy of it is only what the router applies at its boot."""
+    return read_container_record(project)["egress"]
+
+
+def _projects_on_router() -> "list[str]":
+    """The projects that have a network for the router to filter, by name; []
+    when the router is not running. A network left of a project whose folder
+    is gone is not one."""
     if not container_running(ROUTER_CONTAINER):
         return []
     r = run(["docker", "network", "ls", "--filter", f"name=^{PROJECT_NETWORK_PREFIX}",
              "--format", "{{.Name}}"], capture_output=True)
+    names = [net[len(PROJECT_NETWORK_PREFIX):] for net in (r.stdout or "").split()
+             if net.startswith(PROJECT_NETWORK_PREFIX)]
+    root = paths.projects_dir().resolve()
+    return sorted(p for p in names if valid_project_name(p) and _has_workspace_dir(root / p))
+
+
+def apply_recorded_egress() -> "list[tuple[str, str]]":
+    """At RS start: put each project's recorded egress on the router, whose own
+    copy may be gone or older. An allowlist project gets its mode with the list
+    (push_allowlist_projects, the start's next step). Returns (project, reason)
+    for each one it could not be done for; never dies."""
+    failed = []
+    for project in _projects_on_router():
+        try:
+            mode = project_egress_mode(project)
+            if mode != Egress.ALLOWLIST.value:
+                apply_firewall_rules(project_network_for(project), mode)
+        except (ValidationError, SystemExit) as e:
+            failed.append((project, getattr(e, "die_message", "") or str(e)))
+    return failed
+
+
+def allowlist_projects() -> "list[str]":
+    """The projects whose recorded egress is the allowlist, by name. [] when
+    the router is not running."""
     out = []
-    for net in (r.stdout or "").split():
-        project = net[len(PROJECT_NETWORK_PREFIX):]
-        if (net.startswith(PROJECT_NETWORK_PREFIX) and valid_project_name(project)
-                and router_egress_mode(net) == Egress.ALLOWLIST.value):
-            out.append(project)
-    return sorted(out)
+    for project in _projects_on_router():
+        with contextlib.suppress(ValidationError):
+            if project_egress_mode(project) == Egress.ALLOWLIST.value:
+                out.append(project)
+    return out
 
 
 def _push_failure_text(e: BaseException) -> str:
@@ -10452,8 +10405,8 @@ def _blocked_line(line: str) -> "dict | None":
 
 def allowlist_blocked(req: AllowlistBlockedRequest, _progress=None) -> dict:
     """The names RS's router refused the project, recently (the ⚙ Project
-    tab's "Blocked recently"): {"project", "egress" (the router's mode for it,
-    None when unknown), "blocked": [{"name" (None for refusals with no usable
+    tab's "Blocked recently"): {"project", "egress" (its recorded mode),
+    "blocked": [{"name" (None for refusals with no usable
     name), "attempts", "last" (epoch seconds), "kinds": ["DNS"|"HTTP"|"TLS"]}]
     newest first, "now" (epoch seconds, this machine's clock, which the
     router shares), "state", "message"}. `state` "read" means the record was
@@ -10463,7 +10416,8 @@ def allowlist_blocked(req: AllowlistBlockedRequest, _progress=None) -> dict:
     can add an entry to the Allowlist."""
     if not container_exists(container_name_for(req.project)):
         raise ValidationError(f"no project named {req.project!r}")
-    out: dict = {"project": req.project, "egress": None, "blocked": [],
+    out: dict = {"project": req.project, "egress": project_egress_mode(req.project),
+                 "blocked": [],
                  "now": int(time.time()), "state": "read", "message": None}
 
     def why(state: str) -> dict:
@@ -10473,7 +10427,6 @@ def allowlist_blocked(req: AllowlistBlockedRequest, _progress=None) -> dict:
     if not container_running(ROUTER_CONTAINER):
         return why("router_down")
     network = project_network_for(req.project)
-    out["egress"] = router_egress_mode(network)
     if out["egress"] != Egress.ALLOWLIST.value:
         return why("not_allowlist")
     try:
@@ -10574,18 +10527,20 @@ def ensure_project_network(project: str, mode: str, progress=None) -> tuple[str,
     return network, router_ip
 
 
-PROJECT_NETWORK_REMADE = (
-    "the network of project {project!r} had been removed, so it was made again. Its "
-    "egress setting was lost with the old one, so the project is now Locked (web and "
-    "DNS only); if it was Open, switch it back in its ⚙ window, on the Project tab")
+EGRESS_NOT_APPLIED = (
+    "the project's egress is the Allowlist, which could not be put on RS's router "
+    "now ({why}). The project keeps what the router already allows it; if the router "
+    "has no rules for it, it reaches nothing until this is fixed and RS or the "
+    "project starts again")
 
 
-def _restore_project_network(project: str, container: str, progress) -> None:
+def _restore_project_network(project: str, container: str, egress: str, progress) -> None:
     """Before a stopped project starts, and before an Update: make its network
-    again when it was removed meanwhile (docker removes one whose only members are stopped).
-    The egress mode was recorded under the old network's range only, so the
-    new one is locked, and the start says so. The container is started as it
-    is, so it is moved onto the new network here."""
+    again when it was removed meanwhile (docker removes one whose only members
+    are stopped), and put its recorded egress (`egress`) on the router. The
+    container is started as it is, so it is moved onto a new network here. An
+    Allowlist that cannot be read or looked up now is a warning: the router
+    drops whatever it has no rule for."""
     network = project_network_for(project)
     current = _network_id(network)
     held = _attached_network_id(container, network)
@@ -10593,7 +10548,16 @@ def _restore_project_network(project: str, container: str, progress) -> None:
     remade = not current or (bool(held) and held != current)
     if remade:
         progress.step("network", "making the project's network again")
-        ensure_project_network(project, Egress.LOCKED.value, progress)
+    try:
+        if remade:
+            ensure_project_network(project, egress, progress)
+        elif egress == Egress.ALLOWLIST.value:
+            push_project_allowlist(project, progress)
+        else:
+            apply_firewall_rules(network, egress, progress=progress)
+    except ValidationError as e:
+        _report_warnings([EGRESS_NOT_APPLIED.format(why=e)], progress)
+    if remade:
         wire_webui_to_projects(progress)
         _rejoin_gitea_to_project_network(project, network)
     if remade or held is None:
@@ -10601,8 +10565,6 @@ def _restore_project_network(project: str, container: str, progress) -> None:
         run(["docker", "network", "disconnect", "-f", network, container],
             capture_output=True)
         run_check(["docker", "network", "connect", network, container])
-    if remade:
-        _report_warnings([PROJECT_NETWORK_REMADE.format(project=project)], progress)
 
 
 PROJECT_NETWORK_HOSTLESS_NOTE = (
@@ -10623,7 +10585,7 @@ def _rejoin_gitea_to_project_network(project: str, network: str) -> None:
                                     branch=e.get("branch") or "")
 
 
-def _heal_project_network(project: str, container: str, progress) -> None:
+def _heal_project_network(project: str, container: str, substrate: str, progress) -> None:
     """Before a stopped project starts, and before an Update: a project
     network made before networks were hostless (a bridge) is taken down and
     made again as a hostless one on the SAME address range. The router's
@@ -10664,8 +10626,7 @@ def _heal_project_network(project: str, container: str, progress) -> None:
         _rejoin_gitea_to_project_network(project, network)
         if _container_present(MCP_GATEWAY_CONTAINER):
             try:
-                _mcp_gateway_attach(project, None, dind=(
-                    _container_substrate(container) != Substrate.DOCKER.value))
+                _mcp_gateway_attach(project, None, dind=substrate != Substrate.DOCKER.value)
             except ValidationError as e:
                 _report_warnings([str(e)], progress)
         run_check(["docker", "network", "connect", network, container])
@@ -10777,35 +10738,18 @@ def build_supervisor_docker_args(
         "-e", f"HOST_GID={os.getgid()}",
         "--label", f"{PROJECT_LABEL}={project}",
         "--label", f"{DIND_MODE_LABEL}={dind_mode}",
-        # Flavor marker for the host (_is_old_research / recreate
-        # metadata) and the webui. The per-flavor *image* (selected by the
-        # caller's `image=`) is what actually differs at runtime; the entrypoints
-        # no longer branch on a flavor env.
+        # Flavor marker for the host (_is_old_research). The per-flavor *image*
+        # (selected by the caller's `image=`) is what actually differs at
+        # runtime; the entrypoints no longer branch on a flavor env.
         "--label", f"{PROJECT_TYPE_LABEL}={project_type}",
-        # Containment substrate marker — read back by start()/recreate to pick
-        # the substrate's own path. Legacy containers without it default to
-        # dind-sysbox (_container_substrate).
+        # Containment substrate marker (_container_substrate).
         "--label", f"{SUBSTRATE_LABEL}={substrate}",
     ]
     # A docker project's web app (WEB_ENV_*): its start command and port start
-    # the entrypoint's rs-web-loop, and its setup text is what the host re-runs
-    # after a rebuild. Host-written here and read back from the container's own
-    # environment at a rebuild or start (_read_supervisor_metadata), which
-    # nothing inside the container can change. After SSH_PASSWORD on purpose:
-    # _supervisor_ssh_pass splits the env on newlines, and these values carry
-    # them. None ⇒ nothing emitted, the container exactly as before.
+    # the entrypoint's rs-web-loop. None ⇒ nothing emitted.
     if web:
         args += ["-e", f"{WEB_ENV_START}={web['start']}",
-                 "-e", f"{WEB_ENV_PORT}={web['port']}",
-                 "-e", f"{WEB_ENV_SETUP}={web['setup']}"]
-        # The app pins the setup was filled with (APP_PINS_LABEL), set by the
-        # caller from the same values it fills with. Only a caller that knows
-        # them passes "pins": without it no label is written, so a container
-        # can never claim pins its setup was not filled with (a missing label
-        # reads as "from before managed app versions" and the next Update
-        # brings it up to date).
-        if "pins" in web:
-            args += ["--label", f"{APP_PINS_LABEL}={web['pins']}"]
+                 "-e", f"{WEB_ENV_PORT}={web['port']}"]
     # The docker substrate has no inner dockerd — no DIND boot, no runtime flag.
     if not is_docker:
         # The boot puts the inner fence up before the inner daemon starts;
@@ -10831,9 +10775,8 @@ def build_supervisor_docker_args(
              else {sid: _service_default(sid) for sid in KNOWN_SERVICES})
     for sid in sorted(flags):
         ena = "enabled" if flags[sid] else "disabled"
-        env_name = "RS_SERVICE_" + sid.upper().replace("-", "_")
         args += ["--label", f"{SERVICE_LABEL_PREFIX}{sid}={ena}"]
-        args += ["-e", f"{env_name}={ena}"]
+        args += ["-e", f"{_service_env_name(sid)}={ena}"]
     # Agent model + effort for the agent the RESEARCHER talks to in this container
     # (STAGE_MODEL_SELECT). This one builder serves the
     # sandbox-dind supervisor AND the docker box — both run a login shell in
@@ -10994,11 +10937,6 @@ APP_PINS_FILE = "app-pins.json"
 # that met a larger file (the project can write anything there) refuses it
 # instead of reading it whole. MIRROR of rs_sandbox.APP_PINS_MAX_BYTES.
 APP_PINS_MAX_BYTES = 4096
-# The docker label a web-app project's container carries: the pins its setup
-# was filled with ("KEY=value,…", empty when it names none). Written on EVERY
-# docker run of a web-app project, so a missing label means a container from
-# before managed app versions.
-APP_PINS_LABEL = "research.app-pins"
 # Browser-reachable refusal of a pin that is not a version number (only a
 # hand-edited versions.local.env can make one). Names the browser remedy.
 _APP_PIN_BAD_MSG = (
@@ -11034,7 +10972,7 @@ def read_app_pins() -> dict[str, str]:
     this host is left out. Never raises: an operation that does not use an
     app is never refused for it, and one whose setup names an app that is
     left out refuses where it fills the setup (fill_app_pins /
-    app_pins_label_value, the not-downloaded text)."""
+    app_pins_text, the not-downloaded text)."""
     out: dict[str, str] = {}
     for key in APP_PINS:
         value = app_dist_version(key)
@@ -11071,20 +11009,18 @@ def fill_app_pins(text: str, pins: dict[str, str]) -> str:
     return APP_PIN_PLACEHOLDER_RE.sub(sub, text or "")
 
 
-def app_pins_label_value(setup: str, pins: dict[str, str]) -> str:
-    """The APP_PINS_LABEL value for a setup filled from `pins`: its named pins
-    as sorted `KEY=value`, comma-joined; "" when it names none. A name not in
-    `pins` (an app with no download, an unknown name) refuses like
+def app_pins_text(setup: str, pins: dict[str, str]) -> str:
+    """What the container record holds of a setup filled from `pins`: its named
+    pins as sorted `KEY=value`, comma-joined; "" when it names none. A name not
+    in `pins` (an app with no download, an unknown name) refuses like
     fill_app_pins."""
-    fill_app_pins(setup, pins)          # the same refusals, before any label
+    fill_app_pins(setup, pins)          # the same refusals
     return ",".join(f"{k}={pins[k]}" for k in sorted(named_app_pins(setup)))
 
 
-def parse_app_pins_label(value: str) -> dict[str, str]:
-    """The pins a container's APP_PINS_LABEL records ({} for ""). Entries that
-    are not `KEY=<version>` for a known pin are dropped: a label is
-    host-written, so a malformed one can only come from outside RS, and its
-    pins then read as differing (the next Update rebuilds)."""
+def parse_app_pins(value: str) -> dict[str, str]:
+    """The pins of an app_pins_text ({} for ""), without those this RS does
+    not know."""
     out: dict[str, str] = {}
     for part in (value or "").split(","):
         key, sep, ver = part.partition("=")
@@ -16137,77 +16073,6 @@ def _docker_cp_supervisor_files(container: str) -> list[str]:
     return copied
 
 
-def _read_supervisor_metadata(container: str) -> dict:
-    """Inspect the existing supervisor; return the params needed to recreate
-    it with `build_supervisor_docker_args` (used by `update --rebuild`)."""
-    r = run_check(["docker", "inspect", container])
-    data = json.loads(r.stdout)[0]
-
-    # The SSH host port the project was made with: the container's own
-    # binding (a container from before the SSH relay), else its relay's.
-    port_bindings = (data.get("HostConfig") or {}).get("PortBindings") or {}
-    ssh_b = port_bindings.get(f"{PROJECT_SSH_CONTAINER_PORT}/tcp") or []
-    ssh_port = (int(ssh_b[0]["HostPort"]) if ssh_b
-                else _ssh_relay_port_binding(container.removeprefix(CONTAINER_PREFIX)))
-
-    # Env: SSH_PASSWORD and a web app's values.
-    env: dict[str, str] = {}
-    for entry in (data.get("Config") or {}).get("Env") or []:
-        if "=" in entry:
-            k, v = entry.split("=", 1)
-            env[k] = v
-
-    labels = (data.get("Config") or {}).get("Labels") or {}
-
-    # Bind-mounts other than /workspace and the inner Docker's volume —
-    # i.e. user-supplied --mount folders under /workspace/mnt/<basename>/.
-    extra_mounts: list[str] = []
-    for m in data.get("Mounts") or []:
-        dst_in = m.get("Destination", "")
-        if dst_in in ("/workspace", "/var/lib/docker"):
-            continue
-        if m.get("Type") != "bind":
-            continue
-        ro = ":ro" if m.get("RW") is False else ""
-        extra_mounts += ["-v", f"{m['Source']}:{dst_in}{ro}"]
-
-    hc = data.get("HostConfig") or {}
-    mem_bytes = hc.get("Memory") or 0
-    if mem_bytes and mem_bytes % (1024 ** 3) == 0:
-        memory = f"{mem_bytes // (1024 ** 3)}g"
-    elif mem_bytes:
-        memory = str(mem_bytes)
-    else:
-        memory = ""
-    nano_cpus = hc.get("NanoCpus") or 0
-    cpus = f"{nano_cpus / 1e9:g}" if nano_cpus else ""
-
-    service_flags: dict[str, bool] = {}
-    for sid in KNOWN_SERVICES:
-        v = labels.get(f"{SERVICE_LABEL_PREFIX}{sid}")
-        # A missing label (legacy projects, or a newer service absent at create)
-        # falls back to the service's create-time default via _service_default —
-        # ON for most, OFF for DEFAULT_OFF_SERVICES (reader). ALWAYS_ON_SERVICES
-        # are forced True regardless below.
-        service_flags[sid] = _service_default(sid) if v is None else (v != "disabled")
-    for sid in ALWAYS_ON_SERVICES:
-        service_flags[sid] = True
-
-    return {
-        # A docker project's web app, exactly as create wrote it (None ⇒ none).
-        "web": _web_from_env(env),
-        "ssh_port": ssh_port,
-        "ssh_pass": env.get("SSH_PASSWORD", ""),
-        "dind_mode": labels.get(DIND_MODE_LABEL, "privileged"),
-        "project_type": labels.get(PROJECT_TYPE_LABEL, PROJECT_TYPE_RESEARCH),
-        "substrate": labels.get(SUBSTRATE_LABEL, Substrate.DIND_SYSBOX.value),
-        "memory": memory,
-        "cpus": cpus,
-        "extra_mounts": extra_mounts,
-        "service_flags": service_flags,
-    }
-
-
 # What a piece of the home is named in the workspace while it is being copied:
 # the entrypoints restore the final names only, so never a copy that was cut off.
 HOME_COPY_PARTIAL = ".partial"
@@ -16358,6 +16223,13 @@ def _end_record_reader(project: str) -> None:
         raise ValidationError(not_ended + TRACK_READER_NOTHING_CHANGED)
 
 
+def _workspace_source(container: str) -> str:
+    """The host folder a project's container has as its /workspace."""
+    return run_check(["docker", "container", "inspect", "-f",
+                      '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}'
+                      '{{end}}{{end}}', container]).stdout.strip()
+
+
 def _dind_shape_current(container: str, project: str) -> bool:
     """Whether a Docker-in-Docker project's container can start again as it is:
     made with the inner fence, its inner Docker's store on the project's
@@ -16409,21 +16281,25 @@ def _dind_start_steps(project: str, container: str, dind_mode: str, ssh_port: in
     ]
 
 
-def _record_steps(workspace_path: Path, folders: "Sequence[str] | None",
-                  record: "Callable[[], None] | None" = None
+def _record_steps(project: str, workspace_path: Path, folders: "Sequence[str] | None",
+                  changes: dict, record: "Callable[[], None] | None" = None
                   ) -> "list[tuple[str, Callable[[], None]]]":
-    """The last start check of an Update that carries a change: its record."""
+    """The last start checks of an Update: its records. `folders`: the new set
+    it carries; `changes`: the container record's fields as the new container
+    has them; `record`: writes the agents after a removal."""
     steps: "list[tuple[str, Callable[[], None]]]" = []
     if folders is not None:
         steps.append(("its new folders could not be saved",
                       lambda: _write_folders_record(workspace_path, folders)))
     if record is not None:
         steps.append(("its new agents could not be saved", record))
+    steps.append(("its settings could not be saved",
+                  lambda: _change_container_record(project, **changes)))
     return steps
 
 
-def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name-defined]
-                      ) -> "list[OldInstructions]":
+def _start_dind_plain(project: str, cfg: "Config", record: dict,  # type: ignore[name-defined]
+                      progress) -> "list[OldInstructions]":
     """Start a stopped Docker-in-Docker project: the same container again, with
     its installs, its inner Docker and the boxes that were running. Nothing of
     RS's own is staged and no image is moved (that is _recreate_supervisor's,
@@ -16436,11 +16312,10 @@ def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name
     at its end."""
     container = container_name_for(project)
     workspace_path = workspace_path_for(project, cfg)
-    ssh_port = project_ssh_port(project, cfg)
-    md = _read_supervisor_metadata(container)
     _apply_project_pids_limit(container, project_pids_limit(), progress)
     run_check(["docker", "start", container])
-    for _check, step in _dind_start_steps(project, container, md["dind_mode"], ssh_port):
+    for _check, step in _dind_start_steps(project, container, record["dind_mode"],
+                                          record["ssh_port"]):
         step()
     _activity_exec(container, "refresh", [])    # the counts only, no hook
     # Before the wiring, which an agent just added takes part in, and before
@@ -16481,7 +16356,7 @@ def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name
             _status_bar_into_boxes(container, workspace_path, boxes, box_new, progress)
             _activity_into_boxes(container, workspace_path, boxes, box_new, progress)
         found += _box_tool_home_skills(project, container, ["--boxes"], progress)
-    _settle_switched_services(container, workspace_path)
+    _settle_switched_services(container, record["services"])
     return found
 
 
@@ -16646,15 +16521,15 @@ def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Pat
                         {**styles, **{sid: _style_digest(d) for sid, d in texts.items()}})
 
 
-def _settle_switched_services(container: str, workspace_path: Path) -> None:
-    """Bring the editor and the reader to the switch made while the project ran:
-    the boot starts each from the container's creation settings, which such a
-    switch cannot change."""
-    made = _read_service_flags(container)
-    want = _apply_service_override(made, workspace_path)
+def _settle_switched_services(container: str, services: dict[str, bool]) -> None:
+    """Bring the editor and the reader to their recorded switch (`services`)
+    when it was made while the project ran: the boot starts each from the
+    environment this container was created with, which such a switch cannot
+    change."""
+    booted = _container_env(container)
     changed = [(sid, switch) for sid, switch in (("code-server", _switch_editor),
                                                  ("reader", _switch_reader))
-               if want[sid] != made[sid]]
+               if services[sid] != (booted.get(_service_env_name(sid)) == "enabled")]
     if not changed:
         return
     # Past the boot's own service steps, or it would start one again after it
@@ -16665,7 +16540,7 @@ def _settle_switched_services(container: str, workspace_path: Path) -> None:
            and time.monotonic() < deadline):
         time.sleep(1)
     for sid, switch in changed:
-        switch(container, want[sid])
+        switch(container, services[sid])
 
 
 def _put_back_previous(project: str, workspace_path: Path) -> None:
@@ -16729,10 +16604,11 @@ KEEP_OR_UNTICK = (
     "installed outside /workspace” unticked.")
 
 
-def _keep_left_out(container: str, agents: "Sequence[str]") -> "re.Pattern[str]":
+def _keep_left_out(record: dict, agents: "Sequence[str]") -> "re.Pattern[str]":
     """What matches a path of the project's container that an Update never
     copies, with everything below it: what RS brings itself (the downloads of
-    the agents it runs there, `agents`; another one is the user's own), its
+    the agents it runs there, `agents`; another one is the user's own; of node
+    and of the web app its `record` names), its
     records, the sign-ins (they have their own way, _copy_home_out), caches
     and logs."""
     home = [".claude", ".claude.json*", ".local/share/pi-agent", ".ssh", ".gitconfig",
@@ -16744,9 +16620,9 @@ def _keep_left_out(container: str, agents: "Sequence[str]") -> "re.Pattern[str]"
             ".local/bin/pi-plan", ".local/bin/pi-work"]
     for a in agents:
         home += _KEEP_AGENT_FILES[a]
-    if _read_service_flags(container).get("node"):
+    if record["services"]["node"]:
         home += _KEEP_NODE_FILES
-    web = _project_web(container)
+    web = record["web"]
     for key in APP_PIN_PLACEHOLDER_RE.findall(web["setup"] if web else ""):
         if key in APP_PINS:         # the web app its setup copies in
             home += [f".local/lib/node_modules/{APP_PINS[key]['pkg']}",
@@ -17002,18 +16878,19 @@ def _keep_apt(previous: str, container: str, added: "set[str]") -> None:
         die(f"the apt packages {', '.join(sorted(wanted))}: {' '.join(why) or r.stderr.strip()}")
 
 
-def _keep_steps(project: str, container: str, workspace_path: Path, agents: "Sequence[str]",
+def _keep_steps(project: str, container: str, record: dict, agents: "Sequence[str]",
                 said: "list[str]", progress=None) -> "list[tuple[str, Callable[[], None]]]":
     """The start check that brings what was installed outside /workspace from
     the previous container into the new one. What stays behind although the
-    user put it there is added to `said`, for the Update's result. `agents`:
-    the ones RS runs in the previous container."""
+    user put it there is added to `said`, for the Update's result. `record`:
+    the container record from before this Update, and `agents` the ones RS
+    runs: what the previous container has."""
     def keep() -> None:
         previous = previous_container_name_for(project)
         (progress or _NULL_PROGRESS).step(
             "keep", "bringing over what was installed outside /workspace")
         print("bringing over what was installed outside /workspace...")
-        left_out = _keep_left_out(previous, agents)
+        left_out = _keep_left_out(record, agents)
         every, changed = _container_changes(previous)
         # Where installs go; RS's conda is in /opt.
         places = (f"{_AGENT_HOME}/", "/usr/local/", "/opt/")
@@ -17022,8 +16899,7 @@ def _keep_steps(project: str, container: str, workspace_path: Path, agents: "Seq
         dropped = {p for p in added if left_out.match(p) or
                    os.path.basename(p) == "__pycache__" and os.path.dirname(p) not in added}
         dropped |= {p for p in added if os.path.dirname(p) in dropped}
-        flags = _apply_service_override(_read_service_flags(previous), workspace_path)
-        stays, lines = _keep_packages(previous, container, added, flags.get("reader", False))
+        stays, lines = _keep_packages(previous, container, added, record["services"]["reader"])
         _copy_kept(previous, container, _keep_units(added, dropped | stays))
         _keep_apt(previous, container, every)
         said.extend(lines)
@@ -17107,10 +16983,9 @@ def _recreate_supervisor(
     one is put back under its name and left stopped, unchanged, its sign-ins
     included. Until the checks passed nothing in the inner Docker changes.
 
-    Workspace, inner Docker, network, SSH port, env, mounts, memory/CPU limits
-    all survive because they're recovered from the existing container's
-    metadata. Creds are copied through /workspace/.creds-stash, never via /tmp.
-    What was installed outside /workspace comes along unless `keep` is False.
+    Its kind, limits, SSH port, switches and mounts are the project's container
+    record's, never the old container's. Creds are copied through
+    /workspace/.creds-stash, never via /tmp. What was installed outside /workspace comes along unless `keep` is False.
 
     The post-create hook runs against the not-yet-started container —
     used by `cmd_project_update` to docker-cp edited files in before the
@@ -17138,7 +17013,8 @@ def _recreate_supervisor(
         state, text = _rs_commands_state(container)
         if state in ("old-image", "unreadable"):
             raise ValidationError(text)
-    md = _read_supervisor_metadata(container)
+    md = read_container_record(project)
+    ssh_pass = read_ssh_password(project)
     # A docker-substrate project has no inner Docker and its own path
     # (_recreate_docker_substrate). If one ever reaches here it's a routing
     # bug, not a recoverable state.
@@ -17149,12 +17025,6 @@ def _recreate_supervisor(
     # The image the new container is made from, not the old container's.
     if not _image_inner_fence(substrate_image):
         raise ValidationError(INNER_FENCE_OLD_IMAGE)
-    # The SSH port its relay publishes, read before anything is touched. The
-    # marker is the authority (the port the project owns); the binding the old
-    # container or relay was made with is the only record a pre-change
-    # project has and stays as the fallback — read-only, no write-back (a
-    # marker read-modify-write is the clobber class B31 describes).
-    ssh_port = project_ssh_port(project, cfg)
     # The task cap from the host settings, read before anything is touched: a
     # damaged settings file refuses here, never after the project was stopped.
     pids_limit = project_pids_limit()
@@ -17166,15 +17036,15 @@ def _recreate_supervisor(
     # project is touched: the record changes once the project runs. One that
     # will not end stops the update here.
     _end_record_reader(project)
-    # The project's folders, decided BEFORE anything is touched: a saved ⚙
-    # change that cannot apply leaves the old binds (and says so).
-    extra_mounts, gone_mounts = _apply_folder_plan(
-        workspace_path, md["extra_mounts"], progress, folders)
+    # The project's folders, decided BEFORE anything is touched: one that
+    # cannot be mounted refuses the Update.
+    mounted = list(folders if folders is not None else _read_folders_record(workspace_path))
+    extra_mounts, gone_mounts = _folder_binds(md, mounted)
     # The network the new container joins, and the old one keeps for a start
     # after an Update that fails.
     network = project_network_for(project)
-    _heal_project_network(project, container, progress or _NULL_PROGRESS)
-    _restore_project_network(project, container, progress or _NULL_PROGRESS)
+    _heal_project_network(project, container, md["substrate"], progress or _NULL_PROGRESS)
+    _restore_project_network(project, container, md["egress"], progress or _NULL_PROGRESS)
 
     # Stopped first, so the sign-ins and the git auth are COPIED out: the old
     # container keeps its own, for an Update that fails.
@@ -17184,11 +17054,9 @@ def _recreate_supervisor(
     _stash_creds_for_rebuild(container, workspace_path)
     _stash_git_auth_for_rebuild(container, workspace_path)
 
-    # No explicit flags (a bare update) → label-derived flags
-    # overlaid with the live-toggle override, so a live editor enable survives the
-    # recreate. update()'s explicit-change path clears the override after.
-    flags = (service_flags if service_flags is not None
-             else _apply_service_override(md["service_flags"], workspace_path))
+    # No explicit flags (a bare update) → the recorded ones, which a live
+    # editor or reader switch changed too.
+    flags = service_flags if service_flags is not None else md["services"]
     # Claude's model in its own settings file on a labelled image (I33 slice 3).
     model_in_settings = _label_is_set("image", substrate_image)
     # A lab project's tracking service, from the project's record (never the
@@ -17201,14 +17069,14 @@ def _recreate_supervisor(
         project=project,
         network=network,
         workspace_path=workspace_path,
-        ssh_pass=md["ssh_pass"],
+        ssh_pass=ssh_pass,
         dns_servers=cfg.sandbox_dns,
         memory=md["memory"],
         cpus=md["cpus"],
         image=substrate_image,
         dind_mode=md["dind_mode"],
         tracking=tracking,
-        project_type=md["project_type"],
+        project_type=md["type"],
         substrate=md["substrate"],
         service_flags=flags,
         # From the MARKER, never the live container's env: the marker is the
@@ -17221,8 +17089,7 @@ def _recreate_supervisor(
                 else _read_marker_agents(workspace_path)),
         pids_limit=pids_limit,
     )
-    if extra_mounts:
-        docker_args = docker_args[:-1] + extra_mounts + [docker_args[-1]]
+    docker_args = docker_args[:-1] + extra_mounts + [docker_args[-1]]
     # build_supervisor_docker_args emits ["run", "-d", ...]; convert to create.
     assert docker_args[0] == "run" and docker_args[1] == "-d"
     create_args = ["create"] + docker_args[2:]
@@ -17231,11 +17098,12 @@ def _recreate_supervisor(
                    else UPDATE_NOT_STARTED_OLD_SHAPE)
     not_kept: "list[str]" = []
     _swap_container(project, workspace_path, create_args,
-                    [*_dind_start_steps(project, container, md["dind_mode"], ssh_port),
-                     *(_keep_steps(project, container, workspace_path,
+                    [*_dind_start_steps(project, container, md["dind_mode"], md["ssh_port"]),
+                     *(_keep_steps(project, container, md,
                                    _project_running_agents(workspace_path), not_kept, progress)
                        if keep else []),
-                     *_record_steps(workspace_path, folders, record)],
+                     *_record_steps(project, workspace_path, folders,
+                                    {"services": flags, "mounted_folders": mounted}, record)],
                     not_started=not_started, post_create_hook=post_create_hook)
     _report_warnings(not_kept, progress)
     # The old container (the only one that mounted them) is gone, so a removed
@@ -17535,7 +17403,7 @@ def _apply_project_pids_limit(container: str, pids_limit: int, progress=None) ->
                           + (f" ({err[-1][-200:]})" if err else "")], progress)
 
 
-def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-defined]
+def _start_docker_substrate(project: str, cfg: "Config", record: dict,  # type: ignore[name-defined]
                             progress=None) -> None:
     """Start a stopped `docker`-substrate project: the same container again,
     with its installs and its home (_start_dind_plain is the Docker-in-Docker
@@ -17551,14 +17419,13 @@ def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-de
     # without a re-creation (which would cost everything installed outside
     # /workspace).
     _apply_project_pids_limit(container, project_pids_limit(), progress)
-    ssh_port = project_ssh_port(project, cfg)
     run_check(["docker", "start", container])
     # A project created before mountpoints were pre-created: hand its
     # root-owned mnt/ back (no-op otherwise).
     _reclaim_mount_root(container, workspace_path_for(project, cfg), progress)
     network = project_network_for(project)
     inject_route(container, get_router_ip(network))
-    ensure_ssh_relay(project, ssh_port)
+    ensure_ssh_relay(project, record["ssh_port"])
     _activity_exec(container, "refresh", [])    # the counts only, no hook
     _heal_docker_dev_gitea(project, cfg, network, progress)
     # Opt-in fetch surface (marker-gated; universal staging RETIRED): a stop
@@ -17576,14 +17443,11 @@ def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-de
     # after a rebuild) retries it now: the home survived the stop, so a
     # finished setup is never re-run. This is what "stop the project and
     # start it again" in its texts means.
-    # Its setup is filled from the pins the container's label records (a
-    # container from before managed app versions has a literal setup and no
-    # label: nothing to fill).
-    web = _project_web(container)
+    # Its setup is filled from the pins recorded with it.
+    web = record["web"]
     if web:
         _retry_project_steps(project, container, web, progress or _NULL_PROGRESS,
-                             parse_app_pins_label(
-                                 (_container_labels(container) or {}).get(APP_PINS_LABEL, "")))
+                             parse_app_pins(web["pins"]))
     # The agents' models saved while the project was stopped (I33 slice 3):
     # the home survived the stop, so they are written into it now.
     ws = workspace_path_for(project, cfg)
@@ -17595,28 +17459,34 @@ def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-de
     _apply_account_links(container, ws, list(_read_marker_agents(ws)), progress=progress)
 
 
-def _without_mount(mounts: list[str], dst: str) -> list[str]:
-    """Drop every ['-v', 'src:dst[:ro]'] pair targeting container path ``dst`` from
-    a flat docker -v arg list (host paths are POSIX, so the dst is the 2nd
-    colon-field)."""
+def _download_mounts(agents: "Sequence[str]", service_flags: dict[str, bool],
+                     web: "dict | None", app_pins: "dict[str, str]") -> list[str]:
+    """The read-only mounts of RS's downloads a plain Docker project's container
+    gets, for its create and its Update: each agent at /opt/agent-dist/<agent>,
+    the editor and node when they are on, and the apps its web app's setup
+    names. They are copy-sources: the entrypoint copies the agents and the
+    editor into the home at first boot (the mounts ARE the enabled set, the
+    label only names it), _deploy_node node, the setup its app. A
+    Docker-in-Docker project gets staged copies instead.
+    A re-download REPLACES the host folder of the editor and of node, so a
+    RUNNING container's mount of it reads empty until its next start. Harmless
+    by design: these are read only while a container is new."""
     out: list[str] = []
-    i = 0
-    while i < len(mounts):
-        if mounts[i] == "-v" and i + 1 < len(mounts):
-            parts = mounts[i + 1].split(":")
-            if len(parts) >= 2 and parts[1] == dst:
-                i += 2
-                continue
-            out += [mounts[i], mounts[i + 1]]
-            i += 2
-        else:
-            out.append(mounts[i])
-            i += 1
+    if agents:
+        out += ["--label", f"{AGENT_LABEL}={','.join(agents)}"]
+    for a in agents:
+        out += ["-v", f"{agent_dist_path(a)}:{AGENT_DIST_MOUNT}/{a}:ro"]
+    if service_flags.get("code-server") and editor_dist_present():
+        out += ["-v", f"{paths.editor_dist_dir()}:{EDITOR_DIST_MOUNT}:ro"]
+    if service_flags.get("node") and node_dist_present():
+        out += ["-v", f"{paths.node_dist_dir()}:{NODE_DIST_MOUNT}:ro"]
+    if web:
+        out += _app_dist_mount_args(web["setup"], app_pins)
     return out
 
 
 def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignore[name-defined]
-                             project: str, container: str, progress,
+                             project: str, container: str, record: dict, progress,
                              plan: "_AgentSettingsPlan | None" = None,
                              folders: "Sequence[str] | None" = None,
                              keep: bool = True) -> "UpdateResult":  # type: ignore[name-defined]
@@ -17639,8 +17509,7 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
     # die via `not touched` with a message about the *editor* — telling the
     # operator the wrong thing about why their model change was refused.
     # Same posture for the agent SET (STAGE_PI_AGENT): a docker box's
-    # per-agent dist mounts are fixed at docker run and recovered from the old
-    # container on recreate, so there is no additive path — refuse, by name, so
+    # per-agent dist mounts are fixed at docker run, so there is no additive path — refuse, by name, so
     # `--agent x --enable code-server` cannot recreate the box and drop the agent
     # silently, and `--agent x` alone is not refused with the editor's message.
     if req.agents is not None:
@@ -17678,32 +17547,13 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
         # the re-creation.
         _require_home_restore_image()
         # The rebuild fills the app's setup with the app versions (the host
-        # downloads'), and brings a project whose record names a built-in web
-        # workflow onto that workflow's current app. A label-less one whose
-        # record names none keeps its old setup unlabelled at an Update, which
-        # says so at its end; an editor switch is refused here. A setup naming
-        # an app this host has not downloaded, or an unknown version, is
-        # refused here too, before anything is touched.
+        # downloads'), and brings the project onto its built-in workflow's
+        # current app. A setup naming an app this host has not downloaded, or
+        # an unknown version, is refused here too, before anything is touched.
         app_pins = read_app_pins()
-        web_override = None
-        own_web = _project_web(container)
-        if bare:
-            app_owed, web_override, app_item = _app_pins_rebuild_owed(
-                project, cfg, container, app_pins)
-            if app_owed is None:
-                raise ValidationError(app_item.reason)
-            if app_item is not None:
-                found.append(app_item)
-            if app_owed:
-                what = _app_pins_progress_text((web_override or own_web)["setup"], app_pins)
-        elif own_web:
-            builtin = _builtin_project_web(project, cfg)
-            if builtin is not None:
-                web_override = {"start": builtin["start"], "port": own_web["port"],
-                                "setup": builtin["setup"]}
-            elif APP_PINS_LABEL not in (_container_labels(container) or {}):
-                raise ValidationError(_APP_PINS_NO_WORKFLOW_SWITCH)
-            app_pins_label_value((web_override or own_web)["setup"], app_pins)
+        web = _current_project_web(record["web"], app_pins)
+        if bare and web != record["web"]:
+            what = _app_pins_progress_text(web["setup"], app_pins)
     if plan.any():
         # The agents' models: recorded, then written into the agents' own files
         # (a stopped project gets them at its next start). Applied before an
@@ -17721,98 +17571,72 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
                                 effort_dropped=["supervisor"] if plan.effort_dropped else [])
     # After the last refusal; the recreate below reconciles from the clean file.
     _drop_reserved_port_entries(project, cfg, progress)
-    flags = None if bare else _compute_service_flags(
-        enable_services, disable_services, base=_read_service_flags(container))
+    flags = record["services"] if bare else _compute_service_flags(
+        enable_services, disable_services, base=record["services"])
     progress.step("recreate", "making the project's new container"
                   + (f" with {what}" if what else ""))
     print(f"=== Updating project: {project}{'' if bare else ' (editor toggle)'} ===")
     _recreate_docker_substrate(project, cfg, service_flags=flags,
                                progress=progress, found=found,
-                               app_pins=app_pins, web_override=web_override,
+                               app_pins=app_pins, web=web,
                                folders=folders, keep=keep)
     _raise_old_instructions(found)
     return UpdateResult(project=project, rebuilt=False)
 
 
 def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[name-defined]
-                               service_flags: dict[str, bool] | None,
+                               service_flags: dict[str, bool],
                                found: "list[OldInstructions]",
+                               app_pins: "dict[str, str]",
+                               web: "dict | None",
                                progress=None,
-                               app_pins: "dict[str, str] | None" = None,
-                               web_override: "dict | None" = None,
                                folders: "Sequence[str] | None" = None,
                                keep: bool = True) -> None:
     """A `docker`-substrate (plain runc) project's new container, for its Update
-    and its editor switch (`service_flags`; None keeps the container's own).
+    and its editor switch, with these service switches and this web app (`web`,
+    whose setup names versions of `app_pins`).
     Simpler than _recreate_supervisor (no inner dockerd, no image re-staging),
     but the old container is kept the same way until the new one has passed its
     start checks (_swap_container), here the route, the SSH relay and the
     restored home. The agents' state rides through the workspace the same way
     too: Claude's login and settings, ~/.claude.json and pi's agent dir are
     copied out of the stopped old container and the image's entrypoint restores
-    them, so the agents stay signed in. Workspace bind-mount, network, SSH
-    port/password, agent-dist mounts, and extra --mount folders all survive
-    (recovered from the container's metadata); the editor-dist mount is
-    re-derived from the NEW code-server flag (host-cache sourced, so it just
-    re-applies). `folders` and `keep` as in _recreate_supervisor. An old instructions file met is appended to `found` (the verb
-    raises)."""
+    them, so the agents stay signed in. Its limits, SSH port and password and
+    folders are the project's records', and the mounts of RS's downloads are
+    derived from them (_download_mounts). `folders` and `keep` as in
+    _recreate_supervisor. An old instructions file met is appended to `found`
+    (the verb raises)."""
     container = container_name_for(project)
     workspace_path = workspace_path_for(project, cfg)
     # An Update that was cut off: back to its previous container first.
     if container_exists(previous_container_name_for(project)):
         _put_back_previous(project, workspace_path)
     was_running = container_running(container)
-    md = _read_supervisor_metadata(container)
-    if md.get("substrate") != Substrate.DOCKER.value:
+    md = read_container_record(project)
+    ssh_pass = read_ssh_password(project)
+    if md["substrate"] != Substrate.DOCKER.value:
         die(f"_recreate_docker_substrate called for non-docker project {project!r}")
-    if service_flags is None:
-        service_flags = md["service_flags"]
-    # The SSH port its relay publishes (same reasoning as _recreate_supervisor).
-    ssh_port = project_ssh_port(project, cfg)
     # The task cap, read before anything is touched (as _recreate_supervisor).
     pids_limit = project_pids_limit()
     # An image that cannot restore the agents' state refuses here, before
     # anything is touched (its stash would be made and never put back).
     _require_home_restore_image()
-    # The web app the new container runs, decided before anything is touched.
-    # `web_override` is the caller's (it brings a container onto its built-in
-    # workflow's app). Otherwise: a project whose record names a
-    # built-in web workflow takes that workflow's CURRENT app (start script and
-    # setup, its own port kept), labelled or not, so whichever re-creation
-    # comes first (an Update, an editor switch) brings a setup or start script
-    # that differs from it up to date. A record naming none keeps the
-    # container's own app: labelled, with the pins it names; label-less
-    # (from before managed app versions) with NO label (stamping one would
-    # claim pins its literal setup never had); the Update reports it, an editor
-    # switch refused it already. The pins are the host downloads' versions,
-    # read once (the caller's, else here); a setup naming an app with no
-    # download refuses here, before any side effect.
-    if app_pins is None:
-        app_pins = read_app_pins()
-    web = md.get("web")
-    if web:
-        builtin = (_builtin_project_web(project, cfg)
-                   if web_override is None else None)
-        if web_override is not None:
-            web = dict(web_override)
-            web["pins"] = app_pins_label_value(web["setup"], app_pins)
-        elif builtin is not None:
-            web = {"start": builtin["start"], "port": web["port"],
-                   "setup": builtin["setup"]}
-            web["pins"] = app_pins_label_value(web["setup"], app_pins)
-        elif APP_PINS_LABEL in (_container_labels(container) or {}):
-            web = dict(web, pins=app_pins_label_value(web["setup"], app_pins))
-    # The project's folders, decided before anything is touched (the same rule
-    # as _recreate_supervisor): a saved ⚙ change that cannot apply leaves the
-    # old binds and says so.
-    folder_mounts, gone_mounts = _apply_folder_plan(
-        workspace_path, md["extra_mounts"], progress, folders)
+    # The project's folders and agents, decided before anything is touched (the
+    # same rule as _recreate_supervisor). An agent's download is mounted from
+    # this machine, and docker would make a missing one, empty.
+    mounted = list(folders if folders is not None else _read_folders_record(workspace_path))
+    folder_mounts, gone_mounts = _folder_binds(md, mounted)
+    agents = [a for a in _read_marker_agents(workspace_path) if a in KNOWN_AGENTS]
+    for a in agents:
+        if not dist_present(a):
+            raise ValidationError(f"agent {a!r}: no cached dist — pull it under Host → "
+                                  "Software first")
 
     # The network the new container joins, and the old one keeps for a start
     # after a re-creation that fails (as in _recreate_supervisor).
     network = project_network_for(project)
-    _heal_project_network(project, container, progress or _NULL_PROGRESS)
-    _restore_project_network(project, container, progress or _NULL_PROGRESS)
+    _heal_project_network(project, container, md["substrate"], progress or _NULL_PROGRESS)
+    _restore_project_network(project, container, md["egress"], progress or _NULL_PROGRESS)
 
     # The agents' state (Claude's login and settings, ~/.claude.json, pi's
     # agent dir) and the git auth (GitHub key + commit identity) ride the
@@ -17828,17 +17652,13 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
 
     # Claude's model in its settings file on a labelled image (I33 slice 3).
     boot_settings = _label_is_set("image", MINIMAL_IMAGE)
-    # The docker box's agent set lives in its recovered per-agent mounts
-    # (`-v <cache>/<a>:/opt/agent-dist/<a>:ro`, docker-run fixed) — the same
-    # source the entrypoint's per-agent loop reads, so env and deploy agree.
-    agents = _agents_from_mounts(md["extra_mounts"])
     docker_args = build_supervisor_docker_args(
         container_name=container, project=project, network=network,
         workspace_path=workspace_path,
-        ssh_pass=md["ssh_pass"], dns_servers=cfg.sandbox_dns,
+        ssh_pass=ssh_pass, dns_servers=cfg.sandbox_dns,
         memory=md["memory"], cpus=md["cpus"], image=MINIMAL_IMAGE,
         dind_mode=md["dind_mode"],
-        project_type=md["project_type"], substrate=md["substrate"],
+        project_type=md["type"], substrate=md["substrate"],
         service_flags=service_flags,
         # Marker-sourced, same reasoning as _recreate_supervisor.
         agent_pair=_read_models(workspace_path).get("supervisor"),
@@ -17847,32 +17667,15 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
         # (I33 slice 3); a restored one keeps its own.
         model_in_settings=boot_settings,
         agents=agents,
-        # The web app decided above: as the old container carried it (its own
-        # env, host-written; nothing inside the container can change it), or
-        # its built-in workflow's current one — with the app pins it is filled
-        # with, recorded as APP_PINS_LABEL.
         web=web,
         # pi's create-time pair rides along again (marker-sourced, like the
         # Claude pair above): merged only where the boot installs pi's
         # settings, i.e. when none were restored.
         pi_pair=_read_pi_pair(workspace_path),
         pids_limit=pids_limit)
-    # Recovered binds minus any prior editor-dist mount (agent-dist + --mount folders
-    # pass through); re-derive the editor mount from the new flag (mirrors create).
-    # The recreate is also what re-binds a mount that a re-download orphaned (the
-    # host cache directory is swapped; see the mount comment in create()).
-    extra = _without_mount(folder_mounts, EDITOR_DIST_MOUNT)
-    if service_flags.get("code-server") and editor_dist_present():
-        extra += ["-v", f"{paths.editor_dist_dir()}:{EDITOR_DIST_MOUNT}:ro"]
-    # The app downloads the same way: any recovered one is dropped and the
-    # mounts are re-derived from the setup the NEW container runs (a labelled
-    # app only: its pins were checked above; mirrors create).
-    for k in APP_PINS:
-        extra = _without_mount(extra, app_dist_mount(k))
-    if web and "pins" in web:
-        extra += _app_dist_mount_args(web["setup"], app_pins)
-    if extra:
-        docker_args = docker_args[:-1] + extra + [docker_args[-1]]
+    docker_args = (docker_args[:-1] + folder_mounts
+                   + _download_mounts(agents, service_flags, web, app_pins)
+                   + [docker_args[-1]])
 
     def home_restored() -> None:
         if not _wait_for_home_restore(container):
@@ -17890,11 +17693,13 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # the stash INTO a re-created ~/.claude.
     not_kept: "list[str]" = []
     _swap_container(project, workspace_path, ["create"] + docker_args[2:],
-                    [*_network_start_steps(project, container, ssh_port),
+                    [*_network_start_steps(project, container, md["ssh_port"]),
                      ("its home folder was not restored in time", home_restored),
-                     *(_keep_steps(project, container, workspace_path, agents, not_kept,
+                     *(_keep_steps(project, container, md, agents, not_kept,
                                    progress) if keep else []),
-                     *_record_steps(workspace_path, folders)],
+                     *_record_steps(project, workspace_path, folders,
+                                    {"services": service_flags, "web": web,
+                                     "mounted_folders": mounted})],
                     not_started=not_started)
     _report_warnings(not_kept, progress)
     _reclaim_mount_root(container, workspace_path, progress)
@@ -17905,8 +17710,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # path's repair stages them again, before the web steps below read them.
     _heal_docker_dev_gitea(project, cfg, network, progress)
     # Node seed (STAGE_NODE_SEED, D3): the rm + run wiped ~/.local, so re-deploy node
-    # into the fresh container fs. The node bind survived (recovered above; only the
-    # EDITOR mount is stripped), so _deploy_node has a live copy-source. WITHOUT this,
+    # into the fresh container fs from its mount. WITHOUT this,
     # `update --enable code-server` on a node box silently drops node — the mount
     # would be present but nothing copies it in. Gated on the flag the recreate is
     # applying (node is create-time only, so it is unchanged on this path).
@@ -17931,8 +17735,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # through it.
     if web:
         _rebuild_project_steps(project, container, web, cfg,
-                               progress or _NULL_PROGRESS,
-                               app_pins if "pins" in web else {})
+                               progress or _NULL_PROGRESS, app_pins)
     # The restored settings files keep their own models (the boot merges the
     # record only into a settings file it installs), so a model change saved
     # while the project was stopped, or an older project's one-time
@@ -17947,18 +17750,21 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     _apply_account_links(container, workspace_path, agents, progress=progress)
 
 
+def _record_service_switch(project: str, sid: str, on: bool) -> None:
+    services = read_container_record(project)["services"]
+    _change_container_record(project, services={**services, sid: on})
+
+
 def _live_toggle_editor(project: str, cfg: "Config", container: str,  # type: ignore[name-defined]
-                        workspace_path: Path, enable: bool, progress) -> "UpdateResult":  # type: ignore[name-defined]
+                        enable: bool, progress) -> "UpdateResult":  # type: ignore[name-defined]
     """Enable/disable the editor on a RUNNING dind supervisor WITHOUT recreating:
     deploy code-server live (it's already staged at /opt/editor-dist; only the
-    deploy was skipped when off) or kill its stub. The choice is persisted to the
-    service-override file so a later recreate/start honors it (the docker label is
-    immutable on a running container). Far faster than _recreate_supervisor (no
+    deploy was skipped when off) or kill its stub. The choice goes into the
+    container record, so a later recreate/start honors it (the container's own
+    setting is immutable). Far faster than _recreate_supervisor (no
     inner-image re-staging, no box relaunch)."""
     if enable and not editor_dist_present():
         die("no editor dist cached — pull it under Host → Software first")
-    # The choice is recorded in the settings folder: refuse a link there first.
-    _require_settings_folder(workspace_path)
     # update's sweep, after this path's last refusal (a refused update leaves
     # the port list as it was).
     _drop_reserved_port_entries(project, cfg, progress)
@@ -17969,7 +17775,7 @@ def _live_toggle_editor(project: str, cfg: "Config", container: str,  # type: ig
         progress.step("disable", "removing the editor")
         print(f"=== {project}: removing the editor (live) ===")
     _switch_editor(container, enable)
-    _write_service_override(workspace_path, "code-server", enable)
+    _record_service_switch(project, "code-server", enable)
     return UpdateResult(project=project, rebuilt=False)
 
 
@@ -18002,16 +17808,14 @@ def _switch_editor(container: str, enable: bool) -> None:
 
 
 def _live_toggle_reader(project: str, cfg: "Config", container: str,  # type: ignore[name-defined]
-                        workspace_path: Path, enable: bool, progress) -> "UpdateResult":  # type: ignore[name-defined]
+                        enable: bool, progress) -> "UpdateResult":  # type: ignore[name-defined]
     """Enable/disable the reader on a RUNNING dind supervisor WITHOUT recreating
     (STAGE_READER) — the twin of `_live_toggle_editor`: deploy the reader live (it's
     already staged at /opt/reader-dist; only the deploy was skipped when off) or kill
-    its server. The choice persists to the service-override file so a later
-    recreate/start honors it (the docker label is immutable on a running container)."""
+    its server. The choice goes into the container record, so a later
+    recreate/start honors it (the container's own setting is immutable)."""
     if enable and not reader_dist_present():
         die("no reader dist cached — pull it under Host → Software first")
-    # The choice is recorded in the settings folder: refuse a link there first.
-    _require_settings_folder(workspace_path)
     # update's sweep, after this path's last refusal (a refused update leaves
     # the port list as it was).
     _drop_reserved_port_entries(project, cfg, progress)
@@ -18022,7 +17826,7 @@ def _live_toggle_reader(project: str, cfg: "Config", container: str,  # type: ig
         progress.step("disable", "removing the reader")
         print(f"=== {project}: removing the reader (live) ===")
     _switch_reader(container, enable)
-    _write_service_override(workspace_path, "reader", enable)
+    _record_service_switch(project, "reader", enable)
     return UpdateResult(project=project, rebuilt=False)
 
 
@@ -20436,24 +20240,6 @@ def _project_has_fetch_consumers(workspace_path: "Path") -> bool:
     except Exception:
         return False
     return any(isinstance(e, dict) and e.get("fetch") for e in entries.values())
-
-
-def _agents_from_mounts(extra_mounts: list[str]) -> list[str]:
-    """Agent names out of a docker box's recovered `-v …:/opt/agent-dist/<a>:ro`
-    binds (create() mounts one per enabled agent). Tolerant: anything that is not
-    such a bind is skipped."""
-    out: list[str] = []
-    for m in extra_mounts:
-        if not isinstance(m, str) or ":" not in m:
-            continue
-        parts = m.split(":")
-        dest = parts[1] if len(parts) > 1 else ""
-        prefix = f"{AGENT_DIST_MOUNT}/"
-        if dest.startswith(prefix):
-            a = dest[len(prefix):]
-            if a in KNOWN_AGENTS and a not in out:
-                out.append(a)
-    return out
 
 
 def _read_marker_agents(workspace_path: "Path") -> list[str]:
@@ -23870,12 +23656,12 @@ EGRESS_LABELS = {Egress.OPEN.value: "Open", Egress.LOCKED.value: "Locked",
 
 def _update_egress(req: "UpdateRequest", cfg: "Config", project: str,  # type: ignore[name-defined]
                    container: str, progress) -> "UpdateResult":
-    """The project's egress, switched on RS's router, alone in its request:
-    the router holds the mode (its rule record), so nothing in the project
-    restarts and a stopped project switches too. Switching to locked or to
-    the allowlist then cuts the connections the range has open (the router
-    lets an established one through whatever the rules say); a cut that
-    fails leaves the new mode in place and ends the update with an error.
+    """The project's egress, switched on RS's router and then recorded, alone in
+    its request: nothing in the project restarts and a stopped project switches
+    too. Switching to locked or to the allowlist then cuts the connections the
+    range has open (the router lets an established one through whatever the
+    rules say); a cut that fails leaves the new mode in place and ends the
+    update with an error.
 
     The allowlist: the installation's one Allowlist, pushed to the router
     with the mode, each pinned host looked up again (push_project_allowlist).
@@ -23897,6 +23683,7 @@ def _update_egress(req: "UpdateRequest", cfg: "Config", project: str,  # type: i
         entries = push_project_allowlist(project, progress)
     else:
         apply_firewall_rules(network, mode, progress=progress)
+    _change_container_record(project, egress=mode)
     _report_warnings(remove_old_project_allowlist_files(project), progress)
     if mode in (Egress.LOCKED.value, Egress.ALLOWLIST.value):
         subnet = get_network_subnet(network)
@@ -23923,32 +23710,6 @@ def _update_egress(req: "UpdateRequest", cfg: "Config", project: str,  # type: i
     else:
         print(f"egress of {project!r} is now open.")
     return UpdateResult(project=project, rebuilt=False, egress=mode)
-
-
-def router_egress_mode(network: str) -> "str | None":
-    """The egress mode the router holds for a project network ("open",
-    "locked" or "allowlist"), read from its rule record; None when the router is not
-    running, the network does not exist, or the record cannot be read or
-    names anything else. A read for a panel: it never raises."""
-    try:
-        if not container_running(ROUTER_CONTAINER):
-            return None
-        # get_network_subnet's own read, without its die (and its error line);
-        # it fails when the network does not exist
-        r = run(["docker", "network", "inspect", network,
-                 "-f", "{{(index .IPAM.Config 0).Subnet}}"], capture_output=True)
-        subnet = (r.stdout or "").strip() if r.returncode == 0 else ""
-        if not subnet:
-            return None
-        r = run(["docker", "exec", ROUTER_CONTAINER, "cat",
-                 "/etc/sandbox/rules/" + subnet.replace("/", "_")], capture_output=True)
-        if r.returncode != 0:
-            return None
-        fields = (r.stdout or "").split()
-        mode = fields[1] if len(fields) > 1 else ""
-        return mode if mode in {m.value for m in Egress} else None
-    except (OSError, UnicodeDecodeError):
-        return None
 
 
 def _status_bar_into_boxes(container: str, workspace_path: "Path", boxes: "Sequence[str]",
@@ -25062,7 +24823,7 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
         "agents_local": local, "agents_staged": staged,
         "model_in_settings": _label_is_set("container", container),
         "harness": _read_harness(ws),
-        "egress": router_egress_mode(project_network_for(req.project)),
+        "egress": project_egress_mode(req.project),
     }
     env = _container_env(container) if running else {}
     if DEFAULT_AGENT in local:
@@ -32212,117 +31973,9 @@ def _compute_service_flags(
     return flags
 
 
-def _read_service_flags(container: str) -> dict[str, bool]:
-    """Recover per-service flags from a supervisor's existing labels.
-    A missing label (legacy projects, or a service that didn't exist when the
-    container was created) falls back to the service's create-time default via
-    `_service_default` — ON for most, OFF for DEFAULT_OFF_SERVICES (reader) — so
-    the "missing == on-create default" invariant holds for default-off services
-    too. Used by `_recreate_supervisor` so a bare `project update` preserves prior
-    --enable/--disable choices."""
-    if not container_exists(container):
-        return {sid: _service_default(sid) for sid in KNOWN_SERVICES}
-    r = run(["docker", "inspect", container, "-f",
-             "{{json .Config.Labels}}"], capture_output=True)
-    try:
-        labels = json.loads(r.stdout) or {}
-    except json.JSONDecodeError:
-        labels = {}
-    out: dict[str, bool] = {}
-    for sid in KNOWN_SERVICES:
-        v = labels.get(f"{SERVICE_LABEL_PREFIX}{sid}")
-        # "enabled"/"disabled" are authoritative; a missing label → the default.
-        out[sid] = _service_default(sid) if v is None else (v != "disabled")
-    for sid in ALWAYS_ON_SERVICES:
-        out[sid] = True
-    return out
-
-
-# Live-toggle service-flag overrides. A dind editor toggle (STAGE live-editor)
-# deploys/removes code-server via `docker exec` WITHOUT recreating — but a docker
-# label is immutable on a running container, so the live choice is recorded here
-# and overlaid onto the label-derived flags at the recreate/start paths, so the
-# editor survives a restart. update()'s recreate path clears the override for an
-# explicitly-changed service afterwards (the fresh label is then authoritative).
-def _service_override_path(workspace_path: Path) -> Path:
-    return workspace_path / ".orchestrator" / "service-overrides.json"
-
-
-def _read_service_override(workspace_path: Path) -> dict[str, bool]:
-    """{} when absent, unparseable or not usable (a link — orch_files)."""
-    try:
-        d = json.loads(orch_files.read_text(workspace_path, "service-overrides.json"))
-    # ValueError: bad JSON or a number past Python's digit limit;
-    # RecursionError: nesting deeper than the parser's stack.
-    except (OSError, ValueError, RecursionError):
-        return {}
-    return {k: bool(v) for k, v in d.items()} if isinstance(d, dict) else {}
-
-
-def _write_service_override(workspace_path: Path, sid: str, value: bool) -> None:
-    """Record a live toggle; a settings folder that is a link refuses (die —
-    the live toggles check it before their first side effect)."""
-    cur = _read_service_override(workspace_path)
-    cur[sid] = bool(value)
-    try:
-        orch_files.write_text(workspace_path, "service-overrides.json",
-                              json.dumps(cur, indent=2, sort_keys=True) + "\n",
-                              create=True)
-    except orch_files.Unusable as e:
-        die(str(e))
-
-
-def _clear_service_override(workspace_path: Path, sids, progress=None) -> None:
-    cur = _read_service_override(workspace_path)
-    if not any(sid in cur for sid in sids):
-        return
-    for sid in sids:
-        cur.pop(sid, None)
-    # Runs after a recreate: a settings folder that turned into a link only
-    # warns (nothing is written or removed through it).
-    try:
-        if cur:
-            orch_files.write_text(workspace_path, "service-overrides.json",
-                                  json.dumps(cur, indent=2, sort_keys=True) + "\n")
-        else:
-            try:
-                orch_files.unlink(workspace_path, "service-overrides.json")
-            except FileNotFoundError:
-                pass
-    except orch_files.Unusable as e:
-        _report_warnings([f"the editor/reader choice was not cleared: {e}"], progress)
-
-
-def _apply_service_override(base: dict[str, bool], workspace_path: Path) -> dict[str, bool]:
-    """Overlay live-toggle overrides onto a label-derived flag set. ALWAYS_ON
-    services are re-forced so a malformed/stale override can't disable the
-    supervisor substrate."""
-    out = dict(base)
-    out.update(_read_service_override(workspace_path))
-    for sid in ALWAYS_ON_SERVICES:
-        out[sid] = True
-    return out
-
-
 # ---------------------------------------------------------------------------
 # webui (browser SSH multiplexer + service-aware proxy host)
 # ---------------------------------------------------------------------------
-
-
-def _supervisor_ssh_pass(container: str) -> str | None:
-    """Read SSH_PASSWORD from a supervisor container's env. Returns None
-    when the container is missing or the password isn't published."""
-    if not container_exists(container):
-        return None
-    r = run(["docker", "inspect", container, "-f",
-             "{{range .Config.Env}}{{println .}}{{end}}"],
-            capture_output=True)
-    if r.returncode != 0:
-        return None
-    for line in r.stdout.splitlines():
-        if line.startswith("SSH_PASSWORD="):
-            return line.split("=", 1)[1]
-    return None
 
 
 def _webui_import_string(project: str, ssh_pass: str) -> str:
@@ -32358,9 +32011,7 @@ def webui_attach_info(req: "AttachRequest", cfg: "Config" | None = None) -> Atta
         die(f"project {req.name!r} does not exist")
     if not container_running(container):
         die(f"project {req.name!r} is not running; start it before attaching")
-    ssh_pass = _supervisor_ssh_pass(container)
-    if not ssh_pass:
-        die(f"could not read SSH password for {req.name!r}")
+    ssh_pass = read_ssh_password(req.name)
     # port 22 + user 'research' mirror _webui_import_string above; keep the two
     # in lockstep (both describe the same per-project-bridge endpoint).
     return AttachInfo(name=req.name, host=container, port=22,
@@ -32537,11 +32188,10 @@ BOX_WEB_LOOP_PATH = RS_LIB_DIR + "/rs-web-loop"   # an image keeping it there ca
 # are baked into rs-minimal at the same paths, its entrypoint starts the loop
 # when WEB_ENV_START is set, and the host hands it the tab's address. The env
 # names are the box's own (rs_sandbox passes them to a web box), so the scripts
-# stay one set. The setup text rides the env too, because the host re-runs it
-# after every rebuild (the rebuild resets the image-resident home).
+# stay one set. The setup, which the host re-runs after every rebuild (the
+# rebuild resets the image-resident home), is in the container record.
 WEB_ENV_START = "RS_BOX_WEB_START"
 WEB_ENV_PORT = "RS_BOX_WEB_PORT"
-WEB_ENV_SETUP = "RS_BOX_SETUP"
 # The setup marker, in the project user's home: rs-web-loop starts nothing and
 # rs-web-set reports not-ready until it exists. LOCKSTEP with both scripts.
 WEB_SETUP_DONE = ".rs-box-setup-done"
@@ -32564,115 +32214,35 @@ _WEB_SETUP_FAILED_LINE = (
 _WEB_NOT_RUNNING_MSG = "the project is not running; start it to open this tab"
 
 
-def _web_from_env(env: dict) -> dict | None:
-    """A docker project's web app from its container env ({start, port,
-    setup}), or None when the project has none (or the three are not all
-    there, which create never writes)."""
-    start, setup = env.get(WEB_ENV_START), env.get(WEB_ENV_SETUP)
+def _builtin_project_web(web: dict) -> "dict | None":
+    """The current app ({start, setup, label}) of the BUILT-IN store workflow a
+    recorded web app came from — built-ins only, never the custom registry (a
+    web app is a built-in-only key, so a broken custom file can never block
+    this). None when RS has that workflow no more, or it cannot be read."""
     try:
-        port = int(env.get(WEB_ENV_PORT, ""))
-    except ValueError:
-        return None
-    if not start or not setup:
-        return None
-    return {"start": start, "port": port, "setup": setup}
-
-
-def _project_web(container: str) -> dict | None:
-    """The web app a docker project's container was created with — read from
-    its own env, which works on a stopped container too. None ⇒ none."""
-    r = run(["docker", "container", "inspect", "-f", "{{json .Config.Env}}",
-             container], capture_output=True)
-    if r.returncode != 0:
-        return None
-    try:
-        entries = json.loads(r.stdout)
-    except ValueError:
-        return None
-    env: dict[str, str] = {}
-    for entry in entries if isinstance(entries, list) else []:
-        if isinstance(entry, str) and "=" in entry:
-            k, v = entry.split("=", 1)
-            env[k] = v
-    return _web_from_env(env)
-
-
-# A web-app project made before managed app versions, whose record no longer
-# names the built-in store workflow it came from: RS cannot know which setup
-# to bring it to. Browser-reachable; the Update still runs (its app as it is).
-_APP_PINS_NO_WORKFLOW = (
-    "this project was created before RS kept its app's version up to date, and "
-    "its record (/workspace/.orchestrator/project.json) no longer names the "
-    "store workflow it was created from, so its app keeps the version it has")
-# The same met by an editor switch, which rebuilds the project and so cannot
-# keep the old setup without stamping it current: refused before anything.
-_APP_PINS_NO_WORKFLOW_SWITCH = (
-    "this project was created before RS kept its app's version up to date, and "
-    "its record (/workspace/.orchestrator/project.json) no longer names the "
-    "store workflow it was created from; the editor was not switched")
-
-
-def _builtin_project_web(project: str, cfg: "Config") -> "dict | None":  # type: ignore[name-defined]
-    """The app ({start, setup, label}) of the BUILT-IN store workflow the project's
-    record names — built-ins only, never the custom registry (a web app is a
-    built-in-only key, so a broken custom file can never block this). None
-    when the record names none with an app, or the built-ins cannot be read.
-    The record is project-writable: rewriting it can only pick another
-    built-in's setup to run in that project's own container."""
-    wid = _read_marker_dict(workspace_path_for(project, cfg)).get("workflow")
-    if not isinstance(wid, str):
-        return None
-    try:
-        m = workflow.load_builtins().get(wid)
+        m = workflow.load_builtins().get(web["workflow"])
     except (workflow.WorkflowError, OSError, ValueError, RecursionError):
         return None
     if not isinstance(m, dict):
         return None
-    web, setup = m.get("web"), (m.get("setup") or "")
-    if not (isinstance(web, dict) and isinstance(web.get("start"), str)
+    app, setup = m.get("web"), (m.get("setup") or "")
+    if not (isinstance(app, dict) and isinstance(app.get("start"), str)
             and isinstance(setup, str) and setup.strip()):
         return None
-    return {"start": web["start"], "setup": setup.strip(), "label": web.get("label")}
+    return {"start": app["start"], "setup": setup.strip(), "label": app.get("label")}
 
 
-def _app_pins_rebuild_owed(project: str, cfg: "Config", container: str,  # type: ignore[name-defined]
-                           app_pins: dict[str, str]
-                           ) -> "tuple[bool, dict | None, OldInstructions | None]":
-    """What a docker web-app project's Update does for its app: (whether the app
-    changes, the web app the new container uses — None for the container's own,
-    an error item when it should change but cannot). A project whose
-    record names a built-in web workflow takes that workflow's CURRENT app
-    (start script and setup, its own port kept) whenever the container's own
-    differs from it, labelled or not, and a container with no APP_PINS_LABEL
-    (from before managed app versions) takes it too. Otherwise it is owed
-    exactly when the pins its setup names differ from the label. `owed` is
-    None when NO rebuild may run at all (the setup the rebuild would run names
-    an app this host has not downloaded, or a pin this RS does not know), so
-    the Update is refused with the item's reason."""
-    web = _project_web(container)
+def _current_project_web(web: "dict | None", app_pins: dict[str, str]) -> "dict | None":
+    """The web app a plain Docker project's new container runs, from the
+    recorded one (`web`; None for a project without one): its built-in
+    workflow's CURRENT start script and setup, its own port kept, else its own,
+    with the pins the setup names. ValidationError when the setup names an app
+    this host has not downloaded, or a pin this RS does not know."""
     if not web:
-        return False, None, None
-    labels = _container_labels(container)
-    if labels is None:
-        return False, None, None        # unreadable: the Update itself will say
-    label = labels.get(APP_PINS_LABEL)
-    builtin = _builtin_project_web(project, cfg)
-    if builtin is not None and (label is None or builtin["setup"] != web["setup"]
-                                or builtin["start"] != web["start"]):
-        try:
-            app_pins_label_value(builtin["setup"], app_pins)
-        except ValidationError as e:
-            return None, None, OldInstructions("app-pins", project, reason=str(e))
-        return True, {"start": builtin["start"], "port": web["port"],
-                      "setup": builtin["setup"]}, None
-    if label is None:
-        return False, None, OldInstructions("app-pins", project,
-                                            reason=_APP_PINS_NO_WORKFLOW)
-    try:
-        want = app_pins_label_value(web["setup"], app_pins)
-    except ValidationError as e:
-        return None, None, OldInstructions("app-pins", project, reason=str(e))
-    return want != label, None, None
+        return None
+    builtin = _builtin_project_web(web) or web
+    return {**web, "start": builtin["start"], "setup": builtin["setup"],
+            "pins": app_pins_text(builtin["setup"], app_pins)}
 
 
 def _app_pins_progress_text(setup: str, app_pins: dict[str, str]) -> str:
@@ -32722,9 +32292,8 @@ def _rerun_project_setup(container: str, web: dict, progress,
                          pins: "dict[str, str]") -> None:
     """Re-run a web-app project's setup in /workspace (the rebuild or an
     earlier failure left it unfinished), then mark it done, its app pins
-    filled from `pins` — the values the container's label records (a rebuild
-    passes the ones it just labelled it with; a plain start reads its label),
-    so the label always tells what was installed. Warn and continue on
+    filled from `pins` — the values of the container record, so the record
+    always tells what was installed. Warn and continue on
     failure, a pin that cannot be filled included: the rebuild or start
     itself took effect, the app stays stopped, and the next start retries.
     The only callers are the rebuild and a plain start."""
@@ -34330,59 +33899,47 @@ def box_list(req: "BoxListRequest", _progress=None) -> BoxListResult:  # type: i
 
 
 def _project_folders_view(project: str, workspace_path: Path,
-                          md: dict) -> ProjectFoldersResult:
-    """The ⚙ view of one project's folders from its container metadata and
-    its record. Names only — never a host path (``data_dir`` aside)."""
-    data = paths.datasets_root()
+                          record: dict) -> ProjectFoldersResult:
+    """The ⚙ view of one project's folders from its records. Names only —
+    never a host path (``data_dir`` aside)."""
+    mounted = record["mounted_folders"]
+    folders, problem = mounted, ""
     try:
-        data_real = data.resolve()
-    except (OSError, RuntimeError, ValueError):
-        raise ValidationError("RS's datasets folder could not be resolved")
-    _keep, mounted, fixed = _split_folder_binds(md["extra_mounts"], data_real)
-    mounted_rel = [str(Path(src).relative_to(data_real)) for src in mounted.values()]
-    plan = _folder_plan(workspace_path, md["extra_mounts"])
-    saved = plan.record
+        folders = list(_read_folders_record(workspace_path))
+        _folder_sources(record, folders)
+    except ValidationError as e:
+        problem = str(e)
     return ProjectFoldersResult(
         project=project,
-        folders=list(saved) if saved is not None else mounted_rel,
-        mounted=mounted_rel,
-        fixed=sorted(fixed),
-        pending=plan.pending,
-        problem=plan.problem,
-        rebuilds=md.get("substrate") == Substrate.DOCKER.value,
-        data_dir=str(data))
+        folders=folders,
+        mounted=mounted,
+        fixed=sorted(Path(m).name for m in record["mounts"]),
+        pending=not problem and set(folders) != set(mounted),
+        problem=problem,
+        rebuilds=record["substrate"] == Substrate.DOCKER.value,
+        data_dir=str(paths.datasets_root()))
 
 
-def _project_folders_md(project: str) -> dict:
-    container = container_name_for(project)
-    if not container_exists(container):
+def _project_folders_record(project: str) -> dict:
+    if not container_exists(container_name_for(project)):
         die(f"project {project!r} has no container right now")
-    return _read_supervisor_metadata(container)
+    return read_container_record(project)
 
 
 def project_folders(req: "ProjectFoldersRequest", _progress=None) -> ProjectFoldersResult:  # type: ignore[name-defined]
-    """The ⚙ Sharing box's read: the saved folders (or the mounted ones when
-    none were saved), what is mounted now, the folders set at creation that
-    the browser cannot change, and whether a saved change waits for the next
-    Update. A docker inspect plus one small file read."""
+    """The ⚙ Sharing box's read: the saved folders, the ones the container
+    has, the folders set at creation that the browser cannot change, and
+    whether a saved change waits for the next Update."""
     cfg = load_config()
-    md = _project_folders_md(req.project)
-    return _project_folders_view(req.project, workspace_path_for(req.project, cfg), md)
+    record = _project_folders_record(req.project)
+    return _project_folders_view(req.project, workspace_path_for(req.project, cfg), record)
 
 
-def _checked_project_folders(md: dict, folders: Sequence[str]) -> list[str]:
-    """A project's new folder set as it is recorded, relative to RS's data
-    folder. The paths pass the same gate as create, plus a check against the
-    folders set at creation (a shared last name would mount both at one
-    place)."""
-    sources = resolve_data_mount_paths(folders)
-    try:
-        data_real = paths.datasets_root().resolve()
-    except (OSError, RuntimeError, ValueError):
-        raise ValidationError("RS's datasets folder could not be resolved")
-    _keep, _mounted, fixed = _split_folder_binds(md["extra_mounts"], data_real)
-    _check_fixed_names(sources, fixed)
-    return [str(Path(s).relative_to(data_real)) for s in sources]
+def _checked_project_folders(record: dict, folders: Sequence[str]) -> list[str]:
+    """A project's new folder set as it is recorded, relative to RS's datasets
+    folder, once every check passed (_folder_sources)."""
+    data_real = paths.datasets_root().resolve()
+    return [str(Path(s).relative_to(data_real)) for s in _folder_sources(record, folders)]
 
 
 def project_folders_set(req: "ProjectFoldersSetRequest", _progress=None) -> ProjectFoldersResult:  # type: ignore[name-defined]
@@ -34391,16 +33948,16 @@ def project_folders_set(req: "ProjectFoldersSetRequest", _progress=None) -> Proj
     carries them instead (UpdateRequest.folders). A refusal records nothing.
     The record is written beside the workspace, whole."""
     cfg = load_config()
-    md = _project_folders_md(req.project)
+    record = _project_folders_record(req.project)
     workspace_path = workspace_path_for(req.project, cfg)
-    rel = _checked_project_folders(md, req.folders)
+    rel = _checked_project_folders(record, req.folders)
     if not workspace_path.parent.is_dir():
         raise ValidationError(f"project {req.project!r} has no folder on disk")
     try:
         _write_folders_record(workspace_path, rel)
     except OSError:
         raise ValidationError("the folders could not be saved")
-    return _project_folders_view(req.project, workspace_path, md)
+    return _project_folders_view(req.project, workspace_path, record)
 
 
 def box_folders(req: "BoxFoldersRequest", _progress=None) -> BoxFoldersResult:  # type: ignore[name-defined]
@@ -34997,12 +34554,15 @@ def _is_port(value: Any) -> bool:
 def _rs_page_tabs(project: str, cfg: "Config",  # type: ignore[name-defined]
                   boxes: dict, published: dict) -> list[dict]:
     """RS's own page tabs of `project`, made as a create or a box add makes
-    them: the project's web app (its workflow names the label, its container
+    them: the project's web app (its workflow names the label, its record
     the port it was created with) and each web-app box's."""
     tabs: list[dict] = []
-    builtin = _builtin_project_web(project, cfg)
-    web = _project_web(container_name_for(project)) if builtin else None
-    if web:
+    try:
+        web = read_container_record(project)["web"]
+    except ValidationError:
+        web = None
+    builtin = _builtin_project_web(web) if web else None
+    if builtin:
         tabs.append({"port": web["port"], "label": builtin["label"], "web": True})
     for (box, app_port), pub in published.items():
         own = boxes[box].get("web")
@@ -39758,7 +39318,7 @@ def wire_router_to_projects() -> None:
     entrypoint replays `/etc/sandbox/rules/*` on startup, and that directory
     lives on the named volume `rs-router-rules` which survives `docker rm`.
     So this helper only handles the network-attachment side of the recreate;
-    the firewall side is self-healing."""
+    a volume that is gone too is what apply_recorded_egress is for."""
     if not container_running(ROUTER_CONTAINER):
         return
     r = run(["docker", "network", "ls",

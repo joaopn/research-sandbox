@@ -7,7 +7,7 @@ nav_order: 6
 
 RS keeps everything it writes on the host in one **data folder**, which `RS_DATA` in `.env` names (`~/.research-sandbox` as shipped). `<data>` below stands for it. [The data folder](#the-data-folder) lists the rest of it.
 
-A project's files live under `<data>/projects/<proj>/workspace/`. RS keeps its own records of the project beside that folder, where the agents cannot reach them: `exported-ports.json` (its app tabs and pass-through ports) and, once you change its shared folders, `folders.json`. Change those in the project's ⚙ window, not by hand. The bits you'll actually open, in `workspace/`:
+A project's files live under `<data>/projects/<proj>/workspace/`. RS keeps its own records of the project beside that folder, where the agents cannot reach them: `container.json` (what its container is built from: its kind, memory and CPU limits, SSH port, egress, editor and Reader switches, web app, and folders mounted by their full path), `folders.json` (its shared folders) and `exported-ports.json` (its app tabs and pass-through ports). Change those in the project's ⚙ window, not by hand. Without `container.json` a project cannot be started or updated. The bits you'll actually open, in `workspace/`:
 
 - **What the agent writes**: in a `researcher` or `companion` project, the pages and folders listed under [Working with a researcher](workflows.md#working-with-a-researcher). A `lab` project keeps its research in one record, `.rs/track/track.sqlite`: read it in the Research tab, never open the file ([the record and its backups](lab.md#the-record-and-its-backups)).
 - **`.rs/logs/claude/`** and **`.rs/logs/pi/`** — in every project, the agents' own session logs: each conversation you had with Claude Code or pi, as the agent wrote it.
@@ -40,8 +40,8 @@ This is the folder to back up. `RS_DATA` must be an absolute path and has no def
 
 | Folder | What is in it |
 |---|---|
-| `projects/<proj>/` | The project: `workspace/`, `exported-ports.json` and `folders.json`. The browser UI's container reads this folder, and the broker's `run/` in the cache, and nothing else here |
-| `project-keys/` | Secrets of the projects: the settings and API keys of their boxes (`<proj>/box-env/`), and the table of which project may call which MCP server (`mcp-grants.json`) |
+| `projects/<proj>/` | The project: `workspace/`, `container.json`, `folders.json` and `exported-ports.json`. The browser UI's container reads this folder, and the broker's `run/` in the cache, and nothing else here |
+| `project-keys/` | Secrets of the projects: each one's SSH password (`<proj>/ssh-password`), the settings and API keys of its boxes (`<proj>/box-env/`), and the table of which project may call which MCP server (`mcp-grants.json`) |
 | `services/gitea/`, `services/aldine/`, `services/search/`, `services/mcp/` | RS's own records and keys of each shared service: Gitea's tokens and the reviews, the accounts of the runner, the MCP servers and their settings |
 | `node/` | This machine's settings: Host → Defaults, your writing styles, your own box types and workflows, the versions you moved with Refresh (`versions.local.env`), the master password's hash and the audit log |
 | `backups/` | The backup of the services, and the copies a restore or an upgrade took first |
@@ -52,4 +52,4 @@ The cache folder holds `downloads/` (the agents, the editor, the reader, Node.js
 
 What the containers themselves write is not here but in Docker volumes: Gitea's repositories, Aldine's papers, the runner's conversations, the MCP servers' data and each project's inner Docker. The [backup of the services](browser-ui.md#backup) covers the services' part.
 
-**Choose the places before you create the first project.** Changing a setting later moves nothing: RS then looks in the new place, while the projects and services made before keep using the old one.
+**Choose the places before you create the first project.** Changing a setting later moves nothing: RS then looks in the new place, while the services made before keep using the old one. A project made before is not started from the old place: once you have moved its two folders, `projects/<proj>/` and `project-keys/<proj>/`, it needs an **Update**, and until then its Start says so. That Update leaves empty folders at the old place, owned by root, which Docker makes while RS copies the sign-ins out of the old container; remove them by hand.

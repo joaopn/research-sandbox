@@ -10,7 +10,7 @@
 # manage and no agent to hijack.
 #
 # Expected env: PROJECT, SSH_PASSWORD, HOST_GID, RS_SERVICE_CODE_SERVER;
-# RS_BOX_WEB_START/RS_BOX_WEB_PORT/RS_BOX_SETUP for a workflow with a web app.
+# RS_BOX_WEB_START/RS_BOX_WEB_PORT for a workflow with a web app.
 
 set -euo pipefail
 

@@ -124,8 +124,18 @@ def projects_dir() -> Path:
     return data_root() / "projects"
 
 
+def container_record_file(project: str) -> Path:
+    """What RS builds a project's container from. Beside its workspace, never in
+    it: the project's agent must not be able to write it."""
+    return projects_dir() / project / "container.json"
+
+
 def project_keys_dir() -> Path:
     return data_root() / "project-keys"
+
+
+def ssh_password_file(project: str) -> Path:
+    return project_keys_dir() / project / "ssh-password"
 
 
 def box_env_dir(project: str) -> Path:

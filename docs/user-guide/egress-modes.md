@@ -15,7 +15,7 @@ The mode is set at `project create` time with `--egress` (`open`, `locked` or `a
 
 In every mode the router drops private addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) and the shared range Tailscale uses (100.64.0.0/10) (MCP servers there are reached through the shared MCP gateway). A project's network has no side on the host, so the router is the project's only way out: its root cannot route around it, and no host service answers on that network. No host firewall rule is needed; see [Security: host hardening](../SECURITY.md#-host-hardening-operator-applied).
 
-To change the egress after creation, open the project's ⚙ window, go to the Project tab, pick the mode in the **Security** box of the Egress row and click Change (or `project update --egress open|locked|allowlist`). The change takes effect at once, whether the project is running or stopped, and nothing restarts. Switching to `locked` or `allowlist` cuts the connections the project has open through the router: web traffic reconnects by itself, any other connection (a VPN, SSH on port 22, a database on another port) stops.
+To change the egress after creation, open the project's ⚙ window, go to the Project tab, pick the mode in the **Security** box of the Egress row and click Change (or `project update --egress open|locked|allowlist`). The change takes effect at once, whether the project is running or stopped, and nothing restarts. RS keeps the mode in the project's record on the host, outside the workspace, and applies it again at every start. Switching to `locked` or `allowlist` cuts the connections the project has open through the router: web traffic reconnects by itself, any other connection (a VPN, SSH on port 22, a database on another port) stops.
 
 ## The Allowlist
 
@@ -62,7 +62,7 @@ The list you save replaces the whole Allowlist, the default values included: a s
 
 ### Pinned entries: traffic with no host name
 
-The filter decides by the host name a program asks for, and some traffic carries none: SSH to a git server, a database protocol. A pinned line, `host:port`, lets the projects reach that TCP port at the addresses the host name resolves to. The name is looked up on the RS host, not in a project, when the list is saved and at every push (a save, a switch to the allowlist, a create on it, `research start`), and the addresses found last are shown with the line. A name that cannot be looked up, or resolves to a private or tailnet address, is refused, and a save with such a line changes nothing.
+The filter decides by the host name a program asks for, and some traffic carries none: SSH to a git server, a database protocol. A pinned line, `host:port`, lets the projects reach that TCP port at the addresses the host name resolves to. The name is looked up on the RS host, not in a project, when the list is saved and at every push (a save, a switch to the allowlist, a create on it, a start of RS or of an allowlist project), and the addresses found last are shown with the line. A name that cannot be looked up, or resolves to a private or tailnet address, is refused, and a save with such a line changes nothing.
 
 A pinned line is weaker than a host line: it allows anything at those addresses on that port, whatever site or service answers there (a shared hosting address serves many), and the addresses are those of the last push. Use it only for what has no host name, such as `github.com:22` for SSH to GitHub.
 
