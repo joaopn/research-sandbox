@@ -84,11 +84,13 @@ Update gives the project a new container from RS's current images, with the agen
 | Action | Inner-Docker project | Single-container project |
 |---|---|---|
 | Stop | Stopped; everything kept | Stopped; everything kept |
-| Start | The same container again, everything kept; refused for a project made by an older version of RS, until its Update | The same container again, everything kept; refused for a project from before RS's current command layout, until its Update |
+| Start | The same container again, everything kept; refused for a project made by an older version of RS, until its Update, and while the project's folder is missing on the host | The same container again, everything kept; refused for a project from before RS's current command layout, until its Update, and while the project's folder is missing on the host |
 | Update | A new container with RS's current software and instructions, running or stopped before; workspace (the session logs in it), logins, folders, limits and inner Docker kept; installs outside `/workspace` lost; running work interrupted | The same, with its app's downloaded version; refused, with nothing changed, while the app is not downloaded or RS's image for it is too old. Switching the editor on or off also gives it a new container, in the same way |
 | Destroy | Container, workspace, inner Docker data, network and router rules deleted | The same |
 
-Destroy asks for the project name and the master password, and cannot be undone. Creating a project is refused while an earlier project of the same name has left its inner Docker's data behind; destroying that project removes it. Projects created by an earlier RS version are kept across upgrades: a change to a project's shape ships with a repair at its next start or Update, or a documented one-time procedure.
+Destroy asks for the project name and the master password, and cannot be undone. Files in the workspace that the operator's user cannot delete (folders without write permission, files owned by root) are first given back to that user by a short-lived container that sees only the project's folder and has no network. Creating a project is refused while an earlier project of the same name has left its inner Docker's data or its folder behind; destroying that project removes both.
+
+A project whose folder is missing on the host, for example because its disk is not mounted, is neither started nor updated: Docker would make an empty folder in its place. The error names the folder; once it is back, Start works again. Projects created by an earlier RS version are kept across upgrades: a change to a project's shape ships with a repair at its next start or Update, or a documented one-time procedure.
 
 ## Design decisions
 

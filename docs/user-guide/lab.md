@@ -40,7 +40,7 @@ The create's progress list shows the extra steps. The copy takes as long as the 
 | Its research cannot be imported, followed by one line per problem, each naming a file under the researcher project's folder and what is wrong with it | Have the problem fixed in the researcher project (its agent can read the line), then create again. Nothing is skipped silently: a file that cannot be read stops the whole import |
 | Its old sessions' chats cannot be imported, followed by a line naming a chat file in the researcher project's agent home (under `~/.claude/projects` or `~/.local/share/pi-agent/agent/sessions`) that cannot be read as a chat | Start the researcher project, move the named file out of that folder in its terminal, stop it again and create again. The session that chat held is then rebuilt from the journal alone |
 | Only a lab project can be created from a researcher project's research | Pick the lab card |
-| An earlier project of the same name left a file or folder where the copy would go (the message names it) | Remove that project, or choose another name |
+| An earlier project of the same name left its folder behind (the message names it) | Destroy that project, or choose another name |
 
 If the researcher project is started while its files are being copied, the create stops with an error after the new project was made: remove the new project, stop the researcher project, and create again.
 

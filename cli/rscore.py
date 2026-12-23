@@ -4449,10 +4449,9 @@ def _make_mount_points(workspace_path: Path, basenames) -> None:
     """mkdir <workspace>/mnt/<basename>/ for every mounted folder, as the
     operator, before the container exists — so docker reuses an operator-owned
     directory instead of creating a root-owned mountpoint (and a root-owned
-    mnt/) inside the workspace bind, which destroy could then not remove.
-    Best-effort: a folder that cannot be made (an mnt/ that a project destroyed
-    before this fix left root-owned) warns and is left to docker, exactly as
-    before, never a refused create. Nothing is created when there are no
+    mnt/) inside the workspace bind.
+    Best-effort: a folder that cannot be made warns and is left to docker,
+    never a refused create. Nothing is created when there are no
     mounts."""
     for base in basenames:
         path = workspace_path / "mnt" / base
@@ -5920,11 +5919,13 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if container_exists(container_name):
         die(f"project {project!r} already exists (container {container_name}). "
             f"Use destroy first.")
-    # What an earlier project of this name left of its inner Docker or of an
-    # Update that did not finish is never taken over.
+    # What an earlier project of this name left of its inner Docker, of an
+    # Update that did not finish or of its files is never taken over.
+    project_root = project_root_for(project, cfg)
     for what, name, there in (
             ("volume", docker_volume_name_for(project), volume_exists),
-            ("container", previous_container_name_for(project), container_exists)):
+            ("container", previous_container_name_for(project), container_exists),
+            ("folder", project_root, _has_workspace_dir)):
         if there(name):
             die(f"project {project!r} cannot be created: the {what} {name} of an "
                 f"earlier project of that name is still there. Destroy that "
@@ -5941,15 +5942,10 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     _refuse_unwritable_projects_dir(project, workspace_path)
     # Wiring left behind by an earlier project of this name belongs to nothing.
     mcp_forget_dead_project(project)
-    # A same-named create reuses a leftover workspace, whose settings folder a
-    # previous project's agent controlled: refuse a link there before any side
-    # effect (every write below opens the folder without following a link).
-    # The remedy differs from every other refusal: there is no project to go
-    # inside, only the leftover an earlier one of that name left behind.
-    # A workspace the earlier agent made unopenable is NOT refused here: create
-    # resets the workspace's mode below (before anything reads it), as it always
-    # did, while a destroy could not get into it to clear it. The check runs
-    # again right after that reset, so a link inside it still gets this text.
+    # No workspace folder is there (refused above); something else under its
+    # name (a link that leads nowhere, a file) is refused here, before any side
+    # effect. The check runs again once the workspace is made, before anything
+    # is written in it.
     _refuse_leftover_settings(project, workspace_path, unopenable_ok=True)
 
     project_type = (PROJECT_TYPE_SANDBOX_DIND
@@ -6128,8 +6124,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     workspace_path.mkdir(parents=True, exist_ok=True)
     os.chmod(workspace_path, 0o2770)
     _refuse_leftover_settings(project, workspace_path, unopenable_ok=False)
-    # Its port list, before its container can write anything: an empty one, or
-    # what a kept folder from before the list moved out of the workspace holds.
+    # Its port list (an empty one), before its container can write anything.
     take_over_port_lists(cfg, progress)
     (workspace_path / "shared").mkdir(parents=True, exist_ok=True)
     # The mounted folders' mountpoints, made by the operator now so docker does
@@ -6443,9 +6438,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
 
     clone_dir = ""
     if is_docker:
-        # A re-create over a project folder an old destroy left behind can
-        # still carry a root-owned mnt/ that the mountpoint step above could
-        # not use; hand it back now (a no-op on every other create).
+        # Where the mountpoint step above could not make mnt/, docker made it,
+        # owned by root; hand it back (a no-op on every other create).
         _reclaim_mount_root(container_name, workspace_path)
         # No inner dockerd: nothing to stage, no proxy, no worker/extension cone.
         # Node seed (STAGE_NODE_SEED, D2 — the RACE FIX): deploy node HOST-SIDE and
@@ -6930,6 +6924,12 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
         # one warning (the leftovers walk is skipped) and the teardown goes on.
         refused = _remove_own_folder(project_root.parent, project_root.name)
         stuck = [] if refused else _own_folder_leftovers(project_root)
+        if stuck:
+            # Folders closed to this user, or files of another one (root's):
+            # taken back, then the same delete once more.
+            _take_back_folder(project_root)
+            refused = _remove_own_folder(project_root.parent, project_root.name)
+            stuck = [] if refused else _own_folder_leftovers(project_root)
         if refused:
             msg = _project_folder_refusal(project_root, refused)
             print(f"warning: {msg}", file=sys.stderr)
@@ -7050,6 +7050,21 @@ def _remove_own_folder(parent: Path, name: str) -> str | None:
     return None
 
 
+def _take_back_folder(folder: Path) -> None:
+    """Make everything in a destroyed project's folder deletable by the user RS
+    runs as: a throwaway root container with only that folder in it and no
+    network gives each entry to this user (a link itself, never what it points
+    to) and opens each folder to its owner. Best-effort: what it could not
+    change is what the destroy reports as left."""
+    r = run(["docker", "run", "--rm", "--network", "none",
+             "-v", f"{folder}:/project", "--entrypoint", "sh", "alpine:3.20", "-c",
+             'chown -hR "$1" /project; find /project -type d -exec chmod u+rwx {} +',
+             "sh", f"{os.getuid()}:{os.getgid()}"], capture_output=True)
+    if r.returncode != 0:
+        print(f"warning: could not take back all of {folder}: "
+              f"{(r.stderr or '').strip()}", file=sys.stderr)
+
+
 def _project_folder_refusal(project_root: Path, reason: str) -> str:
     """destroy's operator line for a project folder _remove_own_folder did not
     delete (fixed text per reason code; no CLI verb)."""
@@ -7152,11 +7167,12 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     plain Docker one _start_docker_substrate. A project whose container an older
     RS made (a Docker-in-Docker one in another shape, a plain Docker one from
     before RS's helper-command layout), one whose last Update did not finish,
-    and one the machine's Sysbox is too old for, are refused before anything of
-    them is touched, and the refusals are raised once, after every other project
-    started. What was saved for a project while it was stopped is applied as it
-    starts; what cannot be is reported and waits for the next start.
-    Fail-explicit: a start that dies aborts (no swallow)."""
+    one whose folder is missing from the host, and one the machine's Sysbox is
+    too old for, are refused before anything of them is touched, and the
+    refusals are raised once, after every other project started. What was saved
+    for a project while it was stopped is applied as it starts; what cannot be
+    is reported and waits for the next start. Fail-explicit: a start that dies
+    aborts (no swallow)."""
     if cfg is None:
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
@@ -7192,6 +7208,12 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
             continue
         if not container_exists(c["name"]):
             results.append(ActionResult(c["name"], c.get("project"), "start", "skip:absent"))
+            continue
+        if not container_running(c["name"]) and not _has_workspace_dir(
+                project_root_for(c["project"], cfg)):
+            found.append(OldInstructions(
+                "start-refused", c["project"], reason=PROJECT_FOLDER_MISSING.format(
+                    folder=workspace_path_for(c["project"], cfg))))
             continue
         dind = _container_substrate(c["name"]) != Substrate.DOCKER.value
         # A plain Docker container whose labels cannot be read is not known to
@@ -7357,11 +7379,17 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     progress = progress or _NULL_PROGRESS
     project = req.name
     container = container_name_for(project)
-    if not container_exists(container):
+    here = container_exists(container)
+    if not here and not container_exists(previous_container_name_for(project)):
+        die(f"project {project!r} does not exist")
+    # Docker would make a missing folder, empty. The egress is the router's
+    # alone and is switched without it.
+    if req.egress is None and not _has_workspace_dir(project_root_for(project, cfg)):
+        raise ValidationError(PROJECT_FOLDER_MISSING.format(
+            folder=workspace_path_for(project, cfg)))
+    if not here:
         # An Update cut off before its new container was made: only the
         # previous one is there, and everything below reads the project's.
-        if not container_exists(previous_container_name_for(project)):
-            die(f"project {project!r} does not exist")
         _put_back_previous(project)
     # RS's status bar (#524): its own change, live, on both substrates.
     if req.status_bar is not None:
@@ -7971,7 +7999,7 @@ INNER_FENCE_NOT_LIFTED = (
 # has no control in the browser. Reaches the browser.
 ROUTER_DOWN = ("RS's egress router is not running, so {what}; it runs again after "
                "a start of RS")
-# Why a stopped project is not started (raised at the end of the start). Both
+# Why a stopped project is not started (raised at the end of the start). All
 # reach the browser.
 PROJECT_OLD_SHAPE = (
     "This project was made by an older version of RS. Update it to bring it to "
@@ -7979,6 +8007,12 @@ PROJECT_OLD_SHAPE = (
 UPDATE_UNFINISHED = (
     "The last Update of this project did not finish. Update it again; until "
     "then it cannot start.")
+# Also an Update's refusal: Docker makes a missing folder, empty, and the
+# project would run without its files.
+PROJECT_FOLDER_MISSING = (
+    "The project's folder {folder} is missing on the host, so the project would "
+    "come up empty. Bring the folder back (for example, mount the disk it is "
+    "on), then start or update the project again.")
 # An Update whose new container did not pass its start checks ({check}: a text
 # of the start steps or of _swap_container).
 UPDATE_NOT_STARTED = (
@@ -17454,13 +17488,11 @@ def _reclaim_mount_root(container: str, workspace_path: Path) -> None:
 
     Before mountpoints were pre-created at create, docker made <workspace>/mnt
     root-owned on the host when it set up the first mounted folder; on the
-    docker substrate nothing reclaimed it (the dind entrypoints do, at boot),
-    so destroy could never remove the project folder. The same stub can sit
-    under a re-create over a folder an old destroy left behind. Gated host-side
-    on the stub's exact signature (the folder exists and root owns it), so a
-    healthy project costs no call. Non-recursive: the mounted folders under it
-    are never touched. Best-effort: a failed heal warns and never fails the
-    verb."""
+    docker substrate nothing reclaimed it (the dind entrypoints do, at boot).
+    Gated host-side on the stub's exact signature (the folder exists and root
+    owns it), so a healthy project costs no call. Non-recursive: the mounted
+    folders under it are never touched. Best-effort: a failed heal warns and
+    never fails the verb."""
     mnt = workspace_path / "mnt"
     try:
         if not mnt.is_dir() or mnt.stat().st_uid != 0:
@@ -17472,8 +17504,7 @@ def _reclaim_mount_root(container: str, workspace_path: Path) -> None:
             capture_output=True)
     if r.returncode != 0:
         reason = (r.stderr or "").strip() or f"exit {r.returncode}"
-        print(f"warning: the project's mnt folder is still owned by root, so "
-              f"destroying the project will leave it behind ({reason})",
+        print(f"warning: the project's mnt folder is still owned by root ({reason})",
               file=sys.stderr)
 
 
@@ -17512,7 +17543,7 @@ def _start_docker_substrate(project: str, cfg: "Config",  # type: ignore[name-de
     ssh_port = project_ssh_port(project, cfg)
     run_check(["docker", "start", container])
     # A project created before mountpoints were pre-created: hand its
-    # root-owned mnt/ back so destroy can remove the folder (no-op otherwise).
+    # root-owned mnt/ back (no-op otherwise).
     _reclaim_mount_root(container, workspace_path_for(project, cfg))
     network = project_network_for(project)
     inject_route(container, get_router_ip(network))
@@ -35877,6 +35908,8 @@ def port_add(req: "PortAddRequest", _progress=None) -> PortAddResult:  # type: i
     ws = workspace_path_for(req.project, cfg)
     if not ws.is_dir():
         die(f"project {req.project!r} has no workspace; create it first")
+    if not container_exists(container_name_for(req.project)):
+        die(f"project {req.project!r} has no container, so no port can be added to it")
     # A port on the project container itself is bridged by RS's forwarder:
     # refuse before any write when the container cannot run RS's helpers. A
     # box's port goes through the project's own box tool, which serves its
