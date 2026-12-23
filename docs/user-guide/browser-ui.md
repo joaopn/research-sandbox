@@ -131,7 +131,7 @@ What you look for stands in the page's address, so the browser's Back and a relo
 
 **Long lines** of code and text run on to the right on a wide page and wrap on a phone. **Wrap lines**, beside the actions or in the **⋯** menu, switches between the two, and the browser remembers it. A text with so many coloured pieces that a browser would take long to open it, such as a data file of several megabytes, is shown without colours, and a line above it says so.
 
-**Rendered** and **Source** above a Markdown file switch between the page and its text. Figures stand on white in the dark theme too, so that dark lines on a transparent ground can be read. A file of the workspace that the page frames (`<iframe src="analysis.ipynb">`) is drawn there alone, without the tree, the top bar and the line with its name and actions.
+**Rendered** and **Source** above a Markdown file switch between the page and its text. Figures stand on white in the dark theme too, so that dark lines on a transparent ground can be read. A file of the workspace that the page frames (in an `<iframe>`) is drawn there alone, without the tree, the top bar and the line with its name and actions.
 
 **A table** takes the first line of the file as its head, which stays in place while you scroll. The line above it says how many rows there are; the page shows the first 1,000, the download has all of them. The values may be separated by commas, semicolons or tabs. A file whose rows do not all have the same number of values, or with a quote that is never closed, is shown as text under a line that says where it stops being a table.
 
