@@ -332,11 +332,14 @@ def api_get(path: str, token: str):
 
 
 def git(repo_path: str, *args: str, with_auth: bool = False,
-        check: bool = False) -> subprocess.CompletedProcess:
+        check: bool = False,
+        errors: str = "strict") -> subprocess.CompletedProcess:
     """Run git in repo_path. with_auth injects a ONE-SHOT inline credential
     helper that echoes the operator identity and cats the token file at call
     time — the token never enters argv, and ~/.git-credentials is never
-    touched (the clone may carry the human's own GitHub helper config)."""
+    touched (the clone may carry the human's own GitHub helper config).
+    Output that is not valid UTF-8 raises; errors="replace" is for output
+    that is only displayed, never for text that goes into a commit."""
     cmd = ["git", "-C", repo_path]
     if with_auth:
         helper = ("!f() { echo username=" + OPERATOR_USER + "; "
@@ -344,7 +347,8 @@ def git(repo_path: str, *args: str, with_auth: bool = False,
                   + shlex.quote(str(TOKEN_PATH)) + ")\"; }; f")
         cmd += ["-c", "credential.helper=" + helper]
     cmd += list(args)
-    return subprocess.run(cmd, capture_output=True, text=True, check=check)
+    return subprocess.run(cmd, capture_output=True, text=True, check=check,
+                          errors=errors)
 
 
 def git_dir(repo_path: str) -> Path:
@@ -447,17 +451,21 @@ def build_message(repo_path: str, shas: list[str]) -> str:
 
 def run_safety_checks(repo_path: str, ref: str) -> None:
     """Symlinks in the fetched tree + auto-execute-file modifications in the
-    HEAD...ref diff. Informational — the human is the gate."""
+    HEAD...ref diff. Informational — the human is the gate. A link's target
+    is arbitrary bytes, and so is its path when core.quotePath is off, so
+    both are read with undecodable bytes replaced."""
     print("\n-- Pre-merge safety checks --")
-    r = git(repo_path, "ls-tree", "-r", "--full-tree", ref)
+    r = git(repo_path, "ls-tree", "-r", "--full-tree", ref, errors="replace")
     symlinks = [ln for ln in r.stdout.splitlines() if ln.startswith("120000")]
     if symlinks:
         print("  !! SYMLINKS in the fetched tree:")
         for ln in symlinks:
             parts = ln.split(None, 3)
             if len(parts) == 4:
-                target = git(repo_path, "cat-file", "-p", parts[2])
-                print(f"    {parts[3]} -> {_shown(target.stdout.strip())}")
+                target = git(repo_path, "cat-file", "-p", parts[2],
+                             errors="replace")
+                print(f"    {_shown(parts[3])} -> "
+                      f"{_shown(target.stdout.strip())}")
     else:
         print("  symlinks: none")
     r = git(repo_path, "diff", "--quiet", f"HEAD...{ref}", "--",
