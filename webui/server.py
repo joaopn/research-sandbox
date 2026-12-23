@@ -4146,7 +4146,7 @@ async def broker_dev_box_handler(request: web.Request) -> web.Response:
 
 
 async def broker_dev_project_handler(request: web.Request) -> web.Response:
-    """POST /broker/dev/project {name, workflow?, url, pat?, branch?, egress?,
+    """POST /broker/dev/project {name, workflow?, url?, pat?, branch?, egress?,
     enable?, disable?, supervisor_model?, supervisor_effort?, agents?} —
     provision a dev PROJECT from a GitHub URL (mirror + project-create as ONE
     action) on the broker's detached dev lane (gated,
@@ -4156,7 +4156,9 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
     the browser tails the view log terminal-first (build_alive covers dev-lane
     ops via the per-op lock). `workflow` threads the manifest the dialog was
     opened from (BYO dev-flagged workflows create what their manifest says;
-    the broker fails a non-dev workflow closed). The optional `pat` is a
+    the broker fails a non-dev workflow closed). A local workflow takes no
+    `url`, `pat` or `branch`: absent keys relay as None, and whether one is
+    needed or refused is the broker's to say. The optional `pat` is a
     per-repo SECRET: it rides this POST body + the broker envelope only —
     never OP_RUNS (this path doesn't use _start_op), never a log; the broker
     re-filters against DEV_PROJECT_WEBUI_FIELDS and shape-validates
@@ -5172,6 +5174,11 @@ async def _assemble_services(request: web.Request, project: str,
     # silently overwriting the other. Nothing parses the id back — it is a dict
     # key and a quoted `data-service` attribute.
     fork_tabs: list[tuple[str, str, str, str]] = []   # (consumer, label, user, repo)
+    # The repos of those consumers that get a Fetch tab too: every one but a
+    # local project's own (its record says `local`), which has no mirror and
+    # nothing to fetch. Its dev boxes work mirrors, so theirs stay.
+    fetch_repos: list[str] = []
+    is_local = marker.get("local") is True
     dev_rows = _read_dev_gitea(project)
     for row in dev_rows:
         # Single repo (the normal case) keeps the plain label; a multi-repo
@@ -5179,12 +5186,15 @@ async def _assemble_services(request: web.Request, project: str,
         label = (f"{project} (GIT)" if len(dev_rows) == 1
                  else f"{project} (GIT: {row['repo']})")
         fork_tabs.append((project, label, row["agent_user"], row["repo"]))
+        if not is_local:
+            fetch_repos.append(row["repo"])
     for name, entry in sorted(sandbox_map.items()):
         if (entry.get("kind") == "sandbox" and entry.get("dev")
                 and entry.get("gitea_user") and entry.get("repo")):
             # A dev box is repo-specific by construction — always exactly one.
             fork_tabs.append((f"{project}.{name}", f"{name} (GIT)",
                               entry["gitea_user"], entry["repo"]))
+            fetch_repos.append(entry["repo"])
     # Gitea-history boxes: their notes repo, in their OWN list — never the
     # fork list above, every entry of which also gets a Fetch tab (a notes
     # repo must not). The path is the organisation's repo, not the account's.
@@ -5211,11 +5221,11 @@ async def _assemble_services(request: web.Request, project: str,
                 # Skip-on-None matters: the charset guard is what keeps a `/` or
                 # `:` out of a value baked into BOTH the iframe path and the id.
                 out[f"{services.DEV_FORK_ID_PREFIX}{consumer}:{repo}"] = spec
-        # One Fetch tab per DISTINCT repo among this project's dev consumers —
+        # One Fetch tab per DISTINCT repo in fetch_repos —
         # repo-keyed BY DESIGN: the pane is repo-scoped (active-fork steered),
         # so a project whose agent AND dev box work the same repo gets ONE tab,
         # not two identical ones. Same probe gating as the fork tabs above.
-        for repo in dict.fromkeys(r for *_, r in fork_tabs):
+        for repo in dict.fromkeys(fetch_repos):
             spec = services.dev_fetch_service(f"{repo} (FETCH)", repo)
             if spec is not None:
                 out[f"{services.DEV_FETCH_ID_PREFIX}{repo}"] = spec

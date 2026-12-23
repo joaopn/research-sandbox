@@ -18418,6 +18418,10 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // (the dev agent may be any staged agent, at least one), outside showInBox
     // because the rest of that group does not apply to a dev project.
     const isDev = !!manifest.dev;
+    // A dev workflow whose repository exists only on the shared Gitea (the
+    // manifest's `local`): RS makes it at create, so the window asks for no
+    // address, branch or token and sends none (the server refuses them).
+    const isLocal = isDev && manifest.local === true;
     // a researcher project is its research agent (the memory kit): it needs one, as dev does
     const isResearcher = manifest.memory === true;
     // a lab project is its research agent too (the tracking kit)
@@ -19266,7 +19270,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                "the repo.",
     });
     // The dev window's hero, on the left (beside the working mode and the
-    // test policy): the fields only a dev project has.
+    // test policy): the fields only a dev project has (a local one has none).
     const devGroup = el("div", { class: "create-dev-repo" }, [
         el("div", { class: "field" }, [el("label", {}, ["GitHub repo (https)"]), devUrlI]),
         el("div", { class: "field" }, [
@@ -19352,7 +19356,13 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         heroContent = el("div", { class: "create-companion-figure" });
         heroContent.innerHTML = companionFigureSvg();
     } else if (isDev) {
-        heroContent = el("div", { class: "create-dev-hero" }, [
+        // A local project has no repo fields: the switches take both columns.
+        heroContent = el("div", { class: "create-dev-hero" }, isLocal ? [
+            el("div", { class: "create-dev-switches" },
+               [harnessSwitch.node, roleAgents.node]),
+            el("div", { class: "create-dev-switches" },
+               [policySwitch.node, styleSw ? styleSw.node : null]),
+        ] : [
             devGroup,
             el("div", { class: "create-dev-switches" },
                [harnessSwitch.node, roleAgents.node, policySwitch.node,
@@ -19402,13 +19412,13 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 return "Project name must start with a letter or digit and use " +
                        "only letters, digits, '-' or '_'.";
             }
-            if (isDev && !devUrlI.value.trim().startsWith("https://github.com/")) {
+            if (isDev && !isLocal && !devUrlI.value.trim().startsWith("https://github.com/")) {
                 return "A dev project needs a GitHub repo URL (https://github.com/owner/repo).";
             }
             // Branch is REQUIRED in the webui (the CLI may omit it and take the
             // repo default). Client-side only: an omitted branch is a valid
             // server-side state, so this is an affordance, not a gate.
-            if (isDev && !devBranchI.value.trim()) {
+            if (isDev && !isLocal && !devBranchI.value.trim()) {
                 return "A dev project needs a branch for the agent to work from.";
             }
             // Mirror the dev floor in from_kwargs (the broker refuses an empty
@@ -19493,9 +19503,12 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 const payload = {
                     name: nameI.value.trim(),
                     workflow: workflow,
-                    url: devUrlI.value.trim(),
-                    // Unconditional — the validator above guarantees non-empty.
-                    branch: devBranchI.value.trim(),
+                    // The validator above guarantees both non-empty; a local
+                    // project sends neither.
+                    ...(isLocal ? {} : {
+                        url: devUrlI.value.trim(),
+                        branch: devBranchI.value.trim(),
+                    }),
                     egress: security.value(),
                     // A dev project has no worker layer, so the Claude half yields
                     // supervisor_* only, and the pi half pi_model/pi_thinking —
@@ -19511,7 +19524,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     agents: agentChecks.filter((c) => c.cb.checked).map((c) => c.name),
                 };
                 const pat = devPatI.value.trim();
-                if (pat) payload.pat = pat;
+                if (pat && !isLocal) payload.pat = pat;
                 // RS's status bar: sent while an agent is on (its card shows).
                 if (agentChecks.some((c) => c.cb.checked)) payload.status_bar = statusBarCb.checked;
                 if (!editorCb.checked) payload.disable = ["code-server"];

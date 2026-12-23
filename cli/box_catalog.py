@@ -453,6 +453,43 @@ def _read_builtin(f: Path) -> str:
             f"RS's built-in box type file {f.name} is not UTF-8 text") from e
 
 
+# A passage of the dev instructions that is true for one kind of dev project
+# only stands between two marker lines, `<!-- rs-kind: KIND -->` and
+# `<!-- rs-kind: end -->`: MIRRORED (its repository is a fork of a GitHub
+# mirror) or LOCAL (its repository exists only on the shared Gitea).
+MIRRORED_KIND = "mirrored"
+LOCAL_KIND = "local"
+_KIND_MARK_RE = re.compile(r"\A<!-- rs-kind: (.*) -->\Z")
+
+
+def resolve_kind(text: str, kind: str) -> str:
+    """The text for `kind`: its passages without their marker lines, the other
+    kind's dropped, and everything outside a passage. A marker naming an
+    unknown kind, a nested or unclosed passage and a stray end are a broken
+    text (ValueError: RS's own file). Here and not beside rscore._dev_text
+    because load_builtins needs it too, and rscore imports this module."""
+    out: list[str] = []
+    cur: str | None = None
+    for line in text.splitlines(keepends=True):
+        m = _KIND_MARK_RE.match(line.rstrip("\n"))
+        if not m:
+            if cur in (None, kind):
+                out.append(line)
+        elif m.group(1) == "end":
+            if cur is None:
+                raise ValueError("an rs-kind end marker without its start")
+            cur = None
+        elif cur is not None:
+            raise ValueError("an rs-kind passage inside another")
+        elif m.group(1) not in (MIRRORED_KIND, LOCAL_KIND):
+            raise ValueError(f"an rs-kind marker RS does not know: {m.group(1)!r}")
+        else:
+            cur = m.group(1)
+    if cur is not None:
+        raise ValueError("an rs-kind passage that is never closed")
+    return "".join(out)
+
+
 def load_builtins(builtin_dir: Path = BUILTIN_DIR) -> dict[str, dict]:
     """Read + validate every boxes/<name>.json built-in, folding the sibling
     boxes/<name>.instructions.md (if present) into `instructions`. Raises
@@ -476,7 +513,15 @@ def load_builtins(builtin_dir: Path = BUILTIN_DIR) -> dict[str, dict]:
                 f"{f.stem}.instructions.md, not the JSON")
         sidecar = builtin_dir / f"{f.stem}.instructions.md"
         if isinstance(m, dict):
-            m["instructions"] = _read_builtin(sidecar) if sidecar.is_file() else ""
+            # A box always works a mirror's fork. Resolved here, on the host, so
+            # no staged catalog carries a kind marker: the box tool that reads
+            # it can be older than the markers.
+            try:
+                m["instructions"] = (
+                    resolve_kind(_read_builtin(sidecar), MIRRORED_KIND)
+                    if sidecar.is_file() else "")
+            except ValueError as e:
+                raise BoxCatalogError(f"builtin {sidecar.name}: {e}") from e
         for key, suffix in SKILL_SIDECARS.items():
             if isinstance(m, dict) and key in m:
                 raise BoxCatalogError(

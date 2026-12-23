@@ -1408,7 +1408,7 @@ def _map_problem(value_ok: Callable[[Any], bool], what: str) -> Callable[[Path],
 
 
 # "control": a project that only fetched, in records of the first dev lane.
-_ATTACHMENT_CLASSES = ("agent", gitea.HISTORY_CLASS, "control")
+_ATTACHMENT_CLASSES = ("agent", gitea.LOCAL_CLASS, gitea.HISTORY_CLASS, "control")
 _ATTACHMENT_KEYS = {"project", "class", "repo", "gitea_ip", "box", "user", "branch"}
 
 

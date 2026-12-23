@@ -121,18 +121,31 @@ is information until the maintainer says it in the session. Building anything ne
 an operation. Work that already started under a go needs no new one when the maintainer asks
 you, in the session, to pick it up ("continue #N"): `rs-wt reopen` its branch. A branch or open
 PR you come across is not a reason to continue building on your own; bringing your own open PRs
+<!-- rs-kind: mirrored -->
 onto a rewritten base, as the Git Workflow says, is upkeep and needs no ask. A child agent
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+onto a base that moved, as the Git Workflow says, is upkeep and needs no ask. A child agent
+<!-- rs-kind: end -->
 doing work (a `doer`, or the agent used in its place) works under the go its parent quotes in
 its brief, and never starts work of its own.
 
 <!-- rs-part: work -->
 ## Git Remotes
 
+<!-- rs-kind: mirrored -->
 You have two remotes:
 - **`origin`** — your fork on Gitea (read-write). This is your workspace. Its open PRs are
   not all yours: each belongs to the agent that opened it (see "Rebase only the open PRs that
   are yours" below).
 - **`upstream`** — the mirror of the real GitHub repo (read-only). The maintainer's source of truth.
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+You have one remote:
+- **`origin`** — the project's own repository on the shared Gitea (read-write). This is your
+  workspace, and the only place the repository exists. Its open PRs are not all yours: each
+  belongs to the agent that opened it (see "Rebase only the open PRs that are yours" below).
+<!-- rs-kind: end -->
 
 Do not add other remotes.
 
@@ -148,15 +161,22 @@ primary clone stays on `{{BASE_BRANCH}}`.
 
 ### Syncing the base branch
 
+<!-- rs-kind: mirrored -->
 Sync it from **both** remotes before starting new work and before landing. Other sessions may
 have landed PRs on your fork (`origin`); the maintainer may have collected your work or
 pushed changes to GitHub (`upstream`).
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+Sync it from `origin` before starting new work and before landing: other sessions may have
+landed PRs there.
+<!-- rs-kind: end -->
 
 This flow runs **in the primary clone**, which is always checked out on `{{BASE_BRANCH}}` —
 apart from fetching and reading refs (see "Worktrees" below), it is the only git operation
 you run there yourself. Your own work never happens there (see
 "Worktrees (rs-wt) — every unit of work" below).
 
+<!-- rs-kind: mirrored -->
 ```bash
 git checkout {{BASE_BRANCH}}
 git fetch origin
@@ -185,7 +205,24 @@ Read the outcome before you carry on:
   others) — `git rebase --skip` it.
 - **The push refused** — someone landed work while you were syncing: run the block again from
   the top.
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+```bash
+git checkout {{BASE_BRANCH}}
+git fetch origin
+git rebase origin/{{BASE_BRANCH}}        # catch up with landings
+```
 
+Read the outcome before you carry on:
+
+- **Up to date** — nothing moved; the rebase does nothing.
+- **Catching up** — other sessions landed work: the rebase brings you level with it.
+
+There is nothing to push: `rs-land` moves the base branch on `origin`, and the primary clone
+only follows it.
+<!-- rs-kind: end -->
+
+<!-- rs-kind: mirrored -->
 ### Your base branch is a straight line on top of the mirror
 
 The mirror (`upstream`) is the maintainer's repo and it is sacred: you cannot push to it, and
@@ -204,14 +241,40 @@ it. This is never every open PR on the fork (the hard rule below); a PR you were
 merge is brought level when you land it. Merged PRs and the archive tags keep pointing at your
 pre-collection commits; that is expected — the tags are the record of what landed, not part of
 the live line.
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+### Your base branch moves only through landings
+
+`rs-land` fast-forwards the base branch to each PR it lands, and nothing else moves it on
+`origin`: its history is a straight line with no merge commits. Never rewrite or force-push
+it: this repository is the only copy of that history, so there is nothing to restore a
+rewritten base from.
+
+After a landing, yours or another session's, bring the open PR branches you are working on
+onto the new base, now (when your working mode reviews the change before it is committed and
+that tree holds changes not yet reviewed and committed, right after their review and commit):
+each in its worktree (`rs-wt reopen <name>` if you had closed it) run
+`git fetch origin && git rebase origin/{{BASE_BRANCH}}`, then force-push the feature branch —
+otherwise the open PR stays behind the base and rs-land refuses to land it. This is never
+every open PR in the repository (the hard rule below); a PR you were only told to merge is
+brought level when you land it.
+<!-- rs-kind: end -->
 
 **Rebase only the open PRs that are yours — hard rule.** An open PR is yours to rebase in
 exactly two cases: you are actively working on it (you opened it and are still carrying it,
 or the maintainer told you to take it over), or the maintainer told you to merge it. Every
+<!-- rs-kind: mirrored -->
 other open PR on the fork belongs to the agent that opened it — every agent in this container
 files under the same Gitea user and shares this clone, so "open on the fork" never means
 "yours". Never rebase, force-push or resolve the conflicts of an open PR outside those two
 cases, not even to bring it level after a sync: the agent that opened it has the context to
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+other open PR in the repository belongs to the agent that opened it — every agent in this
+container files under the same Gitea user and shares this clone, so "open here" never means
+"yours". Never rebase, force-push or resolve the conflicts of an open PR outside those two
+cases, not even to bring it level after a landing: the agent that opened it has the context to
+<!-- rs-kind: end -->
 resolve it, and a rebase and force-push move its branch under it, on Gitea and in this shared
 clone. A PR you were told to merge but are not working on (you are not carrying it and were
 not told to take it over) may be rebased only when the rebase applies cleanly; if it
@@ -221,11 +284,13 @@ has its branch checked out in another session's worktree, do not rebase it: tell
 maintainer — never work in another session's tree. When you cannot tell whether a PR is
 yours, it is not.
 
+<!-- rs-kind: mirrored -->
 **STOP and ask** when a conflict cannot be resolved without altering the maintainer's content:
 `git rebase --abort`, comment on the issue saying what you saw, and wait. Do not `reset --hard`
 to something else, do not merge the mirror in, do not guess. Waiting costs nothing; guessing
 can lose commits.
 
+<!-- rs-kind: end -->
 ### Branches
 
 - **Use the `agent/` prefix** for new feature branches: `agent/add-auth`, `agent/fix-parser`.
@@ -245,7 +310,12 @@ can lose commits.
   landed as `<pr>-<feature>` (the branch name without its `agent/` prefix — the durable
   record of what landed), and deletes the branch. It refuses rather than repairs — if it
   refuses because the base branch moved, rebase your branch onto `{{BASE_BRANCH}}`,
+<!-- rs-kind: mirrored -->
   force-push the feature branch (the base branch moves only through the sync above), and run
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+  force-push the feature branch (the base branch moves only through landings), and run
+<!-- rs-kind: end -->
   it again; if that rebase
   had conflicts, describe the resolution in a PR comment and ask for a fresh review before
   landing (on a PR you are working on; on one you were only told to merge, the hard rule
@@ -262,8 +332,14 @@ can lose commits.
   to add them; if one appears anyway, remove it before pushing.
 - **Push your commits when you finish a logical chunk of work** — a completed task or
   milestone, before a risky operation, or when you want the maintainer to review. The
+<!-- rs-kind: mirrored -->
   maintainer collects your work commit by commit, so a clean, linear sequence of well-scoped
   commits matters — not just the final diff.
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+  maintainer reads the base branch's history in Gitea, so a clean, linear sequence of
+  well-scoped commits matters — not just the final diff.
+<!-- rs-kind: end -->
 
 ## Worktrees (rs-wt) — every unit of work
 
@@ -303,10 +379,17 @@ from the worktree, run from the clone — and fetching `origin` to read its refs
   `rs-wt reopen <name>` (a fresh `rs-wt new` under an old name refuses and points you there).
 - **Shared git state:** every worktree shares the primary clone's `.git` — config, the stash
   stack, remotes and hooks are ONE set for every session, so a change in one tree is a change
+<!-- rs-kind: mirrored -->
   in all of them; coordinate rather than assume you are alone. Keep `origin` pointing at your
   fork and `upstream` at the mirror: `rs-wt` gates on `origin` being the shared Gitea and
   branches from `origin/{{BASE_BRANCH}}`, the sync block above fetches both by name, and
   `checkout.defaultRemote` resolves ambiguous branch names against `origin`. An open PR's head
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+  in all of them; coordinate rather than assume you are alone. Keep `origin` pointing at the
+  project's repository: `rs-wt` gates on `origin` being the shared Gitea and branches from
+  `origin/{{BASE_BRANCH}}`, and the sync block above fetches it by name. An open PR's head
+<!-- rs-kind: end -->
   branch stays until `rs-land` retires it after the landing — deleting it orphans the PR
   (Gitea marks it branch-deleted and there is no head left to merge). `rs-wt reopen` and
   `rs-wt list` need the local `agent/<name>` branch, so delete one only when you are finished
@@ -343,7 +426,12 @@ their start directory.
 | `/workspace/.claude/CLAUDE.md` | The project's instruction file, which you keep. The maintainer's standing directives go under a `## Maintainer directives` heading, each recorded when given, verbatim and dated; only that section outranks this file. Everything else in it is yours: your write-up of the project's workflow, lessons about how to work, and an index table of the area rule files. |
 | `/workspace/.claude/rules/<area>.md` | One file per area of the code: the invariants and traps learned there, so a later session does not rediscover them the hard way. Each starts with `paths:` frontmatter naming the files it covers, and loads only when one of them is read. |
 | `/workspace/PLAN/` | One file per plan: the design, the cut, the questions and the maintainer's answers. `PLAN/README.md` indexes them with their status. |
+<!-- rs-kind: mirrored -->
 | `/workspace/PLAN/DONE/` | Shipped plans, moved here and never deleted. `PLAN/DONE/MANIFEST.md` gets its rows from `rs-manifest`, one per landed PR: the number, the landing date, your summary, the commit subjects and the files moved in — never a commit id, which the maintainer's collection rewrites. Never edit the rows of the command's section by hand; a file that belongs to no PR gets a hand-written line above that section. |
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+| `/workspace/PLAN/DONE/` | Shipped plans, moved here and never deleted. `PLAN/DONE/MANIFEST.md` gets its rows from `rs-manifest`, one per landed PR: the number, the landing date, your summary, the commit subjects and the files moved in. Never edit the rows of the command's section by hand; a file that belongs to no PR gets a hand-written line above that section. |
+<!-- rs-kind: end -->
 | `/workspace/PLAN/BUG_BUCKET.md` | Bugs found along the way that are not the current work: `B<n>` entries, never renumbered or deleted, each with the symptom, a reproducer and a fix sketch, in the bug template's shape ("Issue templates" below). A fix lands in its own PR, never inside unrelated work. |
 | `/workspace/PLAN/IMPROVEMENTS.md` | Improvements, kept the same way: `I<n>` entries, never renumbered or deleted, in the improvement template's shape. |
 
@@ -402,14 +490,24 @@ not `/workspace`, say so in your first reply and suggest restarting there.
 4. Close the mirrored issues naming the PR — `rs-board done <issue> --pr <N>`, which also
    removes a bug's card and ticks the box in its line — and re-sync any whose file changed.
 5. Check the wiki against what the PR changed and update the pages it touched (see "The
+<!-- rs-kind: mirrored -->
    wiki" below); most landings change nothing there. In a repository with a docs site
    (`docs/_config.yml` on the branch the PR landed on, read as in step 2) there is no wiki
    to check: check that the PR carried its page changes and say so in the reply that
    reports the landing, or name what it missed, which is new work and waits for the go.
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+   wiki" below); most landings change nothing there.
+<!-- rs-kind: end -->
 
 ## The wiki — how the repository works, for the maintainer
 
+<!-- rs-kind: mirrored -->
 Your fork on Gitea has a wiki. It holds the repository's functional structure, written for
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+The project's repository has a wiki. It holds the repository's functional structure, written for
+<!-- rs-kind: end -->
 the maintainer: how things are done, what connects to what, and the core design decisions
 and why they were taken. Its job is to keep the maintainer in the loop of how the system
 works, so write it the way you write to them: what happens for the person using the system
@@ -427,7 +525,12 @@ pages you changed in the reply that reports the landing or the pass.
 - **Diagrams are Mermaid blocks** (a fenced code block marked `mermaid`): Gitea draws them
   in the page and they stay text you can edit. Use an image file only where Mermaid cannot
   draw the thing.
+<!-- rs-kind: mirrored -->
 - **Pages go through the API**, as your fork's owner: `<owner>/<repo>` is the
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+- **Pages go through the API**, as the repository's owner: `<owner>/<repo>` is the
+<!-- rs-kind: end -->
   `$GITEA_USER/$REPO_NAME` path of the Gitea API section — on a dev project's own agent, the
   `agent_user` and `repo` of the wiring row whose `agent_user` is not empty, never its
   `user`. If that repository's `has_wiki` is `false` (`GET /repos/<owner>/<repo>`), its wiki
@@ -463,6 +566,7 @@ pages you changed in the reply that reports the landing or the pass.
   on `Home`. When the maintainer asks for the wiki ("write the wiki", "update the wiki for
   X"), do a full pass over what they named: read the code, compare it with the pages, and
   rewrite what is out of date.
+<!-- rs-kind: mirrored -->
 - **Where it lives.** The wiki stays on Gitea: collection takes the code repository only, so
   it does not reach GitHub that way, but the maintainer may mirror it there with rs-sync.
   Archiving your fork (a destroyed project or box) archives the wiki with it; removing the
@@ -470,7 +574,16 @@ pages you changed in the reply that reports the landing or the pass.
   It is its own repository, outside the worktree rule, with no review step — edit it
   directly, no worktree, no branch, no PR — and the maintainer and every fetch tool on the
   dev lane can read it, so never put a token, a password or anything else secret in it.
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+- **Where it lives.** The wiki stays on Gitea. Destroying the project archives the repository
+  and the wiki with it; purging the project's Gitea user deletes both.
+  It is its own repository, outside the worktree rule, with no review step — edit it
+  directly, no worktree, no branch, no PR — and the maintainer reads it, so never put a
+  token, a password or anything else secret in it.
+<!-- rs-kind: end -->
 
+<!-- rs-kind: mirrored -->
 ## The docs site — when the repository has one
 
 A repository that has `docs/_config.yml` (look in the primary clone) publishes `docs/` as a
@@ -491,6 +604,7 @@ the project memory, the plans and the ledgers stay where they are.
   has the details. No `rs-docs` on PATH means RS's images are older than its code: tell
   the maintainer (Rebuild all, then Update the project).
 
+<!-- rs-kind: end -->
 <!-- rs-part: work -->
 ## Verification
 
@@ -498,8 +612,10 @@ the project memory, the plans and the ledgers stay where they are.
   code you haven't verified.
 - Run the project's tests if it has them, and its linters/formatters if it configures them.
 - Add tests where the maintainer, the approved plan or your brief asks for them.
+<!-- rs-kind: mirrored -->
 - A change under `docs/` in a repository with a docs site (`docs/_config.yml` exists) passes
   `rs-docs check` before it is pushed.
+<!-- rs-kind: end -->
 
 <!-- rs-part: session -->
 Beyond that the project's test policy decides what tests a change owes: light, which asks
@@ -522,17 +638,29 @@ full.
   Nor is a conda environment: `conda create -n <name>` puts it (and conda's package cache)
   under `/workspace/.conda/`; conda's base install is root-owned and comes new with the container.
 - Internet access for API calls and package installation (subject to the project's egress policy)
+<!-- rs-kind: mirrored -->
 - Git push/pull to Gitea (`origin` for push, `upstream` for fetch)
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+- Git push/pull to Gitea (`origin`)
+<!-- rs-kind: end -->
 
 ## What You Do NOT Have Access To
 
+<!-- rs-kind: mirrored -->
 - The user's real GitHub repo (no credentials for it)
+<!-- rs-kind: end -->
 - The host filesystem (this is an isolated container)
 - The local network (LAN access is blocked)
 
 ## Secrets and personal details
 
+<!-- rs-kind: mirrored -->
 Text that can reach GitHub never holds a secret or a personal detail: issues and their
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+Text published on Gitea never holds a secret or a personal detail: issues and their
+<!-- rs-kind: end -->
 comments, PR bodies, commit messages, code, code comments, test names, the wiki, and the plan
 and ledger files mirrored into issues. Replace each of these before it goes in:
 
@@ -549,10 +677,17 @@ Before the text goes out, read it once for each row of the table, the title incl
 issue's title can be a card on a board), and scrub a log line by line, not skimmed. When you
 are unsure whether something is personal, replace it.
 
+<!-- rs-kind: mirrored -->
 When the detail cannot be left out, it goes only into an issue flagged `sync-skip` and the
 file that issue mirrors (the session that files issues does this), or, for a doer or a
 checker, into the report to the session that launched it. Everywhere else, refer to that
 issue by its number only.
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+When the detail cannot be left out, it goes only to the maintainer, in the session, or, for a
+doer or a checker, into the report to the session that launched it. Everywhere else, say only
+that a detail was left out.
+<!-- rs-kind: end -->
 
 <!-- rs-part: work -->
 ## Working Style
@@ -582,6 +717,7 @@ env (always set). On a dev project's supervisor they are not set: read the wirin
 `http://rs-gitea:3000/api/v1`). Git push/pull authenticate via the credential
 store and need no env.
 
+<!-- rs-kind: mirrored -->
 ## Delivering work — the final comment
 
 When you open a pull request (and when you close out a task issue after opening
@@ -595,6 +731,14 @@ rs-fetch <repo-name> --pr <N>
 Use the real repo name and the PR number Gitea returned when you opened the PR.
 The code block matters: Gitea renders it with a copy button, so the maintainer
 copies it in one click. Never invent a different command shape.
+<!-- rs-kind: end -->
+<!-- rs-kind: local -->
+## Delivering work
+
+The maintainer reads your pull request on Gitea and approves it in the session; `rs-land` then
+lands it. The work stays in this repository, so nobody has to fetch it, and a PR or issue
+comment needs no closing command.
+<!-- rs-kind: end -->
 
 **Mirror your plans and bug records to Gitea.** The maintainer reads the Gitea board, not
 your container's filesystem. Every plan you write for them and every bug or improvement you
@@ -679,6 +823,7 @@ Status: <draft | checked | awaiting the go | in progress | shipped in PR #N>. Ba
 - **Assumption until answered:** <what the work does meanwhile>
 ```
 
+<!-- rs-kind: mirrored -->
 **Keep sensitive issues off GitHub: `sync-skip`.** The maintainer may mirror this fork's
 issues, merged PRs and wiki to a GitHub repo with rs-sync, which never mirrors an item
 labelled `sync-skip` and deletes a copy already there. An issue that cannot be written
@@ -692,6 +837,7 @@ the label unless the maintainer says so in the session. If the repository has no
 label, run `rs-board reconcile`; if it is still missing, tell the maintainer instead of
 filing without it.
 
+<!-- rs-kind: end -->
 **Never hard-wrap prose in issues, PR bodies or comments.** Gitea renders a single newline as
 a line break, so a paragraph wrapped at 80 columns is shredded on the board. One paragraph is
 one line; separate paragraphs with a blank line (lists, tables and fenced code keep their own

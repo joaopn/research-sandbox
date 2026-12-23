@@ -228,6 +228,10 @@ FORK_FEATURES = {"has_issues": True, "has_pull_requests": True,
                  "allow_fast_forward_only_merge": True,
                  "default_merge_style": "fast-forward-only"}
 MIRROR_FEATURES = {"has_issues": False, "has_wiki": False}
+# A local project's repository (provision_local). A plain repository starts
+# with every unit on, where a fork starts without these three: off by name.
+LOCAL_FEATURES = {**FORK_FEATURES, "has_packages": False,
+                  "has_actions": False, "has_releases": False}
 
 
 class GiteaError(Exception):
@@ -1822,6 +1826,36 @@ class GiteaClient:
             time.sleep(1)
         raise GiteaError(f"fork {as_user}/{repo} did not appear in time")
 
+    def create_local_repo(self, as_user: str, repo: str) -> None:
+        """Create <as_user>/<repo>, private, with one first commit on
+        LOCAL_BRANCH (Sudo = act as that user, so the commit is that account's
+        own). Resumable: skip if it already exists. fork_repo's strict probe:
+        definitive 404 => create; anything else that is not an answer raises.
+        An existing repository that this call would not have made (archived, a
+        fork, a mirror, empty, another spelling of the name) is refused, never
+        adopted. The text reaches the browser."""
+        info = self.repo_info(as_user, repo)
+        if info is None:
+            self._api("POST", "/user/repos",
+                      {"name": repo, "private": True, "auto_init": True,
+                       "default_branch": LOCAL_BRANCH, "readme": "Default"},
+                      sudo=as_user, ok=(201,))
+            return
+        name = info.get("name")
+        found = ("is archived (read-only)" if info.get("archived")
+                 else "is a fork" if info.get("fork")
+                 else "is a mirror" if info.get("mirror")
+                 else "has no commits" if info.get("empty")
+                 else f"is stored as {name!r}" if name != repo else "")
+        if found:
+            raise GiteaError(
+                f"the repository {as_user}/{repo} already exists in Gitea and "
+                f"{found}, so it cannot be used as the new project's "
+                f"repository. Delete the user {as_user!r} under Site "
+                f"Administration in the Gitea tab with its purge option ticked "
+                f"(that deletes its repositories too), or use a different "
+                f"project name")
+
     def set_default_branch(self, owner: str, repo: str, branch: str) -> None:
         """PATCH ONLY the default branch (unnamed EditRepoOption fields are
         preserved). Gitea answers 200 without changing anything when the repo
@@ -2300,11 +2334,32 @@ def provision_consumer(host_port: str, repo: str, user: str,
                       file=sys.stderr)
 
 
+def provision_local(host_port: str, repo: str, user: str) -> None:
+    """provision_consumer's sibling for a local project (LOCAL_CLASS): gitea
+    user + its token file + its own repository <user>/<repo> with one first
+    commit + the repository's settings, the human's admin grant and the watch.
+    No mirror, so no grant on one, no fork and no default branch to set; and
+    NO operator read-grant: the fetch side never reads this repository. Every
+    stage is exists-checked/idempotent, so a second run completes a first that
+    stopped."""
+    client = GiteaClient(api_base(host_port), read_admin_token())
+    client.create_user(user, _random_password())
+    # Directly after the user, for provision_consumer's reason.
+    mint_or_rotate_token(user)
+    client.create_local_repo(user, repo)
+    client.set_repo_features(user, repo, LOCAL_FEATURES)
+    client.grant_collaborator(user, repo, ADMIN_USER, "admin")
+    try:
+        client.subscribe(user, repo)
+    except GiteaError as e:
+        print(f"warning: could not watch {user}/{repo} ({e})", file=sys.stderr)
+
+
 def archive_fork(host_port: str, user: str, repo: str) -> None:
-    """Read-only-freeze a retired consumer's fork — history kept, never
-    deleted. The gitea USER is deliberately kept inert until its mirror is
-    removed (deleting a user PURGES its repos, including any other fork it
-    holds; remove_repo purges the user only once its fork is gone and it owns
+    """Read-only-freeze a retired consumer's fork (or a local project's
+    repository) — history kept, never deleted. The gitea USER is deliberately
+    kept inert until its mirror is removed (deleting a user PURGES its repos,
+    including any other fork it holds; remove_repo purges the user only once its fork is gone and it owns
     nothing else). FULLY best-effort — an
     unbootstrapped/sick gitea, an already-archived or an absent fork are all
     no-ops (retirement paths must never die on this). Token cleanup is the
@@ -3654,10 +3709,20 @@ def _random_password() -> str:
 #    "box": str | None, "user": str}
 # box=None → the project's own dev agent; box=<name> → that dev box. `user` is
 # the consumer's gitea username (agent_username(consumer_for(...))). `class` is
-# "agent" for every dev consumer, or HISTORY_CLASS for a notes box's history
+# "agent" for every dev consumer of a mirror, LOCAL_CLASS for a project whose
+# repository exists only on this Gitea (`repo` is then the project's name, box
+# always None), or HISTORY_CLASS for a notes box's history
 # (its `repo` is then the notes repo name and `user` its own account). Dedupe key = (project, class, repo, box) — a box entry and the
 # project's own entry for the SAME repo coexist. Host-only state, never
 # bind-mounted, so a plain tmp+rename is correct (no inode pin).
+
+LOCAL_CLASS = "local"
+# The branch a local project's repository is made with, its base branch.
+LOCAL_BRANCH = "main"
+# The rows whose `repo` names no mirror, though it can equal a mirror's name:
+# every reader that goes from a mirror to its consumers leaves them out.
+NO_MIRROR_CLASSES = (HISTORY_CLASS, LOCAL_CLASS)
+
 
 def load_attachments() -> list[dict]:
     if not ATTACHMENTS_PATH.is_file():
@@ -3732,11 +3797,11 @@ def project_entries(project: str) -> list[dict]:
 
 def attached_projects(repo: str) -> list[str]:
     """Projects holding a DEV entry that references the mirror `repo` (the
-    refuse-while-attached guard for repo remove). History rows are excluded:
-    their `repo` is a notes repo name, which can equal a mirror's."""
+    refuse-while-attached guard for repo remove). NO_MIRROR_CLASSES rows are
+    excluded: their `repo` can equal a mirror's name."""
     return sorted({e["project"] for e in load_attachments()
                    if e.get("repo") == repo and e.get("project")
-                   and e.get("class") != HISTORY_CLASS})
+                   and e.get("class") not in NO_MIRROR_CLASSES})
 
 
 # --- review verdict ledger (STAGE_DEV_GITEA S4) -------------------------------
@@ -4288,10 +4353,10 @@ def _review_error(e: GiteaError) -> str:
 
 
 def consumer_names() -> dict:
-    """{(repo, fork user): (project, box)} of every attached consumer."""
+    """{(repo, fork user): (project, box)} of every consumer of a mirror."""
     return {(e.get("repo"), e.get("user")): (e.get("project") or "", e.get("box") or "")
             for e in load_attachments()
-            if isinstance(e, dict) and e.get("class") != HISTORY_CLASS}
+            if isinstance(e, dict) and e.get("class") not in NO_MIRROR_CLASSES}
 
 
 def consumer_label(repo: str, user: str, names: dict) -> str:

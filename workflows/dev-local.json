@@ -1,0 +1,12 @@
+{
+  "name": "dev-local",
+  "group": "base",
+  "tags": ["dind", "code"],
+  "substrate": "dind-sysbox",
+  "image_overlay": "rs-sandbox-dind",
+  "agents": ["claude"],
+  "dev": true,
+  "local": true,
+  "description": "A dedicated software-dev project whose repository lives only on the shared Gitea: RS creates it, named after the project, and the agent works it via PRs, with its own inner Docker for test containers.",
+  "greeting": "Dev project — a yolo dev agent with its own inner Docker.\n\nYour repository is cloned at /workspace/<project>. It has one remote, origin,\non the shared Gitea; work on agent/* branches, deliver via PRs. This project\nholds no human credentials — the human reviews in the Gitea tab.\n\nGet going:\n  claude | pi           start the agent, whichever this project carries, right\n                        here in /workspace, never from inside the repo or a\n                        worktree: the project memory and area rules load\n                        from here (sign in first: `/login` for claude; `/login`\n                        inside pi with an API key — OpenRouter or another\n                        provider, not the Claude subscription — the project\n                        boots credential-less)\n  rs-wt                 every unit of work: one git worktree + agent/* branch\n                        per task (new/list/done/reopen); the primary clone\n                        stays on the base branch\n  rs-board              the two boards on Gitea: `rs-board reconcile` at session\n                        start, `rs-board next` for what to work on, then\n                        start/ask/answered/stop/done as the work moves\n                        (--dry-run prints the writes first)\n  rs-land               land a pull request the maintainer approved: archive\n                        tag, fast-forward merge, branch delete\n  rs-manifest           after a landing: `rs-manifest add` records what the\n                        pull request shipped, `rs-manifest check` lists what\n                        has no row\n  docker …              the inner Docker daemon is yours for test containers\n"
+}

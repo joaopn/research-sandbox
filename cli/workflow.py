@@ -80,7 +80,7 @@ _ALLOWED_KEYS = {"name", "substrate", "image_overlay", "repo", "ref", "setup",
                  "tabs", "mcp_exports", "resources", "services", "description",
                  "greeting", "title", "group", "tags", "agents", "dev", "web",
                  "instructions", "gitea_history", "memory", "subagents",
-                 "companion", "tracking", "tagline"}
+                 "companion", "tracking", "tagline", "local"}
 _WEB_KEYS = {"port", "label", "start"}
 # MIRROR of rscore's top-level exported-port rule (_EXPORT_RESERVED_PORTS and
 # the box editor + box loopback bands, _EXPORT_BOX_EDITOR_PORT_LO ..
@@ -255,12 +255,21 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
         out.append(p("tagline must be a non-empty string"))
 
     # dev — marks the gitea dev lane (STAGE_DEV_GITEA): a dev-flagged workflow
-    # REQUIRES --dev-repo at create. Semantic coupling (must derive the
+    # REQUIRES --dev-repo at create (`local` below excepted). Semantic coupling (must derive the
     # sandbox-dind flavor) is enforced in CreateRequest.from_kwargs against the
     # DERIVED type — the single resolve choke point — not against raw manifest
     # fields here.
     if "dev" in m and not isinstance(m["dev"], bool):
         out.append(p(f"dev must be a boolean, got {m.get('dev')!r}"))
+
+    # local — a dev project whose repository exists only on the shared Gitea:
+    # RS makes it at create, named after the project, so create takes no
+    # --dev-repo.
+    if "local" in m:
+        if not isinstance(m["local"], bool):
+            out.append(p(f"local must be a boolean, got {m.get('local')!r}"))
+        elif m["local"] and m.get("dev") is not True:
+            out.append(p("local requires dev"))
 
     # group — the New Project window section; optional (a group-less manifest
     # buckets into Store webui-side), ∈ GROUPS when present.

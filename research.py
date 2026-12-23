@@ -3494,7 +3494,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "(unset = off)")
     _add_harness_args(c, "project")
     c.add_argument("--dev-repo", dest="dev_repo", metavar="REPO",
-                   help="REQUIRED with a dev workflow (--workflow dev): the name "
+                   help="REQUIRED with a dev workflow (--workflow dev; refused "
+                        "with dev-local, whose repo is made for it): the name "
                         "of a repo added via `research dev repo add` — the agent "
                         "fork is cloned into the project workspace at create")
     c.add_argument("--dev-branch", dest="dev_branch", metavar="BRANCH",

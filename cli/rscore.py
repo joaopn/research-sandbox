@@ -1478,6 +1478,10 @@ class CreateRequest:
     # is the detached `dev_project_provision` verb (mirror + create as one op),
     # never a raw relayed create.
     dev_lane: bool = False
+    # The manifest's `local: true`: the project's repository exists only on the
+    # shared Gitea. dev_repo is then the project's name and dev_branch
+    # gitea.LOCAL_BRANCH, both set by from_kwargs, never given.
+    dev_local: bool = False
     # The researcher memory kit (the rs-memory command, its hooks and skills),
     # DERIVED from the manifest's `memory: true` like dev_lane; written into the
     # project's record at create and read from there by every later step.
@@ -1801,6 +1805,15 @@ class CreateRequest:
         import_from = _import_from_arg(kw.get("import_from"), kw.get("name"),
                                        tracking=research_tracking)
         dev_repo = (kw.get("dev_repo") or "").strip()
+        dev_branch = (kw.get("dev_branch") or "").strip()
+        dev_local = manifest.get("local") is True
+        if dev_local:
+            if dev_repo or dev_branch:
+                raise ValidationError(LOCAL_DEV_TAKES_NO_REPO)
+            dev_repo = _require_name(kw.get("name"))
+            if dev_repo in LOCAL_DEV_RESERVED_NAMES:
+                raise ValidationError(LOCAL_DEV_NAME_RESERVED.format(name=dev_repo))
+            dev_branch = gitea.LOCAL_BRANCH
         if dev_lane:
             if (project_type is not ProjectType.SANDBOX_DIND
                     or substrate is not Substrate.DIND_SYSBOX):
@@ -1820,7 +1833,8 @@ class CreateRequest:
             # the full create shape BEFORE the child creates the mirror, so the
             # mirror-stamp floor alone is deferred there; the child re-runs
             # from_kwargs with the floor ON after dev_repo_add (TOCTOU-safe).
-            if (kw.get("dev_repo_preflight", True)
+            # A local project has no mirror to ask for.
+            if (not dev_local and kw.get("dev_repo_preflight", True)
                     and not gitea.mirror_present(dev_repo)):
                 raise ValidationError(
                     f"repo {dev_repo!r} not added yet — add it first (the dev "
@@ -1832,7 +1846,6 @@ class CreateRequest:
         # Base branch: SHAPE only here (from_kwargs stays network-free); the
         # live existence check + the ""-means-repo-default resolution happen in
         # create() via _resolve_dev_branch, pre-side-effect.
-        dev_branch = (kw.get("dev_branch") or "").strip()
         if dev_branch and not dev_lane:
             raise ValidationError(
                 "only a dev project has a branch to work from: pick the dev "
@@ -2042,6 +2055,7 @@ class CreateRequest:
             web=web,
             history=history,
             dev_lane=dev_lane,
+            dev_local=dev_local,
             research_memory=research_memory,
             research_subagents=research_subagents,
             research_companion=research_companion,
@@ -5450,6 +5464,30 @@ class DevBoxProvisionRequest:
                    **{f: getattr(box, f) for f in HARNESS_FIELDS})
 
 
+# A local dev project's create given a repository, a branch or a token.
+LOCAL_DEV_TAKES_NO_REPO = (
+    "a local dev project takes no GitHub repository, branch or access token: "
+    "its repository is made on the shared Gitea, named after the project. "
+    "Leave them out, or pick the dev card in the New Project window to work on "
+    "a GitHub repository")
+
+
+# A local project's repository is cloned at /workspace/<project name>, and the
+# clone step (_run_dev_clone) removes a folder there that is not a clone. These
+# are the folders of a dev project's /workspace that would be lost to it:
+LOCAL_DEV_RESERVED_NAMES = (
+    "mnt",      # the host folders mounted into the project
+    "shared",   # the mailboxes of the project agent and its boxes
+    "wt",       # rs-wt's worktrees
+    "boxes",    # the folders of the project's boxes
+    "PLAN",     # the plans folder the dev instructions give the agent
+)
+LOCAL_DEV_NAME_RESERVED = (
+    "the name {name!r} is taken by a folder RS keeps in the project's "
+    "workspace, where a local dev project's repository goes under the "
+    "project's name: use a different name")
+
+
 @dataclass(frozen=True)
 class DevProjectProvisionRequest:
     """The webui dev-workflow create: ONE detached action = mirror the GitHub
@@ -5461,11 +5499,13 @@ class DevProjectProvisionRequest:
     auth_token, never a Result). ``workflow`` is the manifest the dialog was
     opened from — a BYO dev-flagged workflow creates exactly what its manifest
     says; a non-dev workflow fails closed in the CreateRequest delegation
-    (dev_repo is rejected outside a dev workflow)."""
+    (dev_repo is rejected outside a dev workflow). ``local`` is the manifest's:
+    no URL, no mirror, and ``repo``/``branch`` are what CreateRequest set."""
     name: str
     url: str
     repo: str                                   # the anchored segment (derived)
     workflow: str = "dev"
+    local: bool = False
     pat: str = field(default="", repr=False)
     branch: str = ""                            # base branch ("" ⇒ the repo's default)
     egress: str | None = None
@@ -5513,16 +5553,22 @@ class DevProjectProvisionRequest:
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "DevProjectProvisionRequest":
-        url, _owner, repo = _parse_github_repo(kw.get("url"))
-        pat = kw.get("pat")
-        if pat is not None and not isinstance(pat, str):
-            raise ValidationError("pat must be a string")
         # Str shape-check BEFORE _resolve_workflow: an unhashable relayed value
         # (list/dict) would TypeError inside the catalog lookup and escape
         # dispatch as a truncated reply.
         workflow = kw.get("workflow") or "dev"
         if not isinstance(workflow, str):
             raise ValidationError("workflow must be a string")
+        local = _resolve_workflow(workflow)[0].get("local") is True
+        if local:
+            if kw.get("url") or kw.get("pat") or kw.get("branch"):
+                raise ValidationError(LOCAL_DEV_TAKES_NO_REPO)
+            url, repo = "", None
+        else:
+            url, _owner, repo = _parse_github_repo(kw.get("url"))
+        pat = kw.get("pat")
+        if pat is not None and not isinstance(pat, str):
+            raise ValidationError("pat must be a string")
         egress = kw.get("egress")
         if egress is not None and not isinstance(egress, str):
             raise ValidationError("egress must be a string")
@@ -5558,8 +5604,8 @@ class DevProjectProvisionRequest:
             **{f: kw.get(f) for f in AGENT_LIMIT_FIELDS},
             mcp_servers=kw.get("mcp_servers"),
             dev_repo_preflight=False)
-        return cls(name=cr.name, url=url, repo=repo, workflow=workflow,
-                   pat=(pat or "").strip(), branch=cr.dev_branch, egress=egress,
+        return cls(name=cr.name, url=url, repo=cr.dev_repo, workflow=workflow,
+                   local=local, pat=(pat or "").strip(), branch=cr.dev_branch, egress=egress,
                    enable=enable, disable=disable,
                    supervisor_model=cr.supervisor_model,
                    supervisor_effort=cr.supervisor_effort,
@@ -6102,7 +6148,13 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # line below. Non-dev creates are untouched.
     effective_dev_branch = ""
     if req.dev_repo:
-        effective_dev_branch = _resolve_dev_branch(req.dev_repo, req.dev_branch)
+        if req.dev_local:
+            # Its repository is made below, with this one branch. Gitea must
+            # answer for the identity check, as _resolve_dev_branch sees to.
+            _resume_gitea(require=True)
+            effective_dev_branch = req.dev_branch
+        else:
+            effective_dev_branch = _resolve_dev_branch(req.dev_repo, req.dev_branch)
         # Same reasoning, same place: REFUSE a project name whose dev identity
         # survived a retirement. Destroy unlinks the host token file but never
         # deletes the gitea user, whose fixed-name token then blocks the re-mint
@@ -6214,6 +6266,10 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
               # Nor any other file RS used to write into its folders (refused
               # the same way): its folders are never checked for them.
               OLD_FILES_FLAG: True}
+    if req.dev_local:
+        # A dev project whose repository exists only on the shared Gitea.
+        # Only written when set, so every other record is exactly as before.
+        marker[LOCAL_RECORD_KEY] = True
     if req.research_subagents:
         # The researcher type: the kit's analyst and surveyor, and
         # rs-memory's finding checks, key on it. Only written when set, so a
@@ -6671,21 +6727,27 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                 # that needs an agent, never in shared wiring).
                 dev_user = gitea.agent_username(gitea.consumer_for(project))
                 try:
-                    gitea.provision_consumer(_gitea_host_port(), req.dev_repo,
-                                             dev_user,
-                                             default_branch=effective_dev_branch)
+                    if req.dev_local:
+                        gitea.provision_local(_gitea_host_port(), req.dev_repo,
+                                              dev_user)
+                    else:
+                        gitea.provision_consumer(_gitea_host_port(), req.dev_repo,
+                                                 dev_user,
+                                                 default_branch=effective_dev_branch)
                 except gitea.GiteaError as e:
                     # Mid-side-effect (mirrors the adjacent no-IP die): a raw
                     # GiteaError would escape dispatch into socketserver.
                     die(f"could not provision the project's dev identity: {e}")
-                gitea.record_attachment(project, "agent", req.dev_repo,
+                gitea.record_attachment(project,
+                                        gitea.LOCAL_CLASS if req.dev_local else "agent",
+                                        req.dev_repo,
                                         gitea_ip, box=None, user=dev_user,
                                         branch=effective_dev_branch)
                 _stage_dev_gitea(project, cfg, gitea_ip=gitea_ip, progress=progress)
                 _link_dev_commands(project, container_name, progress)
                 clone_dir = _run_dev_clone(container_name, req.dev_repo,
                                            dev_user, effective_dev_branch,
-                                           progress)
+                                           progress, local=req.dev_local)
         else:
             stage_worker_image(container_name, ANALYSIS_IMAGE, match_host=True)
             # Stage the agent dist into the supervisor (its own ~/.local + the
@@ -7001,13 +7063,13 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
     with _lifecycle_flock_if_free():
         remove_project_network(project)
     # Retire the project's dev-lane consumers (best-effort — a destroy must not
-    # die on a corrupt record or a sick gitea): archive every consumer fork
-    # (history kept, users stay inert) + delete their host token files, THEN
-    # drop the ledger entries.
+    # die on a corrupt record or a sick gitea): archive every consumer fork and
+    # a local project's repository (history kept, users stay inert) + delete
+    # their host token files, THEN drop the ledger entries.
     try:
         entries = [e for e in gitea.project_entries(project)
-                   if e.get("class") == "agent" and e.get("repo")
-                   and e.get("user")]
+                   if e.get("class") in ("agent", gitea.LOCAL_CLASS)
+                   and e.get("repo") and e.get("user")]
         if entries and container_running(gitea.GITEA_CONTAINER):
             host_port = _gitea_host_port()
             for e in entries:
@@ -18049,10 +18111,23 @@ def _recreate_supervisor(
 
 def _project_is_dev(project: str) -> bool:
     """Whether a project's own agent works a repo on the dev lane: the HOST
-    record (an agent row that is not a box's), never the project-writable
-    wiring file."""
-    return any(e.get("class") == "agent" and e.get("box") is None
+    record (an agent row that is not a box's, or a local row), never the
+    project-writable wiring file."""
+    return any(e.get("class") in ("agent", gitea.LOCAL_CLASS) and e.get("box") is None
                for e in gitea.project_entries(project))
+
+
+# The project record's key of a local project (the manifest's `local`).
+LOCAL_RECORD_KEY = "local"
+
+
+def _project_is_local(project: str) -> bool:
+    """Whether a dev project's repository exists only on the shared Gitea: its
+    record says so from the start of its create, before the ledger row."""
+    return (any(e.get("class") == gitea.LOCAL_CLASS
+                for e in gitea.project_entries(project))
+            or _read_marker_dict(workspace_path_for(project, load_config())
+                                 ).get(LOCAL_RECORD_KEY) is True)
 
 
 def _link_dev_commands(project: str, container: str, progress=None) -> None:
@@ -19599,7 +19674,7 @@ def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
     if not ws.is_dir():
         return
     entries = [e for e in gitea.project_entries(project)
-               if e.get("class") == "agent" and e.get("repo")]
+               if e.get("class") in ("agent", gitea.LOCAL_CLASS) and e.get("repo")]
     # Gitea-history rows: their tokens are staged below like the dev ones, but
     # they never become dev-gitea.json rows (those are the dev boxes' wiring).
     hist_entries = [e for e in gitea.project_entries(project)
@@ -19617,9 +19692,16 @@ def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
             if "<no value>" in ip:
                 ip = ""
     if ip:
-        rows = []
-        for repo in sorted({e["repo"] for e in entries}):
-            repo_entries = [e for e in entries if e["repo"] == repo]
+        # A local project's own repository has no mirror and so no active fork:
+        # its row's `user` is the project's own account. Apart from the rows
+        # below, because a dev box here may work a mirror of the same name.
+        rows = [{"repo": e["repo"], "user": e["user"], "agent_user": e["user"],
+                 "branch": e.get("branch") or "", "token_file": f"{e['user']}.token"}
+                for e in entries
+                if e.get("class") == gitea.LOCAL_CLASS and e.get("user")]
+        mirrored = [e for e in entries if e.get("class") != gitea.LOCAL_CLASS]
+        for repo in sorted({e["repo"] for e in mirrored}):
+            repo_entries = [e for e in mirrored if e["repo"] == repo]
             proj_user = next((e.get("user") for e in repo_entries
                               if e.get("box") is None and e.get("user")), "")
             # Active fork for the row's `user`: the explicit map first (a host
@@ -20213,7 +20295,7 @@ def _stage_fetch_wiring(container: str, *, serving: bool = True, progress=None) 
         if not owner:
             owner = next((e.get("user") for e in ledger
                           if e.get("repo") == repo and e.get("user")
-                          and e.get("class") != gitea.HISTORY_CLASS), "")
+                          and e.get("class") not in gitea.NO_MIRROR_CLASSES), "")
         if owner:
             rows.append({"repo": repo, "user": owner})
     if not container_running(container):
@@ -20565,9 +20647,12 @@ def _refuse_retired_identity(user: str) -> None:
     verbatim), so: no CLI verb anywhere in it. It classifies the identity by
     what it OWNS (user_repos — the same strict read the purge gate uses),
     because the Services page lists a retired identity ONLY through an
-    archived fork it owns. Four states, four remedies, none of them a lie:
+    archived fork it owns. Five states, five remedies, none of them a lie:
       * archived fork(s) only — the page shows a Purge row under each of those
         repos: point at them by name.
+      * a repository that is no fork, archived or not — a destroyed local project's:
+        no row anywhere (the page lists forks of mirrors), so Site
+        Administration with the purge option.
       * a LIVE fork — a retirement that could not archive it: no row (the
         page lists archived forks only) and the purge verb refuses a live
         fork, so the honest route is archive-in-the-Gitea-tab, THEN the page.
@@ -20664,6 +20749,19 @@ def _refuse_retired_identity(user: str) -> None:
                   if r.get("repo") and not r.get("archived"))
     archived = sorted(r["repo"] for r in owned
                       if r.get("repo") and r.get("archived"))
+    # Before the fork arms: a repository that is no fork is never on the
+    # Services page, archived or not (a destroy with Gitea stopped leaves it
+    # unarchived).
+    plain = sorted(r["repo"] for r in owned
+                   if r.get("repo") and not r.get("fork"))
+    if plain:
+        raise ValidationError(
+            head + f"It owns the repository {', '.join(plain)}, which "
+            f"is not a copy of a GitHub repository, so it is not shown on the "
+            f"Services page. Gitea refuses to delete a user that still owns a "
+            f"repository: delete the user under Site Administration in the "
+            f"Gitea tab with its purge option ticked (that deletes the "
+            f"repository too), or use a different name")
     if live:
         raise ValidationError(
             head + f"It still holds a live fork of {', '.join(live)} — archive "
@@ -20682,7 +20780,7 @@ def _refuse_retired_identity(user: str) -> None:
 
 
 def _run_dev_clone(container: str, repo: str, user: str, branch: str,
-                   progress) -> str:
+                   progress, *, local: bool = False) -> str:
     """Clone the agent fork into the supervisor workspace (the dev workflow's
     create-time step, STAGE_DEV_GITEA S2): credential-helper store +
     clone-if-absent + the agent's repo-local git identity + the read-only
@@ -20694,9 +20792,12 @@ def _run_dev_clone(container: str, repo: str, user: str, branch: str,
     carries NO token (the helper file supplies auth); failures raise
     HarnessError with the token literal scrubbed (via _light_exec).
     ``branch`` is the CONCRETE name the host already resolved
-    (_resolve_dev_branch) — never empty. Returns the clone dir."""
+    (_resolve_dev_branch) — never empty. ``local``: the repository is a local
+    project's own, so there is no mirror and no ``upstream`` remote. Returns
+    the clone dir."""
     base = f"http://{gitea.GITEA_CONTAINER}:{gitea.GITEA_INNER_PORT}"
-    progress.step("dev-clone", "cloning the dev fork")
+    progress.step("dev-clone", "cloning the project's repository" if local
+                  else "cloning the dev fork")
     token = _stage_dev_git_credentials(container, user, strict=True)
     workdir = f"/workspace/{repo}"
     q = shlex.quote
@@ -20726,14 +20827,18 @@ def _run_dev_clone(container: str, repo: str, user: str, branch: str,
         # recreate (~/.gitconfig is stashed + restored). Idempotent: a re-run
         # writes the same values.
         f"git config user.name {q(user)} && "
-        f"git config user.email {q(gitea.consumer_email(user))} && "
-        "(git remote get-url upstream >/dev/null 2>&1 || "
-        f"git remote add upstream {q(base + '/' + gitea.ADMIN_USER + '/' + repo + '.git')}) && "
-        "git fetch upstream --quiet"
+        f"git config user.email {q(gitea.consumer_email(user))}"
     )
+    if not local:
+        script += (
+            " && (git remote get-url upstream >/dev/null 2>&1 || "
+            f"git remote add upstream {q(base + '/' + gitea.ADMIN_USER + '/' + repo + '.git')}) && "
+            "git fetch upstream --quiet")
     # _light_exec's scrub parameter is generic "replace this literal" — here the
     # literal is the gitea agent token, not a GitHub PAT.
-    _light_exec(container, script, step="dev fork clone", github_pat=token)
+    _light_exec(container, script,
+                step="repository clone" if local else "dev fork clone",
+                github_pat=token)
     # The dev instructions are RS's home-folder file now
     # (_write_project_instructions); nothing is written into the workspace.
     return workdir
@@ -21779,10 +21884,16 @@ def _compose_rs_text(body: str) -> str:
     return notice + ("\n" + body + "\n" if body else "")
 
 
-def _dev_text(branch: str) -> str:
-    """The dev template with the base branch filled in; with none recorded,
-    `<base>` in its place plus the sentence saying how to find it."""
-    text = (box_catalog.BUILTIN_DIR / "dev.instructions.md").read_text(encoding="utf-8")
+def _dev_text(branch: str, *, local: bool = False) -> str:
+    """The dev template for the project's kind (`local`: its repository exists
+    only on the shared Gitea) with the base branch filled in; with none
+    recorded, `<base>` in its place plus the sentence saying how to find it. A
+    local project's is the one RS made its repository with."""
+    text = box_catalog.resolve_kind(
+        (box_catalog.BUILTIN_DIR / "dev.instructions.md").read_text(encoding="utf-8"),
+        box_catalog.LOCAL_KIND if local else box_catalog.MIRRORED_KIND)
+    if local:
+        branch = branch or gitea.LOCAL_BRANCH
     if branch:
         return text.replace(BASE_BRANCH_TOKEN, branch)
     return NO_BRANCH_SENTENCE + "\n\n" + text.replace(BASE_BRANCH_TOKEN,
@@ -21852,11 +21963,12 @@ def _read_attachments_three_way() -> "tuple[bool, list]":
 
 
 def _ledger_branch(project: str, rows: list) -> str:
-    """The project agent's recorded base branch: its `agent` row with no box
-    (history rows excluded); "" when none is recorded."""
+    """The project agent's recorded base branch: its `agent` row with no box,
+    or its local row (history rows excluded); "" when none is recorded."""
     for e in rows:
         if (isinstance(e, dict) and e.get("project") == project
-                and e.get("class") == "agent" and e.get("box") is None):
+                and e.get("class") in ("agent", gitea.LOCAL_CLASS)
+                and e.get("box") is None):
             b = e.get("branch")
             return b if isinstance(b, str) else ""
     return ""
@@ -21919,7 +22031,8 @@ def _plan_project_instructions(project: str, workspace_path: "Path", *,
                 plan.keep_existing, plan.what = True, "the dev record"
                 rows = []
             branch = _ledger_branch(project, rows)
-        plan.text = _compose_rs_text(_dev_text(branch))
+        plan.text = _compose_rs_text(
+            _dev_text(branch, local=data.get(LOCAL_RECORD_KEY) is True))
         plan.check_old = not plan.cleared
         return plan
     # A dind project that is not dev: a built-in workflow's own text, when it
@@ -38562,6 +38675,11 @@ def dev_attach(req: "DevAttachRequest", _progress=None) -> DevAttachResult:  # t
     container = container_name_for(req.project)
     if not container_exists(container):
         die(f"project {req.project!r} does not exist")
+    if _project_is_local(req.project):
+        die(f"project {req.project!r} is a local dev project: it works on its "
+            f"own repository on the shared Gitea, and a dev project works on "
+            f"one repository only. To work on a GitHub repository, create a "
+            f"dev project for it in the New Project window")
     network = project_network_for(req.project)
     if not network_exists(network):
         die(f"project {req.project!r} has no network; start it first")
@@ -38649,6 +38767,11 @@ def dev_detach(req: "DevDetachRequest", _progress=None) -> DevDetachResult:  # t
     is NOT dropped (S3: fetch is universal; only destroy disconnects).
     Standing dev boxes are NOT auto-discarded — the ALL branch leaves them
     running but unwired (an operator action, documented)."""
+    if _project_is_local(req.project):
+        die(f"project {req.project!r} is a local dev project: its repository "
+            f"on the shared Gitea belongs to it and cannot be detached. "
+            f"Destroying the project (its ⚙ window, on the Project tab) "
+            f"archives the repository; its history is kept in Gitea")
     _require_rs_commands(container_name_for(req.project))
     entries = [e for e in gitea.project_entries(req.project)
                if e.get("class") == "agent" and e.get("repo")]
@@ -38831,7 +38954,7 @@ def dev_status(_req: "DevStatusRequest", _progress=None) -> DevStatusResult:  # 
     attachments = [{"project": e.get("project"), "repo": e.get("repo")}
                    for e in gitea.load_attachments()
                    if e.get("project") and e.get("repo")
-                   and e.get("class") != gitea.HISTORY_CLASS]
+                   and e.get("class") not in gitea.NO_MIRROR_CLASSES]
     # The reviewer's state rides OUTSIDE `if running:` — it is orthogonal to
     # gitea's state (pure local file reads; the no-start posture holds).
     return DevStatusResult(gitea=g,
@@ -38890,7 +39013,7 @@ def dev_repo_status(req: "DevRepoStatusRequest", _progress=None) -> DevRepoStatu
     attachments = [{"project": e.get("project")}
                    for e in gitea.load_attachments()
                    if e.get("project") and e.get("repo") == req.repo
-                   and e.get("class") != gitea.HISTORY_CLASS]
+                   and e.get("class") not in gitea.NO_MIRROR_CLASSES]
     # Same posture as dev_status: the reviewer's state is local file reads,
     # populated outside `if running:`.
     return DevRepoStatusResult(gitea=g,
@@ -40360,7 +40483,8 @@ def dev_box_provision(req: "DevBoxProvisionRequest", progress=None) -> dict:  # 
 
 def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> dict:  # type: ignore[name-defined]
     """Webui dev-workflow create: mirror + project-create as ONE action (the
-    New Project dev card takes a GitHub URL + optional per-repo PAT). A
+    New Project dev card takes a GitHub URL + optional per-repo PAT); a local
+    workflow has no mirror step. A
     COMPOSITION of the shipped verbs so every gate and secret discipline is
     reused, not re-derived: dev_repo_add (mirror-only; resumes gitea
     require=True — the deliberate-create model; resumable migrate) → create()
@@ -40383,11 +40507,14 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
     except ValidationError as e:
         progress.step("warning", str(e))
         raise
-    progress.step("repo", "mirroring the repo")
-    dev_repo_add(DevRepoAddRequest.from_kwargs(url=req.url, pat=req.pat))
+    if not req.local:
+        progress.step("repo", "mirroring the repo")
+        dev_repo_add(DevRepoAddRequest.from_kwargs(url=req.url, pat=req.pat))
     cr = CreateRequest.from_kwargs(
-        name=req.name, workflow=req.workflow, dev_repo=req.repo,
-        dev_branch=req.branch,
+        name=req.name, workflow=req.workflow,
+        # A local project's are CreateRequest's own to set.
+        dev_repo=None if req.local else req.repo,
+        dev_branch=None if req.local else req.branch,
         egress=req.egress, enable=req.enable, disable=req.disable,
         supervisor_model=req.supervisor_model,
         supervisor_effort=req.supervisor_effort,
