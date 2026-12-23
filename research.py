@@ -1576,14 +1576,16 @@ def cmd_mcp_wiring(args: argparse.Namespace) -> None:
     for project, consumers in out["projects"].items():
         print(project)
         for consumer, row in consumers.items():
-            print(f"  {consumer}: {', '.join(row['servers']) or '(nothing)'}")
+            servers = [n + (" (no longer exists)" if n in row["gone"] else "")
+                       for n in row["servers"]]
+            print(f"  {consumer}: {', '.join(servers) or '(nothing)'}")
             _print_mcp_applied("  " + consumer, row["applied"])
     _print_mcp_targets(out["targets"], args.project)
 
 
 def cmd_mcp_wiring_reset(_args: argparse.Namespace) -> None:
     _call(rscore.mcp_grants_reset)
-    print("the damaged MCP wiring table was replaced by an empty one")
+    print("the MCP wiring that was damaged is discarded")
 
 
 def cmd_mcp_reset(_args: argparse.Namespace) -> None:
@@ -2471,8 +2473,6 @@ def cmd_services_restore(args: argparse.Namespace) -> None:
         print()
         die("aborted; nothing was changed")
     print(f"restored {', '.join(res.services)} from the backup taken {res.created_at}")
-    if res.left_out:
-        print(f"left out: {'; '.join(res.left_out)}")
     if res.safety_backup:
         print(f"what was here before is kept at {res.safety_backup}")
 
@@ -2753,6 +2753,21 @@ def cmd_dev_gitea_discard_previous(args: argparse.Namespace) -> None:
         die(e.log_msg + (f" ({e.client_detail})" if e.client_detail else ""))
     print(f"Discarded Gitea {res.version}"
           + (" and its pre-upgrade backup." if res.backup_removed else "."))
+
+
+def cmd_dev_gitea_remove_keys(args: argparse.Namespace) -> None:
+    """Remove the keys a deleted Gitea left (the CLI twin of Services → Gitea's
+    Remove the leftover keys)."""
+    if not args.yes and not confirm(
+            "Remove the keys of the deleted Gitea: those of its admin, operator and two "
+            "reader accounts, and every project's and box's? This cannot be undone. "
+            "Type 'yes': "):
+        die("aborted; nothing was removed")
+    try:
+        res = _call(rscore.dev_gitea_remove_keys, _build(rscore.DevGiteaRemoveKeysRequest))
+    except rscore.HarnessError as e:
+        die(e.log_msg + (f" ({e.client_detail})" if e.client_detail else ""))
+    print(f"Removed {res.removed} leftover key(s).")
 
 
 def cmd_dev_gitea_rollback(args: argparse.Namespace) -> None:
@@ -3654,8 +3669,8 @@ def build_parser() -> argparse.ArgumentParser:
     mwl.set_defaults(func=cmd_mcp_wiring)
 
     mwr = mcp_sub.add_parser(
-        "wiring-reset", help="replace a DAMAGED wiring table by an empty one "
-                             "(every project's wiring is discarded)")
+        "wiring-reset", help="discard the wiring of each project whose wiring is "
+                             "DAMAGED (the others keep theirs)")
     mwr.set_defaults(func=cmd_mcp_wiring_reset)
 
     # ----- webui (browser SSH multiplexer) ------------------------------
@@ -3815,6 +3830,12 @@ def build_parser() -> argparse.ArgumentParser:
              "data and pre-upgrade backup)")
     dvgd.add_argument("--yes", action="store_true", help="do not ask first")
     dvgd.set_defaults(func=cmd_dev_gitea_discard_previous)
+    dvgk = dv_sub.add_parser(
+        "gitea-remove-keys",
+        help="remove the keys left of a Gitea whose container and data are gone, "
+             "so that a new one can be enabled")
+    dvgk.add_argument("--yes", action="store_true", help="do not ask first")
+    dvgk.set_defaults(func=cmd_dev_gitea_remove_keys)
     dvgr = dv_sub.add_parser(
         "gitea-rollback",
         help="go back from an upgrade to the Gitea release kept beside it, "

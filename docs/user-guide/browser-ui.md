@@ -152,9 +152,9 @@ The button at the right of the top bar switches between the light and the dark t
 | Gitea, with its attachments and large files | Built images: they are built again from their commits |
 | Aldine's papers | Installed MCP packages: a restore installs them again |
 | The MCP servers, with their settings and data | The projects |
-| The accounts, with their tokens and keys, the search settings and the conversations | |
+| The accounts, with their tokens and keys, the search settings and the conversations | The projects' own keys: those of their agents to Gitea, and which MCP servers they may call |
 | The reviews | |
-| RS's record of which project works on which repository, with every agent's key | |
+| RS's record of which project works on which repository | |
 
 Each service pauses for a short while as its data is copied. Running searches end, and MCP calls and paper compiles in progress are cut off. A backup does not start while a security review waits or runs. While Gitea is copied, which comes first, projects cannot be created, started or stopped.
 
@@ -164,15 +164,29 @@ One backup is kept, on the machine that runs RS; a new one replaces it. The dial
 
 ### Restoring
 
-On a machine where none of these services has any data, such as a new one, **Restore services from a backup** stands beside **Backup**. Choose the file, type its passphrase and the master password. The file is uploaded, restored and removed again, and the window shows the services coming up, then what was restored, what was left out, and any service that did not start, with its reason. If it is refused, nothing was changed, and it can be tried again. If it is cut off, by a power loss for example, the button is still there: the next restore, or turning one of these services on, first removes what the first one had left. While it runs, projects cannot be created, started or stopped, and the services cannot be changed.
+On a machine where none of these services has any data, such as a new one, **Restore services from a backup** stands beside **Backup**. Choose the file, type its passphrase and the master password. The file is uploaded, restored and removed again, and the window shows the services coming up, then what was restored, and any service that did not start, with its reason. If it is refused, nothing was changed, and it can be tried again. If it is cut off, by a power loss for example, the button is still there: the next restore, or turning one of these services on, first removes what the first one had left. While it runs, projects cannot be created, started or stopped, and the services cannot be changed.
 
 An account under Services → Accounts counts as data too, so on a new machine restore first and add accounts afterwards.
 
-A backup taken before there were accounts is restored without the tokens and keys of the security review and the search service, and the window says so: add them again under Services → Accounts. An RS from before accounts refuses a backup that a newer one took.
+A backup taken by RS 0.10 or earlier is refused, and nothing is changed: it holds keys of the projects, which a backup no longer does. RS 0.10 reads it. An earlier RS likewise refuses a backup that a newer one took.
+
+The projects on the machine keep their own keys and their MCP servers through a restore. Two things can then no longer fit together:
+
+- A dev project or dev box made after the backup was taken has a key that the restored Gitea does not know, so its agent cannot push. A restart or an Update does not change that. What gives it a new key:
+  - A dev project on a GitHub repository: attach it again on the host, where the restore was run too: `python research.py dev attach <project> --repo <repo>`. Its work stays as it is.
+  - A dev box: remove it and add it again. Copy out work it has not pushed first.
+  - A local dev project: destroy it and create it again. Copy out its work first.
+- A project can be wired to an MCP server that was added after the backup was taken. Services → MCP shows that server in the project's row as no longer existing; click it to switch it off.
+
+On a new machine the restored Gitea holds the repositories of the earlier projects, but not the projects or their keys. A new dev project of the same name as one of them is refused, and the message says what to do; another name works at once.
 
 A backup holds accounts and keys, so restore only a file you took yourself.
 
 Where the services already have data the button is not there: restoring over them is a [host command](cli-reference.md#backup-of-the-services).
+
+### When Gitea's data is gone
+
+If Gitea's container and data were deleted, **Enable Gitea** refuses to make a new Gitea while keys of the old one are left, since the new one would not accept them. **Remove the leftover keys** then stands beside it on Services → Gitea. It asks for the master password and removes the keys of Gitea's own accounts and the Gitea keys of every project and box. Afterwards **Enable Gitea** makes a new, empty Gitea. To get the old one back instead, restore a backup.
 
 ## Usage
 

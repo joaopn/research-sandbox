@@ -4855,6 +4855,13 @@ class DevGiteaDiscardPreviousRequest:
 
 
 @dataclass(frozen=True)
+class DevGiteaRemoveKeysRequest:
+    @classmethod
+    def from_kwargs(cls, **_kw: Any) -> "DevGiteaRemoveKeysRequest":
+        return cls()
+
+
+@dataclass(frozen=True)
 class DevGiteaRollbackRequest:
     @classmethod
     def from_kwargs(cls, **_kw: Any) -> "DevGiteaRollbackRequest":
@@ -5588,6 +5595,11 @@ class DevGiteaDiscardPreviousResult:
 
 
 @dataclass
+class DevGiteaRemoveKeysResult:
+    removed: int                                # how many key files
+
+
+@dataclass
 class DevGiteaRollbackResult:
     version: str                                # the release running again
     left_version: str                           # the release gone back from
@@ -5989,7 +6001,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # a gitea token", with the container already up and the workspace on
         # disk. Here it is a pre-side-effect ValidationError: clean envelope,
         # clean CLI die, nothing left standing to clean up.
-        _refuse_retired_identity(gitea.agent_username(
+        _refuse_retired_identity(project, gitea.agent_username(
             gitea.consumer_for(project)))
 
     # Gitea history: the claim needs the Gitea, so it is decided here — beside
@@ -6482,10 +6494,10 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
             try:
                 if req.dev_local:
                     gitea.provision_local(_gitea_host_port(), req.dev_repo,
-                                          dev_user)
+                                          project, dev_user)
                 else:
                     gitea.provision_consumer(_gitea_host_port(), req.dev_repo,
-                                             dev_user,
+                                             project, dev_user,
                                              default_branch=effective_dev_branch)
             except gitea.GiteaError as e:
                 # Mid-side-effect (mirrors the adjacent no-IP die): a raw
@@ -6498,7 +6510,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                                     branch=effective_dev_branch)
             _stage_dev_gitea(project, cfg, gitea_ip=gitea_ip, progress=progress)
             _link_dev_commands(project, container_name, progress)
-            clone_dir = _run_dev_clone(container_name, req.dev_repo,
+            clone_dir = _run_dev_clone(project, container_name, req.dev_repo,
                                        dev_user, effective_dev_branch,
                                        progress, local=req.dev_local)
 
@@ -6757,8 +6769,8 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
         remove_project_network(project)
     # Retire the project's dev-lane consumers (best-effort — a destroy must not
     # die on a corrupt record or a sick gitea): archive every consumer fork and
-    # a local project's repository (history kept, users stay inert) + delete
-    # their host token files, THEN drop the ledger entries.
+    # a local project's repository (history kept, users stay inert). Their keys
+    # go below, with the history boxes'; THEN the ledger entries.
     try:
         entries = [e for e in gitea.project_entries(project)
                    if e.get("class") in ("agent", gitea.LOCAL_CLASS)
@@ -6767,8 +6779,6 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
             host_port = _gitea_host_port()
             for e in entries:
                 gitea.archive_fork(host_port, e["user"], e["repo"])
-        for e in entries:
-            gitea.delete_consumer_token(e["user"])
     except Exception:
         pass
     # Gitea history boxes: archive each notes repo + delete its account and
@@ -6784,6 +6794,12 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
     except Exception:
         pass
     try:
+        gitea.delete_project_tokens(project)
+    except OSError as e:
+        msg = f"a Gitea key of the project could not be removed ({e.strerror})"
+        print(f"warning: {msg}", file=sys.stderr)
+        progress.step("warning", msg)
+    try:
         gitea.prune_project(project)
     except Exception:
         pass
@@ -6794,6 +6810,9 @@ def destroy(req: DestroyRequest, cfg: "Config" | None = None,
     for w in [*_remove_ssh_password(project), *_remove_box_env_store(project)]:
         print(f"warning: {w}", file=sys.stderr)
         progress.step("warning", w)
+    # Each secret of the project went by name above; its key folder goes empty.
+    with contextlib.suppress(OSError):          # it was never there, or holds something else
+        paths.project_key_dir(project).rmdir()
 
 
 # The one name shape _remove_own_folder deletes under: a single plain path
@@ -6879,23 +6898,20 @@ def _project_folder_refusal(project_root: Path, reason: str) -> str:
 
 
 def _remove_ssh_password(project: str) -> list[str]:
-    """Remove the project's SSH password file by name, and the project's key
-    folder once that is empty. Never raises; returns the warning lines."""
+    """Remove the project's SSH password file by name. Never raises; returns the
+    warning lines."""
     f = paths.ssh_password_file(project)
     try:
         f.unlink(missing_ok=True)
     except OSError as e:
         return [f"the project's SSH password file {f} could not be removed "
                 f"({e.strerror or e})"]
-    with contextlib.suppress(OSError):          # its boxes' keys are in it, or it is gone
-        f.parent.rmdir()
     return []
 
 
 def _remove_box_env_store(project: str) -> list[str]:
-    """Remove the project's preset-field key store (paths.box_env_dir), and the
-    project's key folder it is in once that is empty, WITHOUT a recursive
-    delete: only RS writes there, one `<box>.env` file per box, so
+    """Remove the project's preset-field key store (paths.box_env_dir), WITHOUT a
+    recursive delete: only RS writes there, one `<box>.env` file per box, so
     each such file (or link: the link itself, never its target) is unlinked by
     name and the folder is rmdir'd. Anything else found there — a `.env` that
     is a folder, any other entry, or a store that is itself a link or a file —
@@ -6942,8 +6958,6 @@ def _remove_box_env_store(project: str) -> list[str]:
         os.rmdir(store)
     except OSError:
         return [f"the box key store {store} could not be removed"]
-    with contextlib.suppress(OSError):          # it holds something else
-        store.parent.rmdir()
     return []
 
 
@@ -13220,7 +13234,7 @@ def _settle_agent_limits(project: str, container: str, workspace_path: "Path", p
     state, data = _read_marker_three_way(workspace_path)
     if state != "ok" or AGENT_LIMITS_KEY in data or not _takes_agent_limits(data):
         return
-    if mcp_servers.read_grants()[0] != mcp_servers.OK:
+    if mcp_servers.read_grants(project)[0] != mcp_servers.OK:
         return
     limits = _agent_limits_before_record(data, _harness_wired_servers(container))
 
@@ -13518,13 +13532,14 @@ def _harness_wired_servers(container: str,
     is not a project's."""
     if not container.startswith(CONTAINER_PREFIX):
         return []
+    project = container[len(CONTAINER_PREFIX):]
     try:
-        state, data, _why = mcp_servers.read_grants()
+        state, data, _why = mcp_servers.read_grants(project)
     except OSError:
         return []
     if state != mcp_servers.OK:
         return []
-    row = data["projects"].get(container[len(CONTAINER_PREFIX):]) or {}
+    row = data["projects"].get(project) or {}
     consumer = (row.get("consumers") or {}).get(consumer_key) or {}
     return sorted(n for n in consumer.get("servers") or [] if mcp_servers.NAME_RE.match(n))
 
@@ -16242,7 +16257,7 @@ def _stash_git_auth_for_rebuild(container: str, workspace_path: Path) -> None:
 
     ~/.git-credentials is deliberately NOT carried — it is RE-DERIVED instead
     (B62): _stage_dev_gitea re-writes it from the host token file
-    (paths.gitea_tokens_dir, where the same token already lives)
+    (paths.project_gitea_dir, where the same token already lives)
     whenever a project with an agent row re-stages, so every heal path that
     restores ~/.dev-tokens restores the credential store with it. On a
     dev-workflow supervisor _run_dev_clone writes `credential.helper store`
@@ -18374,8 +18389,8 @@ def _provision_gitea(progress=None) -> None:
     _resume_gitea, which never creates; only this function ever CREATES it.
 
     Stale-token guard: if the tokens exist but the container AND every copy of
-    its data are gone, die with a remedy — a fresh gitea would reject the stale
-    admin token silently, so surface it rather than half-work.
+    its data are gone, die with a remedy (dev_gitea_remove_keys) — a fresh gitea
+    would reject the stale admin token silently, so surface it rather than half-work.
 
     Upgrade-aware: an upgrade that was cut off before its new release proved
     itself (a record short of `committed`) is finished here by putting the old
@@ -18414,13 +18429,10 @@ def _provision_gitea(progress=None) -> None:
         progress.step("bootstrap", "checking gitea accounts")
         _bootstrap_gitea_if_absent(host_port)
         return
-    if (gitea.bootstrap_present()
-            and not container_exists(gitea.GITEA_CONTAINER)
-            and rec is None and not _gitea_data_volume_candidates()):
-        die(f"{gitea.GITEA_CONTAINER} and its data are gone, but the tokens of its "
-            f"accounts are still on the host, and a new Gitea would refuse them: "
-            f"remove {paths.gitea_admin_token_file()} and {paths.gitea_operator_token_file()} on the "
-            f"host, then press Enable Gitea on Services → Gitea")
+    if _gitea_keys_left_over(rec):
+        die(f"{gitea.GITEA_CONTAINER} and its data are gone, but the keys of its "
+            f"accounts are still here, and a new Gitea would refuse them: press "
+            f"Remove the leftover keys on Services → Gitea, then Enable Gitea")
     try:
         with _gitea_lock(exclusive=False, blocking=False) as lock:
             if container_exists(gitea.GITEA_CONTAINER):
@@ -18807,7 +18819,7 @@ def _dev_consumer_label(entry: dict) -> tuple[str, str]:
     return (f"box {box!r}" if box else "this project's agent"), "cannot use the shared Gitea"
 
 
-def _stage_dev_git_credentials(container: str, user: str, *,
+def _stage_dev_git_credentials(project: str, container: str, user: str, *,
                                strict: bool = False, progress=None) -> str:
     """Write a dev consumer's git credential store (~/.git-credentials) in a
     RUNNING container from the HOST token file — the push/pull half of the dev
@@ -18832,7 +18844,7 @@ def _stage_dev_git_credentials(container: str, user: str, *,
     raise. Returns the staged token ("" when nothing was staged) so the create
     path can reuse the same literal for its scrub without a second, unguarded
     read."""
-    tok_path = gitea.consumer_token_path(user)
+    tok_path = gitea.consumer_token_path(project, user)
     try:
         tok = tok_path.read_text().strip()
     except OSError:
@@ -18980,7 +18992,7 @@ def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
                 if e.get("user")}
     for user in sorted({e["user"] for e in entries + hist_entries
                         if e.get("user")}):
-        tok_path = gitea.consumer_token_path(user)
+        tok_path = gitea.consumer_token_path(project, user)
         try:
             tok = tok_path.read_text().strip()
         except OSError:
@@ -19010,7 +19022,7 @@ def _stage_dev_gitea(project: str, cfg: "Config", gitea_ip: str = "",
     proj_user = next((e.get("user") for e in entries
                       if e.get("box") is None and e.get("user")), "")
     if proj_user:
-        _stage_dev_git_credentials(container, proj_user, progress=progress)
+        _stage_dev_git_credentials(project, container, proj_user, progress=progress)
 
 
 def _rerun_inner_guard(project: str, progress=None) -> None:
@@ -19860,7 +19872,7 @@ def _resolve_dev_branch(repo: str, branch: str) -> str:
     return default
 
 
-def _refuse_retired_identity(user: str) -> None:
+def _refuse_retired_identity(project: str, user: str) -> None:
     """Refuse to re-provision a consumer identity that survived a retirement.
 
     Shared by ALL THREE provision_consumer callers (create, box_add,
@@ -19912,7 +19924,7 @@ def _refuse_retired_identity(user: str) -> None:
     retired: the four arms above apply to it, under its stored name."""
     host_port = _gitea_host_port()
     try:
-        retired = gitea.retired_identity(host_port, user)
+        retired = gitea.retired_identity(host_port, project, user)
     except gitea.GiteaError as e:
         # Could not VERIFY — never silently proceed into the opaque mint
         # failure this exists to replace.
@@ -19928,6 +19940,13 @@ def _refuse_retired_identity(user: str) -> None:
     if login is None:
         login = user                 # deleted between the two reads
     if login == user:
+        # Long names are shortened, so another project's or box's can come out
+        # the same: its key is there, not among this project's.
+        if any(e.get("user") == user and e.get("project") != project
+               for e in gitea.load_attachments()):
+            raise ValidationError(
+                f"the Gitea account {user!r} is in use by another project or box; "
+                f"use a different name")
         head = (f"the dev identity {user!r} still exists in Gitea from an "
                 f"earlier project or box of this name, and its access token "
                 f"cannot be reissued. ")
@@ -19935,7 +19954,7 @@ def _refuse_retired_identity(user: str) -> None:
         lowered = login.lower()
         claimed = any(str(e.get("user") or "").lower() == lowered
                       for e in gitea.load_attachments())
-        if claimed or gitea.consumer_token_path(login).is_file():
+        if claimed or gitea.unclaimed_token_files(login):
             raise ValidationError(
                 f"the Gitea account {login!r} is in use by another project or "
                 f"box, and it also answers for {user!r} (Gitea ignores letter "
@@ -20020,7 +20039,7 @@ def _stage_dev_git_settings(container: str) -> None:
                 step="git settings", github_pat="")
 
 
-def _run_dev_clone(container: str, repo: str, user: str, branch: str,
+def _run_dev_clone(project: str, container: str, repo: str, user: str, branch: str,
                    progress, *, local: bool = False) -> str:
     """Clone the agent fork into the supervisor workspace (the dev workflow's
     create-time step, STAGE_DEV_GITEA S2): credential-helper store +
@@ -20039,7 +20058,7 @@ def _run_dev_clone(container: str, repo: str, user: str, branch: str,
     base = f"http://{gitea.GITEA_CONTAINER}:{gitea.GITEA_INNER_PORT}"
     progress.step("dev-clone", "cloning the project's repository" if local
                   else "cloning the dev fork")
-    token = _stage_dev_git_credentials(container, user, strict=True)
+    token = _stage_dev_git_credentials(project, container, user, strict=True)
     workdir = f"/workspace/{repo}"
     q = shlex.quote
     _stage_dev_git_settings(container)
@@ -24260,7 +24279,7 @@ def _update_agent_limits(req: "UpdateRequest", cfg: "Config", project: str,  # t
         raise ValidationError(AGENT_LIMITS_OTHER_TYPE)
     if AGENT_LIMITS_KEY not in data:
         try:
-            mcp_servers.load_grants()
+            mcp_servers.load_grants(project)
         except mcp_servers.ServerListError as e:
             raise _mcp_list_error(e) from None
     servers = _harness_wired_servers(container)
@@ -26389,12 +26408,15 @@ MCP_UNWIRED_NOT_TAKEN = (
     "though the saved wiring has it switched off; switch any server on or off in the "
     "Wiring table under Services → MCP to tell it again")
 MCP_WIRING_RESET_NOT_TAKEN = (
-    "the damaged wiring table is replaced by an empty one, but the MCP gateway did not "
-    "take the change and may go on serving by the earlier one; switch a server on in the "
-    "Wiring table under Services → MCP to tell it again")
+    "the damaged wiring is discarded, but the MCP gateway did not take the change and may "
+    "go on serving by the earlier one; switch a server on in the Wiring table under "
+    "Services → MCP to tell it again")
 MCP_DROPPED_NOT_TAKEN = (
     "the MCP wiring of {who} is removed, but the MCP gateway did not take the change and "
     "may go on accepting it; add or edit any server under Services → MCP to tell it again")
+MCP_DROPPED_NOT_RENDERED = (
+    "the MCP wiring of {who} is removed, but the MCP gateway could not be told and may go "
+    "on accepting it: {why}")
 MCP_SUBNETS_NOT_TAKEN = (
     "the network range of {projects} is recorded for the MCP gateway, but the gateway did "
     "not take it and may refuse the MCP calls from there; open any server with Edit under "
@@ -26803,13 +26825,13 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
                 del data["servers"][req.name]
                 mcp_servers.save(data)
                 mcp_servers.render(data)
-                touched = False
+                touched: set[str] = set()
                 boxed: set[str] = set()
                 for project, row in grants["projects"].items():
                     for key, consumer in row["consumers"].items():
                         if req.name in consumer["servers"]:
                             consumer["servers"].remove(req.name)
-                            touched = True
+                            touched.add(project)
                             if key == mcp_servers.AGENT_CONSUMER:
                                 unwired.add(project)
                             elif key.startswith(mcp_servers.BOX_CONSUMER_PREFIX):
@@ -26818,9 +26840,10 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
                 # one per project.
                 for project in boxed:
                     box_wanted[project] = _mcp_wanted(grants["projects"][project])
+                for project in sorted(touched):
+                    mcp_servers.save_grants(project, grants["projects"][project])
                 if touched:
-                    mcp_servers.save_grants(grants)
-                    mcp_servers.render_grants(grants)
+                    mcp_servers.render_grants()
                 removed = True
     except mcp_servers.ServerListError as e:
         raise _mcp_list_error(e) from None
@@ -26892,22 +26915,18 @@ def mcp_server_list_reset(*, blocking: bool = True,
                     "the MCP server list is readable; nothing was replaced")
             # Nobody stays wired to a name on the discarded list (a server
             # added later under an old name must not inherit its consumers).
-            # A wiring table that cannot be used is left for its own remedy.
-            # The TABLE first: if its save fails the list is still damaged and
+            # A project's wiring that cannot be used is left for its own remedy.
+            # The WIRING first: if a save fails the list is still damaged and
             # this reset can be run again; the other order would leave a
             # readable list (no reset any more) with everyone still wired.
-            gstate, grants, _gwhy = mcp_servers.read_grants()
-            unwired = ({p for p, row in grants["projects"].items()
-                        if (row["consumers"].get(mcp_servers.AGENT_CONSUMER) or {}).get("servers")}
-                       if gstate == mcp_servers.OK else set())
-            if gstate == mcp_servers.OK and any(
-                    c["servers"] for row in grants["projects"].values()
-                    for c in row["consumers"].values()):
-                for row in grants["projects"].values():
+            _gstate, grants, _gwhy = mcp_servers.read_grants()
+            unwired = {p for p, row in grants["projects"].items()
+                       if (row["consumers"].get(mcp_servers.AGENT_CONSUMER) or {}).get("servers")}
+            for project, row in grants["projects"].items():
+                if any(c["servers"] for c in row["consumers"].values()):
                     for c in row["consumers"].values():
                         c["servers"] = []
-                mcp_servers.save_grants(grants)
-                mcp_servers.render_grants(grants)
+                    mcp_servers.save_grants(project, row)
             mcp_servers.save(mcp_servers.empty())
             mcp_servers.render(mcp_servers.empty())
     except mcp_servers.ServerListError as e:
@@ -28428,22 +28447,19 @@ def _mcp_gateway_attach(project: str, deadline: float | None, *,
 
 def _mcp_note_subnets(subnets: dict, progress=None) -> None:
     """Record each wired project's network range (file work only) and re-render
-    when one changed. A table that cannot be used is left alone; a gateway that
+    when one changed. Wiring that cannot be used is left alone; a gateway that
     did not take the change is a warning."""
     try:
         with mcp_servers.lock():
-            state, data, _why = mcp_servers.read_grants()
-            if state != mcp_servers.OK:
-                return
             changed = []
             for project, subnet in subnets.items():
-                row = data["projects"].get(project)
+                row = mcp_servers.read_grants(project)[1]["projects"].get(project)
                 if row is not None and row["subnet"] != subnet:
                     row["subnet"] = subnet
+                    mcp_servers.save_grants(project, row)
                     changed.append(project)
             if changed:
-                mcp_servers.save_grants(data)
-                mcp_servers.render_grants(data)
+                mcp_servers.render_grants()
     except mcp_servers.ServerListError as e:
         print(f"warning: {e}", file=sys.stderr)
         return
@@ -28550,10 +28566,9 @@ def mcp_sync_project(project: str, container: str, *, progress=None) -> None:
     staged tool). Does nothing — no docker call — for a project with no wiring;
     every failure is a warning."""
     try:
-        state, data, _why = mcp_servers.read_grants()
+        row = mcp_servers.read_grants(project)[1]["projects"].get(project)
     except OSError:
         return
-    row = data["projects"].get(project) if state == mcp_servers.OK else None
     if not row or not row["consumers"]:
         return
     labels = _container_layout_labels(container)
@@ -28609,23 +28624,21 @@ def _mcp_read_applied(project: str) -> dict:
 
 
 def mcp_wiring(project: str | None = None) -> dict:
-    """The wiring as the page shows it: per project and consumer, the servers
-    and what the project last reported applying. No exec, no docker call."""
-    state, data, why = mcp_servers.read_grants()
-    error = None
-    if state == mcp_servers.DAMAGED:
-        error = mcp_servers.GRANTS_DAMAGED_TEXT.format(why=why)
-    elif state == mcp_servers.NEWER:
-        error = mcp_servers.GRANTS_NEWER_TEXT
+    """The wiring as the page shows it: per project and consumer, the servers,
+    those of them that no longer exist (`gone`), and what the project last
+    reported applying. No exec, no docker call."""
+    state, data, why = mcp_servers.read_grants(project)
+    listed = mcp_servers.read()
     projects: dict = {}
     for name, row in sorted(data["projects"].items()):
-        if project is not None and name != project:
-            continue
         applied = _mcp_read_applied(name)
         projects[name] = {
-            key: {"servers": sorted(c["servers"]), "applied": applied.get(key)}
+            key: {"servers": sorted(c["servers"]),
+                  "gone": sorted(mcp_servers.gone_servers(c["servers"], listed)),
+                  "applied": applied.get(key)}
             for key, c in sorted(row["consumers"].items())}
-    return {"table": state, "error": error, "projects": projects}
+    return {"table": state, "error": mcp_servers.grants_error(state, why),
+            "projects": projects}
 
 
 def mcp_targets(deadline: float | None = None) -> list:
@@ -28731,12 +28744,17 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
     try:
         with mcp_servers.lock(blocking=blocking):
             known = mcp_servers.load()["servers"]
-            unknown = [n for n in req.servers if n not in known]
+            # Every project's: one that cannot be used refuses before anything
+            # is written, since the gateway's table is made of them all.
+            data = mcp_servers.load_grants()
+            known_row = data["projects"].get(req.project)
+            # One it has already may be gone from the list: another server of
+            # the same consumer can still be switched.
+            has = ((known_row or {"consumers": {}})["consumers"].get(key) or {}).get("servers") or []
+            unknown = [n for n in req.servers if n not in known and n not in has]
             if unknown:
                 raise mcp_servers.ServerListError(
                     f"no server named {unknown[0]} is on the list")
-            data = mcp_servers.load_grants()
-            known_row = data["projects"].get(req.project)
             if not req.servers and (known_row is None or key not in known_row["consumers"]):
                 # Unwiring what was never wired: nothing to write, nothing to tell.
                 return {"wiring": mcp_wiring(req.project), "consumer": key,
@@ -28761,8 +28779,8 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
                 # Kept with an empty list (not dropped): the project still
                 # needs to be told to remove the entries it added.
                 consumer["servers"] = []
-            mcp_servers.save_grants(data)
-            mcp_servers.render_grants(data)
+            mcp_servers.save_grants(req.project, row)
+            mcp_servers.render_grants()
             wanted = _mcp_wanted(row)
     except mcp_servers.ServerListError as e:
         raise _mcp_list_error(e) from None
@@ -28938,18 +28956,21 @@ def _mcp_restage_box_harness(project: str, container: str, box: str,
 
 
 def mcp_grants_reset(*, blocking: bool = True, deadline: float | None = None) -> dict:
-    """Replace a DAMAGED wiring table with an empty one — the page's explicit
-    remedy. Refuses a readable table and a newer-version one."""
+    """Discard each project's wiring that is DAMAGED — the page's explicit
+    remedy. Refuses when all can be read, or one is of a newer version only."""
     try:
         with mcp_servers.lock(blocking=blocking):
-            state, _data, _why = mcp_servers.read_grants()
+            state, _data, why = mcp_servers.read_grants()
             if state == mcp_servers.NEWER:
-                raise mcp_servers.ServerListError(mcp_servers.GRANTS_NEWER_TEXT)
+                raise mcp_servers.ServerListError(mcp_servers.grants_error(state, why))
             if state != mcp_servers.DAMAGED:
                 raise mcp_servers.ServerListError(
-                    "the MCP wiring table is readable; nothing was replaced")
-            mcp_servers.save_grants(mcp_servers.grants_empty())
-            mcp_servers.render_grants(mcp_servers.grants_empty())
+                    "the MCP wiring of every project is readable; nothing was discarded")
+            for path in paths.project_mcp_files():
+                project = path.parent.name
+                if mcp_servers.read_grants(project)[0] == mcp_servers.DAMAGED:
+                    mcp_servers.remove_grants(project)
+            mcp_servers.render_grants()
     except mcp_servers.ServerListError as e:
         raise _mcp_list_error(e) from None
     if not _mcp_gateway_hup(deadline):
@@ -28958,25 +28979,28 @@ def mcp_grants_reset(*, blocking: bool = True, deadline: float | None = None) ->
 
 
 def _mcp_drop_rows(project: str, box: str | None = None) -> tuple[bool, str | None]:
-    """Forget a destroyed project's wiring, or a removed box's. Returns whether
-    the table is free of it, and a warning sentence when it is not or when the
-    gateway did not take the change, else None."""
+    """Forget a destroyed project's wiring (its file, also one that cannot be
+    read), or a removed box's. Returns whether it is gone, and a warning
+    sentence when it is not or when the gateway did not take the change, else
+    None."""
+    dropped = False
     try:
         with mcp_servers.lock():
-            state, data, _why = mcp_servers.read_grants()
-            if state != mcp_servers.OK:
-                return False, ("the MCP wiring table could not be read, so this "
-                               "wiring was not removed from it")
-            row = data["projects"].get(project)
-            if row is None:
-                return True, None
             if box is None:
-                del data["projects"][project]
-            elif row["consumers"].pop(mcp_servers.consumer_key(box), None) is None:
-                return True, None
-            mcp_servers.save_grants(data)
-            mcp_servers.render_grants(data)
+                if not mcp_servers.remove_grants(project):
+                    return True, None
+            else:
+                row = mcp_servers.load_grants(project)["projects"].get(project)
+                if row is None or row["consumers"].pop(
+                        mcp_servers.consumer_key(box), None) is None:
+                    return True, None
+                mcp_servers.save_grants(project, row)
+            dropped = True
+            mcp_servers.render_grants()
     except mcp_servers.ServerListError as e:
+        if dropped:
+            return True, MCP_DROPPED_NOT_RENDERED.format(
+                who=_mcp_consumer_text(project, box), why=e)
         return False, str(e)
     if not _mcp_gateway_hup(None):
         return True, MCP_DROPPED_NOT_TAKEN.format(who=_mcp_consumer_text(project, box))
@@ -28987,32 +29011,20 @@ def mcp_forget_dead_project(project: str, progress=None) -> None:
     """A project is about to be CREATED under this name: wiring recorded for an
     earlier project of the same name (a destroy that could not drop it) belongs
     to nothing — that project's containers, and with them its tokens, are gone.
-    It is dropped here, so the new project starts with none. Rows that are
-    there and cannot be removed (the table cannot be saved) refuse the create,
-    with the page's own remedy. A table that cannot be READ is not a reason to
-    refuse every create: the new project simply starts unwired, and the page
-    shows that table's own error and remedy. (The list lock is taken blocking
+    It is dropped here, readable or not, so the new project starts with none.
+    A file that cannot be removed refuses the create. (The list lock is taken blocking
     here and in destroy, on the broker's accept thread: an accepted exception
     to the one-attempt rule — holders do file work only, so the wait is the
     length of one small file write.)"""
-    if not mcp_project_has_rows(project):
+    if not paths.project_mcp_file(project).exists():
         return
     dropped, warn = _mcp_drop_rows(project)
     if not dropped:
         raise ValidationError(
             f"MCP wiring from an earlier project named {project} is still "
-            f"recorded and could not be removed ({warn}); repair the wiring "
-            "under Services → MCP, then create this project")
+            f"recorded and could not be removed ({warn})")
     if warn:
         _report_warnings([warn], progress)
-
-
-def mcp_project_has_rows(project: str) -> bool:
-    try:
-        state, data, _why = mcp_servers.read_grants()
-    except OSError:
-        return False
-    return state == mcp_servers.OK and project in data["projects"]
 
 
 # ---------------------------------------------------------------------------
@@ -29185,13 +29197,10 @@ def _aldine_list_ready() -> None:
 
 
 def _aldine_write_tab_record() -> None:
-    """Refresh the webui's tab record from the wiring table (an unreadable
-    table counts as no wiring: nothing can be wired through it)."""
-    state, grants, _why = mcp_servers.read_grants()
-    if state != mcp_servers.OK:
-        grants = mcp_servers.grants_empty()
+    """Refresh the webui's tab record from the projects' wiring (one that cannot
+    be read counts as no wiring: nothing can be wired through it)."""
     try:
-        aldine.write_tab_record(grants)
+        aldine.write_tab_record(mcp_servers.read_grants()[1])
     except OSError as e:
         raise aldine.AldineError("cannot write the Aldine tab record on the host "
                                  f"({e.strerror or 'write failed'})") from None
@@ -32272,12 +32281,12 @@ def _retire_history_rows(project: str, rows: list[dict], container: str) -> list
         try:
             if serving and user and repo:
                 out += gitea.retire_history(
-                    _gitea_host_port(), user, repo,
+                    _gitea_host_port(), project, user, repo,
                     replaced_by=("the next box of this name" if e.get("box")
                                  else "a project re-created under this name"))
             else:
                 if user:
-                    gitea.delete_consumer_token(user)
+                    gitea.delete_consumer_token(project, user)
                 why = ("Gitea is not answering" if not serving
                        else "its record is incomplete")
                 out.append(f"the notes repo {gitea.HISTORY_ORG}/{repo} could not "
@@ -32768,7 +32777,7 @@ def _provision_project_history(project: str, claim: dict, container: str,
         ip = _connect_gitea_to_project_network(project_network_for(project))
         if not ip:
             raise gitea.GiteaError("the Gitea has no address on this project")
-        gitea.provision_history(_gitea_host_port(), user, repo,
+        gitea.provision_history(_gitea_host_port(), project, user, repo,
                                 leftover=bool(claim.get("leftover")))
         gitea.record_attachment(project, gitea.HISTORY_CLASS, repo, ip,
                                 box=None, user=user)
@@ -33046,7 +33055,7 @@ def _provision_box_history(req: "BoxAddRequest", claim: dict, container: str,
         ip = _connect_gitea_to_project_network(project_network_for(req.project))
         if not ip:
             raise gitea.GiteaError("the Gitea has no address on this project")
-        gitea.provision_history(_gitea_host_port(), user, repo,
+        gitea.provision_history(_gitea_host_port(), req.project, user, repo,
                                 leftover=bool(claim.get("leftover")))
         gitea.record_attachment(req.project, gitea.HISTORY_CLASS, repo, ip,
                                 box=req.name, user=user)
@@ -33064,7 +33073,7 @@ def _cleanup_box_history(project: str, box: str | None, user: str, repo: str,
     """Drop a history row and its token (host + staged); the account stays
     (the next add of this name treats it as a leftover)."""
     gitea.prune_entry(project, repo, box=box, klass=gitea.HISTORY_CLASS)
-    gitea.delete_consumer_token(user)
+    gitea.delete_consumer_token(project, user)
     if container_running(container):
         run(["docker", "exec", "-u", "research", container, "sh", "-c",
              'rm -f "$HOME/.dev-tokens/$1"', "sh", f"{user}.token"],
@@ -33421,7 +33430,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         # removal, for the same reason and with the same timing: inside the dev
         # block (gitea is up — the fetch floor below is outside it and runs with
         # gitea possibly stopped), and before any harness/image work.
-        _refuse_retired_identity(gitea.agent_username(
+        _refuse_retired_identity(req.project, gitea.agent_username(
             gitea.consumer_for(req.project, req.name)))
     # Fail-early rs-fetch floor (the dev-lane bootstrap_present precedent): an
     # explicit fetch ask on a host whose dev lane was never enabled refuses
@@ -33578,7 +33587,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         box_user = gitea.agent_username(
             gitea.consumer_for(req.project, req.name))
         try:
-            gitea.provision_consumer(_gitea_host_port(), req.repo, box_user,
+            gitea.provision_consumer(_gitea_host_port(), req.repo, req.project, box_user,
                                      default_branch=effective_branch)
         except gitea.GiteaError as e:
             raise ValidationError(str(e))
@@ -33945,12 +33954,10 @@ def box_remove(req: "BoxRemoveRequest", progress=None) -> BoxRemoveResult:  # ty
                                    entry["repo"])
             except gitea.GiteaError:
                 pass
-        if entry.get("user"):
-            gitea.delete_consumer_token(entry["user"])
-            if container_running(container):
-                run(["docker", "exec", "-u", "research", container, "sh", "-c",
-                     'rm -f "$HOME/.dev-tokens/$1"', "sh",
-                     f"{entry['user']}.token"], capture_output=True)
+        if entry.get("user") and container_running(container):
+            run(["docker", "exec", "-u", "research", container, "sh", "-c",
+                 'rm -f "$HOME/.dev-tokens/$1"', "sh",
+                 f"{entry['user']}.token"], capture_output=True)
         gitea.prune_entry(req.project, entry.get("repo"), box=req.name)
         _stage_dev_gitea(req.project, load_config())
     # Gitea history: archive the notes repo (read-only, history kept), delete
@@ -33965,12 +33972,17 @@ def box_remove(req: "BoxRemoveRequest", progress=None) -> BoxRemoveResult:  # ty
         for line in hist_lines:
             progress.step("warning", line)
         warnings.extend(hist_lines)
+    # Its Gitea key, by its name: a restore of an older backup can have taken the
+    # row that says it has one.
+    gitea.delete_consumer_token(req.project, gitea.agent_username(
+        gitea.consumer_for(req.project, req.name)))
     # Preset-field env cleanup (best-effort, the dev-token posture): the host
     # store copy AND the supervisor-home copy the box was staged from — a
     # removed box must not leave its key at rest anywhere.
     (paths.box_env_dir(req.project) / f"{req.name}.env").unlink(missing_ok=True)
     key = mcp_servers.consumer_key(req.name)
-    rows = mcp_servers.read_grants()[1]["projects"].get(req.project) or {"consumers": {}}
+    rows = (mcp_servers.read_grants(req.project)[1]["projects"].get(req.project)
+            or {"consumers": {}})
     dropped, warn = _mcp_drop_rows(req.project, req.name)
     if warn:
         progress.step("warning", warn)
@@ -36712,7 +36724,7 @@ def dev_attach(req: "DevAttachRequest", _progress=None) -> DevAttachResult:  # t
     # re-attach against an archived fork used to succeed silently and leave the
     # agent unable to push. Everything above is read-only, and the resume is
     # idempotent, so the refusal costs nothing.
-    _refuse_retired_identity(gitea.agent_username(
+    _refuse_retired_identity(req.project, gitea.agent_username(
         gitea.consumer_for(req.project)))
     ip = _connect_gitea_to_project_network(network)
     if not ip:
@@ -36738,7 +36750,7 @@ def dev_attach(req: "DevAttachRequest", _progress=None) -> DevAttachResult:  # t
     if not branch:
         branch = _resolve_dev_branch(req.repo, "")
     try:
-        gitea.provision_consumer(_gitea_host_port(), req.repo, dev_user,
+        gitea.provision_consumer(_gitea_host_port(), req.repo, req.project, dev_user,
                                  default_branch=branch)
     except gitea.GiteaError as e:
         raise ValidationError(str(e))
@@ -36802,7 +36814,7 @@ def dev_detach(req: "DevDetachRequest", _progress=None) -> DevDetachResult:  # t
                            or any(e.get("box") is None for e in targets)):
         drop_users.add(proj_user)
     for user in drop_users:
-        gitea.delete_consumer_token(user)
+        gitea.delete_consumer_token(req.project, user)
     _stage_dev_gitea(req.project, load_config())
     container = container_name_for(req.project)
     if container_running(container):
@@ -37766,6 +37778,14 @@ def _gitea_data_volume() -> str:
     return found[0] if found else gitea.GITEA_DATA_VOLUME
 
 
+def _gitea_keys_left_over(rec: dict | None) -> bool:
+    """Whether the keys of a deleted Gitea are still here: its admin's, with the
+    container and every copy of the data gone and no upgrade record (`rec`)."""
+    return (rec is None and gitea.bootstrap_present()
+            and not container_exists(gitea.GITEA_CONTAINER)
+            and not _gitea_data_volume_candidates())
+
+
 def _running_gitea_version(container: str = gitea.GITEA_CONTAINER) -> str:
     """The release a gitea container runs: its label, else its image tag. ""
     when neither reads as a version — the upgrade refuses on that rather than
@@ -37805,6 +37825,7 @@ def gitea_version_info() -> dict:
         "target": target,
         "upgrade": upgrade,
         "upgrading": gitea_upgrading(),
+        "leftover_keys": not exists and _gitea_keys_left_over(rec),
     }
 
 
@@ -38246,6 +38267,32 @@ def dev_gitea_discard_previous(_req: "DevGiteaDiscardPreviousRequest",
         raise ValidationError(GITEA_BUSY_MSG)
     return DevGiteaDiscardPreviousResult(version=rec["from_version"],
                                          backup_removed=removed_backup)
+
+
+def dev_gitea_remove_keys(_req: "DevGiteaRemoveKeysRequest",
+                          progress=None) -> DevGiteaRemoveKeysResult:  # type: ignore[name-defined]
+    """Remove the keys a deleted Gitea left, each file by its name: its admin's,
+    operator's and two readers', and those of every project's agents. Only where
+    _provision_gitea refuses to enable Gitea because of them; retryable."""
+    progress = progress or _NULL_PROGRESS
+    try:
+        with _gitea_lock(exclusive=True, blocking=False):
+            # A Docker that does not answer would read as "all gone" below.
+            if _mcp_docker(["docker", "volume", "ls", "-q"], None).returncode != 0:
+                raise ValidationError(_MCP_HOST_DOWN)
+            if not _gitea_keys_left_over(_read_upgrade_record()):
+                raise ValidationError("there are no leftover keys: Gitea or its data is "
+                                      "still here, or its keys are gone already; nothing "
+                                      "was removed")
+            progress.step("keys", "removing the leftover keys")
+            try:
+                return DevGiteaRemoveKeysResult(removed=gitea.remove_leftover_keys())
+            except OSError as e:
+                raise HarnessError("removing the leftover keys did not finish",
+                                   f"a key could not be removed ({e.strerror or 'I/O error'}); "
+                                   f"press Remove the leftover keys again")
+    except _GiteaLockBusy:
+        raise ValidationError(GITEA_BUSY_MSG)
 
 
 def _remove_pre_upgrade_backup(rec: dict) -> bool:

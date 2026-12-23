@@ -13,7 +13,8 @@ each one's data and the state RS keeps for it on the host. The file is a gpg
 Not inside: Gitea's package store (the built images) and what Gitea rebuilds by
 itself (its search index and queues), the search service's inner Docker store,
 the installed packages of MCP servers (a restore installs them again at their
-recorded version), the master password, the projects and RS's own settings.
+recorded version), the master password, RS's own settings, the projects and
+their keys: those of their agents to Gitea, and which MCP server each may call.
 
 Every volume is read and written only by a helper container (RS's base image,
 which carries gpg and GNU tar) that has no network and mounts what that one
@@ -63,8 +64,9 @@ import search
 from rscore import HarnessError, ValidationError
 
 # The file's own format. A file with a higher number is refused, so it is raised
-# whenever an older RS could not restore what a newer one writes.
-ARCHIVE_FORMAT = 2
+# whenever an older RS could not restore what a newer one writes. One with a
+# lower number is refused too: up to 2 a backup held keys of the projects.
+ARCHIVE_FORMAT = 3
 MANIFEST = "manifest.json"
 STATE = "state"
 
@@ -155,7 +157,6 @@ _SERVER = r"[a-z][a-z0-9-]*"
 # name. The first part of a name says where the file is on the host (_PLACES).
 _STATE_FILES = tuple((service, re.compile(name), problem) for service, name, problem in (
     ("gitea", r"dev/(?:admin|operator|issue-reader|image-reader)\.token", _token_problem),
-    ("gitea", rf"dev/tokens/{_NAME}\.token", _token_problem),
     ("gitea", r"dev/reviewer/choice\.json", _read_problem(rscore.read_reviewer_choice)),
     ("gitea", rf"dev/mirrors/{_NAME}", _empty_problem),
     ("gitea", r"dev/attachments\.json", _json_problem(list)),
@@ -178,27 +179,15 @@ _STATE_FILES = tuple((service, re.compile(name), problem) for service, name, pro
     ("mcp", rf"mcp-run/{_SERVER}\.env",
      _read_problem(lambda p: mcp_run.read_env(p.name[:-len(mcp_run.ENV_SUFFIX)], p))),
     ("mcp", r"mcp-servers\.json", _judged_problem(mcp_servers.judge)),
-    ("mcp", r"mcp-grants\.json", _judged_problem(mcp_servers.judge_grants)),
 ))
 _STATE_ROOTS = {"gitea": ("dev", "reviews"), "aldine": ("aldine",),
                 "search": ("search", "accounts"),
-                "mcp": ("mcp-run", "mcp-servers.json", "mcp-grants.json")}
+                "mcp": ("mcp-run", "mcp-servers.json")}
 _PLACES: dict[str, Callable[[], Path]] = {
     "dev": paths.gitea_dir, "reviews": paths.gitea_reviews_dir,
     "aldine": paths.aldine_dir,
     "search": paths.search_dir, "accounts": paths.accounts_dir,
-    "mcp-run": paths.mcp_run_env_dir, "mcp-servers.json": paths.mcp_servers_file,
-    "mcp-grants.json": paths.mcp_grants_file}
-# The older list of MCP servers, which RS no longer has. A backup an earlier
-# RS made may hold it: a restore leaves it out and says so.
-OLDER_MCP_LIST = "mcp-registry.json"
-OLDER_MCP_LIST_LEFT_OUT = ("the older list of MCP servers (RS no longer has it; a server on it "
-                           "that is still needed is added again in Services → MCP)")
-# Likewise the credentials the security review and the search service each kept
-# (accounts.EARLIER_FILES).
-EARLIER_CREDENTIALS_LEFT_OUT = ("the tokens and API keys the security review and the search "
-                                "service signed in with (RS now keeps accounts; add them under "
-                                "Services → Accounts)")
+    "mcp-run": paths.mcp_run_env_dir, "mcp-servers.json": paths.mcp_servers_file}
 # In those folders and left out on purpose: the record of a Gitea upgrade (it
 # describes volumes of this host) and a writer's temporary file.
 _STATE_LEFT_OUT = re.compile(r"dev/gitea-upgrade\.json|.*\.tmp")
@@ -593,18 +582,16 @@ def _data_volume_service(volume: str) -> str | None:
 
 
 def _empty_record(name: str, path: Path) -> bool:
-    """Whether a state file is one of the MCP lists (the older one included)
-    with nothing on it. A fresh install has no state file at all; these stay
-    behind, empty, when their last entry is removed."""
-    key = {"mcp-servers.json": "servers", "mcp-grants.json": "projects",
-           "mcp-registry.json": "mcps"}.get(name)
-    if key is None:
+    """Whether a state file is the MCP server list with nothing on it. A fresh
+    install has no state file at all; this one stays behind, empty, when its last
+    entry is removed."""
+    if name != "mcp-servers.json":
         return False
     try:
         data = json.loads(path.read_bytes())
     except (OSError, ValueError, RecursionError):
         return False
-    return isinstance(data, dict) and data.get(key) == {}
+    return isinstance(data, dict) and data.get("servers") == {}
 
 
 def found_here(deadline: float | None = None) -> list[str]:
@@ -1245,7 +1232,6 @@ class ServiceRestoreResult:
     created_at: str                     # when the restored backup was taken
     services: dict                      # {what was restored: the version that wrote its data}
     safety_backup: str                  # "" when there was nothing to replace
-    left_out: list                      # what the file holds and was not restored
     failed: list                        # what did not start, each with its reason
 
 
@@ -1253,8 +1239,8 @@ _DAMAGED = "the backup's list of contents is not one RS wrote; nothing was chang
 
 
 def _read_manifest(raw: bytes) -> dict:
-    """The manifest, refused when a newer RS wrote it or it is not one RS
-    wrote."""
+    """The manifest, refused when another version of the format wrote it or it is
+    not one RS wrote."""
     try:
         data = json.loads(raw)
     except (ValueError, RecursionError):
@@ -1265,6 +1251,9 @@ def _read_manifest(raw: bytes) -> dict:
     if fmt > ARCHIVE_FORMAT:
         raise ValidationError("the backup was written by a newer version of RS than the one "
                               "running; update RS to restore it (nothing was changed)")
+    if fmt < ARCHIVE_FORMAT:
+        raise ValidationError("the backup was made by an earlier version of RS, which this one "
+                              "does not read; version 0.10 of RS reads it (nothing was changed)")
     services, contents = data.get("services"), data.get("contents")
     if not (isinstance(data.get("created_at"), str)
             and isinstance(services, dict) and isinstance(contents, dict)
@@ -1301,31 +1290,17 @@ class _Staged:
         self.folders = [self.root]
         self.files: dict[str, Path] = {}
         self.manifest: dict = {}
-        # Whether the backup held the older list of MCP servers with something
-        # on it (it is never staged for a restore).
-        self.older_mcp_list = False
-        # Whether it held credentials from before accounts (likewise).
-        self.earlier_credentials = False
 
     def unpack(self, archive: Any) -> None:
         with tarfile.open(fileobj=archive, mode="r:") as tar:
             for member in tar:
                 if member.name == MANIFEST and member.isreg():
-                    # First in the file: a newer format refuses before anything
+                    # First in the file: another format refuses before anything
                     # else in it is judged.
                     self.manifest = _read_manifest(tar.extractfile(member).read())
                     continue
                 name = member.name[len(STATE) + 1:]
                 if member.isdir():
-                    continue
-                if name == OLDER_MCP_LIST and member.isreg() \
-                        and member.name.startswith(STATE + "/") and name not in self.files:
-                    self._write(name, tar.extractfile(member).read(), 0o600)
-                    self.older_mcp_list = self.leave_out(name)
-                    continue
-                if name in accounts.EARLIER_FILES and member.isreg() \
-                        and member.name.startswith(STATE + "/"):
-                    self.earlier_credentials = True
                     continue
                 if not member.isreg() or not member.name.startswith(STATE + "/") \
                         or not _state_rule(name) or name in self.files:
@@ -1351,15 +1326,6 @@ class _Staged:
             # record's digest must still tell it.
             f.flush()
             os.fsync(f.fileno())
-
-    def leave_out(self, name: str) -> bool:
-        """Drop one state file; whether it held anything."""
-        path = self.files.pop(name, None)
-        if path is None:
-            return False
-        held = not _empty_record(name, path)
-        path.unlink()
-        return held
 
     def of(self, service: str) -> dict[str, Path]:
         return {n: p for n, p in self.files.items() if _state_rule(n)[0] == service}
@@ -1516,14 +1482,6 @@ def _plain_token_problem(path: Path) -> str | None:
         else "it does not hold one token"
 
 
-def _user_token_problem(path: Path) -> str | None:
-    user = path.name[:-len(".token")]
-    if not _user_ok(user) or not user.startswith(
-            (gitea.AGENT_USER_PREFIX, gitea.PROJECT_HISTORY_USER_PREFIX)):
-        return "it is not named after an agent's Gitea account"
-    return _plain_token_problem(path)
-
-
 def _servers_problem(path: Path) -> str | None:
     """The server list, each server held to what adding it checks (Add and
     Edit: the same request classes)."""
@@ -1566,23 +1524,6 @@ def _one_line_problem(path: Path) -> str | None:
         "it holds a text with a control character"
 
 
-def _grants_problem(path: Path) -> str | None:
-    """The gateway takes a project's calls from its recorded range alone: one no
-    Docker network of a project has would let others call in its name."""
-    if _one_line_problem(path):
-        return "it holds a name that is not valid"
-    private = [ipaddress.ip_network(n) for n in rscore.PRIVATE_RESOLVER_RANGES]
-    for project, row in mcp_servers.read_grants(path)[1]["projects"].items():
-        net = ipaddress.ip_network(row["subnet"])
-        try:
-            mcp_servers.gateway_address(row["subnet"])
-        except ValueError:
-            return f"the network range of the project {project} has no room for the gateway"
-        if not any(net.subnet_of(p) for p in private):
-            return f"the network range of the project {project} is not a private one"
-    return None
-
-
 def _exits_problem(path: Path) -> str | None:
     """RS opens its router towards an exit's address, so it must be one that
     storing an exit accepts."""
@@ -1599,11 +1540,9 @@ def _reader_is_enough(_path: Path) -> None:
 
 
 # The strict check of every state file an upload may bring, run after its
-# reader's. A name without one is refused. The older list of MCP servers and the
-# credentials from before accounts have none: they are left out before this.
+# reader's. A name without one is refused.
 _UPLOAD_CHECKS = tuple((re.compile(name), check) for name, check in (
     (r"dev/[a-z-]+\.token", _plain_token_problem),
-    (r"dev/tokens/.+", _user_token_problem),
     (r"dev/attachments\.json", _attachments_problem),
     (r"dev/active-forks\.json", _map_problem(_user_ok, "an account")),
     (r"dev/fetch-repos\.json", _map_problem(lambda v: isinstance(v, bool), "a setting")),
@@ -1613,7 +1552,6 @@ _UPLOAD_CHECKS = tuple((re.compile(name), check) for name, check in (
     (r"search/(?:settings|provider-keys)\.json|accounts/accounts\.json", _one_line_problem),
     (r"search/vpn\.json", _exits_problem),
     (r"mcp-servers\.json", _servers_problem),
-    (r"mcp-grants\.json", _grants_problem),
     (r"dev/mirrors/.+|aldine/on|aldine/app\.env|search/on|accounts/.+|mcp-run/.+"
      # held by their reader to the very rules of the actions that write them
      r"|dev/reviewer/choice\.json",
@@ -1717,8 +1655,8 @@ def _fresh_volume(folder: str) -> str:
 def _put_state(service: str, staged: _Staged, *, uploaded: bool) -> None:
     """Put a service's state files in place, one rename each (never the folders:
     a container can hold one mounted), and remove those the backup does not
-    have (a machine an uploaded file is restored onto has only empty lists,
-    which stay)."""
+    have (a machine an uploaded file is restored onto has only an empty list,
+    which stays)."""
     files = staged.of(service)
     for name, path in files.items():
         target = _state_path(name)
@@ -1740,10 +1678,10 @@ def _start_restored_gitea() -> None:
 
 
 def _gateway_up() -> None:
-    """The gateway on the restored list and wiring table: it reads its own
-    rendering of both."""
+    """The gateway on the restored list, with the projects' wiring made again
+    against it: what names a server the list does not have is left out."""
     with mcp_servers.lock():
-        mcp_servers.render_grants(mcp_servers.load_grants())
+        mcp_servers.render_grants()
     ok, why = rscore._mcp_gateway_up()
     if not ok:
         raise mcp_servers.ServerListError(why)
@@ -1813,9 +1751,8 @@ def restore_uploaded(req: UploadedRestoreRequest, progress=None) -> ServiceResto
     """Restore the file a browser sent, onto a machine without service data: it
     replaces nothing, so anything found refuses it. Whoever holds the browser
     can make such a file, so it gets no further than a browser's own actions
-    could: every value is checked as those check it, and the older list of MCP
-    servers and the credentials from before accounts, which RS no longer has, are
-    left out (as from every restore). The uploaded file is removed whatever happens."""
+    could: every value is checked as those check it. The uploaded file is removed
+    whatever happens."""
     progress = progress or rscore._NULL_PROGRESS
     with _worded(), _lock():
         _drop_leftovers()
@@ -1853,9 +1790,6 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
     if not services:
         raise ValidationError("the backup holds no Gitea; nothing was changed" if req.only
                               else "the backup holds no service; nothing was changed")
-    left_out = [text for held, text in (
-        (staged.older_mcp_list, OLDER_MCP_LIST_LEFT_OUT),
-        (staged.earlier_credentials, EARLIER_CREDENTIALS_LEFT_OUT)) if held]
     _refuse_versions(staged, services)
     here = {s: {} if uploaded else _volumes(s) for s in services}
     _refuse_contents(staged, services, here, uploaded=uploaded)
@@ -1924,4 +1858,4 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
     return ServiceRestoreResult(
         created_at=staged.manifest["created_at"],
         services={s: staged.manifest["services"][s]["version"] for s in services},
-        safety_backup=safety, left_out=left_out, failed=failed)
+        safety_backup=safety, failed=failed)

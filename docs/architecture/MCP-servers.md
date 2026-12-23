@@ -103,7 +103,7 @@ Wiring gives one consumer a set of servers. A consumer is a project's own agent 
 
 The New Project window is a second place to choose, for a new project's own agent. Its **Extensions & MCPs** box lists every server on this list, each with its description. Ticked when the window opens are the servers marked **Add to new projects** on the list and, where the project blocks its agent's own web, the search servers ([Search service](Search.md#blocking-the-agents-own-web)): dev, researcher, companion and lab projects do that by default while search is on. Any of them can be unticked. A server needs an agent, so with none on nothing can be ticked. RS checks the choice before it makes anything: the create is refused when a ticked server has left the list or the gateway was never started. The agent has the servers from its first session. If connecting them fails after the project was made, the project stays and the result names the servers to click on this page. On the host, `research mcp wire` connects them after the create.
 
-A project's ⚙ window has a further place, its **MCP** section: the project's own rows of the table, for its agent and each of its boxes, with the same badges, clicks and lines, whether the project is stopped, running or opened. When nothing can be wired there yet, it shows one line instead: no server on the list, the gateway never started, the Management sign-in ended, or the wiring table cannot be read (the page offers the remedy for that one).
+A project's ⚙ window has a further place, its **MCP** section: the project's own rows of the table, for its agent and each of its boxes, with the same badges, clicks and lines, whether the project is stopped, running or opened. When nothing can be wired there yet, it shows one line instead: no server on the list, the gateway never started, the Management sign-in ended, or a project's wiring cannot be read (the page offers the remedy for that one).
 
 The box window is a third place, when a box is added. It lists the servers the project's own agent has, with their descriptions and none ticked. Only those can be given there. RS checks the choice before it makes anything: the add is refused for a server that is not offered, a name the box type already uses for a server of its own, a box without an agent, a project made before boxes could be wired, or a gateway that was never started. Once the box has started, RS wires it as a click on the page does. If that fails, or the gateway is stopped, the box stays and the add ends with a line saying what is missing. Later changes are made on the page, where a box can be given any server on the list.
 
@@ -120,7 +120,7 @@ flowchart TD
     P[Services → MCP tab] --> B[Broker on the host]
     N[Box window, when a box is added] --> B
     C[research mcp ...] --> L
-    B --> L[Server list and wiring table on the host]
+    B --> L[Server list, and each project's wiring, on the host]
     L --> G[MCP gateway container]
     B --> T[Tool staged in the project]
     T --> A[Agent's own server list]
@@ -129,6 +129,8 @@ flowchart TD
     X -->|token, via the inner guard| G
     G -->|server's secret headers| S[MCP servers: internet, this machine, LAN]
 ```
+
+Each project's wiring is a file of its own among that project's keys on the host. RS makes the gateway's one table from all of them, and leaves out a server that is no longer on the list.
 
 The gateway forwards a call only when three things hold: the token is known, the call arrives from that token's own project network, and the server is on that consumer's list. It replaces the token with the server's own secret headers. A caller's `X-RS-Caller` header never reaches a server; for RS's own [search service](Search.md), and for no other server, the gateway sets that header itself to the caller's project and consumer, so the service can keep each project's searches to that project.
 
@@ -140,6 +142,7 @@ A row of the table shows a line of text only when something needs attention:
 | Still being applied | The container has not finished the change |
 | No agent is deployed there yet | Nothing in the container can use the servers |
 | Not applied yet, or could not be applied | The container has not made the change |
+| This server no longer exists | The project is wired to a server that is not on the list any more, for example after a restore of an older backup. The gateway refuses it; clicking its badge switches it off. If a server of that name is added again, the wiring counts again |
 | NOT added | That agent already has a server of that name; it is left as it is |
 | Could not be changed | That agent's server list could not be changed |
 | Update it first | The project was made before its boxes could be wired; their badges are greyed out until then |
@@ -165,7 +168,8 @@ A row of the table shows a line of text only when something needs attention:
 ## Design decisions
 
 - **One list of MCP servers.** Every server any agent or box can reach is on Services → MCP and reaches it only when ticked for it. Nothing is granted to a project unseen: a server marked **Add to new projects** shows as a tick in the New Project window, which the user can take off.
-- **One shared gateway, not one proxy per project.** Server addresses and secrets live in one place outside every project, so wiring is a table entry and needs no restart.
+- **One shared gateway, not one proxy per project.** Server addresses and secrets live in one place outside every project, so wiring is an entry in a file and needs no restart.
+- **A project's wiring is kept with the project.** It holds the project's tokens and network range, so it belongs with the project's secrets, not with the services' records, and the backup of the services does not hold it. It goes with the project when that is destroyed.
 - **Secrets never enter a project and are never shown again.** They are stored on the host in a file only the operator can read. The page shows header names only.
 - **A consumer holds a token, never a server's secret.** The token is useless outside its own project's network.
 - **A new box is offered what the project's agent has, none ticked.** The box window follows a choice the operator already made for the project, and a box gets a server only when the operator ticks it for that box. The gateway enforces it: a server left unticked is refused, not just unlisted.
@@ -176,7 +180,7 @@ A row of the table shows a line of text only when something needs attention:
 - **Each project applies its own wiring.** RS stages a small tool into the project; the tool records what it did for the page.
 - **A removed server is refused at once.** Agents' leftover entries are tidied at the next start or wiring change; a box drops it at its own next start.
 - **A server sees its own address as the Host.** The gateway follows no redirect and passes no packets between project networks.
-- **A damaged list or wiring table is an error with one explicit remedy.** A file written by a newer RS is never offered for discarding.
+- **A damaged list or a project's damaged wiring is an error with one explicit remedy.** While one project's wiring is damaged, no wiring can be changed; the remedy discards that project's wiring and leaves the others. A file written by a newer RS is never offered for discarding.
 - **The gateway never blocks the fleet.** If it cannot be built or started, `research start` continues with a warning.
 - **A server RS runs lives on the host beside the gateway, never inside a project.** Its secrets stay out of every project.
 - **One network per server, shared only with the gateway and the router.** A compromised server reaches neither a project nor another server.

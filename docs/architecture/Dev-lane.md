@@ -11,7 +11,7 @@ The dev lane lets an agent work on a GitHub repository without holding any GitHu
 
 ## Parts
 
-The **shared Gitea** is one Gitea server for the whole machine. It is switched on once, from the bar at the top of the Gitea tab on the Services page, and the maintainer reads it in that same tab; the bar also upgrades it and sets its admin password. The [backup of the services](Browser-and-broker.md#backup-of-the-services) covers it.
+The **shared Gitea** is one Gitea server for the whole machine. It is switched on once, from the bar at the top of the Gitea tab on the Services page, and the maintainer reads it in that same tab; the bar also upgrades it and sets its admin password. The [backup of the services](Browser-and-broker.md#backup-of-the-services) covers it. When its container and data were deleted, the bar offers to [remove the keys that are left](../user-guide/browser-ui.md#when-giteas-data-is-gone) before a new one can be enabled.
 
 The **mirror** is a private, read-only copy of the GitHub repository, refreshed every 10 minutes and on demand. It carries code only: no issues, no pull requests, no wiki. A private GitHub repository needs a GitHub token when it is added; Gitea keeps that token with the mirror, and RS stores none.
 
@@ -20,6 +20,8 @@ A mirror is named after the repository alone, without its GitHub owner. Adding a
 A repository whose first copy does not finish within two minutes, typically a much-forked one (a mirror also downloads every pull request ever opened on it), cannot be added: the add fails with the reason and leaves nothing in Gitea.
 
 A **fork** is one agent's working copy of the mirror. Every agent gets its own Gitea account and its own private fork: a dev project's agent is `agent-<project>`, and each dev box is `agent-<project>.<box>`. The fork holds the agent's branches and pull requests, plus its issues, board and wiki.
+
+The account's **key** is what the agent pushes with. RS keeps it on the host among the project's own keys, not with Gitea's records, and puts a copy into the project. Removing a box deletes its key; destroying a project deletes them all.
 
 A container works exactly one repository. A dev project's agent and its dev boxes each have their own fork, even when they work the same repository.
 
@@ -286,6 +288,8 @@ The commands are on [Container commands](Container-commands.md).
 **A conflict between the project's rules and RS's goes to the user.** Precedence still says the project wins, but a conflict that decides something in the work at hand becomes a question, case by case. Places where RS's text leaves a choice to the project, such as which agent to launch, are not conflicts. Child agents are only doers, so the rule stays with the session.
 
 **Nothing secret or personal goes where GitHub can see it.** Every agent, child agents included, keeps secrets and personal details out of issues, PR bodies, commits, code, tests and the wiki, using a table of what to write instead. An issue that cannot be written without one carries `sync-skip`, which keeps it off the GitHub mirror. Issues follow four prose templates: bug, improvement, plan and question.
+
+**An agent's key belongs to its project, not to Gitea.** Gitea makes the key, but only the project uses it, so it is kept with the project's other secrets and is not in the backup of the services. The cost shows after a restore: a project or dev box made after the backup was taken has a key the restored Gitea does not know, and its agent cannot push until it gets a new one: a project by attaching it again on the host, a dev box by removing and adding it ([Restoring](../user-guide/browser-ui.md#restoring)).
 
 **Built images are not backed up.** A backup of the services leaves out Gitea's package store and a restore clears it. That covers every package stored in the shared Gitea, built images included. An image is rebuilt from its commit.
 

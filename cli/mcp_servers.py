@@ -296,7 +296,9 @@ def rendered(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def render(data: dict[str, Any]) -> None:
-    """Write the list where the gateway container reads it."""
+    """Write the list where the gateway container reads it. The gateway's wiring
+    table follows, since it leaves out the servers that are not on the list; one
+    that cannot be made now stays as the gateway has it."""
     try:
         paths.gateway_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(paths.gateway_dir(), 0o700)
@@ -304,6 +306,8 @@ def render(data: dict[str, Any]) -> None:
     except OSError as e:
         raise ServerListError("cannot write the MCP gateway's server list on "
                               f"the host ({e.strerror or 'write failed'})") from e
+    if read_grants()[0] == OK:
+        render_grants()
 
 
 @contextlib.contextmanager
@@ -372,16 +376,13 @@ def public_view(data: dict[str, Any]) -> list[dict[str, Any]]:
 # A consumer is one project's own agents ("agent") or one of its boxes
 # ("box:<name>"). Each has a token; the gateway forwards a call only for a known
 # token, arriving from that project's network, to a server on that consumer's
-# list. The table holds the tokens in clear (0600, host only); what the gateway
-# mounts holds their SHA-256.
+# list. Each project's part is a file of its own among its keys
+# (paths.project_mcp_file: {"version", "subnet", "consumers"}), with the tokens in
+# clear (0600, host only); what the gateway mounts is one table of them all, with
+# the tokens' SHA-256.
 
 GRANTS_RENDERED_NAME = "grants.json"
-# The version the writer writes; a table of version 1 has the same shape and is
-# still read.
-GRANTS_VERSION = 2
-GRANTS_READABLE_VERSIONS = (1, 2)
-# The file the gateway mounts keeps its own version: its format did not change
-# with the table's, and the gateway program is not rebuilt for it.
+GRANTS_VERSION = 1
 GRANTS_RENDERED_VERSION = 1
 AGENT_CONSUMER = "agent"
 BOX_CONSUMER_PREFIX = "box:"
@@ -390,16 +391,10 @@ BOX_CONSUMER_PREFIX = "box:"
 _NAME_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 
-GRANTS_DAMAGED_TEXT = ("the MCP wiring table on the host cannot be used ({why}); "
-                       "use Start with no wiring in Services → MCP to replace "
-                       "it (every project's wiring is discarded)")
-GRANTS_NEWER_TEXT = ("the MCP wiring table on the host was written by a newer "
-                     "version of RS than the one running; update RS to use it "
-                     "(nothing was changed)")
-
-
-def grants_empty() -> dict[str, Any]:
-    return {"version": GRANTS_VERSION, "projects": {}}
+GRANTS_DAMAGED_TEXT = ("the MCP wiring of {why}; use Start with no wiring in "
+                       "Services → MCP to discard it (the other projects keep theirs)")
+GRANTS_NEWER_TEXT = ("the MCP wiring of {why}; update RS to use it (nothing was "
+                     "changed)")
 
 
 def new_token() -> str:
@@ -431,73 +426,110 @@ def _subnet_ok(value: Any) -> bool:
 
 
 def _grants_shape_problem(data: dict) -> str | None:
-    projects = data.get("projects")
-    if set(data) != {"version", "projects"} or not isinstance(projects, dict):
+    if set(data) != {"version", "subnet", "consumers"} \
+            or not _subnet_ok(data["subnet"]) or not isinstance(data["consumers"], dict):
         return "it does not have the expected shape"
-    for project, row in projects.items():
-        if not isinstance(project, str) or not _NAME_PART_RE.match(project) \
-                or not isinstance(row, dict) or set(row) != {"subnet", "consumers"} \
-                or not _subnet_ok(row["subnet"]) or not isinstance(row["consumers"], dict):
-            return "it holds a project that is not valid"
-        for key, c in row["consumers"].items():
-            if consumer_problem(key) or not isinstance(c, dict) \
-                    or set(c) != {"token", "servers"} \
-                    or not isinstance(c["token"], str) or not _TOKEN_RE.match(c["token"]) \
-                    or not isinstance(c["servers"], list) \
-                    or not all(isinstance(n, str) and NAME_RE.match(n) for n in c["servers"]) \
-                    or len(set(c["servers"])) != len(c["servers"]):
-                return "it holds a consumer that is not valid"
+    for key, c in data["consumers"].items():
+        if consumer_problem(key) or not isinstance(c, dict) \
+                or set(c) != {"token", "servers"} \
+                or not isinstance(c["token"], str) or not _TOKEN_RE.match(c["token"]) \
+                or not isinstance(c["servers"], list) \
+                or not all(isinstance(n, str) and NAME_RE.match(n) for n in c["servers"]) \
+                or len(set(c["servers"])) != len(c["servers"]):
+            return "it holds a consumer that is not valid"
     return None
 
 
-def judge_grants(raw: bytes) -> tuple[str, dict[str, Any], str | None]:
+def _read_project_grants(project: str) -> tuple[str, "dict[str, Any] | None", str | None]:
+    """One project's file: (state, {"subnet", "consumers"} or None, why)."""
+    if not _NAME_PART_RE.match(project):
+        return OK, None, None                   # no project has such a name
     try:
-        data = json.loads(raw)
+        data = json.loads(paths.project_mcp_file(project).read_bytes())
+    except FileNotFoundError:
+        return OK, None, None
+    except OSError as e:
+        return DAMAGED, None, f"it cannot be read: {e.strerror or 'read failed'}"
     except (ValueError, RecursionError):
-        return DAMAGED, grants_empty(), "it is not valid JSON"
+        return DAMAGED, None, "it is not valid JSON"
     if not isinstance(data, dict):
-        return DAMAGED, grants_empty(), "it does not hold a table object"
+        return DAMAGED, None, "it does not hold an object"
     version = data.get("version")
-    if isinstance(version, int) and not isinstance(version, bool) \
-            and version > max(GRANTS_READABLE_VERSIONS):
-        return NEWER, grants_empty(), None
     # `True == 1`: a boolean is not a version.
-    if isinstance(version, bool) or version not in GRANTS_READABLE_VERSIONS:
-        return DAMAGED, grants_empty(), "it does not have the expected shape"
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        return DAMAGED, None, "it does not have the expected shape"
+    if version > GRANTS_VERSION:
+        return NEWER, None, None
     problem = _grants_shape_problem(data)
     if problem:
-        return DAMAGED, grants_empty(), problem
-    return OK, data, None
+        return DAMAGED, None, problem
+    return OK, {"subnet": data["subnet"], "consumers": data["consumers"]}, None
 
 
-def read_grants(path: Path | None = None) -> tuple[str, dict[str, Any], str | None]:
-    """The ONE reader of the wiring table: (state, data, why). Absent = empty."""
-    path = paths.mcp_grants_file() if path is None else path
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        return OK, grants_empty(), None
-    except OSError as e:
-        return DAMAGED, grants_empty(), f"it cannot be read: {e.strerror or 'read failed'}"
-    return judge_grants(raw)
+def read_grants(project: str | None = None) -> tuple[str, dict[str, Any], str | None]:
+    """The ONE reader of the wiring: (state, data, why). `data` is {"projects":
+    {project: {"subnet", "consumers"}}}, of every project or of `project` alone.
+    One without a file is not in it, nor is one whose file cannot be used:
+    `state` is then DAMAGED (else NEWER), and `why` names each such project."""
+    projects: dict[str, Any] = {}
+    unusable: dict[str, list[str]] = {}
+    for name in ([project] if project is not None
+                 else [p.parent.name for p in paths.project_mcp_files()]):
+        state, row, why = _read_project_grants(name)
+        if row is not None:
+            projects[name] = row
+        elif state == DAMAGED:
+            unusable.setdefault(state, []).append(f"project {name} cannot be used ({why})")
+        elif state == NEWER:
+            unusable.setdefault(state, []).append(
+                f"project {name} was written by a newer version of RS than the one running")
+    for state in (DAMAGED, NEWER):
+        if state in unusable:
+            return state, {"projects": projects}, ", and that of ".join(unusable[state])
+    return OK, {"projects": projects}, None
 
 
-def load_grants() -> dict[str, Any]:
-    state, data, why = read_grants()
-    if state == NEWER:
-        raise ServerListError(GRANTS_NEWER_TEXT)
-    if state == DAMAGED:
-        raise ServerListError(GRANTS_DAMAGED_TEXT.format(why=why))
+def grants_error(state: str, why: str | None) -> str | None:
+    """What a page or a refusal says of what read_grants gave; None when usable."""
+    if state == OK:
+        return None
+    return (GRANTS_DAMAGED_TEXT if state == DAMAGED else GRANTS_NEWER_TEXT).format(why=why)
+
+
+def load_grants(project: str | None = None) -> dict[str, Any]:
+    state, data, why = read_grants(project)
+    if state != OK:
+        raise ServerListError(grants_error(state, why))
     return data
 
 
-def save_grants(data: dict[str, Any]) -> None:
-    """Always written at GRANTS_VERSION, whatever version it was read at."""
+def save_grants(project: str, row: dict[str, Any]) -> None:
+    """Write one project's wiring ({"subnet", "consumers"})."""
     try:
-        _write_private(paths.mcp_grants_file(), _dump(dict(data, version=GRANTS_VERSION)))
+        paths.project_keys_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+        _write_private(paths.project_mcp_file(project), _dump(dict(row, version=GRANTS_VERSION)))
     except OSError as e:
-        raise ServerListError("cannot save the MCP wiring table on the host "
+        raise ServerListError(f"cannot save the MCP wiring of project {project} on the host "
                               f"({e.strerror or 'write failed'})") from e
+
+
+def remove_grants(project: str) -> bool:
+    """Remove one project's wiring, usable or not; whether there was any."""
+    try:
+        paths.project_mcp_file(project).unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        raise ServerListError(f"cannot remove the MCP wiring of project {project} on the host "
+                              f"({e.strerror or 'removal failed'})") from e
+    return True
+
+
+def gone_servers(names: list[str], listed: tuple[str, dict[str, Any], str | None]) -> list[str]:
+    """Those of a grant's servers that are not on the list (`listed`: what read()
+    gave). A list that cannot be used says nothing about them: none is gone."""
+    state, data, _why = listed
+    return [n for n in names if n not in data["servers"]] if state == OK else []
 
 
 def token_digest(token: str) -> str:
@@ -505,19 +537,27 @@ def token_digest(token: str) -> str:
 
 
 def rendered_grants(data: dict[str, Any]) -> dict[str, Any]:
-    """What the gateway mounts: tokens as digests only, and each project's
-    network range (a call must arrive from inside it)."""
+    """What the gateway mounts: tokens as digests only, each project's network
+    range (a call must arrive from inside it), and of each consumer's servers
+    those that are on the list."""
+    listed = read()
     consumers: dict[str, Any] = {}
     subnets: dict[str, str] = {}
     for project, row in data["projects"].items():
         subnets[project] = row["subnet"]
         for key, c in row["consumers"].items():
+            gone = gone_servers(c["servers"], listed)
             consumers[token_digest(c["token"])] = {
-                "project": project, "consumer": key, "servers": list(c["servers"])}
+                "project": project, "consumer": key,
+                "servers": [n for n in c["servers"] if n not in gone]}
     return {"version": GRANTS_RENDERED_VERSION, "consumers": consumers, "subnets": subnets}
 
 
-def render_grants(data: dict[str, Any]) -> None:
+def render_grants() -> None:
+    """Make the gateway's wiring table from every project's file. One that
+    cannot be used refuses it, and the gateway keeps the table it has: without
+    that project's part it would stop answering it."""
+    data = load_grants()
     try:
         paths.gateway_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(paths.gateway_dir(), 0o700)

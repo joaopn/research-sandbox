@@ -129,9 +129,7 @@ The [backup of the services](../user-guide/browser-ui.md#backup) holds the accou
 | Restore | What happens to the accounts |
 |---|---|
 | A backup that holds accounts | They come back with it |
-| A backup from before accounts | Its tokens and keys are left out, and the restore says so. The accounts are added again afterwards, also those that were on the machine when the restore replaced its runner |
 | Gitea alone (`--only gitea`) | The accounts on the machine stay as they are. The choice of reviewer comes from the backup, and its account may have to be added |
-| A backup with accounts, on an RS from before accounts | Refused: that RS has to be updated first |
 
 An account counts as service data. A machine that has one no longer offers the restore in the browser, so on a new machine the restore comes first.
 

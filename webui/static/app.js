@@ -4709,8 +4709,8 @@ function mcpWiringRows(targets) {
 // server rows' "Wired to" again after a save changed the servers' `wired`.
 // `one` ({project, onSignedOut}) draws one project's rows for its ⚙ window:
 // a save that finds the sign-in ended calls `onSignedOut` (never the sign-in
-// card, which redraws a whole page view), and a damaged table only says that
-// Services → MCP has the remedy (its reset discards every project's wiring).
+// card, which redraws a whole page view), and damaged wiring only says that
+// Services → MCP has the remedy (its reset).
 // `addAll` (the page only): each server's "Add to all" button by name; it
 // stays disabled when there is no table.
 function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
@@ -4734,9 +4734,9 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
             const reset = el("button", { class: "btn-small" }, ["Start with no wiring"]);
             reset.onclick = () => mcpConfirmDialog(view, {
                 title: "Start with no wiring",
-                text: "The wiring table on the host cannot be read, so it is replaced "
-                    + "by an empty one. Every project’s and box’s wiring is "
-                    + "discarded; the gateway refuses them all until you wire them again.",
+                text: "The wiring of a project that cannot be read is discarded, that "
+                    + "of its boxes included; the gateway refuses them until you wire "
+                    + "them again. The other projects keep theirs.",
                 confirmLabel: "Discard and start empty",
                 path: "/broker/mcp/wiring-reset",
                 payload: {},
@@ -4771,8 +4771,12 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
     // Clicks not confirmed yet, in order; the first one is being saved.
     const queue = [];
 
+    // Those of a row's servers that are no longer on the list, as badges too: a
+    // click switches one off.
+    const gone = (row) => confirmed(row).gone || [];
     const notes = (row) => {
-        const lines = [];
+        const lines = gone(row).map((name) =>
+            name + ": this server no longer exists. Click it to switch it off.");
         if (!row.wirable) {
             lines.push("This project was made before boxes could reach "
                        + "the MCP gateway: Update it first (after Rebuild all "
@@ -4876,7 +4880,8 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
             el("th", { scope: "col" }, ["Project"]),
             el("th", { scope: "col" }, ["MCP servers"])])]),
         el("tbody", {}, rows.map((row) => {
-            row.badges = listed.map((srv) => {
+            row.badges = [...listed, ...gone(row).map((name) => (
+                { name, url: "no longer exists" }))].map((srv) => {
                 const badge = el("button", { type: "button", title: srv.url,
                     class: "box-opt-card agent-badge mcp-wire-badge" }, [srv.name]);
                 badge.disabled = !row.wirable;
@@ -10497,6 +10502,11 @@ function devGiteaBar(view, g) {
     if (!g.exists) {
         row.appendChild(el("span", { class: "type-badge" }, ["not enabled"]));
         row.appendChild(enableBtn());
+        if (g.leftover_keys) {
+            const keys = el("button", { class: "btn-small" }, ["Remove the leftover keys"]);
+            keys.onclick = () => devGiteaRemoveKeysDialog(view, rerender);
+            row.appendChild(keys);
+        }
         return row;
     }
     row.appendChild(el("span",
@@ -15041,6 +15051,10 @@ const OP_CHECKLISTS = {
         { key: "container", label: "removing the previous Gitea container" },
         { key: "volume", label: "removing the previous Gitea's data" },
     ],
+    // Key LOCKSTEP with rscore `dev_gitea_remove_keys`'s progress.step() call.
+    dev_gitea_remove_keys: [
+        { key: "keys", label: "removing the leftover keys" },
+    ],
 };
 
 // The deliberate "Enable Gitea" flow (STAGE_DEV_GITEA webui-first A): a tailed
@@ -15160,6 +15174,40 @@ function devGiteaDiscardPreviousDialog(view, g, onDone) {
         ],
         validate: () => masterI.value ? null : "Re-enter your master password.",
         request: async () => fetch("/broker/dev/gitea-discard-previous", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ proof: await deriveLoginProof(masterI.value) }),
+        }),
+        onDone: (ok) => { if (onDone) onDone(ok); },
+        focus: () => masterI.focus(),
+    });
+}
+
+// Remove the keys of a Gitea whose container and data are gone, which keep a new
+// one from being enabled. Step-up, like the other removals here.
+function devGiteaRemoveKeysDialog(view, onDone) {
+    const masterI = el("input", { type: "password", autocomplete: "current-password" });
+    mgmtConfirmThenTail(view, {
+        title: "Remove the leftover keys",
+        tailTitle: "Removing the leftover keys",
+        verb: "dev_gitea_remove_keys",
+        confirmLabel: "Remove",
+        danger: true,
+        body: [
+            el("p", {}, [
+                "Gitea and its data are gone from this machine, but the keys of its "
+                + "accounts are still here, and a new Gitea would refuse them. This "
+                + "removes the keys of its admin, its operator and its two readers, "
+                + "and the Gitea keys of every project and box.",
+            ]),
+            el("p", {}, [
+                "They open nothing any more. Then Enable Gitea makes a new, empty one.",
+            ]),
+            el("div", { class: "field" }, [
+                el("label", {}, ["Re-enter your master password"]), masterI,
+            ]),
+        ],
+        validate: () => masterI.value ? null : "Re-enter your master password.",
+        request: async () => fetch("/broker/dev/gitea-remove-keys", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ proof: await deriveLoginProof(masterI.value) }),
         }),

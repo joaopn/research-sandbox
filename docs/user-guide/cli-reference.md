@@ -174,7 +174,7 @@ dev board import <file> [--no-safety-export]
 dev board discard                  Remove the kept backup of Gitea alone
 ```
 
-The browser restores a backup only on a machine without service data ([Restoring](browser-ui.md#restoring)). Neither brings back the older list of MCP servers (`mcp add`), which RS no longer has: a backup that holds it restores without it, and the restore says so. The same holds for the tokens and keys of the security review and the search service in a backup taken before there were accounts: add them again with `accounts set`.
+The browser restores a backup only on a machine without service data ([Restoring](browser-ui.md#restoring)). Both refuse a backup of the services taken by RS 0.10 or earlier; RS 0.10 reads it. `dev board import` still restores a backup of Gitea alone, such as the one an upgrade of Gitea takes first.
 
 What a backup holds: [Backup](browser-ui.md#backup).
 
@@ -224,7 +224,7 @@ mcp wiring [<proj>] [--json]       Who is wired to which server, and who can be 
 mcp draft < CONFIG                 Print the `mcp add` command for each server in a pasted configuration; adds nothing
 mcp gateway start                  Build the gateway's image when it is missing, then start the gateway
 mcp reset                          Replace a DAMAGED server list by an empty one
-mcp wiring-reset                   Replace a DAMAGED wiring table by an empty one
+mcp wiring-reset                   Discard the wiring of each project whose wiring is DAMAGED; the others keep theirs
 ```
 
 Each command does what the same control on the MCP tab does, through the same code. `mcp draft` reads the configuration a server's README gives (a one-liner such as `npx -y <package>`, or an `mcpServers` block) from stdin and prints the `mcp add` command for each server in it, with its notes. A secret header or setting is never printed: the command takes it with `--header-stdin` or `--secret-stdin`, and the output lists the lines to type, in the order `mcp add` reads them. A field the paste left open (a version the registry did not give, an image's port) is shown as `<version>`, `<port>` and so on, to fill in before running the command.

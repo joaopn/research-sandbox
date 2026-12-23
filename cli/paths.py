@@ -134,17 +134,42 @@ def project_keys_dir() -> Path:
     return data_root() / "project-keys"
 
 
+def project_key_dir(project: str) -> Path:
+    return project_keys_dir() / project
+
+
 def ssh_password_file(project: str) -> Path:
-    return project_keys_dir() / project / "ssh-password"
+    return project_key_dir(project) / "ssh-password"
 
 
 def box_env_dir(project: str) -> Path:
     """The settings and API keys of a project's boxes, one <box>.env each."""
-    return project_keys_dir() / project / "box-env"
+    return project_key_dir(project) / "box-env"
 
 
-def mcp_grants_file() -> Path:
-    return project_keys_dir() / "mcp-grants.json"
+def project_mcp_file(project: str) -> Path:
+    """A project's MCP wiring: its network range, and each consumer's token and
+    servers."""
+    return project_key_dir(project) / "mcp.json"
+
+
+def project_mcp_files() -> list[Path]:
+    """Every project's wiring file that is there."""
+    return sorted(project_keys_dir().glob("*/mcp.json"))
+
+
+def project_gitea_dir(project: str) -> Path:
+    """The Gitea keys of a project's agent and boxes, one <account>.token each."""
+    return project_key_dir(project) / "gitea"
+
+
+def project_gitea_key_file(project: str, account: str) -> Path:
+    return project_gitea_dir(project) / f"{account}.token"
+
+
+def project_gitea_key_files() -> list[Path]:
+    """Every project's Gitea keys that are there."""
+    return sorted(project_keys_dir().glob("*/gitea/*.token"))
 
 
 # --- services/ ----------------------------------------------------------------
@@ -175,10 +200,6 @@ def gitea_image_reader_token_file() -> Path:
 
 def gitea_attachments_file() -> Path:
     return gitea_dir() / "attachments.json"
-
-
-def gitea_tokens_dir() -> Path:
-    return gitea_dir() / "tokens"
 
 
 def gitea_mirrors_dir() -> Path:

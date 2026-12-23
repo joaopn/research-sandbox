@@ -106,7 +106,8 @@ PROGRESS_VERBS = frozenset({"create", "update", "destroy", "start", "stop",
                             "box_add", "box_remove", "dev_gitea_start",
                             "dev_passwd", "dev_repo_remove",
                             "dev_purge_consumer", "services_backup_discard",
-                            "dev_board_discard", "dev_gitea_discard_previous"})
+                            "dev_board_discard", "dev_gitea_discard_previous",
+                            "dev_gitea_remove_keys"})
 
 # op_id names a file, so it is validated as a safe basename before it ever does:
 # first char alnum, rest alnum/dot/dash/underscore — no path separator, no
@@ -2312,8 +2313,6 @@ def _verb_services_restore(args: dict, progress=None) -> dict:
     print("\nRestored, from the backup taken " + res.created_at + ":")
     for s, version in res.services.items():
         print(f"  {service_backup.TITLES[s]}" + ("" if s == "mcp" else f" ({version})"))
-    if res.left_out:
-        print("Left out: " + "; ".join(res.left_out))
     if res.failed:
         print("Not started:")
         for line in res.failed:
@@ -2386,6 +2385,13 @@ def _verb_dev_gitea_discard_previous(_args: dict, progress=None) -> dict:
     # only way back. A progress verb, so the confirm dialog has an op to tail.
     req = rscore.DevGiteaDiscardPreviousRequest.from_kwargs()
     return dataclasses.asdict(rscore.dev_gitea_discard_previous(req, progress))
+
+
+def _verb_dev_gitea_remove_keys(_args: dict, progress=None) -> dict:
+    # Remove the keys a deleted Gitea left. No field; STEP-UP gated and a
+    # progress verb for dev_gitea_discard_previous's reasons (above).
+    req = rscore.DevGiteaRemoveKeysRequest.from_kwargs()
+    return dataclasses.asdict(rscore.dev_gitea_remove_keys(req, progress))
 
 
 # The closed lifecycle vocabulary — the host-root boundary. Adding a verb here
@@ -2516,6 +2522,7 @@ VERBS = {
     "services_restore_check": _verb_services_restore_check,
     "dev_board_discard": _verb_dev_board_discard,
     "dev_gitea_discard_previous": _verb_dev_gitea_discard_previous,
+    "dev_gitea_remove_keys": _verb_dev_gitea_remove_keys,
     # NOTE: there is deliberately NO verb that restores a backup over existing
     # services. It is destructive enough that it stays a host-side act; the
     # build lane's services_restore refuses on a machine with service data.
@@ -2532,7 +2539,7 @@ STEP_UP_VERBS = frozenset({"destroy", "box_remove", "dev_repo_remove",
                            "services_backup_copy", "services_restore_check",
                            "services_restore", "dev_board_discard",
                            "dev_gitea_upgrade", "dev_gitea_discard_previous",
-                           "dev_gitea_rollback"})
+                           "dev_gitea_remove_keys", "dev_gitea_rollback"})
 
 # Deny-by-default gating: a verb in VERBS but NOT in this read allowlist
 # requires a valid session token. Inverting the set (vs an explicit *gated*
@@ -3317,7 +3324,7 @@ _GITEA_GATED_VERBS = frozenset({
     "dev_set_active_fork", "dev_sync", "dev_attach", "dev_detach",
     "services_backup", "services_restore", "dev_gitea_start",
     "dev_box_provision", "dev_project_provision", "dev_gitea_upgrade",
-    "dev_gitea_rollback", "dev_gitea_discard_previous",
+    "dev_gitea_rollback", "dev_gitea_discard_previous", "dev_gitea_remove_keys",
     "dev_image_build", "dev_image_discard",
     "review_pr",
     "start", "stop", "update", "agents_update",

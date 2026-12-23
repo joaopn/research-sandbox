@@ -4072,6 +4072,23 @@ async def broker_dev_gitea_discard_previous_handler(request: web.Request) -> web
                            BROKER_OP_TIMEOUT_S, op_seed="dev-gitea")
 
 
+async def broker_dev_gitea_remove_keys_handler(request: web.Request) -> web.Response:
+    """POST /broker/dev/gitea-remove-keys {proof} — remove the keys left of a
+    Gitea that is gone with its data (gated, origin-checked, STEP-UP). Mints an op,
+    like the discard above."""
+    if not origin_ok(request):
+        return web.Response(status=403, text="origin rejected")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    args = {"proof": body.get("proof")}
+    return await _start_op(request, "dev_gitea_remove_keys", args,
+                           BROKER_OP_TIMEOUT_S, op_seed="dev-gitea")
+
+
 async def broker_dev_box_handler(request: web.Request) -> web.Response:
     """POST /broker/project/{name}/dev-box {url, pat?, name?, agent?, editor?} —
     provision a dev box from a GitHub URL (mirror+fork+attach+create as ONE
@@ -7382,6 +7399,8 @@ def main() -> None:
                         broker_dev_gitea_rollback_handler)
     app.router.add_post("/broker/dev/gitea-discard-previous",
                         broker_dev_gitea_discard_previous_handler)
+    app.router.add_post("/broker/dev/gitea-remove-keys",
+                        broker_dev_gitea_remove_keys_handler)
     app.router.add_post("/broker/dev/passwd", broker_dev_passwd_handler)
     app.router.add_get("/broker/services/backup",
                        broker_services_backup_status_handler)

@@ -41,8 +41,8 @@ This is the folder to back up. `RS_DATA` must be an absolute path and has no def
 | Folder | What is in it |
 |---|---|
 | `projects/<proj>/` | The project: `workspace/`, `container.json`, `folders.json` and `exported-ports.json`. The browser UI's container reads this folder, and the broker's `run/` in the cache, and nothing else here |
-| `project-keys/` | Secrets of the projects: each one's SSH password (`<proj>/ssh-password`), the settings and API keys of its boxes (`<proj>/box-env/`), and the table of which project may call which MCP server (`mcp-grants.json`) |
-| `services/gitea/`, `services/aldine/`, `services/search/`, `services/mcp/` | RS's own records and keys of each shared service: Gitea's tokens and the reviews, the accounts of the runner, the MCP servers and their settings |
+| `project-keys/` | Secrets of the projects: in `<proj>/`, its SSH password (`ssh-password`), the settings and API keys of its boxes (`box-env/`), the Gitea keys of its agent and boxes (`gitea/`), and which MCP servers they may call (`mcp.json`) |
+| `services/gitea/`, `services/aldine/`, `services/search/`, `services/mcp/` | RS's own records and keys of each shared service: the keys of Gitea's own accounts and the reviews, the accounts of the runner, the MCP servers and their settings |
 | `node/` | This machine's settings: Host → Defaults, your writing styles, your own box types and workflows, the versions you moved with Refresh (`versions.local.env`), the master password's hash and the audit log |
 | `backups/` | The backup of the services, and the copies a restore or an upgrade took first |
 | `datasets/` | The folders you can share with projects from the browser (**Share folders**). `RS_DATASETS` names another place |
@@ -50,6 +50,6 @@ This is the folder to back up. `RS_DATA` must be an absolute path and has no def
 
 The cache folder holds `downloads/` (the agents, the editor, the reader, Node.js, OpenKnowledge), `registry/` (the box images), `gateway/` (what the MCP gateway reads), `run/` (the broker's socket and the progress of operations), `logs/` (`broker.log` and the full log of each operation) and `locks/`. A copy of the data folder can leave it out. Do not empty it while RS is running: the broker's socket and the locks of running operations are in it.
 
-What the containers themselves write is not here but in Docker volumes: Gitea's repositories, Aldine's papers, the runner's conversations, the MCP servers' data and each project's inner Docker. The [backup of the services](browser-ui.md#backup) covers the services' part.
+What the containers themselves write is not here but in Docker volumes: Gitea's repositories, Aldine's papers, the runner's conversations, the MCP servers' data and each project's inner Docker. The [backup of the services](browser-ui.md#backup) covers the services' part; the projects and `project-keys/` are not in it.
 
 **Choose the places before you create the first project.** Changing a setting later moves nothing: RS then looks in the new place, while the services made before keep using the old one. A project made before is not started from the old place: once you have moved its two folders, `projects/<proj>/` and `project-keys/<proj>/`, it needs an **Update**, and until then its Start says so. That Update leaves empty folders at the old place, owned by root, which Docker makes while RS copies the sign-ins out of the old container; remove them by hand.

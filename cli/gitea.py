@@ -56,8 +56,8 @@ GITEA_DATA_VOLUME = "rs-gitea-data"
 DEFAULT_GITEA_VERSION = "28.2.0"
 DEFAULT_GITEA_HOST_PORT = "3000"
 
-# Host files, all in paths.gitea_dir:
-# paths.gitea_tokens_dir: per-CONSUMER agent tokens, a 0700 folder.
+# Host files, all in paths.gitea_dir (a consumer's token is its project's, in
+# paths.project_gitea_dir):
 # paths.gitea_mirrors_dir, the mirror stamps: one empty file per added mirror — the
 # host-side "repo is added" floor (from_kwargs / attach / the box dev gate).
 # paths.gitea_active_forks_file: the global per-repo ACTIVE fork map {repo: agent
@@ -290,10 +290,10 @@ def agent_username(consumer: str) -> str:
     return f"{name[:GITEA_USERNAME_MAX - 3]}-{tail}"
 
 
-def consumer_token_path(user: str) -> Path:
-    """Host token file for a consumer's gitea user (the file name IS the
-    username, already prefix+capped by agent_username)."""
-    return paths.gitea_tokens_dir() / f"{user}.token"
+def consumer_token_path(project: str, user: str) -> Path:
+    """Host token file for a consumer's gitea user, among its project's keys
+    (the file name IS the username, already prefix+capped by agent_username)."""
+    return paths.project_gitea_key_file(project, user)
 
 
 def mirror_stamp_path(repo: str) -> Path:
@@ -1739,16 +1739,17 @@ class GiteaClient:
             raise GiteaError(
                 f"gitea GET {path} failed: {type(e).__name__}") from None
 
-    def create_user(self, username: str, password: str, admin: bool = False) -> None:
-        """Idempotent create via the admin API."""
+    def create_user(self, username: str, password: str, admin: bool = False) -> bool:
+        """Idempotent create via the admin API; whether it made the account."""
         if self.user_exists(username):
-            return
+            return False
         self._api("POST", "/admin/users", {
             "username": username,
             "password": password,
             "email": consumer_email(username),
             "must_change_password": False,
         })
+        return True
 
     def fork_repo(self, src_owner: str, repo: str, as_user: str) -> None:
         """Fork admin/<repo> into <as_user>/<repo> (Sudo = act as that user).
@@ -2181,18 +2182,23 @@ def _mint_token(username: str, scopes: str) -> str:
     return tok
 
 
-def mint_or_rotate_token(user: str) -> str:
+def _write_consumer_token(project: str, user: str, token: str) -> None:
+    paths.project_keys_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+    _write_secret(consumer_token_path(project, user), token)
+
+
+def mint_or_rotate_token(project: str, user: str) -> str:
     """Return a CONSUMER's gitea token, minting it (0600) if absent. The token
     is USER-scoped: a project consumer reuses one token across all its attached
     repos. Mint-if-absent (never rotate at wire/attach); the secret is written
     to a file, NOT returned into any result/report."""
-    path = consumer_token_path(user)
+    path = consumer_token_path(project, user)
     if path.is_file():
         val = path.read_text().strip()
         if val:
             return val
     tok = _mint_token(user, "write:repository,write:issue")
-    _write_secret(path, tok)
+    _write_consumer_token(project, user, tok)
     return tok
 
 
@@ -2252,7 +2258,7 @@ def mirror_has_branch(host_port: str, repo: str, branch: str) -> bool:
     return client.branch_exists(ADMIN_USER, repo, branch)
 
 
-def provision_consumer(host_port: str, repo: str, user: str,
+def provision_consumer(host_port: str, repo: str, project: str, user: str,
                        default_branch: str = "") -> None:
     """Create-or-reuse one consumer's identity for one repo: gitea user + a
     user-scoped token file + mirror read-grant + fork into the consumer
@@ -2268,11 +2274,14 @@ def provision_consumer(host_port: str, repo: str, user: str,
     no-change (gitea 200s a branch the fork lacks) is detected by read-back."""
     import secrets as _secrets
     client = GiteaClient(api_base(host_port), read_admin_token())
-    client.create_user(user, _secrets.token_urlsafe(24))
-    # Writes tokens/<user>.token. Directly after the user: a user without its
+    if client.create_user(user, _secrets.token_urlsafe(24)):
+        # A key the project has for it is an earlier account's (a restore of an
+        # older backup took that one away): dead, so it must not be reused.
+        delete_consumer_token(project, user)
+    # Writes the project's key. Directly after the user: a user without its
     # token file is refused as a retired identity, so a later step that fails
     # could otherwise never be tried again under the same name.
-    mint_or_rotate_token(user)
+    mint_or_rotate_token(project, user)
     client.grant_read(ADMIN_USER, repo, user)     # consumer reads the private mirror
     client.fork_repo(ADMIN_USER, repo, user)      # fork into the consumer namespace
     client.grant_read(user, repo, OPERATOR_USER)  # operator reads the fork (fetch)
@@ -2302,7 +2311,7 @@ def provision_consumer(host_port: str, repo: str, user: str,
                       file=sys.stderr)
 
 
-def provision_local(host_port: str, repo: str, user: str) -> None:
+def provision_local(host_port: str, repo: str, project: str, user: str) -> None:
     """provision_consumer's sibling for a local project (LOCAL_CLASS): gitea
     user + its token file + its own repository <user>/<repo> with one first
     commit + the repository's settings, the human's admin grant and the watch.
@@ -2311,9 +2320,10 @@ def provision_local(host_port: str, repo: str, user: str) -> None:
     stage is exists-checked/idempotent, so a second run completes a first that
     stopped."""
     client = GiteaClient(api_base(host_port), read_admin_token())
-    client.create_user(user, _random_password())
+    if client.create_user(user, _random_password()):
+        delete_consumer_token(project, user)    # dead, as in provision_consumer
     # Directly after the user, for provision_consumer's reason.
-    mint_or_rotate_token(user)
+    mint_or_rotate_token(project, user)
     client.create_local_repo(user, repo)
     client.set_repo_features(user, repo, LOCAL_FEATURES)
     client.grant_collaborator(user, repo, ADMIN_USER, "admin")
@@ -2339,16 +2349,52 @@ def archive_fork(host_port: str, user: str, repo: str) -> None:
         pass
 
 
-def delete_consumer_token(user: str) -> None:
+def _unlink_token(path: Path) -> None:
+    """Remove one consumer's token, and the folder it is in once that is empty."""
+    path.unlink(missing_ok=True)
     try:
-        consumer_token_path(user).unlink()
-    except FileNotFoundError:
+        path.parent.rmdir()
+    except OSError:                     # other consumers' tokens, or no folder
         pass
 
 
-def retired_identity(host_port: str, user: str) -> bool:
-    """Is <user> a SURVIVING RETIREMENT — a gitea consumer whose host token file
-    is gone? That pair is the exact precondition of the token-mint failure:
+def delete_consumer_token(project: str, user: str) -> None:
+    _unlink_token(consumer_token_path(project, user))
+
+
+def delete_project_tokens(project: str) -> None:
+    """Remove each key a destroyed project had, also one whose ledger row is gone
+    (a restore of an older backup brings an older ledger)."""
+    for path in sorted(paths.project_gitea_dir(project).glob("*.token")):
+        _unlink_token(path)
+
+
+def unclaimed_token_files(user: str) -> list[Path]:
+    """The token files of an account no ledger row names, so that nothing says
+    which project it was made for: found by their name."""
+    return [p for p in paths.project_gitea_key_files() if p.name == f"{user}.token"]
+
+
+def remove_leftover_keys() -> int:
+    """Remove every key a deleted Gitea made, by name, and return how many: the
+    projects', the readers', the operator's. The admin's goes last: it is what
+    bootstrap_present reads, so a removal that stopped part way can be run again."""
+    removed = 0
+    for path in paths.project_gitea_key_files():
+        _unlink_token(path)
+        removed += 1
+    for path in (paths.gitea_issue_reader_token_file(), paths.gitea_image_reader_token_file(),
+                 paths.gitea_operator_token_file(), paths.gitea_admin_token_file()):
+        if path.is_file():
+            path.unlink()
+            removed += 1
+    return removed
+
+
+def retired_identity(host_port: str, project: str, user: str) -> bool:
+    """Is <user> a SURVIVING RETIREMENT — a gitea consumer whose token file
+    <project> does not have? That pair is the exact precondition of the
+    token-mint failure:
     retirement unlinks the file but never deletes the gitea user, whose
     fixed-name 'rs-dev' token then blocks the re-mint (see _mint_token). Callers
     (create / box_add / dev_attach) use this to REFUSE BEFORE any side effect,
@@ -2360,7 +2406,7 @@ def retired_identity(host_port: str, user: str) -> bool:
     replaces. Read-only — no writes on any path."""
     client = GiteaClient(api_base(host_port), read_admin_token())
     return (client.user_exists_strict(user)
-            and not consumer_token_path(user).is_file())
+            and not consumer_token_path(project, user).is_file())
 
 
 def stored_login(host_port: str, user: str) -> str | None:
@@ -2455,7 +2501,8 @@ def purge_consumer(host_port: str, user: str) -> list[str]:
         return []                                  # already gone — no-op success
     repos = [r["repo"] for r in user_repos(host_port, user) if r["repo"]]
     client.delete_user(user)
-    delete_consumer_token(user)
+    for path in unclaimed_token_files(user):
+        _unlink_token(path)
     return repos
 
 
@@ -2509,7 +2556,7 @@ def remove_repo(host_port: str, repo: str) -> list[str]:
     attachment-ledger row names it anywhere (G1, a file read) and it owns
     nothing else once its fork is gone (G2, live state). An owner some project
     still records — the B53 truncation collision, two consumers on one gitea
-    username sharing ONE token file — keeps BOTH its token and its user; an
+    username — keeps BOTH its token and its user; an
     owner that owns anything else keeps its user (its token goes: this fork's
     retirement already ended the token's use). WARN-and-continue on every
     cascade arm: a fork that survives, an enumeration failure, or a refused
@@ -2544,9 +2591,9 @@ def remove_repo(host_port: str, repo: str) -> list[str]:
             print(f"warning: could not delete fork {owner}/{repo} ({e}); "
                   f"delete it manually in the gitea UI", file=sys.stderr)
         # 2. G1 — the ledger, BEFORE the token unlink: an owner any project
-        #    still records shares its token file with that project (one file
-        #    per gitea user), so unlinking it here would break that project at
-        #    its next recreate. Reads `user`, never project/repo: this repo's
+        #    still records has its token file there, so unlinking it here would
+        #    break that project at its next recreate. Reads `user`, never
+        #    project/repo: this repo's
         #    rows were already refused by the verb's attached_projects gate, so
         #    a hit is a row for ANOTHER repo — the collision case.
         named = sorted({e["project"] for e in load_attachments()
@@ -2557,7 +2604,8 @@ def remove_repo(host_port: str, repo: str) -> list[str]:
                   file=sys.stderr)
             continue
         # 3. Nothing records the owner: its token file has no user left.
-        delete_consumer_token(owner)
+        for path in unclaimed_token_files(owner):
+            _unlink_token(path)
         # 4. A fork that survived the delete would 422 the user delete
         #    (ErrUserOwnRepos); the warning above already names the remedy.
         if not deleted:
@@ -3514,20 +3562,15 @@ def history_claim(host_port: str, project: str, box: str,
     return {"user": user, "repo": repo, "leftover": True}
 
 
-def history_token_path(user: str) -> Path:
-    return consumer_token_path(user)
-
-
-def mint_history_token(user: str) -> None:
+def mint_history_token(project: str, user: str) -> None:
     """A FRESH write:repository token for a just-created user. Any surviving
     file is a dead token (its user was deleted) — remove it, then mint; the
     fixed `rs-dev` token name cannot collide on a fresh user."""
-    delete_consumer_token(user)
-    _write_secret(consumer_token_path(user),
-                  _mint_token(user, HISTORY_TOKEN_SCOPES))
+    delete_consumer_token(project, user)
+    _write_consumer_token(project, user, _mint_token(user, HISTORY_TOKEN_SCOPES))
 
 
-def provision_history(host_port: str, user: str, repo: str, *,
+def provision_history(host_port: str, project: str, user: str, repo: str, *,
                       leftover: bool) -> None:
     """Create (or reuse) the organisation, the notes repo (un-archiving a
     removed box's), its units and branch protection, then the box's user as a
@@ -3549,10 +3592,10 @@ def provision_history(host_port: str, user: str, repo: str, *,
     client.create_user_strict(user, _random_password())
     client.forbid_repo_creation(user)
     client.grant_collaborator(HISTORY_ORG, repo, user, "write")
-    mint_history_token(user)
+    mint_history_token(project, user)
 
 
-def retire_history(host_port: str, user: str, repo: str, *,
+def retire_history(host_port: str, project: str, user: str, repo: str, *,
                    replaced_by: str = "the next box of this name") -> list[str]:
     """Archive the notes repo (read-only, history kept), delete the box's (or
     project's) user (with any fork it made) and its token. Each step is
@@ -3563,7 +3606,7 @@ def retire_history(host_port: str, user: str, repo: str, *,
     try:
         client = GiteaClient(api_base(host_port), read_admin_token())
     except GiteaError:
-        delete_consumer_token(user)
+        delete_consumer_token(project, user)
         return [f"the notes repo {HISTORY_ORG}/{repo} could not be archived "
                 f"(Gitea is not set up); its token was deleted"]
     try:
@@ -3578,7 +3621,7 @@ def retire_history(host_port: str, user: str, repo: str, *,
     except GiteaError:
         warnings.append(f"the Gitea account {user!r} could not be deleted; "
                         f"{replaced_by} replaces it")
-    delete_consumer_token(user)
+    delete_consumer_token(project, user)
     return warnings
 
 
