@@ -4303,7 +4303,7 @@ def _folder_binds(record: dict, folders: Sequence[str]) -> "tuple[list[str], lis
         names, binds = _prepare_mounts([*record["mounts"], *sources])
     except (SystemExit, OSError, RuntimeError, ValueError):
         raise ValidationError("a folder could not be prepared; the project was not "
-                              "updated and keeps its current folders")
+                              "started or updated and keeps its current folders")
     return binds, [n for n in (Path(f).name for f in record["mounted_folders"])
                    if n not in names]
 
@@ -6988,8 +6988,10 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     the machine's Sysbox is too old for, are refused before anything of them is
     touched, and the refusals are raised once, after every other project
     started. What was saved for a project while it was stopped is applied as it
-    starts; what cannot be is reported and waits for the next start.
-    Fail-explicit: a start that dies aborts (no swallow)."""
+    starts; what cannot be is reported and waits for the next start. A named
+    project whose container is gone gets a new one from its records
+    (_start_lost_container); a start of all makes none. Fail-explicit: a start
+    that dies aborts (no swallow)."""
     if cfg is None:
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
@@ -7030,7 +7032,11 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
                                          reason=UPDATE_UNFINISHED))
             continue
         if not container_exists(c["name"]):
-            results.append(ActionResult(c["name"], c.get("project"), "start", "skip:absent"))
+            if req.all or not project_remnants(c["project"], cfg):
+                results.append(ActionResult(c["name"], c.get("project"), "start", "skip:absent"))
+                continue
+            found += _start_lost_container(c["project"], cfg, progress)
+            results.append(ActionResult(c["name"], c["project"], "start", "ok"))
             continue
         if container_running(c["name"]):
             # A reserved entry left in the port list is dropped and said once,
@@ -7114,8 +7120,8 @@ def list_projects(cfg: "Config" | None = None) -> list[ProjectSummary]:  # type:
     """Every supervisor container with its state + SSH endpoint (if running),
     then one ORPHANED_STATE row per project that has no container but still
     has something destroy would remove (a workspace, a network, a DIND
-    volume) — so the webui's Destroy reaches it. Listed orphans are exactly
-    the names project_remnants() reports without a container. A project whose
+    volume) — so the webui's Start and Destroy reach it. Listed orphans are
+    exactly the names project_remnants() reports without a container. A project whose
     Update was cut off is listed as stopped (unless its half-made container
     runs), whatever container it has: the webui then offers its Update, which
     finishes it."""
@@ -7208,7 +7214,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     container = container_name_for(project)
     here = container_exists(container)
     if not here and not container_exists(previous_container_name_for(project)):
-        die(f"project {project!r} does not exist")
+        die_no_container(project, cfg)
     if _is_old_research(project):
         raise ValidationError(PROJECT_OLD_RESEARCH)
     # Docker would make a missing folder, empty.
@@ -7791,6 +7797,24 @@ UPDATE_NOT_STARTED_OLD_SHAPE = (
     "the Update could not start the project ({check}), so the project is back "
     "as it was, stopped. It was made by an older version of RS and cannot start "
     "as it is: Update it again.")
+# The same for a Start that makes a project's lost container anew: there is no
+# previous container to put back.
+LOST_NOT_STARTED = (
+    "the project's new container did not start ({check}), so it was removed again. "
+    "The project's workspace is as it was; start the project again once the cause "
+    "is fixed.")
+# Such a start's result, once the new container passed its start checks.
+LOST_STARTED = (
+    "The project's container was gone, so it was made anew. Its agents are signed "
+    "out, and whatever was installed or set up outside /workspace is gone. The "
+    "workspace is as it was.")
+# An Update of such a project.
+LOST_NOT_UPDATED = (
+    "the container of project {project!r} is gone, so there is nothing to update. "
+    "Start the project on Host → Projects: it gets a new container.")
+LOST_PORT_TAKEN = (
+    "SSH port {port} of project {project!r} is in use by {who}, so the project was "
+    "not started. Start it again once the port is free.")
 WEBUI_IMAGE = "rs-webui:latest"
 WEBUI_CONTAINER = "rs-webui"
 # The listen contract (B156): an image carrying this label binds every listener
@@ -9443,6 +9467,20 @@ def project_remnants(project: str, cfg: "Config") -> list[str]:
     return out
 
 
+def die_no_container(project: str, cfg: "Config") -> None:
+    """End an Update of a project that has no container: it is gone, while
+    something of the project is left (a Start makes a new one), or there is no
+    such project."""
+    left = project_remnants(project, cfg)
+    if left and "container" not in left:        # else a cut-off Update kept one
+        try:
+            read_container_record(project)      # without it a Start is refused too
+        except ValidationError as e:
+            die(str(e))
+        die(LOST_NOT_UPDATED.format(project=project))
+    die(f"project {project!r} does not exist")
+
+
 # How long a docker-in-docker container's own Docker daemon may take to answer
 # after the container starts. Measured at 2 s on an idle machine; a loaded host
 # or a slow disk takes several times that. At half this a busy host could fail
@@ -10538,12 +10576,13 @@ def _restore_project_network(project: str, container: str, egress: str, progress
     """Before a stopped project starts, and before an Update: make its network
     again when it was removed meanwhile (docker removes one whose only members
     are stopped), and put its recorded egress (`egress`) on the router. The
-    container is started as it is, so it is moved onto a new network here. An
-    Allowlist that cannot be read or looked up now is a warning: the router
-    drops whatever it has no rule for."""
+    container is started as it is, so it is moved onto a new network here (one
+    that is gone is made on it later). An Allowlist that cannot be read or
+    looked up now is a warning: the router drops whatever it has no rule for."""
     network = project_network_for(project)
     current = _network_id(network)
-    held = _attached_network_id(container, network)
+    here = container_exists(container)
+    held = _attached_network_id(container, network) if here else ""
     # A network of the same name with another id was made by someone else.
     remade = not current or (bool(held) and held != current)
     if remade:
@@ -10560,7 +10599,7 @@ def _restore_project_network(project: str, container: str, egress: str, progress
     if remade:
         wire_webui_to_projects(progress)
         _rejoin_gitea_to_project_network(project, network)
-    if remade or held is None:
+    if here and (remade or held is None):
         # By name: it is how the container knows the removed network.
         run(["docker", "network", "disconnect", "-f", network, container],
             capture_output=True)
@@ -10629,7 +10668,8 @@ def _heal_project_network(project: str, container: str, substrate: str, progress
                 _mcp_gateway_attach(project, None, dind=substrate != Substrate.DOCKER.value)
             except ValidationError as e:
                 _report_warnings([str(e)], progress)
-        run_check(["docker", "network", "connect", network, container])
+        if container_exists(container):
+            run_check(["docker", "network", "connect", network, container])
     print(PROJECT_NETWORK_HOSTLESS_NOTE)
     progress.step("note", PROJECT_NETWORK_HOSTLESS_NOTE)
 
@@ -16930,11 +16970,15 @@ def _swap_container(project: str, workspace_path: Path, create_args: "list[str]"
     one (`create_args`), run the optional post-create hook, start it, then the
     start checks. Passed: the old container is removed. Not passed: the new one
     is removed, the old one is put back under its name and left stopped, and
-    the Update ends with `not_started` naming the check."""
+    the Update ends with `not_started` naming the check. A project whose
+    container is gone (_start_lost_container) has none to set aside or put
+    back."""
     container = container_name_for(project)
     previous = previous_container_name_for(project)
-    print(f"setting the old container aside as {previous}...")
-    run_check(["docker", "rename", container, previous])
+    lost = not container_exists(container)
+    if not lost:
+        print(f"setting the old container aside as {previous}...")
+        run_check(["docker", "rename", container, previous])
     check = "its new container could not be made"
     try:
         print(f"creating new container from {create_args[-1]}...")
@@ -16954,11 +16998,15 @@ def _swap_container(project: str, workspace_path: Path, create_args: "list[str]"
             check += f": {getattr(e, 'die_message', '') or e}"
         print(f"error: the new container of {project!r} did not pass its start "
               f"checks: {check}: {e!r}", file=sys.stderr)
-        _put_back_previous(project, workspace_path)
+        if lost:
+            run(["docker", "rm", "-f", container], capture_output=True)
+        else:
+            _put_back_previous(project, workspace_path)
         stop_ssh_relay(project)
         die(not_started.format(check=check) + (KEEP_OR_UNTICK if not_kept else ""))
     # The new version passed: the previous one goes.
-    run_check(["docker", "rm", previous])
+    if not lost:
+        run_check(["docker", "rm", previous])
 
 
 def _recreate_supervisor(
@@ -16997,13 +17045,17 @@ def _recreate_supervisor(
     or a failed check leaves the record as it was.
 
     Returns the old instructions files it met (RS's instructions were not
-    written there); the calling verb raises them once, after its last step."""
+    written there); the calling verb raises them once, after its last step.
+
+    Also the build of a Start whose project has no container any more
+    (_start_lost_container): nothing is stopped, copied out or put back."""
     found: list[OldInstructions] = []
     container = container_name_for(project)
     workspace_path = workspace_path_for(project, cfg)
     # An Update that was cut off: back to its previous container first.
     if container_exists(previous_container_name_for(project)):
         _put_back_previous(project, workspace_path)
+    lost = not container_exists(container)
     was_running = container_running(container)
 
     # A file-only update copies RS's helpers into the folder the image keeps
@@ -17025,6 +17077,8 @@ def _recreate_supervisor(
     # The image the new container is made from, not the old container's.
     if not _image_inner_fence(substrate_image):
         raise ValidationError(INNER_FENCE_OLD_IMAGE)
+    if lost and not _image_rs_commands(substrate_image):
+        raise ValidationError(RS_COMMANDS_OLD_IMAGE)
     # The task cap from the host settings, read before anything is touched: a
     # damaged settings file refuses here, never after the project was stopped.
     pids_limit = project_pids_limit()
@@ -17051,8 +17105,9 @@ def _recreate_supervisor(
     if was_running:
         print(f"stopping {container}...")
         run_check(["docker", "stop", container])
-    _stash_creds_for_rebuild(container, workspace_path)
-    _stash_git_auth_for_rebuild(container, workspace_path)
+    if not lost:
+        _stash_creds_for_rebuild(container, workspace_path)
+        _stash_git_auth_for_rebuild(container, workspace_path)
 
     # No explicit flags (a bare update) → the recorded ones, which a live
     # editor or reader switch changed too.
@@ -17094,7 +17149,8 @@ def _recreate_supervisor(
     assert docker_args[0] == "run" and docker_args[1] == "-d"
     create_args = ["create"] + docker_args[2:]
 
-    not_started = (UPDATE_NOT_STARTED if _dind_shape_current(container, project)
+    not_started = (LOST_NOT_STARTED if lost
+                   else UPDATE_NOT_STARTED if _dind_shape_current(container, project)
                    else UPDATE_NOT_STARTED_OLD_SHAPE)
     not_kept: "list[str]" = []
     _swap_container(project, workspace_path, create_args,
@@ -17105,7 +17161,7 @@ def _recreate_supervisor(
                      *_record_steps(project, workspace_path, folders,
                                     {"services": flags, "mounted_folders": mounted}, record)],
                     not_started=not_started, post_create_hook=post_create_hook)
-    _report_warnings(not_kept, progress)
+    _report_warnings([LOST_STARTED] if lost else not_kept, progress)
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
     _remove_mount_points(workspace_path, gone_mounts, container)
@@ -17127,7 +17183,7 @@ def _recreate_supervisor(
     # RS's instructions into the agent's home. The saved home carried the
     # previous file across the recreate. Before the installer below.
     found += _write_project_instructions(project, container, workspace_path,
-                                         progress=progress, has_file=True)
+                                         progress=progress, has_file=not lost)
     # A record from before the two blocks gets them, for the installer.
     _settle_agent_limits(project, container, workspace_path, progress)
     # The working-mode suite (I33): the shared copy's was just emptied, and
@@ -17459,6 +17515,13 @@ def _start_docker_substrate(project: str, cfg: "Config", record: dict,  # type: 
     _apply_account_links(container, ws, list(_read_marker_agents(ws)), progress=progress)
 
 
+def _require_agent_downloads(agents: "Sequence[str]") -> None:
+    for a in agents:
+        if not dist_present(a):
+            raise ValidationError(f"agent {a!r}: no cached dist — pull it under Host → "
+                                  "Software first")
+
+
 def _download_mounts(agents: "Sequence[str]", service_flags: dict[str, bool],
                      web: "dict | None", app_pins: "dict[str, str]") -> list[str]:
     """The read-only mounts of RS's downloads a plain Docker project's container
@@ -17603,14 +17666,15 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     copied out of the stopped old container and the image's entrypoint restores
     them, so the agents stay signed in. Its limits, SSH port and password and
     folders are the project's records', and the mounts of RS's downloads are
-    derived from them (_download_mounts). `folders` and `keep` as in
-    _recreate_supervisor. An old instructions file met is appended to `found`
-    (the verb raises)."""
+    derived from them (_download_mounts). `folders` and `keep`, and a project
+    whose container is gone, as in _recreate_supervisor. An old instructions
+    file met is appended to `found` (the verb raises)."""
     container = container_name_for(project)
     workspace_path = workspace_path_for(project, cfg)
     # An Update that was cut off: back to its previous container first.
     if container_exists(previous_container_name_for(project)):
         _put_back_previous(project, workspace_path)
+    lost = not container_exists(container)
     was_running = container_running(container)
     md = read_container_record(project)
     ssh_pass = read_ssh_password(project)
@@ -17627,10 +17691,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     mounted = list(folders if folders is not None else _read_folders_record(workspace_path))
     folder_mounts, gone_mounts = _folder_binds(md, mounted)
     agents = [a for a in _read_marker_agents(workspace_path) if a in KNOWN_AGENTS]
-    for a in agents:
-        if not dist_present(a):
-            raise ValidationError(f"agent {a!r}: no cached dist — pull it under Host → "
-                                  "Software first")
+    _require_agent_downloads(agents)
 
     # The network the new container joins, and the old one keeps for a start
     # after a re-creation that fails (as in _recreate_supervisor).
@@ -17647,8 +17708,9 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     if was_running:
         print(f"stopping {container}...")
         run_check(["docker", "stop", container])
-    _stash_creds_for_rebuild(container, workspace_path)
-    _stash_git_auth_for_rebuild(container, workspace_path)
+    if not lost:
+        _stash_creds_for_rebuild(container, workspace_path)
+        _stash_git_auth_for_rebuild(container, workspace_path)
 
     # Claude's model in its settings file on a labelled image (I33 slice 3).
     boot_settings = _label_is_set("image", MINIMAL_IMAGE)
@@ -17682,7 +17744,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
             die(f"the home of {container} was not restored in time")
 
     # Start refuses a previous container from before RS's helper-command layout.
-    not_started = (UPDATE_NOT_STARTED_OLD_SHAPE
+    not_started = (LOST_NOT_STARTED if lost else UPDATE_NOT_STARTED_OLD_SHAPE
                    if _rs_commands_state(container)[0] == "old-container"
                    else UPDATE_NOT_STARTED)
     # build_supervisor_docker_args emits ["run", "-d", ...]; convert to create.
@@ -17701,7 +17763,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
                                     {"services": service_flags, "web": web,
                                      "mounted_folders": mounted})],
                     not_started=not_started)
-    _report_warnings(not_kept, progress)
+    _report_warnings([LOST_STARTED] if lost else not_kept, progress)
     _reclaim_mount_root(container, workspace_path, progress)
     # The old container (the only one that mounted them) is gone, so a removed
     # folder's mount point is an ordinary empty folder now.
@@ -17728,7 +17790,7 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     # RS's instructions, before the setup re-run, so a failing setup still
     # leaves the file (the restored home carries the previous one).
     found += _write_project_instructions(project, container, workspace_path,
-                                         progress=progress, has_file=True)
+                                         progress=progress, has_file=not lost)
     # RS's own installs never come along from the old container, so a web-app
     # project's setup (its install) is gone — and with history, its Gitea
     # wiring too: re-run both, history first, after node is back. The tab waits
@@ -17748,6 +17810,60 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
     found += _apply_status_bar(project, container, workspace_path, agents, progress=progress)
     # The block on Claude's links to the Anthropic account, where owed.
     _apply_account_links(container, workspace_path, agents, progress=progress)
+
+
+def _start_lost_container(project: str, cfg: "Config",  # type: ignore[name-defined]
+                          progress) -> "list[OldInstructions]":
+    """Start a project whose container is gone (removed by hand, lost with
+    Docker's storage, or left on another machine): the build of an Update, from
+    the project's records alone. Returns the errors start() raises at its end."""
+    if not _has_workspace_dir(project_root_for(project, cfg)):
+        raise ValidationError(PROJECT_FOLDER_MISSING.format(
+            folder=workspace_path_for(project, cfg)))
+    record = read_container_record(project)
+    dind = record["substrate"] != Substrate.DOCKER.value
+    workspace_path = workspace_path_for(project, cfg)
+    _require_recorded_style(project, cfg)
+    if dind:                # _recreate_docker_substrate checks its own
+        _require_agent_downloads(_read_dind_agent_sets(workspace_path)[0])
+    refusal = sysbox_refusal(record["dind_mode"])
+    if refusal:
+        raise ValidationError(refusal)
+    port = record["ssh_port"]
+    owner = next((f"project {name!r}" for name, p in
+                  _recorded_ssh_ports(cfg, exclude=project).items() if p == port), "")
+    # The project's own relay can have outlived its container.
+    if not owner and get_ssh_port(container_name_for(project)) != str(port) \
+            and not _port_is_free(port):
+        owner = "another program on this machine"
+    if owner:
+        raise ValidationError(LOST_PORT_TAKEN.format(port=port, project=project, who=owner))
+    app_pins = read_app_pins()
+
+    def owe(d: dict) -> None:
+        """The agents' home is new: what the record says of them is owed again,
+        as at create (pi's model is merged where its settings are installed)."""
+        _add_pending(d, {DEFAULT_AGENT: None})
+        for key, agents in (("status_bar", STATUS_BAR_AGENTS), ("activity", ACTIVITY_AGENTS),
+                            (ACCOUNT_LINKS_KEY, ACCOUNT_LINKS_AGENTS)):
+            if isinstance(d.get(key), dict):    # without it, all are owed already
+                d[key]["pending"] = sorted(agents)
+    _marker_rmw(workspace_path, owe, "set the project's agents up again")
+    _drop_reserved_port_entries(project, cfg, progress)
+    print(f"=== Starting project: {project} (its container is gone: making a new one) ===")
+    progress.step("recreate", "making the project's new container")
+    if dind:
+        dind_found = _recreate_supervisor(project, cfg, progress=progress, app_pins=app_pins,
+                                          keep=False)
+        if _workflow_is_dev(_read_marker_dict(workspace_path)):
+            _stage_dev_git_settings(container_name_for(project))
+        return dind_found
+    found: "list[OldInstructions]" = []
+    _recreate_docker_substrate(project, cfg, service_flags=record["services"], found=found,
+                               app_pins=app_pins,
+                               web=_current_project_web(record["web"], app_pins),
+                               progress=progress, keep=False)
+    return found
 
 
 def _record_service_switch(project: str, sid: str, on: bool) -> None:
@@ -19889,6 +20005,21 @@ def _refuse_retired_identity(user: str) -> None:
         "different name")
 
 
+def _stage_dev_git_settings(container: str) -> None:
+    """A dev project's git settings in its agent's home: at create, and at a
+    Start that makes the project's lost container anew (an Update brings the
+    home's own ~/.gitconfig along)."""
+    # The clone carries TWO remotes (origin=fork, upstream=mirror) holding
+    # the same branch names, which makes `git checkout <branch>` ambiguous
+    # for every branch but the cloned one ("matched multiple (2) remote
+    # tracking branches"). defaultRemote restores the DWIM against the
+    # fork. --global is correct, not sloppy: one repo per container is a
+    # structural invariant, so there is nothing else here to affect.
+    _light_exec(container, "git config --global credential.helper store && "
+                           "git config --global checkout.defaultRemote origin",
+                step="git settings", github_pat="")
+
+
 def _run_dev_clone(container: str, repo: str, user: str, branch: str,
                    progress, *, local: bool = False) -> str:
     """Clone the agent fork into the supervisor workspace (the dev workflow's
@@ -19911,15 +20042,8 @@ def _run_dev_clone(container: str, repo: str, user: str, branch: str,
     token = _stage_dev_git_credentials(container, user, strict=True)
     workdir = f"/workspace/{repo}"
     q = shlex.quote
+    _stage_dev_git_settings(container)
     script = (
-        "git config --global credential.helper store && "
-        # The clone carries TWO remotes (origin=fork, upstream=mirror) holding
-        # the same branch names, which makes `git checkout <branch>` ambiguous
-        # for every branch but the cloned one ("matched multiple (2) remote
-        # tracking branches"). defaultRemote restores the DWIM against the
-        # fork. --global is correct, not sloppy: one repo per container is a
-        # structural invariant, so there is nothing else here to affect.
-        "git config --global checkout.defaultRemote origin && "
         f"if [ ! -d {q(workdir)}/.git ]; then rm -rf {q(workdir)} && "
         f"git clone --branch {q(branch)} "
         f"{q(base + '/' + user + '/' + repo + '.git')} {q(workdir)}; fi && "
@@ -25124,7 +25248,7 @@ def project_add_agents(project: str, agents: "Sequence[str]",
         cfg = load_config()
     container = container_name_for(project)
     if not container_exists(container):
-        die(f"project {project!r} does not exist")
+        die_no_container(project, cfg)
     if not container_running(container):
         die(f"project {project!r} is not running — start it first")
     workspace_path = workspace_path_for(project, cfg)

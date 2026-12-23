@@ -1712,7 +1712,7 @@ async function syncSidebarFromBroker(prefetched, seq) {
 // Projects whose container is cleanly stopped (`exited`, what Stop produces) sit
 // in a fold below the list, each with Start and its ⚙. Unusual container
 // states (paused, restarting, half-created) are not listed: Host → Projects
-// shows those, each with Destroy (the only action it takes on a project).
+// shows those, each with Destroy.
 // The fold list is broker-derived and in memory only.
 let sidebarSyncSeq = 0;
 let sidebarSyncApplied = 0;
@@ -1986,7 +1986,8 @@ const RAIL_UNREACHABLE = "Host is not reachable right now.";
 const RAIL_SIGNED_OUT = "sign in again under Host, then retry.";
 const RAIL_REFUSED = "Host refused this page.";
 
-// Post the verb and hand the op to the lifecycle lane's watcher. Transport and
+// Post the verb and hand the op to the lifecycle lane's watcher (the Start of an
+// orphaned Host → Projects row too). Transport and
 // verb failures are told apart (a 200 {ok:false} is the broker's refusal,
 // anything else is Host being unreachable or refusing this page); each
 // posts one failed notice. The pending mark is cleared and the rail repainted
@@ -5919,7 +5920,8 @@ function renderMgmtRejected(view) {
 // LOCKSTEP with rscore.ORPHANED_STATE.
 const ORPHANED_STATE = "orphaned";
 const ORPHANED_TITLE = "Its container is gone (for example after the host's Docker " +
-    "was reset). Destroy removes the workspace and everything else left of it.";
+    "was reset). Start makes a new one on its workspace; Destroy removes the workspace " +
+    "and everything else left of it.";
 
 // ---- the Management table: a real, sortable table ---------------------------
 // Click a column name to sort by it, again to reverse. Unknown values (a
@@ -5975,7 +5977,8 @@ function mgmtCompare(a, b, key, dir) {
 // back in the sidebar's Stopped fold (mgmtAttachStopped); Destroy is offered
 // on a row the sidebar
 // cannot show — orphaned (its container is gone) or a container in another
-// state than running or exited — so it has no sidebar row and no ⚙. Creating is New
+// state than running or exited — so it has no sidebar row and no ⚙; an
+// orphaned one has Start too. Creating is New
 // Project's job; Start and Stop are on each project's sidebar row; Update and
 // Destroy in its ⚙ → Project (the hint under the table says so).
 function renderMgmtTable(view, projects) {
@@ -6062,6 +6065,11 @@ function renderMgmtTable(view, projects) {
             attach.onclick = () => mgmtAttachStopped(p.project, attach);
             actions.push(attach);
         }
+        if (orphaned) {
+            const start = el("button", { class: "btn-small" }, ["Start"]);
+            start.onclick = () => railLifecycle(p.project, "start");
+            actions.push(start);
+        }
         if (noSidebarRow) {
             const destroy = el("button", { class: "btn-small btn-danger" }, ["Destroy"]);
             destroy.onclick = () => mgmtDestroyDialog(view, p.project);
@@ -6102,8 +6110,9 @@ function renderMgmtTable(view, projects) {
     ]));
     view.appendChild(el("div", { class: "hint mgmt-ptable-hint" }, [
         "Start and stop a project on its row in the sidebar; update or destroy it "
-        + "in its ⚙ → Project. Attach brings back a project you removed from the "
-        + "sidebar.",
+        + "in its ⚙ → Project. A project whose container is gone (orphaned) is "
+        + "started and destroyed here. Attach brings back a project you removed from "
+        + "the sidebar.",
     ]));
     applySort();
     paintLifecycleLabels();   // rows with an action in flight: label + disabled buttons
@@ -15530,7 +15539,7 @@ function lifecycleSetQueued(project, opId, queued) {
 
 // Repaint every surface that shows an in-flight action: the rail row's tag and
 // the Host → Projects row (state cell + whatever action buttons it shows —
-// Attach, or Destroy on an orphaned row, none on a stopped one — disabled
+// Attach, or Start and Destroy on an orphaned row, none on a stopped one — disabled
 // meanwhile). A row whose action ended while the table could not be
 // re-rendered (a dialog was open) says so and keeps its buttons off: its
 // render-time buttons describe the project BEFORE the action.
@@ -24887,7 +24896,7 @@ function appendAlertsSection(box, project) {
 // a per-browser list, and the one other place that ever removed a row is the
 // completion hook of Destroy. Host → Projects also lists a project whose
 // container is gone while its workspace, network or volume remain (an
-// orphaned row, Destroy only), but a project with NOTHING left on this host —
+// orphaned row, Start and Destroy), but a project with NOTHING left on this host —
 // destroyed elsewhere, or a box on another host entered by hand — is in no
 // table at all and has only this exit. For a project this sandbox runs, the
 // removal is remembered in this browser (sidebar_hidden), so it works the same

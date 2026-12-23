@@ -1177,7 +1177,7 @@ def cmd_project_update(args: argparse.Namespace) -> None:
     if args.agents or args.remove_agents:
         # A missing project reads as "runs claude" below: say what is wrong.
         if not container_exists(container_name_for(args.name)):
-            die(f"project {args.name!r} does not exist")
+            rscore.die_no_container(args.name, load_config())
         # From what runs in the project's own container (the server judges a
         # removal against the same set): an older Docker-in-Docker record runs
         # Claude whenever any agent is recorded, so the bare record would read
