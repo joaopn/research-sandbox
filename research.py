@@ -48,8 +48,6 @@ from pathlib import Path
 
 # Make cli/ helpers importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "cli"))
-import defaults  # noqa: E402  (host-side default-enablement for worker services)
-import role_mcp  # noqa: E402
 import extension  # noqa: E402  (per-project box surface)
 import workflow  # noqa: E402  (workflow manifest schema + store catalog; read-only here)
 import accounts  # noqa: E402  (the harnesses an account can have, for the parser)
@@ -141,7 +139,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     _require_locations()
     rscore.check_engine_floor()
     _build_images(force=args.rebuild)
-    # Ensure the fleet agent dist exists so research projects can deploy claude at
+    # Ensure the fleet agent dist exists so projects can deploy claude at
     # create/boot (no bake; STAGE_AGENT_DIST slice 2). PULL-ONLY-IF-ABSENT — never
     # every-start (a re-pull is `agent pull`/`refresh`; a multi-minute build on each
     # `start` is wrong). Needs rs-minimal-base, which _build_images just ensured.
@@ -386,19 +384,15 @@ def _build(reqcls, **kw):
 
 
 def _add_model_flags(p: argparse.ArgumentParser, *, unset_note: str) -> None:
-    """Per-container-type agent model/effort flags, shared by `project create` and
+    """The agent's model/effort flags, shared by `project create` and
     `project update`. The two parsers differ ONLY in what an unset flag means:
     at create it falls back to the type's configured default; at update it means
-    LEAVE UNCHANGED. Keep them in one place so a new container type can't reach
-    one parser and miss the other."""
-    for ctype, what in (("supervisor", "the agent you talk to"),
-                        ("worker", "analysis workers"),
-                        ("role", "role-MCP services")):
-        p.add_argument(f"--{ctype}-model", default="", metavar="MODEL",
-                       help=f"agent model for {what} ({unset_note})")
-        p.add_argument(f"--{ctype}-effort", default="", metavar="LEVEL",
-                       help=f"agent effort level for {what} ({unset_note}; "
-                            f"ignored for a model with no effort levels)")
+    LEAVE UNCHANGED."""
+    p.add_argument("--supervisor-model", default="", metavar="MODEL",
+                   help=f"agent model for the agent you talk to ({unset_note})")
+    p.add_argument("--supervisor-effort", default="", metavar="LEVEL",
+                   help=f"agent effort level for the agent you talk to ({unset_note}; "
+                        f"ignored for a model with no effort levels)")
 
 
 def _call(fn, *args):
@@ -414,7 +408,6 @@ def _call(fn, *args):
 def _print_create_report(res, cfg) -> None:
     """Format rscore.create()'s CreateResult into the terminal report. The
     browser front-end serialises the same dataclass instead."""
-    role_mcps_line = ", ".join(res.workers) if res.workers else "(none)"
     if res.mounts:
         mount_lines = "\n".join(
             f"             /workspace/mnt/{b}/  ←  {src}"
@@ -456,7 +449,7 @@ def _print_create_report(res, cfg) -> None:
             f"{res.project}` (a plain shell) or the Editor tab. It runs no\n"
             "     inner docker and no agent — a single confined container."
         )
-    elif res.project_type == PROJECT_TYPE_SANDBOX_DIND and agents:
+    elif agents:
         steps.append(
             "  1. Open the project's terminal: `python research.py project "
             f"attach {res.project}`\n"
@@ -468,7 +461,7 @@ def _print_create_report(res, cfg) -> None:
             "`rs-sandbox create`\n"
             "     spins one."
         )
-    elif res.project_type == PROJECT_TYPE_SANDBOX_DIND:
+    else:
         steps.append(
             "  1. Open the Management shell and spin a box:\n"
             f"     `python research.py project attach {res.project}`, then run\n"
@@ -477,15 +470,6 @@ def _print_create_report(res, cfg) -> None:
             "     Boxes are auth-free; run `claude` + /login inside one if you "
             "want an LLM. Management runs no agent by design."
         )
-    else:
-        steps.append(
-            "  1. Authenticate Claude Code inside the supervisor (once per project):\n"
-            f"     `python research.py project attach {res.project}`, then in byobu run\n"
-            "     `claude` and complete the device-code flow in a local browser."
-        )
-    if not is_docker and res.project_type == PROJECT_TYPE_RESEARCH:
-        steps.append(
-            f"  {len(steps)+1}. Start working on a problem with the supervisor.")
     next_steps = "\n".join(steps)
 
     # Light-path harness (WORKFLOW_TAXONOMY_S4): show the clone only when a repo
@@ -496,7 +480,7 @@ def _print_create_report(res, cfg) -> None:
                      if getattr(res, "history_line", "") else "")
     # Agent dists (STAGE_MULTI_AGENT): shown when the create deployed some — a
     # docker box's set, or sandbox-dind's selection (exactly what its own
-    # ~/.local gets); accurate either way. Research stays empty.
+    # ~/.local gets).
     agent_block = (f"  Agents:    {', '.join(res.agents)} (deployed to ~/.local)\n"
                    if getattr(res, "agents", None) else "")
 
@@ -509,7 +493,6 @@ Project '{res.project}' is running.
 {clone_block}{history_block}{agent_block}  Network:   {res.network} (egress: {res.egress})
   Substrate: {res.substrate}
   DIND mode: {res.dind_mode}
-  Role-MCPs: {role_mcps_line}
 {mount_block}  SSH:       research@localhost -p {res.ssh_port}   password: {res.ssh_password}
 {webui_block}
 Next steps:
@@ -581,8 +564,6 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         import_from=args.import_from,
         supervisor_model=args.supervisor_model,
         supervisor_effort=args.supervisor_effort,
-        worker_model=args.worker_model, worker_effort=args.worker_effort,
-        role_model=args.role_model, role_effort=args.role_effort,
         pi_model=args.pi_model, pi_thinking=args.pi_thinking,
         referee_model=args.referee_model, referee_effort=args.referee_effort,
         analyst_model=args.analyst_model, analyst_effort=args.analyst_effort,
@@ -982,12 +963,9 @@ def cmd_project_status(args: argparse.Namespace) -> None:
         print(f"SSH:       localhost:{s.ssh_port}")
     print(f"Workspace: {s.workspace}")
     if s.inner_workers:
-        print("\nWorkers (inner docker):")
+        print("\nContainers inside the project:")
         for line in s.inner_workers:
             print(f"  {line}")
-    if s.registry_count:
-        print(f"\nRegistry: {s.registry_count} worker entry(ies) "
-              "(see /workspace/.workers/)")
 
 
 def cmd_project_stop(args: argparse.Namespace) -> None:
@@ -1159,7 +1137,7 @@ def cmd_project_destroy(args: argparse.Namespace) -> None:
         root = project_root_for(req.name, cfg)
         if "workspace" in left or ("container" in left and root.exists()):
             print(f"    - workspace directory on host: {root}")
-            print("        (includes .claude/ creds snapshot, plans, all worker outputs)")
+            print("        (includes .claude/ creds snapshot, plans, all outputs)")
         if "volume" in left:
             print(f"    - DIND volume ({docker_volume_name_for(req.name)})")
         if "network" in left:
@@ -1218,8 +1196,6 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         disable=",".join(args.disable) if args.disable else None,
         supervisor_model=args.supervisor_model,
         supervisor_effort=args.supervisor_effort,
-        worker_model=args.worker_model, worker_effort=args.worker_effort,
-        role_model=args.role_model, role_effort=args.role_effort,
         referee_model=args.referee_model, referee_effort=args.referee_effort,
         analyst_model=args.analyst_model, analyst_effort=args.analyst_effort,
         surveyor_model=args.surveyor_model, surveyor_effort=args.surveyor_effort,
@@ -1548,61 +1524,37 @@ def _print_mcp_applied(consumer: str, applied) -> None:
                   f"{MCP_APPLIED_SENTENCES.get(outcome, outcome)}")
 
 
-# The analysis workers' consumer is staged, never applied: what is printed for
-# it instead of an apply report.
-MCP_WORKERS_SENTENCE = ("spawned workers can be given these; running ones keep "
-                        "theirs until spawned again")
-# When the project's wrangler could not be started again with the change.
-MCP_WRANGLER_SENTENCE = ("wrangler follows at its next start (a call was in flight, "
-                         "or it could not be started again now)")
-
-
-def _print_mcp_consumer(consumer: str, applied, label: str) -> None:
-    if consumer == rscore.mcp_servers.WORKERS_CONSUMER:
-        print(f"  {label}: {MCP_WORKERS_SENTENCE}")
-        if (applied or {}).get(rscore.MCP_WRANGLER_KEY) == rscore.MCP_WRANGLER_NEXT_START:
-            print(f"  {label}: {MCP_WRANGLER_SENTENCE}")
-    else:
-        _print_mcp_applied(label, applied)
-
-
 def cmd_mcp_wire(args: argparse.Namespace) -> None:
     servers = [n for n in (args.set or "").split(",") if n.strip()]
     req = _build(rscore.McpWireRequest, project=args.project, box=args.box,
-                 servers=[n.strip() for n in servers], workers=bool(args.workers))
+                 servers=[n.strip() for n in servers])
     out = _call(rscore.mcp_wire, req)
     print(f"wired {out['consumer']} of {req.project} to: "
           f"{', '.join(req.servers) or '(nothing)'}")
-    _print_mcp_consumer(out["consumer"], out["applied"], out["consumer"])
+    _print_mcp_applied(out["consumer"], out["applied"])
     rscore._report_warnings(out["applied"].get("warnings"))
 
 
-# A project made before boxes, or its analysis workers, could reach the
-# gateway: what is printed beside such a consumer under "can be given servers".
-MCP_TARGET_OLD = ("made before {what} the MCP gateway: update the project "
+# A project made before boxes could reach the gateway: what is printed beside
+# its boxes under "can be given servers".
+MCP_TARGET_OLD = ("made before boxes could reach the MCP gateway: update the project "
                   "(after `research start --rebuild`)")
 
 
 def _print_mcp_targets(targets: list, project: str | None) -> None:
     """Who can be given servers (rscore.mcp_targets, the page's Wiring rows):
-    per project its own agent, or a research project's analysis workers, then
-    its boxes, each with the `mcp wire` option that names it."""
+    per project its own agent, then its boxes, each with the `mcp wire` option
+    that names it."""
     rows = [t for t in targets if project is None or t["project"] == project]
     print("can be given servers:")
     if not rows:
         print("  (no project)")
     for t in rows:
         print(f"  {t['project']} ({'running' if t['running'] else 'stopped'})")
-        if t["agent"]:
-            print("    its agent")
-        else:
-            print("    its analysis workers (--workers)"
-                  + ("" if t["workers_wirable"] else "  [" + MCP_TARGET_OLD.format(
-                      what="its analysis workers could use") + "]"))
+        print("    its agent")
         for box in t["boxes"]:
             print(f"    box {box} (--box {box})"
-                  + ("" if t["boxes_wirable"] else "  [" + MCP_TARGET_OLD.format(
-                      what="boxes could reach") + "]"))
+                  + ("" if t["boxes_wirable"] else f"  [{MCP_TARGET_OLD}]"))
 
 
 def cmd_mcp_wiring(args: argparse.Namespace) -> None:
@@ -1620,7 +1572,7 @@ def cmd_mcp_wiring(args: argparse.Namespace) -> None:
         print(project)
         for consumer, row in consumers.items():
             print(f"  {consumer}: {', '.join(row['servers']) or '(nothing)'}")
-            _print_mcp_consumer(consumer, row["applied"], "  " + consumer)
+            _print_mcp_applied("  " + consumer, row["applied"])
     _print_mcp_targets(out["targets"], args.project)
 
 
@@ -1973,284 +1925,6 @@ def cmd_accounts_delete_earlier(_args: argparse.Namespace) -> None:
     print("deleted: " + (", ".join(out["deleted"]) or "none was there"))
 
 
-def cmd_worker_list(args: argparse.Namespace) -> None:
-    """Host catalog of worker *types*: the always-available analysis worker
-    (spawned per-task by the supervisor) + the built-in role-MCP service types
-    (enable-able per project). The DEFAULT column marks services flagged for
-    auto-enable in new projects (`research worker enable <name>`). Per-project
-    lifecycle is `research project worker`."""
-    default_on = set(defaults.enabled("worker"))
-    cat = [{"name": "analysis", "kind": "task", "default": False,
-            "detail": "headless analysis worker (spawned per question by the "
-                      "supervisor; no per-project enable)"}]
-    for name, image in sorted(role_mcp.ROLE_IMAGES.items()):
-        cat.append({"name": name, "kind": "service",
-                    "default": name in default_on, "detail": image})
-    if args.json:
-        print(json.dumps(cat, indent=2, sort_keys=True))
-        return
-    rows = [(c["name"], c["kind"], "✓" if c["default"] else "-", c["detail"])
-            for c in cat]
-    headers = ("NAME", "KIND", "DEFAULT", "DETAIL")
-    cols = list(zip(*([headers] + rows)))
-    widths = [max(len(str(v)) for v in col) for col in cols]
-    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
-    print(fmt.format(*headers))
-    for r in rows:
-        print(fmt.format(*r))
-
-
-def cmd_worker_default_enable(args: argparse.Namespace) -> None:
-    """Flag a worker service for auto-enable in NEW projects (mirrors
-    `mcp enable`). Validates the name is a known service; the always-on
-    analysis worker isn't a service and can't be flagged."""
-    if args.name not in role_mcp.ROLE_IMAGES:
-        die(f"unknown worker service {args.name!r}. Known services: "
-            f"{', '.join(sorted(role_mcp.ROLE_IMAGES))}. (The analysis worker "
-            f"is always available and isn't a default-enable target.)")
-    defaults.set_enabled("worker", args.name, True)
-    print(f"worker {args.name!r}: default-enabled (auto-enabled in new "
-          f"projects; override per-project with `project create --disable`)")
-
-
-def cmd_worker_default_disable(args: argparse.Namespace) -> None:
-    defaults.set_enabled("worker", args.name, False)
-    print(f"worker {args.name!r}: default-disabled (not auto-enabled in new "
-          f"projects)")
-
-
-def cmd_project_role_mcp_enable(args: argparse.Namespace) -> None:
-    cfg = load_config()
-    _require_project(args.project)
-    memory = getattr(args, "memory", None)
-    mcc_raw = getattr(args, "max_concurrent_calls", None)
-    max_concurrent_calls = int(mcc_raw) if mcc_raw is not None else None
-    _role_mcp_enable(args.project, cfg, args.role,
-                     memory=memory,
-                     max_concurrent_calls=max_concurrent_calls)
-
-
-def cmd_project_role_mcp_disable(args: argparse.Namespace) -> None:
-    cfg = load_config()
-    _require_project(args.project)
-    _role_mcp_disable(args.project, cfg, args.role)
-    print(f"role-mcp {args.role!r}: disabled")
-
-
-def cmd_project_worker_stop(args: argparse.Namespace) -> None:
-    """Gracefully park a registered worker service: refuse if it has
-    in-flight send_job calls (read-only check), else `docker stop` it and
-    mark the role-mcps.json entry `stopped`. The entry is preserved — the
-    worker stays part of the project and the park survives supervisor
-    recreate — distinct from `disable`, which removes + deregisters."""
-    cfg = load_config()
-    supervisor = _require_project(args.project)
-    role = args.role
-    role_mcp.validate_role(role)
-    workspace_path = workspace_path_for(args.project, cfg)
-    entries = role_mcp.load_role_mcps(workspace_path)
-    if role not in entries:
-        die(f"worker {role!r} is not enabled for project {args.project!r}; "
-            f"nothing to stop.")
-
-    if container_running(supervisor) and _role_mcp_inner_running(supervisor, role):
-        in_flight = _role_mcp_in_flight(workspace_path, role)
-        if in_flight and not args.force:
-            named = ", ".join(
-                f"{e.get('call_id', '?')}({e.get('caller', '?')})"
-                for e in in_flight)
-            die(f"worker {role!r} has {len(in_flight)} in-flight call(s): "
-                f"{named}.\nWait for them to finish (poll with `research "
-                f"project worker status {args.project} {role}`), or re-run "
-                f"with --force to stop anyway — the in-flight call(s) will be "
-                f"lost and marked failed (daemon_restart_orphan) on next "
-                f"start.")
-        _role_mcp_park(supervisor, role)
-
-    # Re-load before mutating: nothing should have raced us, but the park is
-    # a separate process boundary, so read-modify-write the freshest entry.
-    entries = role_mcp.load_role_mcps(workspace_path)
-    if role in entries:
-        entries[role]["stopped"] = True
-        role_mcp.save_role_mcps(workspace_path, entries)
-    print(f"worker {role!r}: stopped (parked; entry preserved). Restart with "
-          f"`research project worker start {args.project} {role}`.")
-
-
-def cmd_project_worker_start(args: argparse.Namespace) -> None:
-    """Restart a parked worker service: respawn the container against its
-    preserved role-mcps.json entry (same IP, caps, memory) and
-    clear the `stopped` flag. Idempotent on an already-running worker."""
-    cfg = load_config()
-    supervisor = _require_project(args.project)
-    role = args.role
-    role_mcp.validate_role(role)
-    if not container_running(supervisor):
-        die(f"project {args.project!r} is not running; bring it up first "
-            f"with `research project start {args.project}`.")
-    workspace_path = workspace_path_for(args.project, cfg)
-    entries = role_mcp.load_role_mcps(workspace_path)
-    if role not in entries:
-        die(f"worker {role!r} is not enabled for project {args.project!r}; "
-            f"enable it first with `research project worker enable "
-            f"{args.project} {role}`.")
-    _role_mcp_start(supervisor, args.project, cfg, role)
-    entries = role_mcp.load_role_mcps(workspace_path)
-    if role in entries:
-        entries[role]["stopped"] = False
-        role_mcp.save_role_mcps(workspace_path, entries)
-    print(f"worker {role!r}: started")
-
-
-def cmd_project_worker_list(args: argparse.Namespace) -> None:
-    """Comprehensive worker listing: the enable-able **services** (role-MCPs,
-    with their state) AND the spawned **analysis instances** (ephemeral
-    task containers, any state — running / exited / dead). Reads service config
-    from the project's host bind-mount so it renders even with the supervisor
-    **down**; enriches with live `docker ps -a` state when it's up. The two
-    halves are different kinds under one umbrella (see STAGE_CLI_TAXONOMY)."""
-    cfg = load_config()
-    supervisor = _require_project(args.project)
-    workspace_path = workspace_path_for(args.project, cfg)
-    services = role_mcp.load_role_mcps(workspace_path)
-    up = container_running(supervisor)
-    states = _inner_container_states(supervisor)
-
-    def svc_state(role: str) -> str:
-        # A deliberately-parked worker (`project worker stop`) reads as
-        # `parked` regardless of supervisor/container state — the flag is the
-        # disambiguator between "operator stopped it" and "crashed / absent".
-        if services.get(role, {}).get("stopped"):
-            return "parked"
-        if not up:
-            return "unknown"
-        return states.get(f"rs-{role}", "absent")
-
-    # Analysis instances: ephemeral, label-tracked (research.worker=1), no
-    # registry. Enumerated live from `docker ps -a` (all states) when up.
-    instances: list[tuple[str, str]] = []  # (name, state)
-    if up:
-        r = run(["docker", "exec", supervisor, "docker", "ps", "-a",
-                 "--filter", "label=research.worker",
-                 "--format", "{{.Names}}\t{{.State}}"], capture_output=True)
-        if r.returncode == 0:
-            for line in r.stdout.splitlines():
-                if "\t" in line:
-                    n, _, s = line.partition("\t")
-                    instances.append((n.strip(), s.strip()))
-
-    if args.json:
-        out = {
-            "services": [
-                {**e, "name": role, "kind": "service", "state": svc_state(role)}
-                for role, e in sorted(services.items())
-            ],
-            "analysis_instances": [
-                {"name": n, "kind": "analysis", "state": s}
-                for n, s in sorted(instances)
-            ],
-            "supervisor_up": up,
-        }
-        print(json.dumps(out, indent=2, sort_keys=True))
-        return
-
-    print("Services (enable-able worker-facing role-MCPs):")
-    if services:
-        rows = []
-        for role, e in sorted(services.items()):
-            rows.append((role, e.get("ip", "?"), str(e.get("port", "?")),
-                         svc_state(role)))
-        headers = ("NAME", "IP", "PORT", "STATE")
-        cols = list(zip(*([headers] + rows)))
-        widths = [max(len(str(v)) for v in col) for col in cols]
-        fmt = "  ".join(f"{{:<{w}}}" for w in widths)
-        print("  " + fmt.format(*headers))
-        for r in rows:
-            print("  " + fmt.format(*r))
-    else:
-        print("  (none enabled)")
-
-    print("\nAnalysis instances (ephemeral, supervisor-spawned):")
-    if not up:
-        print("  (supervisor stopped — start the project to list running tasks)")
-    elif instances:
-        for n, s in sorted(instances):
-            print(f"  {n}  [{s}]")
-    else:
-        print("  (none)")
-
-
-def cmd_project_role_mcp_status(args: argparse.Namespace) -> None:
-    cfg = load_config()
-    supervisor = _require_project(args.project)
-    workspace_path = workspace_path_for(args.project, cfg)
-    entries = role_mcp.load_role_mcps(workspace_path)
-    entry = entries.get(args.role)
-    if entry is None:
-        die(f"role-mcp {args.role!r} is not enabled for project "
-            f"{args.project!r}")
-
-    state = {
-        "role": args.role,
-        "project": args.project,
-        "entry": entry,
-        "container": role_mcp.role_container_name(args.role),
-        "exists": False,
-        "running": False,
-    }
-    if container_running(supervisor):
-        state["exists"] = _role_mcp_inner_exists(supervisor, args.role)
-        state["running"] = _role_mcp_inner_running(supervisor, args.role)
-
-    # Per-caller watermark + memory counts. Useful for spotting whether a
-    # role-MCP has actually processed any traffic since enable. State lives
-    # under .role-mcps/<role>/ (daemon-private); the publish surface at
-    # shared/<role>/ is a separate concern surfaced below.
-    state_dir = workspace_path / ".role-mcps" / args.role
-    wm = state_dir / ".summarize-watermark"
-    if wm.is_file():
-        try:
-            state["watermarks"] = json.loads(wm.read_text())
-        except json.JSONDecodeError:
-            state["watermarks"] = "(invalid json)"
-    else:
-        state["watermarks"] = {}
-    memories = state_dir / "memories"
-    if memories.is_dir():
-        state["calls_by_caller"] = {
-            p.name: sum(1 for _ in p.glob("*.md"))
-            for p in sorted(memories.iterdir()) if p.is_dir()
-        }
-    else:
-        state["calls_by_caller"] = {}
-
-    # Publish-surface presence. Empty dir is normal (echo, possibly
-    # websearcher); non-empty (wrangler's extracts/, librarian's refs/)
-    # indicates the role is producing artifacts.
-    publish_dir = workspace_path / "shared" / args.role
-    state["publish_dir"] = str(publish_dir)
-    state["publish_present"] = (
-        publish_dir.is_dir() and any(publish_dir.iterdir())
-    )
-
-    if args.json:
-        print(json.dumps(state, indent=2, sort_keys=True))
-        return
-
-    print(f"role:        {state['role']}")
-    print(f"project:     {state['project']}")
-    print(f"container:   {state['container']}")
-    print(f"  exists:    {state['exists']}")
-    print(f"  running:   {state['running']}")
-    print(f"ip:          {entry.get('ip')}")
-    print(f"port:        {entry.get('port')}")
-    print(f"image:       {entry.get('image')}")
-    print(f"watermarks:  {json.dumps(state['watermarks'], sort_keys=True)}")
-    print(f"calls:       {json.dumps(state['calls_by_caller'], sort_keys=True)}")
-    print(f"publish_dir: {state['publish_dir']}"
-          f" ({'has artifacts' if state['publish_present'] else 'empty'})")
-
-
 def cmd_project_update_agent(args: argparse.Namespace) -> None:
     """Re-stage the host agent dist(s) into a running project — no image rebuild,
     no in-supervisor network install — and, with `--agent`, ADD an agent to a
@@ -2264,8 +1938,8 @@ def cmd_project_update_agent(args: argparse.Namespace) -> None:
     home, every RUNNING agent-bearing box, and the editors (Claude Code's
     extension forced to the shipped version) — live, no recreate. On the docker
     substrate it streams the set straight into the box (its dist mounts go stale
-    after a Pull). A stopped box, and long-lived research role services, keep
-    their copy until they next run during an update or are re-created. Pull a new
+    after a Pull). A stopped box keeps
+    its copy until it next runs during an update or is re-created. Pull a new
     version first with `research agent pull`."""
     _require_project(args.name)
     res = _call(rscore.project_add_agents, args.name, tuple(args.agents or ()))
@@ -3200,7 +2874,7 @@ def build_parser() -> argparse.ArgumentParser:
                                       "gitea, enabled MCPs, webui if stopped); "
                                       "build images if missing")
     st.add_argument("--rebuild", action="store_true",
-                    help="force-rebuild supervisor + worker images even if they exist")
+                    help="force-rebuild the project and box images even if they exist")
     st.set_defaults(func=cmd_start)
 
     sp = sub.add_parser("stop", help="stop ALL shared infra (webui, shared MCPs, "
@@ -3288,25 +2962,18 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--memory", help="memory limit (e.g. 8g)")
     c.add_argument("--cpus", help="cpu limit (e.g. 4)")
     c.add_argument("--egress", choices=["open", "locked", "allowlist"],
-                   help="router egress policy (default from .env, usually open); "
+                   help="router egress policy (default: locked); "
                         "allowlist: only the hosts on the Allowlist (`research "
                         "settings allowlist`)")
     c.add_argument("--ssh-port", type=int, help="explicit SSH host port")
     c.add_argument("--enable", metavar="IDS", action="append",
-                   help=f"comma-separated tokens to force-enable (the flag "
-                        f"may also be repeated). Tokens "
-                        f"are matched by name against two registries: "
-                        f"services ({','.join(KNOWN_SERVICES)}) and workers "
-                        f"({','.join(sorted(role_mcp.ROLE_IMAGES))}). Worker "
-                        f"tokens sugar for `project worker enable`; anything "
-                        f"else is treated as a service id.")
+                   help=f"comma-separated service ids to enable (the flag "
+                        f"may also be repeated): "
+                        f"{', '.join(KNOWN_SERVICES)}.")
     c.add_argument("--disable", metavar="IDS", action="append",
-                   help="comma-separated tokens (the flag may also be "
-                        "repeated) to disable for this project, "
-                        "overruling the host default-enable sets: service ids "
-                        "(supervisor is always-on) and worker services. "
-                        "e.g. `--disable websearcher` skips a default-enabled "
-                        "worker for this one project.")
+                   help="comma-separated service ids (the flag may also be "
+                        "repeated) to disable for this project "
+                        "(supervisor is always-on and cannot be disabled).")
     # Agent model/effort per container type. Unset = the type's default from
     # models/defaults.json ⊕ paths.model_defaults_file.
     _add_model_flags(c, unset_note="unset = the type's configured default")
@@ -3359,8 +3026,7 @@ def build_parser() -> argparse.ArgumentParser:
                           "=> the workflow's agent preset. Docker boxes deploy "
                           "the full set; a sandbox-dind or dev supervisor "
                           "deploys exactly the chosen set (its boxes can still "
-                          "be given claude); the research workflow ignores "
-                          "this (its fleet always runs claude).")
+                          "be given claude).")
     cag.add_argument("--no-agents", dest="no_agents", action="store_true",
                      help="create with NO agent wired (an explicit empty set — "
                           "overrides the workflow's agent preset; on sandbox-dind "
@@ -3370,7 +3036,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="pi's starting model, e.g. openrouter/anthropic/claude-opus-latest "
                         "(written into pi's settings when they are first installed; a "
                         "model picked inside pi later is kept). Needs pi among the "
-                        "agents; not on the research workflow.")
+                        "agents.")
     c.add_argument("--pi-thinking", dest="pi_thinking", default="",
                    choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
                    help="pi's starting thinking level: "
@@ -3549,32 +3215,28 @@ def build_parser() -> argparse.ArgumentParser:
                     "one has passed its start checks. Preserves workspace, "
                     "inner Docker, creds, network, SSH port, env, mounts, memory/CPU limits, "
                     "and what was installed outside /workspace (not with --fresh). "
-                    "Without --rebuild, edited supervisor-baked files (cli/, "
-                    "container/supervisor/*, container/analysis/CLAUDE.md.template, "
-                    "agent/entrypoint.supervisor.sh) are docker-cp'd into the "
+                    "Without --rebuild, edited image-baked files (cli/rs_sandbox.py, "
+                    "container/supervisor/inner-guard.sh and inner-fence.sh, "
+                    "agent/entrypoint.sandbox-dind.sh) are docker-cp'd into the "
                     "freshly-created container before its first start. With "
-                    "--rebuild, all three images are rebuilt first and the "
+                    "--rebuild, RS's images are rebuilt first and the "
                     "new container comes from the rebuilt image.",
     )
     u.add_argument("name")
     u.add_argument("--rebuild", action="store_true",
-                   help="rebuild images first (required for Dockerfile / "
-                        "mcp-proxy / worker-image changes)")
+                   help="rebuild images first (required for Dockerfile "
+                        "changes)")
     u.add_argument("--fresh", action="store_true",
                    help="leave what was installed outside /workspace behind: the new "
                         "container is a clean one (default: it is brought over)")
     u.add_argument("--enable", metavar="IDS", action="append",
-                   help=f"comma-separated tokens to enable (the flag may "
-                        f"also be repeated). Matched by "
-                        f"name against services ({','.join(KNOWN_SERVICES)}) "
-                        f"and workers ({','.join(sorted(role_mcp.ROLE_IMAGES))}). "
-                        f"Anything else is treated as a service id.")
+                   help=f"comma-separated service ids to enable (the flag may "
+                        f"also be repeated): {', '.join(KNOWN_SERVICES)}.")
     u.add_argument("--disable", metavar="IDS", action="append",
                    help="comma-separated service ids (the flag may also be "
                         "repeated) to disable "
                         "(supervisor is always-on and cannot be "
-                        "disabled), plus worker services to disable "
-                        "for this project.")
+                        "disabled).")
     u.add_argument("--agent", dest="agents", action="append", metavar="AGENT",
                    help="repeatable: ADD an agent to a sandbox-dind project's "
                         f"set ({', '.join(rscore.KNOWN_AGENTS)}); applied live "
@@ -3585,9 +3247,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "own container (updates the project: it gets a new container; "
                         "the agent's login and settings are kept for a later re-add)")
     # Agent model/effort. Unset = LEAVE UNCHANGED (not "reset to the default").
-    # A worker-only change touches no container at all; a role-only change re-runs
-    # just the role containers; the agent's own model is written into its settings
-    # file (no restart) on a current image.
+    # The agent's own model is written into its settings file (no restart) on a
+    # current image.
     _add_model_flags(u, unset_note="unset = leave unchanged")
     # The finding referee of a researcher project (update only: at
     # create it takes the installation's default). Read at each referee run.
@@ -3743,87 +3404,6 @@ def build_parser() -> argparse.ArgumentParser:
     sh = proj_sub.add_parser("ssh", help="print SSH connection info")
     sh.add_argument("name")
     sh.set_defaults(func=cmd_project_ssh)
-
-    # ----- Role-MCP lifecycle (B.0) --------------------------------------
-    rm = proj_sub.add_parser(
-        "worker",
-        help="per-project worker lifecycle (enable / disable / list / "
-             "status). Workers are pipeline-side agents: the role-MCP "
-             "services workers call via the proxy, plus (in `list`) the "
-             "ephemeral analysis containers the supervisor spawns.",
-    )
-    rm_sub = rm.add_subparsers(dest="role_action", required=True)
-
-    rme = rm_sub.add_parser("enable",
-                            help="bring up a worker service container in the "
-                                 "supervisor's inner dockerd")
-    rme.add_argument("project")
-    rme.add_argument("role",
-                     help="worker service name (e.g. echo-mcp, wrangler, "
-                          "websearcher) — see `research worker list`.")
-    rme.add_argument("--memory",
-                     help="per-worker-service container memory cap (docker syntax, "
-                          "e.g. 4g). Persists in role-mcps.json and survives "
-                          "_recreate_supervisor. Default from "
-                          "DEFAULT_ROLE_MCP_MEMORY in .env (2g if unset).")
-    rme.add_argument("--max-concurrent-calls", type=int,
-                     help="daemon-side cap on in-flight send_job calls; "
-                          "beyond this the daemon returns an MCP tool "
-                          "error with structured concurrency_limit payload "
-                          "immediately (no spawn). 0 disables the cap. "
-                          "Default from DEFAULT_ROLE_MCP_MAX_CONCURRENT_CALLS "
-                          "in .env (3 if unset).")
-    rme.set_defaults(func=cmd_project_role_mcp_enable)
-
-    rmd = rm_sub.add_parser("disable",
-                            help="stop + remove the worker service container "
-                                 "(workspace state under shared/<role> "
-                                 "survives)")
-    rmd.add_argument("project")
-    rmd.add_argument("role")
-    rmd.set_defaults(func=cmd_project_role_mcp_disable)
-
-    rmstop = rm_sub.add_parser(
-        "stop",
-        help="gracefully PARK a running worker service (docker stop, NOT "
-             "remove): the role-mcps.json entry is preserved so the worker "
-             "stays part of the project and the park survives supervisor "
-             "recreate. Refuses if the worker has in-flight send_job calls "
-             "unless --force. Contrast `disable`, which removes + "
-             "deregisters the worker entirely.")
-    rmstop.add_argument("project")
-    rmstop.add_argument("role")
-    rmstop.add_argument(
-        "--force", action="store_true",
-        help="stop even with in-flight calls; the in-flight call(s) are lost "
-             "and marked failed (daemon_restart_orphan) on next start.")
-    rmstop.set_defaults(func=cmd_project_worker_stop)
-
-    rmstart = rm_sub.add_parser(
-        "start",
-        help="restart a PARKED worker service (see `worker stop`). Respawns "
-             "the container against its preserved entry (same IP, "
-             "caps) and clears the parked flag.")
-    rmstart.add_argument("project")
-    rmstart.add_argument("role")
-    rmstart.set_defaults(func=cmd_project_worker_start)
-
-    rml = rm_sub.add_parser("list",
-                            help="show worker services (running state) AND, with --instances would be "
-                                 "implicit, the spawned analysis containers "
-                                 "in every state; works supervisor up or down")
-    rml.add_argument("project")
-    rml.add_argument("--json", action="store_true")
-    rml.set_defaults(func=cmd_project_worker_list)
-
-    rms = rm_sub.add_parser("status",
-                            help="deep-print one worker service's container "
-                                 "state, watermarks, and per-caller call "
-                                 "counts")
-    rms.add_argument("project")
-    rms.add_argument("role")
-    rms.add_argument("--json", action="store_true")
-    rms.set_defaults(func=cmd_project_role_mcp_status)
 
     # ----- MCP servers (the Services → MCP tab's list) --------------------
     mcp = sub.add_parser("mcp", help="MCP servers: the shared gateway's list and its wiring")
@@ -4048,17 +3628,12 @@ def build_parser() -> argparse.ArgumentParser:
                         ).set_defaults(func=cmd_search_clear)
 
     mw = mcp_sub.add_parser(
-        "wire", help="give a project's agent, one of its boxes, or a research "
-                     "project's analysis workers a set of the gateway's servers "
-                     "(available from the agent's next session; a worker gets "
-                     "those the supervisor names when it spawns it)")
+        "wire", help="give a project's agent, or one of its boxes, a set of "
+                     "the gateway's servers (available from the agent's next "
+                     "session)")
     mw.add_argument("project")
-    mw_who = mw.add_mutually_exclusive_group()
-    mw_who.add_argument("--box", default=None, metavar="NAME",
-                        help="wire this box instead of the project's own agent")
-    mw_who.add_argument("--workers", action="store_true",
-                        help="wire a research project's analysis workers instead "
-                             "of its own agent")
+    mw.add_argument("--box", default=None, metavar="NAME",
+                    help="wire this box instead of the project's own agent")
     mw.add_argument("--set", required=True, metavar="A,B,C",
                     help="the servers it has from now on; '' unwires it")
     mw.set_defaults(func=cmd_mcp_wire)
@@ -4073,26 +3648,6 @@ def build_parser() -> argparse.ArgumentParser:
         "wiring-reset", help="replace a DAMAGED wiring table by an empty one "
                              "(every project's wiring is discarded)")
     mwr.set_defaults(func=cmd_mcp_wiring_reset)
-
-    # ----- worker catalog (host visibility) -----------------------------
-    wk = sub.add_parser(
-        "worker",
-        help="worker-side agents: catalog of built-in service types "
-             "(role-MCPs) the supervisor can run, plus the analysis worker "
-             "baseline. Per-project lifecycle is `research project worker`.")
-    wk_sub = wk.add_subparsers(dest="subcommand", required=True)
-    wkl = wk_sub.add_parser("list", help="list available worker types")
-    wkl.add_argument("--json", action="store_true")
-    wkl.set_defaults(func=cmd_worker_list)
-    wke = wk_sub.add_parser("enable",
-                            help="flag a worker service for auto-enable in new "
-                                 "projects (like `mcp enable`)")
-    wke.add_argument("name")
-    wke.set_defaults(func=cmd_worker_default_enable)
-    wkd = wk_sub.add_parser("disable",
-                            help="clear a worker service's default-enable flag")
-    wkd.add_argument("name")
-    wkd.set_defaults(func=cmd_worker_default_disable)
 
     # ----- webui (browser SSH multiplexer) ------------------------------
     wf = sub.add_parser("workflow",

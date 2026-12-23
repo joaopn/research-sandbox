@@ -5,7 +5,7 @@ nav_order: 17
 ---
 # Egress modes
 
-The mode is set at `project create` time with `--egress` (`open`, `locked` or `allowlist`), or in the **Security** box of the New Project window's folded **Settings** (one badge per mode, **Open**, **Locked** or **Allowlist**, each with a line on what it allows; picking **Allowlist** shows the Allowlist under the badges, read-only). The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
+The mode is set at `project create` time with `--egress` (`open`, `locked` or `allowlist`), or in the **Security** box of the New Project window's folded **Settings** (one badge per mode, **Open**, **Locked** or **Allowlist**, each with a line on what it allows; picking **Allowlist** shows the Allowlist under the badges, read-only). A project created without a choice is `locked`.
 
 | Mode | rs-router behavior |
 |---|---|

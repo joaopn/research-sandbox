@@ -1055,25 +1055,14 @@ def _verb_workflows(_args: dict, _progress=None) -> dict:
         catalog = workflow.load_catalog()
     except workflow.WorkflowError as e:
         raise rscore.ValidationError(str(e))
-    # Tag each entry with whether it runs the worker/extension enable cone, so the
-    # create form can show the --enable presets only where they take effect
-    # (research flavor) instead of offering a silent no-op on a docker box or sandbox-dind host.
     for m in catalog:
-        m["has_worker_layer"] = rscore.workflow_has_worker_layer(m)
         # box_capable (STAGE_SANDBOX_DIND_AGENT): the sandbox-dind flavor shows the
         # agents + light-path group in the create dialog. Derived from data.
         m["box_capable"] = rscore.workflow_is_sandbox_dind(m)
-        # default_egress: the egress a create from this workflow resolves when the
-        # request names none (the same rule create() applies), so the form starts
-        # on it. Omitted when the configured default is unreadable or invalid; the
-        # form then starts on locked, the stricter side.
-        egress = rscore.workflow_default_egress(m)
-        if egress is not None:
-            m["default_egress"] = egress
     return {
         "workflows": catalog,                     # full manifests (substrate,
                                                   # repo/ref/setup presets, source,
-                                                  # has_worker_layer)
+                                                  # box_capable)
         # Each known agent + whether its host dist is pulled (STAGE_MULTI_AGENT). The
         # create form offers ONLY staged agents as on/off boxes — never an agent it
         # can't deploy — so a relayed `agents` set always validates in from_kwargs.
@@ -1348,8 +1337,6 @@ CREATE_WEBUI_FIELDS = frozenset({
     # refused pre-side-effect). There is deliberately no `box_*` here: a box's pair
     # is chosen per-box at box-add.
     "supervisor_model", "supervisor_effort",
-    "worker_model", "worker_effort",
-    "role_model", "role_effort",
     # pi's starting model (`provider/model`) + thinking level: IN-BOX like the
     # Claude pairs (they land in pi's own settings inside the container — no
     # path, host port or mount); from_kwargs holds the model to a strict
@@ -1432,13 +1419,9 @@ UPDATE_WEBUI_FIELDS = frozenset({
     "name", "enable", "disable",
     # Agent model + effort (STAGE_MODEL_SELECT). On UPDATE an unset field means
     # LEAVE UNCHANGED — not "reset to the default" (see the UpdateRequest note).
-    # A worker-only change is the cheapest write in the system: it touches no
-    # container at all.
     "supervisor_model", "supervisor_effort",
-    "worker_model", "worker_effort",
-    "role_model", "role_effort",
     # The finding referee's pairs (the ⚙ Agents box of a researcher
-    # project): IN-BOX like the worker pair — catalog tokens (Claude's) and a
+    # project): IN-BOX like the pair above — catalog tokens (Claude's) and a
     # pi provider/model id (pi's) written into the project's record, which
     # rs-memory reads inside the container; refused in update() on any other
     # project. No container is touched.
@@ -1909,10 +1892,8 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       # pre-side-effect in create().
                                       "branch",
                                       "egress", "enable", "disable",
-                                      # A dev project has no worker/role layer, so
-                                      # the dev card carries ONE model picker — the
-                                      # agent the researcher talks to. Same as any
-                                      # other non-research workflow's create dialog.
+                                      # The dev card carries ONE model picker — the
+                                      # agent the researcher talks to.
                                       "supervisor_model", "supervisor_effort",
                                       # pi's starting model + thinking level
                                       # (the dialog's pi tab), validated by the
@@ -2025,7 +2006,7 @@ MCP_RUN_EDIT_WEBUI_FIELDS = frozenset({"name", "description", "args", "port", "p
                                        "headers_set", "headers_remove", "destinations",
                                        "version", "command"})
 # Wiring one consumer (a project's agents, or one of its boxes) to servers.
-MCP_WIRE_WEBUI_FIELDS = frozenset({"project", "box", "servers", "workers"})
+MCP_WIRE_WEBUI_FIELDS = frozenset({"project", "box", "servers"})
 # One provider's API key (search.PROVIDERS): the provider's id and the key (a
 # SECRET: repr=False on the request, never in a result or a log); its
 # removal names the provider only.

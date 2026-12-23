@@ -61,7 +61,7 @@ A change of either in ⚙ restarts nothing on a running project; a stopped one g
 - The block on handmade subagents does not check a slash command the user types.
 - pi refuses a workflow script whose agent names RS cannot read as plain text, harmless ones included.
 
-Each container's command search path holds only the RS commands a person types there: `rs-worker` and `rs-role-mcp` in a research project, `rs-track` in a lab project, `rs-sandbox` where there is inner Docker, `rs-wt`, `rs-land`, `rs-manifest`, `rs-board` and `rs-docs` in a dev project or dev box, `rs-web-restart` where a web app runs, `rs-fetch` and `rs-sync` where fetch was chosen. A plain sandbox has none. RS's own helpers (the network guard, the web-app loop, the port forwarder, the stop hook) live in `/usr/local/lib/rs`.
+Each container's command search path holds only the RS commands a person types there: `rs-track` in a lab project, `rs-sandbox` where there is inner Docker, `rs-wt`, `rs-land`, `rs-manifest`, `rs-board` and `rs-docs` in a dev project or dev box, `rs-web-restart` where a web app runs, `rs-fetch` and `rs-sync` where fetch was chosen. A plain sandbox has none. RS's own helpers (the network guard, the web-app loop, the port forwarder) live in `/usr/local/lib/rs`.
 
 RS gives each agent its instructions in one read-only file in the agent's home, `~/.claude/rules/rs-instructions.md`, which both agents load. RS rewrites it at the project's Update and when one of its Workflow switches changes, so edits to it are lost. The workspace's `.claude/` and `.pi/` folders are the user's; RS writes nothing there. Its skills (`/ok`, `/ok-ingest`), the research `/log` command and pi's MCP servers live in the agents' home folders.
 

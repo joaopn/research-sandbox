@@ -81,14 +81,12 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 # imported directly (e.g. by the broker), not only via research.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import box_catalog  # noqa: E402  (box-preset catalog; staged into the supervisor)
-import defaults  # noqa: E402
 import image_registry  # noqa: E402  (the image shelf's registry client; stdlib only)
 import mcp_servers  # noqa: E402  (the MCP gateway's server list; stdlib only)
 import mcp_run  # noqa: E402  (MCP servers RS runs from an image: names, file, argv)
 import paths  # noqa: E402  (where RS keeps its own files; stdlib only)
 import mcp_paste  # noqa: E402  (a pasted MCP configuration → drafts of the Add form)
 import model_catalog  # noqa: E402  (agent model/effort catalog + per-type defaults; HOST-side only — never staged/baked into a container, see _read_models)
-import role_mcp  # noqa: E402
 import extension  # noqa: E402
 import workflow  # noqa: E402  (manifest store catalog; from_kwargs resolves --workflow)
 import gitea  # noqa: E402  (STAGE_DEV_GITEA: shared rs-gitea client + dev-lane host state)
@@ -112,8 +110,8 @@ class ProjectType(str, enum.Enum):
 
 class Substrate(str, enum.Enum):
     """Containment runtime — an INTERNAL axis, never a user-facing flag
-    (WORKFLOW_TAXONOMY Q7). ``dind-sysbox`` is today's sysbox DIND host (both
-    research and sandbox-dind flavors run on it); ``docker`` is a single runc
+    (WORKFLOW_TAXONOMY Q7). ``dind-sysbox`` is today's sysbox DIND host (the
+    sandbox-dind flavor runs on it); ``docker`` is a single runc
     container with no inner daemon. Resolved from the user-selected workflow's
     manifest in ``CreateRequest.from_kwargs`` (via ``_resolve_workflow``) and set
     on the request, so create() consumes it without re-deriving."""
@@ -186,15 +184,13 @@ BOX_FOLDER_NAME_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 # The project's inner Docker resolves a box folder anywhere in the project
 # container and follows a link that appears between RS's check and the box's
 # run. These top-level folders hold what inner containers write (each box's own
-# workspace, each worker's work folder, every mailbox, each role service's
-# state, the MCP proxy's logs), so a path BELOW one of them could be swapped for
+# workspace, every mailbox), so a path BELOW one of them could be swapped for
 # a link by a less-trusted agent: refused. The folders themselves stay givable
 # (RS creates them; only the project agent and the operator write the top
 # level). Compared case-folded (a case-insensitive projects folder would let
 # `Boxes/…` name `boxes/…`). MIRROR of rs_sandbox.FOLDER_RESERVED_TREES
 # (pytest-pinned equal).
-BOX_FOLDER_RESERVED_TREES = (".orchestrator", ".role-mcps", "boxes", "shared",
-                             "workers")
+BOX_FOLDER_RESERVED_TREES = (".orchestrator", "boxes", "shared")
 # mnt/<folder> is a host folder the project mounted: whoever writes that folder
 # on the host could swap a sub-folder of it for a link, so a box gets the whole
 # mounted folder (or all of mnt/), never a path below one. Compared case-folded.
@@ -233,16 +229,15 @@ _BOX_SKILL_REASONS = {
     "no-text": "the box type offering it is no longer in the catalog",
 }
 _BOX_SKILL_REASON_DEFAULT = "it could not be written; the skill is written again at the project's next Update"
-# Every worker and the project agent owns a mailbox /workspace/shared/<name>/,
-# and so does every box created sharing files with the project, at
-# shared/.boxes/<name>/ (the owner writes it, everyone else reads it, it
-# outlives its owner). One name namespace for all three, compared case-folded
-# (a box that does not share still takes its name): these names are taken — the project agent's
-# own `agent`, and every role service type (a role already publishes into
-# shared/<role>/). The in-supervisor box and worker tools carry MIRROR copies
-# (they are staged standalone); pytest-pinned equal.
+# The project agent owns the mailbox /workspace/shared/agent/, and every box
+# created sharing files with the project owns one at shared/.boxes/<name>/ (the
+# owner writes it, everyone else reads it, it outlives its owner). One name
+# namespace for both, compared case-folded (a box that does not share still
+# takes its name): these names are taken — the project agent's own `agent`. The
+# in-supervisor box tool carries a MIRROR copy (it is staged standalone);
+# pytest-pinned equal.
 MAILBOX_ROOT = "shared"
-RESERVED_MAILBOX_NAMES = ("agent", *sorted(role_mcp.ROLE_IPS))
+RESERVED_MAILBOX_NAMES = ("agent",)
 
 
 def _valid_box_folder(name: object) -> bool:
@@ -254,7 +249,7 @@ def _valid_box_folder_path(path: object) -> bool:
     """A normalised box folder path: one or more valid levels joined by "/",
     never below a reserved tree or a mounted host folder (mnt/<folder>);
     reserved names compared case-folded. A reserved folder itself (`shared`
-    included: the way to show a box the workers' output) stays givable."""
+    included: the way to show a box every mailbox) stays givable."""
     if not isinstance(path, str):
         return False
     parts = path.split("/")
@@ -716,7 +711,7 @@ _RETIRED_STYLE_MSG = "RS no longer offers this writing style — pick another on
 _UNSTAGED_STYLE_MSG = ("this project's working-mode files do not include this writing "
                        "style — Update the project, then try again")
 # A writing style asked for where RS never installs its working-mode files (a
-# research project and its boxes, a single-container project).
+# single-container project).
 _STYLE_NO_SUITE_MSG = ("a writing style is for projects that run their agents with RS's "
                        "working-mode files, which this project type does not")
 # The current box tool's `create` help names the working-mode value with this
@@ -765,7 +760,7 @@ FOLDER_PATHS_HELP_MARKER = "a,b/c"
 def _gate_box_tool_folder_paths(container: str, command: str,
                                 folders: "Sequence[str]") -> None:
     """Refuse a nested folder path that the project's box tool would not take.
-    Only asked when a path has a "/"; an absent tool (research's lazy staging
+    Only asked when a path has a "/"; an absent tool (the box add
     is about to put the current one in) or an unreadable help answers nothing
     and lets the request through — the tool's own refusal still stands."""
     if not any("/" in f for f in folders):
@@ -857,10 +852,7 @@ def _resolve_workflow(workflow_id: str) -> tuple[dict, "ProjectType", "Substrate
 
     The legacy project_type flavor is derived from manifest DATA — NOT a manifest
     field (which would entrench the very key the deferred refactor removes) and
-    NOT a workflow-name lookup (couples to names): a docker box is the research
-    flavor (matches slice 1's --substrate docker), the rs-sandbox-dind overlay is
-    the agent-less sandbox-dind flavor, everything else is research. Built-in-only for
-    now; BYO-overlay flavor derivation is a later slice."""
+    NOT a workflow-name lookup (couples to names): see _workflow_flavor."""
     try:
         catalog = {m["name"]: m for m in workflow.load_catalog()}
     except workflow.WorkflowError as e:
@@ -875,76 +867,15 @@ def _resolve_workflow(workflow_id: str) -> tuple[dict, "ProjectType", "Substrate
 
 def _workflow_flavor(manifest: dict) -> tuple["ProjectType", "Substrate"]:
     """The (project_type, substrate) a project created from this manifest gets
-    — pure, no catalog read, so callers that already hold a manifest (the
-    broker's `workflows` verb) derive the flavor exactly as create does. A docker
-    box is the research flavor, the rs-sandbox-dind overlay is the agent-less
-    sandbox-dind flavor, everything else is research. The manifest substrate is
+    — pure, no catalog read, so callers that already hold a manifest derive the
+    flavor exactly as create does. A project with an inner Docker is the
+    sandbox-dind flavor (the catalog loader refuses any other image for one); a
+    docker box carries the `research` flavor value. The manifest substrate is
     schema-validated by the catalog loader."""
     substrate = Substrate(manifest["substrate"])
-    mgmt_overlay = SANDBOX_DIND_IMAGE.split(":", 1)[0]  # "rs-sandbox-dind"
-    if substrate is Substrate.DOCKER:
-        project_type = ProjectType.RESEARCH
-    elif manifest.get("image_overlay") == mgmt_overlay:
-        project_type = ProjectType.SANDBOX_DIND
-    else:
-        project_type = ProjectType.RESEARCH
+    project_type = (ProjectType.RESEARCH if substrate is Substrate.DOCKER
+                    else ProjectType.SANDBOX_DIND)
     return project_type, substrate
-
-
-# The .env / environment key holding the operator's configured default egress
-# (Config.default_egress reads it; workflow_default_egress reads it the same way).
-DEFAULT_EGRESS_KEY = "DEFAULT_EGRESS"
-
-
-def default_egress_for(project_type, substrate, configured_default: str) -> str:
-    """The egress a create resolves when none is requested — the ONE rule create()
-    and the webui's create form both read. The sandbox-dind flavor and the docker
-    substrate are locked; everything else (the research flavor on dind) takes the
-    operator's configured default. `project_type` / `substrate` may be the enums
-    or their string values (str-mixin enums compare equal to their values)."""
-    if project_type == ProjectType.SANDBOX_DIND or substrate == Substrate.DOCKER:
-        return Egress.LOCKED.value
-    return configured_default
-
-
-def workflow_default_egress(manifest: dict) -> "str | None":
-    """The egress a create from this manifest resolves when none is requested,
-    for the webui's create form (the broker `workflows` verb). The configured
-    default is read with Config's precedence and nothing else — NOT through
-    load_config(), which can raise on an unrelated key and would write every .env
-    key into the broker's environment: the key's value when it is PRESENT in the
-    process environment (presence, not truthiness — an empty value must not fall
-    through to open), else the key from .env, else open. A .env that cannot be
-    read or decoded (OSError; UnicodeDecodeError is a ValueError), or a value
-    that is neither open nor locked, returns None: the caller omits the field
-    and the form falls back to locked, the stricter side."""
-    try:
-        if DEFAULT_EGRESS_KEY in os.environ:
-            configured = os.environ[DEFAULT_EGRESS_KEY]
-        else:
-            configured = read_env_value(DEFAULT_EGRESS_KEY) or Egress.OPEN.value
-    except (OSError, ValueError):
-        return None
-    if configured not in (Egress.OPEN.value, Egress.LOCKED.value):
-        return None
-    project_type, substrate = _workflow_flavor(manifest)
-    return default_egress_for(project_type, substrate, configured)
-
-
-def workflow_has_worker_layer(manifest: dict) -> bool:
-    """True iff a project created from this workflow runs the worker/extension
-    enable cone — i.e. its derived flavor is the research lab. create() skips the
-    cone on the docker substrate (no inner daemon) and on the sandbox-dind flavor
-    (sandbox-dind: an agent-less management host with no worker layer), so only a
-    dind-sysbox workflow that ISN'T the management overlay qualifies. Derived
-    from manifest DATA, mirroring _resolve_workflow — never a name lookup — so a
-    BYO dind workflow classifies correctly. The webui uses this (surfaced via the
-    broker `workflows` verb) to show the --enable presets only where they take
-    effect, instead of offering a silent no-op on a box with no worker layer."""
-    if manifest.get("substrate") != Substrate.DIND_SYSBOX.value:
-        return False
-    mgmt_overlay = SANDBOX_DIND_IMAGE.split(":", 1)[0]  # "rs-sandbox-dind"
-    return manifest.get("image_overlay") != mgmt_overlay
 
 
 def workflow_is_sandbox_dind(manifest: dict) -> bool:
@@ -952,8 +883,7 @@ def workflow_is_sandbox_dind(manifest: dict) -> bool:
     (dind-sysbox substrate + the rs-sandbox-dind overlay). Derived from manifest
     DATA, mirroring _resolve_workflow — never a name lookup. The webui uses this
     (surfaced via the broker `workflows` verb as `box_capable`) to show the agents +
-    light-path group for sandbox-dind, the same way it keys off `has_worker_layer`
-    for the research --enable presets."""
+    light-path group for sandbox-dind."""
     if manifest.get("substrate") != Substrate.DIND_SYSBOX.value:
         return False
     mgmt_overlay = SANDBOX_DIND_IMAGE.split(":", 1)[0]  # "rs-sandbox-dind"
@@ -1224,23 +1154,17 @@ def _stage_git_auth(container: str, ssh_key: str, user_name: str,
 
 
 # ---------------------------------------------------------------------------
-# Agent model + effort (STAGE_MODEL_SELECT). Four container types — supervisor,
-# worker, role, box — each resolving its OWN (model, effort) pair from
+# Agent model + effort (STAGE_MODEL_SELECT). Two container types — supervisor
+# and box — each resolving its OWN (model, effort) pair from
 # models/defaults.json ⊕ the operator's paths.model_defaults_file.
 # There is deliberately NO inheritance between types: a box does not follow the
-# supervisor, a worker follows nothing. One type, one lookup.
+# supervisor. One type, one lookup.
 #
-# The pair reaches an agent by one of two channels, split by who owns the argv:
-#   • a HUMAN-launched agent (supervisor / box tab) runs a login shell, not the
-#     agent — there is no argv to inject, so it rides container ENV
-#     (ANTHROPIC_MODEL / CLAUDE_CODE_EFFORT_LEVEL, both read by the agent CLI);
-#   • an agent WE spawn (analysis worker, role-MCP per-call session) gets the
-#     explicit --model / --effort flags, built in the entrypoint from the
-#     RS_AGENT_* env we set on its container.
-# Deliberately NOT ~/.claude/settings.json: a worker's settings.json is a COPY of
-# the supervisor's, so a `model` key there would propagate supervisor→worker —
-# exactly inverted — and it is installed no-clobber at six entrypoints, so
-# changing it later would silently not take.
+# A human launches the agent (supervisor / box tab): the tab runs a login shell,
+# not the agent, so there is no argv to inject, and the pair rides container ENV
+# (ANTHROPIC_MODEL / CLAUDE_CODE_EFFORT_LEVEL, both read by the agent CLI), or
+# the agent's own settings file on an image labelled for it
+# (AGENT_SETTINGS_LABEL).
 # ---------------------------------------------------------------------------
 def _resolve_model_pair(ctype: str, model: str = "", effort: str = "", *,
                         catalog: dict | None = None,
@@ -1257,14 +1181,12 @@ def _resolve_model_pair(ctype: str, model: str = "", effort: str = "", *,
 
 
 def _resolve_all_model_pairs(supervisor: tuple[str, str] = ("", ""),
-                             worker: tuple[str, str] = ("", ""),
-                             role: tuple[str, str] = ("", ""),
                              box: tuple[str, str] = ("", ""),
                              subagents: bool = False,
                              helpers: dict[str, tuple[str, str]] | None = None,
                              tracking: bool = False
                              ) -> dict[str, dict[str, str]]:
-    """Resolve all FOUR container types into concrete, mutually-valid pairs — the
+    """Resolve both container types into concrete, mutually-valid pairs — the
     exact shape written into `.orchestrator/project.json`. `subagents` adds the
     finding referee's pair and the analyst's and surveyor's, for a
     researcher project only: `rs-memory referee` reads the first from
@@ -1272,13 +1194,13 @@ def _resolve_all_model_pairs(supervisor: tuple[str, str] = ("", ""),
     editor's pair, for a lab project only: its tracking service reads it at
     each editor run. `helpers` maps each of those
     types to the create's requested pair, taken over the defaults ("" halves =
-    the default, as for the four types above).
+    the default, as for the two types above).
 
     Every pair (including `box`, which has no create-time field and therefore
     comes straight from the defaults file) passes through the effort-support drop
     BEFORE it is written. That is what makes the marker safe by construction: the
-    in-supervisor readers (`rs-worker`, `rs-sandbox`) consume it VERBATIM and have
-    no catalog to check it against — they are staged as standalone stdlib scripts
+    in-supervisor reader (`rs-sandbox`) consumes it VERBATIM and has
+    no catalog to check it against — it is staged as a standalone stdlib script
     and there is no `cli/` package in the image. Without this, an operator
     override of `box: {haiku, max}` would be frozen into the marker and the
     in-supervisor `rs-sandbox create` would compose `--model haiku --effort max`,
@@ -1286,8 +1208,7 @@ def _resolve_all_model_pairs(supervisor: tuple[str, str] = ("", ""),
     catalog = _model_catalog_checked()
     pairs = _model_defaults_checked(catalog)
     out: dict[str, dict[str, str]] = {}
-    for ctype, supplied in (("supervisor", supervisor), ("worker", worker),
-                            ("role", role), ("box", box)):
+    for ctype, supplied in (("supervisor", supervisor), ("box", box)):
         m, e = _resolve_model_pair(ctype, supplied[0], supplied[1],
                                    catalog=catalog, pairs=pairs)
         out[ctype] = {"model": m, "effort": e}
@@ -1411,7 +1332,7 @@ class CreateRequest:
     workflow: str                         # the USER-facing selector
     type: ProjectType = ProjectType.RESEARCH   # DERIVED from workflow (internal flavor)
     substrate: Substrate | None = None    # DERIVED from workflow (internal); never a flag
-    egress: Egress | None = None          # None ⇒ config/flavor default at run time
+    egress: Egress | None = None          # None ⇒ locked
     dind: DindMode | None = None          # None ⇒ cfg.default_dind at run time
     profile: str = "python"               # accepted for CLI parity; currently unused
     mount: tuple[str, ...] = ()
@@ -1453,8 +1374,7 @@ class CreateRequest:
     # `description` (which never enters the container). DERIVED in from_kwargs
     # from the resolved manifest's `greeting` (like service_defaults) — never a
     # user/broker input, so it stays out of CREATE_WEBUI_FIELDS. Staged to
-    # /workspace/.orchestrator/greeting at create for the management/research
-    # flavor; "" ⇒ no file staged.
+    # /workspace/.orchestrator/greeting at create; "" ⇒ no file staged.
     greeting: str = ""
     # A web app the project runs itself and shows as a tab that follows the
     # browser's address: the workflow manifest's `web` ({port, label, start};
@@ -1527,18 +1447,13 @@ class CreateRequest:
     # override. RESOLVED here in from_kwargs (host-side) and frozen CONCRETE into
     # the project marker — never a sentinel, because the in-supervisor readers
     # consume the marker verbatim and cannot resolve anything (no catalog there).
-    # `worker_*`/`role_*` are rejected on a workflow with no worker layer. There
-    # is no box_* field: a box's pair is chosen per-box at box-add, and its
+    # There is no box_* field: a box's pair is chosen per-box at box-add, and its
     # DEFAULT is written to the marker straight from the defaults file.
     # These names are claude-shaped (ANTHROPIC_MODEL / CLAUDE_CODE_EFFORT_LEVEL);
     # the day a second agent framework lands they become agent-keyed — which is
     # exactly why a box carries its own pair rather than inheriting one.
     supervisor_model: str = ""
     supervisor_effort: str = ""
-    worker_model: str = ""
-    worker_effort: str = ""
-    role_model: str = ""
-    role_effort: str = ""
     # pi's starting model (`provider/model`) and thinking level; "" = pi's own
     # pick. Valid only where the workflow deploys its selected agents and pi is
     # among them (see PI_MODEL_RE for why the model is free text).
@@ -1546,7 +1461,7 @@ class CreateRequest:
     pi_thinking: str = ""
     # A researcher project's referee and helper roles (the New
     # Project window's rows beside Agent): Claude's pairs resolved here like
-    # worker_*, frozen into models.referee/analyst/surveyor instead of the
+    # supervisor_*, frozen into models.referee/analyst/surveyor instead of the
     # installation defaults; pi's referee and analyst into pi_models.referee /
     # pi_models.analyst. "" = the installation default (pi's Agent model for
     # pi's analyst and referee). Refused on any other
@@ -1671,7 +1586,7 @@ class CreateRequest:
                 "not enabled on this host yet — enable Gitea from "
                 "Services → Gitea, then retry")
         # Per-flavor service defaults from the manifest (STAGE_EDITOR_DIST slice 2;
-        # validated at catalog-load time): research/sandbox-dind omit `services` ⇒ {}
+        # validated at catalog-load time): sandbox-dind omits `services` ⇒ {}
         # ⇒ editor on; `sandbox` declares {"code-server": false} ⇒ lean box.
         service_defaults = dict(manifest.get("services") or {})
         # Starting message (STAGE_SPAWN_GREETING): manifest-derived, coerced to a
@@ -1863,9 +1778,8 @@ class CreateRequest:
         # deploys the full set (per-agent mounts); sandbox-dind deploys exactly
         # the selection into its OWN ~/.local, and nothing when none is, while
         # /opt/agent-dist always carries the selection plus claude as the box
-        # copy-source (Option C, _dind_agent_sets);
-        # research ignores the set (noted in create(),
-        # fleet floor below). Dedup preserving order so a box never double-mounts.
+        # copy-source (Option C, _dind_agent_sets). Dedup preserving order so a box
+        # never double-mounts.
         raw_agents = kw.get("agents")
         agents = tuple(dict.fromkeys(_as_tuple(
             raw_agents if raw_agents is not None else manifest.get("agents"))))
@@ -1901,12 +1815,11 @@ class CreateRequest:
         agent_limits = _create_agent_limits(
             kw, takes=dev_lane or research_memory or research_tracking)
         # Fleet floor (STAGE_AGENT_DIST slice 2): EVERY dind project deploys claude
-        # from the dist (no bake) — research flavor for the supervisor + worker/
-        # role-MCP/PI fleet, sandbox-dind flavor for its rs-sandbox-box boxes (FROM
-        # rs-analysis-base). So a dind create needs a pulled dist EVEN when the
-        # supervisor is created agent-less: /opt/agent-dist is still staged as the
-        # box copy-source (Option C). (docker boxes use the explicit --agent path
-        # above.) `research start` auto-pulls if absent, so this floor rarely trips.
+        # from the dist (no bake) for its rs-sandbox-box boxes. So a dind create needs
+        # a pulled dist EVEN when the supervisor is created agent-less:
+        # /opt/agent-dist is still staged as the box copy-source (Option C).
+        # (docker boxes use the explicit --agent path above.) `research start`
+        # auto-pulls if absent, so this floor rarely trips.
         if substrate is Substrate.DIND_SYSBOX and not dist_present(DEFAULT_AGENT):
             raise ValidationError(
                 f"no cached {DEFAULT_AGENT} dist — pull it under Host → Software first")
@@ -1921,8 +1834,8 @@ class CreateRequest:
         # flag through the SAME function + manifest base that create() uses at the
         # service_flags call, so the floor and that flag can't disagree by
         # construction. `research start` auto-pulls if absent, so this rarely trips.
-        svc_en = _split_enable_tokens(",".join(_as_tuple(kw.get("enable"))))[0]
-        svc_dis = _split_disable_tokens(",".join(_as_tuple(kw.get("disable"))))[0]
+        svc_en = ",".join(_as_tuple(kw.get("enable")))
+        svc_dis = ",".join(_as_tuple(kw.get("disable")))
         editor_on = _compute_service_flags(
             svc_en, svc_dis, base=(service_defaults or None)).get("code-server", True)
         if editor_on and not editor_dist_present():
@@ -1948,7 +1861,7 @@ class CreateRequest:
             raise ValidationError(
                 "no cached reader dist — pull it under Host → Software first")
         # Node seed floor (STAGE_NODE_SEED). SUBSTRATE-AGNOSTIC (unlike the reader's
-        # dind-only floor): node reaches all three flavors, so the check is a plain
+        # dind-only floor): node reaches both substrates, so the check is a plain
         # dist-presence gate. Same flag-aware resolution as the floors above; node
         # defaults OFF, so an un-flagged create never trips this. Message names NO
         # CLI verb (it reaches the browser verbatim — the editor/reader die()s that
@@ -1966,13 +1879,10 @@ class CreateRequest:
         # freezing a broken pair into the marker. An explicitly-set effort a model
         # cannot support raises; a merely-defaulted one is dropped (else choosing
         # an effort-less tier for a type whose default effort is set could not be
-        # expressed at all). Only the docker substrate lacks NOTHING here: every
-        # flavor has an agent the researcher talks to, so `supervisor_*` always
-        # applies. `worker_*`/`role_*` exist only where a worker layer does.
+        # expressed at all). Every flavor has an agent the researcher talks to,
+        # so `supervisor_*` always applies.
         catalog = _model_catalog_checked()
         model_pairs = _model_defaults_checked(catalog)
-        has_worker_layer = (project_type is ProjectType.RESEARCH
-                            and substrate is Substrate.DIND_SYSBOX)
         # The MCP servers' shape (mcp_wire's own) and whether this project has
         # an agent that can be wired. Whether they can be had now is create()'s
         # to ask (_gate_project_mcps): it takes a docker call.
@@ -1980,30 +1890,13 @@ class CreateRequest:
         if kw.get("mcp_servers") is not None:
             wanted_mcps = McpWireRequest.from_kwargs(
                 project=_require_name(kw.get("name")), servers=kw["mcp_servers"]).servers
-        if wanted_mcps and has_worker_layer:
-            raise ValidationError(MCP_RESEARCH_AGENT)
         if wanted_mcps and not agents:
             raise ValidationError(PROJECT_MCP_NEEDS_AGENT)
-        if not has_worker_layer and any(
-                kw.get(f) or "" for f in
-                ("worker_model", "worker_effort", "role_model", "role_effort")):
-            raise ValidationError(
-                "the Workers and Role-MCPs models apply only to a workflow with a "
-                "worker layer (the research workflow); this workflow has none")
         sup_m, sup_e = _resolve_model_pair(
             "supervisor", kw.get("supervisor_model") or "",
             kw.get("supervisor_effort") or "", catalog=catalog, pairs=model_pairs)
-        wrk_m, wrk_e = _resolve_model_pair(
-            "worker", kw.get("worker_model") or "", kw.get("worker_effort") or "",
-            catalog=catalog, pairs=model_pairs)
-        rol_m, rol_e = _resolve_model_pair(
-            "role", kw.get("role_model") or "", kw.get("role_effort") or "",
-            catalog=catalog, pairs=model_pairs)
         pi_model, pi_thinking = _validated_pi_pair(
-            kw.get("pi_model"), kw.get("pi_thinking"),
-            deploys_agents=(substrate is Substrate.DOCKER
-                            or project_type is ProjectType.SANDBOX_DIND),
-            agents=agents)
+            kw.get("pi_model"), kw.get("pi_thinking"), agents=agents)
         helper_pairs = _validated_subagent_pairs(kw, subagents=research_subagents,
                                                  agents=agents, catalog=catalog,
                                                  pairs=model_pairs, pi_model=pi_model,
@@ -2012,11 +1905,10 @@ class CreateRequest:
                                                agents=agents, catalog=catalog,
                                                pairs=model_pairs, pi_model=pi_model)
         # The working-mode files reach a project exactly where create() stages
-        # them: the Docker-in-Docker substrate with the sandbox-dind type.
+        # them: the Docker-in-Docker substrate.
         harness = _validated_harness(_harness_shape(kw, HARNESS_PROJECT_FIELDS),
                                      dev=bool(manifest.get("dev")),
-                                     suite=(project_type is ProjectType.SANDBOX_DIND
-                                            and substrate is Substrate.DIND_SYSBOX),
+                                     suite=substrate is Substrate.DIND_SYSBOX,
                                      agents=agents)
         switches = _research_switch_args(kw, research_tracking)
         if any(switches.values()) and not research_subagents:
@@ -2065,8 +1957,6 @@ class CreateRequest:
             dev_branch=dev_branch,
             fetch=fetch,
             supervisor_model=sup_m, supervisor_effort=sup_e,
-            worker_model=wrk_m, worker_effort=wrk_e,
-            role_model=rol_m, role_effort=rol_e,
             pi_model=pi_model, pi_thinking=pi_thinking,
             **helper_pairs,
             **editor_pairs,
@@ -2095,7 +1985,7 @@ def _validated_subagent_pairs(kw: dict, *, subagents: bool, agents: "Sequence[st
     """The create's referee and helper pairs, checked before any side effect:
     refused on a workflow without `subagents`, Claude's without Claude among
     the agents and pi's referee and analyst without pi. A Claude pair given
-    (either half) is resolved against the catalog like worker_* (an unknown
+    (either half) is resolved against the catalog like supervisor_* (an unknown
     tier or an impossible pair refused); an empty one stays "" and create()
     freezes the installation default. A researcher project with pi
     needs a model for pi's referee: its own (pi_referee_model) or pi's Agent
@@ -2854,7 +2744,7 @@ def _validated_harness(values: dict[str, str], *, dev: bool, suite: bool,
     """`values` (from _harness_shape) checked against where they would land:
     only a dev workflow (or a dev box) takes them, except the writing style,
     which any place that receives RS's working-mode files takes (`suite`: a
-    Docker-in-Docker project other than research, or an agent's box in one);
+    Docker-in-Docker project, or an agent's box in one);
     Claude's pair needs Claude among `agents`, pi's pair needs pi, and a role's
     agent needs both. Returns `values` unchanged."""
     if not any(values.values()):
@@ -2910,13 +2800,11 @@ def _harness_settings_env(values: dict[str, str]) -> list[str]:
     return args
 
 
-def _validated_pi_pair(model: Any, thinking: Any, *, deploys_agents: bool,
+def _validated_pi_pair(model: Any, thinking: Any, *,
                        agents: "Sequence[str]") -> tuple[str, str]:
-    """Shape-check pi's starting model + thinking level. Refused unless the
-    workflow deploys its selected agents (the docker substrate and the
-    sandbox-dind type, exactly create()'s `deployed_agents` condition — research
-    stages Claude only) and pi is among them: a value with nothing to land on is
-    a dead-end field. The texts reach the browser verbatim, so they name the
+    """Shape-check pi's starting model + thinking level. Refused unless pi is
+    among the project's agents: a value with nothing to land on is a dead-end
+    field. The texts reach the browser verbatim, so they name the
     dialog's fields, never a command-line flag."""
     for v, what in ((model, "pi model"), (thinking, "pi thinking level")):
         if v is not None and not isinstance(v, str):
@@ -2925,9 +2813,6 @@ def _validated_pi_pair(model: Any, thinking: Any, *, deploys_agents: bool,
     thinking = (thinking or "").strip()
     if not (model or thinking):
         return "", ""
-    if not deploys_agents:
-        raise ValidationError(
-            "this workflow runs Claude only, so it takes no pi model or thinking level")
     if "pi" not in agents:
         raise ValidationError(
             "a pi model or thinking level needs pi among the project's agents")
@@ -2990,18 +2875,14 @@ class UpdateRequest:
     # **UNCHANGED** — NOT "apply the type default", which is what it means on the
     # identically-named CreateRequest fields. UpdateRequest has no other scalar
     # string field, so the distinction has no local precedent and must be stated:
-    # were "" to re-default here, `update --worker-model haiku` would silently
-    # stamp the type defaults over the supervisor and role pairs the researcher
-    # had already chosen, AND — because the supervisor pair would then look
+    # were "" to re-default here, `update --referee-model haiku` would silently
+    # stamp the type defaults over the pairs the researcher had already
+    # chosen, AND — because the supervisor pair would then look
     # "changed" — it would trigger the multi-minute _recreate_supervisor that the
     # granular update path exists to avoid. `live_ok` requires every model field above to be empty
     # for exactly this reason; the two are a matched pair.
     supervisor_model: str = ""
     supervisor_effort: str = ""
-    worker_model: str = ""
-    worker_effort: str = ""
-    role_model: str = ""
-    role_effort: str = ""
     # The finding referee's pair (a researcher project only, checked
     # in update() against the record): written into models.referee, which
     # `rs-memory referee` reads at each run, so no container is touched.
@@ -3048,9 +2929,8 @@ class UpdateRequest:
     # unchanged. Slice 1 is ADD-only: the set must be a superset of the marker's
     # (checked in update(), which has the project; from_kwargs checks shape, enum
     # and dist presence). Applied LIVE on sandbox-dind (a merged re-stage into
-    # the running supervisor, no recreate); refused on research (claude-only —
-    # the Stop hook) and on the docker substrate (agent mounts are docker-run
-    # fixed).
+    # the running supervisor, no recreate); refused on the docker substrate
+    # (agent mounts are docker-run fixed).
     agents: tuple[str, ...] | None = None
     # pi's starting model + thinking level, and the working mode with the
     # doer/checker models (I33 slice 3): "" = unchanged, like every field
@@ -3111,8 +2991,6 @@ class UpdateRequest:
         {type: {model?, effort?}}. Empty dict ⇒ no model change requested."""
         out: dict[str, dict[str, str]] = {}
         for ctype, m, e in (("supervisor", self.supervisor_model, self.supervisor_effort),
-                            ("worker", self.worker_model, self.worker_effort),
-                            ("role", self.role_model, self.role_effort),
                             ("referee", self.referee_model, self.referee_effort),
                             (EDITOR_MODEL_TYPE, self.editor_model, self.editor_effort),
                             ("analyst", self.analyst_model, self.analyst_effort),
@@ -3161,8 +3039,7 @@ class UpdateRequest:
         # Validate ONLY what was supplied — no defaulting (see the field note).
         catalog = None
         vals: dict[str, str] = {}
-        for f in ("supervisor_model", "supervisor_effort", "worker_model",
-                  "worker_effort", "role_model", "role_effort",
+        for f in ("supervisor_model", "supervisor_effort",
                   "referee_model", "referee_effort",
                   *EDITOR_FIELDS,
                   "analyst_model", "analyst_effort",
@@ -3196,7 +3073,7 @@ class UpdateRequest:
         # against a STORED effort is re-checked in update() against the marker
         # (there the stored effort is dropped, not rejected — the researcher
         # explicitly asked for the new model, so the model wins).
-        for ctype in ("supervisor", "worker", "role", "referee", EDITOR_MODEL_TYPE,
+        for ctype in ("supervisor", "referee", EDITOR_MODEL_TYPE,
                       *HELPER_MODEL_TYPES):
             m, e = vals[f"{ctype}_model"], vals[f"{ctype}_effort"]
             if m and e and not _claude_effort_ok(m, e, catalog):
@@ -3447,7 +3324,6 @@ class CreateResult:
     ssh_port: int
     ssh_password: str                       # in-memory only
     mounts: dict[str, str] = field(default_factory=dict)        # basename → host src
-    workers: list[str] = field(default_factory=list)            # enabled (all-or-abort)
     # Light-path harness result (non-secret; for the report). NEVER github_pat —
     # CreateResult is asdict'd into the broker reply + lingers in webui OP_RUNS.
     repo: str = ""
@@ -3477,7 +3353,6 @@ class ProjectStatus:
     workspace: str
     ssh_port: str | None
     inner_workers: list[str] = field(default_factory=list)   # "name\tstatus\timage" lines
-    registry_count: int = 0
 
 
 @dataclass
@@ -3493,10 +3368,8 @@ class ActionResult:
 class UpdateResult:
     project: str
     rebuilt: bool
-    workers_enabled: list[str] = field(default_factory=list)
-    workers_disabled: list[str] = field(default_factory=list)
     # Container types whose STORED effort a model change invalidated and which
-    # therefore had it dropped (e.g. `--worker-model haiku` against a stored
+    # therefore had it dropped (e.g. `--referee-model haiku` against a stored
     # `max`: haiku accepts no effort level, and the explicitly-requested model
     # wins). Reported so the drop is never silent.
     effort_dropped: list[str] = field(default_factory=list)
@@ -3602,9 +3475,8 @@ class BoxAddRequest:
     # box_add, which has the catalog); recorded at create, never changed.
     trusted_browser: bool = False
     # The box's working mode and doer/checker models (HARNESS_FIELDS; dev
-    # boxes with an agent, outside research — gated in box_add, which has the
-    # catalog and the project type). The writing style: any box with an agent,
-    # outside research. Shape-checked here.
+    # boxes with an agent — gated in box_add, which has the
+    # catalog). The writing style: any box with an agent. Shape-checked here.
     harness_mode: str = ""
     doer_model: str = ""
     checker_model: str = ""
@@ -5503,9 +5375,8 @@ class DevProjectProvisionRequest:
     egress: str | None = None
     enable: tuple = ()
     disable: tuple = ()
-    # A dev project has no worker/role layer, so it carries the supervisor pair
-    # only — one model picker on the dev card, like any other non-research
-    # workflow's create dialog.
+    # A dev project carries the supervisor pair only — one model picker on the
+    # dev card.
     supervisor_model: str = ""
     supervisor_effort: str = ""
     # pi's starting model + thinking level (the dialog's pi tab), validated by
@@ -5968,7 +5839,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
 
     Failure policy:
       • Missing prerequisites / bad inputs → die() (SystemExit), aborts.
-      • A requested worker or sandbox that won't enable → aborts the whole
+      • A box image that cannot be brought in → aborts the whole
         create (fail-explicit; the partial project is left standing so it can
         be inspected or destroyed and retried).
 
@@ -6025,28 +5896,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     substrate = req.substrate
     is_docker = substrate is Substrate.DOCKER
 
-    # Light-path harness is the docker box's capability (WORKFLOW_TAXONOMY_S4) AND
-    # the sandbox-dind flavor's (STAGE_SANDBOX_DIND_AGENT); on the research/overlay
-    # workflow an effective repo/setup is noted-and-ignored, mirroring the docker-
-    # side note for ignored worker/extension tokens below.
-    if (not is_docker and project_type != PROJECT_TYPE_SANDBOX_DIND
-            and (req.repo or req.setup)):
-        print("note: --repo/--setup-script apply only to the light-path docker "
-              "box / sandbox-dind; ignoring for this workflow", file=sys.stderr)
-    # --agent(s) deploys an agent-dist set into the docker box (STAGE_MULTI_AGENT);
-    # sandbox-dind deploys exactly that set into the supervisor's OWN ~/.local
-    # (step 6 below, _dind_agent_sets). Only on the research/
-    # overlay workflow is the explicit set unwired (the fleet uses the floor), so
-    # it's noted-and-ignored there.
-    if (not is_docker and project_type != PROJECT_TYPE_SANDBOX_DIND
-            and req.agents):
-        print(f"note: --agent {','.join(req.agents)} applies only to the docker "
-              "box / sandbox-dind; ignoring for this workflow", file=sys.stderr)
-
-    substrate_image = (
-        MINIMAL_IMAGE if is_docker
-        else SANDBOX_DIND_IMAGE if project_type == PROJECT_TYPE_SANDBOX_DIND
-        else SUPERVISOR_IMAGE)
+    substrate_image = MINIMAL_IMAGE if is_docker else SANDBOX_DIND_IMAGE
 
     progress.step("validate", "checking prerequisites")
     # The task cap from the host settings — read here, before anything exists,
@@ -6057,12 +5907,11 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if not run_quiet(["docker", "image", "inspect", substrate_image]):
         die(f"the project image {substrate_image} is not built on this computer: "
             "Rebuild all on Host → Software, then create the project again")
-    # A research or sandbox-dind image from before RS's current layout would
+    # A sandbox-dind image from before RS's current layout would
     # write RS's files into the project's own folders at its first boot and
-    # report success: refuse before anything exists. Keyed on the IMAGE (the
-    # Docker substrate derives the research type too, and rs-minimal carries
-    # no such label).
-    if substrate_image in (SUPERVISOR_IMAGE, SANDBOX_DIND_IMAGE):
+    # report success: refuse before anything exists (rs-minimal carries no such
+    # label).
+    if not is_docker:
         layout = _image_instructions_layout(substrate_image)
         if layout is None:
             raise ValidationError(OLD_INSTRUCTIONS_LABEL_CREATE_ERROR)
@@ -6109,14 +5958,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     if refusal:
         raise ValidationError(refusal)
 
-    # Egress. Sandbox flavor and the docker substrate default to `locked`;
-    # research to cfg default — the shared rule the webui's create form reads too.
-    egress = (req.egress.value if req.egress is not None else None) or (
-        default_egress_for(project_type, substrate, cfg.default_egress))
-    # The allowlist only when asked for; a configured default is open or
-    # locked, as before.
-    if req.egress is None and egress not in ("open", "locked"):
-        die(f"invalid --egress value: {egress!r} (expected open|locked)")
+    # Egress: locked unless the create names another mode.
+    egress = req.egress.value if req.egress is not None else Egress.LOCKED.value
     if egress == Egress.ALLOWLIST.value:
         # Before any side effect: the Allowlist must be readable and each
         # pinned host must look up to public addresses (looked up again when
@@ -6220,11 +6063,9 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # The resolved agent set, with FOUR readers: the marker below, the docker-box
     # label+mount branch (gated `is_docker` — never fires for dind), the
     # CreateResult (surfaces in the create report), and — via the marker — the
-    # recreate re-stage. Research stays []: its fleet deploy is flavor-forced
-    # (fleet floor) and never consults the set.
-    deployed_agents = list(req.agents) if (
-        is_docker or project_type == PROJECT_TYPE_SANDBOX_DIND) else []
-    # Agent model + effort (STAGE_MODEL_SELECT): all FOUR container types, frozen
+    # recreate re-stage.
+    deployed_agents = list(req.agents)
+    # Agent model + effort (STAGE_MODEL_SELECT): both container types, frozen
     # CONCRETE and already effort-drop-resolved. `box` has no create-time field —
     # it comes straight from the defaults file — so it MUST pass through the same
     # resolver here, or an operator override of `box: {haiku, max}` would land in
@@ -6233,8 +6074,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # `--model haiku --effort max`.
     model_pairs = _resolve_all_model_pairs(
         supervisor=(req.supervisor_model, req.supervisor_effort),
-        worker=(req.worker_model, req.worker_effort),
-        role=(req.role_model, req.role_effort),
         subagents=req.research_subagents,
         helpers={t: (getattr(req, f"{t}_model"), getattr(req, f"{t}_effort"))
                  for t in (*SUBAGENT_MODEL_TYPES, EDITOR_MODEL_TYPE)},
@@ -6363,7 +6202,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
             marker["agent_settings"]["effort_tiers"] = True
     # Starting message (STAGE_SPAWN_GREETING) for the workflow's main shell, read
     # by the Management/Supervisor tab on first byobu new-session. Manifest-
-    # derived; skip on empty so research/docker (no greeting) stage no stray file.
+    # derived; skip on empty so a workflow without a greeting stages no stray file.
     try:
         orch_files.write_text(workspace_path, "project.json",
                               json.dumps(marker, indent=2) + "\n")
@@ -6386,39 +6225,11 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     network, router_ip = ensure_project_network(project, egress, progress)
     wire_webui_to_projects(progress)
 
-    # 3. Build docker run argv. Peel --enable/--disable tokens into service vs
-    #    worker registries before computing service flags. The docker substrate
-    #    has no worker/role-mcp layer, so only service tokens (code-server) apply
-    #    there — worker tokens are noted and ignored.
-    enable_services, enable_workers = \
-        _split_enable_tokens(",".join(req.enable))
-    disable_services, disable_workers = \
-        _split_disable_tokens(",".join(req.disable))
-    if is_docker:
-        if enable_workers or disable_workers:
-            print("note: the docker substrate has no worker layer; "
-                  "ignoring those --enable/--disable tokens", file=sys.stderr)
-        enable_workers = []
-    else:
-        _dis_w = set(disable_workers)
-        if project_type == PROJECT_TYPE_SANDBOX_DIND:
-            for w in enable_workers:
-                print(f"note: --enable {w!r}: sandbox projects have no worker layer; "
-                      f"ignoring (for a browser box use the websearcher box preset)",
-                      file=sys.stderr)
-            enable_workers = []
-        else:
-            enable_workers = [w for w in _ordered_union(defaults.enabled("worker"), enable_workers)
-                              if w not in _dis_w]
-        for role in enable_workers:
-            try:
-                role_mcp.validate_role(role)
-            except ValueError as e:
-                die(str(e))
+    # 3. Build docker run argv.
     # base = per-flavor manifest defaults (STAGE_EDITOR_DIST slice 2): the sandbox
     # workflow declares code-server off so a bare box is lean; --enable flips it on.
     service_flags = _compute_service_flags(
-        enable_services, disable_services, base=(req.service_defaults or None))
+        ",".join(req.enable), ",".join(req.disable), base=(req.service_defaults or None))
     docker_args = build_supervisor_docker_args(
         container_name=container_name,
         project=project,
@@ -6512,7 +6323,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # 5'. Its SSH port, published by its relay.
     ensure_ssh_relay(project, ssh_port)
 
-    workers_enabled: list[str] = []
     history_line = ""
 
     clone_dir = ""
@@ -6520,7 +6330,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # Where the mountpoint step above could not make mnt/, docker made it,
         # owned by root; hand it back (a no-op on every other create).
         _reclaim_mount_root(container_name, workspace_path, progress)
-        # No inner dockerd: nothing to stage, no proxy, no worker/extension cone.
+        # No inner dockerd: nothing to stage.
         # Node seed (STAGE_NODE_SEED, D2 — the RACE FIX): deploy node HOST-SIDE and
         # SYNCHRONOUSLY, BEFORE the light-path setup runs. `docker run` returns while
         # the entrypoint is still working (agent-dist cp, the slow editor deploy), so
@@ -6595,210 +6405,147 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         if not_lifted:
             print(f"inner fence not lifted in {container_name}: {not_lifted}", file=sys.stderr)
             die(INNER_FENCE_NOT_LIFTED)
-        is_management = project_type == PROJECT_TYPE_SANDBOX_DIND
-        if is_management:
-            # Sandbox-dind is the docker `sandbox` flavor + DIND
-            # (STAGE_SANDBOX_DIND_AGENT): the supervisor RUNS an agent itself and
-            # gets the light-path harness. /opt/agent-dist is ALWAYS staged with
-            # the selection plus claude (the copy-source any box's agent toggle
-            # deploys from — Option C), while the supervisor's OWN ~/.local gets
-            # exactly the agents ticked (_dind_agent_sets over the marker just
-            # written: a pi-only project runs no claude itself); an agent-less
-            # create leaves the supervisor unwired.
-            staged, local = _dind_agent_sets(marker)
-            _report_warnings(_stage_agent_dist(
-                container_name, staged, deploy_local=bool(local),
-                **_local_deploy_kwargs(staged, local),
-                **({"pi_pair": pi_pair} if pi_pair else {})), progress)
-            # RS's instructions into the agent's home (the dev text with the
-            # request's resolved base branch, else the workflow's own text or
-            # the notice alone). Before the working-mode suite: its installer
-            # makes a role lean only where the writer has laid that role's
-            # part of the text.
-            _write_project_instructions(
-                project, container_name, workspace_path, progress=progress,
-                branch=effective_dev_branch if req.dev_repo else None,
-                has_file=False)
-            # The working-mode suite (I33): into the shared copy for the boxes,
-            # and into the project container's own agents.
-            _report_warnings(_stage_harness(container_name, local, workspace_path), progress)
-            # The recorded Claude model into Claude's own settings (I33 slice 3).
-            _apply_agent_settings_pending(container_name, workspace_path, local,
-                                          claude_in_settings=model_in_settings,
-                                          progress=progress)
-            # RS's status bar (#524), before any box (the box tool copies the
-            # staged files on). A failure is a warning here: create's result
-            # carries the new project's sign-in, which an error would drop; the
-            # next Update stages again and reports it as an error.
-            _status_bar_warnings(_apply_status_bar(project, container_name, workspace_path,
-                                                   local, boxes=True, progress=progress),
-                                 progress)
-            # The block on Claude's links to the Anthropic account, as chosen.
-            _apply_account_links(container_name, workspace_path, local, progress=progress)
-            # A researcher project's memory kit (its record says so): the
-            # command on PATH, the agents' hooks and settings, its skills.
-            _status_bar_warnings(_apply_memory_kit(project, container_name, workspace_path,
-                                                   local, progress=progress), progress)
-            # A lab project's tracking kit (its record says so): the command
-            # on PATH, the agents' hooks and pi extension.
-            _status_bar_warnings(_apply_track_kit(project, container_name, workspace_path,
-                                                  local, progress=progress), progress)
-            # Editor dist staged whenever cached so any box can RO-mount
-            # /opt/editor-dist; deploy_local follows the RESOLVED code-server
-            # flag (default ON since the editor-by-default slice — a
-            # --disable code-server project stages the mount source but
-            # deploys no supervisor editor). Staged before any box spawn.
-            if editor_dist_present():
-                _stage_editor_dist(container_name,
-                                   deploy_local=service_flags.get("code-server", True))
-            # Reader dist (STAGE_READER): staged when cached so a later live-enable is
-            # deploy-only; deployed now iff the reader flag resolved ON (default off).
-            # The create-time floor guaranteed a dist when reader is enabled.
-            if reader_dist_present():
-                _stage_reader_dist(container_name,
-                                   deploy_local=service_flags.get("reader", False))
-            # Node seed (STAGE_NODE_SEED): staged when cached so a later flag-on is
-            # deploy-only; deployed into the supervisor's own ~/.local iff node
-            # resolved ON (default off). Synchronous + ordered BEFORE _run_light_harness
-            # below, so the dind side is never racy (unlike the docker box, which
-            # needs the explicit host deploy D2).
-            if node_dist_present():
-                _stage_node_dist(container_name,
-                                 deploy_local=service_flags.get("node", False))
-            # Box harness (STAGE_DIND_UNIFY — a standing dind utility, no longer an
-            # opt-in): stage the rs-sandbox CLI (no longer baked) + bring both box
-            # images in and record them (the marker was written above). Eager for
-            # sandbox-dind; research brings the image a box needs on its first
-            # box_add (research create never touches boxes — frozen lane).
-            _stage_rs_sandbox(container_name)
-            for _host_base, _repo, _latest in _BOX_IMAGES:
-                _result = _bring_box_image(container_name, network, workspace_path,
-                                           _host_base)
-                if _result.reason:
-                    die(_result.reason)
-            # Stage the resolved box-preset catalog so the in-supervisor rs-sandbox
-            # can resolve presets for a directly-invoked `rs-sandbox create`
-            # (box_add refreshes it live; STAGE_BOX_EXT_UX). Best-effort.
-            _stage_box_catalog(workspace_path, strict=False, progress=progress)
-            # The app versions the box types name, for the box tool (a step of
-            # its own: the catalog step skips its write when the custom-type
-            # registry is broken). Best-effort at create: a box whose setup
-            # names a pin refuses until a start or box add stages them.
-            _stage_app_pins_warn(workspace_path, app_pins, progress)
-            # Optional GitHub SSH auth + git identity, BEFORE the clone (which
-            # needs the key). Raises HarnessError on failure.
-            _stage_git_auth(container_name, req.github_ssh_key,
-                            req.git_user_name, req.git_user_email, progress)
-            # Light-path harness: clone repo@ref + run setup on the supervisor
-            # (after inject_route; raises HarnessError on failure, box left standing).
-            clone_dir = _run_light_harness(
-                container_name, req.repo, req.ref, req.setup, req.github_pat, progress,
-                use_ssh=bool(req.github_ssh_key))
-            # Dev workflow step (STAGE_DEV_GITEA S2, create-time by PI decision:
-            # the repo is mandatory on a dev workflow): attach the shared gitea
-            # to the project bridge, record + stage the wiring (non-secret JSON
-            # + in-supervisor token), and clone the agent fork into the
-            # supervisor workspace. After inject_route + the dist staging above.
-            # A clone failure raises HarnessError and leaves the project
-            # standing: `research dev attach` re-stages idempotently and only
-            # the clone needs a manual in-project finish (or destroy+recreate).
-            if req.dev_repo:
-                progress.step("dev-attach", "attaching shared gitea")
-                # A dev-workflow project NEEDS gitea — resume an enabled one
-                # (never create; deliberate-create model), die with the enable
-                # remedy if it was never enabled.
-                _resume_gitea(require=True, progress=progress)
-                gitea_ip = _connect_gitea_to_project_network(network)
-                if not gitea_ip:
-                    _die_gitea_not_connected(
-                        f"project {project!r} was made, but Gitea could not be "
-                        f"connected to it, so its repository was not cloned",
-                        "destroy the project and create it again")
-                # Per-consumer identity: the PROJECT's own dev agent gets its
-                # user + fork + token here (provisioning lives at the point
-                # that needs an agent, never in shared wiring).
-                dev_user = gitea.agent_username(gitea.consumer_for(project))
-                try:
-                    if req.dev_local:
-                        gitea.provision_local(_gitea_host_port(), req.dev_repo,
-                                              dev_user)
-                    else:
-                        gitea.provision_consumer(_gitea_host_port(), req.dev_repo,
-                                                 dev_user,
-                                                 default_branch=effective_dev_branch)
-                except gitea.GiteaError as e:
-                    # Mid-side-effect (mirrors the adjacent no-IP die): a raw
-                    # GiteaError would escape dispatch into socketserver.
-                    die(f"could not provision the project's dev identity: {e}")
-                gitea.record_attachment(project,
-                                        gitea.LOCAL_CLASS if req.dev_local else "agent",
-                                        req.dev_repo,
-                                        gitea_ip, box=None, user=dev_user,
-                                        branch=effective_dev_branch)
-                _stage_dev_gitea(project, cfg, gitea_ip=gitea_ip, progress=progress)
-                _link_dev_commands(project, container_name, progress)
-                clone_dir = _run_dev_clone(container_name, req.dev_repo,
-                                           dev_user, effective_dev_branch,
-                                           progress, local=req.dev_local)
-        else:
-            stage_worker_image(container_name, ANALYSIS_IMAGE, match_host=True)
-            # Stage the agent dist into the supervisor (its own ~/.local + the
-            # /opt/agent-dist the worker/role-MCP/PI fleet RO-mounts). No bake
-            # anywhere now (STAGE_AGENT_DIST slice 2). ORDER IS LOAD-BEARING: this
-            # MUST stay before the worker/extension enable cone below — a role-MCP or
-            # PI container brought up by that cone mounts /opt/agent-dist and would
-            # boot claude-less (failing only on first send_job) if staged after.
-            # Research stays claude-only in this slice (its supervisor's Stop hook
-            # is a claude mechanism; the supervision gate is redesigned before
-            # another agent runs research — STAGE_PI_AGENT).
-            _stage_agent_dist(container_name, [DEFAULT_AGENT])
-            _apply_agent_settings_pending(container_name, workspace_path, [DEFAULT_AGENT],
-                                          claude_in_settings=model_in_settings,
-                                          progress=progress)
-            _status_bar_warnings(_apply_status_bar(project, container_name, workspace_path,
-                                                   [DEFAULT_AGENT], progress=progress), progress)
-            # The block on Claude's links to the Anthropic account, before the
-            # enable cone below: a role service copies these settings at its start.
-            _apply_account_links(container_name, workspace_path, [DEFAULT_AGENT],
-                                 progress=progress)
-            # Editor dist (STAGE_EDITOR_DIST): staged before the enable cone too so
-            # interactive PI containers RO-mount a populated /opt/editor-dist.
-            # deploy_local brings up the supervisor's OWN editor from the dist (no
-            # bake now), gated on the resolved code-server flag so a
-            # --disable code-server project deploys nothing. The create-time floor
-            # already guaranteed a dist is present when the editor is enabled.
-            if editor_dist_present():
-                _stage_editor_dist(container_name,
-                                   deploy_local=service_flags.get("code-server", True))
-            # Reader dist (STAGE_READER): staged when cached (deploy-only on a later
-            # live-enable); deployed now iff the reader flag resolved ON (default off).
-            if reader_dist_present():
-                _stage_reader_dist(container_name,
-                                   deploy_local=service_flags.get("reader", False))
-            # Node seed (STAGE_NODE_SEED): staged when cached; deployed into the
-            # supervisor's own ~/.local iff node resolved ON (default off).
-            if node_dist_present():
-                _stage_node_dist(container_name,
-                                 deploy_local=service_flags.get("node", False))
-
-        # 6b. The MCP proxy, a research (legacy) project's only: it routes the
-        #     workers to the worker services. mcp-reload runs again now that
-        #     its image is staged. Other dind types have no proxy; their boot
-        #     makes the rs-inner network the boxes join.
-        if project_type == PROJECT_TYPE_RESEARCH:
-            stage_worker_image(container_name, MCP_PROXY_IMAGE, match_host=True)
-            _run_rs_helper(container_name, "mcp-reload", on_old="skip", progress=progress)
-
-        # 6d. worker sugar (--enable <worker>). FAIL-EXPLICIT: a worker that
-        #     won't enable aborts the create (no swallow). This is the slow tail
-        #     — a role-MCP like websearcher builds/starts a Chromium container —
-        #     so the "wire" milestone is emitted AFTER the loop, not before: its
-        #     view-log row stays pending (the UI shows it in-progress) until the
-        #     enabling actually finishes, instead of checking ✓ up front while
-        #     the box sits on a silent wait.
-        for role in enable_workers:
-            _role_mcp_enable(project, cfg, role, on_old="skip", progress=progress)
-            workers_enabled.append(role)
+        # Sandbox-dind is the docker `sandbox` flavor + DIND
+        # (STAGE_SANDBOX_DIND_AGENT): the supervisor RUNS an agent itself and
+        # gets the light-path harness. /opt/agent-dist is ALWAYS staged with
+        # the selection plus claude (the copy-source any box's agent toggle
+        # deploys from — Option C), while the supervisor's OWN ~/.local gets
+        # exactly the agents ticked (_dind_agent_sets over the marker just
+        # written: a pi-only project runs no claude itself); an agent-less
+        # create leaves the supervisor unwired.
+        staged, local = _dind_agent_sets(marker)
+        _report_warnings(_stage_agent_dist(
+            container_name, staged, deploy_local=bool(local),
+            **_local_deploy_kwargs(staged, local),
+            **({"pi_pair": pi_pair} if pi_pair else {})), progress)
+        # RS's instructions into the agent's home (the dev text with the
+        # request's resolved base branch, else the workflow's own text or
+        # the notice alone). Before the working-mode suite: its installer
+        # makes a role lean only where the writer has laid that role's
+        # part of the text.
+        _write_project_instructions(
+            project, container_name, workspace_path, progress=progress,
+            branch=effective_dev_branch if req.dev_repo else None,
+            has_file=False)
+        # The working-mode suite (I33): into the shared copy for the boxes,
+        # and into the project container's own agents.
+        _report_warnings(_stage_harness(container_name, local, workspace_path), progress)
+        # The recorded Claude model into Claude's own settings (I33 slice 3).
+        _apply_agent_settings_pending(container_name, workspace_path, local,
+                                      claude_in_settings=model_in_settings,
+                                      progress=progress)
+        # RS's status bar (#524), before any box (the box tool copies the
+        # staged files on). A failure is a warning here: create's result
+        # carries the new project's sign-in, which an error would drop; the
+        # next Update stages again and reports it as an error.
+        _status_bar_warnings(_apply_status_bar(project, container_name, workspace_path,
+                                               local, boxes=True, progress=progress),
+                             progress)
+        # The block on Claude's links to the Anthropic account, as chosen.
+        _apply_account_links(container_name, workspace_path, local, progress=progress)
+        # A researcher project's memory kit (its record says so): the
+        # command on PATH, the agents' hooks and settings, its skills.
+        _status_bar_warnings(_apply_memory_kit(project, container_name, workspace_path,
+                                               local, progress=progress), progress)
+        # A lab project's tracking kit (its record says so): the command
+        # on PATH, the agents' hooks and pi extension.
+        _status_bar_warnings(_apply_track_kit(project, container_name, workspace_path,
+                                              local, progress=progress), progress)
+        # Editor dist staged whenever cached so any box can RO-mount
+        # /opt/editor-dist; deploy_local follows the RESOLVED code-server
+        # flag (default ON since the editor-by-default slice — a
+        # --disable code-server project stages the mount source but
+        # deploys no supervisor editor). Staged before any box spawn.
+        if editor_dist_present():
+            _stage_editor_dist(container_name,
+                               deploy_local=service_flags.get("code-server", True))
+        # Reader dist (STAGE_READER): staged when cached so a later live-enable is
+        # deploy-only; deployed now iff the reader flag resolved ON (default off).
+        # The create-time floor guaranteed a dist when reader is enabled.
+        if reader_dist_present():
+            _stage_reader_dist(container_name,
+                               deploy_local=service_flags.get("reader", False))
+        # Node seed (STAGE_NODE_SEED): staged when cached so a later flag-on is
+        # deploy-only; deployed into the supervisor's own ~/.local iff node
+        # resolved ON (default off). Synchronous + ordered BEFORE _run_light_harness
+        # below, so the dind side is never racy (unlike the docker box, which
+        # needs the explicit host deploy D2).
+        if node_dist_present():
+            _stage_node_dist(container_name,
+                             deploy_local=service_flags.get("node", False))
+        # Box harness (STAGE_DIND_UNIFY — a standing dind utility, no longer an
+        # opt-in): stage the rs-sandbox CLI (no longer baked) + bring both box
+        # images in and record them (the marker was written above).
+        _stage_rs_sandbox(container_name)
+        for _host_base, _repo, _latest in _BOX_IMAGES:
+            _result = _bring_box_image(container_name, network, workspace_path,
+                                       _host_base)
+            if _result.reason:
+                die(_result.reason)
+        # Stage the resolved box-preset catalog so the in-supervisor rs-sandbox
+        # can resolve presets for a directly-invoked `rs-sandbox create`
+        # (box_add refreshes it live; STAGE_BOX_EXT_UX). Best-effort.
+        _stage_box_catalog(workspace_path, strict=False, progress=progress)
+        # The app versions the box types name, for the box tool (a step of
+        # its own: the catalog step skips its write when the custom-type
+        # registry is broken). Best-effort at create: a box whose setup
+        # names a pin refuses until a start or box add stages them.
+        _stage_app_pins_warn(workspace_path, app_pins, progress)
+        # Optional GitHub SSH auth + git identity, BEFORE the clone (which
+        # needs the key). Raises HarnessError on failure.
+        _stage_git_auth(container_name, req.github_ssh_key,
+                        req.git_user_name, req.git_user_email, progress)
+        # Light-path harness: clone repo@ref + run setup on the supervisor
+        # (after inject_route; raises HarnessError on failure, box left standing).
+        clone_dir = _run_light_harness(
+            container_name, req.repo, req.ref, req.setup, req.github_pat, progress,
+            use_ssh=bool(req.github_ssh_key))
+        # Dev workflow step (STAGE_DEV_GITEA S2, create-time by PI decision:
+        # the repo is mandatory on a dev workflow): attach the shared gitea
+        # to the project bridge, record + stage the wiring (non-secret JSON
+        # + in-supervisor token), and clone the agent fork into the
+        # supervisor workspace. After inject_route + the dist staging above.
+        # A clone failure raises HarnessError and leaves the project
+        # standing: `research dev attach` re-stages idempotently and only
+        # the clone needs a manual in-project finish (or destroy+recreate).
+        if req.dev_repo:
+            progress.step("dev-attach", "attaching shared gitea")
+            # A dev-workflow project NEEDS gitea — resume an enabled one
+            # (never create; deliberate-create model), die with the enable
+            # remedy if it was never enabled.
+            _resume_gitea(require=True, progress=progress)
+            gitea_ip = _connect_gitea_to_project_network(network)
+            if not gitea_ip:
+                _die_gitea_not_connected(
+                    f"project {project!r} was made, but Gitea could not be "
+                    f"connected to it, so its repository was not cloned",
+                    "destroy the project and create it again")
+            # Per-consumer identity: the PROJECT's own dev agent gets its
+            # user + fork + token here (provisioning lives at the point
+            # that needs an agent, never in shared wiring).
+            dev_user = gitea.agent_username(gitea.consumer_for(project))
+            try:
+                if req.dev_local:
+                    gitea.provision_local(_gitea_host_port(), req.dev_repo,
+                                          dev_user)
+                else:
+                    gitea.provision_consumer(_gitea_host_port(), req.dev_repo,
+                                             dev_user,
+                                             default_branch=effective_dev_branch)
+            except gitea.GiteaError as e:
+                # Mid-side-effect (mirrors the adjacent no-IP die): a raw
+                # GiteaError would escape dispatch into socketserver.
+                die(f"could not provision the project's dev identity: {e}")
+            gitea.record_attachment(project,
+                                    gitea.LOCAL_CLASS if req.dev_local else "agent",
+                                    req.dev_repo,
+                                    gitea_ip, box=None, user=dev_user,
+                                    branch=effective_dev_branch)
+            _stage_dev_gitea(project, cfg, gitea_ip=gitea_ip, progress=progress)
+            _link_dev_commands(project, container_name, progress)
+            clone_dir = _run_dev_clone(container_name, req.dev_repo,
+                                       dev_user, effective_dev_branch,
+                                       progress, local=req.dev_local)
 
         progress.step("wire", "enabling workers")
 
@@ -6809,7 +6556,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # wiring) does NOT ride this path anymore — it is staged per-box (box_add)
     # or per docker project (the req.fetch step below); unflagged surfaces get
     # nothing. BEST-EFFORT for non-dev workflows: a sick gitea must never fail
-    # a research/sandbox create. _resume_gitea RESUMES an enabled-but-stopped
+    # a create. _resume_gitea RESUMES an enabled-but-stopped
     # gitea (never creates — deliberate-create model) and returns False when it
     # was never enabled, so a gitea-less create is byte-equivalent; a
     # resume-path failure (wedged wait) die()s → SystemExit → caught, warn,
@@ -6936,7 +6683,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         ssh_port=int(ssh_port),
         ssh_password=ssh_pass,
         mounts={b: str(src) for b, src in mount_basenames.items()},
-        workers=workers_enabled,
         repo=req.repo,
         clone_dir=clone_dir,
         agents=deployed_agents,
@@ -7433,8 +7179,8 @@ def list_projects(cfg: "Config" | None = None) -> list[ProjectSummary]:  # type:
 
 
 def status(req: StatusRequest, cfg: "Config" | None = None) -> ProjectStatus:  # type: ignore[name-defined]
-    """Project state + workspace + (if running) inner-worker lines and the
-    .workers/ registry count. die()s if the project doesn't exist."""
+    """Project state + workspace + (if running) the lines of its inner
+    containers. die()s if the project doesn't exist."""
     if cfg is None:
         cfg = load_config()
     container = container_name_for(req.name)
@@ -7445,25 +7191,16 @@ def status(req: StatusRequest, cfg: "Config" | None = None) -> ProjectStatus:  #
     workspace = workspace_path_for(req.name, cfg)
 
     inner: list[str] = []
-    reg_count = 0
     if state == "running":
         r = run(["docker", "exec", container, "docker", "ps", "-a",
                  "--format", "{{.Names}}\t{{.Status}}\t{{.Image}}"],
                 capture_output=True)
         if r.returncode == 0 and r.stdout.strip():
             inner = r.stdout.strip().splitlines()
-        reg = run(["docker", "exec", container, "sh", "-c",
-                   "ls /workspace/.workers/*.json 2>/dev/null | wc -l"],
-                  capture_output=True)
-        if reg.returncode == 0:
-            try:
-                reg_count = int(reg.stdout.strip() or "0")
-            except ValueError:
-                reg_count = 0
     return ProjectStatus(
         project=req.name, container=container, state=state,
         workspace=str(workspace), ssh_port=ssh_port,
-        inner_workers=inner, registry_count=reg_count)
+        inner_workers=inner)
 
 
 def update(req: UpdateRequest, cfg: "Config" | None = None,
@@ -7480,8 +7217,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     the old one, unless the request says not to (`keep_installs`).
     File-only mode docker-cp's edited files into the new container before
     its first start; --rebuild rebuilds the images first.
-    Fail-explicit: a worker/extension enable or disable that dies aborts.
-    Defaults are NOT re-folded (create-time only)."""
+    Fail-explicit: a step that dies aborts."""
     if cfg is None:
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
@@ -7534,7 +7270,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         folders = _checked_project_folders(md, asked)
         folders_same = _folders_in_place(workspace_path_for(project, cfg),
                                          md["extra_mounts"], folders)
-    # The docker substrate has no worker/extension cone and no inner Docker to
+    # The docker substrate has no inner Docker to
     # re-stage: its Update has its own path (_update_docker_substrate).
     docker = _container_substrate(container) == Substrate.DOCKER.value
     # The agents' models, the working mode and an agent removal (I33 slice 3):
@@ -7602,7 +7338,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
                      or pi_roles_asked)
             and (req.agents is None
                  or not (docker or container_running(container)
-                         or _validate_agents_update(req, container, workspace_path)))):
+                         or _validate_agents_update(req, workspace_path)))):
         progress.step("unchanged", "the project already has these values")
         print(f"{project!r} already has these values; nothing was changed.")
         return UpdateResult(project=project, rebuilt=False, unchanged=True)
@@ -7617,7 +7353,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
             or pi_referee_asked or pi_editor_asked or pi_roles_asked):
         others = req.enable or req.disable or req.rebuild or plan.removed
         if not others and not container_running(container):
-            agents_added = _validate_agents_update(req, container, workspace_path)
+            agents_added = _validate_agents_update(req, workspace_path)
             if agents_added:
                 _refuse_during_agent_build()
             stopped_models = req.model_changes()
@@ -7663,17 +7399,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
 
     print(f"=== Updating project: {project} ===")
 
-    # Validate --enable worker tokens up front so a typo doesn't waste a rebuild.
-    enable_services, enable_workers = \
-        _split_enable_tokens(",".join(req.enable))
-    disable_services, disable_workers = \
-        _split_disable_tokens(",".join(req.disable))
-    for role in enable_workers:
-        try:
-            role_mcp.validate_role(role)
-        except ValueError as e:
-            die(str(e))
-
+    enable_services, disable_services = ",".join(req.enable), ",".join(req.disable)
     workspace_path = workspace_path_for(project, cfg)
     # A code-server-only OR reader-only flip on a dind supervisor is deployed LIVE
     # (docker exec), skipping the multi-minute _recreate_supervisor. (Docker already
@@ -7688,7 +7414,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # be stamped with nothing deployed (the exact silent no-op the reader floor
     # rejects pre-side-effect). Refuse it — symmetric for --disable. MUST land BEFORE
     # _apply_model_changes below (which persists the marker), or a refused
-    # `--enable node --worker-model haiku` writes the worker pair and THEN dies — a
+    # `--enable node --referee-model haiku` writes the referee pair and THEN dies — a
     # side effect on a rejected request. Message names NO CLI verb (it reaches the
     # browser via the enable/disable relay) and the remedy is TRUE in the seed model:
     # node detaches after delivery, so a box can install node itself. A bare update
@@ -7698,23 +7424,16 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     if "node" in touched:
         die("node is fixed at create — a project can install node itself if it "
             "needs it later")
-    # A worker enable records itself in the project's
-    # settings folder only AFTER the full recreate: refuse a folder the project
-    # replaced with a link now, not minutes later.
-    # A disable reads the same record: without this it would refuse as "not
-    # enabled", the wrong reason, while the worker keeps running.
-    if enable_workers or disable_workers:
-        _require_settings_folder(workspace_path)
     # Agent model/effort changes (STAGE_MODEL_SELECT). Merge them into the marker
-    # FIRST — every downstream path (the live toggles, the full recreate, the
-    # role-mcp restart) reads the marker, so writing it once here means each of
+    # FIRST — every downstream path (the live toggles, the full recreate)
+    # reads the marker, so writing it once here means each of
     # them picks the change up without its own special case.
     # Agent set (STAGE_PI_AGENT): VALIDATED before any marker write (a
     # refused combination must leave the marker untouched — the node guard's
     # rule), then written beside the model pairs so every downstream path (the
     # live stage below, a full recreate) reads the same marker. `agents_added` is
     # the delta this update owes the supervisor; an unchanged set adds nothing.
-    agents_added = _validate_agents_update(req, container, workspace_path)
+    agents_added = _validate_agents_update(req, workspace_path)
     # Any agent change reads the cached downloads: refuse while an agent build is
     # swapping them — BEFORE the marker below records an agent that could not be
     # staged.
@@ -7730,11 +7449,6 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     if plan.claude is not None:
         model_changes.pop("supervisor", None)
     effort_dropped: list[str] = ["supervisor"] if plan.effort_dropped else []
-    if plan.any():
-        enabled_roles = role_mcp.load_role_mcps(workspace_path) if disable_workers else {}
-        for role in disable_workers:
-            if role not in enabled_roles:
-                die(f"role-mcp {role!r} is not enabled for project {project!r}")
     if plan.any() and (enable_services or disable_services):
         # The service refusals (an unknown id, an always-on service) run here,
         # before the agents' settings are written — never after (validation only).
@@ -7768,28 +7482,25 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         # Written into the agents' own files now (the container is running);
         # an agent this update adds gets it right after its install below, a
         # removal's restart re-applies whatever is still pending.
-        is_research_p = _container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND
-        now_local = ([DEFAULT_AGENT] if is_research_p
-                     else _read_dind_agent_sets(workspace_path)[1])
+        now_local = _read_dind_agent_sets(workspace_path)[1]
         if not plan.removed and not claude_recreate:
             # An agent this update adds is written after its install below.
             _apply_agent_settings_pending(container, workspace_path,
                                           [a for a in now_local if a not in agents_added],
                                           claude_in_settings=plan.claude_live,
                                           progress=progress)
-            if plan.harness is not None and not is_research_p:
+            if plan.harness is not None:
                 # A working-mode change rewrites RS's instructions too (the
                 # home survives; the recreate path would write them again),
                 # before the installer, which reads the role parts they lay.
                 found += _write_project_instructions(project, container, workspace_path,
                                                      progress=progress, has_file=True)
                 wrote_instructions = True
-            if not is_research_p and (plan.harness is not None or "model" in plan.claude_fields
-                                      or "model" in plan.pi_fields):
+            if (plan.harness is not None or "model" in plan.claude_fields
+                    or "model" in plan.pi_fields):
                 # The Agent's model too: the subagents without one run on it.
                 _report_warnings(_stage_harness(container, now_local, workspace_path), progress)
-        if not (touched or req.rebuild or enable_workers or disable_workers
-                or model_changes or agents_added or plan.removed
+        if not (touched or req.rebuild or model_changes or agents_added or plan.removed
                 or claude_recreate or pi_analyst_asked or pi_referee_asked
                 or pi_editor_asked or pi_roles_asked):
             progress.step("agents", "applied to the project's agents")
@@ -7797,14 +7508,12 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
             _raise_old_instructions(found)
             return UpdateResult(project=project, rebuilt=False,
                                 effort_dropped=effort_dropped)
-    # `live_ok` must exclude any model OR agent change: `--worker-model haiku
+    # `live_ok` must exclude any model OR agent change: `--analyst-model haiku
     # --enable code-server` would otherwise take the live-editor fast path, which
-    # returns without ever applying the worker pair to anything (the pair is in
-    # the marker now, but the role containers would not be re-run and a
-    # supervisor change would not be recreated) — a silent half-application. The
-    # same shape for `--agent <other> --enable code-server`.
-    live_ok = (not req.rebuild and not enable_workers and not disable_workers
-               and not model_changes
+    # returns without ever applying the pair to anything (it is in
+    # the marker now, but the kit's installer would not be re-run) — a silent
+    # half-application. The same shape for `--agent <other> --enable code-server`.
+    live_ok = (not req.rebuild and not model_changes
                and not agents_added and not plan.removed and not claude_recreate
                and not plan.any() and not pi_analyst_asked and not pi_referee_asked
                and not pi_editor_asked and not pi_roles_asked)
@@ -7824,8 +7533,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # the full recreate, which re-reads the marker (the model-change shape).
     # Gated on the REQUEST carrying an agent set (not on a delta): a set the
     # project already carries is an idempotent re-stage, never a recreate.
-    if (req.agents is not None and not touched and not req.rebuild and not enable_workers
-            and not disable_workers and not model_changes
+    if (req.agents is not None and not touched and not req.rebuild and not model_changes
             and not plan.removed and not claude_recreate):
         staged, local = _read_dind_agent_sets(workspace_path)
         progress.step("agents", f"staging {'+'.join(agents_added or staged)} into the project")
@@ -7890,10 +7598,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         image_items = _project_image_check(project, container)
         found += image_items
         if not image_items:
-            found += _project_files_check(
-                project, workspace_path,
-                research=_container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND,
-                progress=progress)
+            found += _project_files_check(project, workspace_path, progress=progress)
         found += _box_tool_home_skills(project, container, ["--boxes"], progress)
         if agents_added:
             print(f"added {', '.join(agents_added)} to {project!r}: the supervisor tab can "
@@ -7910,21 +7615,14 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
                             boxes_refreshed=refreshed, boxes_not_refreshed=not_refreshed)
     # Granular model application — the point of writing the marker above. Only a
     # SUPERVISOR pair change needs the multi-minute recreate (its env is fixed at
-    # docker run); the other two are far cheaper and must not pay for it:
-    #   * worker  → nothing at all. `rs-worker spawn` reads the marker per spawn,
-    #     so the next worker picks it up; workers already mid-run correctly keep
-    #     the model they started on.
-    #   * role    → re-run just the role-MCP containers (their env is also fixed
-    #     at docker run), honoring the in-flight gate. The supervisor — and the
-    #     researcher's session in it — is untouched.
+    # docker run); the others are far cheaper and must not pay for it.
     # A model change MIXED with anything else falls through to the full recreate
     # below, which re-reads the marker anyway (the code-server/reader precedent).
-    # `not agents_added` is load-bearing: `--worker-model haiku --agent <other>`
+    # `not agents_added` is load-bearing: `--analyst-model haiku --agent <other>`
     # would otherwise return here with the marker claiming an agent nothing staged.
     if ((model_changes or pi_analyst_asked or pi_referee_asked or pi_editor_asked
             or pi_roles_asked) and not touched
             and not req.rebuild
-            and not enable_workers and not disable_workers
             and not agents_added and not plan.removed and not claude_recreate):
         #   * analyst, surveyor, pi's analyst, and the session roles (Claude's
         #     and pi's) → the kit's installer again, as a working-mode change
@@ -7943,9 +7641,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         # `rs-memory referee` or the tracking service, the editor by the
         # tracking service): written above, nothing else to do.
         record_only = {"referee", EDITOR_MODEL_TYPE}
-        if helpers_asked and (changed in (set(), {"worker"})
-                              or (changed and changed <= record_only)
-                              or changed - record_only == {"role"}):
+        if helpers_asked and changed <= record_only:
             progress.step("models", "applying the helpers' models")
             _report_warnings(_stage_harness(container, _read_dind_agent_sets(workspace_path)[1],
                                             workspace_path), progress)
@@ -7956,15 +7652,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
                 _raise_old_instructions(found)
                 return UpdateResult(project=project, rebuilt=False,
                                     effort_dropped=effort_dropped)
-        if changed == {"worker"}:
-            progress.step("models", "applying the worker model")
-            print("worker model updated; the next `rs-worker spawn` picks it up "
-                  "(no container touched).")
-            _raise_old_instructions(found)
-            return UpdateResult(project=project, rebuilt=False,
-                                effort_dropped=effort_dropped)
-        #   * referee and editor (Claude's or pi's) → nothing at all, like
-        #     worker: `rs-memory referee` or the tracking service reads the
+        #   * referee and editor (Claude's or pi's) → nothing at all:
+        #     `rs-memory referee` or the tracking service reads the
         #     record at each run.
         if changed and changed <= record_only:
             names = [t for t in ("referee", EDITOR_MODEL_TYPE) if t in changed]
@@ -7976,15 +7665,6 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
             _raise_old_instructions(found)
             return UpdateResult(project=project, rebuilt=False,
                                 effort_dropped=effort_dropped)
-        if changed - record_only == {"role"}:
-            progress.step("models", "applying the role model")
-            _restart_role_mcps_for_models(project, cfg, workspace_path)
-            _raise_old_instructions(found)
-            return UpdateResult(project=project, rebuilt=False,
-                                effort_dropped=effort_dropped)
-        # A `role` change alongside a `supervisor` change still needs the
-        # recreate, which relaunches the role containers from the marker — so it
-        # falls through with no extra work here.
 
     # Everything below makes the new container: a Sysbox it cannot run on is
     # refused here, before the rebuild and before the project is touched.
@@ -8010,20 +7690,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         flags_override = _compute_service_flags(
             enable_services, disable_services, base=base)
 
-    # Disables run BEFORE the recreate (the recreate's restart loop reads
-    # role-mcps.json; a removed entry must not come back up). Fail-explicit:
-    # a disable that dies aborts.
-    workers_disabled: list[str] = []
-    if disable_workers:
-        progress.step("disable", "applying disables")
-    for role in disable_workers:
-        _role_mcp_disable(project, cfg, role, on_old="skip", progress=progress)
-        workers_disabled.append(role)
-
     progress.step("recreate", "recreating supervisor")
     found += _recreate_supervisor(
         project, cfg,
-        force_restage=req.rebuild,
         post_create_hook=hook,
         service_flags=flags_override,
         progress=progress,
@@ -8037,24 +7706,15 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # The recreate wrote authoritative service labels, so a live-toggle override for
     # any EXPLICITLY-changed service is now redundant — clear it so a stale override
     # can't resurrect the just-applied value on the next recreate. A non-explicit
-    # recreate (start, worker-only update) has `touched` empty → the override stays
+    # recreate has `touched` empty → the override stays
     # and carries the live choice (it agrees with the freshly-written label).
     if touched:
         _clear_service_override(workspace_path, touched, progress)
-
-    # worker enables (idempotent on re-run). Fail-explicit.
-    if enable_workers:
-        progress.step("enable", "applying enables")
-    workers_enabled: list[str] = []
-    for role in enable_workers:
-        _role_mcp_enable(project, cfg, role, on_old="skip", progress=progress)
-        workers_enabled.append(role)
 
     # After the last step, so everything above still ran.
     _raise_old_instructions(found)
     return UpdateResult(
         project=project, rebuilt=req.rebuild,
-        workers_enabled=workers_enabled, workers_disabled=workers_disabled,
         effort_dropped=effort_dropped, agents_added=agents_added)
 
 
@@ -8080,13 +7740,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent.parent  # repo root (rscore lives i
 MINIMAL_BASE_IMAGE = "rs-minimal-base:latest"
 MINIMAL_IMAGE = "rs-minimal:latest"                # `docker` substrate leaf
 SUBSTRATE_BASE_IMAGE = "rs-substrate-base:latest"
-SUPERVISOR_IMAGE = "rs-supervisor:latest"          # research flavor (agent leaf)
 SANDBOX_DIND_IMAGE = "rs-sandbox-dind:latest"        # sandbox-dind flavor (agent-less)
-ANALYSIS_IMAGE = "rs-analysis-base:latest"
-MCP_PROXY_IMAGE = "rs-mcp-proxy:latest"
-ROLE_MCP_BASE_IMAGE = "rs-role-mcp-base:latest"
-# Clean, research-DECOUPLED base for the box node images (STAGE_FEATURE_STAGING
-# C1). FROM miniconda3 (NOT rs-analysis-base) — sibling of rs-minimal-base, forked
+# Clean base for the box node images (STAGE_FEATURE_STAGING
+# C1). FROM miniconda3 — sibling of rs-minimal-base, forked
 # on rebuild-blast-radius. The lane-3 generic box images (sandbox-box[-browser])
 # FROM it. See _BOX_IMAGES (the box images and their registry repos).
 EXT_BASE_IMAGE = "rs-ext-base:latest"
@@ -8097,17 +7753,14 @@ EXT_BASE_IMAGE = "rs-ext-base:latest"
 # retags it back to this :latest the in-supervisor rs-sandbox runs.
 SANDBOX_BOX_IMAGE = "rs-sandbox-box:latest"
 # Browser variant — FROM rs-sandbox-box + @playwright/mcp + Chromium, wired
-# into the box's claude as a stdio MCP (the playwright bundle lifted from the
-# websearcher image, WITHOUT its role.md harness). Selected by the websearcher
+# into the box's claude as a stdio MCP. Selected by the websearcher
 # box preset (image="browser"). Registry-delivered like the plain box.
 SANDBOX_BOX_BROWSER_IMAGE = "rs-sandbox-box-browser:latest"
-INNER_NETWORK = "rs-inner"
-# The always-on inner-bridge guard baked into the substrate base (both dind
-# leaves): run by the entrypoints, by the host before it lifts the inner fence
-# (_lift_inner_fence), and by the host right after the dev wiring is staged
-# (its gitea exception reads that file).
-# RS's private folder for its helpers (the layout is described with
-# _rs_commands_state below).
+# The always-on inner-bridge guard baked into the substrate base: run by the
+# entrypoint, by the host before it lifts the inner fence (_lift_inner_fence),
+# and by the host right after the dev wiring is staged (its gitea exception
+# reads that file). RS's private folder for its helpers (the layout is
+# described with _rs_commands_state below).
 RS_LIB_DIR = "/usr/local/lib/rs"
 INNER_GUARD_BIN = RS_LIB_DIR + "/rs-inner-guard"
 # The inner fence, beside the guard: a project's boot puts it up before its
@@ -8116,8 +7769,8 @@ INNER_FENCE_BIN = RS_LIB_DIR + "/rs-inner-fence"
 # The image label that says the image carries the fence (a MIRROR of the LABEL
 # line in Dockerfile.substrate-base).
 INNER_FENCE_LABEL = "research.inner-fence"
-# Left by the boot when the fence could not go up (LOCKSTEP: both dind
-# entrypoints). /dev/shm is new at every container start.
+# Left by the boot when the fence could not go up (LOCKSTEP: the dind
+# entrypoint). /dev/shm is new at every container start.
 INNER_FENCE_FAILED_MARKER = "/dev/shm/rs-inner-fence-failed"
 INNER_FENCE_OLD_IMAGE = (
     "the project image predates RS's protection for boxes at start; rebuild "
@@ -8339,8 +7992,9 @@ def _require_hostless_networks() -> None:
     run(["docker", "network", "rm", HOSTLESS_NETWORK_CHECK], capture_output=True)
 PROJECT_LABEL = "research.project"
 DIND_MODE_LABEL = "research.dind"
-# Project flavor: "research" (default — supervisor agent + workers) or
-# "sandbox" (agent-less collection of isolated boxes, STAGE_SANDBOX_PROJECT.md).
+# Project flavor: "sandbox-dind" for a project with an inner Docker, "research"
+# for a plain Docker one (_workflow_flavor); an older project of the old
+# research type carries "research" with an inner Docker (_is_old_research).
 # Mirrored into .orchestrator/project.json so the webui (which reads only the
 # project volume, no docker socket) and the in-supervisor rs-sandbox CLI can
 # branch on it.
@@ -8659,35 +8313,7 @@ class Config:
             os.environ.get("SANDBOX_DNS", DEFAULT_SANDBOX_DNS))
         self.default_profile: str = os.environ.get("DEFAULT_PROFILE", "python")
         self.default_memory: str = os.environ.get("DEFAULT_MEMORY", "")
-        # Per-role-MCP container memory cap. Blast-radius backstop: if a
-        # runaway claude -p / Chromium / DB-MCP child triggers OOM, the
-        # killer takes the role container, not the supervisor. Default 2g:
-        # at 1g, a single browser-bearing call (Chromium ~400MB resident +
-        # daemon ~500MB + renderer/GPU subprocesses) leaves no headroom
-        # and risks OOM on real loads. At 4g, value is wasteful for non-
-        # browser roles (wrangler peaks <500MB) but harmless. Pair with
-        # default_role_mcp_max_concurrent_calls — bumping memory should
-        # bump concurrency proportionally. Override per .env or per-role
-        # at enable: `--memory 4g`.
-        self.default_role_mcp_memory: str = os.environ.get(
-            "DEFAULT_ROLE_MCP_MEMORY", "2g")
-        # Per-role-MCP daemon-side concurrency cap. send_job calls beyond
-        # this return an MCP tool error with structured payload
-        # {reason: "concurrency_limit", ...} immediately — no spawn, no
-        # Chromium / DB connection wasted on a refused call. Default 3:
-        # each browser-bearing concurrent call is ~400MB resident; 3 fits
-        # the 2g default_role_mcp_memory comfortably with daemon overhead.
-        # Non-browser roles (wrangler, echo-mcp) effectively uncapped in
-        # practice — their per-call footprint is tiny. Set to 0 to disable
-        # the cap entirely. Override per .env or per-role at enable:
-        # `--max-concurrent-calls 6`. LOCKSTEP: the role daemon carries the
-        # same literal as its own default (container/role-mcp/daemon.py::MAX_CONCURRENT_CALLS)
-        # for a role container started outside _role_mcp_start; a pytest
-        # pins the pair equal.
-        self.default_role_mcp_max_concurrent_calls: int = int(
-            os.environ.get("DEFAULT_ROLE_MCP_MAX_CONCURRENT_CALLS", "3"))
         self.default_dind: str = os.environ.get("DEFAULT_DIND", "auto")
-        self.default_egress: str = os.environ.get(DEFAULT_EGRESS_KEY, "open")
 
     @property
     def projects_dir(self) -> Path:
@@ -9192,16 +8818,12 @@ def _refuse_leftover_old_files(project: str, workspace_path: "Path") -> None:
     write into the earlier project's folders — they belong to that project.
     The paths are the earlier project's kind's, read from its own record
     (through the no-follow reader): none for a Docker-substrate project, the
-    project agent's for a sandbox-dind one (dev included), research's for a
-    research one. A record that cannot be read checks every kind's paths."""
+    project agent's for any other (a record that cannot be read included)."""
     state, data = _read_marker_three_way(workspace_path)
-    if state == "ok" and isinstance(data.get("type"), str):
-        if data.get("substrate") == Substrate.DOCKER.value:
-            return
-        old = _project_old_files(workspace_path,
-                                 research=data.get("type") == PROJECT_TYPE_RESEARCH)
-    else:
-        old = _project_old_files(workspace_path, research=True)
+    if (state == "ok" and isinstance(data.get("type"), str)
+            and data.get("substrate") == Substrate.DOCKER.value):
+        return
+    old = _project_old_files(workspace_path)
     if old:
         raise ValidationError(
             f"cannot create project {project!r}: an earlier project named "
@@ -10202,49 +9824,6 @@ def _box_boot_failure_text(supervisor: str, box_container: str,
     return "\n".join("    " + line for line in shown.split("\n"))
 
 
-def stage_worker_image(container: str, image: str, force: bool = False,
-                       match_host: bool = False) -> None:
-    """Push the host-built image into the supervisor's inner Docker daemon,
-    which keeps its images across a stop and start and across an Update.
-
-    A copy that is there under the name is left as it is, except: with
-    ``match_host=True`` (create and Update) one whose id differs from the
-    host's image is replaced, and with ``force=True`` any copy is
-    (`research project update --rebuild`, right after a host rebuild)."""
-    if not run_quiet(["docker", "image", "inspect", image]):
-        die(f"the image {image} is not built on this computer: Rebuild all on "
-            "Host → Software, then try again")
-    # Skip if already present inside, unless it is to be replaced.
-    inside = run(["docker", "exec", container, "docker", "image", "inspect",
-                  "-f", "{{.Id}}", image], capture_output=True)
-    present = inside.returncode == 0
-    if present and match_host and not force:
-        force = inside.stdout.strip() != run_check(
-            ["docker", "image", "inspect", "-f", "{{.Id}}", image]).stdout.strip()
-    if present and not force:
-        return
-    if present:
-        run(["docker", "exec", container, "docker", "image", "rm", "-f", image],
-            capture_output=True)
-    print(f"staging {image} into the supervisor (this can take a minute)...")
-    save = subprocess.Popen(
-        ["docker", "save", image],
-        stdout=subprocess.PIPE,
-    )
-    assert save.stdout is not None
-    load = subprocess.Popen(
-        ["docker", "exec", "-i", container, "docker", "load"],
-        stdin=save.stdout,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    save.stdout.close()
-    save.wait()
-    load_out, _ = load.communicate()
-    if load.returncode != 0:
-        die(f"failed to stage {image}:\n{load_out.decode(errors='replace')}")
-
-
 def get_ssh_port(container: str) -> str | None:
     """The host port SSH to the project answers on now: the live binding of
     the project's relay, else of the project container itself (one made
@@ -11173,7 +10752,7 @@ def build_supervisor_docker_args(
     image: str,
     dind_mode: str,
     tracking: bool = False,
-    project_type: str = PROJECT_TYPE_RESEARCH,
+    project_type: str,
     substrate: str = Substrate.DIND_SYSBOX.value,
     service_flags: dict[str, bool] | None = None,
     agent_pair: dict[str, str] | None = None,
@@ -11201,7 +10780,7 @@ def build_supervisor_docker_args(
         "-e", f"HOST_GID={os.getgid()}",
         "--label", f"{PROJECT_LABEL}={project}",
         "--label", f"{DIND_MODE_LABEL}={dind_mode}",
-        # Flavor marker for the host (_container_project_type / recreate
+        # Flavor marker for the host (_is_old_research / recreate
         # metadata) and the webui. The per-flavor *image* (selected by the
         # caller's `image=`) is what actually differs at runtime; the entrypoints
         # no longer branch on a flavor env.
@@ -11259,8 +10838,8 @@ def build_supervisor_docker_args(
         args += ["--label", f"{SERVICE_LABEL_PREFIX}{sid}={ena}"]
         args += ["-e", f"{env_name}={ena}"]
     # Agent model + effort for the agent the RESEARCHER talks to in this container
-    # (STAGE_MODEL_SELECT). This one builder serves the research supervisor, the
-    # sandbox-dind supervisor AND the docker box — all three run a login shell in
+    # (STAGE_MODEL_SELECT). This one builder serves the
+    # sandbox-dind supervisor AND the docker box — both run a login shell in
     # their tab (not the agent), so there is no argv to inject and the pair must
     # ride the env the agent CLI reads. Callers pass the marker's `supervisor`
     # pair; an absent pair emits nothing (pre-STAGE_MODEL_SELECT project).
@@ -11274,9 +10853,9 @@ def build_supervisor_docker_args(
     else:
         args += _model_env_args(agent_pair)
     # Per-agent config env for the deployed set (STAGE_PI_AGENT) — the
-    # same human-launched channel as the model pair: research supervisor
-    # (claude only), sandbox-dind supervisor and docker box all run a login
-    # shell in the tab. The container user's home is research on all three.
+    # same human-launched channel as the model pair: the sandbox-dind
+    # supervisor and the docker box both run a login shell in the tab. The
+    # container user's home is /home/research on both.
     args += _agent_env_args(agents, "/home/research")
     # pi's starting pair (docker substrate: the boot merges it into the pi
     # settings it installs). None/empty → nothing, as before the pi tab.
@@ -11287,8 +10866,8 @@ def build_supervisor_docker_args(
     # container, and every failed lookup would be retried under it.
     if dns_servers:
         args += ["--dns-search", "."]
-    # The same resolvers for the project's INNER docker daemon (both dind
-    # entrypoints start `dockerd --dns <each>` from this): every inner
+    # The same resolvers for the project's INNER docker daemon (the dind
+    # entrypoint starts `dockerd --dns <each>` from this): every inner
     # container — default bridge included — then resolves through the
     # configured resolvers, which are the only ones the locked router rules
     # admit. Unused by the `docker` substrate (no inner daemon).
@@ -12035,8 +11614,8 @@ def _warn_pins_below_base(what: str, bundled: dict[str, str]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 # Where the dist is staged (supervisor: real files) / RO-mounted (every container
-# that deploys an agent) — the single in-container copy-source path. The fleet
-# agent the supervisor + worker homes deploy (no bake; STAGE_AGENT_DIST slice 2).
+# that deploys an agent) — the single in-container copy-source path (no bake;
+# STAGE_AGENT_DIST slice 2).
 AGENT_DIST_MOUNT = "/opt/agent-dist"
 # The agent folder's emptying command, written out in full: the path a delete
 # runs under is spelled literally in the source, never put together from a
@@ -12061,16 +11640,6 @@ _BUILD_CHILD_ARG = b"__run-build"
 _AGENT_BUILD_RUNNING_MSG = "an agent download is being built — try again when it finishes"
 _DIST_CHANGED_MSG = ("the agent download changed while it was being deployed "
                      "(a Pull ran at the same time) — run the update again")
-# RO copy-source mount spliced into every inner `docker run` (the source is the
-# supervisor's staged dir — same path, RO). The entrypoint cp's its own copy.
-# Spliced UNCONDITIONALLY at the rscore role-MCP spawn site:
-# the dind floor guarantees the dist is staged, and even on a missing source an
-# inner -v auto-creates an inert empty dir (the entrypoint absence-guard no-ops).
-# rs_worker.py / rs_sandbox.py guard with os.path.isdir instead — a DELIBERATE
-# asymmetry (those modules run in-supervisor and prefer a clear "claude not found"
-# over a cryptic mount error), not an oversight; don't "harmonize" it away.
-AGENT_DIST_MOUNT_ARGS = ["-v", f"{AGENT_DIST_MOUNT}:{AGENT_DIST_MOUNT}:ro"]
-
 # Per-agent install recipe. version_key names the versions.env pin — the host
 # dist pin (the bake is gone, STAGE_AGENT_DIST slice 2; no Dockerfile reads it
 # anymore), so `agent refresh` writing it bumps what every container deploys via
@@ -12367,13 +11936,10 @@ _AGENT_ERR_TAIL = 2000
 # Canonical agent settings.json bundled into the dist (STAGE_AGENT_DIST_SETTINGS):
 # bypassPermissions + dark theme, deliberately NO `hooks` key. Deployed to
 # ~/.claude/settings.json NO-CLOBBER at every dist-deploy site, so any surface that
-# already has its own settings keeps it — chiefly the research supervisor, whose
-# setup.sh writes the SAME content PLUS the rs-audit-stop Stop hook (that hook must
-# never be clobbered; setup.sh is boot-ordered ahead of the staging to win the
-# race). Fresh surfaces (docker box, sandbox-dind) with no settings get bypass.
+# already has its own settings keeps it. Fresh surfaces (docker box,
+# sandbox-dind) with no settings get bypass.
 # The no-hooks shape is load-bearing for inner surfaces — a `hooks` key there is a
-# `command not found` on every Stop event. Mirror of container/supervisor/setup.sh
-# MINUS hooks; keep the two in sync. The env block disables the TUI's click/drag
+# `command not found` on every Stop event. The env block disables the TUI's click/drag
 # mouse capture (Claude Code ≥2.1.150 captures the mouse and breaks native
 # terminal text selection; wheel scroll stays).
 # The `attribution` block switches OFF every git/PR attribution the agent would
@@ -12419,13 +11985,12 @@ _AGENT_ERR_TAIL = 2000
 # USER settings only, never project/local scope, so the project-scope writers
 # carry nothing (it would be inert there), and a cloned repo's own
 # .claude/settings.json cannot turn it back on. Headless `claude -p` sessions
-# (workers, role-MCPs) never have the tool (the binary excludes the sdk-*
-# entrypoints); the key matters for the interactive ones. Read out of the
-# 2.1.258 dist; the 2.1.325 binary reads the key with the same default. The
-# hard-off CLAUDE_CODE_SEND_FEEDBACK=0 env switch is
-# deliberately NOT set: it also hides the /config row, leaving no way back.
-# This is one of THREE writers (setup.sh heredoc, the sandbox-box entrypoint
-# printf) — pytest-pinned as a lockstep.
+# never have the tool (the binary excludes the sdk-* entrypoints); the key
+# matters for the interactive ones. Read out of the 2.1.258 dist; the 2.1.325
+# binary reads the key with the same default. The hard-off
+# CLAUDE_CODE_SEND_FEEDBACK=0 env switch is deliberately NOT set: it also hides
+# the /config row, leaving no way back. This is one of THREE writers (setup.sh
+# heredoc, the sandbox-box entrypoint printf) — pytest-pinned as a lockstep.
 _AGENT_SETTINGS_JSON = json.dumps(
     {"permissions": {"defaultMode": "bypassPermissions"}, "theme": "dark",
      "env": {"CLAUDE_CODE_DISABLE_MOUSE_CLICKS": "1"},
@@ -12724,10 +12289,10 @@ def dist_present(agent: str) -> bool:
 def _relativize_launcher(launcher: Path) -> None:
     """Rewrite the dist's launcher symlink to be $HOME-agnostic (STAGE_AGENT_DIST
     slice 2). The installer writes ~/.local/bin/<agent> as an ABSOLUTE symlink into
-    /home/research/.local/share/...; dangling once the tree is cp'd into a worker
+    /home/research/.local/share/...; dangling once the tree is cp'd into a box
     home (/home/worker), so claude won't run there (spike: exit 127). Rewritten to a
     relative ../share/... target it resolves under ANY user's $HOME, so one dist
-    serves the research box AND the worker fleet (spike phase B: exit 0). The spike
+    serves the project container AND its boxes (spike phase B: exit 0). The spike
     also confirmed the launcher is the ONLY /home/research coupling in claude's
     payload — this relink is the whole fix. Defensive: only rewrite the expected
     absolute-into-/.local/ symlink; anything else is left untouched with a warning
@@ -12735,7 +12300,7 @@ def _relativize_launcher(launcher: Path) -> None:
     relink is trusted — do not assume the property generalizes)."""
     if not os.path.islink(launcher):
         print(f"warning: {launcher.name} is not a symlink — dist may be "
-              f"non-portable across users (boot may fail in worker homes)",
+              f"non-portable across users (boot may fail in box homes)",
               file=sys.stderr)
         return
     target = os.readlink(launcher)
@@ -12960,8 +12525,8 @@ def _dind_agent_sets(marker: object) -> tuple[list[str], list[str]]:
         on an older project the staged set whenever it records any agent (it has
         carried claude since its create, and taking a tool away at a stop/start
         is the surprising direction); [] when it records none (deploy nothing).
-    Research and the docker substrate never come through here (research stages
-    and runs claude; the docker substrate deploys exactly its record).
+    The docker substrate never comes through here (it deploys exactly its
+    record).
     TOLERANT MIRROR in webui/server.py (_agents_local_from_marker) — keep the
     pair in lockstep; _marker_local_agents is this side of it."""
     recorded = _marker_recorded_agents(marker)
@@ -13004,15 +12569,12 @@ def _marker_local_agents(marker: object) -> list[str]:
     """Which agents are in a project container's own ~/.local, for ANY project,
     from its marker — the rscore side of webui/server.py's
     _agents_local_from_marker (the browser's `agents_local`), pinned equal over a
-    marker table. Order matters: the docker substrate first (its marker carries
-    `type: research`) → exactly the record; any other non-sandbox-dind project
-    (research, or no marker) → claude; sandbox-dind → _dind_agent_sets' local.
+    marker table: the docker substrate → exactly the record; any other project
+    → _dind_agent_sets' local.
     Always a subset of what the project stages."""
     data = marker if isinstance(marker, dict) else {}
     if data.get("substrate") == Substrate.DOCKER.value:
         return _marker_recorded_agents(data)
-    if data.get("type") != PROJECT_TYPE_SANDBOX_DIND:
-        return [DEFAULT_AGENT]
     return _dind_agent_sets(data)[1]
 
 
@@ -13023,8 +12585,8 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
                       add: bool = False) -> list[str]:
     """Stage the host agent dists — the SET `agents`, merged — into a RUNNING
     supervisor (STAGE_AGENT_DIST slice 2; N agents since STAGE_PI_AGENT).
-    Real files at AGENT_DIST_MOUNT — the inner fleet (worker / role-MCP /
-    sandbox-box) RO-mounts that path and cp's its own writable copy at boot.
+    Real files at AGENT_DIST_MOUNT — the inner fleet (the boxes)
+    RO-mounts that path and cp's its own writable copy at boot.
     With `docker=True` (a docker-substrate box: no inner fleet, its own
     agent mounts read-only) the stream goes to a scratch dir instead and is
     deployed straight into the box's home in the same exec.
@@ -13039,11 +12601,10 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
     marker's `agents` ∪ claude), never a delta — a single-agent re-stage would
     delete its siblings.
     `deploy_local` ALSO (re)deploys the supervisor's OWN ~/.local from the
-    dist — always True for the research flavor (the PI's interactive claude +
-    the rs-audit-stop hook live there); on sandbox-dind it follows the create's
+    dist; on sandbox-dind it follows the create's
     agent selection (marker `agents` on recreate): False leaves the supervisor
     UNWIRED (agent-less create, Option C) while the dist is still staged so its
-    rs-sandbox-box boxes (FROM rs-analysis-base — no bake now) can deploy it.
+    rs-sandbox-box boxes (no bake now) can deploy it.
 
     `local` (dind only; _dind_agent_sets' local set, passed through
     _local_deploy_kwargs ONLY when it differs from `agents` as a set) is what
@@ -13065,7 +12626,7 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
 
     Two dragons handled here:
       • The re-stage replaces the shared copy's CONTENTS and keeps the directory:
-        every box / worker / role service bind-mounts it, and a mount stays pinned
+        every box bind-mounts it, and a mount stays pinned
         to the directory it was made on (an `rm -rf` + `mkdir` would leave them
         all reading an empty directory — measured). A completion marker, last in
         the stream, gates every deploy (see _stream_agent_dists).
@@ -13140,8 +12701,8 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
         cmd = ["docker", "exec", "-i", "-u", "0", *_pi_env_args(pi_pair), supervisor,
                "sh", "-c", script]
     else:
-        # In place: the CONTENTS go, the directory stays. Every box, worker and
-        # role service bind-mounts this path, and a mount is pinned to the
+        # In place: the CONTENTS go, the directory stays. Every box
+        # bind-mounts this path, and a mount is pinned to the
         # directory it was made on — `rm -rf` + `mkdir` would leave every
         # existing mount reading an empty directory (measured).
         extract = (f"mkdir -p {AGENT_DIST_MOUNT} && "
@@ -13179,9 +12740,8 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
         # ~/.local/bin/claude is a symlink, and plain `cp -a` can't overwrite it
         # ("File exists") — -f unlinks + recreates. chown is belt-and-suspenders.
         # The ~/.local cp is forced (update-agent re-deploys the launcher symlink);
-        # the settings.json install is NO-CLOBBER so a baked/propagated settings —
-        # chiefly the research supervisor's hook-bearing one from setup.sh, which is
-        # boot-ordered to land first — is preserved (STAGE_AGENT_DIST_SETTINGS).
+        # the settings.json install is NO-CLOBBER so a restored settings file
+        # is preserved (STAGE_AGENT_DIST_SETTINGS).
         # Each agent's config outside ~/.local is gated on its membership of
         # the LOCAL set (the agents this container itself runs) — never on the
         # staged set, which always holds claude on dind. When claude is local
@@ -14165,8 +13725,7 @@ def _stage_harness(container: str, local: "Sequence[str]",
     and after RS's instruction write (the installer makes a role lean only
     where the writer laid its part), and before any live box refresh, which
     runs the same installer in the boxes.
-    Never research: its supervisor has its own role, and its boxes must never
-    find an installer. Two steps:
+    Two steps:
       • the tracked files into HARNESS_STAGE_DIR (root writes /opt, then hands
         the folder to uid 1000 like the rest of the shared copy) — always, so a
         box finds the installer even when the project container runs no agent;
@@ -14375,7 +13934,7 @@ def _box_harness_cmd(supervisor: str, box: str, agents: "Sequence[str]") -> list
     entry, is not known here and not given: without a Doer model the installer
     then leaves the subagents' model as the box's last run or start wrote it.
     Nothing where the shared copy has no
-    installer (a research project)."""
+    installer."""
     prefix = extension.container_name("")
     servers = (_harness_wired_servers(supervisor, mcp_servers.consumer_key(box[len(prefix):]))
                if box.startswith(prefix) else [])
@@ -14475,7 +14034,7 @@ def _refresh_running_boxes(supervisor: str, agents: "Sequence[str]", progress,
         # The working-mode suite (I33): the same installer the box ran at its
         # start, with the box's own mode and pairs from its environment, the
         # agent set it now carries and the search servers it is wired to;
-        # skipped where the shared copy has no installer (a research project).
+        # skipped where the shared copy has no installer.
         # Its own exec, never part of `deploy`.
         if ok:
             h = run(_box_harness_cmd(supervisor, box, agents), capture_output=True)
@@ -14494,11 +14053,11 @@ def _stage_rs_sandbox(container: str) -> None:
     """Stage the rs-sandbox box-management CLI into a RUNNING dind supervisor
     at /usr/local/bin/rs-sandbox (STAGE_SANDBOX_DIND_AGENT). It is no longer baked
     into the image — the box harness is a standing dind utility (STAGE_DIND_UNIFY):
-    delivered eagerly at create/recreate for sandbox-dind, and lazily on first
-    box_add for research (the image carries no copy). A single stdlib file: stream it
-    over `docker exec -i` stdin into `cat`, owned root + chmod 755
-    (it lives in /usr/local/bin and is run by the research user) — exactly what the
-    old `COPY … /usr/local/bin/rs-sandbox` bake produced, just at runtime."""
+    delivered at create and recreate (the image carries no copy). A single
+    stdlib file: stream it over `docker exec -i` stdin into `cat`, owned root +
+    chmod 755 (it lives in /usr/local/bin and is run by the research user) —
+    exactly what the old `COPY … /usr/local/bin/rs-sandbox` bake produced, just
+    at runtime."""
     src = Path(__file__).resolve().parent / "rs_sandbox.py"
     if not src.is_file():
         die("this RS installation is missing its box tool; cannot stage the box harness")
@@ -15637,19 +15196,18 @@ def _stage_editor_dist(supervisor: str, *, deploy_local: bool = False) -> None:
 
     `deploy_local` ALSO deploys the editor into the supervisor's OWN ~/.local and
     launches its stub (slice 2 — the minimal-lineage bake is gone, so the
-    research supervisor's editor must come from the dist). The supervisor
+    supervisor's editor must come from the dist). The supervisor
     entrypoint runs at container-START, BEFORE this post-start staging, so its
     dist block saw an empty /opt/editor-dist and no-op'd — this exec is what
     actually brings the supervisor's own editor up (mirrors `_stage_agent_dist`'s
-    deploy_local). Create and recreate pass the RESOLVED code-server flag for BOTH
-    supervisor flavors (research and sandbox-dind: a sandbox-dind supervisor runs
-    its own editor like the research one), NOT an unconditional True, because the
-    deploy script does not re-check RS_SERVICE_CODE_SERVER — a `--disable
-    code-server` supervisor must not cp the binary or launch the stub. The live
-    editor enable deploys directly (`_deploy_supervisor_editor`) when the dist is
-    already staged, and calls this with deploy_local=True only when it is not.
-    Box-add's on-demand stage keeps the default False: it only populates the mount
-    its box RO-mounts, never the supervisor's own editor."""
+    deploy_local). Create and recreate pass the RESOLVED code-server flag, NOT an
+    unconditional True, because the deploy script does not re-check
+    RS_SERVICE_CODE_SERVER — a `--disable code-server` supervisor must not cp
+    the binary or launch the stub. The live editor enable deploys directly
+    (`_deploy_supervisor_editor`) when the dist is already staged, and calls
+    this with deploy_local=True only when it is not. Box-add's on-demand stage
+    keeps the default False: it only populates the mount its box RO-mounts,
+    never the supervisor's own editor."""
     if not editor_dist_present():
         die("no cached editor dist to stage — pull it under Host → Software first")
     _stage_dist_tree(supervisor, paths.editor_dist_dir(), EDITOR_DIST_MOUNT, "editor")
@@ -16025,7 +15583,7 @@ def _node_build_dist(node_ver: str) -> None:
     Because I cannot run node on the host to confirm the above, the build ASSERTS
     both — bin/node a regular file, bin/npm + bin/npx relative symlinks — and DIES
     if either fails (a future node layout change must be caught here, not discovered
-    when node dangles in a worker home). Tarball is .tar.gz: rs-minimal-base has no
+    when node dangles in a box home). Tarball is .tar.gz: rs-minimal-base has no
     xz-utils, so .tar.xz cannot be extracted in the build container."""
     if not _AGENT_VERSION_RE.match(node_ver):
         die(f"refusing to build node seed with suspicious version {node_ver!r}")
@@ -16204,8 +15762,8 @@ def _stage_node_dist(supervisor: str, *, deploy_local: bool = False) -> None:
     """Stage the host node seed into a RUNNING supervisor (STAGE_NODE_SEED). Real
     files at NODE_DIST_MOUNT via the shared uid-0 tar stream (never docker cp — the
     sysbox foreign-uid dragon). `deploy_local` ALSO deploys node into the
-    supervisor's OWN ~/.local (the dind flavors: sandbox-dind + research). Unlike the
-    editor/reader there is no server to launch and no deploy script — just the cp."""
+    supervisor's OWN ~/.local. Unlike the editor/reader there is no server to
+    launch and no deploy script — just the cp."""
     if not node_dist_present():
         die("no cached node seed to stage — pull it under Host → Software first")
     _stage_dist_tree(supervisor, paths.node_dist_dir(), NODE_DIST_MOUNT, "node")
@@ -16215,33 +15773,26 @@ def _stage_node_dist(supervisor: str, *, deploy_local: bool = False) -> None:
 
 def _image_build_specs() -> list:
     """The (image_tag, Dockerfile) build set, bottom-up so each FROM resolves to
-    the just-built layer rather than a stale cached copy. Static leaves + the
-    per-role MCP images that HAVE a Dockerfile; a role missing its Dockerfile is
-    skipped SILENTLY here — this is a pure query with no side channel (the
-    operator warning lives on the build path, re-derived in _build_images). Shared
+    the just-built layer rather than a stale cached copy. Shared
     with software_status so the panel's image fleet is exactly the build fleet,
     never a drifting copy of the tag list."""
-    specs = [
+    return [
         # No-DIND base MUST build first: rs-substrate-base AND rs-minimal both
         # FROM it (WORKFLOW_TAXONOMY_S1.md carve).
         (MINIMAL_BASE_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.minimal-base"),
         # Shared substrate base = rs-minimal-base + sysbox DIND. MUST build
-        # before its two leaf images (rs-supervisor, rs-sandbox-dind).
+        # before its leaf image (rs-sandbox-dind).
         (SUBSTRATE_BASE_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.substrate-base"),
-        (SUPERVISOR_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.supervisor"),
         (SANDBOX_DIND_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.sandbox-dind"),
         # rs-minimal — the runnable `docker`-substrate leaf (FROM rs-minimal-base,
         # which is already built above). No agent baked in.
         (MINIMAL_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.minimal"),
-        (ANALYSIS_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.analysis-base"),
-        (MCP_PROXY_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.mcp-proxy"),
-        (ROLE_MCP_BASE_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.role-mcp-base"),
         # Clean extension base (STAGE_FEATURE_STAGING C1). FROM miniconda3, so it
         # has no in-tree FROM dependency; the box images (sandbox-box[-browser])
         # FROM it, so it MUST precede them.
         (EXT_BASE_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.ext-base"),
         # Disposable sandbox-project box image — FROM rs-ext-base (lane-3): lean
-        # (no data-science stack) + clean of the PI artifact-contract. The browser
+        # (no data-science stack). The browser
         # variant FROMs it, so it must build first (bottom-up).
         (SANDBOX_BOX_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.sandbox-box"),
         (SANDBOX_BOX_BROWSER_IMAGE,
@@ -16250,32 +15801,18 @@ def _image_build_specs() -> list:
         # (FROM miniconda3: no in-tree FROM dependency).
         (RESEARCH_VIEWER_IMAGE, RESEARCH_VIEWER_DOCKERFILE),
     ]
-    for role, image in sorted(role_mcp.ROLE_IMAGES.items()):
-        dockerfile = SCRIPT_DIR / "agent" / f"Dockerfile.{role}"
-        if dockerfile.is_file():
-            specs.append((image, dockerfile))
-    return specs
 
 
 def _build_images(force: bool, progress=None) -> None:
-    """Build supervisor + worker + mcp-proxy + role-mcp images. Skip
-    existing ones unless --rebuild. Build order matters: rs-role-mcp-base
-    FROMs rs-analysis-base, per-role images (rs-echo-mcp etc.) FROM
-    rs-role-mcp-base — the spec list is bottom-up so each FROM resolves to
-    the just-built layer rather than a stale cached copy. `progress` (the broker
-    build-lane sink; _NULL_PROGRESS on the CLI) gets one milestone per image on
-    the mounted view-log — each `msg` is a fixed image TAG, never a host path — so
-    the browser sees the fleet tick by while the raw docker output streams to the
-    host-only full log."""
+    """Build the project and box images. Skip
+    existing ones unless --rebuild. Build order matters: the spec list is
+    bottom-up so each FROM resolves to the just-built layer rather than a stale
+    cached copy. `progress` (the broker build-lane sink; _NULL_PROGRESS on the
+    CLI) gets one milestone per image on the mounted view-log — each `msg` is a
+    fixed image TAG, never a host path — so the browser sees the fleet tick by
+    while the raw docker output streams to the host-only full log."""
     progress = progress or _NULL_PROGRESS
     specs = _image_build_specs()
-    # Operator warning for a role-MCP image whose Dockerfile is missing — kept on
-    # the BUILD path only (_image_build_specs skips it silently for read callers).
-    for role, image in sorted(role_mcp.ROLE_IMAGES.items()):
-        if not (SCRIPT_DIR / "agent" / f"Dockerfile.{role}").is_file():
-            print(f"warning: role-mcp image {image} has no Dockerfile at "
-                  f"Dockerfile.{role}; skipping (add it in the per-role stage)",
-                  file=sys.stderr)
     pins = load_versions()
     for tag, dockerfile in specs:
         if not force and run_quiet(["docker", "image", "inspect", tag]):
@@ -16564,36 +16101,10 @@ def _for_containers(op: str, target: str | None) -> None:
 # ---------------------------------------------------------------------------
 
 
-# Files baked into the supervisor image at build time. `update` (no --rebuild)
+# Files baked into the rs-sandbox-dind image at build time. `update` (no --rebuild)
 # `docker cp`s each into the new container before its first start. Pairs are (host-relative source, container target, executable bit).
-_SUPERVISOR_FILE_MAP: list[tuple[str, str, bool]] = [
-    ("cli/rs_worker.py",                                "/usr/local/bin/rs-worker",                          True),
-    ("cli/rs_audit_stop.py",                            RS_LIB_DIR + "/rs-audit-stop",                   True),
-    ("container/supervisor/mcp_render_config.py",       "/opt/mcp-proxy-tools/mcp_render_config.py",         False),
-    ("container/supervisor/mcp-reload.sh",              RS_LIB_DIR + "/mcp-reload",                      True),
-    ("container/supervisor/inner-guard.sh",             INNER_GUARD_BIN,                                     True),
-    ("container/supervisor/inner-fence.sh",             INNER_FENCE_BIN,                                     True),
-    ("container/supervisor/CLAUDE.md",                  "/opt/claude-templates/CLAUDE.md",                   False),
-    ("container/rs-instructions-notice.md",             "/opt/claude-templates/rs-instructions-notice.md",   False),
-    ("container/supervisor/setup.sh",                   "/opt/claude-templates/setup.sh",                    True),
-    ("container/supervisor/logbook_supervisor_template.md", "/opt/claude-templates/logbook_supervisor_template.md", False),
-    ("container/supervisor/logbook_pi_template.md",     "/opt/claude-templates/logbook_pi_template.md",      False),
-    # NOTE: code-server stub/settings are NOT file-copied — slice 2 deleted them
-    # from the image; the editor now lives in the host dist (code-server-deploy.sh
-    # reads them from /opt/editor-dist), and its update path is `research editor
-    # refresh/pull` + recreate (re-stages the dist), never a file-only cp.
-    ("container/analysis/CLAUDE.md.template",           "/opt/claude-templates/worker.CLAUDE.md.template",   False),
-    ("agent/entrypoint.supervisor.sh",                  "/entrypoint.sh",                                    True),
-]
-
-_SUPERVISOR_DIR_MAP: list[tuple[str, str]] = [
-    ("container/supervisor/commands", "/opt/claude-templates/commands"),
-]
-
-# The rs-sandbox-dind leaf has none of the supervisor's agent files and no MCP
-# proxy — its file-only-update surface is rs-sandbox, the inner guard, the inner
-# fence and its own entrypoint. (code-server / byobu live in the shared base,
-# so changes there are a base rebuild, not a file-copy.)
+# (code-server / byobu live in the shared base, so changes there are a base
+# rebuild, not a file-copy.)
 _SANDBOX_DIND_FILE_MAP: list[tuple[str, str, bool]] = [
     ("cli/rs_sandbox.py",              "/usr/local/bin/rs-sandbox", True),
     ("container/supervisor/inner-guard.sh", INNER_GUARD_BIN,        True),
@@ -16615,14 +16126,10 @@ def _docker_cp_with_mode(src: Path, container: str, dst: str, mode: int) -> None
 
 def _docker_cp_supervisor_files(container: str) -> list[str]:
     """Copy the edited per-project-substrate files into the container (file-only
-    `project update`). Flavor-aware: a sandbox-dind project's rs-sandbox-dind container
-    has none of the supervisor's agent paths, so it gets the management map.
-    Returns the list of host-relative paths that were actually copied."""
-    is_sandbox = _container_project_type(container) == PROJECT_TYPE_SANDBOX_DIND
-    file_map = _SANDBOX_DIND_FILE_MAP if is_sandbox else _SUPERVISOR_FILE_MAP
-    dir_map: list[tuple[str, str]] = [] if is_sandbox else _SUPERVISOR_DIR_MAP
+    `project update`). Returns the list of host-relative paths that were
+    actually copied."""
     copied: list[str] = []
-    for rel, dst, exe in file_map:
+    for rel, dst, exe in _SANDBOX_DIND_FILE_MAP:
         src = SCRIPT_DIR / rel
         if not src.is_file():
             continue
@@ -16631,14 +16138,6 @@ def _docker_cp_supervisor_files(container: str) -> list[str]:
         else:
             run_check(["docker", "cp", str(src), f"{container}:{dst}"])
         copied.append(rel)
-    for rel, dst in dir_map:
-        src = SCRIPT_DIR / rel
-        if not src.is_dir():
-            continue
-        # Trailing /. on src copies the contents into the existing target dir
-        # (instead of nesting). Doesn't delete files removed from the source.
-        run_check(["docker", "cp", f"{src}/.", f"{container}:{dst}/"])
-        copied.append(rel + "/")
     return copied
 
 
@@ -16892,13 +16391,13 @@ def _network_start_steps(project: str, container: str, ssh_port: int
     ]
 
 
-def _dind_start_steps(project: str, container: str, dind_mode: str, ssh_port: int,
-                      workspace_path: Path) -> "list[tuple[str, Callable[[], None]]]":
+def _dind_start_steps(project: str, container: str, dind_mode: str, ssh_port: int
+                      ) -> "list[tuple[str, Callable[[], None]]]":
     """What makes a just-started Docker-in-Docker project usable, in order: its
     route out (at once, for the boot's own guard step), its SSH relay, its inner
-    Docker, its role services as the project's list has them, and last the
-    fence, whose lift lets the inner containers out. Each with the text an
-    Update names when that step fails; each fails by raising."""
+    Docker, and last the fence, whose lift lets the inner containers out. Each
+    with the text an Update names when that step fails; each fails by
+    raising."""
     def lift() -> None:
         not_lifted = _lift_inner_fence(container)
         if not_lifted:
@@ -16910,8 +16409,6 @@ def _dind_start_steps(project: str, container: str, dind_mode: str, ssh_port: in
         ("its inner Docker did not answer", lambda: wait_for_inner_dockerd(container)),
         ("its resource controls were not handed down to its boxes",
          lambda: _check_inner_cgroup_delegation(container, dind_mode)),
-        ("its worker services could not be checked",
-         lambda: _settle_role_services(container, workspace_path)),
         (INNER_FENCE_CHECK, lift),
     ]
 
@@ -16929,49 +16426,31 @@ def _record_steps(workspace_path: Path, folders: "Sequence[str] | None",
     return steps
 
 
-def _settle_role_services(container: str, workspace_path: Path) -> None:
-    """The inner Docker restarted every role service it was running at the stop:
-    remove the ones no longer in the project's list and stop the parked ones."""
-    entries = role_mcp.load_role_mcps(workspace_path)
-    r = run_check(["docker", "exec", container, "docker", "ps", "-a",
-                   "--filter", "label=research.role_mcp",
-                   "--format", "{{.Names}}\t{{.Label \"research.role_mcp\"}}"])
-    for line in r.stdout.splitlines():
-        cname, _, role = line.partition("\t")
-        entry = entries.get(role)
-        if not isinstance(entry, dict):
-            run_check(["docker", "exec", container, "docker", "rm", "-f", cname])
-        elif entry.get("stopped"):
-            run_check(["docker", "exec", container, "docker", "stop", cname])
-
-
 def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name-defined]
                       ) -> "list[OldInstructions]":
     """Start a stopped Docker-in-Docker project: the same container again, with
-    its installs, its inner Docker and the boxes and role services that were
-    running. Nothing of RS's own is staged and no image is moved (that is
-    _recreate_supervisor's, the Update). What the stop ended, and what may have
-    changed on the host meanwhile, is put right: the task cap, the route, the
-    SSH relay, the fence, the settings saved while it was stopped
-    (_apply_saved_settings), the Gitea, fetch and MCP wiring, the port
-    forwarders, each running box, the editor and the reader at their recorded
-    switch, and the activity counts, which are the last run's until they are
-    written again. Returns the errors start() raises at its end."""
+    its installs, its inner Docker and the boxes that were running. Nothing of
+    RS's own is staged and no image is moved (that is _recreate_supervisor's,
+    the Update). What the stop ended, and what may have changed on the host
+    meanwhile, is put right: the task cap, the route, the SSH relay, the fence,
+    the settings saved while it was stopped (_apply_saved_settings), the Gitea,
+    fetch and MCP wiring, the port forwarders, each running box, the editor and
+    the reader at their recorded switch, and the activity counts, which are the
+    last run's until they are written again. Returns the errors start() raises
+    at its end."""
     container = container_name_for(project)
     workspace_path = workspace_path_for(project, cfg)
     ssh_port = project_ssh_port(project, cfg)
     md = _read_supervisor_metadata(container)
     _apply_project_pids_limit(container, project_pids_limit(), progress)
     run_check(["docker", "start", container])
-    for _check, step in _dind_start_steps(project, container, md["dind_mode"], ssh_port,
-                                          workspace_path):
+    for _check, step in _dind_start_steps(project, container, md["dind_mode"], ssh_port):
         step()
     _activity_exec(container, "refresh", [])    # the counts only, no hook
     # Before the wiring, which an agent just added takes part in, and before
     # the boxes, whose own start lays the writing styles staged here.
-    found, added = _apply_saved_settings(
-        project, container, workspace_path,
-        research=md.get("project_type") != PROJECT_TYPE_SANDBOX_DIND, progress=progress)
+    found, added = _apply_saved_settings(project, container, workspace_path,
+                                         progress=progress)
     # The wiring before the boxes: a dev or fetch box's start reads it.
     if gitea.project_entries(project):
         _stage_dev_gitea(project, cfg, progress=progress)
@@ -16979,21 +16458,6 @@ def _start_dind_plain(project: str, cfg: "Config", progress  # type: ignore[name
         _stage_dev_fetch(container, progress=progress, tools=False)
         _stage_fetch_wiring(container, progress=progress)
     mcp_sync_project(project, container, progress=progress)
-    entry = role_mcp.load_role_mcps(workspace_path).get(ROLE_MCP_GATEWAY_ROLE)
-    if (isinstance(entry, dict) and not entry.get("stopped")
-            and _role_mcp_gateway_changed(container, project)):
-        try:
-            _role_mcp_start(container, project, cfg, ROLE_MCP_GATEWAY_ROLE)
-        except SystemExit:
-            _report_warnings([f"the worker service {ROLE_MCP_GATEWAY_ROLE} could not be "
-                              "started with the project's current MCP servers"], progress)
-    roles = _roles_on_other_settings(container, workspace_path)
-    if roles:
-        try:
-            _restart_role_mcps_for_models(project, cfg, workspace_path, roles)
-        except SystemExit:
-            _report_warnings([f"the worker services {', '.join(roles)} could not all be "
-                              "started again with the project's current settings"], progress)
     _reconcile_loopback_bridges(project, cfg, on_old="skip", progress=progress)
     # The inner Docker restarted the boxes that were running; the box tool
     # brings back what lives outside a box's container (its port forwarders,
@@ -17069,7 +16533,7 @@ def _read_applied(container: str) -> dict:
 
 
 def _apply_saved_settings(project: str, container: str, workspace_path: Path, *,
-                          research: bool, progress=None
+                          progress=None
                           ) -> "tuple[list[OldInstructions], list[str]]":
     """What was saved for a Docker-in-Docker project while it was stopped, into
     its container just started, from what the project already holds: an added
@@ -17082,9 +16546,9 @@ def _apply_saved_settings(project: str, container: str, workspace_path: Path, *,
     added)."""
     found: "list[OldInstructions]" = []
     added: list[str] = []
-    applied = {} if research else _read_applied(container)
+    applied = _read_applied(container)
     kit = applied.get(APPLIED_KIT)
-    local = [DEFAULT_AGENT] if research else _read_dind_agent_sets(workspace_path)[1]
+    local = _read_dind_agent_sets(workspace_path)[1]
     if kit is not None:
         had = kit.get("agents")
         added = [a for a in local if not isinstance(had, list) or a not in had]
@@ -17118,8 +16582,6 @@ def _apply_saved_settings(project: str, container: str, workspace_path: Path, *,
         # The add is done, whatever becomes of the installer's run below.
         kit = {**kit, "agents": list(local)}
         _record_applied(container, APPLIED_KIT, kit)
-    if research:
-        return found, added
     data = _read_marker_dict(workspace_path)
     if kit is None or (data.get(SUBAGENTS_RECORD_KEY) is True
                        and APPLIED_SWITCHES not in applied):
@@ -17186,38 +16648,6 @@ def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Pat
     if texts and _HARNESS_WARNING not in lines:
         _record_applied(container, APPLIED_STYLES,
                         {**styles, **{sid: _style_digest(d) for sid, d in texts.items()}})
-
-
-def _roles_on_other_settings(container: str, workspace_path: Path) -> list[str]:
-    """The role services running with another model or effort, or another block
-    on the links to the Anthropic account, than the project's record says (a
-    parked one takes them when it is started). A service copies the block from
-    the project's own Claude when it is run, so it is compared only while that
-    Claude's settings say what the record does: a re-run brings nothing else."""
-    entries = {role: e for role, e in role_mcp.load_role_mcps(workspace_path).items()
-               if isinstance(e, dict) and not e.get("stopped")}
-    if not entries:
-        return []
-    names = ("RS_AGENT_MODEL=", "RS_AGENT_EFFORT=")
-    want = {a for a in _agent_flag_env_args(_read_models(workspace_path).get("role"))
-            if a.startswith(names)}
-    links = "blocked" if _account_links_record(_read_marker_dict(workspace_path))[0] else "allowed"
-    links_set = _account_links_exec(container, "read", [DEFAULT_AGENT]) == {DEFAULT_AGENT: links}
-    # The service's own settings file, read in the project (which has jq).
-    links_script = ('docker exec "$1" sh -c \'cat "$HOME/.claude/settings.json" || echo "{}"\''
-                    f" | jq -r --arg srv {ACCOUNT_LINKS_DENIED_SERVER} '{ACCOUNT_LINKS_STATE_JQ}'")
-    out = []
-    for role in sorted(entries):
-        cname = role_mcp.role_container_name(role)
-        r = run(["docker", "exec", container, "docker", "container", "inspect",
-                 "-f", "{{json .Config.Env}}", cname], capture_output=True)
-        if r.returncode != 0:
-            continue
-        if ({e for e in json.loads(r.stdout) or [] if e.startswith(names)} != want
-                or (links_set and run(["docker", "exec", container, "sh", "-c", links_script,
-                                       "sh", cname], capture_output=True).stdout.strip() != links)):
-            out.append(role)
-    return out
 
 
 def _settle_switched_services(container: str, workspace_path: Path) -> None:
@@ -17328,11 +16758,11 @@ def _keep_left_out(container: str, agents: "Sequence[str]") -> "re.Pattern[str]"
                        for p in (app_dist_dir(key) / ".local" / "bin").glob("*"))]
     paths = [*(f"{_AGENT_HOME}/{n}" for n in home), RS_LIB_DIR,
              *(f"/usr/local/bin/{n}" for n in (
-                 "rs-worker", "rs-role-mcp", "rs-sandbox", *RS_DEV_LINKS, *RS_WEB_LINKS,
+                 "rs-sandbox", *RS_DEV_LINKS, *RS_WEB_LINKS,
                  *MEMORY_LINKS, *TRACK_LINKS)),
              AGENT_DIST_MOUNT, EDITOR_DIST_MOUNT, READER_DIST_MOUNT, NODE_DIST_MOUNT,
              *(app_dist_mount(k) for k in APP_PINS),
-             "/opt/claude-templates", "/opt/mcp-proxy-tools", "/opt/containerd",
+             "/opt/containerd",
              f"{_CONDA_DIR}/pkgs"]
     # A * stands for the rest of one name.
     return re.compile("(?:" + "|".join(
@@ -17663,7 +17093,6 @@ def _recreate_supervisor(
     project: str,
     cfg: "Config",
     *,
-    force_restage: bool = False,
     post_create_hook=None,
     service_flags: dict[str, bool] | None = None,
     progress=None,
@@ -17677,11 +17106,10 @@ def _recreate_supervisor(
     container aside (rs-previous-<project>) → create the new one from the
     project's current image → optional post-create hook → start → the start
     checks (_dind_start_steps). Passed: the old container is removed, and what
-    RS brings is staged again (agents, instructions, inner images, role
-    services, boxes). Not passed: the new container is removed, and the old
+    RS brings is staged again (agents, instructions, inner images,
+    boxes). Not passed: the new container is removed, and the old
     one is put back under its name and left stopped, unchanged, its sign-ins
-    included. Until the checks passed nothing in the inner Docker changes,
-    except that its role services are brought in line with the project's list.
+    included. Until the checks passed nothing in the inner Docker changes.
 
     Workspace, inner Docker, network, SSH port, env, mounts, memory/CPU limits
     all survive because they're recovered from the existing container's
@@ -17721,9 +17149,7 @@ def _recreate_supervisor(
     if md["substrate"] == Substrate.DOCKER.value:
         die(f"_recreate_supervisor called for docker-substrate project "
             f"{project!r}; docker projects use plain start/stop")
-    md_ptype = md.get("project_type", PROJECT_TYPE_RESEARCH)
-    substrate_image = (SANDBOX_DIND_IMAGE if md_ptype == PROJECT_TYPE_SANDBOX_DIND
-                       else SUPERVISOR_IMAGE)
+    substrate_image = SANDBOX_DIND_IMAGE
     # The image the new container is made from, not the old container's.
     if not _image_inner_fence(substrate_image):
         raise ValidationError(INNER_FENCE_OLD_IMAGE)
@@ -17762,7 +17188,7 @@ def _recreate_supervisor(
     _stash_creds_for_rebuild(container, workspace_path)
     _stash_git_auth_for_rebuild(container, workspace_path)
 
-    # No explicit flags (a bare or worker-only update) → label-derived flags
+    # No explicit flags (a bare update) → label-derived flags
     # overlaid with the live-toggle override, so a live editor enable survives the
     # recreate. update()'s explicit-change path clears the override after.
     flags = (service_flags if service_flags is not None
@@ -17770,13 +17196,10 @@ def _recreate_supervisor(
     # Claude's model in its own settings file on a labelled image (I33 slice 3).
     model_in_settings = _label_is_set("image", substrate_image)
     # A lab project's tracking service, from the project's record (never the
-    # old container's environment). Only a sandbox-dind project can be one; an
-    # absent or unreadable record means no service (_apply_track_kit says so
-    # for an unreadable one).
-    tracking = False
-    if md_ptype == PROJECT_TYPE_SANDBOX_DIND:
-        track_state, track_record = _read_marker_three_way(workspace_path)
-        tracking = track_state == "ok" and track_record.get(TRACKING_RECORD_KEY) is True
+    # old container's environment). An absent or unreadable record means no
+    # service (_apply_track_kit says so for an unreadable one).
+    track_state, track_record = _read_marker_three_way(workspace_path)
+    tracking = track_state == "ok" and track_record.get(TRACKING_RECORD_KEY) is True
     docker_args = build_supervisor_docker_args(
         container_name=container,
         project=project,
@@ -17789,7 +17212,7 @@ def _recreate_supervisor(
         image=substrate_image,
         dind_mode=md["dind_mode"],
         tracking=tracking,
-        project_type=md_ptype,
+        project_type=md["project_type"],
         substrate=md["substrate"],
         service_flags=flags,
         # From the MARKER, never the live container's env: the marker is the
@@ -17797,7 +17220,7 @@ def _recreate_supervisor(
         # choice.
         agent_pair=_read_models(workspace_path).get("supervisor"),
         model_in_settings=model_in_settings,
-        # The deployed set, from the marker (research markers carry [] → no env).
+        # The deployed set, from the marker.
         agents=(agents if agents is not None
                 else _read_marker_agents(workspace_path)),
         pids_limit=pids_limit,
@@ -17812,8 +17235,7 @@ def _recreate_supervisor(
                    else UPDATE_NOT_STARTED_OLD_SHAPE)
     not_kept: "list[str]" = []
     _swap_container(project, workspace_path, create_args,
-                    [*_dind_start_steps(project, container, md["dind_mode"], ssh_port,
-                                        workspace_path),
+                    [*_dind_start_steps(project, container, md["dind_mode"], ssh_port),
                      *(_keep_steps(project, container, workspace_path,
                                    _project_running_agents(workspace_path), not_kept, progress)
                        if keep else []),
@@ -17824,160 +17246,77 @@ def _recreate_supervisor(
     # folder's mount point is an ordinary empty folder now.
     _remove_mount_points(workspace_path, gone_mounts, container)
 
-    # The proxy is re-run below from the staged image in a research (legacy)
-    # project; any other type has none, so a proxy an earlier version left in
-    # its inner daemon (which a recreate keeps) goes here, by name.
+    # A proxy an earlier version of RS left in the project's inner daemon (which
+    # a recreate keeps) goes here, by name.
     run(["docker", "exec", container, "docker", "rm", "-f", "mcp-proxy"],
         capture_output=True)
-    # Sandbox flavor stages the blank box image (no analysis workers); see
-    # cmd_project_create's matching branch.
-    if md_ptype == PROJECT_TYPE_SANDBOX_DIND:
-        # Sandbox-dind (STAGE_SANDBOX_DIND_AGENT): always re-stage /opt/agent-dist
-        # (the box copy-source, the staged set), and re-deploy the supervisor's
-        # OWN ~/.local with the local set — both from the workspace marker
-        # (stamped at create, survives on the bind-mount; dind containers carry
-        # no agent label), so an Update keeps exactly what the project ran.
-        # Editor gated like research. No bake, so a recreate must redeploy.
-        # Before the role-MCP relaunch below.
-        staged, local = _read_dind_agent_sets(workspace_path)
-        _report_warnings(_stage_agent_dist(container, staged, deploy_local=bool(local),
-                                           **_local_deploy_kwargs(staged, local),
-                                           **_pi_pair_kwargs(workspace_path)), progress)
-        # RS's instructions into the agent's home. The saved home carried the
-        # previous file across the recreate. Before the installer below.
-        found += _write_project_instructions(project, container, workspace_path,
-                                             progress=progress, has_file=True)
-        # A record from before the two blocks gets them, for the installer.
-        _settle_agent_limits(project, container, workspace_path, progress)
-        # The working-mode suite (I33): the shared copy's was just emptied, and
-        # the boxes this Update re-runs find the installer there.
-        _report_warnings(_stage_harness(container, local, workspace_path), progress)
-        # The agents' recorded models into their own settings, once (I33 slice 3).
-        _apply_agent_settings_pending(container, workspace_path, local,
-                                      claude_in_settings=model_in_settings, progress=progress)
-        # RS's status bar (#524): staged before the box relaunch below, whose
-        # box tool copies the files on into each agent box.
-        found += _apply_status_bar(project, container, workspace_path, local,
-                                   boxes=True, progress=progress)
-        # The block on Claude's links to the Anthropic account, where owed.
-        _apply_account_links(container, workspace_path, local, progress=progress)
-        # A researcher project's memory kit, into the fresh container.
-        found += _apply_memory_kit(project, container, workspace_path, local,
-                                   progress=progress)
-        # A lab project's tracking kit: its command on PATH, the agents' hooks
-        # and pi extension.
-        found += _apply_track_kit(project, container, workspace_path, local,
-                                  progress=progress)
-        if editor_dist_present():
-            _stage_editor_dist(container, deploy_local=flags.get("code-server", True))
-        # A project whose own container no longer runs Claude (removed from it)
-        # keeps no Claude in its editor either: the editor's extensions live in
-        # the workspace and would otherwise survive the restart.
-        if DEFAULT_AGENT not in local and flags.get("code-server", True):
-            _uninstall_claude_extension(container)
-        # Reader dist re-staged (STAGE_READER): survives the recreate so a
-        # reader-enabled project's tab comes back; deploy_local on the resolved flag.
-        if reader_dist_present():
-            _stage_reader_dist(container, deploy_local=flags.get("reader", False))
-        # Node seed re-staged (STAGE_NODE_SEED): survives the recreate so a
-        # node-enabled project keeps node; deploy_local on the resolved flag.
-        if node_dist_present():
-            _stage_node_dist(container, deploy_local=flags.get("node", False))
-        # Box harness is a standing dind utility (STAGE_DIND_UNIFY — no --with-boxes
-        # gate): re-stage rs-sandbox (no bake) for every sandbox-dind recreate. The
-        # box images are brought up to date before the box relaunch below.
-        _stage_rs_sandbox(container)
-        # Re-stage the box-preset catalog (best-effort) so a directly-invoked
-        # rs-sandbox resolves presets after a recreate (STAGE_BOX_EXT_UX).
-        _stage_box_catalog(workspace_path, strict=False, progress=progress)
-        # An image whose own boot still writes into the project's .claude/ or
-        # .pi/ would put RS's files back after every removal: the Update fails
-        # at its end with the Rebuild all remedy. On a current image, the
-        # project's own folders are checked for the files RS used to write
-        # there, and the project agent's skills go into its home.
-        image_items = _project_image_check(project, container)
-        found += image_items
-        if not image_items:
-            found += _project_files_check(project, workspace_path, research=False,
-                                          progress=progress)
-            found += _box_tool_home_skills(project, container, progress=progress)
-    else:
-        stage_worker_image(container, ANALYSIS_IMAGE, force=force_restage,
-                           match_host=True)
-        # Re-stage the agent dist into the fresh container (its own ~/.local + the
-        # /opt/agent-dist the fleet mounts) — no bake, so a recreate must redeploy
-        # it. Before the role-MCP relaunch loop below, which mounts that path.
-        _stage_agent_dist(container, [DEFAULT_AGENT])
-        _apply_agent_settings_pending(container, workspace_path, [DEFAULT_AGENT],
-                                      claude_in_settings=model_in_settings, progress=progress)
-        found += _apply_status_bar(project, container, workspace_path, [DEFAULT_AGENT],
-                                   progress=progress)
-        # The block on Claude's links to the Anthropic account, where owed,
-        # before the role services below copy these settings.
-        _apply_account_links(container, workspace_path, [DEFAULT_AGENT], progress=progress)
-        # The research boot wrote RS's instructions itself unless RS's old
-        # link stands (or the image is from before the layout): say so at the
-        # end of the operation.
-        research_items = _research_instructions_check(project, container)
-        found += research_items
-        # The box tool and the box catalog, at every Update (a removed
-        # OpenKnowledge box's recorded feed still reaches the project agent's
-        # home, and the boxes below take their RS text from the catalog). New
-        # with RS keeping its files in the homes, so it warns, never fails the
-        # Update in the middle of its re-creation.
-        try:
-            _stage_rs_sandbox(container)
-            _stage_box_catalog(workspace_path, strict=False, progress=progress)
-            staged_tool = True
-        except SystemExit:
-            _report_warnings([_RESEARCH_STAGING_FAILED], progress)
-            staged_tool = False
-        # On a current image (the old one's boot puts the files back), the
-        # project's own folders are checked for the files RS used to write
-        # there, and the project agent's skills go into its home.
-        if not any(f.kind in ("image", "labels") for f in research_items):
-            found += _project_files_check(project, workspace_path, research=True,
-                                          progress=progress)
-            if staged_tool:
-                found += _box_tool_home_skills(project, container, progress=progress)
-        # Editor dist re-staged the same way (STAGE_EDITOR_DIST) so a recreated
-        # supervisor's interactive PI/extension containers find a populated mount.
-        # deploy_local re-deploys the supervisor's OWN editor (no bake now), gated
-        # on its resolved code-server flag.
-        if editor_dist_present():
-            _stage_editor_dist(container,
-                               deploy_local=flags.get("code-server", True))
-        # Reader dist re-staged (STAGE_READER): survives the recreate so a
-        # reader-enabled research project's tab comes back; deploy on resolved flag.
-        if reader_dist_present():
-            _stage_reader_dist(container, deploy_local=flags.get("reader", False))
-        # Node seed re-staged (STAGE_NODE_SEED): survives the recreate; deploy on flag.
-        if node_dist_present():
-            _stage_node_dist(container, deploy_local=flags.get("node", False))
-    if md_ptype != PROJECT_TYPE_SANDBOX_DIND:
-        stage_worker_image(container, MCP_PROXY_IMAGE, force=force_restage,
-                           match_host=True)
-        _run_rs_helper(container, "mcp-reload", on_old="skip", progress=progress)
-
-    # Re-run the enabled role-MCPs from the role-mcps.json snapshot, each on
-    # the host's current image: _role_mcp_start brings it in when the inner
-    # Docker's copy is another one (or always, with force_restage).
-    workspace_path = workspace_path_for(project, cfg)
-    role_entries = role_mcp.load_role_mcps(workspace_path)
-    for role in sorted(role_entries):
-        if role_entries[role].get("stopped"):
-            # Deliberately parked via `project worker stop` — do NOT
-            # auto-restart on recreate. Park survives the supervisor swap
-            # (mirrors the worker `down` model); explicit `worker start`
-            # brings it back.
-            continue
-        try:
-            _role_mcp_start(container, project, cfg, role,
-                            force_restage=force_restage, match_host=True)
-        except SystemExit:
-            _report_warnings([f"the worker service {role} could not be started again; it is "
-                              f"still enabled for the project: Update the project to try "
-                              f"again"], progress)
+    # Sandbox-dind (STAGE_SANDBOX_DIND_AGENT): always re-stage /opt/agent-dist
+    # (the box copy-source, the staged set), and re-deploy the supervisor's
+    # OWN ~/.local with the local set — both from the workspace marker
+    # (stamped at create, survives on the bind-mount; dind containers carry
+    # no agent label), so an Update keeps exactly what the project ran.
+    # No bake, so a recreate must redeploy.
+    staged, local = _read_dind_agent_sets(workspace_path)
+    _report_warnings(_stage_agent_dist(container, staged, deploy_local=bool(local),
+                                       **_local_deploy_kwargs(staged, local),
+                                       **_pi_pair_kwargs(workspace_path)), progress)
+    # RS's instructions into the agent's home. The saved home carried the
+    # previous file across the recreate. Before the installer below.
+    found += _write_project_instructions(project, container, workspace_path,
+                                         progress=progress, has_file=True)
+    # A record from before the two blocks gets them, for the installer.
+    _settle_agent_limits(project, container, workspace_path, progress)
+    # The working-mode suite (I33): the shared copy's was just emptied, and
+    # the boxes this Update re-runs find the installer there.
+    _report_warnings(_stage_harness(container, local, workspace_path), progress)
+    # The agents' recorded models into their own settings, once (I33 slice 3).
+    _apply_agent_settings_pending(container, workspace_path, local,
+                                  claude_in_settings=model_in_settings, progress=progress)
+    # RS's status bar (#524): staged before the box relaunch below, whose
+    # box tool copies the files on into each agent box.
+    found += _apply_status_bar(project, container, workspace_path, local,
+                               boxes=True, progress=progress)
+    # The block on Claude's links to the Anthropic account, where owed.
+    _apply_account_links(container, workspace_path, local, progress=progress)
+    # A researcher project's memory kit, into the fresh container.
+    found += _apply_memory_kit(project, container, workspace_path, local,
+                               progress=progress)
+    # A lab project's tracking kit: its command on PATH, the agents' hooks
+    # and pi extension.
+    found += _apply_track_kit(project, container, workspace_path, local,
+                              progress=progress)
+    if editor_dist_present():
+        _stage_editor_dist(container, deploy_local=flags.get("code-server", True))
+    # A project whose own container no longer runs Claude (removed from it)
+    # keeps no Claude in its editor either: the editor's extensions live in
+    # the workspace and would otherwise survive the restart.
+    if DEFAULT_AGENT not in local and flags.get("code-server", True):
+        _uninstall_claude_extension(container)
+    # Reader dist re-staged (STAGE_READER): survives the recreate so a
+    # reader-enabled project's tab comes back; deploy_local on the resolved flag.
+    if reader_dist_present():
+        _stage_reader_dist(container, deploy_local=flags.get("reader", False))
+    # Node seed re-staged (STAGE_NODE_SEED): survives the recreate so a
+    # node-enabled project keeps node; deploy_local on the resolved flag.
+    if node_dist_present():
+        _stage_node_dist(container, deploy_local=flags.get("node", False))
+    # Box harness is a standing dind utility (STAGE_DIND_UNIFY — no --with-boxes
+    # gate): re-stage rs-sandbox (no bake) for every sandbox-dind recreate. The
+    # box images are brought up to date before the box relaunch below.
+    _stage_rs_sandbox(container)
+    # Re-stage the box-preset catalog (best-effort) so a directly-invoked
+    # rs-sandbox resolves presets after a recreate (STAGE_BOX_EXT_UX).
+    _stage_box_catalog(workspace_path, strict=False, progress=progress)
+    # An image whose own boot still writes into the project's .claude/ or
+    # .pi/ would put RS's files back after every removal: the Update fails
+    # at its end with the Rebuild all remedy. On a current image, the
+    # project's own folders are checked for the files RS used to write
+    # there, and the project agent's skills go into its home.
+    image_items = _project_image_check(project, container)
+    found += image_items
+    if not image_items:
+        found += _project_files_check(project, workspace_path, progress=progress)
+        found += _box_tool_home_skills(project, container, progress=progress)
 
     # A dev project's own commands (RS_DEV_LINKS) onto its PATH:
     # the recreate's container starts from the image, which keeps them in
@@ -18003,12 +17342,6 @@ def _recreate_supervisor(
     # the supervisor halves; restage BEFORE the box relaunch loop below, whose
     # _rerun_box create→cp→start reads them (the order-is-load-bearing class).
     _stage_box_env_files(project, container, progress)
-    # The project's wired MCP servers, BEFORE its boxes come back (each box's
-    # start runs the staged tool). A sandbox-dind project was already given
-    # them with its instructions above; research (which writes its own
-    # instructions at boot) gets them here.
-    if md_ptype != PROJECT_TYPE_SANDBOX_DIND:
-        mcp_sync_project(project, container, progress=progress)
     # F3 Slice 2a: the recreate reset the supervisor's netns/processes —
     # re-establish loopback forwarders for its registered exported ports (Fork-B).
     _reconcile_loopback_bridges(project, cfg, on_old="skip", progress=progress)
@@ -18040,12 +17373,6 @@ def _recreate_supervisor(
                                              label=APP_PINS[key]["label"])))
     if not _stage_app_pins_warn(workspace_path, app_pins, progress) and boxes:
         found.append(OldInstructions("app-pins", project, reason=_APP_PINS_NOT_STAGED))
-    # Boxes are a first-class standing dind utility (STAGE_DIND_UNIFY): research
-    # does not stage the box tool at re-creation, so it is staged here when the
-    # project has boxes (sandbox-dind staged it above).
-    if boxes and not run_quiet(["docker", "exec", container, "test", "-e",
-                                "/usr/local/bin/rs-sandbox"]):
-        _stage_rs_sandbox(container)
     # Every box image the project holds or a box needs moves to the host's
     # current one, before any box runs; the boxes of an image that could not
     # are stopped, not relaunched, and the operation fails at its end.
@@ -18125,21 +17452,10 @@ def _link_dev_commands(project: str, container: str, progress=None) -> None:
     """The dev tools (RS_DEV_LINKS) onto a dev project's PATH. Only the
     sandbox-dind image keeps them (a docker project has none to link). A
     failure is a warning, on `progress` too."""
-    if _container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND \
-            or _container_substrate(container) == Substrate.DOCKER.value:
+    if _container_substrate(container) == Substrate.DOCKER.value:
         return
     if _project_is_dev(project):
         _link_rs_commands(container, RS_DEV_LINKS, on_old="skip", progress=progress)
-
-
-def _container_project_type(container: str) -> str:
-    """Project flavor from the supervisor's research.project_type label
-    (defaults to "research" for legacy containers without it)."""
-    r = run(["docker", "inspect", "-f",
-             f'{{{{index .Config.Labels "{PROJECT_TYPE_LABEL}"}}}}', container],
-            capture_output=True)
-    t = r.stdout.strip() if r.returncode == 0 else ""
-    return t or PROJECT_TYPE_RESEARCH
 
 
 def _container_substrate(container: str) -> str:
@@ -18313,14 +17629,10 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
     app version, RS's instructions and status bar, and the project's folders:
     `folders` when the Update carries a new set), and one that only switches the editor (code-server) re-creates it with
     the new flag; both through _recreate_docker_substrate. The agents' models
-    are applied without a new container. Anything else (workers, role-mcp
-    wiring, --rebuild, another service) is refused — docker has no inner
-    cone."""
+    are applied without a new container. Anything else (--rebuild, another
+    service) is refused."""
     bare = req == UpdateRequest(name=req.name)
-    # _split_*_tokens return the service part as a CSV string|None (workers peeled
-    # off); _parse_service_list normalizes either to a set.
-    enable_services, enable_workers = _split_enable_tokens(",".join(req.enable))
-    disable_services, disable_workers = _split_disable_tokens(",".join(req.disable))
+    enable_services, disable_services = ",".join(req.enable), ",".join(req.disable)
     enable_svcs = _parse_service_list(enable_services)
     disable_svcs = _parse_service_list(disable_services)
     touched = enable_svcs | disable_svcs
@@ -18356,8 +17668,7 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
     # Every refusal before anything is written (a refused request leaves the
     # record untouched).
     if not plan_only:
-        if not bare and (req.rebuild or enable_workers or disable_workers
-                         or touched - {"code-server"} or not touched):
+        if not bare and (req.rebuild or touched - {"code-server"} or not touched):
             die("a plain Docker project's Update changes nothing on request but its "
                 "editor (on or off); RS's images are rebuilt with Rebuild all on "
                 "Host → Software")
@@ -18424,8 +17735,7 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
                                app_pins=app_pins, web_override=web_override,
                                folders=folders, keep=keep)
     _raise_old_instructions(found)
-    return UpdateResult(project=project, rebuilt=False,
-                        workers_enabled=[], workers_disabled=[])
+    return UpdateResult(project=project, rebuilt=False)
 
 
 def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[name-defined]
@@ -18648,7 +17958,7 @@ def _live_toggle_editor(project: str, cfg: "Config", container: str,  # type: ig
     deploy was skipped when off) or kill its stub. The choice is persisted to the
     service-override file so a later recreate/start honors it (the docker label is
     immutable on a running container). Far faster than _recreate_supervisor (no
-    inner-image re-staging, no role-MCP/box relaunch)."""
+    inner-image re-staging, no box relaunch)."""
     if enable and not editor_dist_present():
         die("no editor dist cached — pull it under Host → Software first")
     # The choice is recorded in the settings folder: refuse a link there first.
@@ -18664,8 +17974,7 @@ def _live_toggle_editor(project: str, cfg: "Config", container: str,  # type: ig
         print(f"=== {project}: removing the editor (live) ===")
     _switch_editor(container, enable)
     _write_service_override(workspace_path, "code-server", enable)
-    return UpdateResult(project=project, rebuilt=False,
-                        workers_enabled=[], workers_disabled=[])
+    return UpdateResult(project=project, rebuilt=False)
 
 
 def _switch_editor(container: str, enable: bool) -> None:
@@ -18718,8 +18027,7 @@ def _live_toggle_reader(project: str, cfg: "Config", container: str,  # type: ig
         print(f"=== {project}: removing the reader (live) ===")
     _switch_reader(container, enable)
     _write_service_override(workspace_path, "reader", enable)
-    return UpdateResult(project=project, rebuilt=False,
-                        workers_enabled=[], workers_disabled=[])
+    return UpdateResult(project=project, rebuilt=False)
 
 
 def _switch_reader(container: str, enable: bool) -> None:
@@ -21104,8 +20412,8 @@ def _ensure_box_harness(container: str, network: str, workspace_path: "Path",
     """Make the box harness usable in a RUNNING dind project for a box add:
     stage the rs-sandbox CLI if absent, and bring the ONE box image this box
     needs (base, or browser when ``want_browser``) into the project when its
-    inner store does not hold it (research delivers lazily; a sandbox-dind
-    project whose start could not bring it up to date lost it). An image the
+    inner store does not hold it (a project whose Update could not bring it
+    up to date lost it). An image the
     project holds is reused: it was brought up to date at the last start."""
     if not run_quiet(["docker", "exec", container, "test", "-e",
                       "/usr/local/bin/rs-sandbox"]):
@@ -21195,18 +20503,13 @@ def _write_marker_agents(workspace_path: "Path", agents: list[str]) -> None:
     _write_marker(workspace_path, data, "update the agent set")
 
 
-def _validate_agents_update(req: "UpdateRequest", container: str,
-                            workspace_path: "Path") -> list[str]:
+def _validate_agents_update(req: "UpdateRequest", workspace_path: "Path") -> list[str]:
     """The agents an update ADDS to the record, or [] when the request carries no
     agent change / an already-complete set. Raises ValidationError
-    (pre-side-effect, a clean browser refusal) on a research project (Claude
-    only) or a missing marker. A removal is checked by _agent_settings_plan."""
+    (pre-side-effect, a clean browser refusal) on a missing marker. A removal
+    is checked by _agent_settings_plan."""
     if req.agents is None:
         return []
-    if _container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND:
-        raise ValidationError(
-            "the agent set can only change on a sandbox-dind (dev / sandbox) project; "
-            "a research-workflow project runs claude")
     f = workspace_path / ".orchestrator" / "project.json"
     try:
         _read_marker_text(workspace_path)
@@ -21250,24 +20553,13 @@ CLAUDE_MODEL_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._\[\]-]*\Z")
 # The levels Claude's own `effortLevel` setting accepts (its settings schema in
 # 2.1.258); any other catalog level (`max`) rides the file's `env` block.
 CLAUDE_SETTINGS_EFFORTS = ("low", "medium", "high", "xhigh")
-# What a worker's or role service's copy of the supervisor's Claude settings
-# drops: the hooks (supervisor-only) and the supervisor agent's own model and
-# effort, which would override the copy's --model/--effort (an `env` effort
-# entry beats the flag — measured), and its status line (#524: a headless copy
-# shows none). MIRROR of rs_worker.AGENT_MODEL_KEYS /
-# AGENT_MODEL_ENV_KEYS (pinned).
-AGENT_MODEL_SETTINGS_JQ = ('del(.hooks, .model, .effortLevel, .modelSettings, .statusLine)'
-                           ' | if (.env | type) == "object"'
-                           ' then .env |= del(.ANTHROPIC_MODEL, .CLAUDE_CODE_EFFORT_LEVEL)'
-                           ' else . end')
 # The fields an update can set back to the default (UpdateRequest.reset).
 UPDATE_RESETTABLE = ("supervisor_model", "supervisor_effort", "pi_model", "pi_thinking",
                      "pi_referee_model", "pi_referee_thinking", *PI_EDITOR_FIELDS,
                      "pi_analyst_model", "pi_analyst_thinking", *PI_ROLE_FIELDS,
                      *HARNESS_PROJECT_FIELDS)
-# Images built with this label carry the settings-file delivery (the research
-# worker/role settings copy strips the model keys; the docker entrypoint merges
-# the create-time choice). A project on an older image keeps the container
+# Images built with this label carry the settings-file delivery (the docker
+# entrypoint merges the create-time choice). A project on an older image keeps the container
 # setting (ANTHROPIC_MODEL) exactly as before.
 AGENT_SETTINGS_LABEL = "research.agent-settings"
 # rs-minimal images built with this label restore the agents' state (Claude's
@@ -21677,20 +20969,9 @@ OLD_INSTRUCTIONS_BOX_SIDE_WARNING = (
     "there and is still there, so the box's agent reads the old one. Remove or "
     "rename it from the project's terminal or editor; until then the project's "
     "next Update fails")
-OLD_INSTRUCTIONS_RESEARCH_ERROR = (
-    "`/workspace/CLAUDE.md` is a link to `.claude/CLAUDE.md`, where RS used to put "
-    "the research instructions. RS's instructions now live in the agent's home "
-    "folder and are not written while this link exists, so the agent still reads "
-    "the old copy. Remove the link `/workspace/CLAUDE.md` from this project's "
-    "terminal or editor. `/workspace/.claude/CLAUDE.md` is still loaded as the "
-    "project's own instructions: remove or rename it too, unless you keep it as "
-    "your own. Then Update the project.")
 OLD_INSTRUCTIONS_IMAGE_ERROR = (
     "this project type's image is out of date: rebuild RS's images with Rebuild "
     "all on Host → Software, then Update the project")
-OLD_INSTRUCTIONS_UNCHECKED_ERROR = (
-    "RS could not check this project for its old instructions link; Update the "
-    "project")
 OLD_INSTRUCTIONS_IMAGE_CREATE_ERROR = (
     "this project type's image is out of date: rebuild RS's images with Rebuild "
     "all on Host → Software, then create the project again")
@@ -21701,13 +20982,11 @@ OLD_INSTRUCTIONS_LABEL_ERROR = (
     "RS could not read this project's image labels, so it could not check its "
     "instructions layout; Update the project")
 # The image label marking the layout where RS's files live in the agents'
-# homes: the boot script writes nothing into the workspace's .claude/ or .pi/
-# (and the research one writes ~/.claude/rules/rs-instructions.md and never
-# re-creates the old /workspace/CLAUDE.md link). Set by
-# agent/Dockerfile.supervisor, agent/Dockerfile.sandbox-dind and
-# agent/Dockerfile.sandbox-box (the browser box image inherits it). A new value
-# whenever an image's own boot stops writing into those folders: an image built
-# before it would put the files back after every removal.
+# homes: the boot script writes nothing into the workspace's .claude/ or .pi/.
+# Set by agent/Dockerfile.sandbox-dind and agent/Dockerfile.sandbox-box (the
+# browser box image inherits it). A new value whenever an image's own boot
+# stops writing into those folders: an image built before it would put the
+# files back after every removal.
 INSTRUCTIONS_LAYOUT_LABEL = "research.instructions-layout"
 INSTRUCTIONS_LAYOUT_HOME = "home-2"
 # The project record's flag (the marker; a box's is its record's) set once a
@@ -21715,18 +20994,10 @@ INSTRUCTIONS_LAYOUT_HOME = "home-2"
 # folders: from then on such a file is the user's and never checked again.
 OLD_FILES_FLAG = "old_files_cleared"
 # The paths RS used to write into a project's folders, per kind (only where it
-# wrote them): the project agent of a sandbox-dind or research project, the
-# research supervisor besides, and every box (MIRROR of rs_sandbox's pair —
-# pinned equal). Dev and plain Docker projects: none.
+# wrote them): the project agent of a project with an inner Docker, and every
+# box (MIRROR of rs_sandbox's pair — pinned equal). Dev and plain Docker
+# projects: none.
 PROJECT_OLD_PATHS = (".claude/skills/ok", ".pi/skills/ok")
-RESEARCH_OLD_PATHS = (".claude/settings.json", ".claude/commands/log.md",
-                      ".claude/logbook_supervisor_template.md",
-                      ".claude/logbook_pi_template.md", ".claude/logbook_template.md")
-# The credential stash of the retired PI containers, .pi/<role>/.creds/<file>
-# (any role folder), and the one-time upgrade tool's `*.before-upgrade`
-# copies in .claude/.
-RESEARCH_OLD_CREDS = (".credentials.json", "settings.json", "home_claude.json")
-OLD_UPGRADE_SUFFIX = ".before-upgrade"
 BOX_OLD_PATHS = (".claude/skills/ok", ".pi/skills/ok", ".claude/settings.json",
                  ".pi/mcp.json")
 OK_BOX_OLD_PATHS = (".claude/skills/ok-ingest", "notes/.claude/skills/ok-ingest")
@@ -21751,18 +21022,15 @@ _FILES_UNKNOWN = ("RS could not read the project's settings, so it did not check
 _FILES_FLAG_FAILED = ("the project's folders hold none of the files RS used to "
                       "write there, but the project's settings could not record "
                       "it; the next Update checks them again")
-_RESEARCH_STAGING_FAILED = ("the project's box tool or box catalog could not be "
-                            "staged at this Update; the project agent's skills and "
-                            "its boxes keep what they had until the next one")
 _FILES_SKILLS_FAILED = ("RS's skills could not be refreshed in the agents' home "
                         "folders; the next Update writes them again")
 
 
 @dataclass(frozen=True)
 class OldInstructions:
-    """An operation met an old instructions file (or an old research image)
+    """An operation met an old instructions file (or an old image)
     and wrote nothing new: raised ONCE at the end of the top-level verb."""
-    kind: str          # "project" | "box" | "research" | "image" | "labels" | "unchecked"
+    kind: str          # "project" | "box" | "image" | "labels"
                        # | "box-image" (a box image could not be brought up to
                        # date at a re-creation; `reason` is its fixed text)
                        # | "status-bar" (the status bar could not be applied;
@@ -21799,10 +21067,8 @@ class OldInstructions:
             return OLD_FILES_BOX_ERROR.format(
                 box=_shown_box(self.box), paths=_shown_old_paths(self.box, self.paths))
         return {"project": OLD_INSTRUCTIONS_PROJECT_ERROR,
-                "research": OLD_INSTRUCTIONS_RESEARCH_ERROR,
                 "image": OLD_INSTRUCTIONS_IMAGE_ERROR,
-                "labels": OLD_INSTRUCTIONS_LABEL_ERROR,
-                "unchecked": OLD_INSTRUCTIONS_UNCHECKED_ERROR}[self.kind]
+                "labels": OLD_INSTRUCTIONS_LABEL_ERROR}[self.kind]
 
 
 def _shown_box(name: Any) -> str:
@@ -21818,19 +21084,9 @@ def _known_old_rel(rel: Any, box: bool) -> bool:
         return False
     if box:
         return rel in BOX_OLD_PATHS + OK_BOX_OLD_PATHS
-    if rel in PROJECT_OLD_PATHS + RESEARCH_OLD_PATHS:
-        return True
-    parts = rel.split("/")
-    if (len(parts) == 4 and parts[0] == ".pi" and parts[2] == ".creds"
-            and parts[3] in RESEARCH_OLD_CREDS and _OLD_NAME_RE.match(parts[1])):
-        return True
-    return (len(parts) == 2 and parts[0] == ".claude" and parts[1].endswith(OLD_UPGRADE_SUFFIX)
-            and _OLD_NAME_RE.match(parts[1]) is not None)
+    return rel in PROJECT_OLD_PATHS
 
 
-# A folder or file name shown back to the operator (the role folders and
-# upgrade copies are listed from the project's own folders).
-_OLD_NAME_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
 
 
 def _shown_old_paths(box: str, paths: "Sequence[str]") -> str:
@@ -22127,8 +21383,8 @@ def _image_instructions_layout(image: str) -> "str | None":
 
 def _container_layout_labels(container: str) -> "tuple[str, str] | None":
     """(substrate, project type) from ONE inspect of the container's labels;
-    None when the inspect fails (never a default: the existing readers fall
-    back to research/dind-sysbox, which would read as "skip" in silence)."""
+    None when the inspect fails (never a default, unlike
+    _container_substrate)."""
     try:
         r = run(["docker", "container", "inspect", "-f",
                  '{{json .Config.Labels}}', container],
@@ -22152,7 +21408,7 @@ def _container_layout_labels(container: str) -> "tuple[str, str] | None":
 
 def _project_image_check(project: str, container: str) -> "list[OldInstructions]":
     """After a sandbox-dind re-creation, and before a live agent change checks
-    a project's folders (either kind): the container's image must carry
+    a project's folders: the container's image must carry
     the current layout label (an image label rides into the container's;
     never the image tag, which a concurrent rebuild can move). A failed read
     is its own error, never "no label"."""
@@ -22193,9 +21449,8 @@ RS_COMMANDS_LAYOUT = "1"
 # Helpers RS runs and nobody types; never called by bare name (pinned).
 # rs-track, which a lab project's agents also type, is here for the host's own
 # reads of its record (_track_packages): RS's folder holds a link to it.
-RS_PRIVATE_HELPERS = ("rs-inner-guard", "rs-inner-fence", "mcp-reload",
-                      "rs-audit-stop", "rs-web-loop", "rs-web-set", "rs-loopback-fwd",
-                      "rs-track")
+RS_PRIVATE_HELPERS = ("rs-inner-guard", "rs-inner-fence", "rs-web-loop", "rs-web-set",
+                      "rs-loopback-fwd", "rs-track")
 RS_COMMANDS_OLD_CONTAINER = (
     "this project is still running from before RS moved its helper commands; "
     "Update the project")
@@ -22207,7 +21462,7 @@ RS_COMMANDS_UNREADABLE = (
     "where its helper commands are; Update the project")
 # The typed commands RS links onto a container's PATH from RS_LIB_DIR, by the
 # container's kind. Everything else a container types is baked or staged
-# straight into /usr/local/bin (rs-worker, rs-role-mcp, rs-sandbox, and the
+# straight into /usr/local/bin (rs-sandbox, and the
 # fetch tools, RS_FETCH_LINKS, for a container that fetches itself). A MIRROR of
 # rs_sandbox.BOX_LINKS (pinned).
 RS_DEV_LINKS = ("rs-wt", "rs-land", "rs-board", "rs-issue-github", "rs-manifest", "rs-docs")
@@ -22256,13 +21511,11 @@ def _image_inner_fence(image: str) -> bool:
 
 def _project_image_for_labels(labels: dict) -> str:
     """The current host image of a project container's kind, from its own
-    labels: the docker substrate runs rs-minimal, a dind project its flavor's
-    leaf."""
+    labels: the docker substrate runs rs-minimal, a dind project
+    rs-sandbox-dind."""
     if labels.get(SUBSTRATE_LABEL) == Substrate.DOCKER.value:
         return MINIMAL_IMAGE
-    if labels.get(PROJECT_TYPE_LABEL) == PROJECT_TYPE_SANDBOX_DIND:
-        return SANDBOX_DIND_IMAGE
-    return SUPERVISOR_IMAGE
+    return SANDBOX_DIND_IMAGE
 
 
 def _rs_commands_state(container: str) -> "tuple[str, str]":
@@ -22447,44 +21700,6 @@ def _link_rs_commands(container: str, names: "Sequence[str]", *, on_old: str,
                               f"{RS_COMMAND_LINK_FAILED}")
 
 
-def _research_instructions_check(project: str, container: str) -> "list[OldInstructions]":
-    """After a research recreate: the boot script writes RS's instructions
-    itself, unless the container's image is from before that layout (its old
-    boot script puts RS's text back into the project's folders: rebuild first)
-    or RS's old link /workspace/CLAUDE.md -> .claude/CLAUDE.md still stands.
-    Read from the NEW container's labels (an image label rides into them),
-    never the image tag, which a concurrent rebuild can move. A failed read is
-    its own error, never "no label"."""
-    try:
-        r = run(["docker", "container", "inspect", "-f", '{{json .Config.Labels}}',
-                 container], capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
-        labels = json.loads(r.stdout or "null") if r.returncode == 0 else ...
-    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError, ValueError,
-            RecursionError):
-        labels = ...
-    if labels is ...:
-        return [OldInstructions("labels", project)]
-    labels = labels if isinstance(labels, dict) else {}
-    if labels.get(INSTRUCTIONS_LAYOUT_LABEL) != INSTRUCTIONS_LAYOUT_HOME:
-        return [OldInstructions("image", project)]
-    try:
-        r = run(["docker", "exec", "-u", "1000", container, "sh", "-c",
-                 'if [ -L /workspace/CLAUDE.md ]; then '
-                 'printf "LINK:%s\\n" "$(readlink /workspace/CLAUDE.md)"; '
-                 'else echo NOLINK; fi'],
-                capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
-        return [OldInstructions("unchecked", project)]
-    out = (r.stdout or "").strip() if r.returncode == 0 else ""
-    # Only the script's own tokens decide: `docker exec` exits 1 for its own
-    # failures too, which must never read as "no link".
-    if out == "LINK:.claude/CLAUDE.md":
-        return [OldInstructions("research", project)]
-    if out == "NOLINK" or out.startswith("LINK:"):
-        return []
-    return [OldInstructions("unchecked", project)]
-
-
 def _write_project_instructions(project: str, container: str, workspace_path: "Path",
                                 *, progress=None, branch: "str | None" = None,
                                 home: str = _AGENT_HOME,
@@ -22492,24 +21707,16 @@ def _write_project_instructions(project: str, container: str, workspace_path: "P
     """Write RS's instructions into a RUNNING project container (every host
     site: create, both substrates' recreates, the
     agents-only Update, the live working-mode change, the Config box's agents
-    Update). Research is skipped (its boot script writes them), decided from
-    the container's labels. Every failure is a warning; an old
+    Update). Every failure is a warning; an old
     /workspace/CLAUDE.md is RETURNED, never raised here — the operation's
     later steps must still run, and the verb raises once at its end."""
     # Every site that calls this is a project coming up or gaining an agent:
     # the same moment its agents need their wired MCP servers (a no-op, with
-    # no docker call, for a project that has no wiring). A research recreate
-    # does not come through here; _recreate_supervisor calls it itself.
+    # no docker call, for a project that has no wiring).
     mcp_sync_project(project, container, progress=progress)
-    labels = _container_layout_labels(container)
-    if labels is None:
+    if _container_layout_labels(container) is None:
         _report_warnings([_INSTR_LABELS_UNKNOWN], progress)
         return []
-    sub, typ = labels
-    if not sub and not typ:
-        return []                       # a pre-label research project
-    if sub != Substrate.DOCKER.value and typ in ("", PROJECT_TYPE_RESEARCH):
-        return []                       # research: its boot script writes it
     try:
         plan = _plan_project_instructions(project, workspace_path, branch=branch)
     except (OSError, ValueError):
@@ -22587,57 +21794,16 @@ def _old_path_present(root: "Path", rel: str) -> bool:
         os.close(fd)
 
 
-def _listed_names(root: "Path", rel: str) -> "list[tuple[str, bool]]":
-    """[(name, is a real folder)] in root/rel, opened without following a
-    link (a link at rel lists nothing: its paths are reported by the fixed
-    probes); names that are not plain file names are skipped."""
-    out: list[tuple[str, bool]] = []
-    try:
-        fd = os.open(root, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return out
-    try:
-        try:
-            dfd = os.open(rel, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-        except OSError:
-            return out
-        try:
-            for name in sorted(os.listdir(dfd)):
-                if not _OLD_NAME_RE.match(name) or name in (".", ".."):
-                    continue
-                try:
-                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-                except OSError:
-                    continue
-                out.append((name, stat.S_ISDIR(st.st_mode)))
-        finally:
-            os.close(dfd)
-    finally:
-        os.close(fd)
-    return out
-
-
-def _project_old_files(workspace_path: "Path", *, research: bool) -> list[str]:
+def _project_old_files(workspace_path: "Path") -> list[str]:
     """The paths RS used to write into a project's own folders that are still
-    there: the project agent's /ok copies, and for a research project its
-    settings, /log command, logbook templates, the retired PI containers'
-    credential stash and the upgrade tool's copies. Host-side, never
-    following a link."""
-    rels = PROJECT_OLD_PATHS + (RESEARCH_OLD_PATHS if research else ())
-    found = [r for r in rels if _old_path_present(workspace_path, r)]
-    if research:
-        for role, is_dir in _listed_names(workspace_path, ".pi"):
-            if is_dir:
-                found += [f".pi/{role}/.creds/{f}" for f in RESEARCH_OLD_CREDS
-                          if _old_path_present(workspace_path, f".pi/{role}/.creds/{f}")]
-        found += [f".claude/{n}" for n, _d in _listed_names(workspace_path, ".claude")
-                  if n.endswith(OLD_UPGRADE_SUFFIX)]
-    return found
+    there: the project agent's /ok copies. Host-side, never following a
+    link."""
+    return [r for r in PROJECT_OLD_PATHS if _old_path_present(workspace_path, r)]
 
 
-def _project_files_check(project: str, workspace_path: "Path", *, research: bool,
+def _project_files_check(project: str, workspace_path: "Path", *,
                          progress=None) -> "list[OldInstructions]":
-    """Check a sandbox-dind or research project's own folders for the files RS
+    """Check a sandbox-dind project's own folders for the files RS
     used to write there, until the record's flag says none was left. Found →
     RETURNED (the verb raises once at its end; RS writes no new copy, the box
     tool reads the flag before writing the project agent's home skills); none
@@ -22648,7 +21814,7 @@ def _project_files_check(project: str, workspace_path: "Path", *, research: bool
         return []
     if data.get(OLD_FILES_FLAG) is True:
         return []
-    found = _project_old_files(workspace_path, research=research)
+    found = _project_old_files(workspace_path)
     if found:
         return [OldInstructions("files", project, paths=tuple(found))]
 
@@ -23101,8 +22267,7 @@ def _apply_status_bar_files(project: str, container: str, workspace_path: "Path"
 # (working / waiting) and the subagents they run, for the webui's sidebar. Its
 # two files travel with the status bar's (STATUS_BAR_FILES). Claude Code calls
 # the recorder from hooks RS merges into its settings (matched by their exact
-# command; on the research supervisor the audit's Stop entry is REPLACED by a
-# wrapper that falls back to the audit when the recorder is missing); pi loads
+# command); pi loads
 # rs-activity.ts from its extensions/. Written once per agent, like the status
 # bar (the record's `activity.pending` lists the agents still owed); every run
 # of the script also rewrites the container's summary (the reset at a start).
@@ -23110,15 +22275,11 @@ def _apply_status_bar_files(project: str, container: str, workspace_path: "Path"
 ACTIVITY_RECORDER = f"{STATUS_BAR_DIR}/rs-activity.py"
 ACTIVITY_PI = f"{STATUS_BAR_DIR}/rs-activity.ts"
 ACTIVITY_HOOK_CMD = f"{ACTIVITY_RECORDER} hook"
-ACTIVITY_AUDIT = f"{RS_LIB_DIR}/rs-audit-stop"
-ACTIVITY_AUDIT_WRAP = (f"sh -c '[ -x {ACTIVITY_RECORDER} ] && exec {ACTIVITY_RECORDER} "
-                       f"stop-audit || exec {ACTIVITY_AUDIT}'")
 ACTIVITY_EVENTS = ("SessionStart UserPromptSubmit Stop StopFailure SubagentStart "
                    "SubagentStop SessionEnd")
 ACTIVITY_AGENTS = STATUS_BAR_AGENTS
 # Merge RS's hook entries into Claude's settings: one entry per event naming
-# the recorder, unless one is there; on the Stop event an audit entry is turned
-# into the wrapper and no plain entry sits beside it (it would count twice). A
+# the recorder, unless one is there. A
 # `hooks` that is not an object, or an event that is not a list, is an error
 # (the file is left as it is and the agent stays owed), never replaced.
 ACTIVITY_CLAUDE_JQ = (
@@ -23128,19 +22289,13 @@ ACTIVITY_CLAUDE_JQ = (
     ' | reduce ($evs | split(" ")[]) as $e (.;'
     ' .hooks[$e] = (if .hooks[$e] == null then [] elif (.hooks[$e] | type) == "array"'
     ' then .hooks[$e] else error("a hook event is not a list") end)'
-    ' | if $e == "Stop" and (.hooks.Stop | has_cmd($audit) or has_cmd($wrap)) then'
-    ' .hooks.Stop |= (map(if (.hooks | type) == "array" then .hooks |= map(if .command == $audit'
-    ' then .command = $wrap else . end) else . end)'
-    ' | map(if (.hooks | type) == "array" and any(.hooks[]; .command == $cmd)'
-    ' then .hooks |= map(select(.command != $cmd)) else . end)'
-    ' | map(select(.hooks != [])))'
-    ' elif (.hooks[$e] | has_cmd($cmd)) then .'
+    ' | if (.hooks[$e] | has_cmd($cmd)) then .'
     ' else .hooks[$e] += [{"hooks": [{"type": "command", "command": $cmd}]}] end)')
 ACTIVITY_CLAUDE_STATE_JQ = (
     'def has_cmd($c): any(.[]?; (.hooks // []) | any(.[]?; .command == $c));'
     ' [($evs | split(" ")[]) as $e | ((if (.hooks | type) == "object" then .hooks[$e]'
-    ' else null end) // []) | if type == "array" then (has_cmd($cmd) or ($e == "Stop"'
-    ' and has_cmd($wrap))) else false end] | if all then "on" else "off" end')
+    ' else null end) // []) | if type == "array" then has_cmd($cmd)'
+    ' else false end] | if all then "on" else "off" end')
 # How long Claude Code keeps a session's log, in days: it deletes older ones
 # when it starts, after 30 days unless its settings say otherwise
 # (cleanupPeriodDays). RS keeps the logs in the workspace for as long as the
@@ -23157,8 +22312,7 @@ CLAUDE_CLEANUP_PERIOD_DAYS = 36500
 # on, off, absent or failed. Then rewrites the container's summary (records
 # of processes that are gone dropped). MIRRORED byte for byte by
 # cli/rs_sandbox.py (BOX_ACTIVITY_SCRIPT, pinned).
-_ACTIVITY_JQ_ARGS = (f'--arg cmd "{ACTIVITY_HOOK_CMD}" --arg audit {ACTIVITY_AUDIT} '
-                     f'--arg wrap "{ACTIVITY_AUDIT_WRAP}" --arg evs "{ACTIVITY_EVENTS}"')
+_ACTIVITY_JQ_ARGS = f'--arg cmd "{ACTIVITY_HOOK_CMD}" --arg evs "{ACTIVITY_EVENTS}"'
 ACTIVITY_SCRIPT = (
     'op="$1"; shift\n'
     'cs="$HOME/.claude/settings.json"; pd="$HOME/.local/share/pi-agent/agent"\n'
@@ -23276,8 +22430,7 @@ def _apply_activity(container: str, workspace_path: "Path", local: "Sequence[str
     container's summary (the reset at a start). Warnings only; never raises."""
     local = [a for a in local if a in ACTIVITY_AGENTS]
     try:
-        # A container from before RS's helper layout keeps the research audit
-        # elsewhere, so its Stop hook could not be wrapped: nothing is written,
+        # A container from before RS's helper layout: nothing is written,
         # every agent stays owed (one just added joins them) until the Update
         # the operation's end already asks for. The summary is still
         # reset: the recorder is RS's own staged file, no helper.
@@ -24868,17 +24021,15 @@ def _status_bar_view(states: "dict[str, str]") -> dict:
 # `deniedMcpServers`, and `CLAUDE_CHROME_CLASSIFIER_FLOOR` = "1" in its `env`
 # block (it keeps Claude in Chrome's safety check under bypass mode, so
 # Claude Code drops its Chrome startup warning while the block is on; it is
-# written with the block but is not one of the links the state reports). Living
-# in that file, the five reach the research workers and role services, which
-# copy those settings at their start. A default, not a wall: the agent is
-# root in its container. While the switch
+# written with the block but is not one of the links the state reports). A
+# default, not a wall: the agent is root in its container. While the switch
 # says blocked, the block is written at create, at every start and when the
 # switch changes (a file that already blocks is left byte for byte), so an
-# entry removed inside the container comes back at the next start. Allowing
-# is written once per agent like the status bar (the record's `pending` lists
-# the agents still owed); after that the file is the operator's. A record
-# without the block (a project from before the switch) reads as blocked.
-# Claude only: pi has none of these links, and nothing is ever written for it.
+# entry removed inside the container comes back at the next start. Allowing is
+# written once per agent like the status bar (the record's `pending` lists the
+# agents still owed); after that the file is the operator's. A record without
+# the block (a project from before the switch) reads as blocked. Claude only:
+# pi has none of these links, and nothing is ever written for it.
 # ACCOUNT_LINKS_DENIED_SERVER, ACCOUNT_LINKS_JQ, ACCOUNT_LINKS_STATE_JQ and
 # ACCOUNT_LINKS_SCRIPT are a MIRROR PAIR with rs_sandbox's BOX_ACCOUNT_LINKS_*
 # (the box tool runs standalone and cannot import this file): the two sides
@@ -25291,6 +24442,23 @@ WORK_PACKAGES_READ_MAX = 200
 WORK_PACKAGE_NAME_SHOWN_MAX = 64
 
 
+# Opening the folder of work packages (listed) and each status file. Portable
+# flags only, so they can be module-level; the O_PATH set for the workspace and
+# each package's folder is built at call time by `_work_package_path_flags`.
+_WORK_PACKAGE_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_WORK_PACKAGE_READ_FLAGS = (os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+                            | os.O_NOCTTY | os.O_CLOEXEC)
+
+
+def _work_package_path_flags() -> int:
+    """Flags for the workspace and each package's own folder: O_PATH needs only
+    search permission, and O_NOFOLLOW|O_DIRECTORY refuses a link or a non-folder.
+    Built at call time because `os.O_PATH` is Linux-only and this module is
+    imported by the host CLI on every platform (the same reason every other
+    O_PATH use in the tree sits inside a function)."""
+    return os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
 def _open_work_packages(workspace_path: "Path") -> "tuple[list[str], list[str]]":
     """Read-only, host-side: the names of the work packages whose status says
     `open`, and what RS could not read there (each a sentence in project
@@ -25313,7 +24481,7 @@ def _read_work_packages(workspace_path: "Path", limit: "int | None" = None
     within WORK_PACKAGE_STATUS_MAX_BYTES (enforced again by a cap+1 read).
     No packages folder: none. A holder is only recorded: whether its session
     still runs is not visible from the host."""
-    path_flags = _role_job_path_flags()
+    path_flags = _work_package_path_flags()
     cap = WORK_PACKAGE_STATUS_MAX_BYTES
     found: "list[tuple[str, str, bool]]" = []
     problems: "list[str]" = []
@@ -25325,7 +24493,7 @@ def _read_work_packages(workspace_path: "Path", limit: "int | None" = None
         except OSError as e:
             return [], [f"the project's folder cannot be read ({e.strerror or e})"], False
         try:
-            fds.append(os.open(WORK_PACKAGES_DIR, _ROLE_JOB_DIR_FLAGS, dir_fd=fds[0]))
+            fds.append(os.open(WORK_PACKAGES_DIR, _WORK_PACKAGE_DIR_FLAGS, dir_fd=fds[0]))
         except FileNotFoundError:
             return [], [], False
         except OSError as e:
@@ -25357,7 +24525,7 @@ def _read_work_packages(workspace_path: "Path", limit: "int | None" = None
                 continue
             try:
                 try:
-                    fd = os.open(WORK_PACKAGE_STATUS, _ROLE_JOB_READ_FLAGS, dir_fd=dfd)
+                    fd = os.open(WORK_PACKAGE_STATUS, _WORK_PACKAGE_READ_FLAGS, dir_fd=dfd)
                 except FileNotFoundError:
                     problems.append(f"{where} has no {WORK_PACKAGE_STATUS}")
                     continue
@@ -25577,7 +24745,7 @@ class _AgentSettingsPlan:
 
 def _project_running_agents(workspace_path: "Path") -> list[str]:
     """The agents in the project's own container, from its record: the docker
-    substrate runs exactly its record, research runs Claude, Docker-in-Docker
+    substrate runs exactly its record, Docker-in-Docker
     runs _dind_agent_sets' local set — which, for a record from before the
     exact sets, includes Claude whenever any agent is recorded. A removal is
     judged against this (never the bare record), and the CLI builds its
@@ -25585,8 +24753,6 @@ def _project_running_agents(workspace_path: "Path") -> list[str]:
     data = _read_marker_dict(workspace_path)
     if data.get("substrate") == Substrate.DOCKER.value:
         return list(_read_marker_agents(workspace_path))
-    if data.get("type") != PROJECT_TYPE_SANDBOX_DIND:
-        return [DEFAULT_AGENT]
     return _dind_agent_sets(data)[1]
 
 
@@ -25628,7 +24794,6 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
             pass
         raise ValidationError("cannot change the agents: the project's record is missing "
                               f"or unreadable{why}")
-    is_research = (not docker) and data.get("type") != PROJECT_TYPE_SANDBOX_DIND
     current = list(_read_marker_agents(workspace_path))
     new_agents = list(req.agents) if req.agents is not None else current
     # What runs in the project's own container now (see _project_running_agents).
@@ -25638,8 +24803,6 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
                if req.agents is not None else [])
     if docker:
         local = new_agents
-    elif is_research:
-        local = [DEFAULT_AGENT]
     else:
         hypo = dict(data)
         hypo["agents"] = new_agents
@@ -25648,7 +24811,7 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
         _staged, local = _dind_agent_sets(hypo)
     dev = _workflow_is_dev(data)
     if removed:
-        if docker or is_research:
+        if docker:
             raise ValidationError("this project's agents are fixed when it is created")
         if dev and not new_agents:
             raise ValidationError("a dev project needs at least one agent")
@@ -25692,8 +24855,6 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
              or plan.effort_dropped)) if asked]
     # pi's starting model.
     if pi_asked:
-        if is_research:
-            raise ValidationError("a research project runs Claude only")
         if "pi" not in local:
             raise ValidationError("the project's own terminal does not run pi")
         blk = data.get("pi_models") if isinstance(data.get("pi_models"), dict) else {}
@@ -25734,19 +24895,9 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
                         f"remove {agent}")
                 new_h.pop(f, None)
         if harness_asked:
-            if is_research:
-                if any(getattr(req, f) or f in reset for f in HARNESS_ROLE_AGENT_ENV):
-                    raise ValidationError(_ROLE_AGENT_DEV_ONLY_MSG)
-                # The writing style alone (set or reset) gets its own text:
-                # research never receives the working-mode files.
-                if (any(getattr(req, f) for f in HARNESS_FIELDS if f != "style")
-                        or (reset & set(HARNESS_FIELDS)) - {"style"}):
-                    raise ValidationError("the working mode, the test policy and the Doer and "
-                                          "Checker models are for dev projects and dev boxes")
-                raise ValidationError(_STYLE_NO_SUITE_MSG)
             set_now = {f: getattr(req, f) for f in HARNESS_PROJECT_FIELDS}
-            # The working-mode files reach a Docker-in-Docker project other
-            # than research (_stage_harness's callers).
+            # The working-mode files reach a Docker-in-Docker project
+            # (_stage_harness's callers).
             _validated_harness(set_now, dev=dev, suite=not docker, agents=local)
         if new_h != old_h:
             plan.harness = new_h
@@ -25899,19 +25050,16 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
     ws = workspace_path_for(req.project, cfg)
     data = _read_marker_dict(ws)
     docker = data.get("substrate") == Substrate.DOCKER.value
-    research = not docker and data.get("type") != PROJECT_TYPE_SANDBOX_DIND
     agents = [a for a in _read_marker_agents(ws) if a in KNOWN_AGENTS]
     if docker:
         staged, local = list(agents), list(agents)
-    elif research:
-        staged, local = [DEFAULT_AGENT], [DEFAULT_AGENT]
     else:
         staged, local = _dind_agent_sets(data)
     running = container_running(container)
     models = data.get("models") if isinstance(data.get("models"), dict) else {}
     out: dict = {
         "project": req.project, "running": running,
-        "kind": "docker" if docker else ("research" if research else "dind"),
+        "kind": "docker" if docker else "dind",
         "dev": _workflow_is_dev(data), "agents": agents,
         "memory": data.get(MEMORY_RECORD_KEY) is True,
         "tracking": data.get(TRACKING_RECORD_KEY) is True,
@@ -26022,10 +25170,6 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
         out["pi_editor"] = {
             "model": pem if isinstance(pem, str) and PI_MODEL_RE.match(pem) else "",
             "thinking": pet if isinstance(pet, str) and pet in PI_THINKING_LEVELS else ""}
-    if research:
-        out["research_models"] = {t: {"model": (models.get(t) or {}).get("model", ""),
-                                      "effort": (models.get(t) or {}).get("effort", "")}
-                                  for t in ("worker", "role") if isinstance(models.get(t), dict)}
     # RS's status bar (#524) for the project container's own agents: what each
     # agent's file says when running, else the record.
     bar_local = [a for a in local if a in STATUS_BAR_AGENTS]
@@ -26049,7 +25193,7 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
         out["account_links"] = {**view, "blocked": rec_blocked,
                                 "pending": [a for a in links_local if a in rec_pending]}
     out["boxes"], out["boxes_state"] = ([], "none") if docker else \
-        _project_agent_boxes(container, running, research, ws)
+        _project_agent_boxes(container, running, ws)
     return out
 
 
@@ -26102,7 +25246,7 @@ def project_packages(req: ProjectPackagesRequest, _progress=None) -> dict:
             "problems": problems, "more": more, "read_max": WORK_PACKAGES_READ_MAX}
 
 
-def _project_agent_boxes(container: str, running: bool, research: bool,
+def _project_agent_boxes(container: str, running: bool,
                          ws: "Path") -> tuple[list, str]:
     """The project's boxes that run an agent, for the ⚙ Box agents section:
     (rows, state) — state "ok", "stopped" (the project is), "old-tool" (a box
@@ -26111,7 +25255,7 @@ def _project_agent_boxes(container: str, running: bool, research: bool,
     (what the box runs — its settings file under its container variables, the
     entry when it is not running) and its working-mode fields (re-checked; the
     record is writable from inside the project). A project with no agent box
-    (its record says so — a box-less research project has no box tool at all)
+    (its record says so)
     reads as "ok" with no rows and costs no call. Never raises."""
     try:
         recorded = extension.load(ws)
@@ -26153,7 +25297,7 @@ def _project_agent_boxes(container: str, running: bool, research: bool,
                 harness[f] = v
         row = {"name": name, "agent": agent, "dev": b.get("dev") is True,
                "running": b.get("running") is True,
-               "mode_editable": b.get("dev") is True and not research,
+               "mode_editable": b.get("dev") is True,
                "harness": harness}
         # RS's status bar (#524): its agents' states when the box runs (an
         # older box tool sends none), else the record.
@@ -26248,33 +25392,28 @@ def project_add_agents(project: str, agents: "Sequence[str]",
             progress.step("agents", "the project's editor extension could not be installed")
         _raise_old_instructions(found)
         return UpdateResult(project=project, rebuilt=False)
-    is_research = _container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND
-    # Membership is against the MARKER (research: claude by construction), not
+    # Membership is against the MARKER, not
     # the floored stage set — else `--agent claude` on an agent-less sandbox-dind
     # project would read as "already carried" and never wire the supervisor.
-    carried = [DEFAULT_AGENT] if is_research else marker_agents
-    if agents and not all(a in carried for a in agents):
+    if agents and not all(a in marker_agents for a in agents):
         req = UpdateRequest.from_kwargs(name=project, agents=marker_agents + list(agents))
         return update(req, cfg, progress=progress)
     _refuse_during_agent_build()
     # The staged set feeds the shared copy and the boxes; the local set is what
-    # the supervisor's own home gets (research: claude, both).
-    staged, local = (([DEFAULT_AGENT], [DEFAULT_AGENT]) if is_research
-                     else _read_dind_agent_sets(workspace_path))
+    # the supervisor's own home gets.
+    staged, local = _read_dind_agent_sets(workspace_path)
     deploy_local = bool(local)
     progress.step("agents", f"staging {'+'.join(staged)} into the project")
     _report_warnings(_stage_agent_dist(container, staged, deploy_local=deploy_local,
                                        **_local_deploy_kwargs(staged, local),
                                        **_pi_pair_kwargs(workspace_path)), progress)
-    # RS's instructions into the agent's home (it survives this Update;
-    # research is skipped inside — its boot script writes them). Before the
-    # installer below.
+    # RS's instructions into the agent's home (it survives this Update).
+    # Before the installer below.
     found = _write_project_instructions(project, container, workspace_path,
                                         progress=progress, has_file=True)
-    if not is_research:
-        # The working-mode suite (I33), before the box refresh below runs its
-        # installer in each box. Never research (its boxes must find none).
-        _report_warnings(_stage_harness(container, local, workspace_path), progress)
+    # The working-mode suite (I33), before the box refresh below runs its
+    # installer in each box.
+    _report_warnings(_stage_harness(container, local, workspace_path), progress)
     if deploy_local and not _install_agent_extensions(
             ["docker", "exec", "-u", "1000", "-e", "HOME=/home/research", container],
             "/home/research", True):
@@ -26288,8 +25427,7 @@ def project_add_agents(project: str, agents: "Sequence[str]",
     image_items = _project_image_check(project, container)
     found += image_items
     if not image_items:
-        found += _project_files_check(project, workspace_path, research=is_research,
-                                      progress=progress)
+        found += _project_files_check(project, workspace_path, progress=progress)
     found += _box_tool_home_skills(project, container, ["--boxes"], progress)
     _raise_old_instructions(found)
     return UpdateResult(project=project, rebuilt=False,
@@ -26307,7 +25445,7 @@ def _read_models(workspace_path: "Path") -> dict[str, dict[str, str]]:
 
     Every pair in here is already RESOLVED and mutually valid (see
     _resolve_all_model_pairs) — that is the contract the in-supervisor readers
-    (rs-worker, rs-sandbox) depend on, since they read it verbatim and have no
+    (rs-sandbox) depend on, since they read it verbatim and have no
     catalog to validate against. A missing, unreadable or malformed marker
     reads as {} (through _read_marker_dict); a link at the marker or at the
     settings folder reads as unreadable (orch_files)."""
@@ -26350,7 +25488,7 @@ def _apply_model_changes(workspace_path: "Path",
     """Merge per-type model/effort changes into the project marker and return the
     types whose stored effort had to be DROPPED.
 
-    A model change can invalidate an effort that is already stored: `--worker-model
+    A model change can invalidate an effort that is already stored: `--referee-model
     haiku` against a stored `max` cannot stand, because haiku accepts no effort
     level. The researcher explicitly asked for haiku, so the model wins and the
     effort is dropped — reported on the result, never silent. (An effort supplied
@@ -26485,31 +25623,6 @@ def _apply_pi_role_changes(workspace_path: "Path", req: "UpdateRequest") -> None
     _marker_rmw(workspace_path, mutate, "change the session roles' models")
 
 
-def _restart_role_mcps_for_models(project: str, cfg: "Config",
-                                  workspace_path: "Path",
-                                  roles: "Sequence[str] | None" = None) -> None:
-    """Re-run the project's ENABLED role-MCP containers so they pick up a changed
-    model pair. Their env is fixed at `docker run` (a plain restart does not
-    re-evaluate it), and _role_mcp_start is an idempotent rm+run — so this is the
-    whole of it. The supervisor is deliberately NOT touched: only the role
-    containers changed, and recreating the supervisor would kill the researcher's
-    session for no reason.
-
-    Refuses while a send_job is in flight rather than killing a live call (the
-    same gate `_role_mcp_stop` honors). `roles`: only these, at a Start, whose
-    stop has ended every call."""
-    supervisor = container_name_for(project)
-    entries = role_mcp.load_role_mcps(workspace_path) if roles is None else roles
-    for role in sorted(entries) if roles is None else ():
-        running = _role_mcp_in_flight(workspace_path, role)
-        if running:
-            die(f"role-mcp {role!r} has {len(running)} call(s) in flight; "
-                f"retry once they finish (a model change re-runs its container)")
-    for role in sorted(entries):
-        print(f"re-running role-mcp {role!r} with the project's current settings...")
-        _role_mcp_start(supervisor, project, cfg, role)
-
-
 def _model_env_args(pair: dict[str, str] | None) -> list[str]:
     """`docker run` -e args for a HUMAN-launched agent (supervisor tab, box tab):
     the tab runs a login shell, not the agent, so there is no argv to inject and
@@ -26535,20 +25648,6 @@ def _claude_boot_env_args(pair: dict[str, str] | None) -> list[str]:
         args += ["-e", f"RS_CLAUDE_MODEL={pair['model']}"]
     if pair.get("effort"):
         args += ["-e", f"RS_CLAUDE_EFFORT={pair['effort']}"]
-    return args
-
-
-def _agent_flag_env_args(pair: dict[str, str] | None) -> list[str]:
-    """`docker run` -e args for an agent WE spawn (analysis worker, role-MCP): the
-    entrypoint turns these into explicit `--model` / `--effort` flags on the agent
-    command line. RS-namespaced on purpose — one active channel per container, so
-    a container never silently falls back to ANTHROPIC_MODEL if the flag-building
-    code is skipped."""
-    if not pair or not pair.get("model"):
-        return []
-    args = ["-e", f"RS_AGENT_MODEL={pair['model']}"]
-    if pair.get("effort"):
-        args += ["-e", f"RS_AGENT_EFFORT={pair['effort']}"]
     return args
 
 
@@ -27152,8 +26251,7 @@ def resume_research_viewer_with_fleet(rebuild: bool = False) -> None:
 # ---------------------------------------------------------------------------
 # One container beside the router and Gitea that holds the registered MCP
 # servers' addresses and secret headers (cli/mcp_servers.py). It is the only
-# list of MCP servers; a research (legacy) project's in-project proxy routes to
-# its worker services only.
+# list of MCP servers.
 MCP_GATEWAY_CONTAINER = "rs-mcpgw"
 MCP_GATEWAY_IMAGE = "rs-mcpgw:latest"
 MCP_GATEWAY_PROGRAM = "/opt/mcp-gateway/gateway.py"
@@ -27190,15 +26288,11 @@ def _mcp_deadline() -> float:
 
 
 def _mcp_docker(cmd: list[str], deadline: float | None,
-                input: str | None = None,
-                env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+                input: str | None = None) -> subprocess.CompletedProcess:
     """One docker call that takes what is left of the verb's deadline (None =
     unbounded: the host command and the build-lane child). Never run_check:
-    its refusal carries the command line. `input` is fed to its stdin; `env`
-    is added to its environment (for a `-e NAME` that names a secret)."""
+    its refusal carries the command line. `input` is fed to its stdin."""
     extra: dict = {} if input is None else {"input": input}
-    if env:
-        extra["env"] = {**os.environ, **env}
     try:
         if deadline is None:
             return run(cmd, capture_output=True, **extra)
@@ -27788,13 +26882,9 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
     Aldine follow the wiring without a start. A running project whose boxes it
     unwired has its wanted sets staged again (_mcp_restage_boxes), the file a
     box reads when it starts, so the box drops the server at its next start;
-    a running box is left as it is until then. A running project whose
-    analysis workers it unwired has its wrangler started again without it
-    (_mcp_wranglers_follow), or, during a call, at its next start."""
+    a running box is left as it is until then."""
     removed = False
     unwired: set[str] = set()
-    # Projects whose analysis workers lost the server (their wrangler follows).
-    workers_lost: set[str] = set()
     # Each project whose boxes lost the server → its complete wanted sets.
     box_wanted: dict[str, dict] = {}
     if if_url is None:
@@ -27841,16 +26931,12 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
                             touched = True
                             if key == mcp_servers.AGENT_CONSUMER:
                                 unwired.add(project)
-                            elif key == mcp_servers.WORKERS_CONSUMER:
-                                workers_lost.add(project)
                             elif key.startswith(mcp_servers.BOX_CONSUMER_PREFIX):
                                 boxed.add(project)
                 # The whole row, after every removal in it: the staged file is
-                # one per project, read by its boxes and its workers alike.
-                descriptions = _mcp_descriptions(data["servers"])
+                # one per project.
                 for project in boxed:
-                    box_wanted[project] = _mcp_wanted(grants["projects"][project],
-                                                      descriptions)
+                    box_wanted[project] = _mcp_wanted(grants["projects"][project])
                 if touched:
                     mcp_servers.save_grants(grants)
                     mcp_servers.render_grants(grants)
@@ -27862,7 +26948,6 @@ def mcp_server_remove(req: McpServerNameRequest, *, blocking: bool = True,
         taken = _mcp_gateway_hup(deadline)
         _mcp_restage_unwired(unwired, deadline)
         _mcp_restage_boxes(box_wanted, deadline)
-        _mcp_wranglers_follow(workers_lost, deadline)
         if not taken:
             raise ValidationError(MCP_REMOVED_NOT_TAKEN.format(name=req.name))
     return mcp_server_list(deadline)
@@ -27934,10 +27019,6 @@ def mcp_server_list_reset(*, blocking: bool = True,
             unwired = ({p for p, row in grants["projects"].items()
                         if (row["consumers"].get(mcp_servers.AGENT_CONSUMER) or {}).get("servers")}
                        if gstate == mcp_servers.OK else set())
-            workers_lost = ({p for p, row in grants["projects"].items()
-                             if (row["consumers"].get(mcp_servers.WORKERS_CONSUMER)
-                                 or {}).get("servers")}
-                            if gstate == mcp_servers.OK else set())
             if gstate == mcp_servers.OK and any(
                     c["servers"] for row in grants["projects"].values()
                     for c in row["consumers"].values()):
@@ -27952,7 +27033,6 @@ def mcp_server_list_reset(*, blocking: bool = True,
         raise _mcp_list_error(e) from None
     taken = _mcp_gateway_hup(deadline)
     _mcp_restage_unwired(unwired, deadline)
-    _mcp_wranglers_follow(workers_lost, deadline)
     if not taken:
         raise ValidationError(MCP_RESET_NOT_TAKEN)
     return mcp_server_list(deadline)
@@ -29383,12 +28463,9 @@ def _stop_mcp_run_servers() -> list[str]:
 # when the gateway is re-created. Attaching at a chosen address on a network
 # docker picked the range for needs Engine 29.0 (28.x refuses; measured), which
 # is why ENGINE_VERSION_FLOOR is what it is.
-MCP_GATEWAY_PORT = 8888
-# Set on both dind images: their inner guard lets a box reach the gateway.
+
+# Set on the dind image: its inner guard lets a box reach the gateway.
 MCP_GUARD_LABEL = "research.mcp-gateway-guard"
-# Set by agent/Dockerfile.supervisor: its worker spawn tool can give a worker
-# the gateway servers wired for the project's analysis workers.
-MCP_WORKERS_LABEL = "research.mcp-gateway-workers"
 MCP_SYNC_SCRIPT = SCRIPT_DIR / "agent" / "rs-mcp-sync.py"
 MCP_SYNC_HOME_DIR = ".rs-mcp"
 MCP_APPLIED_FILE = "mcp-applied.json"
@@ -29407,13 +28484,8 @@ _MCP_INNER_FIXED_RANGES = ("172.17.0.0/16",) + tuple(
 MCP_OLD_IMAGE_BOX = ("this project was made before boxes could reach the MCP "
                      "gateway; Update it (after Rebuild all under "
                      "Host → Software) and wire its boxes then")
-MCP_OLD_IMAGE_WORKERS = ("this project was made before its analysis workers could "
-                         "use the MCP gateway; Update it (after Rebuild "
-                         "all under Host → Software) and wire its workers then")
 MCP_GATEWAY_ABSENT = ("the MCP gateway has not been started yet; use Start in "
                       "Services → MCP first")
-MCP_RESEARCH_AGENT = ("a research project's own agent plans and delegates; MCP servers "
-                      "there are for its workers and its boxes, so it cannot be wired")
 PROJECT_MCP_NEEDS_AGENT = ("a project without an agent has nothing that could use MCP "
                            "servers; give it an agent, or leave the servers out")
 BOX_MCP_NEEDS_AGENT = ("a box without an agent has nothing that could use MCP "
@@ -29536,23 +28608,15 @@ def mcp_gateway_attach_all() -> None:
     _mcp_note_subnets(subnets)
 
 
-def _mcp_wanted(row: dict | None, descriptions: dict | None = None) -> dict:
+def _mcp_wanted(row: dict | None) -> dict:
     """What a project's sync tool is told: names and tokens per consumer (a
-    secret: it goes to the project container's home, never to .orchestrator).
-    The analysis workers' set ("workers", present only when the row has that
-    consumer) also carries each server's one-line description, for the worker
-    spawn tool; the sync tool itself reads only "agent" and "boxes"."""
+    secret: it goes to the project container's home, never to .orchestrator)."""
     wanted: dict = {"agent": {"servers": {}}, "boxes": {}}
     for key, c in ((row or {}).get("consumers") or {}).items():
         servers = {name: c["token"] for name in c["servers"]}
         if key == mcp_servers.AGENT_CONSUMER:
             wanted["agent"] = {"servers": servers}
-        elif key == mcp_servers.WORKERS_CONSUMER:
-            wanted["workers"] = {
-                "servers": servers,
-                "descriptions": {name: (descriptions or {}).get(name, "")
-                                 for name in c["servers"]}}
-        else:
+        elif key.startswith(mcp_servers.BOX_CONSUMER_PREFIX):
             wanted["boxes"][key[len(mcp_servers.BOX_CONSUMER_PREFIX):]] = {"servers": servers}
     return wanted
 
@@ -29592,22 +28656,6 @@ def _mcp_stage(container: str, wanted: dict, deadline: float | None) -> bool:
     return r.returncode == 0
 
 
-def _mcp_descriptions(servers: dict) -> dict:
-    """Each server's one-line description, from the list's entries."""
-    return {name: e.get("description", "") for name, e in servers.items()
-            if isinstance(e, dict) and isinstance(e.get("description", ""), str)}
-
-
-def _mcp_descriptions_tolerant() -> dict:
-    """The descriptions, read without the lock and without ever refusing: a
-    list that cannot be read gives none (they only label what is granted)."""
-    try:
-        state, data, _why = mcp_servers.read()
-    except OSError:
-        return {}
-    return _mcp_descriptions(data["servers"]) if state == mcp_servers.OK else {}
-
-
 def _mcp_sync_cmd(container: str, scope: list[str], detach: bool) -> list[str]:
     return ["docker", "exec", *(["-d"] if detach else []), "-u", "1000",
             "-e", f"HOME={_AGENT_HOME}", container, "python3",
@@ -29639,9 +28687,7 @@ def mcp_sync_project(project: str, container: str, *, progress=None) -> None:
         if gateway != "absent":
             _mcp_note_subnets({project: _mcp_gateway_attach(project, None, dind=dind)},
                               progress)
-        descriptions = (_mcp_descriptions_tolerant()
-                        if mcp_servers.WORKERS_CONSUMER in row["consumers"] else None)
-        if not _mcp_stage(container, _mcp_wanted(row, descriptions), None):
+        if not _mcp_stage(container, _mcp_wanted(row), None):
             raise ValidationError("the project's MCP servers could not be staged")
         run(_mcp_sync_cmd(container, ["--agent"], detach=True), capture_output=True)
     except (ValidationError, OSError) as e:
@@ -29666,9 +28712,6 @@ def _mcp_read_applied(project: str) -> dict:
     if not isinstance(data, dict):
         return out
     for key, entry in data.items():
-        # The workers consumer has no record: the sync tool never applies it.
-        if key == mcp_servers.WORKERS_CONSUMER:
-            continue
         if mcp_servers.consumer_problem(key) or not isinstance(entry, dict) \
                 or entry.get("state") not in _MCP_APPLIED_STATES:
             continue
@@ -29705,26 +28748,22 @@ def mcp_wiring(project: str | None = None) -> dict:
 
 
 def mcp_targets(deadline: float | None = None) -> list:
-    """What the page can offer to wire: each project, whether its own agent
-    can be wired, whether it has analysis workers (and whether its image lets
-    them use the gateway), and its boxes. ONE bounded container listing; the
-    boxes come from each project's own record (a host file read)."""
+    """What the page can offer to wire: each project and its boxes. ONE bounded
+    container listing; the boxes come from each project's own record (a host file read)."""
     fmt = ("{{.Names}}\t{{.State}}\t{{.Label \"" + SUBSTRATE_LABEL + "\"}}\t{{.Label \""
-           + PROJECT_TYPE_LABEL + "\"}}\t{{.Label \"" + MCP_GUARD_LABEL + "\"}}\t{{.Label \""
-           + MCP_WORKERS_LABEL + "\"}}")
+           + MCP_GUARD_LABEL + "\"}}")
     r = _mcp_docker(["docker", "ps", "-a", "--filter", f"label={PROJECT_LABEL}",
                      "--format", fmt], deadline)
     prefix = container_name_for("")
     cfg = load_config()
     out = []
     for line in (r.stdout or "").splitlines() if r.returncode == 0 else []:
-        parts = (line.split("\t") + [""] * 6)[:6]
-        cname, state, substrate, ptype, guard, workers_label = parts
+        parts = (line.split("\t") + [""] * 4)[:4]
+        cname, state, substrate, guard = parts
         if not cname.startswith(prefix) or not _PROJECT_NAME_RE.match(cname[len(prefix):]):
             continue
         project = cname[len(prefix):]
         dind = (substrate or Substrate.DIND_SYSBOX.value) != Substrate.DOCKER.value
-        research = dind and ptype in ("", PROJECT_TYPE_RESEARCH)
         boxes: list = []
         if dind:
             try:
@@ -29733,21 +28772,17 @@ def mcp_targets(deadline: float | None = None) -> list:
             except Exception:  # noqa: BLE001 — an unreadable record offers no boxes
                 boxes = []
         out.append({"project": project, "running": state == "running",
-                    "agent": not research, "boxes": boxes,
-                    "boxes_wirable": guard == "1",
-                    "workers": research, "workers_wirable": workers_label == "1"})
+                    "boxes": boxes, "boxes_wirable": guard == "1"})
     return sorted(out, key=lambda t: t["project"])
 
 
 @dataclass(frozen=True)
 class McpWireRequest:
-    """Set the servers one consumer has: a project's own agents (no box, not
-    workers), one of its boxes, or a research project's analysis workers. An
-    empty list unwires it."""
+    """Set the servers one consumer has: a project's own agents (no box) or
+    one of its boxes. An empty list unwires it."""
     project: str
     box: str | None
     servers: tuple
-    workers: bool = False
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "McpWireRequest":
@@ -29764,20 +28799,14 @@ class McpWireRequest:
             raise ValidationError("the servers must be a list of server names")
         if len(set(servers)) != len(servers):
             raise ValidationError("a server is named twice")
-        workers = kw.get("workers", False)
-        if not isinstance(workers, bool):
-            raise ValidationError("the analysis workers choice must be true or false")
-        if workers and box is not None:
-            raise ValidationError("choose the analysis workers or one box, not both")
-        return cls(project=project, box=box, servers=tuple(sorted(servers)),
-                   workers=workers)
+        return cls(project=project, box=box, servers=tuple(sorted(servers)))
 
 
-def _mcp_consumer_text(project: str, box: str | None, workers: bool = False) -> str:
+def _mcp_consumer_text(project: str, box: str | None) -> str:
     """One consumer as a message names it."""
     if box is not None:
         return f"box {box} of project {project}"
-    return f"the analysis workers of project {project}" if workers else f"project {project}"
+    return f"project {project}"
 
 
 def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
@@ -29786,12 +28815,7 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
     the project's network (a refusal there writes nothing) → the table (the
     gateway's truth) → the project applies it to its agents. Returns the
     project's wiring and what was applied ({"state": "pending"} for a stopped
-    project or box). The analysis workers' set is staged for the spawn tool,
-    never applied to a running worker: {"state": "staged"}, or "pending" when
-    the project is stopped. When that set changed in a running project, its
-    wrangler is started again with it; when that cannot be done now (a call in
-    flight, a failure, out of time), the result also carries
-    {"wrangler": "next start"}: it follows at its next start. What had to
+    project or box). What had to
     follow an agent's or a box's change and did not is in the result's
     "warnings", one line each, and so is a gateway that did not take the saved
     change; when the change took a server away, that is an error instead,
@@ -29808,17 +28832,6 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
         labels = {}
     running = running_s == "true"
     dind = labels.get(SUBSTRATE_LABEL, Substrate.DIND_SYSBOX.value) != Substrate.DOCKER.value
-    research = dind and labels.get(PROJECT_TYPE_LABEL, PROJECT_TYPE_RESEARCH) \
-        in ("", PROJECT_TYPE_RESEARCH)
-    if req.workers:
-        if not research:
-            raise ValidationError(
-                f"project {req.project} has no analysis workers: only a "
-                "research project has them")
-        if req.servers and labels.get(MCP_WORKERS_LABEL) != "1":
-            raise ValidationError(MCP_OLD_IMAGE_WORKERS)
-    elif req.box is None and research:
-        raise ValidationError(MCP_RESEARCH_AGENT)
     if req.box is not None:
         if not dind:
             raise ValidationError(f"project {req.project} has no boxes")
@@ -29833,7 +28846,7 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
     if _mcp_gateway_container(deadline)[0] == "absent":
         raise ValidationError(MCP_GATEWAY_ABSENT)
     subnet = _mcp_gateway_attach(req.project, deadline, dind=dind)
-    key = mcp_servers.consumer_key(req.box, workers=req.workers)
+    key = mcp_servers.consumer_key(req.box)
     try:
         with mcp_servers.lock(blocking=blocking):
             known = mcp_servers.load()["servers"]
@@ -29858,9 +28871,6 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
                             if n in HARNESS_RULE_SERVERS}
             rules_changed = rules_before != {n for n in req.servers
                                              if n in HARNESS_RULE_SERVERS}
-            # Whether the workers' servers change (the project's wrangler has them).
-            workers_changed = req.workers and set(
-                (consumer or {}).get("servers") or []) != set(req.servers)
             if req.servers:
                 if consumer is None:
                     consumer = row["consumers"][key] = {
@@ -29872,29 +28882,14 @@ def mcp_wire(req: McpWireRequest, *, blocking: bool = True,
                 consumer["servers"] = []
             mcp_servers.save_grants(data)
             mcp_servers.render_grants(data)
-            wanted = _mcp_wanted(row, _mcp_descriptions(known))
+            wanted = _mcp_wanted(row)
     except mcp_servers.ServerListError as e:
         raise _mcp_list_error(e) from None
     taken = _mcp_gateway_hup(deadline)
     not_taken = MCP_WIRED_NOT_TAKEN
     if lost:
         not_taken = MCP_UNWIRED_NOT_TAKEN.format(
-            servers=", ".join(lost), who=_mcp_consumer_text(req.project, req.box, req.workers))
-    if req.workers:
-        # Nothing in the project applies it: the supervisor's spawn tool reads
-        # the staged set when it next spawns a worker. A stopped project (or
-        # one where staging failed) is staged again at its next start. The
-        # project's wrangler is started again with the new set; when it cannot
-        # be now, it follows at its next start.
-        staged = running and _mcp_stage(container, wanted, deadline)
-        applied = {"state": "staged" if staged else "pending"}
-        if running and workers_changed and not _mcp_wrangler_follow(req.project, deadline):
-            applied[MCP_WRANGLER_KEY] = MCP_WRANGLER_NEXT_START
-        if not taken:
-            if lost:
-                raise ValidationError(not_taken)
-            applied["warnings"] = [not_taken]
-        return {"wiring": mcp_wiring(req.project), "consumer": key, "applied": applied}
+            servers=", ".join(lost), who=_mcp_consumer_text(req.project, req.box))
     applied: dict = {"state": "pending"}
     if running and _mcp_stage(container, wanted, deadline):
         scope = ["--agent"] if req.box is None else ["--box", req.box]
@@ -29939,58 +28934,6 @@ MCP_RESTAGE_BOX_WARNING = (
     "the choice of MCP servers of box {box} is saved, but its agent's rules on the search "
     "service and Aldine could not be brought in line with it; Stop the project and Start it "
     "again")
-# What a workers' wiring result says when the project's wrangler could not be
-# started again with the new set: it follows at its next start.
-MCP_WRANGLER_KEY = "wrangler"
-MCP_WRANGLER_NEXT_START = "next start"
-
-
-def _mcp_wrangler_follow(project: str, deadline: float | None) -> bool:
-    """The servers of a RUNNING project's analysis workers changed, and the
-    wiring is saved: start its wrangler again, so that it has them. True when
-    it was started again or there is nothing to start (not enabled; parked,
-    which stays parked and takes them when it is started). False when it
-    follows at its next start: a call is in flight (a start would kill it), or
-    the start failed or ran out of time. Never raises: the wiring is saved."""
-    role = ROLE_MCP_GATEWAY_ROLE
-    try:
-        cfg = load_config()
-        workspace_path = workspace_path_for(project, cfg)
-        entry = role_mcp.load_role_mcps(workspace_path).get(role)
-        if not isinstance(entry, dict) or entry.get("stopped"):
-            return True
-        if _role_mcp_in_flight(workspace_path, role):
-            return False
-        _role_mcp_start(container_name_for(project), project, cfg, role,
-                        deadline=deadline)
-        return True
-    except SystemExit as e:
-        why = getattr(e, "die_message", "it could not be started")
-    except Exception as e:  # noqa: BLE001 — the wiring is saved; this only reports
-        why = str(e) or type(e).__name__
-    print(f"warning: project {project}: its wrangler was not started again "
-          f"({why}); it gets its servers at its next start", file=sys.stderr)
-    return False
-
-
-def _mcp_wranglers_follow(projects: "set[str]", deadline: float | None) -> None:
-    """A removal or a reset took servers from these projects' analysis
-    workers: in each RUNNING one, start its wrangler again (_mcp_wrangler_follow).
-    A stopped project's wrangler gets the set at its next start. Never raises:
-    one whose wrangler follows later is a warning naming the project."""
-    for project in sorted(projects):
-        try:
-            r = _mcp_docker(["docker", "container", "inspect", "-f", "{{.State.Running}}",
-                             container_name_for(project)], deadline)
-            if r.returncode != 0 or r.stdout.strip() != "true":
-                continue
-            followed = _mcp_wrangler_follow(project, deadline)
-        except ValidationError:
-            followed = False
-        if not followed:
-            _report_warnings([f"project {project}: its wrangler is in the middle of a "
-                              "call or could not be started again; it drops the "
-                              "removed servers at its next start"])
 
 
 def _gate_project_mcps(servers: "Sequence[str]") -> None:
@@ -30046,7 +28989,7 @@ def _wire_new_project(project: str, servers: "Sequence[str]") -> "list[str]":
 def _mcp_restage_helpers(project: str, container: str,
                          deadline: float | None) -> "list[str]":
     """The project's own agents' servers changed: in a project the kit's
-    installer runs in (Docker-in-Docker, not research), run it again so that
+    installer runs in (Docker-in-Docker), run it again so that
     the search rule follows the wiring of the search service (wired to
     `search` and/or `search-vpn`: the general rule; to neither: none) and
     Aldine's rule that of Aldine, and, where the record gives the project the
@@ -30057,7 +29000,7 @@ def _mcp_restage_helpers(project: str, container: str,
     labels = _container_layout_labels(container)
     if labels is None:
         return [MCP_RESTAGE_WARNING]
-    if labels[0] == Substrate.DOCKER.value or labels[1] in ("", PROJECT_TYPE_RESEARCH):
+    if labels[0] == Substrate.DOCKER.value:
         return []
     workspace_path = workspace_path_for(project, load_config())
     local = _read_dind_agent_sets(workspace_path)[1]
@@ -33203,530 +32146,11 @@ def search_kb_forget(req: SearchKbForgetRequest, deadline: float | None = None) 
     return _search_kb_change("kb-forget", {"site": req.site, "kind": req.kind}, deadline)
 
 
-def _supervisor_mcp_reload(container_name: str, progress=None) -> None:
-    """Re-render the supervisor's proxy config and SIGHUP the proxy."""
-    if not container_running(container_name):
-        return
-    r = _run_rs_helper(container_name, "mcp-reload", on_old="skip", progress=progress)
-    if r is not None and r.returncode != 0:
-        msg = (r.stderr or r.stdout).strip()
-        _report_warnings([f"mcp-reload in {container_name} failed: {msg}"], progress)
-
-
 def _require_project(project: str) -> str:
     container_name = container_name_for(project)
     if not container_exists(container_name):
         die(f"project {project!r} does not exist")
     return container_name
-
-
-def _role_mcp_stage_creds(supervisor: str, role: str,
-                          deadline: float | None = None) -> None:
-    """Snapshot the supervisor's current Claude credentials into the
-    per-role daemon-state dir so the role-MCP container can stage them at
-    boot. Idempotent: overwrites any previous snapshot.
-
-    Tolerant of an un-authed supervisor: if the supervisor has no
-    `.credentials.json` yet, this stages only its settings (the block on
-    links to the Anthropic account among them, which sync-creds does not
-    bring) and returns cleanly — it does NOT fail. Enablement is independent
-    of auth (the worker-side twin of the PI auth-ownership model): the daemon
-    boots idle and the
-    supervisor's claude copies its own creds in later via
-    `rs-role-mcp sync-creds`, prompted by the `needs_credentials` send_job
-    envelope. The `mkdir -p` below is kept unconditionally — it is the
-    load-bearing root-owned-bind-source guard, needed whether or not creds
-    exist.
-
-    Path note: creds land under .role-mcps/<role>/.creds/ (the daemon-state
-    location), NOT under shared/<role>/ which is reserved for the role's
-    public publish surface. Mixing them would expose creds to any future
-    cross-role RO consumer of shared/<role>/."""
-    # mkdir -p does double duty: stages creds, AND pre-creates the publish
-    # source dir (/workspace/shared/{role}) and daemon-state dir
-    # (/workspace/.role-mcps/{role}) with the supervisor user's ownership
-    # (uid 1000) BEFORE docker tries to bind-mount them. If we don't,
-    # docker auto-creates missing bind-mount sources as root-owned 755,
-    # and the role-MCP container's worker user (also uid 1000 but
-    # different namespace) can't write to them. Failure mode is
-    # silent until the daemon tries its first write.
-    #
-    # Role-MCPs only spawn headless `claude -p`, which works from
-    # `.credentials.json` alone — no `~/.claude.json` propagation here.
-    script = f"""
-        set -e
-        mkdir -p /workspace/.role-mcps/{role}/.creds
-        mkdir -p /workspace/shared/{role}
-        if [ -f /home/research/.claude/.credentials.json ]; then
-            cp /home/research/.claude/.credentials.json \
-               /workspace/.role-mcps/{role}/.creds/.credentials.json
-            chmod 600 /workspace/.role-mcps/{role}/.creds/.credentials.json
-        else
-            echo "supervisor not yet authenticated; role-mcp {role} will boot idle (run rs-role-mcp sync-creds after /login)" >&2
-        fi
-        if [ -f /home/research/.claude/settings.json ]; then
-            # Strip the `hooks` key — the supervisor's Stop hook calls
-            # /usr/local/lib/rs/rs-audit-stop, which is baked into the
-            # supervisor image only. Propagating it would break every
-            # claude session in the role-MCP container with a "command
-            # not found" error on every Stop event.
-            # …and the supervisor agent's own model and effort, which live in
-            # this file and would override the role's own (I33 slice 3).
-            jq '{AGENT_MODEL_SETTINGS_JQ}' /home/research/.claude/settings.json \
-               > /workspace/.role-mcps/{role}/.creds/settings.json
-            chmod 600 /workspace/.role-mcps/{role}/.creds/settings.json
-        fi
-    """
-    r = _mcp_docker(["docker", "exec", supervisor, "bash", "-eu", "-c", script], deadline)
-    if r.returncode != 0:
-        die((r.stderr or r.stdout).strip()
-            or f"failed to stage creds for role-mcp {role!r}")
-
-
-def _role_mcp_migrate_state(supervisor: str, role: str,
-                            deadline: float | None = None) -> None:
-    """One-shot move of daemon-state subdirs from the B.0 layout
-    (/workspace/shared/<role>/{jobs,memories,...}) to the B.3 layout
-    (/workspace/.role-mcps/<role>/{jobs,memories,...}).
-
-    Idempotent: only moves entries when the source exists and the
-    destination doesn't. Safe to call on every role-mcp start; on
-    already-migrated workspaces every check short-circuits.
-
-    The publish surface at /workspace/shared/<role>/ is preserved (the
-    non-daemon-state files there, if any, stay put — they're the role's
-    public artifact dir going forward). Daemon-state names are explicit
-    (no glob) so we don't accidentally sweep a future publish artifact
-    a user dropped in there."""
-    daemon_state_names = [
-        "jobs", "memories", ".calls", ".creds",
-        "global.md", ".summarize-watermark",
-    ]
-    moves = " ".join(daemon_state_names)
-    script = f"""
-        set -e
-        src=/workspace/shared/{role}
-        dst=/workspace/.role-mcps/{role}
-        mkdir -p "$dst"
-        for name in {moves}; do
-            if [ -e "$src/$name" ] && [ ! -e "$dst/$name" ]; then
-                mv "$src/$name" "$dst/$name"
-                echo "migrated $src/$name -> $dst/$name" >&2
-            fi
-        done
-    """
-    _mcp_docker(["docker", "exec", supervisor, "bash", "-eu", "-c", script], deadline)
-
-
-def _role_mcp_inner_exists(supervisor: str, role: str) -> bool:
-    cname = role_mcp.role_container_name(role)
-    r = run(["docker", "exec", supervisor,
-             "docker", "inspect", cname], capture_output=True)
-    return r.returncode == 0
-
-
-def _role_mcp_inner_running(supervisor: str, role: str) -> bool:
-    cname = role_mcp.role_container_name(role)
-    r = run(["docker", "exec", supervisor,
-             "docker", "inspect", "-f", "{{.State.Running}}", cname],
-            capture_output=True)
-    return r.returncode == 0 and r.stdout.strip() == "true"
-
-
-# The one role service that has the servers ticked for its project's analysis
-# workers under Services → MCP, through the shared gateway and with the
-# workers' token: wrangler, whose job is the project's databases.
-ROLE_MCP_GATEWAY_ROLE = "wrangler"
-# Its container's environment: the token (MIRROR of rs_worker.GATEWAY_TOKEN_ENV;
-# its spawn config names the variable, Claude Code expands it), the gateway's
-# base address, and the servers with their descriptions (a JSON object). Each
-# is passed BY NAME on every command line (`-e NAME`), its value in the
-# environment of the host's `docker exec`, so no process list shows the token.
-ROLE_MCP_GATEWAY_TOKEN_ENV = "RS_MCP_GATEWAY_TOKEN"
-ROLE_MCP_GATEWAY_URL_ENV = "RS_MCP_GATEWAY_URL"
-ROLE_MCP_GATEWAY_SERVERS_ENV = "RS_MCP_GATEWAY_SERVERS"
-
-
-def _role_mcp_gateway_env(project: str, deadline: float | None) -> dict[str, str]:
-    """The environment that gives a role container the servers ticked for the
-    project's analysis workers: {} when none are ticked, or the wiring table or
-    the project's network cannot be read, so a role always starts (on its other
-    sources). The gateway's address comes from the project's network as it is
-    now (a network made again at a start has another range). Under a deadline
-    (a restart that follows a tick), running out of time is raised instead:
-    starting the role without its servers would be wrong."""
-    state, data, _why = mcp_servers.read_grants()
-    row = data["projects"].get(project) if state == mcp_servers.OK else None
-    workers = ((row or {}).get("consumers") or {}).get(mcp_servers.WORKERS_CONSUMER)
-    if not workers or not workers["servers"]:
-        return {}
-    try:
-        address = mcp_servers.gateway_address(_mcp_project_subnet(project, deadline))
-    except ValidationError:
-        if deadline is not None:
-            raise
-        return {}
-    except ValueError:
-        return {}
-    descriptions = _mcp_descriptions_tolerant()
-    return {
-        ROLE_MCP_GATEWAY_TOKEN_ENV: workers["token"],
-        ROLE_MCP_GATEWAY_URL_ENV: f"http://{address}:{MCP_GATEWAY_PORT}",
-        ROLE_MCP_GATEWAY_SERVERS_ENV: json.dumps(
-            {name: descriptions.get(name, "") for name in sorted(workers["servers"])}),
-    }
-
-
-def _role_mcp_gateway_changed(supervisor: str, project: str) -> bool:
-    """Whether the gateway role's container was started with other MCP servers,
-    or another gateway address or token, than the project has now."""
-    r = run(["docker", "exec", supervisor, "docker", "container", "inspect",
-             "-f", "{{json .Config.Env}}",
-             role_mcp.role_container_name(ROLE_MCP_GATEWAY_ROLE)], capture_output=True)
-    env = json.loads(r.stdout) if r.returncode == 0 else []
-    names = (ROLE_MCP_GATEWAY_TOKEN_ENV, ROLE_MCP_GATEWAY_URL_ENV,
-             ROLE_MCP_GATEWAY_SERVERS_ENV)
-    started_with = {k: v for k, _, v in (e.partition("=") for e in env or [])
-                    if k in names}
-    return started_with != _role_mcp_gateway_env(project, None)
-
-
-def _role_mcp_start(supervisor: str, project: str, cfg: "Config",
-                    role: str, *, force_restage: bool = False,
-                    match_host: bool = False,
-                    deadline: float | None = None) -> None:
-    """Run the role-MCP container in the supervisor's inner dockerd.
-    Idempotent: tears down any prior instance with the same name first so
-    a stale crashed container doesn't block start. Lazy-stages the
-    per-role image into the inner dockerd on first use; project create
-    doesn't pre-stage role-MCP images (most projects won't use them).
-    An image the inner dockerd has is kept, unless match_host (an Update: one
-    that differs from the host's is replaced) or force_restage (right after a
-    host-side rebuild: always replaced). `deadline` (a restart of a running
-    role, inline on the broker) bounds every docker call; out of time is a
-    ValidationError."""
-    workspace_path = workspace_path_for(project, cfg)
-    entries = role_mcp.load_role_mcps(workspace_path)
-    entry = entries.get(role)
-    if entry is None:
-        die(f"no role-mcps.json entry for role {role!r}; call enable first")
-
-    role_mcp.validate_role(role)
-    gateway_env = (_role_mcp_gateway_env(project, deadline)
-                   if role == ROLE_MCP_GATEWAY_ROLE else {})
-
-    cname = role_mcp.role_container_name(role)
-    # rm any prior container BEFORE migrating state, so the move can't race
-    # a running daemon that's still writing into /workspace/shared/<role>/.
-    _mcp_docker(["docker", "exec", supervisor, "docker", "rm", "-f", cname], deadline)
-    _role_mcp_migrate_state(supervisor, role, deadline)
-    _role_mcp_stage_creds(supervisor, role, deadline)
-
-    image = entry.get("image") or role_mcp.ROLE_IMAGES[role]
-    # A restart under a deadline is of a role that ran, so its image is in the
-    # inner store already; loading one takes minutes, far past any deadline.
-    if deadline is None:
-        stage_worker_image(supervisor, image, force=force_restage,
-                           match_host=match_host)
-
-    # Bind-mount layout:
-    #   /workspace                  ← <supervisor>/workspace/.role-mcps/<role>
-    #     RW. Daemon-private state: jobs/, memories/, global.md, .calls/,
-    #     .creds/, .summarize-watermark, .tools-inventory.md. Hidden under
-    #     a leading-dot dir on the project volume so casual `ls /shared/`
-    #     doesn't surface internals.
-    #   /workspace/published        ← <supervisor>/workspace/shared/<role>
-    #     RW from this role-MCP. The role's PUBLIC artifact surface —
-    #     intended to be cross-role-RO-consumable later. Wrangler writes
-    #     extracts/<topic>/<slug>.{parquet,sql,metadata.json} here;
-    #     librarian (B.2) will write refs/<topic>/; echo and (likely)
-    #     websearcher leave it empty.
-    #   /etc/orchestrator           ← <supervisor>/workspace/.orchestrator (RO)
-    #     Parent-dir bind-mount so atomic-rename writes by the host stay
-    #     visible (single-file-bind-mount rule); entrypoint reads
-    #     role-mcps.json from here.
-    ip = entry["ip"]
-    # Substrate (B.1-substrate) resource flags + concurrency env. Persisted
-    # in role-mcps.json so they survive _recreate_supervisor without
-    # re-consulting Config (operator's enable-time intent is captured).
-    memory = entry.get("memory") or cfg.default_role_mcp_memory
-    mcc = entry.get("max_concurrent_calls")
-    if mcc is None:
-        mcc = cfg.default_role_mcp_max_concurrent_calls
-    # The gateway's values, by name only (their values ride the environment).
-    by_name = [arg for name in gateway_env for arg in ("-e", name)]
-    docker_args = [
-        "docker", "exec", *by_name, supervisor,
-        "docker", "run", "-d",
-        "--name", cname,
-        "--network", INNER_NETWORK,
-        "--ip", ip,
-        "--restart", "unless-stopped",
-        # No --init: the role image's own ENTRYPOINT tini is PID 1 and reaps
-        # zombies, including the grandchildren of a `dumb-init`-wrapped stdio
-        # MCP that dies uncleanly (they reparent to PID 1). Adding --init
-        # would put docker-init at PID 1 and push that tini to PID 2, where
-        # it warns at every boot that it is not running as PID 1.
-        # Blast-radius backstop. OOM-killer takes the role container,
-        # not the supervisor. See Config.default_role_mcp_memory comment
-        # for the size reasoning.
-        f"--memory={memory}",
-        "-v", f"/workspace/.role-mcps/{role}:/workspace",
-        "-v", f"/workspace/shared/{role}:/workspace/published",
-        "-v", "/workspace/.orchestrator:/etc/orchestrator:ro",
-        *AGENT_DIST_MOUNT_ARGS,   # claude copy-source (no bake; slice 2)
-        # Agent model + effort for the per-call `claude -p` this daemon spawns
-        # (STAGE_MODEL_SELECT). RS-namespaced: spawn.sh turns these into explicit
-        # --model / --effort flags — we own that argv, so we use it rather than
-        # ANTHROPIC_MODEL, and there is exactly one active channel per container.
-        # Read verbatim from the marker (already resolved + effort-drop-checked).
-        # A model change re-runs this container (update's granular role path).
-        *_agent_flag_env_args(_read_models(workspace_path).get("role")),
-        "-e", f"RS_ROLE_NAME={role}",
-        "-e", f"RS_ROLE_MCP_PORT={role_mcp.ROLE_MCP_PORT}",
-        # Daemon reads this to enforce the cap on send_job. 0 = uncapped.
-        "-e", f"RS_ROLE_MAX_CONCURRENT_CALLS={int(mcc)}",
-        *by_name,
-        "--label", f"research.role_mcp={role}",
-        "--label", f"research.project={project}",
-        # The project's mounted folders (/workspace/mnt/<name>, --mount), RO at
-        # the same path the supervisor and the workers see them at: one bind
-        # of the parent, which the supervisor entrypoint guarantees exists;
-        # the host binds inside it ride along (a recursive bind), so a folder
-        # set at create is visible here without per-folder harvesting.
-        "-v", "/workspace/mnt:/workspace/mnt:ro",
-        image,
-    ]
-    r = _mcp_docker(docker_args, deadline, env=gateway_env)
-    if r.returncode != 0:
-        _die_command_failed(docker_args, r.stderr)
-    print(f"role-mcp {role!r}: running at {ip}:{role_mcp.ROLE_MCP_PORT}")
-
-
-def _role_mcp_stop(supervisor: str, role: str) -> None:
-    """Hard stop + remove the role-MCP container (`docker rm -f` = SIGKILL,
-    no grace, no drain). This is `disable`'s teardown — it pairs with
-    dropping the role-mcps.json entry, so abruptness is acceptable: the role
-    is leaving the project. For a *graceful park that keeps the entry*, use
-    `_role_mcp_park` instead. Tolerates absence — caller may have already
-    removed it via _recreate_supervisor."""
-    cname = role_mcp.role_container_name(role)
-    run(["docker", "exec", supervisor, "docker", "rm", "-f", cname],
-        capture_output=True)
-
-
-# Bound on one role job file read by the host. The project (its agent or its
-# role daemon) can write anything under `<workspace>/.role-mcps/<role>/jobs/`,
-# so the host's read must be bounded: a planted multi-GB file would otherwise
-# be loaded whole, on the broker's lifecycle lane, under the host-wide
-# lifecycle lock. A `running` entry is the daemon's fixed register field set;
-# its only unbounded field is `caller`, which the daemon passes to the spawn
-# as an exec argument and as the `RS_CALLER` environment string, so a caller
-# longer than the kernel's per-string exec limit (MAX_ARG_STRLEN, 131072
-# bytes with the NUL) fails at spawn and no process ever runs. The daemon
-# serializes with JSON ASCII escaping, which turns one control byte into six,
-# so the largest entry of a call that really runs is about 768 KiB (measured:
-# 786,681 bytes for a 131071-byte control-byte caller). 1 MiB sits above that
-# worst case, so a file above it never describes a live call and skipping it
-# can never let a stop kill one; half the value would fall below the worst
-# case, and ten times only makes the lane read more junk. (An over-limit
-# caller's entry is briefly `running` with no pid between register and the
-# spawn failure; skipping it is harmless, there is no process.) The size is
-# checked from `fstat` first and enforced again by the bounded read, so a
-# file that grows after the fstat is still bounded.
-ROLE_MCP_JOB_MAX_BYTES = 1024 * 1024
-# The `jobs` folder (listed) and each job file. Portable flags only, so they
-# can be module-level; the O_PATH set for the levels above `jobs` is built at
-# call time by `_role_job_path_flags`.
-_ROLE_JOB_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_ROLE_JOB_READ_FLAGS = (os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
-                        | os.O_NOCTTY | os.O_CLOEXEC)
-
-
-def _role_job_path_flags() -> int:
-    """Flags for the levels above `jobs` (the workspace, `.role-mcps`,
-    `<role>`): O_PATH needs only search permission, as the old `is_dir()`
-    walk did, and O_NOFOLLOW|O_DIRECTORY refuses a link or a non-folder.
-    Built at call time because `os.O_PATH` is Linux-only and this module is
-    imported by the host CLI on every platform (the same reason every other
-    O_PATH use in the tree sits inside a function)."""
-    return os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-
-
-def _role_mcp_in_flight(workspace_path: Path, role: str) -> list[dict]:
-    """Read-only, host-side count of in-flight send_job calls, straight off
-    the project volume (`<workspace>/.role-mcps/<role>/jobs/*.json` — the same
-    files the daemon writes; see daemon.py JobStore). A job still in status
-    `running` is a live `claude -p` call (or a daemon-restart orphan the
-    daemon would reap on its next boot; from the host the file state is the
-    conservative signal — we'd rather refuse a stop than kill a real call).
-    Returns the running entries (in file-name order) so the caller can name
-    them in a refusal. Pure read — no docker, no mutation, safe to call as a
-    gate.
-
-    The whole tree is project-writable, so it is read through descriptors,
-    each level relative to its parent: links are not followed at any level;
-    non-regular, multiply-linked and oversize files are skipped; reads are
-    bounded; unparseable content is skipped. The daemon writes every job file
-    as a fresh regular file renamed into place (one link, a few hundred
-    bytes), so nothing it writes is ever skipped. An unknown role, or a level
-    that is absent or not a real folder, yields no running jobs."""
-    try:
-        role_mcp.validate_role(role)
-    except ValueError:
-        return []
-    path_flags = _role_job_path_flags()
-    running: list[dict] = []
-    fds: list[int] = []
-    try:
-        try:
-            fds.append(os.open(workspace_path, path_flags))
-            for name in (".role-mcps", role):
-                fds.append(os.open(name, path_flags, dir_fd=fds[-1]))
-            fds.append(os.open("jobs", _ROLE_JOB_DIR_FLAGS, dir_fd=fds[-1]))
-            jobs_fd = fds[-1]
-            names = sorted(n for n in os.listdir(jobs_fd) if n.endswith(".json"))
-        except OSError:
-            return []
-        for name in names:
-            try:
-                fd = os.open(name, _ROLE_JOB_READ_FLAGS, dir_fd=jobs_fd)
-            except OSError:
-                continue
-            try:
-                cap = ROLE_MCP_JOB_MAX_BYTES
-                st = os.fstat(fd)
-                # `> 1`, never `!= 1`: a link count of 0 is the old inode of
-                # a live call the daemon just rewrote by rename (mark_pid);
-                # it still says `running` and is counted, as before.
-                if (not stat.S_ISREG(st.st_mode) or st.st_nlink > 1
-                        or st.st_size > cap):
-                    continue
-                with open(fd, "rb", closefd=False) as fh:
-                    raw = fh.read(cap + 1)
-                if len(raw) > cap:
-                    continue
-                entry = json.loads(raw.decode("utf-8"))
-            except (OSError, ValueError, RecursionError):
-                continue
-            finally:
-                os.close(fd)
-            if isinstance(entry, dict) and entry.get("status") == "running":
-                running.append(entry)
-        return running
-    finally:
-        for d in reversed(fds):
-            os.close(d)
-
-
-def _role_mcp_park(supervisor: str, role: str) -> None:
-    """Graceful stop of the role-MCP container WITHOUT removing it and
-    WITHOUT touching role-mcps.json — the role stays registered, just parked.
-    Uses `docker stop` (SIGTERM + grace), not the `rm -f` (SIGKILL) that
-    `disable` uses. The daemon has no SIGTERM drain handler, so gracefulness
-    here comes from *quiescence*, not from the signal: callers gate on
-    `_role_mcp_in_flight` == 0 first, so the daemon is idle (no `claude -p`
-    child, no memory write mid-flight) when the signal lands and a
-    handler-less SIGTERM terminates a process with nothing to tear. The
-    container is left `exited` (name preserved, visible in `docker ps -a`);
-    `_role_mcp_start` rm's and replaces it on unpark, and
-    `_recreate_supervisor` skips parked entries entirely. The
-    `--restart unless-stopped` policy honors a manual stop, so the parked
-    container won't auto-restart within the supervisor's lifetime."""
-    cname = role_mcp.role_container_name(role)
-    run(["docker", "exec", supervisor, "docker", "stop", cname],
-        capture_output=True)
-
-
-def _role_mcp_enable(project: str, cfg: "Config", role: str,
-                     *, memory: str | None = None,
-                     max_concurrent_calls: int | None = None,
-                     on_old: str = "raise", progress=None) -> None:
-    """Validate + write the per-project role-mcps.json entry + start the
-    container + reload the supervisor's mcp-proxy so its config includes
-    the role-MCP route. Idempotent. Enables the worker-facing service only;
-    nothing else is started or enabled alongside it. A role's MCP servers are
-    the ones ticked for the project's analysis workers under Services → MCP
-    (wrangler, `_role_mcp_gateway_env`), never part of its entry."""
-    role_mcp.validate_role(role)
-    supervisor = container_name_for(project)
-    # The proxy reload this ends with runs RS's helper: refuse first — unless
-    # the caller re-creates the container anyway (an Update), which brings it
-    # onto the layout.
-    if on_old == "raise":
-        _require_rs_commands(supervisor)
-    if not container_running(supervisor):
-        die(f"project {project!r} is not running; bring it up first")
-
-    workspace_path = workspace_path_for(project, cfg)
-    entries = role_mcp.load_role_mcps(workspace_path)
-    existing = entries.get(role)
-
-    # Resource caps: explicit flag > existing entry > cfg default. The
-    # entry always carries a concrete value so _recreate_supervisor and
-    # `project worker status` reads don't need access to Config — the persisted
-    # state is the source of truth. A bump to DEFAULT_ROLE_MCP_* only
-    # affects NEW enables; existing entries keep their captured values
-    # until disable+enable (predictable across recreates).
-    if memory is not None:
-        chosen_memory = memory
-    elif existing is not None and existing.get("memory"):
-        chosen_memory = str(existing["memory"])
-    else:
-        chosen_memory = cfg.default_role_mcp_memory
-
-    if max_concurrent_calls is not None:
-        chosen_mcc = max_concurrent_calls
-    elif existing is not None and existing.get("max_concurrent_calls") is not None:
-        chosen_mcc = int(existing["max_concurrent_calls"])
-    else:
-        chosen_mcc = cfg.default_role_mcp_max_concurrent_calls
-
-    new_entry = role_mcp.build_entry(
-        role, memory=chosen_memory, max_concurrent_calls=chosen_mcc,
-    )
-    # Preserve parked state across re-enable: a worker the operator
-    # deliberately stopped (`project worker stop`) stays parked until an
-    # explicit `project worker start`. build_entry always renders a running
-    # entry, so without this carry-forward a re-enable would silently
-    # resurrect a stopped worker.
-    parked = bool(existing is not None and existing.get("stopped"))
-    if parked:
-        new_entry["stopped"] = True
-    entries[role] = new_entry
-    role_mcp.save_role_mcps(workspace_path, entries)
-
-    if parked:
-        _report_warnings([f"the worker service {role} was stopped earlier and stays "
-                          f"stopped; its settings were saved"], progress)
-    else:
-        _role_mcp_start(supervisor, project, cfg, role)
-        _supervisor_mcp_reload(supervisor, progress)
-
-
-def _role_mcp_disable(project: str, cfg: "Config", role: str, *,
-                      on_old: str = "raise", progress=None) -> None:
-    """Stop the container, drop the role-mcps.json entry, reload the
-    proxy. Workspace state under /workspace/.role-mcps/<role>/ (daemon
-    state: jobs, memories, global.md, creds) and under
-    /workspace/shared/<role>/ (publish surface) both survive — the
-    bind-mounts are on the project volume and unaffected by docker rm."""
-    supervisor = container_name_for(project)
-    # The proxy reload this ends with runs RS's helper: refuse first — unless
-    # the caller re-creates the container anyway (an Update), which brings it
-    # onto the layout.
-    if on_old == "raise":
-        _require_rs_commands(supervisor)
-    workspace_path = workspace_path_for(project, cfg)
-    entries = role_mcp.load_role_mcps(workspace_path)
-    if role not in entries:
-        die(f"role-mcp {role!r} is not enabled for project {project!r}")
-    if container_running(supervisor):
-        _role_mcp_stop(supervisor, role)
-    del entries[role]
-    role_mcp.save_role_mcps(workspace_path, entries)
-    if container_running(supervisor):
-        _supervisor_mcp_reload(supervisor, progress)
 
 
 def _inner_container_states(supervisor: str) -> dict[str, str]:
@@ -33746,67 +32170,6 @@ def _inner_container_states(supervisor: str) -> dict[str, str]:
             n, _, s = line.partition("\t")
             out[n.strip()] = s.strip()
     return out
-
-
-def _split_enable_tokens(
-    enable_arg: str | None,
-) -> tuple[str | None, list[str]]:
-    """Split ``--enable`` value into (service_csv, worker_roles).
-
-    Tokens are matched by canonical name:
-      - a key in ``role_mcp.ROLE_IMAGES`` (e.g. ``wrangler``, ``websearcher``,
-        ``echo-mcp``) peels into the worker list,
-      - anything else stays for ``_compute_service_flags`` as a service id.
-
-    Empty service set returns None to keep the default intact."""
-    if not enable_arg:
-        return None, []
-    services: list[str] = []
-    workers: list[str] = []
-    for tok in enable_arg.split(","):
-        tok = tok.strip()
-        if not tok:
-            continue
-        if tok in role_mcp.ROLE_IMAGES:
-            workers.append(tok)
-        else:
-            services.append(tok)
-    svc_csv = ",".join(services) if services else None
-    return svc_csv, workers
-
-
-def _ordered_union(*lists: list[str]) -> list[str]:
-    """Concatenate lists preserving first-seen order, dropping duplicates."""
-    seen: set[str] = set()
-    out: list[str] = []
-    for lst in lists:
-        for x in lst:
-            if x not in seen:
-                seen.add(x)
-                out.append(x)
-    return out
-
-
-def _split_disable_tokens(
-    disable_arg: str | None,
-) -> tuple[str | None, list[str]]:
-    """Mirror of `_split_enable_tokens` for the disable side: (service_csv,
-    workers). `--disable` overrules the default-enable set at `project create`,
-    and disables an enabled worker at `project update`."""
-    if not disable_arg:
-        return None, []
-    services: list[str] = []
-    workers: list[str] = []
-    for tok in disable_arg.split(","):
-        tok = tok.strip()
-        if not tok:
-            continue
-        if tok in role_mcp.ROLE_IMAGES:
-            workers.append(tok)
-        else:
-            services.append(tok)
-    svc_csv = ",".join(services) if services else None
-    return svc_csv, workers
 
 
 # ---------------------------------------------------------------------------
@@ -34009,12 +32372,10 @@ def webui_attach_info(req: "AttachRequest", cfg: "Config" | None = None) -> Atta
 
 
 def _running_dind_supervisor(project: str) -> str:
-    """Resolve + validate a RUNNING dind supervisor (research OR sandbox-dind) for
+    """Resolve + validate a RUNNING dind supervisor for
     the box_* AND ext_* verbs, returning its container name. die()s (→ the broker's
     `failed` envelope) if the project is absent, stopped, or the docker containment
-    substrate (no inner dockerd → no boxes/extensions). The box harness and
-    extensions are a standing dind utility on BOTH flavors now (STAGE_DIND_UNIFY),
-    so flavor is no longer rejected here — only the substrate is. The substrate
+    substrate (no inner dockerd → no boxes/extensions). The substrate
     die() makes the webui's Boxes/Extensions surfaces self-hide on a docker box,
     mirroring how those sections gate."""
     container = container_name_for(project)
@@ -34412,7 +32773,7 @@ def _gate_box_app_pins(container: str) -> None:
 
 def _gate_box_web(container: str, want_browser: bool) -> None:
     """Refuse a web-app box on a project whose box tool or box image predates
-    web apps. A missing tool passes (a research project stages it later), and
+    web apps. A missing tool passes (_ensure_box_harness stages it), and
     so does a missing image (its lazy delivery then brings the current one)."""
     r = run(["docker", "exec", container, "rs-sandbox", "--help"],
             capture_output=True)
@@ -34431,8 +32792,8 @@ def _gate_box_web(container: str, want_browser: bool) -> None:
 
 def _browser_image_trust(container: str) -> str:
     """The project's browser box image vs trusted browsers: "yes" (it carries
-    the label), "no" (it exists without it) or "absent" (not in the project —
-    research delivers it lazily)."""
+    the label), "no" (it exists without it) or "absent" (not in the project:
+    _ensure_box_harness brings it in)."""
     r = run(["docker", "exec", container, "docker", "image", "inspect", "-f",
              "{{index .Config.Labels \"" + BROWSER_TRUST_LABEL + "\"}}",
              SANDBOX_BOX_BROWSER_IMAGE], capture_output=True)
@@ -34444,7 +32805,7 @@ def _browser_image_trust(container: str) -> str:
 def _gate_box_trusted_browser(container: str) -> None:
     """Refuse a trusted browser box, before any side effect, when the project's
     box tool or browser image predates trusted browsers. An absent tool or
-    image passes here (research stages and delivers them next); box_add asks
+    image passes here (_ensure_box_harness brings them in next); box_add asks
     the image again after that delivery."""
     r = run(["docker", "exec", container, "rs-sandbox", "create", "--help"],
             capture_output=True)
@@ -34936,15 +33297,6 @@ def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str 
         raise ValidationError(_UNSTAGED_MODE_MSG)
 
 
-def _refuse_harness_on_research(container: str) -> None:
-    """A research project never stages the working-mode suite, so a box there
-    cannot take a mode, a test policy, a writing style or doer/checker models."""
-    if _container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND:
-        raise ValidationError(
-            "a box in a research project has no working mode, test policy, writing style "
-            "or doer and checker agents")
-
-
 def _gate_box_history(req: "BoxAddRequest", catalog: dict, container: str,
                       workspace_path: "Path") -> dict:
     """Every Gitea-history refusal, before any side effect; the Gitea-touching
@@ -35030,23 +33382,12 @@ def _cleanup_box_history(project: str, box: str | None, user: str, repo: str,
             capture_output=True)
 
 
-def _mailbox_name_clash(name: str, workspace_path: "Path") -> str:
-    """Why a box of this name cannot own a mailbox, or "". Reads the worker
-    registry files directly (<workspace>/.workers/<name>.json, tombstones
-    included); an unreadable registry reads as no workers. Wording names only
+def _mailbox_name_clash(name: str) -> str:
+    """Why a box of this name cannot own a mailbox, or "". Wording names only
     the validated box name."""
-    folded = name.casefold()
-    if folded in {r.casefold() for r in RESERVED_MAILBOX_NAMES}:
-        return (f"{name!r} is a reserved name (the project agent's mailbox or a "
-                f"role service's folder under shared/); pick another")
-    try:
-        stems = [p.stem for p in (workspace_path / ".workers").iterdir()
-                 if p.suffix == ".json"]
-    except OSError:
-        stems = []
-    if any(w.casefold() == folded for w in stems):
-        return (f"{name!r} is a worker's name in this project (workers keep "
-                f"their names for good); pick another")
+    if name.casefold() in {r.casefold() for r in RESERVED_MAILBOX_NAMES}:
+        return (f"{name!r} is a reserved name (the project agent's mailbox); "
+                f"pick another")
     return ""
 
 
@@ -35116,22 +33457,17 @@ def _refuse_box_leftover_instructions(workspace_path: "Path", name: str) -> None
 def _box_mcp_offer(project: str) -> "tuple[list[dict], str]":
     """The MCP servers a new box of this project is offered, [{name,
     description}] by name: the ones ticked under Services → MCP for the
-    project's own agent or, in a research project, whose agent cannot be wired,
-    for its analysis workers (mcp_wire lets a project have only one of the
-    two). Only servers still on the list. The second value is what is wrong
-    when the list or the wiring table cannot be used, with its remedy: never
-    shown as "none". Two host file reads, no docker call."""
+    project's own agent. Only servers still on the list. The second value is
+    what is wrong when the list or the wiring table cannot be used, with its
+    remedy: never shown as "none". Two host file reads, no docker call."""
     try:
         servers = mcp_servers.load()["servers"]
         row = mcp_servers.load_grants()["projects"].get(project) or {"consumers": {}}
     except mcp_servers.ServerListError as e:
         return [], str(e)
-    key = mcp_servers.consumer_key(None)
-    if key not in row["consumers"]:
-        key = mcp_servers.consumer_key(None, workers=True)
-    wired = (row["consumers"].get(key) or {"servers": []})["servers"]
+    agent = row["consumers"].get(mcp_servers.consumer_key(None)) or {"servers": []}
     return [{"name": n, "description": servers[n].get("description") or ""}
-            for n in sorted(wired) if n in servers], ""
+            for n in sorted(agent["servers"]) if n in servers], ""
 
 
 def _gate_box_mcps(project: str, container: str, servers: "Sequence[str]",
@@ -35151,9 +33487,8 @@ def _gate_box_mcps(project: str, container: str, servers: "Sequence[str]",
     if bad:
         raise ValidationError(
             f"MCP server(s) {', '.join(bad)} cannot be given to a box of project "
-            f"{project}: a box is offered only the servers the project's agent has "
-            f"(in a research project, its analysis workers); tick them there under "
-            f"Services → MCP first")
+            f"{project}: a box is offered only the servers the project's agent has; "
+            f"tick them there under Services → MCP first")
     # A name the box's own server list already holds is never replaced (the
     # sync tool answers "NOT added").
     own = set(preset.get("mcp_servers") or {})
@@ -35243,13 +33578,12 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
             raise ValidationError(
                 f"this project carries {', '.join(carried)} — add {req.agent!r} to "
                 f"the project (Config → Agents) before giving a box to it")
-    # One mailbox namespace with the workers and the project agent: a reserved
-    # name or a worker's name (live or tombstoned — .workers/*.json, project-
-    # permanent), compared case-folded. Host half of the two-gate lockstep with
+    # One mailbox namespace with the project agent: a reserved
+    # name, compared case-folded. Host half of the two-gate lockstep with
     # rs-sandbox create (which also gates an auto-named box). Before the
     # catalog staging below, so a refusal writes nothing.
     if req.name is not None:
-        clash = _mailbox_name_clash(req.name, workspace_path)
+        clash = _mailbox_name_clash(req.name)
         if clash:
             raise ValidationError(clash)
         # A folder kept from an earlier box of this name that still holds RS's
@@ -35309,12 +33643,10 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
                 f"or run this box without the browser")
     _gate_box_mcps(req.project, container, req.mcps, catalog.get(req.preset, {}),
                    req.agent, want_browser)
-    # The working mode and doer/checker models: a dev box with an agent, in a
-    # project that stages the suite (never research), the pairs following the
-    # box's EFFECTIVE agent; the writing style: any box with an agent in such a
-    # project, whatever its preset — all pure checks (one docker inspect for
-    # the project type, one box-tool probe), before any Gitea work and the box
-    # tool / image staging.
+    # The working mode and doer/checker models: a dev box with an agent,
+    # the pairs following the box's EFFECTIVE agent; the writing style: any box
+    # with an agent, whatever its preset — all pure checks (one box-tool
+    # probe), before any Gitea work and the box tool / image staging.
     harness = _harness_set(req)
     if harness:
         harness_agent = req.agent if req.agent is not None else (
@@ -35324,11 +33656,10 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
             raise ValidationError(
                 "the working mode, the test policy and the Doer and Checker models are for "
                 "dev boxes")
-        _refuse_harness_on_research(container)
         if harness_agent == "none":
             raise ValidationError("a box without an agent has no working mode, test policy "
                                   "or writing style")
-        # The suite reaches every agent's box outside research (refused above).
+        # The suite reaches every agent's box.
         _validated_harness({f: harness.get(f, "") for f in HARNESS_FIELDS}, dev=harness_dev,
                            suite=True, agents=[harness_agent])
         _require_harness_aware_box_tool(container, harness.get("harness_mode", ""),
@@ -35485,18 +33816,15 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     # that need the Gitea run last, so a cheap refusal never starts it).
     hist_claim = (_gate_box_history(req, catalog, container, workspace_path)
                   if req.history else None)
-    # Lazily stand up the box harness. On research this stages rs-sandbox + brings
-    # the needed box image in on first use (research create never touches boxes
-    # — the frozen lane); where the project holds the image it no-ops. want_browser
-    # was resolved in the gate block above, so the image the box will run IS the
-    # one delivered (a research project's lazy delivery keys on this).
+    # Make sure of the box harness: where the project holds the tool and the
+    # image it no-ops. want_browser was resolved in the gate block above, so
+    # the image the box will run IS the one brought in.
     progress.step("harness", "ensuring the box harness")
     # The app's download and the app versions for the box tool, staged
     # together when the project has no download of the app yet (a project
-    # created or last started before the host had it, a research project's
-    # first box), so the two agree; a project that has it keeps both as its
-    # last Update staged them, so a box moves to a new version at the project's
-    # next Update, never at an add.
+    # created or last started before the host had it), so the two agree; a
+    # project that has it keeps both as its last Update staged them, so a box
+    # moves to a new version at the project's next Update, never at an add.
     if app_dists_missing:
         progress.step("app", "copying the app download into the project")
         for k in app_dists_missing:
@@ -35962,7 +34290,7 @@ def box_remove(req: "BoxRemoveRequest", progress=None) -> BoxRemoveResult:  # ty
         # The project's staged sets still name it: a new box of this name would
         # start with the removed box's entries, which the gateway refuses.
         rows["consumers"].pop(key)
-        _mcp_restage_boxes({req.project: _mcp_wanted(rows, _mcp_descriptions_tolerant())}, None)
+        _mcp_restage_boxes({req.project: _mcp_wanted(rows)}, None)
     if container_running(container):
         run(["docker", "exec", "-u", "research", container, "sh", "-c",
              'rm -f "$HOME/.rs-box-env/$1"', "sh", f"{req.name}.env"],
@@ -36136,9 +34464,9 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
     is not running applies them at its next start. Every check runs here first —
     the box tool trusts them, as at box add: the model only on a Claude box (any
     project), the working mode, test policy and doer/checker models only on a
-    dev box outside a research project, the writing style on any box with an
-    agent outside a research project, for the box's own agent. The box tool
-    always receives the full resolved set (an empty value means none)."""
+    dev box, the writing style on any box with an agent, for the box's own
+    agent. The box tool always receives the full resolved set (an empty value
+    means none)."""
     cfg = load_config()
     container = _running_dind_supervisor(req.project)
     ws = workspace_path_for(req.project, cfg)
@@ -36166,18 +34494,14 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
     if model_asked and agent != "claude":
         raise ValidationError("only a box running Claude takes a model here; "
                               "pi picks its model inside pi")
-    research = _container_project_type(container) != PROJECT_TYPE_SANDBOX_DIND
     if harness_asked:
         # The writing style alone is not a dev setting: any box with an agent
-        # outside research takes it.
+        # takes it.
         if (any(getattr(req, f) for f in HARNESS_FIELDS if f != "style")
                 or (reset & set(HARNESS_FIELDS)) - {"style"}):
-            if research or not entry.get("dev") or agent == "none":
+            if not entry.get("dev") or agent == "none":
                 raise ValidationError("the working mode, the test policy and the Doer and "
-                                      "Checker models are for dev boxes outside research "
-                                      "projects")
-        if research:
-            _refuse_harness_on_research(container)
+                                      "Checker models are for dev boxes")
         if agent == "none":
             raise ValidationError("a box without an agent has no working mode, test policy "
                                   "or writing style")
@@ -36213,7 +34537,7 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
                 and not (f == "style" and v == STYLE_DEFAULT):
             harness[f] = v
     if harness_asked:
-        # The suite reaches every agent's box outside research (refused above).
+        # The suite reaches every agent's box.
         _validated_harness({f: harness.get(f, "") for f in HARNESS_FIELDS},
                            dev=bool(entry.get("dev")), suite=True, agents=[agent])
         # The mode, test policy and writing style actually sent (a model-only
@@ -40428,11 +38752,8 @@ def dev_box_provision(req: "DevBoxProvisionRequest", progress=None) -> dict:  # 
     the redirected stderr); the view log gets only run_dev_box's coarse
     tokens."""
     progress = progress or _NULL_PROGRESS
-    # A working mode on a research project's box would be refused by box_add —
-    # after the mirror below; refuse it before (research boxes get no suite).
     if _harness_set(req):
         sup = _running_dind_supervisor(req.project)
-        _refuse_harness_on_research(sup)
         # A mode, test policy or writing style the project's box tool predates
         # would be refused by box_add's tool — after the mirror below; refuse
         # it before.

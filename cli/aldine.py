@@ -120,7 +120,7 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 #   {"version": 1,
 #    "on": true | false,            # the operator turned Aldine on
 #    "projects": ["p1", "p2", ...]} # sorted; each project with at least one
-#                                   # consumer (agent, box or workers) wired
+#                                   # consumer (agent or box) wired
 #                                   # to the gateway server named "aldine"
 # Written by RS only, atomically (temp + rename), whenever the MCP wiring
 # table is rendered and at Aldine on / off / `research start`.

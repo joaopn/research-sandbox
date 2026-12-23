@@ -61,7 +61,6 @@ flowchart TD
 | `rs-publish` | Maintainer | Same as rs-fetch |
 | `research dev image` | Operator | Host terminal; the Services page's Repos tab does the same |
 | `rs-web-restart` | Anyone in the box | Boxes with a web app (OpenKnowledge) |
-| `rs-worker` | Research supervisor | Research projects |
 
 The rs-fetch option is a checkbox in the New Project window (any workflow except dev) and in the box window (any box except a dev box). It needs the shared Gitea to be enabled. A dev box cannot fetch, because it works only on its own fork.
 

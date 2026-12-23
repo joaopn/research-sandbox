@@ -11,14 +11,13 @@ Edits to anything in `cli/`, `container/`, or `agent/` require an image rebuild.
 
 | Edited path | Rebuild | Reach existing projects |
 |---|---|---|
-| `cli/rs_worker.py` | supervisor | Update |
-| `container/supervisor/*` | supervisor | Update |
-| `container/analysis/*` | supervisor (stages worker template) | Update |
-| `agent/Dockerfile.supervisor` | supervisor | Update |
-| `agent/Dockerfile.analysis-base` | analysis-base | Update (it replaces the worker image in the project's inner Docker) |
-| `agent/Dockerfile.mcp-proxy` | mcp-proxy (research projects only) | Update |
-| `agent/entrypoint.supervisor.sh` | supervisor | Update |
-| `agent/entrypoint.worker.sh` | analysis-base | Update |
+| `container/supervisor/inner-guard.sh`, `inner-fence.sh` | substrate-base | Update |
+| `container/dev/*` | sandbox-dind, sandbox-box | Update |
+| `container/researcher/rs-memory*` | sandbox-dind | Update |
+| `container/track/*` | sandbox-dind, research-viewer | Update |
+| `agent/entrypoint.sandbox-dind.sh` | sandbox-dind | Update |
+| `agent/entrypoint.minimal.sh` | minimal | Update |
+| `agent/entrypoint.sandbox-box.sh` | sandbox-box | Update |
 
 Rebuild command is the same in all cases:
 

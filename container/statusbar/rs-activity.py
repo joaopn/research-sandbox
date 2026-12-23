@@ -8,10 +8,6 @@ in every project container and agent box, beside the status bar.
 
 Called by:
 - Claude Code's hooks (`rs-activity.py hook`, the hook JSON on stdin);
-- the research supervisor's Stop hook (`rs-activity.py stop-audit`), which runs
-  the supervision audit with the same input, passes its output and exit status
-  on unchanged, and records the hand-back only when the audit let the stop
-  through;
 - pi, through rs-activity.ts (`rs-activity.py pi <event> <pid>`, a small JSON
   payload on stdin);
 - RS at every start of the container (`rs-activity.py reset`);
@@ -37,9 +33,8 @@ that process — a detached copy of this script that waits on the process
 the dead record. The record names its watcher (`watch`: pid and start time);
 a record whose watcher is gone gets a new one at its next event.
 
-It prints nothing of its own and always exits 0 (stop-audit: the audit's
-status): Claude Code feeds some hooks' output into the conversation and an exit
-status of 2 blocks the user's prompt.
+It prints nothing of its own and always exits 0: Claude Code feeds some hooks'
+output into the conversation and an exit status of 2 blocks the user's prompt.
 """
 import errno
 import fcntl
@@ -55,11 +50,10 @@ STATE_DIR = f"/dev/shm/rs-activity-{os.getuid()}"
 WORKSPACE = "/workspace"
 SUMMARY_DIR = ".rs"
 SUMMARY_NAME = "activity.json"
-AUDIT = "/usr/local/lib/rs/rs-audit-stop"
 # The summary's shape, read by the webui (webui/server.py, pinned).
 SUMMARY_VERSION = 1
 # How far up from a hook the walk looks for the agent process: the hook runs
-# under `sh -c` (measured), a fallback wrapper adds one more shell.
+# under `sh -c` (measured).
 ANCESTOR_WALK = 8
 AGENT_COMM = "claude"            # the CLI and the editor's bundled binary alike
 SESSION_SOURCES = ("startup", "clear", "resume")
@@ -665,29 +659,6 @@ def cmd_hook(raw: bytes) -> None:
     with_state(lambda s: claude_event(s, key, data), key)
 
 
-def cmd_stop_audit(raw: bytes) -> int:
-    """Run the audit with the hook's input; its output and status pass on
-    unchanged; the stop is recorded only when the audit let it through."""
-    try:
-        r = subprocess.run([AUDIT], input=raw, capture_output=True)
-        code, out, err = r.returncode, r.stdout, r.stderr
-    except OSError as e:
-        code, out, err = 127, b"", f"{AUDIT}: {e.strerror}\n".encode()
-    try:
-        sys.stdout.buffer.write(out)
-        sys.stdout.buffer.flush()
-        sys.stderr.buffer.write(err)
-        sys.stderr.buffer.flush()
-    except OSError:
-        pass
-    if code == 0:
-        try:
-            cmd_hook(raw)
-        except Exception:
-            pass
-    return code
-
-
 def cmd_pi(ev: str, pid_s: str, raw: bytes) -> None:
     if ev in PI_ENDS:
         start_tally()
@@ -710,8 +681,6 @@ def main(argv: "list[str]") -> int:
         raw = b"" if op in ("reset", WATCH_OP, HEADLESS_OP) else sys.stdin.buffer.read()
     except Exception:
         raw = b""
-    if op == "stop-audit":
-        return cmd_stop_audit(raw)
     try:
         if op == "hook":
             cmd_hook(raw)

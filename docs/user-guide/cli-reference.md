@@ -28,7 +28,7 @@ project create <name> [opts]       Create a project (options below)
 project attach <name>              docker exec + byobu attach (sign in to Claude here)
 project ssh <name>                 Print SSH connection info (host port + password)
 project list                       Show all projects
-project status <name>              Detailed state + worker summary
+project status <name>              Detailed state + the containers inside the project
 project stop  <name|--all>         Stop the supervisor without destroying
 project start <name|--all>         Start a stopped supervisor as it was left; brings nothing new from RS
 project update <name> [--rebuild] [--fresh] [--enable IDS] [--disable IDS]
@@ -46,9 +46,9 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 ```
 --workflow <name>          The project's workflow (required: a create without it is refused). See `workflow list`.
 --mount <paths>            Comma-separated host folders (repeatable), each RO at /workspace/mnt/<basename>/
---egress {open,locked,allowlist}   Egress policy (default: DEFAULT_EGRESS from .env for research, usually open; locked for the other shipped workflows);
+--egress {open,locked,allowlist}   Egress policy (default: locked);
                            allowlist: only the hosts on the Allowlist (`settings allowlist`)
---enable / --disable <ids> Worker services to (de)activate at create
+--enable / --disable <ids> Services to turn on or off at create (code-server, reader, node)
 --memory / --cpus <limit>  Docker resource limits (e.g. 16g / 4)
 --dind {auto,sysbox,privileged}   Container runtime (default: auto)
 --ssh-port <port>          Explicit SSH host port
@@ -219,7 +219,7 @@ mcp add <name> --url URL | --image REF | --package npm:NAME@VERSION|pypi:NAME==V
 mcp edit | remove <name>
 mcp test [<name>]                  Ask one server, or every server, to introduce itself
 mcp start | stop | restart | update | logs <name>   A server RS runs
-mcp wire <proj> [--box NAME | --workers] --set a,b   The servers a project's agent, one of its boxes or its workers have
+mcp wire <proj> [--box NAME] --set a,b   The servers a project's agent or one of its boxes has
 mcp wiring [<proj>] [--json]       Who is wired to which server, and who can be given servers
 mcp draft < CONFIG                 Print the `mcp add` command for each server in a pasted configuration; adds nothing
 mcp gateway start                  Build the gateway's image when it is missing, then start the gateway
@@ -229,16 +229,7 @@ mcp wiring-reset                   Replace a DAMAGED wiring table by an empty on
 
 Each command does what the same control on the MCP tab does, through the same code. `mcp draft` reads the configuration a server's README gives (a one-liner such as `npx -y <package>`, or an `mcpServers` block) from stdin and prints the `mcp add` command for each server in it, with its notes. A secret header or setting is never printed: the command takes it with `--header-stdin` or `--secret-stdin`, and the output lists the lines to type, in the order `mcp add` reads them. A field the paste left open (a version the registry did not give, an image's port) is shown as `<version>`, `<port>` and so on, to fill in before running the command.
 
-A server reaches an agent, a box or a research project's workers only when it is wired to them; a project created on the command line gets none by itself. The older host list of MCP servers (its `mcp add`, `mcp enable` and `mcp disable`, `project mcp allow`, `project create --mcp`, `--role-mcp-upstream`, `project worker enable --upstream`) is gone; `mcp add` now adds to the list above. The update procedure is in [Capabilities](capabilities.md#updating-from-the-older-mcp-list).
-
-### `worker` registry — pipeline agents (analysis worker + service role-MCPs)
-
-```
-worker list [--json]               Catalog (DEFAULT col = auto-enabled in new projects)
-worker enable | disable <name>     Flag a service for auto-enable in new projects
-project worker enable <proj> <name> [--memory M] [--max-concurrent-calls N]
-project worker disable | stop | start | list | status <proj> [<name>]
-```
+A server reaches an agent or a box only when it is wired to it; a project created on the command line gets none by itself. The older host list of MCP servers (its `mcp add`, `mcp enable` and `mcp disable`, `project mcp allow`, `project create --mcp`) is gone; `mcp add` now adds to the list above. The update procedure is in [Capabilities](capabilities.md#updating-from-the-older-mcp-list).
 
 ### In-project CLI
 

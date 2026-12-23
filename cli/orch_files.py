@@ -23,8 +23,8 @@ there but cannot be used (a link at the file or at the folder, a non-regular
 file, an oversize file, any other OSError). ``Unusable`` is an ``OSError``, so
 a reader that already treats an OSError as "unreadable" keeps doing so.
 
-Stdlib only; host-side only (not baked into any image). Imported by rscore,
-role_mcp and extension.
+Stdlib only; host-side only (not baked into any image). Imported by rscore
+and extension.
 """
 
 from __future__ import annotations

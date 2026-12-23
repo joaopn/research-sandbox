@@ -29,8 +29,8 @@ Two data files, two jobs:
 `load_defaults()` READS AND VALIDATES (mirroring `box_catalog.load_registry`) — it
 is not a bare merge. That matters because the resolved pairs are frozen into a
 project's `.orchestrator/project.json` at create and then read back VERBATIM by
-`rs-worker` / `rs-sandbox` inside the supervisor, which have no catalog to check
-them against (they are staged as standalone stdlib scripts; there is no `cli/`
+`rs-sandbox` inside the supervisor, which has no catalog to check
+them against (it is staged as a standalone stdlib script; there is no `cli/`
 package in the image). A typo in the operator's override file would otherwise be
 merged, frozen, and emitted as `--model opuss` on every spawn, failing at agent
 launch arbitrarily far from the file that caused it.
@@ -57,8 +57,8 @@ CATALOG_PATH = BUILTIN_DIR / "catalog.json"
 DEFAULTS_PATH = BUILTIN_DIR / "defaults.json"
 
 # The container types that run an agent, plus the ephemeral dev-lane reviewer.
-# Each resolves its own pair; a box does NOT inherit the supervisor's, a worker
-# does not inherit anything. The first four are frozen into a project's marker at
+# Each resolves its own pair; a box does NOT inherit the supervisor's. The first
+# two are frozen into a project's marker at
 # create (lockstep with the marker's `models` block and rscore's per-type request
 # fields); `reviewer` is NEVER marker-frozen — `rscore.read_reviewer_choice`
 # reads it live from this catalog while no model is chosen for the reviewer. `referee` is the independent referee
@@ -77,7 +77,7 @@ DEFAULTS_PATH = BUILTIN_DIR / "defaults.json"
 # marker of lab projects only (models.editor, read by the service at each run)
 # and overridden per project in its ⚙ Agents box, like the referee. It is its
 # own type: it never falls back to the referee's pair.
-TYPES = ("supervisor", "worker", "role", "box", "reviewer", "referee",
+TYPES = ("supervisor", "box", "reviewer", "referee",
          "analyst", "surveyor", "planner", "work", "editor")
 
 ALIAS_RE = re.compile(r"^[a-z][a-z0-9-]*$")

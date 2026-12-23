@@ -155,7 +155,7 @@ Earlier versions of this page asked for two host firewall rules (a `DOCKER-USER`
 
 ## ◾ Egress modes
 
-The mode is set per-project at `project create` (Open, Locked or Allowlist also in the create form's Security box). The mode can be changed later from the project's ⚙ window (Project tab, Egress) or with `project update --egress`, and the change takes effect at once. The `research` workflow defaults to the operator's configured default (`DEFAULT_EGRESS` in `.env`, `open` unless changed); every other shipped workflow defaults to `locked`.
+The mode is set per-project at `project create` (Open, Locked or Allowlist also in the create form's Security box). The mode can be changed later from the project's ⚙ window (Project tab, Egress) or with `project update --egress`, and the change takes effect at once. A project created without a choice is `locked`.
 
 | Mode | What's allowed |
 |---|---|
