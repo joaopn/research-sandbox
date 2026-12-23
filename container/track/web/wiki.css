@@ -296,7 +296,7 @@
 .wiki ul.reps li { margin: 0 0 14px; }
 .wiki ul.reps .rh { font-weight: 600; font-size: 15.5px; line-height: 1.4; }
 .wiki ul.reps .rq { color: var(--wk-quiet); font-size: 13px; }
-.wiki .kfile { font-size: 13.5px; }
+.wiki .kfile { font-size: 13.5px; overflow-wrap: anywhere; }
 /* a finding's attached files: the path under the name, wrapped where it is long */
 .wiki ul.attached code.wpath { display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin-top: 2px; line-height: 1.45; }
 .wiki .wopts .od { margin: 6px 0 10px; }

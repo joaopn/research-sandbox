@@ -563,10 +563,10 @@ var CONTENT = (function () {
      the piece to another (the relation and the other piece follow); about, a verb whose other piece the line names
      ("about <finding>"); off, a verb that takes a link off (its line says what the piece no longer is). A verb not in
      this table is shown as the event has it, with its field. A line of links that are all figures (the relation
-     `shows`) says the figures were added or taken off, one of a source's file (`keeps`) that it kept or took off
-     the file, one of a report's bullets (`includes`) that they were added to or taken off the report, a line of
-     tags taken off which tags, and a line of `amended` events that all moved the piece to another question names
-     both questions (linesOfOwn, below). */
+     `shows`) says the figures (the files, when one is no image) were added or taken off, one of a source's file
+     (`keeps`) that it kept or took off the file, one of a report's bullets (`includes`) that they were added to or
+     taken off the report, a line of tags taken off which tags, and a line of `amended` events that all moved the piece
+     to another question names both questions (linesOfOwn, below). */
   var VERBS = {
     recorded: { w: 'recorded' },
     linked: { w: 'linked', link: true },
@@ -633,15 +633,16 @@ var CONTENT = (function () {
   function pieceName(id) { return id && DB.row(id) ? '<span class="pn">' + esc(plain(DB.name(id))) + '</span>' : '<span class="pn">a piece no longer in the record</span>'; }
   function vbs(t) { return '<span class="vb">' + esc(t) + '</span>'; }
   function others(evs) { var os = []; evs.forEach(function (x) { if (os.indexOf(x.other_id) < 0) os.push(x.other_id); }); return os.map(pieceName).join(', '); }
-  /* the lines a verb's own words do not say well: figures added or taken off, a source's file kept or taken off, a
-     report's bullets added or taken off, tags taken off, a move to another question; '' for any other line. own: the
-     line is on the piece's own page (it is "it"; a report is "the report") */
+  /* the lines a verb's own words do not say well: figures (or files that are no images) added or taken off, a source's
+     file kept or taken off, a report's bullets added or taken off, tags taken off, a move to another question; '' for
+     any other line. own: the line is on the piece's own page (it is "it"; a report is "the report") */
   function linesOfOwn(evs, it, own) {
     var e = evs[0], n = evs.length > 1, put = e.verb === 'linked';
     function all(f) { return (put || e.verb === 'unlinked') && evs.every(function (x) { return x.field === f; }); }
     if (all('shows')) {
-      return put ? vbs('added the ' + (n ? 'figures' : 'figure')) + ' ' + others(evs) + ' ' + vbs('to') + ' ' + it
-        : vbs('took the ' + (n ? 'figures' : 'figure')) + ' ' + others(evs) + ' ' + vbs('off') + ' ' + it;
+      var what = (evs.every(function (x) { var fr = DB.work(x.other_id); return fr && isImage(fr); }) ? 'figure' : 'file') + (n ? 's' : '');
+      return put ? vbs('added the ' + what) + ' ' + others(evs) + ' ' + vbs('to') + ' ' + it
+        : vbs('took the ' + what) + ' ' + others(evs) + ' ' + vbs('off') + ' ' + it;
     }
     if (all('keeps')) {
       return put ? vbs('kept the ' + (n ? 'files' : 'file')) + ' ' + others(evs) + ' ' + vbs('with') + ' ' + it

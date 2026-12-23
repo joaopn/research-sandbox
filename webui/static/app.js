@@ -26600,7 +26600,7 @@ async function openServiceOwnTab(projectName, serviceId) {
         if (body.type === "auth_failed") {
             return fail("Auth failed — check the saved password.");
         }
-        return fail(`Session error: ${resp.status}`);
+        return fail(TAB_UNREACHABLE_TEXT);
     }
     projectSessionMinted(project, body);
     w.location.href = svc.origin_url;
@@ -27608,6 +27608,11 @@ function projectSessionRequest(project) {
     });
 }
 
+// What a tab says when that mint fails for another reason than the password.
+// The server's own answer is an error's text, not a sentence for the user.
+const TAB_UNREACHABLE_TEXT = "This tab could not reach the project. Try again in a moment. " +
+    "If it stays like this, stop the project and start it again.";
+
 // ---- tab sessions: renewed while a framed tab uses them ----------------------
 // A framed tab (an editor, an app, the Research view, Gitea, Aldine) is
 // admitted by a session the web interface gives for a fixed lifetime, which
@@ -27815,8 +27820,7 @@ async function openHttpService(project, serviceId, svc, opts) {
     }
 
     if (!resp.ok) {
-        const text = await resp.text().catch(() => "");
-        status.textContent = `Session error: ${resp.status} ${text}`;
+        status.textContent = TAB_UNREACHABLE_TEXT;
         return;
     }
 

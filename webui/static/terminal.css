@@ -168,3 +168,8 @@ html[data-rs-terminal-page] body {
     color: var(--fg-base);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
+/* On a touch device (terminal.js tells one the same way) the search field is
+   16px: iOS Safari zooms the page in on a field with smaller text. */
+@media (pointer: coarse) {
+    html[data-rs-terminal-page] .search-bar input { font-size: 16px; }
+}
