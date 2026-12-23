@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 import paths
+import places
 
 # --- constants --------------------------------------------------------------
 
@@ -1137,7 +1138,8 @@ def restore_instance(*, volume: str, image: str, passphrase: str,
     """
     try:
         src = _mount_source(str(path))
-    except GiteaError as e:
+        data = places.mount(volume, "/data")
+    except (GiteaError, places.PlaceError) as e:
         # A PRE-FLIGHT refusal: nothing has run — no container, no mount — so the
         # volume is untouched and the caller must start gitea again rather than
         # leave it stopped as if the replace had got part way. Reachable when the
@@ -1149,7 +1151,7 @@ def restore_instance(*, volume: str, image: str, passphrase: str,
              # The decrypted archive AND its extracted tree live here, in RAM,
              # so the whole dump must fit — the caller says so out loud.
              "--tmpfs", "/x:mode=0700",
-             "-v", f"{volume}:/data",
+             *data,
              "-v", f"{src}:/in.gpg:ro", image, "-c", _RESTORE_SCRIPT],
             input=passphrase.encode(), capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:

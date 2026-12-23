@@ -7,11 +7,11 @@ security reviews run in it too. It is made of:
 
   - ``rs-search``, a container of the inner-Docker image projects use
     (rs-sandbox-dind) plus the service program (container/search/). Its inner
-    Docker keeps its images on the named volume ``rs-search-docker``, so the
-    search images are staged into it once (at Turn on, and again only when
-    the host's image changes) and survive a restart and a re-create; the
-    operator's Quick Search conversations live on ``rs-search-conversations``,
-    kept the same way;
+    Docker keeps its images on ``rs-search-docker`` (a named volume or a
+    folder: places), so the search images are staged into it once (at Turn
+    on, and again only when the host's image changes) and survive a restart
+    and a re-create; the operator's Quick Search conversations live on
+    ``rs-search-conversations``, kept the same way;
   - on ``rs-search-net``, its own ``--internal`` network with RS's router on
     it: the route out is injected after every start and the router holds a
     locked project's rules for its range (TCP 80/443, DNS to the configured
@@ -69,6 +69,7 @@ from pathlib import Path
 from typing import Any
 
 import paths
+import places
 
 # --- names -------------------------------------------------------------------
 
@@ -104,6 +105,7 @@ STAGED_BUILT_IMAGES = (AGENT_IMAGE, BROWSER_IMAGE, STEALTH_IMAGE, VPN_IMAGE)
 # The service's inner Docker store (images, search volumes): kept at Turn off,
 # so turning the service on again does not stage the images again.
 DOCKER_VOLUME = "rs-search-docker"
+SERVICE_DOCKER_DIR = "/var/lib/docker"
 # The operator's conversations (the Search page's Quick Search), one file the
 # service alone writes, on a volume of their own mounted at this path in the
 # service container (container/search/service.py CONVERSATIONS_DIR — MIRROR).
@@ -362,7 +364,7 @@ def inner_searxng_image(pins: dict[str, str]) -> str:
     return f"{INNER_SEARXNG_REPO}:{pins['searxng_version']}"
 
 
-# --- docker argv (pure) ----------------------------------------------------------
+# --- docker argv ----------------------------------------------------------
 
 def owner_labels() -> list[str]:
     return ["--label", f"{OWNER_LABEL}={OWNER_VALUE}"]
@@ -376,11 +378,6 @@ def egress_network_create_argv(base: list[str]) -> list[str]:
     return base[:3] + ["--internal"] + owner_labels() + base[3:]
 
 
-def conversations_volume_create_argv() -> list[str]:
-    """The conversations' volume, by name and labelled as RS's."""
-    return ["docker", "volume", "create"] + owner_labels() + [CONVERSATIONS_VOLUME]
-
-
 def front_network_create_argv() -> list[str]:
     """The gateway's way in. `--internal` (nothing leaves by it), by name."""
     return ["docker", "network", "create", "--internal"] + owner_labels() + [FRONT_NETWORK]
@@ -389,7 +386,7 @@ def front_network_create_argv() -> list[str]:
 def service_run_argv(*, dind_mode: str, dns: list[str], pins: dict[str, str],
                      image_content: str, agent_dist_dir: Path, pids_limit: int) -> list[str]:
     """The service container. Its inner Docker runs privileged where the host
-    has no sysbox (as a project's does); its store is the named volume; the
+    has no sysbox (as a project's does); its store is kept (places); the
     entrypoint of the dind image needs a /workspace, which is a tmpfs here
     (nothing of the service lives there). Restart policy `no` on purpose:
     `research start` brings it back and re-injects its route, so it can never
@@ -410,8 +407,8 @@ def service_run_argv(*, dind_mode: str, dns: list[str], pins: dict[str, str],
         # Its own cgroup namespace, as a project's: the dind entrypoint moves
         # the processes of the root cgroup it sees, never the host's.
         argv += ["--privileged", "--cgroupns", "private"]
-    argv += ["-v", f"{DOCKER_VOLUME}:/var/lib/docker",
-             "-v", f"{CONVERSATIONS_VOLUME}:{SERVICE_CONVERSATIONS_DIR}",
+    argv += [*places.mount(DOCKER_VOLUME, SERVICE_DOCKER_DIR),
+             *places.mount(CONVERSATIONS_VOLUME, SERVICE_CONVERSATIONS_DIR),
              "--tmpfs", "/workspace",
              # A fresh /run at every boot: a stop kills the inner Docker
              # without a clean shutdown, and a pid file it left there can

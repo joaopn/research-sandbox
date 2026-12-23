@@ -4040,6 +4040,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _require_locations() -> None:
     try:
         paths.check()
+        places.check()
     except paths.LocationError as e:
         die(str(e))
 

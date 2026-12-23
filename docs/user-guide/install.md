@@ -15,6 +15,8 @@ Three surfaces. The **host CLI** is the foundation; the **browser UI** and the *
 | `RS_CACHE` | What RS can make again: the downloads, the box images, the logs | `cache/` in the data folder |
 | `RS_DATASETS` | The folders that projects created in the browser may share | `datasets/` in the data folder |
 
+Three more settings, `RS_GITEA_DATA`, `RS_ALDINE_DATA` and `RS_SEARCH_DATA`, put the data of Gitea, Aldine and the runner in folders of your choice; without them it is in Docker volumes. Make the folder and set it before you first turn the service on ([The services' data in a folder](on-disk.md#the-services-data-in-a-folder)).
+
 Each is an absolute path; `${HOME}` may be used in it. Choose them before you create the first project: changing one later does not move what is already there. [What you get on disk](on-disk.md) lists what is in each folder.
 
 **1. Shared infrastructure + images** (required, once):

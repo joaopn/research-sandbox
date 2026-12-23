@@ -85,6 +85,7 @@ import image_registry  # noqa: E402  (the image shelf's registry client; stdlib 
 import mcp_servers  # noqa: E402  (the MCP gateway's server list; stdlib only)
 import mcp_run  # noqa: E402  (MCP servers RS runs from an image: names, file, argv)
 import paths  # noqa: E402  (where RS keeps its own files; stdlib only)
+import places  # noqa: E402  (where the services' containers keep theirs; stdlib only)
 import mcp_paste  # noqa: E402  (a pasted MCP configuration → drafts of the Add form)
 import model_catalog  # noqa: E402  (agent model/effort catalog + per-type defaults; HOST-side only — never staged/baked into a container, see _read_models)
 import extension  # noqa: E402
@@ -18292,6 +18293,11 @@ def _run_gitea_container(image: str, volume: str, version: str,
     """`docker run` the shared gitea on ``volume``. The one place the container's
     shape is decided, so every creator produces the same container. The version
     label is what status reads to name the running release."""
+    try:
+        places.make_for_first_use(volume, image=image, path="/data")
+        data = places.mount(volume, "/data")
+    except places.PlaceError as e:
+        die(str(e))
     cmd = [
         "docker", "run", "-d",
         "--name", gitea.GITEA_CONTAINER,
@@ -18301,7 +18307,7 @@ def _run_gitea_container(image: str, volume: str, version: str,
         *NO_FORWARDING_RUN_ARGS,
         "--label", f"{GITEA_VERSION_LABEL}={version}",
         "-p", f"127.0.0.1:{host_port}:{gitea.GITEA_INNER_PORT}",
-        "-v", f"{volume}:/data",
+        *data,
     ]
     for k, v in _gitea_env(version).items():
         cmd += ["-e", f"{k}={v}"]
@@ -18429,7 +18435,11 @@ def _provision_gitea(progress=None) -> None:
         progress.step("bootstrap", "checking gitea accounts")
         _bootstrap_gitea_if_absent(host_port)
         return
-    if _gitea_keys_left_over(rec):
+    try:
+        left_over = _gitea_keys_left_over(rec)
+    except ValidationError as e:        # its data where RS cannot use it
+        die(str(e))
+    if left_over:
         die(f"{gitea.GITEA_CONTAINER} and its data are gone, but the keys of its "
             f"accounts are still here, and a new Gitea would refuse them: press "
             f"Remove the leftover keys on Services → Gitea, then Enable Gitea")
@@ -29257,10 +29267,15 @@ def _aldine_up(progress, *, restart: bool = False) -> None:
             raise aldine.AldineError(
                 f"a docker network named {name} exists that {why}; RS did not "
                 "create it that way, so nothing was started")
+    with _place_refusals(aldine.AldineError):
+        for item, path in ((aldine.DATA_VOLUME, aldine.DATA_MOUNT),
+                           (aldine.SECRETS_VOLUME, aldine.SECRETS_MOUNT)):
+            places.make_for_first_use(item, image=aldine.app_image(pins), path=path)
+        compiler_argv = aldine.compiler_run_argv(pins)
+        app_argv = aldine.app_run_argv(pins, paths.aldine_env_file())
     for role, name, argv in (
-            ("compiler", aldine.COMPILER_CONTAINER, aldine.compiler_run_argv(pins)),
-            ("app", aldine.APP_CONTAINER,
-             aldine.app_run_argv(pins, paths.aldine_env_file()))):
+            ("compiler", aldine.COMPILER_CONTAINER, compiler_argv),
+            ("app", aldine.APP_CONTAINER, app_argv)):
         state, labels = _aldine_container(name, None)
         if restart and state == "running":
             print(f"stopping {name}", flush=True)
@@ -29859,19 +29874,26 @@ def _search_vpn_router(old: list, new: list, deadline: float | None) -> None:
 
 
 def _search_conversations_volume_up() -> None:
-    """The conversations' volume made (labelled as RS's) before the service
-    container that mounts it, or checked to be RS's own; one of that name RS
-    did not make is refused, never used."""
+    """The conversations' volume or folder made (labelled as RS's) before the
+    service container that mounts it, or checked to be RS's own; one of that
+    name RS did not make is refused, never used."""
+    with _place_refusals(search.SearchError):
+        labels = places.labels(search.CONVERSATIONS_VOLUME)
+        if labels is not None:
+            places.exists(search.CONVERSATIONS_VOLUME)      # refuses one that is also a volume
+    if labels is not None:
+        if labels.get(search.OWNER_LABEL) != search.OWNER_VALUE:
+            raise _search_foreign("folder", search.CONVERSATIONS_VOLUME)
+        return
     r = _search_docker(["docker", "volume", "inspect", "-f", "{{json .Labels}}",
                         search.CONVERSATIONS_VOLUME], None)
     if r.returncode == 0:
         if _mcp_run_labels(r.stdout.strip()).get(search.OWNER_LABEL) != search.OWNER_VALUE:
             raise _search_foreign("volume", search.CONVERSATIONS_VOLUME)
         return
-    r = _search_docker(search.conversations_volume_create_argv(), None)
-    if r.returncode != 0:
-        raise _search_failed(f"the runner's volume {search.CONVERSATIONS_VOLUME} "
-                             "could not be created", r)
+    with _place_refusals(search.SearchError):
+        places.make(search.CONVERSATIONS_VOLUME, image=search.SERVICE_IMAGE,
+                    path=search.SERVICE_CONVERSATIONS_DIR, labels=search.owner_labels())
 
 
 def _search_inject_route() -> None:
@@ -30124,10 +30146,13 @@ def _search_up(progress, *, restart: bool = False) -> None:
             raise _search_failed(f"{search.SERVICE_CONTAINER} could not be removed", r)
         state = "absent"
     if state == "absent":
-        argv = search.service_run_argv(
-            dind_mode=select_dind_mode(load_config().default_dind),
-            dns=load_config().sandbox_dns, pins=pins, image_content=want_id,
-            agent_dist_dir=paths.agent_dist_dir(), pids_limit=project_pids_limit())
+        with _place_refusals(search.SearchError):
+            places.make_for_first_use(search.DOCKER_VOLUME, image=search.SERVICE_IMAGE,
+                                      path=search.SERVICE_DOCKER_DIR)
+            argv = search.service_run_argv(
+                dind_mode=select_dind_mode(load_config().default_dind),
+                dns=load_config().sandbox_dns, pins=pins, image_content=want_id,
+                agent_dist_dir=paths.agent_dist_dir(), pids_limit=project_pids_limit())
         r = _search_docker(argv, None)
         if r.returncode != 0:
             raise _search_failed(f"{search.SERVICE_CONTAINER} could not be created", r)
@@ -37723,35 +37748,73 @@ def _clear_upgrade_record() -> None:
 
 
 def _container_data_volume(name: str) -> str | None:
-    """The named volume a container mounts at /data, or None (no container, or
-    /data is not a named volume)."""
+    """The item (places) a container mounts at /data: a named volume, or a
+    folder with the name of one of Gitea's. None: no container, or something
+    else is mounted there."""
     r = run(["docker", "container", "inspect", name, "-f",
-             '{{range .Mounts}}{{if and (eq .Destination "/data") '
-             '(eq .Type "volume")}}{{.Name}}{{end}}{{end}}'],
+             '{{range .Mounts}}{{if eq .Destination "/data"}}{{if eq .Type "volume"}}'
+             '{{.Name}}{{else}}{{.Source}}{{end}}{{end}}{{end}}'],
             capture_output=True)
     vol = (r.stdout or "").strip()
-    return vol if r.returncode == 0 and vol else None
+    if r.returncode != 0 or not vol:
+        return None
+    if vol.startswith("/"):
+        vol = vol.rpartition("/")[2]
+        return vol if _GITEA_DATA_VOLUME_RE.fullmatch(vol) else None
+    return vol
+
+
+@contextlib.contextmanager
+def _place_refusals(error: type = ValidationError):
+    """What `places` refuses, as the caller's own error."""
+    try:
+        yield
+    except places.PlaceError as e:
+        raise error(str(e)) from None
+
+
+def _item_exists(item: str) -> bool:
+    with _place_refusals():
+        return places.exists(item)
 
 
 def _volume_in_use(volume: str) -> bool:
-    """Whether any container, running or not, mounts the volume."""
-    r = run(["docker", "ps", "-a", "-q", "--filter", f"volume={volume}"],
+    """Whether any container, running or not, mounts the volume or the folder."""
+    with _place_refusals():
+        source = places.in_folder(volume) or volume
+    r = run(["docker", "ps", "-a", "-q", "--filter", f"volume={source}"],
             capture_output=True)
     return r.returncode != 0 or bool((r.stdout or "").strip())
 
 
 def _gitea_data_volume_candidates() -> list[str]:
-    """Every volume that could hold gitea's data when no record says which:
-    the original name plus every volume an upgrade created."""
+    """Every item that could hold gitea's data when no record says which:
+    the original name plus every one an upgrade created."""
     out = []
-    if volume_exists(gitea.GITEA_DATA_VOLUME):
+    if _item_exists(gitea.GITEA_DATA_VOLUME):
         out.append(gitea.GITEA_DATA_VOLUME)
     r = run(["docker", "volume", "ls", "-q", "--filter",
              f"label={GITEA_DATA_LABEL}"], capture_output=True)
     for v in (r.stdout or "").split():
         if v not in out:
             out.append(v)
+    with _place_refusals():
+        for v in places.folder_items("RS_GITEA_DATA"):
+            if v not in out and GITEA_DATA_LABEL in (places.labels(v) or {}):
+                out.append(v)
     return out
+
+
+def _made_by_upgrade_to(volume: str, version: str) -> bool:
+    """Whether an upgrade made this data for exactly this release: the label
+    on the volume, or in what RS wrote down when it made the folder."""
+    with _place_refusals():
+        labels = places.labels(volume)
+    if labels is not None:
+        return labels.get(GITEA_DATA_LABEL) == version
+    r = run(["docker", "volume", "ls", "-q", "--filter",
+             f"label={GITEA_DATA_LABEL}={version}"], capture_output=True)
+    return r.returncode == 0 and volume in (r.stdout or "").split()
 
 
 def _gitea_data_volume() -> str:
@@ -37820,12 +37883,16 @@ def gitea_version_info() -> dict:
         upgrade = {"phase": rec["phase"], "from_version": rec["from_version"],
                    "to_version": rec["to_version"],
                    "backup": rec.get("backup") or ""}
+    try:
+        leftover_keys = not exists and _gitea_keys_left_over(rec)
+    except ValidationError:             # Enable Gitea says what is wrong with its data
+        leftover_keys = False
     return {
         "version": _running_gitea_version() if exists else "",
         "target": target,
         "upgrade": upgrade,
         "upgrading": gitea_upgrading(),
-        "leftover_keys": not exists and _gitea_keys_left_over(rec),
+        "leftover_keys": leftover_keys,
     }
 
 
@@ -37864,11 +37931,15 @@ def gitea_upgrade_refusal() -> str | None:
         return "the shipped Gitea version is not a version number"
     if not _version_older(running, target):
         return f"Gitea {running} is already up to date (this software ships {target})"
-    if volume_exists(_GITEA_UPGRADE_VOLUME_PREFIX + target) \
-            and not _reclaimable_upgrade_volume(target):
-        return (f"a data volume for {target} already exists and is not a "
-                f"leftover of an earlier attempt, so the upgrade would not "
-                f"have a fresh place to copy to")
+    copy = _GITEA_UPGRADE_VOLUME_PREFIX + target
+    try:
+        if _item_exists(copy) and not _reclaimable_upgrade_volume(target):
+            kind = "folder" if places.in_folder(copy) else "volume"
+            return (f"a data {kind} for {target} already exists and is not a "
+                    f"leftover of an earlier attempt, so the upgrade would not "
+                    f"have a fresh place to copy to")
+    except ValidationError as e:
+        return str(e)
     return None
 
 
@@ -37878,9 +37949,7 @@ def _reclaimable_upgrade_volume(target: str) -> bool:
     this release, mounted by no container, and named by no record (a committed
     upgrade's copy always has one). Anything else is refused, never removed."""
     name = _GITEA_UPGRADE_VOLUME_PREFIX + target
-    r = run(["docker", "volume", "ls", "-q", "--filter",
-             f"label={GITEA_DATA_LABEL}={target}"], capture_output=True)
-    if r.returncode != 0 or name not in (r.stdout or "").split():
+    if not _made_by_upgrade_to(name, target):
         return False
     try:
         if _read_upgrade_record() is not None:
@@ -37893,8 +37962,10 @@ def _reclaimable_upgrade_volume(target: str) -> bool:
 def _measure_kib(image: str, volume: str, script: str) -> int | None:
     """Run a one-line measurement in a throwaway container with the volume
     mounted read-only at /from; the script prints one integer (KiB)."""
+    with _place_refusals():
+        data = places.mount(volume, "/from", read_only=True)
     r = run(["docker", "run", "--rm", "--entrypoint", "sh",
-             "-v", f"{volume}:/from:ro", image, "-c", script],
+             *data, image, "-c", script],
             capture_output=True)
     out = (r.stdout or "").strip()
     return int(out) if r.returncode == 0 and out.isdigit() else None
@@ -37950,12 +38021,20 @@ def _restore_previous_gitea(rec: dict, host_port: str, progress) -> bool:
     holds everything written since. Caller holds the lock EXCLUSIVE."""
     progress.step("rollback", f"putting Gitea {rec['from_version']} back")
     old_image = "gitea/gitea:" + rec["from_version"]
+    try:
+        old_data_here = _item_exists(rec["from_volume"])
+        _item_exists(rec["to_volume"])
+    except ValidationError as e:
+        # Data that is not where RS can use it: nothing was put back yet, and
+        # the record stays for Recover.
+        print(str(e), file=sys.stderr)
+        return False
     live = _container_data_volume(gitea.GITEA_CONTAINER)
     if not container_exists(GITEA_PREVIOUS_CONTAINER) and (
             not container_exists(gitea.GITEA_CONTAINER) or live == rec["to_volume"]):
         # The kept container is gone and nothing original remains to restart:
         # the old release will be RECREATED below.
-        if not volume_exists(rec["from_volume"]):
+        if not old_data_here:
             # ...unless its untouched data is gone too: nothing to put back,
             # so leave whatever runs alone.
             return False
@@ -38004,10 +38083,11 @@ def _restore_previous_gitea(rec: dict, host_port: str, progress) -> bool:
                     or _running_gitea_version() != rec["from_version"]):
         healthy = False
     if healthy:
-        if (volume_exists(rec["to_volume"]) and not _volume_in_use(rec["to_volume"])
+        if (_item_exists(rec["to_volume"]) and not _volume_in_use(rec["to_volume"])
                 and rec["to_volume"] != rec["from_volume"]):
-            run(["docker", "volume", "rm", rec["to_volume"]], capture_output=True)
-        if volume_exists(rec["to_volume"]):
+            with contextlib.suppress(places.PlaceError):
+                places.remove(rec["to_volume"])
+        if _item_exists(rec["to_volume"]):
             print(f"warning: {rec['to_volume']} could not be removed; the next "
                   f"upgrade to {rec['to_version']} reclaims it", file=sys.stderr)
         # Cleared even when the copy could not be removed: Gitea is back on its
@@ -38074,12 +38154,15 @@ def dev_gitea_upgrade(req: "DevGiteaUpgradeRequest", progress=None) -> DevGiteaU
 
         progress.step("space", "checking there is room for a copy")
         need = _measure_kib(old_image, from_volume, "du -sk /from | cut -f1")
-        docker_free = _measure_kib(old_image, from_volume,
-                                   "df -Pk /from | tail -1 | awk '{print $4}'")
-        if need is None or docker_free is None:
+        with _place_refusals():
+            to_folder = places.folder_for(to_volume)
+        copy_free = (shutil.disk_usage(to_folder).free // 1024 if to_folder else
+                     _measure_kib(old_image, from_volume,
+                                  "df -Pk /from | tail -1 | awk '{print $4}'"))
+        if need is None or copy_free is None:
             raise HarnessError("the size of Gitea's data could not be measured; "
                                "nothing was changed")
-        if docker_free < need:
+        if copy_free < need:
             raise HarnessError("there is not enough free disk space for a copy "
                                "of Gitea's data; nothing was changed")
         backup = _gitea_upgrade_backup_path(to_version)
@@ -38106,12 +38189,13 @@ def dev_gitea_upgrade(req: "DevGiteaUpgradeRequest", progress=None) -> DevGiteaU
             raise HarnessError("the pre-upgrade backup failed; nothing was "
                                "changed — try again")
 
-        if volume_exists(to_volume):
+        if _item_exists(to_volume):
             # gitea_upgrade_refusal (re-run under the lock above) only lets this
             # through for a leftover of a rolled-back attempt.
             progress.step("reclaim", "removing the copy a failed attempt left")
-            r = run(["docker", "volume", "rm", to_volume], capture_output=True)
-            if r.returncode != 0:
+            try:
+                places.remove(to_volume)
+            except places.PlaceError:
                 raise HarnessError("a copy left by an earlier attempt could not "
                                    "be removed; nothing was changed")
         rec = {"from_version": from_version, "to_version": to_version,
@@ -38127,14 +38211,15 @@ def dev_gitea_upgrade(req: "DevGiteaUpgradeRequest", progress=None) -> DevGiteaU
             run_check(["docker", "stop", gitea.GITEA_CONTAINER])
             _set_upgrade_phase(rec, "copying")
             progress.step("copy", "copying Gitea's data")
-            run_check(["docker", "volume", "create", "--label",
-                       f"{GITEA_DATA_LABEL}={to_version}", to_volume])
+            places.make(to_volume, image=old_image, path="/to",
+                        labels=["--label", f"{GITEA_DATA_LABEL}={to_version}"])
             run(["docker", "rm", "-f", GITEA_COPY_CONTAINER], capture_output=True)
             # As root: the volume holds files owned by root (the ssh host keys)
             # and by git, and `cp -a` keeps both only when root copies.
             run_check(["docker", "run", "--rm", "--name", GITEA_COPY_CONTAINER,
                        "--entrypoint", "sh",
-                       "-v", f"{from_volume}:/from:ro", "-v", f"{to_volume}:/to",
+                       *places.mount(from_volume, "/from", read_only=True),
+                       *places.mount(to_volume, "/to"),
                        old_image, "-c", "cp -a /from/. /to/"])
             # The two settings 28.x deprecated stay in the copied app.ini
             # otherwise: the image only adds and updates entries from the
@@ -38143,7 +38228,7 @@ def dev_gitea_upgrade(req: "DevGiteaUpgradeRequest", progress=None) -> DevGiteaU
             # sections. As the file's owner (uid 1000), so the rewritten file
             # stays gitea's.
             run_check(["docker", "run", "--rm", "--entrypoint", "sh",
-                       "--user", "1000:1000", "-v", f"{to_volume}:/to",
+                       "--user", "1000:1000", *places.mount(to_volume, "/to"),
                        old_image, "-c",
                        "sed -i "
                        "-e '/^\\[migrations\\]/,/^\\[/{/^ALLOWED_DOMAINS[[:space:]]*=/d}' "
@@ -38191,8 +38276,12 @@ def _recover_interrupted_upgrade(rec: dict, progress) -> None:
     release back exactly as the upgrade's own rollback would have."""
     host_port = _gitea_host_port()
     going_back = rec["phase"] == "rolling-back"
-    if (not container_exists(GITEA_PREVIOUS_CONTAINER)
-            and not volume_exists(rec["from_volume"])):
+    try:
+        old_data_gone = (not _item_exists(rec["from_volume"])
+                         and not container_exists(GITEA_PREVIOUS_CONTAINER))
+    except ValidationError as e:
+        die(str(e))
+    if old_data_gone:
         what = ("going back cannot be finished" if going_back
                 else "the interrupted upgrade cannot be undone")
         die(f"Gitea {rec['from_version']}'s data is missing, so {what}; "
@@ -38237,6 +38326,7 @@ def dev_gitea_discard_previous(_req: "DevGiteaDiscardPreviousRequest",
                 raise ValidationError("the upgrade record does not name a kept "
                                       "copy that is safe to remove, so nothing "
                                       "was removed")
+            old_data_here = _item_exists(old)       # refuses before anything goes
             if container_exists(GITEA_PREVIOUS_CONTAINER):
                 if _container_data_volume(GITEA_PREVIOUS_CONTAINER) != old:
                     raise ValidationError("the kept previous Gitea does not "
@@ -38244,9 +38334,10 @@ def dev_gitea_discard_previous(_req: "DevGiteaDiscardPreviousRequest",
                                           "was removed")
                 progress.step("container", "removing the previous Gitea container")
                 run_check(["docker", "rm", GITEA_PREVIOUS_CONTAINER])
-            if volume_exists(old):
+            if old_data_here:
                 progress.step("volume", "removing the previous Gitea's data")
-                run_check(["docker", "volume", "rm", old])
+                with _place_refusals():
+                    places.remove(old)
             removed_backup = False
             backup = rec.get("backup") or ""
             try:
@@ -38340,10 +38431,12 @@ def gitea_rollback_refusal() -> str | None:
             or not _GITEA_DATA_VOLUME_RE.fullmatch(new)
             or not _GITEA_DATA_VOLUME_RE.fullmatch(old)):
         return unsafe
-    r = run(["docker", "volume", "ls", "-q", "--filter",
-             f"label={GITEA_DATA_LABEL}={to}"], capture_output=True)
-    if r.returncode != 0 or new not in (r.stdout or "").split():
-        return unsafe
+    try:
+        if not _made_by_upgrade_to(new, to):
+            return unsafe
+        old_data_here = _item_exists(old)
+    except ValidationError as e:
+        return str(e)
     if not container_exists(gitea.GITEA_CONTAINER):
         return "Gitea isn't enabled — enable it in Services → Gitea first"
     if _container_data_volume(gitea.GITEA_CONTAINER) != new:
@@ -38356,7 +38449,7 @@ def gitea_rollback_refusal() -> str | None:
                 or _running_gitea_version(GITEA_PREVIOUS_CONTAINER) != frm):
             return ("the kept previous Gitea does not match the upgrade record, "
                     "so nothing was changed")
-    elif not volume_exists(old):
+    elif not old_data_here:
         return f"Gitea {frm}'s data is gone, so there is nothing to go back to"
     return None
 
@@ -39328,6 +39421,8 @@ def _recreate_gitea_container(host_port: str) -> None:
     volume = _container_data_volume(gitea.GITEA_CONTAINER)
     if not version or not volume:
         raise ValidationError("its release or its data volume cannot be read")
+    with _place_refusals():
+        places.mount(volume, "/data")       # refuses before the container goes
     image = "gitea/gitea:" + version
     # Have the image before the container goes, so an offline host keeps what
     # it has.

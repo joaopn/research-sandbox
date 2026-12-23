@@ -10,6 +10,10 @@ each one's data and the state RS keeps for it on the host. The file is a gpg
   gitea/ aldine-data/ aldine-secrets/ search-conversations/ mcp/<server>/
                         one folder per data volume, named by service
 
+A service's data is in a Docker volume or in a folder of the host (places); a
+backup reads either, and a restore writes where the settings say. "Volume" below
+stands for both, except for the two volumes of the backup itself.
+
 Not inside: Gitea's package store (the built images) and what Gitea rebuilds by
 itself (its search index and queues), the search service's inner Docker store,
 the installed packages of MCP servers (a restore installs them again at their
@@ -29,7 +33,8 @@ replaces what is there.
 It imports rscore, like the broker and research.py do; rscore imports it only
 inside _clear_cut_off_restore, once a restore was cut off.
 Refusals and failures are ValidationError / HarnessError, whose texts can reach
-a browser: no host path, no host command.
+a browser: no host path, no host command (places' refusals name the operator's
+folder: it is what has to be looked at).
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -51,7 +57,7 @@ import tarfile
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 import accounts
 import aldine
@@ -59,6 +65,7 @@ import gitea
 import mcp_run
 import mcp_servers
 import paths
+import places
 import rscore
 import search
 from rscore import HarnessError, ValidationError
@@ -257,7 +264,7 @@ def _check_state(name: str, path: Path, shown: str, check: Callable | None = Non
 
 # What RS's own service routines raise; every text is safe for the browser.
 _REFUSALS = (accounts.AccountError, aldine.AldineError, search.SearchError, mcp_run.RunError,
-             mcp_servers.ServerListError, gitea.GiteaError)
+             mcp_servers.ServerListError, gitea.GiteaError, places.PlaceError)
 
 
 @contextlib.contextmanager
@@ -311,13 +318,14 @@ def _helper(script: str, *, args: tuple = (), mounts: tuple = (), stdin: bytes =
             stdout: Any = subprocess.PIPE) -> subprocess.CompletedProcess:
     """Run a script in the helper container: root (the volumes hold files of
     several owners), no network, only the given mounts, and /x in memory for
-    what must not reach a disk. It can make no device file: a backup holds
+    what must not reach a disk. A mount is the text of one -v, or the arguments
+    places.mount gives. It can make no device file: a backup holds
     none, and one a file brought along would reach the service's container."""
     cmd = ["docker", "run", "--rm", "-i", "--pull", "never", "--name", HELPER_CONTAINER,
            "--label", f"{OWNER_LABEL}=1", "--network", "none", "--user", "0:0",
            "--cap-drop", "MKNOD", "--tmpfs", "/x:mode=0700", "--entrypoint", "bash"]
     for m in mounts:
-        cmd += ["-v", m]
+        cmd += ["-v", m] if isinstance(m, str) else m
     return subprocess.run([*cmd, rscore.MINIMAL_BASE_IMAGE, "-c", script, "bash", *args],
                           input=stdin, stdout=stdout, stderr=subprocess.PIPE)
 
@@ -551,12 +559,26 @@ def _run_servers() -> dict[str, dict]:
             if mcp_servers.is_run(e)}
 
 
-def _volumes(service: str) -> dict[str, str]:
-    """{archive folder: volume} of the data a service has on this host. A
-    volume of one of RS's names that RS did not make is refused."""
+def _left_behind(services: tuple) -> dict[str, Path]:
+    """{volume: its folder} of the services' data that is in a folder its setting
+    does not name any more. A restore makes it anew where the setting says and
+    leaves that folder alone: RS deletes only in a folder a setting names."""
+    names = [rscore._gitea_data_volume()] if "gitea" in services else []
+    if "aldine" in services:
+        names += _FIXED_VOLUMES["aldine"].values()
+    if "search" in services:            # its inner Docker is filled again at its start
+        names += [search.CONVERSATIONS_VOLUME, search.DOCKER_VOLUME]
+    found = {v: places.left_behind(v) for v in names}
+    return {v: p for v, p in found.items() if p}
+
+
+def _volumes(service: str, left: Iterable = ()) -> dict[str, str]:
+    """{archive folder: volume} of the data a service has on this host, without
+    what a restore leaves behind. A volume of one of RS's names that RS did not
+    make is refused."""
     if service == "gitea":
         volume = rscore._gitea_data_volume()
-        return {GITEA_FOLDER: volume} if rscore.volume_exists(volume) else {}
+        return {GITEA_FOLDER: volume} if volume not in left and places.exists(volume) else {}
     if service == "mcp":
         out = {}
         for name in _run_servers():
@@ -566,14 +588,15 @@ def _volumes(service: str) -> dict[str, str]:
             if owner == name:
                 out[MCP_FOLDER_PREFIX + name] = mcp_run.volume_name(name)
         return out
-    out = {f: v for f, v in _FIXED_VOLUMES[service].items() if rscore.volume_exists(v)}
+    out = {f: v for f, v in _FIXED_VOLUMES[service].items()
+           if v not in left and places.exists(v)}
     if service == "search" and out:
         rscore._search_conversations_volume_up()        # it exists: refuses a foreign one
     return out
 
 
 def _data_volume_service(volume: str) -> str | None:
-    """The service a Docker volume holds the data of, by the names RS gives."""
+    """The service a volume or a folder holds the data of, by the names RS gives."""
     if rscore._GITEA_DATA_VOLUME_RE.fullmatch(volume):
         return "gitea"
     if volume.startswith(mcp_run.PREFIX) and volume.endswith(mcp_run.VOLUME_SUFFIX):
@@ -607,8 +630,10 @@ def found_here(deadline: float | None = None) -> list[str]:
             raise ValidationError(rscore._MCP_HOST_DOWN)
         left = _read_record() or {"volumes": [], "state": {}}
         volumes = sorted(set(r.stdout.split()) - set(left["volumes"]))
+        folders = sorted(set(places.folder_items()) - set(left["volumes"]))
         for s in SERVICES:
-            found = [f"the volume {v}" for v in volumes if _data_volume_service(v) == s]
+            found = ([f"the volume {v}" for v in volumes if _data_volume_service(v) == s]
+                     + [f"the folder {v}" for v in folders if _data_volume_service(v) == s])
             records = [n for n in _state_names(s) if not _empty_record(n, _state_path(n))
                        and _digest(_state_path(n)) != left["state"].get(n)]
             if records:
@@ -711,24 +736,25 @@ def _finish_cut_off(progress, deadline: float | None = None) -> None:
     r = rscore._mcp_docker(["docker", "volume", "ls", "--format", "{{.Name}}"], deadline)
     if r.returncode != 0:
         raise ValidationError(rscore._MCP_HOST_DOWN)
-    volumes = [v for v in record["volumes"] if v in r.stdout.split()]
+    folders = places.folder_items()
+    volumes = [v for v in record["volumes"] if v in r.stdout.split() or v in folders]
     for volume in volumes:
-        r = rscore._mcp_docker(["docker", "ps", "-a", "--filter", f"volume={volume}",
+        source = places.in_folder(volume) or volume         # refuses a link too
+        r = rscore._mcp_docker(["docker", "ps", "-a", "--filter", f"volume={source}",
                                 "--format", "{{.Names}}"], deadline)
         if r.returncode != 0:
             raise ValidationError(rscore._MCP_HOST_DOWN)
         users = [c for c in r.stdout.split() if c != HELPER_CONTAINER]
         if users:
             raise ValidationError(
-                f"a restore that was cut off had left the volume {volume}, and the container "
+                f"a restore that was cut off had left the data {source}, and the container "
                 f"{users[0]} uses it, so nothing was removed; that container has to be removed "
                 "on the host first")
     progress.step("leftovers", "removing what a restore that was cut off had left")
     _remove_staged_folders()            # first: it can refuse too
     _drop_leftovers(deadline)
     for volume in volumes:
-        _docker(["volume", "rm", volume], f"the volume {volume}, which a restore that did not "
-                                          "finish had left, could not be removed", deadline)
+        places.remove(volume, lambda cmd: rscore._mcp_docker(cmd, deadline))
     for name, digest in record["state"].items():
         if _digest(_state_path(name)) == digest:
             _state_path(name).unlink()
@@ -840,15 +866,17 @@ def _size_kib(service: str, volume: str) -> int:
                   'du -sk "$@" /from | cut -f1\n'
                   'du -sk --apparent-size "$@" /from | cut -f1\n',
                   args=tuple(f"--exclude=/from/{p}" for p in left_out),
-                  mounts=(f"{volume}:/from:ro",))
+                  mounts=(places.mount(volume, "/from", read_only=True),))
     return max(int(n) for n in out.split())
 
 
-def _require_room(volumes_kib: int, file_kib: int) -> None:
+def _require_room(volumes_kib: int, file_kib: int,
+                  in_folders: "dict[Path, int] | None" = None) -> None:
     """Refuse when Docker's storage has no room for `volumes_kib` of new volume
     data, or the backups folder none for a file of `file_kib`. On one filesystem
     the two add up. Measured through an unnamed volume, which goes with the
-    helper."""
+    helper. `in_folders`: what goes into folders the settings name, each counted
+    on its own filesystem."""
     out = _helped("the free disk space could not be measured; nothing was changed",
                   'set -euo pipefail\n'
                   "df -Pk /probe | awk 'END {print $4}'\n"
@@ -856,13 +884,18 @@ def _require_room(volumes_kib: int, file_kib: int) -> None:
                   "stat -c %d /probe /backups\n",
                   mounts=("/probe", f"{paths.backups_dir()}:/backups:ro"))
     docker_free, backups_free, docker_fs, backups_fs = (int(n) for n in out.split())
-    if docker_fs == backups_fs:
-        short = docker_free < volumes_kib + file_kib
-    else:
-        short = docker_free < volumes_kib or backups_free < file_kib
-    if short:
+    free = {docker_fs: docker_free, backups_fs: backups_free}
+    need = dict.fromkeys(free, 0)
+    need[docker_fs] += volumes_kib
+    need[backups_fs] += file_kib
+    for folder, kib in (in_folders or {}).items():
+        fs = folder.stat().st_dev
+        free.setdefault(fs, shutil.disk_usage(folder).free // 1024)
+        need[fs] = need.get(fs, 0) + kib
+    if any(free[fs] < need[fs] for fs in need):
+        copies_kib = volumes_kib + sum((in_folders or {}).values())
         raise ValidationError("there is not enough free disk space: the copies need "
-                              f"{volumes_kib // 1024} MiB" + (
+                              f"{copies_kib // 1024} MiB" + (
                                   f" and the backup file {file_kib // 1024} MiB"
                                   if file_kib else "") + "; nothing was changed")
 
@@ -925,7 +958,7 @@ def _copy_volume_in(service: str, folder: str, volume: str) -> None:
             'tar -C /from -c --numeric-owner --anchored "$@" . '
             '| tar -C "$into" -x -p --numeric-owner\n',
             args=(folder, *(f"--exclude=./{p}" for p in left_out)),
-            mounts=(f"{volume}:/from:ro", f"{COPY_VOLUME}:/copy"))
+            mounts=(places.mount(volume, "/from", read_only=True), f"{COPY_VOLUME}:/copy"))
 
 
 def _put_in_copy(files: list[tuple[str, bytes, int]]) -> None:
@@ -1014,12 +1047,13 @@ def _copy_others(service: str, volumes: dict[str, str], progress) -> None:
 
 def _take_backup(services: tuple, passphrase: str, dest: Path, progress, *,
                  gitea_lock: Any, gitea_done: Callable[[], Any] = lambda: None,
-                 safety: bool = False) -> ServiceBackupResult:
+                 safety: bool = False, left: Iterable = ()) -> ServiceBackupResult:
     """Copy the services and write the one encrypted file to `dest`, which gets
     its name only after it was decrypted to the end. Everything that can refuse
     runs before the first service is stopped. `safety`: the copy a restore takes
     of what it replaces, which must not refuse a damaged state file (that can be
-    what is being restored over)."""
+    what is being restored over); it is without `left`, the data the restore
+    does not remove."""
     part = dest.with_name(dest.name + ".part")
     restarted = False
     try:
@@ -1027,7 +1061,7 @@ def _take_backup(services: tuple, passphrase: str, dest: Path, progress, *,
             _refuse_gitea_state(replacing=False)
             _require_image()
             progress.step("space", "checking there is room for the backup")
-            volumes = {s: _volumes(s) for s in services}
+            volumes = {s: _volumes(s, left) for s in services}
             names = {s: _state_names(s, warn=True) for s in services}
             services = tuple(s for s in services if volumes[s] or names[s])
             if not services:
@@ -1567,7 +1601,8 @@ def _upload_check(name: str) -> Callable[[Path], "str | None"]:
                           "browser; nothing was changed")
 
 
-def _refuse_contents(staged: _Staged, services: tuple, here: dict, *, uploaded: bool) -> None:
+def _refuse_contents(staged: _Staged, services: tuple, here: dict, left: Iterable, *,
+                     uploaded: bool) -> None:
     """Every state file through its reader's check (an uploaded one's through
     the strict one too), every data folder of a server on the backup's list,
     and nothing replaced by nothing."""
@@ -1598,7 +1633,8 @@ def _refuse_contents(staged: _Staged, services: tuple, here: dict, *, uploaded: 
         if live and not rscore._GITEA_DATA_VOLUME_RE.fullmatch(live):
             raise ValidationError("Gitea's data is on a volume RS did not name, so it is not "
                                   "replaced; nothing was changed")
-        if live != gitea.GITEA_DATA_VOLUME and rscore.volume_exists(gitea.GITEA_DATA_VOLUME):
+        if live != gitea.GITEA_DATA_VOLUME and gitea.GITEA_DATA_VOLUME not in left \
+                and places.exists(gitea.GITEA_DATA_VOLUME):
             raise ValidationError(f"another copy of Gitea's data ({gitea.GITEA_DATA_VOLUME}) "
                                   "exists beside the one in use, so the restore has no fresh "
                                   "place to write to; nothing was changed")
@@ -1623,32 +1659,25 @@ def _remove_old(service: str, volumes: dict[str, str], staged: _Staged) -> None:
             _docker(["stop", c], f"{TITLES[service]} could not be stopped")
             _docker(["rm", c], f"the container of {TITLES[service]} could not be removed")
     for volume in volumes.values():
-        _docker(["volume", "rm", volume], f"the old data of {TITLES[service]} could not be "
-                                          "removed")
+        places.remove(volume)
 
 
 def _new_volume(folder: str) -> tuple[str, list[str]]:
-    """The volume a data folder is unpacked into, and the docker command that
-    makes it as RS makes it."""
+    """The volume a data folder is unpacked into, and the labels RS gives it."""
     service = _folder_service(folder)
     if service == "mcp":
         name = folder[len(MCP_FOLDER_PREFIX):]
-        volume, argv = mcp_run.volume_name(name), mcp_run.volume_create_argv(name)[1:]
-    elif service == "search":
-        volume = search.CONVERSATIONS_VOLUME
-        argv = search.conversations_volume_create_argv()[1:]
-    else:
-        volume = (gitea.GITEA_DATA_VOLUME if service == "gitea"
-                  else _FIXED_VOLUMES[service][folder])
-        argv = ["volume", "create", volume]
-    return volume, argv
+        return mcp_run.volume_name(name), mcp_run.labels(name)
+    if service == "search":
+        return search.CONVERSATIONS_VOLUME, search.owner_labels()
+    return (gitea.GITEA_DATA_VOLUME if service == "gitea"
+            else _FIXED_VOLUMES[service][folder]), []
 
 
 def _fresh_volume(folder: str) -> str:
     """Make the empty volume a data folder is unpacked into."""
-    volume, argv = _new_volume(folder)
-    _docker(argv, f"a volume for the data of {TITLES[_folder_service(folder)]} could not be "
-                  "created")
+    volume, labels = _new_volume(folder)
+    places.make(volume, image=rscore.MINIMAL_BASE_IMAGE, path=f"/to/{folder}", labels=labels)
     return volume
 
 
@@ -1791,8 +1820,9 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
         raise ValidationError("the backup holds no Gitea; nothing was changed" if req.only
                               else "the backup holds no service; nothing was changed")
     _refuse_versions(staged, services)
-    here = {s: {} if uploaded else _volumes(s) for s in services}
-    _refuse_contents(staged, services, here, uploaded=uploaded)
+    left = {} if uploaded else _left_behind(services)
+    here = {s: {} if uploaded else _volumes(s, left) for s in services}
+    _refuse_contents(staged, services, here, left, uploaded=uploaded)
     folders = [f for f in staged.manifest["contents"] if _folder_service(f) in services]
     if GITEA_FOLDER in folders:
         image = "gitea/gitea:" + _installed_version("gitea")
@@ -1803,10 +1833,18 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
     progress.step("space", "checking there is room for the restore")
     paths.backups_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     old = sum(_size_kib(s, v) for s in services for v in here[s].values())
-    new = sum(staged.manifest["contents"][f] for f in folders)
+    new, in_folders = 0, {}
+    for f in folders:
+        place, kib = places.folder_for(_new_volume(f)[0]), staged.manifest["contents"][f]
+        if place:
+            in_folders[place] = in_folders.get(place, 0) + kib
+        else:
+            new += kib
     # The safety backup's copies are gone before the new data is written; its
     # file stays.
     _require_room(max(old, new), old)
+    if in_folders:
+        _require_room(new, old, in_folders)
 
     safety = ""
     if uploaded:
@@ -1816,7 +1854,7 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
         progress.step("safety", "backing up what is here now")
         safety = _take_backup(services, req.passphrase, _safety_dir() / f"services-{stamp}.gpg",
                               progress, gitea_lock=contextlib.nullcontext(),
-                              safety=True).path
+                              safety=True, left=left).path
         progress.step("safety", "what is here now is kept in pre-restore, beside the backup, "
                                 f"as services-{stamp}.gpg")
 
@@ -1829,12 +1867,16 @@ def _restore_checked(req: ServiceRestoreRequest, archive: _Archive, staged: _Sta
             progress.step("replace", "removing the services' old data")
             for s in services:
                 _remove_old(s, here[s], staged)
+            for volume, folder in left.items():
+                places.forget(volume)
+                progress.step("replace", f"the old {volume} stays as it is in {folder.parent}, "
+                                         "which its setting does not name any more")
         progress.step("unpack", "unpacking the backup")
         for f in folders:
             made.append(_fresh_volume(f))
         if folders:
             _decrypt(_DECRYPT, archive, req.passphrase, args=("/to", *folders),
-                     mounts=tuple(f"{v}:/to/{f}" for v, f in zip(made, folders)),
+                     mounts=tuple(places.mount(v, f"/to/{f}") for v, f in zip(made, folders)),
                      stdout=subprocess.DEVNULL)
         for s in services:
             with (mcp_servers.lock() if s == "mcp" else contextlib.nullcontext()):

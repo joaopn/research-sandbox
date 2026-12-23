@@ -53,3 +53,29 @@ The cache folder holds `downloads/` (the agents, the editor, the reader, Node.js
 What the containers themselves write is not here but in Docker volumes: Gitea's repositories, Aldine's papers, the runner's conversations, the MCP servers' data and each project's inner Docker. The [backup of the services](browser-ui.md#backup) covers the services' part; the projects and `project-keys/` are not in it.
 
 **Choose the places before you create the first project.** Changing a setting later moves nothing: RS then looks in the new place, while the services made before keep using the old one. A project made before is not started from the old place: once you have moved its two folders, `projects/<proj>/` and `project-keys/<proj>/`, it needs an **Update**, and until then its Start says so. That Update leaves empty folders at the old place, owned by root, which Docker makes while RS copies the sign-ins out of the old container; remove them by hand.
+
+## The services' data in a folder
+
+For Gitea, Aldine and the runner you can have the data in a folder of your choice instead of a Docker volume, for example on a larger disk. Each has a setting in `.env`; a service without one uses Docker volumes.
+
+| Setting | What RS makes in the folder it names |
+|---|---|
+| `RS_GITEA_DATA` | `rs-gitea-data/`; after an upgrade also `rs-gitea-data-<version>/`, while the previous version's data is kept beside it |
+| `RS_ALDINE_DATA` | `rs-aldine-data/` (the papers) and `rs-aldine-secrets/` |
+| `RS_SEARCH_DATA` | `rs-search-conversations/` and `rs-search-docker/` (the runner's own Docker, with its images) |
+
+**Choose before you first turn the service on.** Make the folder yourself and put its absolute path in `.env` (`${HOME}` may be used). RS makes the folders inside it; a folder that is not there is an error, so a disk that is not connected is noticed. The files belong to the users the services run as, so reading them on the host can need root. The runner's own Docker does not work on an overlay filesystem, which matters only when RS itself runs in a container.
+
+**Changing the setting later moves nothing.** It decides where new data is made. Data still in a Docker volume goes on being used from there. Data in a folder the setting no longer names is not used: RS stops with an error that says where it is. Data found both in a volume and in the folder is an error too.
+
+**To move a service, back it up and restore it**, with the [host commands](cli-reference.md#backup-of-the-services):
+
+1. Take a backup.
+2. Change the setting.
+3. Restore the backup. The data is made anew where the setting says.
+
+Data that was in a Docker volume is removed by the restore, like all data a restore replaces. Data that was in a folder stays there, because RS deletes nothing in a folder the setting does not name; remove it yourself when you no longer need it.
+
+A backup does not hold the runner's own Docker. A runner that has it in a volume keeps using that volume after a restore.
+
+**What RS deletes there.** Only the folder of data you remove: the previous Gitea's data at **Discard**, the newer release's when you go back to the previous one, and a service's old data when a restore replaces it. RS never deletes the folder you named or anything else in it, and refuses when a link stands in the place of one of its folders.

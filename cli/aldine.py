@@ -15,9 +15,9 @@ ONE Aldine for the whole installation, beside the shared Gitea:
   - ``rs-aldine-compiler`` ONLY on ``rs-aldine-internal``, an ``--internal``
     docker network (no route out), with upstream's hardening (memory and
     process caps, every capability dropped, no privilege escalation);
-  - the papers in the named volumes ``rs-aldine-data`` (both containers) and
-    ``rs-aldine-secrets`` (the app only). Turning Aldine off removes the
-    containers and the network and keeps both volumes.
+  - the papers in ``rs-aldine-data`` (both containers) and ``rs-aldine-secrets``
+    (the app only), each a named volume or a folder (places). Turning Aldine
+    off removes the containers and the network and keeps both.
 
 Host state lives in ``services/aldine/`` of the data folder (never mounted into a
 container): the "on" record, and the app's environment file holding the MCP
@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 import paths
+import places
 
 # --- names -------------------------------------------------------------------
 
@@ -47,6 +48,8 @@ APP_CONTAINER = "rs-aldine"
 COMPILER_CONTAINER = "rs-aldine-compiler"
 DATA_VOLUME = "rs-aldine-data"
 SECRETS_VOLUME = "rs-aldine-secrets"
+DATA_MOUNT = "/data"
+SECRETS_MOUNT = "/secrets"
 # The app<->compiler network. Created with `--internal` and deliberately NOT
 # through rscore.network_create_args: that builder names the bridge `rsn…`,
 # which the operator's documented host-hardening rule keys on for PROJECT
@@ -183,7 +186,7 @@ def is_current(labels: Any, pins: dict[str, str], role: str) -> bool:
     return all(labels.get(k) == v for k, v in wanted_labels(pins, role).items())
 
 
-# --- docker argv (pure) ----------------------------------------------------------
+# --- docker argv ----------------------------------------------------------
 
 def network_create_argv() -> list[str]:
     return ["docker", "network", "create", "--internal", INTERNAL_NETWORK]
@@ -207,7 +210,7 @@ def compiler_run_argv(pins: dict[str, str]) -> list[str]:
             "--security-opt", "no-new-privileges"]
     for k, v in wanted_labels(pins, "compiler").items():
         argv += ["--label", f"{k}={v}"]
-    argv += ["-v", f"{DATA_VOLUME}:/data", compiler_image(pins)]
+    argv += [*places.mount(DATA_VOLUME, DATA_MOUNT), compiler_image(pins)]
     return argv
 
 
@@ -225,8 +228,8 @@ def app_run_argv(pins: dict[str, str], env_file: Path) -> list[str]:
             "--init"]
     for k, v in wanted_labels(pins, "app").items():
         argv += ["--label", f"{k}={v}"]
-    argv += ["-v", f"{DATA_VOLUME}:/data",
-             "-v", f"{SECRETS_VOLUME}:/secrets",
+    argv += [*places.mount(DATA_VOLUME, DATA_MOUNT),
+             *places.mount(SECRETS_VOLUME, SECRETS_MOUNT),
              "-e", "ALDINE_MCP=1",
              "-e", f"COMPILER_URL={COMPILER_URL}",
              "--env-file", str(env_file),

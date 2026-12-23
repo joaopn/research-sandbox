@@ -111,12 +111,14 @@ On the page, Turn off asks first, because it disconnects projects. To stop and s
 | `research stop` | Stops it with the rest of the shared services |
 | An RS update that pins a newer Aldine | The row offers Update; the next Update, Restart or `research start` replaces the containers, keeping the papers |
 
+The papers are in Docker volumes, or in a folder that `RS_ALDINE_DATA` in `.env` names; choose it before the first Turn on. Changing it later moves nothing: a backup and a restore move the papers. See [The services' data in a folder](../user-guide/on-disk.md#the-services-data-in-a-folder).
+
 ## Design decisions
 
 - **One shared service, not one per project.** Papers are written across projects and by several agents at once, and the images are large. The cost is that every wired agent sees every paper.
 - **Its own networks, with only the webui and the gateway.** The app sits on a network of its own with a route out (for references and templates), shared only with the web interface and the MCP gateway; the compiler, which runs untrusted LaTeX, sits on an internal network with no route out and upstream's resource limits. Aldine is not on the shared network that holds Gitea and the registry.
 - **Aldine's own login is off, behind the webui.** Whoever reaches Aldine edits every paper, so only the web interface (behind its Management sign-in, on a shared origin of its own like Gitea's) and the gateway (behind its per-consumer tokens) can reach it.
-- **Pinned by version and image digest.** The installation pins one Aldine version; the containers follow it at the next Turn on, Restart or start, and the papers stay in named volumes across the change.
+- **Pinned by version and image digest.** The installation pins one Aldine version; the containers follow it at the next Turn on, Restart or start, and the papers stay in their volumes or folders across the change.
 - **A restart never disconnects a project.** The maintainer's rule: "A stop-start should never unwire MCPs, they should fail instead." So Restart leaves the server list and every connection alone, and calls fail while Aldine is down. Only Turn off disconnects, and it says so first.
 - **No Git integration yet.** Papers live in Aldine's own store; they are not mirrored to the shared Gitea or GitHub.
 - **The paper check is one skill and one helper role, with no project type or box type of its own.** The task needs only an agent wired to Aldine, so it goes to the agents that already do research work: the researcher, companion and lab projects' agent, and the zotero box's agent, which holds the user's library. The cost is that other agents wired to Aldine cannot run it.

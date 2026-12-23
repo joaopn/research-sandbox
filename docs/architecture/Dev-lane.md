@@ -13,6 +13,8 @@ The dev lane lets an agent work on a GitHub repository without holding any GitHu
 
 The **shared Gitea** is one Gitea server for the whole machine. It is switched on once, from the bar at the top of the Gitea tab on the Services page, and the maintainer reads it in that same tab; the bar also upgrades it and sets its admin password. The [backup of the services](Browser-and-broker.md#backup-of-the-services) covers it. When its container and data were deleted, the bar offers to [remove the keys that are left](../user-guide/browser-ui.md#when-giteas-data-is-gone) before a new one can be enabled.
 
+Its data is in a Docker volume, or in a folder that `RS_GITEA_DATA` in `.env` names; choose it before you switch Gitea on. An upgrade runs the new version on a copy and keeps the previous data beside it: Discard deletes the previous data, going back deletes the copy. Changing the setting later moves nothing: a backup and a restore move the data ([The services' data in a folder](../user-guide/on-disk.md#the-services-data-in-a-folder)).
+
 The **mirror** is a private, read-only copy of the GitHub repository, refreshed every 10 minutes and on demand. It carries code only: no issues, no pull requests, no wiki. A private GitHub repository needs a GitHub token when it is added; Gitea keeps that token with the mirror, and RS stores none.
 
 A mirror is named after the repository alone, without its GitHub owner. Adding a repository whose name another owner's mirror already holds is refused with an error naming both; the existing mirror has to be removed on the Services page first.

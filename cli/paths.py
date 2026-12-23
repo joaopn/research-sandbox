@@ -282,6 +282,17 @@ def mcp_run_env_dir() -> Path:
     return mcp_dir() / "run"
 
 
+# Where RS made what a service's container writes, when that is a folder
+# (places.py): one small file per item.
+
+def item_records_dir() -> Path:
+    return services_dir() / "places"
+
+
+def item_record_file(item: str) -> Path:
+    return item_records_dir() / f"{item}.json"
+
+
 # --- backups/ and a restore's own files ---------------------------------------
 # A restore renames its staged files into the services' folders, so they are
 # staged directly in the data folder: one file system.
