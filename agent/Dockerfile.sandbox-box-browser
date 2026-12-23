@@ -5,10 +5,10 @@ FROM rs-sandbox-box:latest
 # stdio MCP. Selected by the websearcher box preset (image="browser"); Chromium
 # is heavy, so base-image presets stay lean.
 #
-# This lifts ONLY the playwright tool bundle from the websearcher image (same
-# version pins, same render-extra-mcps.py source-of-truth and deny list) — NOT
-# its role.md / harness. Two modes, chosen per box at create:
-#   restricted (the IMAGE DEFAULT) — the role's reviewed deny list for EVERY
+# The server's launch line and its reviewed tool lists are in
+# container/browser-box/extra-mcps.yaml, rendered below by render-extra-mcps.py
+# beside it. Two modes, chosen per box at create:
+#   restricted (the IMAGE DEFAULT) — the YAML's reviewed deny list for EVERY
 #     agent in the box (claude through the managed settings below, pi through
 #     the box render reading denied-tools.json), and the server starts through
 #     playwright-env-clear, so no runtime PLAYWRIGHT_MCP_* variable widens its
@@ -20,8 +20,7 @@ FROM rs-sandbox-box:latest
 #     nothing from pi. rs-sandbox does that only on an image carrying the
 #     research.box.browser-trust label below; anything else runs restricted.
 #
-# Version pins are deliberate (rebuild + project recreate to bump), same
-# discipline as the websearcher image they mirror.
+# Version pins are deliberate (rebuild + project recreate to bump).
 
 USER root
 ARG NODE_MAJOR=22
@@ -29,7 +28,7 @@ ARG PLAYWRIGHT_MCP_VERSION=0.0.76
 ARG PYYAML_VERSION=6.0.3
 
 # Node.js (NodeSource pin) + dumb-init (subreaper for the Playwright ->
-# Chromium subprocess tree, per the websearcher image's reasoning).
+# Chromium subprocess tree).
 RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_MAJOR}.x | bash - && \
     apt-get update && \
     apt-get install -y --no-install-recommends nodejs dumb-init && \
@@ -61,8 +60,7 @@ LABEL research.box.browser-trust=1
 COPY agent/playwright-env-clear.sh /usr/local/lib/rs-box/playwright-env-clear
 RUN chmod 755 /usr/local/lib/rs-box/playwright-env-clear
 
-# Render the image-baked artifacts from the SAME source-of-truth the
-# websearcher role uses (restricted = the role's deny list):
+# Render the image-baked artifacts from container/browser-box/extra-mcps.yaml:
 #   /opt/sandbox-box/extra-mcps.json          — the playwright MCP server decl,
 #                                               started through the wrapper (the
 #                                               restricted default); the box
@@ -80,8 +78,8 @@ RUN chmod 755 /usr/local/lib/rs-box/playwright-env-clear
 #                                               MCP render marks those tools
 #                                               `hidden` on the server's entry
 #                                               (restricted only).
-COPY container/role-mcp/websearcher/extra-mcps.yaml      /tmp/extra-mcps.yaml
-COPY container/role-mcp/websearcher/render-extra-mcps.py /tmp/render-extra-mcps.py
+COPY container/browser-box/extra-mcps.yaml      /tmp/extra-mcps.yaml
+COPY container/browser-box/render-extra-mcps.py /tmp/render-extra-mcps.py
 RUN /opt/conda/bin/python3 /tmp/render-extra-mcps.py \
         --yaml                 /tmp/extra-mcps.yaml \
         --bin                  "$(command -v playwright-mcp)" \

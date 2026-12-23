@@ -9,9 +9,9 @@
 # the project has agents, deploys the ones it runs into ~/.local (exactly the
 # ticked ones); _stage_rs_sandbox installs /usr/local/bin/rs-sandbox (the box harness is
 # a standing dind utility now — STAGE_DIND_UNIFY). So this entrypoint has NO agent-cp
-# block — it mirrors the research supervisor, which also relies on the post-start
-# staging. There is no MCP proxy in these projects: boxes reach the MCP servers
-# ticked for them under Services → MCP through the shared gateway.
+# block: it relies on the post-start staging. There is no MCP proxy in these
+# projects: boxes reach the MCP servers ticked for them under Services → MCP
+# through the shared gateway.
 #
 # Expected env: PROJECT, SSH_PASSWORD, HOST_GID, DOCKER_DIND, RS_SERVICE_CODE_SERVER.
 
@@ -37,10 +37,10 @@ echo sandbox-dind > ~/.rs-role
 
 # --- Restore Claude creds stashed by a recreate (project update) ---
 # The sandbox-dind supervisor now RUNS an agent (STAGE_SANDBOX_DIND_AGENT), so its
-# creds must survive an Update's new container the same way the research
-# supervisor's do: _recreate_supervisor copies ~/.claude into the workspace before
-# it makes the new container; restore it here (before dockerd / the host's post-start
-# _stage_agent_dist, so a restored settings.json wins the dist's no-clobber install).
+# creds must survive an Update's new container: _recreate_supervisor copies
+# ~/.claude into the workspace before it makes the new container; restore it
+# here (before dockerd / the host's post-start _stage_agent_dist, so a restored
+# settings.json wins the dist's no-clobber install).
 # First create boots un-authed (the PI runs `claude` + /login in the tab); this only
 # fires on a recreate that had creds.
 if [[ -d /workspace/.creds-stash ]]; then
@@ -106,8 +106,7 @@ fi
 #     own shared/.boxes/<box>/ read-write; a box that does not share sees
 #     none of it; the project agent's mailbox is shared/agent/). Nothing in
 #     /workspace/.claude/ or /workspace/.pi/: they are the user's (RS's skills
-#     go into the agent's home). No plan/logbook/workers tree — there are no
-#     workers; the agent, when one is selected, keeps its templates elsewhere.
+#     go into the agent's home).
 if [[ "$(stat -c %U /workspace)" != "research" ]]; then
     sudo chown research:research /workspace 2>/dev/null || true
 fi
@@ -130,8 +129,7 @@ mkdir -p /workspace/shared/agent
 #     as RS_SANDBOX_DNS (comma-separated, validated public IPv4 literals). Every
 #     inner container — the default bridge included, which would otherwise fall
 #     back to Google's resolvers — then resolves through the resolvers the
-#     locked router rules admit. Rendered here, outside the mirrored cgroup
-#     block below. ---
+#     locked router rules admit. ---
 DNS_FLAGS=""
 for _dns in $(echo "${RS_SANDBOX_DNS:-}" | tr ',' ' '); do
     DNS_FLAGS="$DNS_FLAGS --dns $_dns"
@@ -142,8 +140,8 @@ done
 #     lifts the fence then. Up before dockerd, which restarts kept containers
 #     as it starts. Only in a container made with RS_INNER_FENCE=1 (a project).
 #     A fence that cannot go up leaves dockerd off and a marker for the host
-#     (LOCKSTEP: rscore.INNER_FENCE_FAILED_MARKER). MIRROR block: the same text
-#     in entrypoint.sandbox-dind.sh and entrypoint.supervisor.sh. ---
+#     (LOCKSTEP: rscore.INNER_FENCE_FAILED_MARKER). This block is the only
+#     copy. ---
 if [[ "${RS_INNER_FENCE:-}" == "1" ]] && ! /usr/local/lib/rs/rs-inner-fence up; then
     echo "ERROR: the inner fence could not be put up; dockerd is not started" >&2
     touch /dev/shm/rs-inner-fence-failed
@@ -161,8 +159,7 @@ if [[ "${DOCKER_DIND:-}" == "true" ]] && command -v dockerd >/dev/null 2>&1; the
     # after the move (a host `docker exec`) fails the write busy, so the pass
     # repeats while the root's process list changes (read with a builtin: a
     # forked reader would sit in the root). Never fatal (`|| :`); redundant
-    # under sysbox; the host checks the outcome. MIRROR block — byte-identical
-    # in entrypoint.supervisor.sh; pytest-pinned.
+    # under sysbox; the host checks the outcome. This block is the only copy.
     if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
         sudo sh -c 'mkdir -p /sys/fs/cgroup/init || :; p=-; while :; do xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs || :; sed -e "s/ / +/g" -e "s/^/+/" < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control && break; q=; while read -r x; do q="$q $x"; done < /sys/fs/cgroup/cgroup.procs || break; [ "$q" != "$p" ] || break; p=$q; done' || :
     fi
@@ -182,8 +179,7 @@ if [[ "${DOCKER_DIND:-}" == "true" ]] && command -v dockerd >/dev/null 2>&1; the
     # 192.168.99.14-25). Docker's own allocation is confined to
     # 192.168.99.128/25 so a container joined without --ip never takes a pinned
     # address; the gateway is named because docker otherwise takes the first
-    # address of the ip-range for it. LOCKSTEP: container/supervisor/mcp-reload.sh
-    # creates the same network in a research (legacy) project.
+    # address of the ip-range for it. This is the only place that creates it.
     if docker info >/dev/null 2>&1; then
         docker network inspect rs-inner >/dev/null 2>&1 \
             || docker network create --subnet 192.168.99.0/24 --gateway 192.168.99.1 \
@@ -193,7 +189,7 @@ if [[ "${DOCKER_DIND:-}" == "true" ]] && command -v dockerd >/dev/null 2>&1; the
 
     # Inner-bridge guard (always on): boxes must not reach the project
     # container, the registry or any other neighbour on the project's network;
-    # they keep the internet, gitea's HTTP port and the shared MCP gateway. Mirrors entrypoint.supervisor.sh.
+    # they keep the internet, gitea's HTTP port and the shared MCP gateway.
     /usr/local/lib/rs/rs-inner-guard || \
         echo "WARNING: inner guard failed to apply" >&2
 fi
@@ -208,8 +204,8 @@ sudo mkdir -p /run/sshd
 sudo /usr/sbin/sshd
 
 # --- code-server editor (dist) — STAGE_EDITOR_DIST. The bake is gone (slice 2);
-#     the editor (artifact-management surface) is a host-cached dist. Like the
-#     research supervisor, this block is effectively a no-op at first boot (the
+#     the editor (artifact-management surface) is a host-cached dist.
+#     This block is effectively a no-op at first boot (the
 #     entrypoint runs BEFORE the post-start `_stage_editor_dist`, so
 #     /opt/editor-dist is empty here) — the management box's OWN editor is brought
 #     up by that staging's deploy_local. Kept for parity + a populated-mount boot;

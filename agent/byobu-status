@@ -5,7 +5,7 @@
 # full key list so a byobu version bump that adds new widgets doesn't
 # silently re-enable them — every name is explicitly opted in or out.
 #
-# Baked into the supervisor, ext-base, and analysis-base images at build
+# Baked into the minimal-base and ext-base images at build
 # time via COPY into ~/.byobu/status. Image-level change — picking it up
 # requires `python research.py start --rebuild` plus destroy/recreate of
 # affected projects.
@@ -19,7 +19,7 @@ screen_lower_right="color #network #disk_io #custom #entropy #raid #reboot_requi
 
 # `custom` here renders the output of every executable under
 # ~/.byobu/bin/<NN>_<name>; the rs-role plugin writes the container's
-# role label (supervisor, wrangler, …) into this slot before tmux's
+# role label (sandbox-dind, minimal, a box's name) into this slot before tmux's
 # built-in window list.
 tmux_left="custom #logo #distro #release #arch #session"
 tmux_right="#network #disk_io #custom #entropy #raid #reboot_required #updates_available #apport #services #mail #users #uptime #ec2_cost #rcs_cost #fan_speed #cpu_temp #battery #wifi_quality #processes #load_average #cpu_count #cpu_freq #memory #swap #disk #whoami #hostname #ip_address #time_utc #date time"

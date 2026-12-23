@@ -1,30 +1,27 @@
 FROM continuumio/miniconda3:latest
 
-# rs-ext-base — the clean, research-DECOUPLED base for EXTENSION node images
-# (STAGE_FEATURE_STAGING C1). Deliberately NOT FROM rs-analysis-base: that lineage
-# drags in the conda data-science stack + worker tooling that couples today's PI
-# images to the research workflow. An extension carries only what it needs — this
-# base is the generic interactive-container substrate (worker user, conda, byobu,
-# the shared PI entrypoint), and each ext leaf (Dockerfile.ext-<name>) bakes its
+# rs-ext-base — the clean base for EXTENSION node images (STAGE_FEATURE_STAGING
+# C1). An extension carries only what it needs — this base is the generic
+# interactive-container substrate (worker user, conda, byobu, the shared PI
+# entrypoint), and each ext leaf (Dockerfile.ext-<name>) bakes its
 # own deps + its OPT-IN overlay (the artifact-contract verb/gate/config) on top.
 #
 # Forked from rs-minimal-base on the REBUILD-BLAST-RADIUS rationale (not "it bakes
 # code-server" — code-server is a cp-delivery now): rs-minimal-base roots the whole
-# substrate tree (supervisor/management/minimal), so editing it cascade-rebuilds
+# substrate tree (sandbox-dind and minimal), so editing it cascade-rebuilds
 # the fleet; this sibling isolates extension-base changes to extension images.
 #
 # Access model: box containers are reached via the webui kind=ssh dispatcher
-# CHAINING `docker exec` from the supervisor — they run no sshd of their own
-# (same as rs-analysis-base); byobu provides the persistent tab session. runc
+# CHAINING `docker exec` from the supervisor — they run no sshd of their own;
+# byobu provides the persistent tab session. runc
 # (no DIND). The agent (claude) and editor (code-server) are NOT baked — the box
 # entrypoint cp's them from the RO-mounted host dists at boot, so this base stays
 # agent-agnostic and small.
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Generic interactive-container tools. NO data-science conda stack (the dropped
-# rs-analysis-base baggage), NO DIND deps. byobu for the persistent tab session;
-# tini as PID 1; small utilities.
+# Generic interactive-container tools. NO data-science conda stack, NO DIND deps.
+# byobu for the persistent tab session; tini as PID 1; small utilities.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl jq nano ca-certificates \
     byobu \
@@ -52,7 +49,7 @@ COPY --chown=worker:worker agent/user.condarc /home/worker/.condarc
 RUN if [ -f /opt/conda/.condarc ]; then mv /opt/conda/.condarc /root/.condarc; fi
 
 # Keep ~/.local/bin on PATH so the boot-deployed agent launcher (cp'd from the
-# agent dist by the box entrypoint) is found. Same posture as rs-analysis-base.
+# agent dist by the box entrypoint) is found.
 RUN su - worker -c 'echo "export PATH=\"\$HOME/.local/bin:\$PATH\"" >> ~/.bashrc'
 
 # Default box entrypoint (agent/editor dist cp, bypassPermissions settings,

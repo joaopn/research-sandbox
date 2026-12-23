@@ -5,16 +5,9 @@ FROM rs-minimal-base:latest
 # container (sshd, byobu, the `research` user, conda, code-server, byobu status)
 # lives in rs-minimal-base; this image adds ONLY what DIND needs: the DIND apt
 # deps + crun, docker-ce, the crun daemon.json, and the research user's `docker`
-# group membership. The two per-flavor leaves FROM this are unchanged:
-#
-#   rs-supervisor  (research projects) = base + claude + rs-worker/
-#                  rs-role-mcp + mcp-proxy tooling + the
-#                  CLAUDE.md/setup.sh templates + entrypoint.supervisor.sh
-#   rs-sandbox-dind  (--workflow sandbox-dind)    = base + rs-sandbox + entrypoint.sandbox-dind.sh
-#
-# The split is the point: editing the supervisor's AGENT layer can never touch
-# Management, and editing the DIND delta here cascades to both leaves but NOT to
-# the dind-less rs-minimal substrate.
+# group membership. One leaf is built FROM this: rs-sandbox-dind, the image of
+# every project with an inner Docker. Editing the DIND delta here rebuilds that
+# leaf but NOT the dind-less rs-minimal substrate.
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -46,7 +39,7 @@ RUN curl -fsSL https://get.docker.com | VERSION=${DOCKER_VERSION} sh && \
 # Address layout (STAGE_DIND_PRIVILEGED_SUBSTRATE): `bip` PINS docker0 to the
 # exact value the daemon default already yields — once default-address-pools
 # exists, docker0 itself would draw from the pool, so the pin is what keeps the
-# pool addition invisible to the existing fleet (workers/boxes see zero drift).
+# pool addition invisible to the existing fleet (boxes see zero drift).
 # `default-address-pools` moves CREATED networks (a nested RS's project
 # bridges, user compose nets) into 10.201.0.0/16 in /24 slices (254 addresses
 # per network × 256 networks — a project bridge carries a handful of
@@ -78,14 +71,13 @@ JSON
 # dockerd access. Deferred from rs-minimal-base, where the group didn't exist.
 RUN usermod -aG docker research
 
-# The always-on inner-bridge guard (B143, box half): both dind leaves run it
+# The always-on inner-bridge guard (B143, box half): the dind leaf runs it
 # after the inner daemon is ready, and the host re-runs it after staging the
-# dev wiring. Baked here so
-# the research and sandbox-dind leaves carry the same bytes.
+# dev wiring.
 COPY container/supervisor/inner-guard.sh /usr/local/lib/rs/rs-inner-guard
 RUN chmod +x /usr/local/lib/rs/rs-inner-guard
 # The fence that holds every inner container back until that guard and the
-# egress route are in place: both dind leaves put it up before the inner daemon
+# egress route are in place: the dind leaf puts it up before the inner daemon
 # starts, and the host lifts it. The host refuses to make a project from an
 # image without this label (MIRROR of rscore.INNER_FENCE_LABEL).
 COPY container/supervisor/inner-fence.sh /usr/local/lib/rs/rs-inner-fence

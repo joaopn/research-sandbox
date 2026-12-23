@@ -4,11 +4,9 @@ FROM rs-ext-base:latest
 # flavor (--workflow sandbox-dind, STAGE_SANDBOX_PROJECT.md). A clean, blank
 # container for running un-vetted code in isolation.
 #
-# Rebased onto rs-ext-base (STAGE_FEATURE_STAGING lane-3): research-DECOUPLED, so
-# editing rs-analysis-base no longer rebuilds boxes, and the box is registry-
-# delivered (pull, not save/load). LEAN by design — it carries NONE of the
-# rs-analysis-base data-science conda stack (pandas/numpy/jupyter/…); pip-install
-# inside the box as needed. It also carries NONE of the PI artifact-contract
+# FROM rs-ext-base (STAGE_FEATURE_STAGING lane-3), and registry-delivered (pull,
+# not save/load). LEAN by design — it carries NO data-science conda stack
+# (pandas/numpy/jupyter/…); pip-install inside the box as needed. It also carries NONE of the PI artifact-contract
 # (rs-ext-base bakes none). It inherits from rs-ext-base: conda (python), byobu,
 # tini, the worker user + skel, ~/.local/bin on PATH, and /opt/pi-templates/
 # greet-and-shell.sh (so the box's webui tab greet step works). Adds:

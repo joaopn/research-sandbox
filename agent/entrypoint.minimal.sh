@@ -170,8 +170,7 @@ if ! grep -q '\.local/bin' ~/.bashrc 2>/dev/null; then
     echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 fi
 
-# --- Workspace: only the orchestrator dir (project.json marker). No dind,
-#     no plan/logbook/workers tree, no supervisor agent. ---
+# --- Workspace: only the orchestrator dir (project.json marker). ---
 if [[ "$(stat -c %U /workspace)" != "research" ]]; then
     sudo chown research:research /workspace 2>/dev/null || true
 fi

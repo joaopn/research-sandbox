@@ -1,7 +1,8 @@
 # The environment Claude Code is started with in RS containers. Installed as
 # /etc/rs-claude-launch-env.sh and sourced from /etc/bash.bashrc (every
 # interactive bash, so every terminal tab a `claude` is typed into) and by the
-# headless worker and role-agent launchers before they start the agent.
+# tracking service's loop (container/track/rs-track-loop) for what the service
+# runs.
 #
 # RS runs Claude Code with every permission prompt off (bypass mode). Claude
 # Code still keeps one check of its own in that mode: an `rm`/`rmdir` aimed at

@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Render the Playwright MCP's image-baked JSON artifacts.
 
-Run at image build time by Dockerfile.websearcher (the websearcher ROLE) and
-by Dockerfile.sandbox-box-browser (the browser BOX). Reads the YAML
-source-of-truth (extra-mcps.yaml) and emits:
+Run at image build time by agent/Dockerfile.sandbox-box-browser (the browser
+box). Reads the YAML source-of-truth (extra-mcps.yaml) and emits:
 
-  --out-extra <path>             The substrate's image-baked merge
-                                 hook input (spawn-mcp.json's source
-                                 for the playwright entry).
+  --out-extra <path>             The server declaration the box's MCP
+                                 render merges into /workspace/.mcp.json.
 
   --out-config <path>            The Playwright MCP config file
                                  referenced via `--config <path>` from
@@ -36,7 +34,7 @@ source-of-truth (extra-mcps.yaml) and emits:
                                  through it. The browser box passes its
                                  environment-clearing wrapper here (a
                                  restricted box ignores PLAYWRIGHT_MCP_*
-                                 variables); the role passes nothing.
+                                 variables).
 
   --out-extra-unwrapped <path>   Optional, with --wrap. The same server
                                  declaration WITHOUT the wrapper (the
@@ -75,7 +73,7 @@ PLACEHOLDER_BIN = "__PLAYWRIGHT_MCP_BIN__"
 PLACEHOLDER_CONFIG = "__CONFIG_PATH__"
 
 # How long the build waits for a server's whole tool list (start, initialize,
-# every tools/list page). Measured 0.25-0.3 s in both images that run this,
+# every tools/list page). Measured 0.25-0.3 s in the image that runs this,
 # offline, as root and as worker. A false failure here fails the WHOLE image
 # rebuild, while waiting costs nothing in a non-interactive build, so the bound
 # is generous: 60 s covers a cold node start on a loaded build host by two
@@ -166,8 +164,7 @@ def render(yaml_text: str, bin_path: str, config_path: str
     if both:
         raise ValueError(f"tools in both denied_tools and allowed_tools: {', '.join(both)}")
     # Tool-restriction rules in Claude Code use the format `mcp__<server>__<tool>`
-    # where <server> is the key under spawn-mcp.json's mcpServers (here:
-    # whatever the YAML's mcpServers key is — typically "playwright"). Build
+    # where <server> is the YAML's mcpServers key ("playwright"). Build
     # the deny array by Cartesian product of mcpServers names × denied_tools.
     deny_rules: list[str] = []
     for server_name in sorted(out_servers):
@@ -322,11 +319,11 @@ def check_tools(extra: dict, denied: set[str], allowed: set[str]) -> list[str]:
 def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--yaml", required=True, type=Path,
-                   help="Source YAML, e.g. container/role-mcp/websearcher/extra-mcps.yaml")
+                   help="Source YAML, e.g. container/browser-box/extra-mcps.yaml")
     p.add_argument("--bin", required=True,
                    help="Resolved absolute path of the MCP binary")
     p.add_argument("--out-extra", required=True, type=Path,
-                   help="Destination for the substrate's extra-mcps.json")
+                   help="Destination for the box's extra-mcps.json")
     p.add_argument("--out-config", required=True, type=Path,
                    help="Destination for the Playwright MCP config JSON, "
                         "ALSO the value substituted into __CONFIG_PATH__")
@@ -347,13 +344,13 @@ def main(argv: list[str]) -> int:
     if args.wrap is not None and not args.wrap.strip():
         p.error("--wrap is empty")
 
-    # Fail LOUD at build if --bin resolved empty. The Dockerfiles pass
+    # Fail LOUD at build if --bin resolved empty. The Dockerfile passes
     # `$(command -v playwright-mcp)`, which yields "" (not an error) if the
     # @playwright/mcp CLI is renamed upstream (it went mcp-server-playwright →
     # playwright-mcp after 0.0.41). argparse `required` only checks presence, and an
     # empty value would template into the MCP `args` (a valid string) → a silent
     # empty command slot → `dumb-init -- "" …` → JSON-RPC -32000 at runtime. Catch
-    # it here, the single choke point both websearcher Dockerfiles call.
+    # it here.
     if not args.bin.strip():
         p.error("--bin resolved empty; the @playwright/mcp binary name likely "
                 "changed (check `command -v playwright-mcp` in the Dockerfile)")

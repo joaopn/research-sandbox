@@ -1,16 +1,15 @@
-# Playwright MCP launch + tool-restriction spec for the websearcher role.
+# Playwright MCP launch + tool-restriction spec for the browser box image
+# (agent/Dockerfile.sandbox-box-browser).
 #
 # Single source-of-truth: this YAML drives the derived artifacts below at
-# image build by render-extra-mcps.py (the websearcher ROLE image writes the
-# first three; the browser BOX image writes the same three under its own paths
-# plus the last two, for its restricted mode — the default — with the same
-# deny list; a trusted browser box gets none of the deny):
+# image build by render-extra-mcps.py. The deny is for the restricted mode,
+# the default; a trusted browser box gets none of it:
 #
-#   /opt/role-mcp/role/extra-mcps.json
-#       — substrate's image-baked merge hook reads this and merges
-#         the entry into the spawned claude's --mcp-config.
+#   /opt/sandbox-box/extra-mcps.json
+#       — the box's MCP render (agent/box-render-mcp.py) reads this and
+#         merges the entry into /workspace/.mcp.json.
 #
-#   /opt/role-mcp/role/playwright-mcp-config.json
+#   /opt/sandbox-box/playwright-mcp-config.json
 #       — referenced via `--config <path>` from the MCP CLI args.
 #         Carries Chromium pass-through flags via
 #         browser.launchOptions.args (the schema-supported plumbing
@@ -21,12 +20,12 @@
 #         scope; cannot be overridden by user/project/CLI). Carries
 #         a `permissions.deny` array derived from `denied_tools` below.
 #
-#   /opt/sandbox-box/denied-tools.json  (browser box only)
+#   /opt/sandbox-box/denied-tools.json
 #       — the same deny list as {server: [tool, ...]}; the box's MCP
 #         render marks those tools `hidden` on the server's entry for pi,
 #         so both agents in a restricted box lose the same tools.
 #
-#   /opt/sandbox-box/extra-mcps.trusted.json  (browser box only)
+#   /opt/sandbox-box/extra-mcps.trusted.json
 #       — the server declaration without the environment-clearing
 #         wrapper the restricted declaration starts through; a trusted
 #         browser box uses it, with no deny for either agent.
@@ -46,15 +45,15 @@
 #
 # The upstream Playwright MCP README explicitly states "Playwright MCP
 # is not a security boundary" — tool restriction is the MCP CLIENT's
-# responsibility. In our deployment the client is the spawned
-# `claude -p`, which is Claude Code; Claude Code's managed-settings
-# permission system is the documented mechanism.
+# responsibility. For Claude Code, its managed-settings permission
+# system is the documented mechanism; for pi, the box's MCP render hides
+# the same tools.
 #
 # Deny rules in `/etc/claude-code/managed-settings.json` take ABSOLUTE
 # precedence: not overridable by `--allowedTools`, not bypassable by
 # `--permission-mode bypassPermissions`. The MCP tool name format is
-# `mcp__<server>__<tool>` — for this role's `playwright` server entry
-# in spawn-mcp.json, the prefix is `mcp__playwright__`.
+# `mcp__<server>__<tool>` — for the `playwright` server entry below, the
+# prefix is `mcp__playwright__`.
 #
 # Earlier attempts that didn't pan out, documented for future maintainers:
 #   - @playwright/mcp's `--allowed-tools` CLI flag — removed in 0.0.41+.
@@ -63,18 +62,12 @@
 #   - A stdio JSON-RPC passthrough wrapper — over-engineered; the
 #     upstream README points at the client (Claude Code) as the
 #     correct restriction layer.
-#
-# Verification: PLAN/stage_b1_test.sh Phase 6 asserts the managed-
-# settings file is in place with the expected deny rules. The full
-# end-to-end check (a spawned claude calling browser_evaluate gets
-# denied) costs Claude tokens and stays in the manual runbook
-# (PLAN/STAGE_BACKEND_MCP_B1_test.md Phase 7 second half).
 
 mcpServers:
   playwright:
     # dumb-init subreaper for the Playwright -> Chromium -> renderer
-    # subprocess tree. Pairs with the image's PID-1 tini (the role-MCP
-    # base ENTRYPOINT), which reaps whatever escapes it, as
+    # subprocess tree. Pairs with the image's PID-1 tini (its
+    # ENTRYPOINT), which reaps whatever escapes it, as
     # belt-and-suspenders.
     command: dumb-init
     args:
@@ -108,21 +101,17 @@ chromium_args:
 # Tools denied at the Claude-Code client level. Rendered into
 # /etc/claude-code/managed-settings.json's `permissions.deny` array as
 # `mcp__playwright__<name>`. Deny rules at managed-settings precedence
-# cannot be overridden — they fire even with --permission-mode
-# bypassPermissions, which is what the substrate's spawn.sh uses.
+# cannot be overridden — they fire even in bypassPermissions mode, which
+# is what a box's Claude Code runs in.
 #
 # Rationale stays inline so future maintainers see WHY each tool is
 # denied without having to git-blame.
 #
-# Note on tools-inventory.md: the substrate's live tools/list query
-# (SB2) is direct to the Playwright MCP and does NOT pass through
-# Claude Code's permission layer — so denied tools STILL appear in
-# tools-inventory.md. role.md notes this so the spawned claude
-# doesn't try to call them. role.md and boxes/websearcher.instructions.md
-# enumerate this list for the model — keep both in step with it.
+# boxes/websearcher.instructions.md enumerates this list for the model —
+# keep the two in step.
 #
-# The websearcher ROLE and a RESTRICTED browser box (the default) deny this
-# list; a TRUSTED browser box denies nothing.
+# A RESTRICTED browser box (the default) denies this list; a TRUSTED browser
+# box denies nothing.
 #
 # REVIEWED OR THE BUILD FAILS: every tool the pinned Playwright MCP exposes
 # must be named here or under `allowed_tools` below. The renderer starts the
@@ -172,14 +161,14 @@ denied_tools:
     (interaction primitive of last resort), and a route for injected text to
     push data into page state.
 
-# The tools the role keeps, each reviewed. A tool appears in exactly one of
-# the two mappings; the build fails on overlap.
+# The tools a restricted box keeps, each reviewed. A tool appears in exactly
+# one of the two mappings; the build fails on overlap.
 allowed_tools:
   browser_navigate: Open a URL — the core of web research.
   browser_navigate_back: History back — navigation.
   browser_snapshot: >-
-    The accessibility-tree read the role is built around. Optional
-    `filename` writes the snapshot under the role's own working/output dir.
+    The accessibility-tree read web research is built around. Optional
+    `filename` writes the snapshot under the box's own working/output dir.
   browser_click: Follow links and controls found in the snapshot.
   browser_hover: Reveal hover menus/tooltips the snapshot hides.
   browser_type: Type into search boxes and fields.
@@ -194,13 +183,13 @@ allowed_tools:
   browser_take_screenshot: >-
     Saves an image of the page for the researcher or a later read of the
     file (the model never sees the image itself: --image-responses=omit).
-    Optional `filename` writes under the role's own working/output dir.
+    Optional `filename` writes under the box's own working/output dir.
   browser_console_messages: >-
     Read console output to diagnose a page that fails to render. Optional
-    `filename` writes under the role's own working/output dir.
+    `filename` writes under the box's own working/output dir.
   browser_network_requests: >-
     List the page's requests (find the data endpoint behind a page).
-    Optional `filename` writes under the role's own working/output dir.
+    Optional `filename` writes under the box's own working/output dir.
   browser_network_request: >-
-    Read one request's details. Optional `filename` writes under the role's
+    Read one request's details. Optional `filename` writes under the box's
     own working/output dir.

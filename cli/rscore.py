@@ -169,8 +169,8 @@ class HarnessError(Exception):
 _PROJECT_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 
 # Sandbox-box name grammar — LOCKSTEP COPY of rs_sandbox._NAME_RE (cli/rs_sandbox.py).
-# rscore cannot import rs_sandbox (it's baked into the supervisor image under conda
-# python), so the box_* verbs re-declare the validation here; keep both in
+# rscore cannot import rs_sandbox (it is staged on its own into the project, under
+# conda python), so the box_* verbs re-declare the validation here; keep both in
 # agreement. The agent enum twin (_BOX_AGENTS) sits below KNOWN_AGENTS.
 _BOX_NAME_RE = re.compile(r"\A[a-z][a-z0-9-]*\Z")
 
@@ -7731,8 +7731,6 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent  # repo root (rscore lives in cli/)
 
-# Shared per-project substrate (DIND + ssh + byobu + code-server). Both
-# per-project container images FROM it (STAGE_SANDBOX_PROJECT.md image split).
 # No-DIND base + its runnable leaf — the `docker` containment substrate
 # (WORKFLOW_TAXONOMY_S1.md). rs-substrate-base now FROMs rs-minimal-base, adding
 # only the sysbox-DIND delta; rs-minimal FROMs rs-minimal-base directly (single
@@ -8100,7 +8098,6 @@ VERSION_SOURCES: dict[str, dict[str, str]] = {
     "UV_VERSION": {"kind": "pypi", "pkg": "uv"},
     "SUPERGATEWAY_VERSION": {"kind": "npm", "pkg": "supergateway"},
     "PYYAML_VERSION": {"kind": "pypi", "pkg": "PyYAML"},
-    "AIOHTTP_VERSION": {"kind": "pypi", "pkg": "aiohttp"},
     # Reader dist pins (STAGE_READER) — nbconvert + markdown, dist-pin-only.
     "NBCONVERT_VERSION": {"kind": "pypi", "pkg": "nbconvert"},
     "MARKDOWN_LIB_VERSION": {"kind": "pypi", "pkg": "Markdown"},
@@ -11982,15 +11979,14 @@ _AGENT_ERR_TAIL = 2000
 # lock: the /config row "Claude-drafted feedback" (shown whenever the feature is
 # available to the logged-in account) rewrites this same user-scope key, so an
 # operator can turn it back on. The binary reads this key from policy, flag and
-# USER settings only, never project/local scope, so the project-scope writers
-# carry nothing (it would be inert there), and a cloned repo's own
+# USER settings only, never project/local scope, so a cloned repo's own
 # .claude/settings.json cannot turn it back on. Headless `claude -p` sessions
 # never have the tool (the binary excludes the sdk-* entrypoints); the key
 # matters for the interactive ones. Read out of the 2.1.258 dist; the 2.1.325
 # binary reads the key with the same default. The hard-off
 # CLAUDE_CODE_SEND_FEEDBACK=0 env switch is deliberately NOT set: it also hides
-# the /config row, leaving no way back. This is one of THREE writers (setup.sh
-# heredoc, the sandbox-box entrypoint printf) — pytest-pinned as a lockstep.
+# the /config row, leaving no way back. This is one of TWO writers (the
+# other: the sandbox-box entrypoint printf) — pytest-pinned as a lockstep.
 _AGENT_SETTINGS_JSON = json.dumps(
     {"permissions": {"defaultMode": "bypassPermissions"}, "theme": "dark",
      "env": {"CLAUDE_CODE_DISABLE_MOUSE_CLICKS": "1"},

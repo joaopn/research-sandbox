@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Keep ~/.local/bin (where the dist-deployed agent launcher lands) on PATH,
 # captured into the skel below so the restored home + every login shell sees it.
-# rs-substrate-base / rs-minimal-base don't export it (mirrors Dockerfile.supervisor).
+# rs-substrate-base / rs-minimal-base don't export it.
 RUN su - research -c 'echo "export PATH=\"\$HOME/.local/bin:\$PATH\"" >> ~/.bashrc'
 
 # Snapshot the home (byobu from the base + the PATH export) for first-boot restore.

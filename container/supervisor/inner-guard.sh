@@ -2,7 +2,7 @@
 # inner-guard.sh — the always-on guard between a dind project's inner bridges
 # and everything one hop from the project container.
 #
-# Boxes, dev boxes, workers and role services are containers of the project's
+# Boxes and dev boxes are containers of the project's
 # INNER docker daemon (rs-inner, rs-dev-<box>, docker0). They leave the project
 # by NAT through its uplink interface, so without this guard they reach every
 # neighbour on the project's network — the router, the box registry, gitea, the

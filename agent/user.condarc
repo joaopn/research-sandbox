@@ -1,7 +1,7 @@
 # The interactive user's conda config, baked into the image home (rs-minimal-base
 # for `research`, rs-ext-base for a box's `worker`). /opt/conda is RS's own
-# interpreter (the rs-* tools' shebangs, the reader's ABI-locked Python, the
-# research image's pip deps) and stays root-owned and image-managed; the user's
+# interpreter (the rs-* tools' shebangs, the reader's ABI-locked Python)
+# and stays root-owned and image-managed; the user's
 # environments and package cache live on /workspace, the one filesystem that
 # survives a recreate. The cache sits beside the envs so conda hard-links into
 # them (same filesystem). Per-user, never /etc/conda: root's pkgs_dirs must

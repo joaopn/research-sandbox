@@ -81,7 +81,7 @@ RESERVED_FIELD_NAMES = frozenset({"PATH", "HOME", "USER", "SHELL", "TERM",
 _FIELD_REF_RE = re.compile(r"\$\{([^}]*)\}")
 
 # The browser image's baked stdio MCP server name(s) — source of truth is
-# container/role-mcp/websearcher/extra-mcps.yaml (mcpServers: playwright:). A
+# container/browser-box/extra-mcps.yaml (mcpServers: playwright:). A
 # preset declaring a colliding mcp_servers name on a browser-image box would
 # crash-loop at boot (the entrypoint's merge refuses), so box_add pre-flights
 # against this host-side. MIRRORED in cli/rs_sandbox.py (staged standalone,
