@@ -1,9 +1,0 @@
-{
-  "name": "research",
-  "title": "research (legacy)",
-  "group": "research",
-  "tags": ["research"],
-  "substrate": "dind-sysbox",
-  "image_overlay": "rs-supervisor",
-  "description": "The full research workflow: supervisor agent + analysis workers + specialized workers."
-}

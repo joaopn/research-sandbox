@@ -18404,7 +18404,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     manifest = manifest || {};
     agents = Array.isArray(agents) ? agents : [];
     dataDir = typeof dataDir === "string" ? dataDir : "";
-    const workflow = manifest.name || "research";
+    const workflow = manifest.name;
     const isDocker = manifest.substrate === "docker";
     const hasWorkerLayer = !!manifest.has_worker_layer;
     // sandbox-dind is the docker `sandbox` flavor + DIND (STAGE_SANDBOX_DIND_AGENT):

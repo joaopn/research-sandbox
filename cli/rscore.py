@@ -845,8 +845,7 @@ def _as_tuple(value: Any) -> tuple[str, ...]:
 # The user-facing create selector is the WORKFLOW. The substrate is internal
 # (never a flag), and the legacy project_type flavor is DERIVED from the
 # resolved manifest — both are set by from_kwargs so create()'s body is unchanged
-# (WORKFLOW_TAXONOMY_S3). A bare `create <name>` defaults to the research lab.
-DEFAULT_WORKFLOW = "research"
+# (WORKFLOW_TAXONOMY_S3). There is no default: a create names its workflow.
 
 
 def _resolve_workflow(workflow_id: str) -> tuple[dict, "ProjectType", "Substrate"]:
@@ -1409,7 +1408,7 @@ PI_THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 @dataclass(frozen=True)
 class CreateRequest:
     name: str
-    workflow: str = DEFAULT_WORKFLOW      # the USER-facing selector
+    workflow: str                         # the USER-facing selector
     type: ProjectType = ProjectType.RESEARCH   # DERIVED from workflow (internal flavor)
     substrate: Substrate | None = None    # DERIVED from workflow (internal); never a flag
     egress: Egress | None = None          # None ⇒ config/flavor default at run time
@@ -1639,7 +1638,9 @@ class CreateRequest:
         egress = _create_egress_arg(kw.get("egress"))
         # Resolve the workflow → (manifest, type, substrate) here, the single
         # validation choke point, so create() consumes the same fields as before.
-        workflow_id = kw.get("workflow") or DEFAULT_WORKFLOW
+        workflow_id = kw.get("workflow")
+        if not workflow_id:
+            raise ValidationError("name the project's type; New Project lists them")
         manifest, project_type, substrate = _resolve_workflow(workflow_id)
         # Opt-in rs-fetch — two fail-early gates, deliberately ordered BEFORE
         # the dist/editor floors below so both stay hermetically testable:
@@ -7265,13 +7266,13 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     everything in it kept. A Docker-in-Docker project takes _start_dind_plain, a
     plain Docker one _start_docker_substrate. A project whose container an older
     RS made (a Docker-in-Docker one in another shape, a plain Docker one from
-    before RS's helper-command layout), one whose last Update did not finish,
-    one whose folder is missing from the host, and one the machine's Sysbox is
-    too old for, are refused before anything of them is touched, and the
-    refusals are raised once, after every other project started. What was saved
-    for a project while it was stopped is applied as it starts; what cannot be
-    is reported and waits for the next start. Fail-explicit: a start that dies
-    aborts (no swallow)."""
+    before RS's helper-command layout), one of the old research type, one whose
+    last Update did not finish, one whose folder is missing from the host, and
+    one the machine's Sysbox is too old for, are refused before anything of them
+    is touched, and the refusals are raised once, after every other project
+    started. What was saved for a project while it was stopped is applied as it
+    starts; what cannot be is reported and waits for the next start.
+    Fail-explicit: a start that dies aborts (no swallow)."""
     if cfg is None:
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
@@ -7300,7 +7301,13 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     # once, after every other project started, so `--all` still starts those.
     found: list[OldInstructions] = []
     for c in containers:
-        # The refusals, before anything of the project is touched.
+        # The refusals, before anything of the project is touched. The old
+        # research type comes first: the texts below send the user to Update,
+        # which refuses it too.
+        if _is_old_research(c.get("project") or ""):
+            found.append(OldInstructions("start-refused", c["project"],
+                                         reason=PROJECT_OLD_RESEARCH))
+            continue
         if container_exists(previous_container_name_for(c.get("project") or "")):
             found.append(OldInstructions("start-refused", c["project"],
                                          reason=UPDATE_UNFINISHED))
@@ -7483,6 +7490,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     here = container_exists(container)
     if not here and not container_exists(previous_container_name_for(project)):
         die(f"project {project!r} does not exist")
+    if _is_old_research(project):
+        raise ValidationError(PROJECT_OLD_RESEARCH)
     # Docker would make a missing folder, empty. The egress is the router's
     # alone and is switched without it.
     if req.egress is None and not _has_workspace_dir(project_root_for(project, cfg)):
@@ -8125,6 +8134,10 @@ ROUTER_DOWN = ("RS's egress router is not running, so {what}; it runs again afte
 PROJECT_OLD_SHAPE = (
     "This project was made by an older version of RS. Update it to bring it to "
     "the current version.")
+# Also an Update's refusal (_is_old_research).
+PROJECT_OLD_RESEARCH = (
+    "This project is of the old research type, which this version of RS no longer "
+    "runs: it cannot be started or updated. Destroy removes it.")
 UPDATE_UNFINISHED = (
     "The last Update of this project did not finish. Update it again; until "
     "then it cannot start.")
@@ -18138,6 +18151,18 @@ def _container_substrate(container: str) -> str:
             capture_output=True)
     s = r.stdout.strip() if r.returncode == 0 else ""
     return s or Substrate.DIND_SYSBOX.value
+
+
+def _is_old_research(project: str) -> bool:
+    """Whether a project is of the old research type: its own Docker, and a
+    type label other than sandbox-dind (a missing one included; a plain Docker
+    project carries the label `research` too). Read from its container, or from
+    the previous one when an Update was cut off before the new one was made. A
+    container whose labels cannot be read is not known to be of that type."""
+    labels = (_container_layout_labels(container_name_for(project))
+              or _container_layout_labels(previous_container_name_for(project)))
+    return (labels is not None and labels[0] != Substrate.DOCKER.value
+            and labels[1] != PROJECT_TYPE_SANDBOX_DIND)
 
 
 def _heal_docker_dev_gitea(project: str, cfg: "Config", network: str,  # type: ignore[name-defined]

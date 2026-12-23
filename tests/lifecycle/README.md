@@ -81,7 +81,8 @@ Measured on the development machine (24 cores, Docker 29.5.3):
 |---|---|---|---|---|---|
 | first run (empty volumes), before the tests | 19 min (1141 s) | 1011 s | 119 s | 8 s | none yet |
 | later run (volumes kept), before the tests | 5.5 min (326 s) | 188 s | 125 s | 9 s | none yet |
-| later run (volumes kept), with the tests | 10.5 min (627 s) | 9 s | 107 s | 8 s | 498 s |
+| later run (volumes kept), with the tests | 8.5 min (511 s) | 17 s | 93 s | 12 s | 384 s |
 
-In the tests' 8 minutes, the `research` project's create and its update
-with rebuild take about 100 s each; every other step takes 45 s or less.
+In the tests' 6.5 minutes, the create of a project with its own Docker takes
+about 65 s and the `lab` project's update with rebuild 53 s; every other step
+takes 48 s or less.

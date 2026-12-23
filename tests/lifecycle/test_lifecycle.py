@@ -1,11 +1,11 @@
 """Project lifecycle: create, stop, start, update and update with rebuild.
 
-Four project types, each with its default agent (Claude Code): `sandbox` (a
-plain container), `sandbox-dind` (a container with its own Docker), `research`
-(the supervisor with its workers' Docker) and `lab` (one agent with its research
-record). Each type is one test class; its tests run in the order written and
-share one project, created under a name unique to the run and destroyed at the
-end with `research project destroy`, also when a test failed.
+Three project types, each with its default agent (Claude Code): `sandbox` (a
+plain container), `sandbox-dind` (a container with its own Docker) and `lab`
+(one agent with its research record). Each type is one test class; its tests
+run in the order written and share one project, created under a name unique to
+the run and destroyed at the end with `research project destroy`, also when a
+test failed.
 
 The verbs are driven through the CLI as an operator does (`python3 research.py
 project ...`); the web interface's broker calls the same core functions. What
@@ -82,7 +82,6 @@ STOPPED = "exited"
 TYPES = {
     "sandbox": {"workflow": "sandbox", "create_args": ["--agent", "claude"]},
     "sandbox-dind": {"workflow": "sandbox-dind", "create_args": []},
-    "research": {"workflow": "research", "create_args": []},
     "lab": {"workflow": "lab", "create_args": []},
 }
 
@@ -445,10 +444,6 @@ class TestSandbox(Lifecycle):
 
 class TestSandboxDind(LifecycleWithDocker):
     TYPE = "sandbox-dind"
-
-
-class TestResearch(LifecycleWithDocker):
-    TYPE = "research"
 
 
 class TestLab(LifecycleWithDocker):

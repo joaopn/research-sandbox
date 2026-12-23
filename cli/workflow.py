@@ -207,14 +207,18 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
     # Payload: image_overlay (the base image) and repo/ref/setup (the create-time
     # light-path clone) may COEXIST — the store workflows bake `rs-sandbox-dind`
     # AND clone a repo onto the supervisor at create (_run_light_harness runs for
-    # the dind branch independent of the overlay). The only structural rule is
-    # that a repo must pin a ref.
+    # the dind branch independent of the overlay). Two structural rules: a
+    # dind-sysbox project runs the rs-sandbox-dind image, and a repo must pin a
+    # ref.
     overlay = m.get("image_overlay")
     repo = m.get("repo")
     ref = m.get("ref")
     setup = m.get("setup")
     if overlay is not None and not _is_str(overlay):
         out.append(p("image_overlay must be a non-empty string or null"))
+    elif m.get("substrate") == "dind-sysbox" and overlay != "rs-sandbox-dind":
+        out.append(p(f"image_overlay must be 'rs-sandbox-dind' with the "
+                     f"dind-sysbox substrate, got {overlay!r}"))
     if repo is not None and not _is_str(repo):
         out.append(p("repo must be a non-empty string or null"))
     if ref is not None and not _is_str(ref):
@@ -333,18 +337,10 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
 
     # instructions — RS's text for the project's agent, written into its home
     # rules folder at every start. Folded in from the built-in's sibling file.
-    # Only where the host writes that file: a docker project, or a dind one on
-    # the rs-sandbox-dind image (rs-supervisor writes its own at boot). A dev
-    # project's file is the dev text, so the two never meet on one entry.
+    # A dev project's file is the dev text, so the two never meet on one entry.
     if "instructions" in m:
         if not _is_str(m["instructions"]):
             out.append(p("instructions must be a non-empty string"))
-        if not (m.get("substrate") == "docker"
-                or (m.get("substrate") == "dind-sysbox"
-                    and m.get("image_overlay") == "rs-sandbox-dind")):
-            out.append(p("instructions apply only to the docker substrate, or "
-                         "to dind-sysbox with the rs-sandbox-dind image (the "
-                         "projects whose instruction file the host writes)"))
         if m.get("dev"):
             out.append(p("instructions and dev cannot be set together (a dev "
                          "project's instruction file is the dev text)"))
@@ -357,8 +353,7 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
         if not isinstance(m["memory"], bool):
             out.append(p(f"memory must be a boolean, got {m.get('memory')!r}"))
         elif m["memory"]:
-            if not (m.get("substrate") == "dind-sysbox"
-                    and m.get("image_overlay") == "rs-sandbox-dind"):
+            if m.get("substrate") != "dind-sysbox":
                 out.append(p("memory applies only to dind-sysbox with the rs-sandbox-dind image"))
             if m.get("dev"):
                 out.append(p("memory and dev cannot be set together"))
@@ -395,8 +390,7 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
         if not isinstance(m["tracking"], bool):
             out.append(p(f"tracking must be a boolean, got {m.get('tracking')!r}"))
         elif m["tracking"]:
-            if not (m.get("substrate") == "dind-sysbox"
-                    and m.get("image_overlay") == "rs-sandbox-dind"):
+            if m.get("substrate") != "dind-sysbox":
                 out.append(p("tracking applies only to dind-sysbox with the rs-sandbox-dind image"))
             if m.get("dev"):
                 out.append(p("tracking and dev cannot be set together"))

@@ -3268,9 +3268,9 @@ def build_parser() -> argparse.ArgumentParser:
     # that would file-read the registry on every CLI call, so a malformed
     # workflow-registry.json would break the whole CLI — membership is validated
     # in from_kwargs so a bad registry only fails create). See `research workflow
-    # list`. Default: research (the full lab).
+    # list`. Required, checked there too: a create without it is refused.
     c.add_argument("--workflow", default=None,
-                   help="workflow to launch (default: research). See "
+                   help="REQUIRED: the workflow to launch. See "
                         "`research workflow list` for the catalog; e.g. "
                         "'sandbox-dind' (agent-less DIND box host), 'sandbox' (a single "
                         "confined docker container).")

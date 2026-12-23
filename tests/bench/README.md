@@ -39,8 +39,7 @@ hours and a large share of the quota.
 Each eval runs on each chosen type, each in its own fresh project, destroyed
 when the eval is done. By default: `researcher` and `floor` (a plain
 `sandbox-dind` project). Opt in with `--arms`: `researcher-pi`,
-`researcher-nohook` (no start hook), `research` (the research flow, with its
-`/log` at each session's end; the scripted PI approves every plan and staged cycle it asks about).
+`researcher-nohook` (no start hook).
 `researcher-subagents` runs the researcher type with Claude and its default switches (analyst helpers, finding checks); each referee run's tokens are read from its verdict file and shown apart in the table, as part of the eval's tokens. The other researcher arms (`researcher`, `researcher-pi`, `researcher-nohook`) run the researcher type with both its switches off (`--subagents off --checks off`), which is what the retired plain researcher type was; the arms keep their names so earlier results stay comparable.
 
 ## Running
@@ -52,9 +51,8 @@ nothing:
     python3 tests/bench/bench.py --run r1 --dry-run
 
 A real run signs Claude in with a token made once with `claude setup-token`
-(`--claude-token-file`) or with an Anthropic API key (`--claude-key-file`; not
-for the `research` type, whose workers need the token), and pi with a provider
-API key, each in a file under `/workspace`:
+(`--claude-token-file`) or with an Anthropic API key (`--claude-key-file`), and
+pi with a provider API key, each in a file under `/workspace`:
 
     python3 tests/bench/bench.py --run r1 --claude-token-file /workspace/.bench/claude-token
     python3 tests/bench/bench.py --run r2 --evals recall --arms researcher researcher-pi \

@@ -1094,7 +1094,6 @@ def _verb_workflows(_args: dict, _progress=None) -> dict:
         # history workflow's "Keep history on Gitea" switch only then (the
         # box window's listing carries the same bit).
         "gitea_enabled": gitea.bootstrap_present(),
-        "default_workflow": rscore.DEFAULT_WORKFLOW,
     }
 
 

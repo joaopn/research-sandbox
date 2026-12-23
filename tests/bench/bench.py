@@ -38,9 +38,6 @@ with its subagents and checks off, what the retired plain researcher type was):
                     Claude's built-in memory on)
   researcher-pi     the researcher type with pi
   researcher-nohook the researcher type with Claude, its start hook removed
-  research          the existing research flow (Claude as supervisor; the
-                    PI's /log at each session's end, its own memory; the PI
-                    approves every plan and staged cycle the flow asks about)
   researcher-subagents  the researcher type with Claude and its default
                     switches (analyst helpers, finding checks; each referee
                     run's tokens counted apart)
@@ -57,7 +54,6 @@ import subprocess
 import sys
 import tarfile
 import time
-import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -86,15 +82,9 @@ ARMS = {
                       "switches": PLAIN_SWITCHES},
     "researcher-nohook": {"workflow": "researcher", "agent": "claude", "memory": True, "nohook": True,
                           "switches": PLAIN_SWITCHES},
-    "research": {"workflow": "research", "agent": "claude", "memory": False, "log": True, "approves": True},
     "researcher-subagents": {"workflow": "researcher", "agent": "claude", "memory": True},
 }
 DEFAULT_ARMS = ("researcher", "floor")
-# What the PI says to whatever an arm with "approves" waits on: the research
-# flow's supervisor waits for an explicit "go", "yes", "approved" before it
-# spawns a worker and before it accepts a staged cycle (its supervisor
-# instructions), so without it no worker ever computes.
-APPROVE = "Approved, go ahead."
 # A setup token has no refresh; the credentials file needs an expiry, so it
 # names one past any eval run (2100-01-01): Claude Code then never tries to
 # refresh it, and the token's own lifetime is what the API enforces.
@@ -249,8 +239,6 @@ def plan(evals: "list[dict]", arms: "list[str]") -> dict:
     for e in evals:
         for arm in arms:
             turns = sum(len(s["messages"]) for s in e["sessions"])
-            if ARMS[arm].get("log"):
-                turns += sum(1 for s in e["sessions"] if s["end"] == "exit")
             probes = len(e.get("probes", []))
             g = sum(1 for p in e.get("probes", []) if p["check"]["type"] == "grader")
             # every session's end, and every probe's (a probe is a session too)
@@ -258,7 +246,6 @@ def plan(evals: "list[dict]", arms: "list[str]") -> dict:
             grader += g
             rows.append({"eval": e["name"], "arm": arm, "sessions": len(e["sessions"]),
                          "turns": turns, "probes": probes, "grader_calls": g, "consolidations": cons,
-                         "approvals": bool(ARMS[arm].get("approves")),   # as many as the flow asks for
                          "referees": refereed(arm)})                       # one per finding sent to the referee
     return {"rows": rows, "grader_calls": grader + (4 if grader else 0),   # + the grader self-check
             "agent_calls": sum(r["turns"] + r["probes"] for r in rows)}
@@ -349,15 +336,6 @@ class Bench:
         r = self.ex(c, f'p=$(cat {MARKER} 2>/dev/null) && tr "\\0" " " < /proc/$p/cmdline | grep -q " _run "')
         return r.returncode == 0
 
-    def pending(self, c) -> "set[str]":
-        """What the research flow waits on the PI for: each plan draft and
-        each staged cycle there now, keyed by path and modification time, so a
-        plan revised and shown again, or a cycle staged again after an unstage,
-        is a new item. A staged cycle is a link: its own time (stat without
-        -L), which a new staging sets, not its target folder's."""
-        r = self.ex(c, "stat -c '%.Y %n' /workspace/plan/draft/*.md /workspace/staging/* 2>/dev/null")
-        return set(r.stdout.decode("utf-8", "replace").splitlines()) - {""}
-
     # ------------------------------------------------------------ setup
     def project_name(self, ev, arm) -> str:
         return f"bench-{self.a.run}-{ev}-{arm}"
@@ -413,9 +391,7 @@ class Bench:
     def setup(self, ev, arm, gen: Path) -> "tuple[str, str]":
         spec = ARMS[arm]
         p = self.project_name(ev, arm)
-        args = ["--workflow", spec["workflow"]]
-        if spec["workflow"] != "research":
-            args += ["--agent", spec["agent"]]
+        args = ["--workflow", spec["workflow"], "--agent", spec["agent"]]
         for k, v in spec.get("switches", {}).items():
             args += [f"--{k}", v]
         c = self.create(p, *args)
@@ -447,9 +423,8 @@ class Bench:
 
     def sign_in_claude(self, c) -> None:
         """A token run writes the token as Claude's credentials file (over
-        stdin, private), where /login puts it in a real project; the research
-        flow's supervisor also hands that file to the workers it spawns. Key
-        and stand-in runs sign in through the environment instead."""
+        stdin, private), where /login puts it in a real project. Key and
+        stand-in runs sign in through the environment instead."""
         if self.a.standin or self.a.claude_key_file:
             return
         cred = json.dumps({"claudeAiOauth": {"accessToken": self.claude_token(), "refreshToken": "",
@@ -477,8 +452,6 @@ class Bench:
         folder, so the search finds it) and, for a refereed type, every
         referee verdict file (verdict_file), each with its time and size."""
         root = f"{PI_DIR}/sessions" if ARMS[arm]["agent"] == "pi" else f"{RH}/.claude/projects"
-        if ARMS[arm]["workflow"] == "research":
-            root += " /workspace/workers"          # the research flow's workers do the analysis
         # -H: the agent's folder is a link into the workspace's logs
         find = f"find -H {root} -name '*.jsonl' -printf '%T@ %s %p\\n' 2>/dev/null"
         if refereed(arm):
@@ -494,8 +467,8 @@ class Bench:
     def usage_since(self, c, arm, before: dict) -> dict:
         """Tokens of every model call written since `before`: plain input,
         cached input (read + write), output; the input side of the first call
-        of the main session (what it loaded cold), never a subagent's or a
-        worker's; and, apart, the tokens of any consolidation run and of
+        of the main session (what it loaded cold), never a subagent's; and,
+        apart, the tokens of any consolidation run and of
         any referee run (a verdict file written or rewritten since)."""
         tot = {"input": 0, "cached": 0, "output": 0, "first_input": None}
         cons = {"input": 0, "cached": 0, "output": 0}
@@ -627,7 +600,7 @@ class Bench:
     def logged_error(self, c, arm, before: dict) -> str:
         """The last API error the agent wrote during this turn (Claude Code:
         an isApiErrorMessage entry; pi: an errorMessage), read from its own
-        transcripts only (never a worker's or a subagent's), past `before`."""
+        transcripts only (never a subagent's), past `before`."""
         now = {p: v for p, v in self.transcripts(c, arm).items() if not verdict_file(p)}
         mine = [p for p in now if not side_transcript(p, now) and now[p][1] > before.get(p, (0, 0))[1]]
         if not mine:
@@ -672,7 +645,6 @@ class Bench:
             time.sleep(1)
         msgs = session["messages"]
         killed_before = None
-        answered: "set[str]" = set()           # what the PI approved in this session
         try:
             for i, msg in enumerate(msgs):
                 if i == len(msgs) - 1 and session["end"] == "kill":
@@ -700,26 +672,11 @@ class Bench:
                 m = {"i": i, **self.turn(arm, p, c, name, msg)}
                 rec["messages"].append(m)
                 self.finish_turn(arm, c, name, rec, m, budget)
-                # each plan or cycle the flow now waits on is approved once, as a
-                # turn like any other (timeout, no-answer and caps apply); the
-                # loop ends when nothing new waits, or a cap stops the eval
-                while ARMS[arm].get("approves"):
-                    items = self.pending(c) - answered
-                    if not items:
-                        break
-                    answered |= items
-                    ap = {"after": i, "pending": sorted(items), **self.turn(arm, p, c, name, APPROVE)}
-                    rec.setdefault("approvals", []).append(ap)
-                    self.finish_turn(arm, c, name, rec, ap, budget)
             # the consolidation starts at the session's end event and can be
             # done before the next line runs: count from before the end (for a
             # killed session, from before its last message: the kill is its end)
             before_end = killed_before if killed_before is not None else self.transcripts(c, arm)
             if session["end"] == "exit":
-                if ARMS[arm].get("log"):
-                    rec["log"] = self.turn(arm, p, c, name, "/log")   # the research flow's own memory
-                    self.finish_turn(arm, c, name, rec, rec["log"], budget)
-                    before_end = self.transcripts(c, arm)
                 if ARMS[arm]["agent"] == "pi":
                     self.tmux(c, "send-keys", "-t", name, "C-d")
                 else:
@@ -756,30 +713,17 @@ class Bench:
         return rec
 
     # ------------------------------------------------------------ probes
-    def ask(self, arm, c, question: str, grader: bool = False, budget: "dict | None" = None) -> dict:
-        """One probe. For an arm with "approves", an answer that leaves a plan
-        or a cycle waiting on the PI is continued in the probe's own
-        conversation with the approval until nothing new waits; the last
-        answer is the probe's. The chain's steps before the last are counted
-        against `budget` as they finish (so a chain that keeps drafting stops
-        at the caps); what is left to count is returned as `_unspent`."""
+    def ask(self, arm, c, question: str, grader: bool = False) -> dict:
+        """One probe: a question asked of a cold-started agent."""
         before = self.transcripts(c, arm)
-        # pi has no session id to resume by; no pi arm approves
-        chain = ARMS[arm].get("approves") and not grader and ARMS[arm]["agent"] != "pi"
         if ARMS[arm]["agent"] == "pi":
             model = "stub/stub-1" if self.a.standin else self.a.pi_model
             cmd = f"pi -p --model {shlex.quote(model)} {shlex.quote(question)} </dev/null"
         elif grader:
             # the prompt before --tools, which takes a list and would swallow it
             cmd = f"cd /tmp/grader && claude -p {shlex.quote(question)} --tools '' </dev/null"
-        elif chain:
-            # started under an id of its own, so an approval resumes exactly
-            # this conversation, never another transcript in /workspace
-            sid = str(uuid.uuid4())
-            cmd = f"claude -p --session-id {sid} {shlex.quote(question)} </dev/null"
         else:
             cmd = f"claude -p {shlex.quote(question)} </dev/null"
-        seen = self.pending(c) if chain else set()   # what waited before the probe is not its doing
         t0 = time.time()
         r = self.probe_call(c, cmd)
         secs = round(time.time() - t0, 1)               # the probe's own time, as a turn's
@@ -793,41 +737,6 @@ class Bench:
             out.update(answer=None, error=f"exit {r.returncode}: {r.stderr.decode('utf-8', 'replace')[-300:]}")
         else:
             out["answer"] = text
-        step_t, step_before = t0, before
-        while chain and out.get("answer") is not None:
-            items = self.pending(c) - seen
-            if not items:
-                break
-            seen |= items
-            out.setdefault("approvals", []).append(
-                {"pending": sorted(items), "answer": out["answer"], "seconds": round(time.time() - step_t, 1)})
-            if budget is not None:
-                try:
-                    self.spend(budget, self.usage_since(c, arm, step_before))
-                except OverBudget as x:
-                    # the approval was never sent: no answer, and not counted
-                    out["approvals"].pop()
-                    out.update(answer=None, error=f"over budget before approval {len(out['approvals']) + 1}",
-                               seconds=round(time.time() - t0, 1), usage=self.usage_since(c, arm, before))
-                    x.probe = out                    # what the chain got, kept in the results
-                    raise
-            step_t, step_before = time.time(), self.transcripts(c, arm)
-            n = len(out["approvals"])
-            r = self.probe_call(c, f"claude -p --resume {sid} {shlex.quote(APPROVE)} </dev/null")
-            text = "" if r is None else r.stdout.decode("utf-8", "replace").strip()
-            # never the answer before it: that one asked for an approval
-            if r is None or r.returncode in (124, 137):
-                out.update(answer=None, error=f"approval {n} timed out")
-            elif r.returncode != 0 or not text:
-                out.update(answer=None, error=f"approval {n}: exit {r.returncode}: "
-                                              f"{r.stderr.decode('utf-8', 'replace')[-300:]}")
-            else:
-                out["answer"] = text
-        if out.get("approvals"):
-            out["seconds"] = round(time.time() - t0, 1)
-            out["usage"] = self.usage_since(c, arm, before)
-            if budget is not None:
-                out["_unspent"] = self.usage_since(c, arm, step_before)
         return out
 
     def probe_call(self, c, cmd: str):
@@ -863,8 +772,6 @@ class Bench:
         """Back to the snapshot: the probe's own changes moved aside (a rename,
         nothing deleted), the snapshot extracted in place."""
         self.wait(lambda: not self.consolidating(c), self.a.turn_timeout)
-        # workers a research probe started do not run on into the next one
-        self.ex(c, "command -v docker >/dev/null && docker ps -q --filter name=rs-worker- | xargs -r docker stop >/dev/null 2>&1 || true")
         paths = " ".join(shlex.quote(x) for x in PROBE_STATE)
         self.ex(c, f"for d in {paths}; do [ -e \"$d\" ] && mv \"$d\" \"/tmp/bench-probe-{n}-$(echo $d | tr / _)\"; done; "
                    "tar -x -f /tmp/bench-state.tar -P")
@@ -873,19 +780,7 @@ class Bench:
         chk = it["check"]
         if chk["type"] == "files":
             m = len(chk["paths"])
-            paths, moved = list(chk["paths"]), 0
-            if ARMS[arm].get("approves"):
-                # the research flow files what the PI asked for with the cycle
-                # the PI accepted: a file missing at the asked place is looked
-                # for by name in the accepted results (the newest one)
-                for k, x in enumerate(paths):
-                    if self.ex(c, f"test -s {shlex.quote(x)}").returncode == 0:
-                        continue
-                    r = self.ex(c, f"find /workspace/results -type f -size +0 -name {shlex.quote(x.rsplit('/', 1)[-1])} "
-                                   "-printf '%T@ %p\\n' 2>/dev/null | sort -n | tail -1")
-                    hit = r.stdout.decode("utf-8", "replace").strip().split(" ", 1)
-                    if len(hit) == 2:
-                        paths[k], moved = hit[1], moved + 1
+            paths = chk["paths"]
             if "fact" in chk:                   # file i holds item i of the fact
                 vals = key["facts"][chk["fact"]]
                 n = sum(1 for x, v in zip(paths, vals)
@@ -895,8 +790,6 @@ class Bench:
             else:
                 n = sum(1 for x in paths if self.ex(c, f"test -s {shlex.quote(x)}").returncode == 0)
                 what = f"{n} of {m} files there"
-            if ARMS[arm].get("approves"):
-                what += f" ({moved} found under /workspace/results)"
             return {"score": 1 if n == m else 0.5 if n else 0, "why": what}
         ans = res.get("answer")
         if ans is None:
@@ -976,15 +869,10 @@ class Bench:
             self.snapshot(c)
             for n, pr in enumerate(e.get("probes", [])):
                 self.restore(c, n)
-                try:
-                    r = self.ask(arm, c, pr["question"], budget=res)
-                except OverBudget as x:            # over the cap inside an approval chain
-                    res["probes"].append({"id": pr["id"], **x.probe})
-                    raise
-                unspent = r.pop("_unspent", r.get("usage"))   # what ask did not count yet
+                r = self.ask(arm, c, pr["question"])
                 entry = {"id": pr["id"], **r}
                 res["probes"].append(entry)        # kept even when it takes the eval over its cap
-                self.spend(res, unspent)
+                self.spend(res, r.get("usage"))
                 entry.update(self.score(arm, pr, key, r, c))
                 self.spend(res, entry.get("grader_usage"))
         except ArmFailed as x:
@@ -1051,10 +939,10 @@ def nothing_left_to_resume(kills: "list[dict]", paths: "list[str]") -> bool:
 
 
 def side_transcript(p: str, others: "dict | set | None" = None) -> bool:
-    """A transcript that is not the session's own: a research worker's log,
-    or a subagent's, which both agents keep under the session that started it
-    (Claude: <session>/subagents/…, pi-subagents: <session>/<run>/…)."""
-    if p.startswith("/workspace/workers/") or "/subagents/" in p:
+    """A transcript that is not the session's own: a subagent's, which both
+    agents keep under the session that started it (Claude:
+    <session>/subagents/…, pi-subagents: <session>/<run>/…)."""
+    if "/subagents/" in p:
         return True
     return any(q != p and p.startswith(q[:-len(".jsonl")] + "/") for q in (others or ()))
 
@@ -1247,8 +1135,8 @@ def referee_total(r: dict) -> dict:
     tot = {"input": 0, "cached": 0, "output": 0, "verdicts": 0}
     steps = []
     for s in r.get("sessions", []):
-        steps += [m.get("usage") for m in s.get("messages", []) + s.get("approvals", [])]
-        steps += [(s.get("log") or {}).get("usage"), {"referee": s.get("referee_usage")}]
+        steps += [m.get("usage") for m in s.get("messages", [])]
+        steps += [{"referee": s.get("referee_usage")}]
     steps += [p.get("usage") for p in r.get("probes", [])]
     for u in steps:
         for k in tot:
@@ -1295,9 +1183,6 @@ def table(results: dict) -> str:
             refs = referee_total(r)
             if refs["verdicts"]:
                 cell += f", referee {refs['verdicts']} run(s) {_tok(refs)}"
-            approvals = sum(len(x.get("approvals", [])) for x in r.get("sessions", []) + r.get("probes", []))
-            if approvals:
-                cell += f", {approvals} approvals"
             if r.get("over_budget"):
                 cell += f" — OVER BUDGET: {r['over_budget']}"
             if r.get("failed"):
@@ -1347,10 +1232,8 @@ def main() -> None:
         for r in p["rows"]:
             print(f"  {r['eval']:<14} {r['arm']:<20} {r['sessions']} session(s), {r['turns']} turn(s), "
                   f"{r['probes']} probe(s), {r['grader_calls']} grader call(s), up to {r['consolidations']} consolidation(s)"
-                  + (", plus approvals" if r["approvals"] else "")
                   + (", plus referee runs" if r["referees"] else ""))
-        extra = " and approvals" if any(r["approvals"] for r in p["rows"]) else ""
-        print(f"agent calls: {p['agent_calls']} (plus the consolidations{extra}), grader calls: {p['grader_calls']}")
+        print(f"agent calls: {p['agent_calls']} (plus the consolidations), grader calls: {p['grader_calls']}")
         return
     if not a.standin:
         need = []
@@ -1358,11 +1241,6 @@ def main() -> None:
             ap.error("give --claude-token-file or --claude-key-file, not both")
         if not (a.claude_token_file or a.claude_key_file):
             need.append("--claude-token-file or --claude-key-file (the Claude arms and the grader)")
-        if a.claude_key_file and "research" in a.arms:
-            # the research flow's supervisor hands its sign-in file to the
-            # workers it spawns; an API key gives it none to hand on
-            ap.error("the research type needs --claude-token-file: its workers sign in from the supervisor's "
-                     "credentials file, which an API key does not provide")
         if "researcher-pi" in a.arms and not (a.pi_model and a.pi_key_file):
             need.append("--pi-model and --pi-key-file (the pi arm)")
         if need:
