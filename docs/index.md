@@ -73,7 +73,7 @@ Agents send questions to a search service and collect ranked sources, each with 
 
 ### Kinds of project
 
-You choose one of eleven workflows when you create a project, among them a lab, a dev project, a notes base and a plain sandbox. [Workflows](user-guide/workflows.md)
+You choose one of twelve workflows when you create a project, among them a lab, a dev project, a notes base and a plain sandbox. [Workflows](user-guide/workflows.md)
 
 </td></tr></table>
 

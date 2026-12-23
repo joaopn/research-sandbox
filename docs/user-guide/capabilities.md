@@ -43,7 +43,7 @@ Pipeline-side agents a research (legacy) project's analysis workers call through
 
 ### Boxes
 
-A project with its own inner Docker (`research`, `researcher`, `companion`, `lab`, `sandbox-dind`, `dev`, and the `social-data-pipeline` store workflow) can hold **boxes**: isolated sub-containers, each with its own workspace and no credentials. Add one from the **+** button on the project's tab strip, or with the `rs-sandbox` CLI in the project's terminal; the ✕ on the box's terminal tab removes it. A single-container project (`sandbox` and the other store workflows) cannot hold boxes.
+A project with its own inner Docker (`research`, `researcher`, `companion`, `lab`, `sandbox-dind`, `dev`, `dev-local`, and the `social-data-pipeline` store workflow) can hold **boxes**: isolated sub-containers, each with its own workspace and no credentials. Add one from the **+** button on the project's tab strip, or with the `rs-sandbox` CLI in the project's terminal; the ✕ on the box's terminal tab removes it. A single-container project (`sandbox` and the other store workflows) cannot hold boxes.
 
 Each box comes from a **box type** over two images (base, or browser with Playwright + Chromium):
 
@@ -51,7 +51,7 @@ Each box comes from a **box type** over two images (base, or browser with Playwr
 |---|---|---|---|
 | **`empty`** | base | off | a blank box, no instructions |
 | **`byo`** | base | on | bring your own: clones a repo at a ref and runs a setup command at boot |
-| **`dev`** | base | on, editor on | works a GitHub repo through its own fork in the shared Gitea, delivering through pull requests |
+| **`dev`** | base | on, editor on | works a GitHub repo through its own fork in the shared Gitea, delivering through pull requests; it takes a GitHub address in a `dev-local` project too |
 | **`zotero`** | base | on | a Zotero library through the zotero MCP server; asks for a Zotero API key and library ID; its agent can check a paper's citations in Aldine |
 | **`open-knowledge`** | base | on | an OpenKnowledge knowledge base in its own tab; Share files on by default, notes' history optionally on Gitea |
 | **`paper-orchestra`** | base | on, editor on | the PaperOrchestra repo, cloned at boot |

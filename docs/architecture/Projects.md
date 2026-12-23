@@ -26,18 +26,19 @@ A workflow uses one of two container kinds. An **inner-Docker** project runs its
 | sandbox-dind | inner Docker | Claude or pi | locked | An agent with its own Docker and boxes |
 | sandbox | single | none unless chosen | locked | A bare confined container |
 | dev | inner Docker | Claude or pi | locked | An agent on one repository's fork; see [Dev lane](Dev-lane.md) |
+| dev-local | inner Docker | Claude or pi | locked | An agent on a repository of its own that exists only on the shared Gitea; see [Local projects](Dev-lane.md#local-projects) |
 | open-knowledge | single | Claude | locked | An OpenKnowledge notes app in its own tab, optional history on Gitea |
 | academic-research-skills | single | Claude | locked | A collection of research-writing skills |
 | scientific-agent-skills | single | Claude | locked | A collection of scientific skills |
 | social-data-pipeline | inner Docker | Claude | locked | A social-data processing pipeline |
 
-The New Project window groups them as Research (researcher, companion, lab, research (legacy)), Base (sandbox-dind, sandbox, dev) and Store (the rest). A store workflow clones a public repository at a fixed branch into the workspace and runs its setup once, at create; open-knowledge clones nothing and copies in OpenKnowledge's download instead. Long-lived extra containers inside a project are [Boxes](Boxes.md).
+The New Project window groups them as Research (researcher, companion, lab, research (legacy)), Base (sandbox-dind, sandbox, dev, dev-local) and Store (the rest). A store workflow clones a public repository at a fixed branch into the workspace and runs its setup once, at create; open-knowledge clones nothing and copies in OpenKnowledge's download instead. Long-lived extra containers inside a project are [Boxes](Boxes.md).
 
 ## Agents
 
 RS ships two agents, **Claude Code** and **pi**. Claude signs in with a Claude account; pi uses an API key from OpenRouter or another provider. The agent software is downloaded once on the host (Host → Software) and copied into each project at boot, never baked into an image. Editor extensions shipped with an agent or with the editor are installed at each start of a project or box when the shipped version is newer than the installed one; an equal or newer installed version is kept, so a start never downgrades.
 
-A research project always runs Claude, because its supervision check is a Claude Code hook; the researcher, the companion, the lab and the planned collective run either agent (see [Research](Research.md)). A dev, researcher, companion or lab project needs at least one agent; a bare sandbox has none unless one is chosen.
+A research project always runs Claude, because its supervision check is a Claude Code hook; the researcher, the companion, the lab and the planned collective run either agent (see [Research](Research.md)). A dev, dev-local, researcher, companion or lab project needs at least one agent; a bare sandbox has none unless one is chosen.
 
 Each interactive agent shows RS's **status bar** under its prompt. Claude Code's bar shows the session's name, the model, how long the prompt cache stays warm, the session's cost and how full the context is; pi's bar also splits the cost into cache reads, writes and output, and shows a session's name on its folder line. It is on by default and switched per container under Extensions & MCPs in the New Project window, and under Extensions in the Add box window and the project's ⚙ window. Workers and role services never show it.
 
@@ -45,7 +46,7 @@ A Claude session signed in with the operator's Anthropic account can reach four 
 
 ### What a project's agent may do
 
-A `dev`, `researcher`, `companion` or `lab` project has two more tickboxes, in the New Project window (under Agent settings) and in its ⚙ window (Agents):
+A `dev`, `dev-local`, `researcher`, `companion` or `lab` project has two more tickboxes, in the New Project window (under Agent settings) and in its ⚙ window (Agents):
 
 | Tickbox | At create | While it is ticked |
 |---|---|---|

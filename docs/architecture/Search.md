@@ -125,7 +125,7 @@ The box saves at once, with the settings as they are saved. Ticking it shows the
 
 ## Blocking the agent's own web
 
-A `dev`, `researcher`, `companion` or `lab` project has a tickbox, **Block the agent's own web search**, in the New Project window (under Agent settings) and in its ⚙ window (Agents). While it is ticked, Claude Code's own web search and page fetch are off, for its sessions and every subagent, and every web question goes to the search service. pi has no web tools of its own, so there only the instructions change. Both agents load a rule that says so.
+A `dev`, `dev-local`, `researcher`, `companion` or `lab` project has a tickbox, **Block the agent's own web search**, in the New Project window (under Agent settings) and in its ⚙ window (Agents). While it is ticked, Claude Code's own web search and page fetch are off, for its sessions and every subagent, and every web question goes to the search service. pi has no web tools of its own, so there only the instructions change. Both agents load a rule that says so.
 
 The block is a choice saved in the project. It does not follow the connection to the service:
 

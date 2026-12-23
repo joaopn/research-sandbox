@@ -55,11 +55,32 @@ The agent's next base sync rebases its fork's `dev` onto the mirror. Collected c
 | A fetch consumer (any project or box created with "rs-fetch") | none | — | read (code; issues, boards and wiki through the issue-reading token rs-sync uses) |
 | The maintainer (`sandbox-admin`) | owner | admin | admin |
 
+## Local projects
+
+A **`dev-local`** project is a dev project whose repository exists only on the shared Gitea. RS makes the repository when the project is created: private, named after the project, owned by the project's agent account, with one first commit on `main`. There is no GitHub repository, no mirror and no fork, so the clone has one remote.
+
+The agent works in it as it would in a fork: worktrees, pull requests against `main`, landing with `rs-land` after the maintainer approves in the session, issues, boards and wiki. Its instructions are the dev text with the passages about GitHub, the mirror and collection replaced or removed.
+
+| | A `dev` project | A `dev-local` project |
+|---|---|---|
+| Asked at create | GitHub address, branch, optional token | Nothing about a repository |
+| Repository | A fork of the mirror | The agent's own |
+| Read in | The Gitea tab of the Services page and the project's own `(GIT)` tab | The same two |
+| Fetch tab, `rs-fetch` | Yes | No |
+| Listed on Services → Repos, Fetch and Security review | Yes | No, so its commits get no security review and it has no built image |
+
+Destroying the project archives the repository: it is kept, read-only. The name stays taken until the agent's account is deleted under Site Administration in the Gitea tab, with the purge option ticked, which deletes the repository too. The Services page offers no Purge there, because it lists only forks of mirrors.
+
+- **Names.** `mnt`, `shared`, `wt`, `boxes` and `PLAN` are refused as the name of a local project: the repository is cloned into the workspace under the project's name, and those folders are already in use there.
+- **Dev boxes.** A dev box still takes a GitHub address, in a local project too. It cannot work on a local repository.
+- **Moving to GitHub.** This is done by hand: push the repository to GitHub, then create a `dev` project from it.
+
 ## Lifecycle
 
 | Action | Where | What happens to the fork |
 |---|---|---|
 | Create a dev project | New Project window, dev card (GitHub URL); under Agent settings, [what its agent may do](Projects.md#what-a-projects-agent-may-do) | Mirror added if needed; the project's agent gets a fork |
+| Create a local dev project | New Project window, dev-local card | No fork: the agent gets [its own repository](#local-projects), archived when the project is destroyed |
 | Add a dev box | Box window, dev preset (GitHub URL); a Claude dev box has the same switch for links to the Anthropic account as any Claude box | Mirror added if needed; the box gets its own fork |
 | Destroy a project, remove a box | Project or box controls | Fork archived: kept, read-only |
 | Remove the repository | Services page | Mirror and every fork deleted; refused while any fork is still live |
@@ -225,6 +246,8 @@ The commands are on [Container commands](Container-commands.md).
 ## Design decisions
 
 **One fork per agent.** Agents never share a fork, a token or a history, so parallel agents cannot overwrite each other's branches. The cost is several forks of one repository when several agents work it.
+
+**A local repository is the agent's own, not a fork of a shared copy.** With no GitHub behind it, nothing would ever move a shared copy forward: it would stay at its first commit and serve no reader. The cost is that a second agent cannot work the same local repository, and that the Services pages, which list mirrors and their forks, do not show it.
 
 **The maintainer carries the work to GitHub.** RS holds no GitHub write credentials, and nothing reaches GitHub without the maintainer pushing it. Collection erases agent authorship and neutralises issue references, so a fork's `#12` cannot close the real repository's issue 12. The fork's issues, merged PRs, wiki and boards reach GitHub only through [rs-sync](GitHub-mirror.md), run by hand with the maintainer's own token.
 
