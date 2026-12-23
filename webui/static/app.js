@@ -4443,20 +4443,16 @@ async function mcpRunLogs(view, name, panel, cell) {
 // Who is wired to a server, as its row and its Remove dialog name them.
 function mcpWiredNames(srv) {
     return (Array.isArray(srv.wired) ? srv.wired : []).map((w) => w[0]
-        + (w[1] === "agent" ? ""
-            : w[1] === "workers" ? " / analysis workers" : " / " + w[1].slice(4)));
+        + (w[1] === "agent" ? "" : " / " + w[1].slice(4)));
 }
 
 // The Remove dialog's sentence about them ("" when nobody is).
 function mcpWiredRemoveText(srv) {
     const names = mcpWiredNames(srv);
-    const workers = (Array.isArray(srv.wired) ? srv.wired : []).some((w) => w[1] === "workers");
     return names.length
         ? " It is wired to " + names.join(", ") + ": the gateway "
           + "refuses it for them at once, and each agent’s entry for it "
           + "goes the next time that project or box starts or is re-wired."
-          + (workers ? " A research project’s wrangler service starts again "
-             + "without it, or at its next start when it is in the middle of a call." : "")
         : "";
 }
 
@@ -4665,22 +4661,10 @@ const MCP_APPLY_STATE_TEXT = {
 };
 
 // What needs attention in one consumer's last apply, as lines (none when all
-// is well). The workers' servers are never applied in the project, only staged
-// for it: the supervisor gives each worker its share when it spawns it. The
-// project's wrangler service is started again with them; `wrangler` says when
-// it could not be, and follows at its next start. A save's answer also carries
-// `warnings`: the host's own lines on what did not follow the change.
-function mcpAppliedLines(applied, workers) {
+// is well). A save's answer also carries `warnings`: the host's own lines on
+// what did not follow the change.
+function mcpAppliedLines(applied) {
     const warnings = (applied && applied.warnings) || [];
-    if (workers) {
-        const lines = applied && applied.state === "staged" ? []
-            : ["The change reaches the project’s workers when the project next starts."];
-        if (applied && applied.wrangler === "next start") {
-            lines.push("The wrangler service gets the change at its next start: it was "
-                       + "in the middle of a call, or could not be started again now.");
-        }
-        return lines.concat(warnings);
-    }
     if (!applied) return ["Not applied yet."];
     if (applied.state !== "applied") {
         return [MCP_APPLY_STATE_TEXT[applied.state] || "Not applied yet.", ...warnings];
@@ -4705,15 +4689,12 @@ function mcpAppliedBefore(servers, applied) {
             servers.some((n) => !outcomes[n] || outcomes[n] === "removed"));
 }
 
-// The wiring table's rows: per project its own agent (in a research project
-// its analysis workers, since its own agent cannot be given servers), then its
-// boxes. `key` is the consumer's key in the wiring read.
+// The wiring table's rows: per project its own agent, then its boxes. `key` is
+// the consumer's key in the wiring read.
 function mcpWiringRows(targets) {
     const rows = [];
     for (const t of targets) {
-        rows.push(t.agent
-            ? { project: t.project, key: "agent", wirable: true }
-            : { project: t.project, key: "workers", wirable: t.workers_wirable });
+        rows.push({ project: t.project, key: "agent", wirable: true });
         for (const box of t.boxes) {
             rows.push({ project: t.project, key: "box:" + box, box, wirable: t.boxes_wirable });
         }
@@ -4767,17 +4748,9 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
     const targets = (Array.isArray(wiring.targets) ? wiring.targets : [])
         .filter((t) => !one || t.project === one.project);
     section.appendChild(el("div", { class: hintClass }, [
-        !one ? "Click a server to switch it on or off for a project’s agent, one of "
-            + "its boxes, or a research project’s analysis workers; a highlighted "
-            + "one is on, and each click saves. An agent sees a change in its next "
-            + "session, a worker when it is spawned; a research project’s wrangler "
-            + "service starts again with its workers’ servers."
-        : targets.length && !targets[0].agent
-            ? "Click a server to switch it on or off for this project’s analysis "
-            + "workers or one of its boxes; a highlighted one is on, and each click "
-            + "saves. A worker sees a change when it is spawned, and the project’s "
-            + "wrangler service starts again with its workers’ servers; a box’s agent "
-            + "sees it in its next session."
+        !one ? "Click a server to switch it on or off for a project’s agent or one of "
+            + "its boxes; a highlighted one is on, and each click saves. An agent "
+            + "sees a change in its next session."
             : "Click a server to switch it on or off for this project’s agent or one "
             + "of its boxes; a highlighted one is on, and each click saves. An agent "
             + "sees a change in its next session."]));
@@ -4800,17 +4773,15 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
     const notes = (row) => {
         const lines = [];
         if (!row.wirable) {
-            lines.push("This project was made before "
-                       + (row.box ? "boxes could reach" : "its analysis workers could use")
-                       + " the MCP gateway: Update it first (after Rebuild all "
+            lines.push("This project was made before boxes could reach "
+                       + "the MCP gateway: Update it first (after Rebuild all "
                        + "under Host → Software).");
         }
-        const workers = row.key === "workers";
-        if (row.answer) lines.push(...mcpAppliedLines(row.answer, workers));
-        else if (confirmed(row).servers.length && !workers) {
+        if (row.answer) lines.push(...mcpAppliedLines(row.answer));
+        else if (confirmed(row).servers.length) {
             const { servers: have, applied } = confirmed(row);
             lines.push(...mcpAppliedLines(
-                mcpAppliedBefore(have, applied) ? { state: "pending" } : applied, false));
+                mcpAppliedBefore(have, applied) ? { state: "pending" } : applied));
         }
         return lines;
     };
@@ -4849,7 +4820,6 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
                                   servers: on ? [...have, name].sort()
                                               : have.filter((n) => n !== name) };
                 if (row.box) payload.box = row.box;
-                else if (row.key === "workers") payload.workers = true;
                 const { status, body } = await mcpPost("/broker/mcp/wire", payload);
                 if (status === 401) {
                     // The clicks still waiting are dropped. Not awaited: the page
@@ -4918,10 +4888,7 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
             paint(row);
             return el("tr", { class: "mcp-wire-row" + (row.box ? " mcp-wire-box" : "") }, [
                 row.box ? el("td", {}, ["box: " + row.box])
-                    : el("td", {}, [
-                        el("span", { class: "mgmt-pname" }, [row.project]),
-                        row.key === "workers"
-                            ? el("span", { class: "mcp-wire-for" }, ["analysis workers"]) : null]),
+                    : el("td", {}, [el("span", { class: "mgmt-pname" }, [row.project])]),
                 el("td", { class: "mcp-wire-cell" }, [
                     el("div", { class: "box-opt-cards" }, row.badges.map((b) => b[1])),
                     row.note]),
@@ -4950,8 +4917,8 @@ const MCP_GATEWAY_NOT_STARTED = "The MCP gateway has not been started yet; use S
 const MCP_SECTION_SIGNED_OUT = "Your Management sign-in has ended — sign in again under "
     + "Host, then open this window again.";
 
-// ⚙ MCP: this project's rows of Services → MCP's Wiring table (its agent, or a
-// research project's analysis workers, and its boxes), with the same badges,
+// ⚙ MCP: this project's rows of Services → MCP's Wiring table (its agent
+// and its boxes), with the same badges,
 // clicks, saves and notes, in every project state. It reads what the page
 // reads, at open. When nothing can be wired it is one line and no controls:
 // no server on the list, the gateway never started, the Management sign-in
@@ -6462,15 +6429,13 @@ function usageTable(rows, shown) {
     ]);
 }
 
-// Paint a project badge: the WORKFLOW the user picked (sandbox/research/sandbox-dind/
-// BYO) + a colour keyed off the label, or empty (collapsed) when unknown. We
-// label by workflow, not the derived flavour, so a docker `sandbox` box reads
-// "sandbox" instead of mislabelling as "research" (substrate stays hidden, Q7).
-// Legacy markers without a workflow fall back to the flavour string server-side.
+// Paint a project badge: the WORKFLOW the user picked (sandbox/lab/sandbox-dind/
+// BYO) + a colour keyed off the label, or empty (collapsed) when unknown, as for
+// a record that names no workflow (substrate stays hidden, Q7).
 // The research colour goes to every workflow of the New Project window's Research
 // section (the manifests' `group: "research"`); the rail reads only the project
 // record, which names the workflow but not its group, so the set is named here.
-const RESEARCH_WORKFLOWS = new Set(["research", "lab", "researcher", "companion"]);
+const RESEARCH_WORKFLOWS = new Set(["lab", "researcher", "companion"]);
 function setTypeBadge(elm, label) {
     const cls = RESEARCH_WORKFLOWS.has(label) ? " type-research"
         : (label === "sandbox-dind" || label === "sandbox") ? " type-sandbox"
@@ -11776,8 +11741,7 @@ const SEARCH_HINT =
     "Agents hand the search service a question, go on working, and later collect " +
     "a ranked list of sources, each with why it fits, and the files that were " +
     "the point of the search. Agents get it as the MCP server search: tick " +
-    "search for a project's agent, a box or a research project's workers under " +
-    "Services → MCP, like any MCP server.";
+    "search for a project's agent or a box under Services → MCP, like any MCP server.";
 // The agents an account is of (cli/accounts.py HARNESSES — MIRROR), as the
 // pages name them.
 const SEARCH_AGENT_NAMES = { claude: "Claude Code", pi: "pi" };
@@ -15001,7 +14965,7 @@ const OP_CHECKLISTS = {
         { key: "network", label: "creating project network" },
         { key: "create-container", label: "creating supervisor container" },
         { key: "stage-images", label: "staging inner images" },
-        { key: "wire", label: "enabling workers and sandboxes" },
+        { key: "wire", label: "connecting shared services" },
     ],
     create_docker: [
         { key: "validate", label: "checking prerequisites" },
@@ -15938,11 +15902,10 @@ function showLifecycleNotice(project, verb, opId, outcome, checklist, warned) {
 // sharing box of that name removed earlier).
 const BOX_SHARE_HINT =
     "The box gets a mailbox, /workspace/shared/<name>/, which the project " +
-    "agent, the workers and the other boxes that share files read; it is " +
+    "agent and the other boxes that share files read; it is " +
     "kept when the box is removed, and a box added later under the same name " +
     "writes into it again. The box reads the project agent's mailbox and the " +
-    "other sharing boxes' mailboxes, never the workers' (tick shared as a " +
-    "read-only folder for that). Set when the box is created; to change it, " +
+    "other sharing boxes' mailboxes. Set when the box is created; to change it, " +
     "remove the box and add it again.";
 // The ⚙ panel's line naming the boxes that share files.
 function boxShareLine(rows) {
@@ -15979,8 +15942,8 @@ const BOX_FOLDERS_HINT =
     "Comma-separated paths relative to the project's workspace, for example " +
     "data, results/run3. Each appears in the box under /mnt/<path>, " +
     "read-only. Everything in it can be read inside the box, including any " +
-    "logins or tokens it holds. Give shared to show the box every mailbox " +
-    "and the workers' output. Inside boxes, workers, shared, .role-mcps and " +
+    "logins or tokens it holds. Give shared to show the box every mailbox. " +
+    "Inside boxes, shared and " +
     ".orchestrator (other agents write there) and inside a folder under mnt " +
     "(a host folder), only the whole folder can be given.";
 
@@ -17240,14 +17203,10 @@ async function mgmtRefreshDialog(view, cfg) {
 // selected manifest + the agent enum; this builds the rest of the form. The
 // broker's CREATE_WEBUI_FIELDS allow-list is the real input boundary (it silently
 // DROPS any field not in the set), so every key the payload sends below is in that
-// set — the two-file lockstep. The workflow is FIXED here; substrate /
-// has_worker_layer / light-path presets all come from the manifest (substrate
-// stays hidden, Q7). The --enable presets show only where they take effect
-// (has_worker_layer — a research-flavor workflow); the agent + light-path group
-// only on the docker substrate. github_pat is a SECRET: never preset, never
+// set — the two-file lockstep. The workflow is FIXED here; substrate and the
+// light-path presets come from the manifest (substrate stays hidden, Q7).
+// github_pat is a SECRET: never preset, never
 // logged/persisted browser-side (built in the request closure and POSTed once).
-
-const MGMT_ENABLE_PRESETS = ["websearcher", "wrangler"];
 
 // ---------------------------------------------------------------------------
 // Agent model + effort pickers (STAGE_MODEL_SELECT).
@@ -17291,7 +17250,7 @@ const UNCHANGED = "— unchanged —";
  * beside the agent cards inside the box window's Settings → Agent group.
  *
  * @param {object} cat      the /broker/models payload
- * @param {string} ctype    "supervisor" | "worker" | "role" | "box"
+ * @param {string} ctype    "supervisor" | "referee" | … | "box"
  * @param {string} title    the label the RESEARCHER sees ("Agent", not "supervisor" —
  *                          a docker box has no supervisor, and the vocabulary
  *                          shouldn't lie; the wire field keeps the internal key)
@@ -17380,13 +17339,9 @@ function modelPicker(cat, ctype, title, hint, opts) {
     };
 }
 
-// The three project-level types, in the order the create dialog shows them. The
-// `worker`/`role` pickers only render where a worker layer exists — elsewhere the
-// backend rejects those fields outright, so offering them would be a dead end.
+// The project-level type every create dialog shows.
 const MODEL_PICKER_SPECS = [
     ["supervisor", "Agent", "The agent you talk to in this project."],
-    ["worker", "Workers", "Headless analysis workers the agent spawns."],
-    ["role", "Role-MCPs", "Tool services workers call — one session per tool-call."],
 ];
 // A researcher project's helper roles and its finding referee, in the
 // order the create dialog shows them after Agent. They render only for a
@@ -17401,16 +17356,6 @@ const SUBAGENT_PICKER_SPECS = [
     ["planner", "Planning session", "Splits the work into work packages with you (planner on)."],
     ["work", "Work session", "Works in one work package (planner on)."],
 ];
-
-// The egress the create dialog starts on: the workflow's `default_egress` from the
-// broker's workflows read — the egress the server resolves for that workflow when
-// none is chosen — and locked, the stricter side, when the field is absent or
-// unrecognised (a broker older than this webui, or an unreadable configured
-// default). The form always sends the value it shows.
-function createEgressDefault(manifest) {
-    const v = manifest ? manifest.default_egress : undefined;
-    return (v === "open" || v === "locked") ? v : "locked";
-}
 
 // The egress modes the Security box offers, in badge order: the value sent,
 // the badge's name and its one-line description.
@@ -18406,7 +18351,6 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     dataDir = typeof dataDir === "string" ? dataDir : "";
     const workflow = manifest.name;
     const isDocker = manifest.substrate === "docker";
-    const hasWorkerLayer = !!manifest.has_worker_layer;
     // sandbox-dind is the docker `sandbox` flavor + DIND (STAGE_SANDBOX_DIND_AGENT):
     // same agents + light-path group as the docker box, plus an opt-in box-harness
     // toggle. box_capable is manifest-derived (the broker workflows verb).
@@ -18431,13 +18375,11 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const showInBox = !isDev && (isDocker || boxCapable);
 
     // Agent model + effort. Every workflow has an agent the researcher talks to,
-    // so the "Agent" picker is universal (the dev card included — a dev project
-    // has no worker layer, so it gets exactly one picker, like any other
-    // non-research workflow). Workers/Role-MCPs only where a worker layer exists;
+    // so the "Agent" picker is universal (the dev card included);
     // Analyst, Surveyor and Referee only on a researcher workflow.
     const cat = state.modelCatalog;
     const modelPickers = cat
-        ? [...MODEL_PICKER_SPECS.filter(([ctype]) => ctype === "supervisor" || hasWorkerLayer),
+        ? [...MODEL_PICKER_SPECS,
            ...(isSubagents ? SUBAGENT_PICKER_SPECS.flatMap(([ct, title, hint]) =>
                [[ct, title, isLab && ct === "referee" ? LAB_REFEREE_WHAT : hint],
                 // a lab project's editor, beside its referee
@@ -18463,13 +18405,12 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     };
 
     const nameI = el("input", { type: "text", autocomplete: "off" });
-    // Starts on the egress the server would resolve for this workflow (locked for
-    // dev, sandbox-dind and docker workflows; the configured default on research).
+    // Starts on locked, as the server resolves a create without a choice.
     // Locked still allows 80/443/DNS — pip/apt/LLM work; gitea rides the
     // project bridge directly and is egress-mode-independent.
     // Picking Allowlist shows the Allowlist under the badges (createAllowlist
     // below; the badge shows only while ALLOWLIST_BADGE_SHOWN).
-    const security = securityBox(createEgressDefault(manifest),
+    const security = securityBox("locked",
                                  (mode) => createAllowlist.modeChanged(mode));
     // Editor (code-server) is universal + on by default (STAGE_BOX_EXT_UX C).
     // Unchecking sends disable:["code-server"]; checked sends nothing (default-on).
@@ -18534,7 +18475,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         fetchCard.classList.toggle("disabled", projHistoryCb.checked);
     };
     // Reader (mobile artifact viewer, STAGE_READER) — dind-only + default OFF.
-    // Checked → enable:["reader"] (merged with worker presets in the payload). The
+    // Checked → enable:["reader"] (merged with node in the payload). The
     // card is offered ONLY on dind workflows (!isDocker): the backend rejects reader
     // on the docker substrate, so showing it there would be a dead-end control.
     // A workflow can MANDATE the reader with `services: {reader: true}` (the
@@ -18584,54 +18525,26 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         nodeCard.classList.toggle("selected", nodeCb.checked);
     };
 
-    // Enable presets — only for a workflow that has a worker/sandbox layer
-    // (research flavor). A bare box / sandbox host has none, so the backend would
-    // silently drop these tokens; the group sits in Settings only there, which
-    // avoids that no-op footgun. (CREATE_WEBUI_FIELDS still allows `enable`; we
-    // just don't send it where it does nothing.) Not a `.field`: its tickboxes
-    // would take the `.field` input and label rules (the bleed), so the caption
-    // is a <span> styled like the name row's.
-    const checks = MGMT_ENABLE_PRESETS.map((p) => {
-        const cb = el("input", { type: "checkbox", value: p });
-        return { p, cb, label: el("label", { class: "mgmt-check" }, [cb, " " + p]) };
-    });
-    const enableField = el("div", { class: "create-enable" }, [
-        el("span", { class: "create-row-caption" }, ["Enable"]),
-        el("div", { class: "mgmt-checks" }, checks.map((c) => c.label)),
-    ]);
-
     // The agents (I33): badges beside the project name that turn agents on
     // and off, and in the Agent settings box one tab per agent that is on,
     // holding that agent's model settings.
-    // The badges show what the project container will actually RUN, which the
-    // create path decides per workflow (code-dictated, not a preference):
-    //  - a workflow with no agent selection (research, identified as today's
-    //    "no agent cards" test, never by name) runs Claude whatever is sent, so
-    //    its Claude badge is on and fixed and no agent set goes on the wire;
-    //  - every other workflow (Docker-in-Docker: sandbox-dind, dev,
-    //    social-data-pipeline; and the docker substrate) gives the project
-    //    container exactly the badges that are on, each toggling on its own.
+    // The badges show what the project container will actually RUN: exactly the
+    // badges that are on, each toggling on its own.
     // Staged agents only, the broker's default agent on: un-staged agents are
     // omitted so the POSTed set always validates in from_kwargs.
-    const claudeOnlyWorkflow = !(showInBox || isDev);
-    const stagedAgents = claudeOnlyWorkflow
-        ? ["claude"]
-        : agents.filter((a) => a && a.staged).map((a) => a.name);
+    const stagedAgents = agents.filter((a) => a && a.staged).map((a) => a.name);
     const AGENT_LABELS = { claude: "Claude", pi: "pi" };
     const agentLabel = (name) => AGENT_LABELS[name] || name;
     // Multi-select (independent on/off set): each agent is its OWN badge (cb
     // stays the value-holder), NOT the box window's single-select radio agent.
     const agentChecks = stagedAgents.map((name) => {
         const cb = el("input", { type: "checkbox", value: name });
-        if (claudeOnlyWorkflow
-            || agents.some((a) => a && a.name === name && a.isDefault)) cb.checked = true;
+        if (agents.some((a) => a && a.name === name && a.isDefault)) cb.checked = true;
         const card = el("div", { class: "box-opt-card agent-badge" },
                         [el("span", { class: "box-opt-name" }, [agentLabel(name)])]);
         return { name, cb, card };
     });
     const agentOn = (name) => agentChecks.some((c) => c.name === name && c.cb.checked);
-    // Claude is held on (not toggleable) only on a Claude-only workflow.
-    const claudeHeld = () => claudeOnlyWorkflow;
 
     // pi's tab: its starting model (free text, `provider/model` — pi lists
     // models only after you log into a provider inside the project) and thinking
@@ -18855,7 +18768,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     };
     // The MCP servers of the project's own agent (the list of Services → MCP),
     // in the Extensions & MCPs box of every window where an agent can be
-    // chosen; a research (legacy) project's own agent takes none. `wanted` is
+    // chosen. `wanted` is
     // what is ticked while an agent is on: with none on, no server can be
     // ticked and none is sent.
     const anyAgentOn = () => agentChecks.some((c) => c.cb.checked);
@@ -18911,7 +18824,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         if (blockWebCb.checked) wantSearchServers();
         syncMcps();
     };
-    const mcpReady = claudeOnlyWorkflow ? null : readMcpServersToPick().then((got) => {
+    const mcpReady = readMcpServersToPick().then((got) => {
         mcpRead = got;
         mcpBoxes = got.error ? [] : got.servers.map((m) => {
             const b = { name: m.name, wanted: m.ticked, cb: el("input", { type: "checkbox" }) };
@@ -18956,13 +18869,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                               table: RESEARCH_SWITCH_TABLES[isLab ? "lab" : "researcher"],
                               lab: isLab }) : null;
     const syncAgents = () => {
-        if (claudeHeld()) agentChecks.forEach((c) => { if (c.name === "claude") c.cb.checked = true; });
-        agentChecks.forEach((c) => {
-            const held = c.name === "claude" && claudeHeld();
-            c.card.classList.toggle("selected", c.cb.checked);
-            c.card.classList.toggle("locked", held);
-            c.card.title = held ? "This workflow runs Claude." : "";
-        });
+        agentChecks.forEach((c) => c.card.classList.toggle("selected", c.cb.checked));
         const on = stagedAgents.filter((n) => agentOn(n) && agentPanels[n]);
         if (!on.includes(activeAgentTab)) activeAgentTab = on[0] || "";
         agentTabsRow.innerHTML = "";
@@ -18992,7 +18899,6 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     };
     agentChecks.forEach((c) => {
         c.card.onclick = () => {
-            if (c.name === "claude" && claudeHeld()) return;
             c.cb.checked = !c.cb.checked;
             syncAgents();
         };
@@ -19160,12 +19066,10 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     authGroup.style.display = "none";
     authCb.onchange = () => { authGroup.style.display = authCb.checked ? "" : "none"; };
     // The Extensions & MCPs box — the extensions as bordered cards, and under
-    // them the MCP servers (not on a research (legacy) project, whose box is
-    // Extensions alone), in a box that opens folded, like the box window's; the
+    // them the MCP servers, in a box that opens folded, like the box window's; the
     // agents' settings have their own folded box above (I33). Folding only
     // hides: the payload reads every control as before.
-    const extensionsBox = collapsibleBox(
-        claudeOnlyWorkflow ? "Extensions" : "Extensions & MCPs", [
+    const extensionsBox = collapsibleBox("Extensions & MCPs", [
         // Node is substrate-agnostic (all flavors); reader is dind-only;
         // rs-fetch is any-workflow-but-dev (the dev supervisor is the
         // agent's own container — from_kwargs refuses it, so no dead-end
@@ -19178,11 +19082,11 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     : (isDev ? [editorCard, statusBarCard, readerCard, nodeCard]
                              : [editorCard, statusBarCard, fetchCard, readerCard, nodeCard])),
         ...(showHistory ? [projHistoryHint] : []),
-        ...(claudeOnlyWorkflow ? [] : [el("div", { class: "box-opt-group" }, [
+        el("div", { class: "box-opt-group" }, [
             el("div", { class: "box-opt-caption" }, ["MCP tools"]),
             mcpList,
             mcpNeedsAgent,
-        ])]),
+        ]),
     ], "create-extensions");
 
     // Clone-a-repo group: the light-path repo/ref/setup fields, shown only when
@@ -19292,9 +19196,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // The agent badges beside the project name (a <span> caption, since a
     // <label> in a .field is forced block and uppercase), with the agents'
     // hint under them; and one folded Settings box holding the writing style
-    // (outside dev, whose hero carries it), the Security box (egress), the worker
-    // presets (a workflow with a worker layer), the clone group and the shared
-    // folders. Folding only hides: the payload reads the same controls.
+    // (outside dev, whose hero carries it), the Security box (egress), the
+    // clone group and the shared folders. Folding only hides: the payload reads the same controls.
     const agentsField = el("div", { class: "field" }, [
         el("span", { class: "create-row-caption" }, ["Agents"]),
         agentBadges,
@@ -19318,7 +19221,6 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const settingsBox = collapsibleBox("Settings", [
         ...(styleSw && !isDev ? [styleSw.node] : []),
         security.node,
-        ...(hasWorkerLayer ? [enableField] : []),
         ...(showClone ? [cloneToggle, cloneGroup] : []),
         mountToggle,
         mountGroup,
@@ -19388,7 +19290,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         lane: () => !isDev,
         project: () => requestedName,
         tailMode: () => (isDev ? "buildlog" : undefined),
-        // The docker substrate stages no inner images and wires no workers.
+        // The docker substrate stages no inner images.
         checklist: isDocker ? "create_docker" : undefined,
         body: [
             head,
@@ -19491,7 +19393,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             requestedName = nameI.value.trim();
             // The web block starts ticked only once the server list is in: a
             // quick Create waits for it.
-            if (mcpReady) await mcpReady;
+            await mcpReady;
             if (isDev) {
                 // URL-driven dev-project provision (mirror + create as one
                 // detached op) — a different route from /broker/project.
@@ -19510,8 +19412,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                         branch: devBranchI.value.trim(),
                     }),
                     egress: security.value(),
-                    // A dev project has no worker layer, so the Claude half yields
-                    // supervisor_* only, and the pi half pi_model/pi_thinking —
+                    // The Claude half yields supervisor_* only, and the pi half pi_model/pi_thinking —
                     // exactly the fields in DEV_PROJECT_WEBUI_FIELDS. A field
                     // absent from that set is dropped silently by the broker,
                     // so this is a lockstep.
@@ -19546,20 +19447,16 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     body: JSON.stringify(payload),
                 });
             }
-            // Lockstep: every key below is in CREATE_WEBUI_FIELDS. enable rides
-            // only for a workflow with a worker layer; the in-box fields (agents,
-            // repo/ref/setup/PAT) for a docker box OR sandbox-dind, and only when
-            // non-empty — so a research create never puts them on the wire and
+            // Lockstep: every key below is in CREATE_WEBUI_FIELDS. The in-box
+            // fields (repo/ref/setup/PAT) ride only when non-empty, so
             // from_kwargs applies the manifest presets unshadowed.
             const payload = {
                 name: nameI.value.trim(),
                 workflow: workflow,
                 egress: security.value(),
-                // supervisor_* while Claude is on (always, on research);
-                // worker_*/role_* only where a worker layer exists (from_kwargs
-                // rejects them elsewhere, and the pickers are filtered to match);
+                // supervisor_* while Claude is on;
                 // analyst_*/surveyor_*/referee_* on a researcher
-                // workflow only, likewise (planner_*/work_* too); pi_model/pi_thinking
+                // workflow only (planner_*/work_* too); pi_model/pi_thinking
                 // while pi is on, and pi_referee_*/pi_analyst_*/pi_planner_*/pi_work_*
                 // there too on that workflow; editor_*/pi_editor_* on a lab
                 // workflow only. Every key is in CREATE_WEBUI_FIELDS.
@@ -19592,15 +19489,11 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             // `import_from` is in CREATE_WEBUI_FIELDS, and the web UI relays a
             // create carrying it to the broker's detached run.
             if (importPicked()) payload.import_from = importS.value;
-            // Build ONE merged enable array so the reader tickbox and the worker
-            // presets don't clobber each other (the broker drops silently, so a
-            // second assignment would just lose the other's tokens). Worker presets
-            // ride only on a workflow with a worker layer; reader only on dind
-            // (!isDocker), matching where each control is shown.
+            // Build ONE merged enable array so the reader and node cards don't
+            // clobber each other (the broker drops silently, so a second
+            // assignment would just lose the other's token). Reader only on dind
+            // (!isDocker), matching where the control is shown.
             const enableTokens = [];
-            if (hasWorkerLayer) {
-                enableTokens.push(...checks.filter((c) => c.cb.checked).map((c) => c.p));
-            }
             if (!isDocker && readerCb.checked) enableTokens.push("reader");
             // Node is substrate-agnostic (STAGE_NODE_SEED) — no isDocker gate, unlike
             // reader; the docker box is exactly where node-based workflows run.
@@ -19619,9 +19512,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 // means UNSET server-side (from_kwargs falls back to the workflow's
                 // agent preset), so omitting on deselect-all would silently
                 // resurrect the preset's claude — the explicit [] IS the
-                // agent-less create. Outside showInBox no key is sent here (a
-                // research create keeps its fixed set; the dev branch above sends
-                // its own explicit selection).
+                // agent-less create. (The dev branch above sends its own
+                // explicit selection.)
                 payload.agents = agentChecks.filter((c) => c.cb.checked)
                                             .map((c) => c.name);
                 // Light-path fields ride only when the operator opts into a clone,
@@ -20137,15 +20029,11 @@ async function mgmtBoxAddDialog(project) {
     // Never the host's global staged list — a box cannot get what its project
     // did not stage.
     let projectAgents = [];
-    // The project's flavor: a research project stages no working-mode suite, so
-    // its dev boxes get no working-mode controls (box_add refuses them there).
-    let projectFlavor = "";
     try {
         const sres = await fetch(`/projects/status?names=${encodeURIComponent(project)}`);
         const sbody = await sres.json();
         const st = sbody && sbody[project];
         if (st && Array.isArray(st.agents_staged)) projectAgents = st.agents_staged.slice();
-        if (st && typeof st.flavor === "string") projectFlavor = st.flavor;
     } catch (e) { /* only "None" is offered; a preset-default agent then submits with
                      no `agent` field and the server applies the preset default */ }
     try {
@@ -20298,19 +20186,17 @@ async function mgmtBoxAddDialog(project) {
         boxHarnessOtherHint,
     ]);
     const boxHarnessOn = () => !!(selectedPreset && selectedPreset.dev)
-        && agentS.value !== "none" && projectFlavor !== "research";
+        && agentS.value !== "none";
     const syncBoxHarness = () => {
         boxHarnessGroup.style.display = boxHarnessOn() ? "" : "none";
         syncBoxHarnessRows(boxHarnessSwitch.value());
         boxStyleGroup.style.display = boxStyleOn() ? "" : "none";
     };
-    // The writing style: any box with an agent outside a research project,
-    // whatever its type (a research project gets no working-mode files).
+    // The writing style: any box with an agent, whatever its type.
     // Hidden with the agent like the rest; the payloads read the same predicate.
     const boxStyleSwitch = styleSwitch(null);
     const boxStyleGroup = el("div", { class: "box-opt-group box-style" }, [boxStyleSwitch.node]);
-    const boxStyleOn = () => !!agentS.value && agentS.value !== "none"
-        && projectFlavor !== "research";
+    const boxStyleOn = () => !!agentS.value && agentS.value !== "none";
     function markAgent() {
         for (const { value, card } of agentCardEls) {
             card.classList.toggle("selected", value === agentS.value);
@@ -20432,8 +20318,8 @@ async function mgmtBoxAddDialog(project) {
     const shareCb = el("input", { type: "checkbox" });
     const shareCard = el("div", {
         class: "box-opt-card",
-        title: "Give this box a mailbox the project agent and the workers read, " +
-               "and let it read the project agent's and the other sharing " +
+        title: "Give this box a mailbox the project agent and the other sharing " +
+               "boxes read, and let it read the project agent's and the other sharing " +
                "boxes' mailboxes. Off: the box has no mailbox and no /workspace/shared.",
     }, [el("span", { class: "box-opt-name" }, ["Share files"])]);
     const shareHint = el("div", { class: "hint" }, [BOX_SHARE_HINT]);
@@ -20497,19 +20383,16 @@ async function mgmtBoxAddDialog(project) {
     };
 
     // MCP picker over the servers the project's own agent has under Services →
-    // MCP (a research project: its workers), none ticked: the box gets the ticked
-    // ones and the gateway refuses it the rest. Ticking one needs an agent
+    // MCP, none ticked: the box gets the ticked ones and the gateway refuses it the rest. Ticking one needs an agent
     // (box_add refuses the servers without one), so "None" is locked out.
     const mcpBoxes = offeredMcps.map((m) => {
         const cb = el("input", { type: "checkbox" });
         cb.onchange = applyMcpCoupling;
         return { name: m.name, description: m.description, cb };
     });
-    const mcpNone = projectFlavor === "research"
-        ? "This project's analysis workers have no MCP servers to offer a box; " +
-          "tick them for the workers under Services → MCP."
-        : "This project's agent has no MCP servers to offer a box; tick them for " +
-          "the agent under Services → MCP.";
+    const mcpNone =
+        "This project's agent has no MCP servers to offer a box; tick them for " +
+        "the agent under Services → MCP.";
     const mcpList = el("div", { class: "config-mcp-picker" },
         mcpBoxes.length
             ? mcpBoxes.map((b) => el("div", {}, [
@@ -23656,8 +23539,7 @@ function researchSwitchApply(name, initial, now, running, specs, lab) {
 // running project say another (a model picked inside the agent with /model, or
 // a recorded one that did not reach it). One Apply; its confirmation
 // says what each change costs. Update (bring the agents level with the cached
-// versions) stays beside it. A research project shows Claude's rows only (plus
-// its workers and role services); the docker substrate fixes its agent set at
+// versions) stays beside it. The docker substrate fixes its agent set at
 // create but its models are editable.
 const AGENTS_BOX_ORDER = ["claude", "pi"];
 const AGENTS_BOX_LABELS = { claude: "Claude", pi: "pi" };
@@ -23755,11 +23637,10 @@ function agentsBoxContent(name, d, cat, staged) {
     const local = Array.isArray(d.agents_local) ? d.agents_local : [];
     const harness = d.harness || {};
     const isDind = d.kind === "dind";
-    const isResearch = d.kind === "research";
-    const on = new Set(isResearch ? ["claude"] : local);
+    const on = new Set(local);
     // ---- the badges ----
     const offered = AGENTS_BOX_ORDER.filter((a) =>
-        isResearch ? a === "claude" : (local.includes(a) || (isDind && staged.includes(a))));
+        local.includes(a) || (isDind && staged.includes(a)));
     const badges = offered.map((a) => {
         const card = el("div", { class: "box-opt-card" + (on.has(a) ? " selected" : "") },
                         [el("span", { class: "box-opt-name" }, [AGENTS_BOX_LABELS[a] || a])]);
@@ -23794,10 +23675,6 @@ function agentsBoxContent(name, d, cat, staged) {
     claudeModelI.addEventListener("input", () => { claudeTouched.model = true; });
     claudeEffortS.addEventListener("change", () => { claudeTouched.effort = true; });
     const claudeRows = harnessClaudeRows(cat, harness);
-    const researchPickers = isResearch && cat
-        ? MODEL_PICKER_SPECS.filter(([ct]) => ct !== "supervisor").map(([ct, title, hint]) =>
-            [ct, modelPicker(cat, ct, title, hint, { unchanged: true })])
-        : [];
     // A researcher project: the finding referee's model under
     // Claude (pi's referee has its own row on pi's tab). Read at each referee
     // run, so a change restarts nothing.
@@ -23893,7 +23770,6 @@ function agentsBoxContent(name, d, cat, staged) {
         }),
         ...claudeNotes.map((t) => el("div", { class: "hint" }, [t])),
         claudeRows.node,
-        ...researchPickers.map(([, p]) => p.node),
         refereePicker ? refereePicker.node : null,
         editorPicker ? editorPicker.node : null,
         ...helperPickers.map(([, p]) => p.node),
@@ -24077,13 +23953,13 @@ function agentsBoxContent(name, d, cat, staged) {
     // The test policy, directly under the working mode, on the same projects.
     const tp = d.dev ? testPolicySwitch(null, harness.test_policy || TEST_POLICY_DEFAULT) : null;
     // The writing style, on every project that gets RS's working-mode files
-    // (Docker-in-Docker, not research): under the test policy where it shows.
+    // (Docker-in-Docker): under the test policy where it shows.
     const st = isDind ? styleSwitch(null, harness.style || STYLE_DEFAULT) : null;
     // ---- Apply ----
     const apply = el("button", { class: "btn btn-secondary" }, ["Apply"]);
     const applyMsg = el("div", { class: "config-empty" });
     apply.onclick = () => { applyMsg.textContent = agentsBoxApply(name, d, {
-        on, local, isDind, isResearch, harness, sw, roleAgents, tp, st, claudeRows, piRows, researchPickers,
+        on, local, isDind, harness, sw, roleAgents, tp, st, claudeRows, piRows,
         refereePicker, helperPickers, editorPicker, editorUnset,
         piReferee: piRefereeNode ? { model: () => piRefereeModelI.value.trim(),
                                      thinking: () => piRefereeThinkS.value,
@@ -24102,14 +23978,12 @@ function agentsBoxContent(name, d, cat, staged) {
     }) || ""; };
     // ---- Update (the cached versions, live) ----
     const upd = el("button", { class: "btn btn-secondary" }, ["Update"]);
-    const deployed = isResearch ? ["claude"]
-        : isDind ? (Array.isArray(d.agents_staged) && d.agents_staged.length ? d.agents_staged : ["claude"])
+    const deployed = isDind ? (Array.isArray(d.agents_staged) && d.agents_staged.length ? d.agents_staged : ["claude"])
         : (d.agents || []);
     upd.disabled = !deployed.length || !d.running;
     upd.title = d.running ? "Deploy the cached agent versions into this project"
                           : "Start the project to update its agents";
-    upd.onclick = () => mgmtAgentsUpdateDialog(name, deployed, d.kind !== "docker",
-                                               isResearch ? ["claude"] : local);
+    upd.onclick = () => mgmtAgentsUpdateDialog(name, deployed, d.kind !== "docker", local);
     return [
         badges.length ? el("div", { class: "box-opt-cards agent-badges" }, badges.map((x) => x.card))
                       : null,
@@ -24196,8 +24070,7 @@ function accountLinksRow(name, al, running) {
         el("div", { class: "config-hint" }, [
             "Blocked: Claude gets no claude.ai connectors, no Remote Control, no Claude " +
             "in Chrome and no claude.ai artifacts. A change applies to Claude sessions " +
-            "started afterwards; workers follow at their next spawn and role agents at " +
-            "the project's next start.",
+            "started afterwards.",
         ]),
     ]);
     // What Claude's own settings say now, when it is not the saved choice.
@@ -24226,7 +24099,7 @@ function accountLinksRow(name, al, running) {
 // The ⚙ Box agents section (I33 slice 3, the box half): a box's agent
 // settings after it was added — a Claude box's model and effort (any project),
 // a dev box's working mode, test policy and Doer/Checker models, and any box's
-// writing style (both outside research projects). Same data as the Agents box
+// writing style. Same data as the Agents box
 // (its one read); same inline save as ⚙ Box folders. A model change is written
 // into the running box at once; a working-mode, test-policy or writing-style
 // change restarts the box fresh; a stopped box takes either when it next starts.
@@ -24254,11 +24127,9 @@ function boxAgentsSection(name, d, cat) {
             ["Couldn't read the project's boxes."]));
         return section;
     }
-    // Every box listed has an agent; outside a research project each takes a
-    // writing style, whatever its type.
-    const styleOn = d.kind === "dind";
-    const boxes = (Array.isArray(d.boxes) ? d.boxes : [])
-        .filter((b) => b.agent === "claude" || b.mode_editable || styleOn);
+    // Every box listed has an agent, and so takes a writing style, whatever
+    // its type.
+    const boxes = Array.isArray(d.boxes) ? d.boxes : [];
     if (!boxes.length) return null;
     const sel = el("select", {}, boxes.map((b) =>
         el("option", { value: b.name }, [b.name + " (" + (AGENTS_BOX_LABELS[b.agent] || b.agent) +
@@ -24270,7 +24141,7 @@ function boxAgentsSection(name, d, cat) {
     let cur = null;
     const draw = () => {
         const b = boxes.find((x) => x.name === sel.value) || boxes[0];
-        cur = boxAgentsRows(b, cat, () => { what.textContent = boxAgentsWhat(b, cur); }, styleOn);
+        cur = boxAgentsRows(b, cat, () => { what.textContent = boxAgentsWhat(b, cur); });
         rowsWrap.replaceChildren(cur.node);
         what.textContent = boxAgentsWhat(b, cur);
         status.replaceChildren();
@@ -24429,11 +24300,11 @@ function boxAccountLinksRow(name, b) {
 }
 
 // One box's controls: Claude's model + effort (a Claude box), the working-mode
-// switch, the test-policy switch and the Doer/Checker rows (a dev box outside
-// research), and the writing style (`styleOn`: any box outside research).
-function boxAgentsRows(b, cat, onChange, styleOn) {
+// switch, the test-policy switch and the Doer/Checker rows (a dev box), and the
+// writing style (any box).
+function boxAgentsRows(b, cat, onChange) {
     const parts = [];
-    let modelI = null, effortS = null, sw = null, tp = null, st = null;
+    let modelI = null, effortS = null, sw = null, tp = null;
     let claudeRows = null, piRows = null;
     if (b.agent === "claude") {
         const init = b.claude || { model: "", effort: "" };
@@ -24492,19 +24363,17 @@ function boxAgentsRows(b, cat, onChange, styleOn) {
         parts.push(sw.node, tp.node, rows ? rows.node : null);
         syncRows();
     }
-    if (styleOn) {
-        // The writing style re-runs the box too, so the line under the
-        // controls follows it.
-        st = styleSwitch(() => onChange(), (b.harness || {}).style || STYLE_DEFAULT);
-        parts.push(st.node);
-    }
+    // The writing style re-runs the box too, so the line under the controls
+    // follows it.
+    const st = styleSwitch(() => onChange(), (b.harness || {}).style || STYLE_DEFAULT);
+    parts.push(st.node);
     return {
         node: el("div", { class: "box-agents-rows" }, parts.filter((n) => n)),
         model: () => (modelI ? modelI.value.trim() : null),
         effort: () => (effortS ? effortS.value : null),
         mode: () => (sw ? sw.value() : null),
         policy: () => (tp ? tp.value() : null),
-        style: () => (st ? st.value() : null),
+        style: () => st.value(),
         rowsFields: () => (sw && harnessModeRoles(sw.value()).length
             ? Object.assign({}, claudeRows ? claudeRows.fields() : {}, piRows ? piRows.fields() : {})
             : {}),
@@ -24717,15 +24586,6 @@ function agentsBoxApply(name, d, f) {
             lines.push(`Writing style: ${spec ? spec.label || spec.name : style}.`);
         }
     }
-    f.researchPickers.forEach(([ct, p]) => {
-        const v = p.value();
-        if (v.model) payload[ct + "_model"] = v.model;
-        if (v.effort) payload[ct + "_effort"] = v.effort;
-        if (v.model || v.effort) {
-            lines.push(ct === "worker" ? "Workers' model: the next worker spawned uses it."
-                                       : "Role-MCPs' model: re-runs those services.");
-        }
-    });
     if (f.refereePicker) {
         const v = f.refereePicker.value();
         if (v.model) payload.referee_model = v.model;
@@ -26395,8 +26255,7 @@ function mgmtAccountLinksToggle(name, blocked, running) {
                 : `Block Claude in "${name}" from claude.ai connectors, Remote Control, ` +
                   "Claude in Chrome and claude.ai artifacts. ") +
             (running
-                ? "Nothing restarts; Claude sessions started afterwards follow it, workers at " +
-                  "their next spawn and role agents at the project's next start."
+                ? "Nothing restarts; Claude sessions started afterwards follow it."
                 : "The project is stopped: the choice is saved and written into Claude's " +
                   "settings at its next start; nothing is started.")])],
         request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {

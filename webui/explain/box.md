@@ -1,7 +1,7 @@
 # Boxes
 
-Isolated containers you add **inside a dind project** (sandbox-dind or
-research) — for un-vetted code, a scoped agent task, or a browser / data
+Isolated containers you add **inside a dind project** (such as
+sandbox-dind) — for un-vetted code, a scoped agent task, or a browser / data
 session. A box stays until you remove it: restarting the project brings its
 boxes back, and a box's files, in the project's `boxes/<name>/` folder, stay
 across restarts.
@@ -77,8 +77,7 @@ Independent of the type:
   Gitea; the box can add to its main history but never delete or rewrite it.
   Not with rs-fetch.
 - **MCP tools** — the MCP servers the box's agent may use. The list holds the
-  servers the project's own agent has under Services → MCP (in a research
-  project, its analysis workers), none ticked. The box gets the ones you tick;
+  servers the project's own agent has under Services → MCP, none ticked. The box gets the ones you tick;
   calls to any other server are refused. Change them later under Services →
   MCP.
 - **Read-only folders** — tick **Add folders** and type the project folders the
@@ -89,14 +88,13 @@ Independent of the type:
 - **Share files** — off by default (the OpenKnowledge type starts with it
   ticked), and set when the box is created: to change it, remove the box and
   add it again. A box that shares gets a mailbox, `/workspace/shared/<box>/`
-  — the one project folder it writes, which the project agent, the workers
+  — the one project folder it writes, which the project agent
   and the other sharing boxes read — and reads, under `/workspace/shared/`,
   the project agent's mailbox and the other sharing boxes' mailboxes,
-  including boxes added after it. It never sees the workers' or the role
-  services' output unless you give it `shared` as a read-only folder. A box
+  including boxes added after it. A box
   that does not share has no mailbox and no `/workspace/shared` (only what you
   give it as read-only folders), and nothing it writes is put where the project agent
-  or the workers look. On the project side a sharing box's mailbox is
+  looks. On the project side a sharing box's mailbox is
   `shared/.boxes/<box>/`; it stays when the box is removed, and a sharing box
   added later under the same name writes into it again. When the project has
   a sharing OpenKnowledge box, every other sharing box and the project's own
@@ -111,9 +109,8 @@ A folder is given by its path in the project, any depth (`data`,
 `results/run3`); the box window lists the project's top-level folders under the
 field as a reminder. Every level of the path must be a real folder — a link or
 a file anywhere along it is refused. Giving `shared` gives the box every
-mailbox and every role service's publication, read-only at `/mnt/shared` — the
-way to show a box the workers' output. Inside `boxes/`, `workers/`, `shared/`,
-`.role-mcps/` and `.orchestrator/` only the whole folder can be given: other
+mailbox, read-only at `/mnt/shared`. Inside `boxes/`, `shared/` and
+`.orchestrator/` only the whole folder can be given: other
 agents write there, and a folder they could swap for a link would hand the box
 what the link points at. For the same reason a host folder mounted at
 `mnt/<name>` is given whole, never a folder inside it. Change a box's folders
@@ -122,8 +119,7 @@ field): saving restarts the box fresh, so its agent logs in again and its setup
 runs again; the box's own files are untouched.
 
 Everything in a given folder is readable inside the box, **credentials
-included**: `workers/` holds a copy of the project's Claude login in each
-worker's folder, `boxes/` holds every box's own files (other boxes'
+included**: `boxes/` holds every box's own files (other boxes'
 notes, clones and configuration), `.orchestrator/` holds the project's wiring, `.creds-stash/`
 holds the login while the project is updated, and a sandbox-dind project's setup
 clone keeps the GitHub token it was cloned with in its git settings.

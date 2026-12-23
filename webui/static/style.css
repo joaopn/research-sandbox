@@ -1972,8 +1972,6 @@ html.mobile .usage-name { max-width: 150px; }
 /* Multiple per-row management actions (start/stop · attach · update · destroy) */
 .mgmt-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 
-/* create-form --enable preset checkboxes */
-.mgmt-checks { display: flex; flex-wrap: wrap; gap: 10px; }
 .mgmt-check {
     display: inline-flex;
     align-items: center;
@@ -2425,15 +2423,10 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
     text-transform: uppercase;
     letter-spacing: 0.5px;
 }
-/* The worker presets (Enable) in Settings: not a .field (the bleed), so the
-   .field's own 12px gap under it is kept here. */
-.create-card .create-enable { margin-bottom: 12px; }
 /* The Settings box: each tickbox (clone a git repo, Share folders) on a line
    of its own. The box's .mgmt-check is inline, so the two would share a line
    while the clone group is hidden; 8px is the gap the box keeps under its
-   head, and the egress field's own 12px bottom margin absorbs it. The Enable
-   presets sit in their own wrapping row, which the rule only moves down by
-   the same 8px under its caption. */
+   head, and the egress field's own 12px bottom margin absorbs it. */
 .create-card .create-settings .mgmt-check { display: flex; width: fit-content; margin-top: 8px; }
 
 /* Box window: the agent cards and the model/effort row sit on one line — "which
@@ -3330,7 +3323,6 @@ html.mobile .searchsvc-msg { max-width: 92%; }
 .mcp-wire-wrap { margin: 8px 0 0; }
 .mgmt-ptable .mcp-wire-cell { white-space: normal; }
 .mgmt-ptable .mcp-wire-box td:first-child { padding-left: 28px; }
-.mcp-wire-for { margin-left: 8px; color: var(--fg-muted); font-size: 12px; }
 .mcp-wire-badge { background: none; font-family: inherit; overflow-wrap: anywhere; }
 .mcp-wire-badge.pending { opacity: 0.5; }
 .mcp-wire-note { font-size: 12px; color: var(--fg-muted); margin-top: 6px; }

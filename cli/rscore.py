@@ -6547,7 +6547,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
                                        dev_user, effective_dev_branch,
                                        progress, local=req.dev_local)
 
-        progress.step("wire", "enabling workers")
+        progress.step("wire", "connecting shared services")
 
     # Universal dev-lane wiring (STAGE_DEV_GITEA S3; fetch is OPT-IN now): once
     # the shared gitea exists, EVERY project's NETWORK is wired to it at create

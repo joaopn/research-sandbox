@@ -32,9 +32,8 @@ adding the box stops with that message.
 
 ## Settings on a dev box
 
-- **Agent** — the project's first agent by default. With an agent picked
-  (outside a research-workflow project), a **Working mode** group sets how the
-  agent works.
+- **Agent** — the project's first agent by default. With an agent picked,
+  a **Working mode** group sets how the agent works.
 - **Editor** — on by default (code-server).
 - **Share files** — available, as on any box.
 - **MCP tools** — available, as on any box.

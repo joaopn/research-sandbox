@@ -347,13 +347,10 @@ SERVICES = {
         "upstream_path": "/",
     },
     # The project's terminal: byobu in its top-level container, attached via
-    # SSH. Its static label names the research supervisor; every other project
-    # type is relabelled SHELL_TAB_LABEL by project_services_handler. The id
+    # SSH. Its label is a shell's: an agent may run there. The id
     # stays `supervisor` everywhere. The new-session lands in bash (NON-login,
     # as before) after cat-ing the workflow greeting if one was staged
-    # (STAGE_SPAWN_GREETING): the research workflow ships no greeting yet, so
-    # this is a clean no-op today — the mechanism is in place for a later
-    # manifest-only add.
+    # (STAGE_SPAWN_GREETING), a clean no-op otherwise.
     # The service id was once `xterm` (named after the renderer)
     # and is now `supervisor` (named after what it actually connects
     # to). Existing projects' `research.service.xterm` labels are
@@ -365,7 +362,7 @@ SERVICES = {
     # TERMINAL_START: session name, folder, greeting then bash); a change to
     # one is a change to both.
     "supervisor": {
-        "label": "Supervisor (CLI)",
+        "label": "Shell (CLI)",
         "kind": "ssh",
         "always_on": True,
         "renderer": "xterm.js",
@@ -377,19 +374,11 @@ SERVICES = {
         ),
     },
     # (The agent-less `management` tab was retired in STAGE_SANDBOX_DIND_AGENT —
-    # sandbox-dind shows this same terminal tab, labelled SHELL_TAB_LABEL.)
+    # sandbox-dind shows this same terminal tab.)
     # Boxes (kind="sandbox") are NOT static entries — they're per-project and
     # arbitrarily named, synthesized on demand as `box-term-<name>` tabs by
     # project_services_handler (see box_term_service below).
 }
-
-# The terminal tab's label for every project whose top-level container is not
-# the research supervisor (image rs-supervisor): the dind workflows on
-# rs-sandbox-dind (dev, sandbox-dind, store dind workflows) and every
-# docker-substrate project. Their terminal is a shell: an agent may run there,
-# but no research supervisor.
-SHELL_TAB_LABEL = "Shell (CLI)"
-
 
 # Boxes (kind="sandbox") are per-project and arbitrarily named, so they can't be
 # static SERVICES entries. Their tab id is `box-term-<name>` and the tab is

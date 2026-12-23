@@ -6,18 +6,17 @@ agent**. The lean "just give me a box" workflow.
 ## What it is
 
 A `docker` substrate project: one plain runc container (`rs-minimal`), not a
-docker-in-docker host. No supervisor, no workers, no role-MCPs. You get a shell
+docker-in-docker host. You get a shell
 (and, if you enable it, the code-server editor) behind the project's egress
 filter. By default it boots **un-authed and editor-off** — genuinely minimal.
 
 ## When to use
 
 - You want a disposable, network-confined scratch box — run a script, try a
-  package, poke at data — without standing up the whole research workflow.
-- You don't need an agent or parallel workers.
+  package, poke at data — without inner Docker.
+- You don't need an agent.
 
-Reach for **research** if you want a supervising agent + workers; **sandbox-dind** if
-you want to spin *several* isolated boxes yourself.
+Reach for **sandbox-dind** if you want to spin *several* isolated boxes yourself.
 
 ## How it works
 
@@ -42,4 +41,4 @@ RSORCHESTRATIONSVG
 ## Lifecycle
 
 `create --workflow sandbox` → open the Shell (or Editor) tab → work → `destroy`.
-No supervisor session, no logbook, no worker review cycle — it's just the box.
+It's just the box.

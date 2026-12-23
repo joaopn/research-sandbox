@@ -1,28 +1,25 @@
 # Sandbox-dind workflow
 
 An **agent-less** docker-in-docker management host: a shell from which *you* spin
-up isolated boxes via `rs-sandbox`, with no supervising Claude session.
+up isolated boxes via `rs-sandbox`.
 
 ## What it is
 
-A `dind-sysbox` project using the `rs-sandbox-dind` overlay — the same isolated
-DIND substrate as the research workflow, but with **no agent layer**: no supervisor
-Claude, no `rs-worker`. Its top-level container gives you a management shell whose
+A `dind-sysbox` project using the `rs-sandbox-dind` overlay: an isolated
+DIND substrate with **no agent layer**. Its top-level container gives you a management shell whose
 job is to launch and tear down isolated boxes inside its inner Docker daemon.
 
 ## When to use
 
-- You want to run several independent, isolated boxes and drive them yourself,
-  rather than have a supervisor agent plan and spawn workers for you.
+- You want to run several independent, isolated boxes and drive them yourself.
 - You want DIND isolation + per-box containment without an agent in the loop.
 
-Reach for **research** if you want the supervising agent + worker pipeline;
-**sandbox** if a single confined box is all you need.
+Reach for **sandbox** if a single confined box is all you need.
 
 ## How it works
 
 The management container (`rs-sandbox-dind`) boots the inner Docker daemon and the
-`rs-inner` bridge itself (it has no MCP proxy), then you use the
+`rs-inner` bridge itself, then you use the
 in-container `rs-sandbox` CLI to create blank isolated boxes (`rs-box-<name>`).
 Boxes draw from the PI IP range, sit behind the project's (locked-by-default)
 router egress, and boot un-authed — containment is router + no-creds + container

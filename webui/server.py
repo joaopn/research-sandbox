@@ -133,7 +133,7 @@ HTTP_CHECK_REPLY_TIMEOUT_S = 10.0
 HTTP_CHECK_CONCURRENCY = 32
 
 # Read-side mount of the host projects folder. The per-project markers (the
-# rail badge, the config box's flavor), the services/ports registries and the
+# rail badge), the services/ports registries and the
 # user-triggered disk sizing all read from this tree. Compose mounts it `:ro`;
 # the server further enforces project names match a strict regex and resolve
 # inside this root.
@@ -1038,7 +1038,7 @@ _MCP_RUN_ACTIONS = {
 }
 # The wiring actions (POST /broker/mcp/<action>): same handler factory.
 _MCP_WIRING_ACTIONS = {
-    "wire": ("mcp_wire", ("project", "box", "servers", "workers")),
+    "wire": ("mcp_wire", ("project", "box", "servers")),
     "wiring-reset": ("mcp_grants_reset", ()),
 }
 
@@ -2753,8 +2753,6 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
         if isinstance(req_body, dict):
             for k in ("enable", "disable",
                       "supervisor_model", "supervisor_effort",
-                      "worker_model", "worker_effort",
-                      "role_model", "role_effort",
                       # the ⚙ Agents box's Referee rows (researcher),
                       # Claude's and pi's
                       "referee_model", "referee_effort",
@@ -4178,8 +4176,7 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         body = {}
     name = body.get("name")
-    # Lockstep with DEV_PROJECT_WEBUI_FIELDS. A dev project has no worker layer, so
-    # the dev card carries the supervisor pair only.
+    # Lockstep with DEV_PROJECT_WEBUI_FIELDS.
     args = {"name": name, "workflow": body.get("workflow"),
             "url": body.get("url"), "pat": body.get("pat"),
             "branch": body.get("branch"),
@@ -5087,33 +5084,21 @@ async def _assemble_services(request: web.Request, project: str,
         ])
         probe_up = {sid: up for (sid, _), up in zip(probe_jobs, results)}
 
-    # Only the research lab's top-level container is a supervisor (image
-    # rs-supervisor: dind substrate, type research). Every other project — the
-    # rs-sandbox-dind workflows (dev, sandbox-dind, store dind ones) and every
-    # docker-substrate project (type derives to research there) — gets its
-    # terminal tab relabelled SHELL_TAB_LABEL, while the id stays `supervisor`.
-    # Both read off the project marker; the substrate stays hidden from the user.
+    # Read off the project marker; the substrate stays hidden from the user.
     is_docker = _read_project_substrate(project) == "docker"
-    has_supervisor = not is_docker and _read_project_type(project) == "research"
 
     out: dict[str, dict] = {}
     for sid, svc in services.SERVICES.items():
-        # Every flavor shows the terminal tab (labelled per has_supervisor above).
+        # Every project shows the terminal tab.
         # The Editor (code-server) tab is port-probed below; sandbox-dind
         # defaults the editor OFF (lean), so its probe fails and the Editor tab
         # auto-omits unless --enable code-server.
-        if sid == "supervisor" and is_docker:
-            out[sid] = {**svc, "label": services.SHELL_TAB_LABEL}
-            continue
         if sid == "supervisor":
             # Box harness is a standing dind utility (STAGE_DIND_UNIFY): ANY non-docker
-            # project (research + sandbox-dind) can spawn rs-sandbox boxes, so stamp
-            # box_harness so the SPA shows the box "+" control. (Reached only for
-            # non-docker — the docker case continued above.) Copy the spec — never
-            # mutate the shared SERVICES dict.
-            out[sid] = {**svc, "box_harness": not is_docker,
-                        **({} if has_supervisor
-                           else {"label": services.SHELL_TAB_LABEL})}
+            # project can spawn rs-sandbox boxes, so stamp box_harness so the SPA
+            # shows the box "+" control. Copy the spec — never mutate the shared
+            # SERVICES dict.
+            out[sid] = {**svc, "box_harness": not is_docker}
             continue
         if svc.get("always_on"):
             out[sid] = svc
@@ -5889,7 +5874,7 @@ def _read_exported_ports(project: str) -> list[dict]:
 def _read_project_marker(project: str) -> dict:
     """Parse a project's `.orchestrator/project.json` off the `/projects:ro`
     bind-mount, or {} when missing/unreadable (legacy projects, bad JSON). The
-    single read behind _read_project_type / _read_project_substrate and the
+    single read behind _read_project_substrate and the
     rail's workflow label — same no-cache, no-socket discipline as
     _read_project_extensions. The marker carries {type, substrate, workflow, agent}.
     The project's container can write this file, so it is read without
@@ -5912,10 +5897,9 @@ def _agents_local_from_marker(marker: object) -> list[str]:
     and editor), from the marker alone. TOLERANT MIRROR of
     rscore._marker_local_agents (the webui image carries no cli/; a pytest
     extracts this function and pins the pair equal over a marker table).
-    Docker substrate first (its marker carries `type: research`): exactly the
-    record. Not sandbox-dind (research, or no marker): claude. Sandbox-dind:
-    exactly the record on a project marked `agents_exact: true`; on an older
-    one, claude plus the record when it records any agent; else nothing.
+    Docker substrate: exactly the record. Any other project: exactly the
+    record on one marked `agents_exact: true`; on an older one, claude plus
+    the record when it records any agent; else nothing.
     Always a subset of _agents_staged."""
     data = marker if isinstance(marker, dict) else {}
     raw = data.get("agents")
@@ -5923,8 +5907,6 @@ def _agents_local_from_marker(marker: object) -> list[str]:
                 if isinstance(raw, list) else [])
     if data.get("substrate") == "docker":
         return recorded
-    if data.get("type") != "sandbox-dind":
-        return ["claude"]
     if data.get("agents_exact") is True:
         return recorded
     return list(dict.fromkeys(["claude", *recorded])) if recorded else []
@@ -5960,19 +5942,10 @@ def _project_has_fetch(project: str) -> bool:
                for e in _read_project_extensions(project).values())
 
 
-def _read_project_type(project: str) -> str:
-    """Legacy project flavor ("research" | "sandbox-dind"), defaulting to "research"
-    for missing/unreadable markers. NOTE: a bare docker box derives to
-    "research" too — for a user-facing label prefer the marker's `workflow`
-    (what the user actually picked), which the rail badge now shows."""
-    return ("sandbox-dind" if _read_project_marker(project).get("type") == "sandbox-dind"
-            else "research")
-
-
 def _read_project_substrate(project: str) -> str:
     """Containment substrate ("docker" | "dind-sysbox"), defaulting to
     "dind-sysbox" for legacy markers that predate the docker substrate. Used to
-    render a bare docker box's tabs correctly (no claude-supervisor)."""
+    render a bare docker box's tabs correctly (no box "+")."""
     return ("docker" if _read_project_marker(project).get("substrate") == "docker"
             else "dind-sysbox")
 
@@ -6003,27 +5976,23 @@ def _project_workspace(name: str) -> Path | None:
 
 def _project_summary(name: str) -> dict:
     """The rail badge / config-box data for one project, read from the
-    project marker ONLY — {flavor, workflow}, or {error: not_found} when the
+    project marker ONLY — {workflow, agents…}, or {error: not_found} when the
     name fails validation or has no workspace on disk. Deliberately walk-free:
     this is what the rail paints on every render and what each config box
     reads, so it must cost one small file read per project, never a tree
-    walk. `flavor` is the legacy derived type ("research" | "sandbox-dind",
-    the config box gates its worker pickers on it); `workflow` is what the
-    user picked (the rail badge), falling back to the flavor for markers that
-    predate the workflow field."""
+    walk. `workflow` is what the user picked (the rail badge); null, so no
+    badge, for a marker that names none."""
     if _project_workspace(name) is None:
         return {"error": "not_found"}
     marker = _read_project_marker(name)
-    flavor = "sandbox-dind" if marker.get("type") == "sandbox-dind" else "research"
     # Only a string leaves the record: a non-list `agents` would raise, and a
     # NaN `workflow` (json.loads accepts it) would make the reply unparseable
     # in the browser — either blanks every badge of the batch (B225).
     wf = marker.get("workflow")
     raw = marker.get("agents")
     return {
-        "flavor": flavor,
-        "workflow": wf if isinstance(wf, str) and wf else flavor,
-        # The project's deployed agent set (marker `agents`; [] on research and
+        "workflow": wf if isinstance(wf, str) and wf else None,
+        # The project's deployed agent set (marker `agents`; [] on
         # legacy markers) — the Agents row + the box window's agent choices read
         # it (a box can only deploy what THIS project staged). Marker reads,
         # so the summary stays walk-free.
@@ -6083,7 +6052,7 @@ def _project_disk_bytes(name: str) -> dict:
 
 async def projects_status_handler(request: web.Request) -> web.Response:
     """GET /projects/status?names=foo,bar — batched per-project marker
-    lookup: {name: {flavor, workflow, agents…, tracking} | {error: not_found}}.
+    lookup: {name: {workflow, agents…, tracking} | {error: not_found}}.
 
     Names are client-supplied (the SPA's vault drives the rail) and
     validated against PROJECT_NAME_RE before any filesystem access. Each
