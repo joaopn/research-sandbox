@@ -1004,8 +1004,11 @@ def _copy_gitea(volumes: dict[str, str], progress) -> bool:
 # replaces a container of another version, and a package MCP server's start
 # refuses once RS's runner image changed. A backup must do none of that: what
 # ran before it runs after it, in the same container, with no registry needed.
+# Like every start, these refuse data in a folder RS may not use (places.in_folder).
 
 def _start_aldine_again(containers: list) -> None:
+    for item in (aldine.DATA_VOLUME, aldine.SECRETS_VOLUME):
+        places.in_folder(item)
     for c in reversed(containers):                      # the compiler before the app
         _docker(["start", c], f"{c} could not be started")
     if not rscore._aldine_wait_healthy():
@@ -1023,6 +1026,7 @@ def _start_search_again(_containers: list) -> None:
 
 
 def _start_mcp_again(name: str) -> None:
+    places.in_folder(mcp_run.volume_name(name))
     _docker(["start", mcp_run.container_name(name)],
             f"the MCP server {name} could not be started")
     rscore._mcp_run_after_start(name)

@@ -15,7 +15,7 @@ Three surfaces. The **host CLI** is the foundation; the **browser UI** and the *
 | `RS_CACHE` | What RS can make again: the downloads, the box images, the logs | `cache/` in the data folder |
 | `RS_DATASETS` | The folders that projects created in the browser may share | `datasets/` in the data folder |
 
-Five more settings put what the containers write in folders of your choice; without them it is in Docker volumes. `RS_GITEA_DATA`, `RS_ALDINE_DATA` and `RS_SEARCH_DATA` are for the data of Gitea, Aldine and the runner, `RS_MCP_DATA` for the MCP servers RS runs, and `RS_INNER_DOCKER` for the projects' inner Docker. Make the folder and set it before you first turn the service on, add the first MCP server or create the first project ([The services' data in a folder](on-disk.md#the-services-data-in-a-folder)).
+Five more settings put what the containers write in folders of your choice; without them it is in Docker volumes. `RS_GITEA_DATA`, `RS_ALDINE_DATA` and `RS_SEARCH_DATA` are for the data of Gitea, Aldine and the runner, `RS_MCP_DATA` for the MCP servers RS runs, and `RS_INNER_DOCKER` for the projects' inner Docker. Make the folder with no access for anyone but you (`mkdir -m 700 <folder>`; RS refuses one that other users can enter), and set it before you first turn the service on, add the first MCP server or create the first project ([The services' data in a folder](on-disk.md#the-services-data-in-a-folder)).
 
 Each is an absolute path; `${HOME}` may be used in it. Choose them before you create the first project: changing one later does not move what is already there. [What you get on disk](on-disk.md) lists what is in each folder.
 

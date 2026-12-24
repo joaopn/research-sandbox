@@ -18392,6 +18392,12 @@ def _start_gitea_container(host_port: str, *, tries: int | None = None,
     caller that holds it SHARED passes it as `shared_lock`, and it is raised
     here only for that (_GiteaLockBusy when another action holds it too)."""
     if not container_running(gitea.GITEA_CONTAINER):
+        volume = _container_data_volume(gitea.GITEA_CONTAINER)
+        try:
+            if volume:
+                places.in_folder(volume)    # refuses a folder RS may not use
+        except places.PlaceError as e:
+            die(str(e))
         r = run(["docker", "start", gitea.GITEA_CONTAINER], capture_output=True)
         if r.returncode != 0:
             err = r.stderr or r.stdout or ""
@@ -30176,7 +30182,11 @@ def _search_deliver(deadline: float | None, *, only_vpn: bool = False) -> None:
 
 
 def _search_start_container() -> None:
-    """Start the stopped service container and give it its route out."""
+    """Start the stopped service container and give it its route out; refused
+    while its data is in a folder RS may not use."""
+    with _place_refusals(search.SearchError):
+        for item in (search.CONVERSATIONS_VOLUME, search.DOCKER_VOLUME):
+            places.in_folder(item)
     r = _search_docker(["docker", "start", search.SERVICE_CONTAINER], None)
     if r.returncode != 0:
         raise _search_failed(f"{search.SERVICE_CONTAINER} could not be started", r)
@@ -37448,6 +37458,11 @@ def dev_board_import(req: "DevBoardImportRequest",
             raise HarnessError("gitea restore: Gitea's data volume is unknown",
                                "the running Gitea has no named data volume; "
                                "nothing was replaced")
+        try:
+            places.in_folder(data_volume)   # else it could not start again after the stop
+        except places.PlaceError as e:
+            raise HarnessError("gitea restore: Gitea's data cannot be used where it is",
+                               f"{e}; nothing was replaced")
 
         progress.step("verify", "checking the backup opens")
         try:

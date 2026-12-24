@@ -17,7 +17,9 @@ nothing. An item found in two places is an error, never a choice.
 
 A folder has no labels, so RS writes down, for each item it makes in one, the
 folder and the labels a volume would carry (paths.item_record_file). The folder a
-setting names is the operator's: RS never makes or removes it.
+setting names is the operator's: RS never makes, changes or removes it, and uses
+it only when no other user of the machine can enter it (_setting_folder): what a
+container writes there can be a program that runs as root for whoever starts it.
 """
 
 from __future__ import annotations
@@ -75,24 +77,39 @@ def _setting(item: str) -> "str | None":
 
 def check() -> None:
     """Raise paths.LocationError when a setting is not an absolute path. Whether
-    its folder is there is asked when an item is used."""
+    its folder is there and closed to others is asked when an item is used."""
     for setting in _KINDS:
         paths._folder(setting)
+
+
+def _setting_folder(setting: str) -> "Path | None":
+    """The folder a setting names, refused unless it is a real one that only the
+    user RS runs as can enter; None: not set."""
+    folder = paths._folder(setting)
+    if folder is None:
+        return None
+    if not _is_there(folder):
+        raise PlaceError(f"{setting} in .env names the folder {folder}, which does not exist; "
+                         "RS does not make it. Make the folder (or connect its disk), or "
+                         f"change {setting}")
+    found = folder.lstat()
+    wrong = ("belongs to another user" if found.st_uid != os.geteuid() else
+             "other users of this machine can enter"
+             if found.st_mode & (stat.S_IRWXG | stat.S_IRWXO) else "")
+    if wrong:
+        raise PlaceError(f"{setting} in .env names the folder {folder}, which {wrong}. RS keeps "
+                         "data there only in a folder that only its own user can enter")
+    return folder
 
 
 def folder_for(item: str) -> "Path | None":
     """The folder a new item of this name is made in; None: a Docker volume."""
     setting = _setting(item)
-    folder = paths._folder(setting) if setting else None
-    if folder is not None and not folder.is_dir():
-        raise PlaceError(f"{setting} in .env names the folder {folder}, which does not exist; "
-                         "RS does not make it. Make the folder (or connect its disk), or "
-                         f"change {setting}")
-    return folder
+    return _setting_folder(setting) if setting else None
 
 
 def _is_there(path: Path) -> bool:
-    """Whether the item's folder exists; anything else of its name is refused."""
+    """Whether the folder exists; anything else of its name is refused."""
     try:
         mode = path.lstat().st_mode
     except FileNotFoundError:
@@ -179,7 +196,7 @@ def folder_items(*settings: str) -> dict[str, Path]:
     found = {}
     settings = settings or tuple(_KINDS)
     for setting in settings:
-        folder, names = paths._folder(setting), _KINDS[setting]
+        folder, names = _setting_folder(setting), _KINDS[setting]
         if folder is None:
             continue
         try:
