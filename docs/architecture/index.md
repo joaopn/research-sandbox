@@ -63,6 +63,7 @@ Each page ends with its full list of design decisions and their costs; these are
 - What a person supplies for an RS tool inside a container (a settings file, a token) lives under `/workspace`, the only folder that survives a recreate; RS's own staged files may stay in home because RS writes them again whenever it re-creates the container.
 - Stop is a plain stop and Start a plain start: a project comes back as it was left. RS's changes arrive only with an Update, which keeps the previous container until the new one has passed its start checks; there is no undo after it.
 - RS keeps everything it writes in one data folder, which a setting names.
+- What a container writes is in a Docker volume by default, or in a folder the operator names; changing that setting moves nothing, and RS deletes there only the data the operator removes or replaces.
 - A project's container is built from the record beside its workspace, which the project cannot write; never from the container that was there.
 - A container's search path holds only the RS commands a person types there; RS's helpers live in a private folder, and a container from before that layout refuses helper actions until it is re-created.
 - Claude's links to the operator's Anthropic account (claude.ai connectors, Remote Control, Claude in Chrome, claude.ai artifacts) are blocked by default in every project and Claude box, by one switch; it is a default the agent can undo inside its own container, not a wall.

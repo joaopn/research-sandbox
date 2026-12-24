@@ -81,7 +81,10 @@ RUN chmod +x /usr/local/lib/rs/rs-web-loop /usr/local/lib/rs/rs-web-set \
 LABEL research.rs-commands="1"
 
 # Root, for the boot's first step (agent/rs-boot-user), which hands over to
-# `worker`: a `docker exec` that names no user is root's.
+# `worker`: a `docker exec` that names no user is root's. The host brings no box
+# image without this label into a project (MIRROR of rscore.BOOT_USER_LABEL);
+# the browser image inherits it.
+LABEL research.boot-user="1"
 USER root
 WORKDIR /workspace
 # tini (PID 1) comes from rs-ext-base.

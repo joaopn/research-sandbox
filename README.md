@@ -95,7 +95,7 @@ On Linux this needs [Sysbox](https://github.com/nestybox/sysbox#installation) 0.
 
 ## Install
 
-You need Docker 29 or newer with Compose 2.33.1 or newer, Python 3.9 or newer, a user account with id 1000, and a Claude account or an API key for pi.
+You need Docker 29 or newer with Compose 2.33.1 or newer, Python 3.9 or newer, an ordinary user account that may use Docker (not root), and a Claude account or an API key for pi.
 
 ```sh
 git clone https://github.com/joaopn/research-sandbox && cd research-sandbox

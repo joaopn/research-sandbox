@@ -7,7 +7,7 @@ nav_order: 3
 
 - [Docker](https://www.docker.com/) Engine 29.0 or newer, with Compose v2 (`docker compose`, 2.33.1 or newer); `research start` refuses older versions and says which it found
 - [Python](https://www.python.org/) 3.9+ (host CLI is stdlib-only — conda, pyenv, system Python, anything works)
-- A user account with id 1000 (`id -u` prints it): RS works only for that id, and `research start` refuses any other. The user inside every project has id 1000 and shares the project's files with you
+- An ordinary user account that may use Docker. RS does not run as root, and `research start` refuses it, with `sudo` too. The user inside every project and box gets your user and group ids, so the files a project writes are yours on the host
 - For Claude Code: an [Anthropic Claude](https://www.anthropic.com/) subscription (Pro/Team or API access). For pi: an API key from [OpenRouter](https://openrouter.ai/) or another provider — no Claude subscription needed. Either way you sign in *inside* the project; there are no host-side API keys
 
 > [!TIP]

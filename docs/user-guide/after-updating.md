@@ -30,11 +30,19 @@ A Workflow switch (Planner, Subagents, Checks) changed on a project that was not
 
 A `researcher` or `companion` project needs its image to carry the memory command its instructions describe. On an older image its Update ends with an error that names **Rebuild all**, and its memory is not set up until the rebuild and another Update.
 
-## Once: the update that checks Sysbox and the user id
+## Once: the update that lets RS run under any user id
+
+The user inside every project and box now gets the user and group ids of the user RS runs as. Before, that user always had id 1000, and RS worked only for an operator with the same id. RS still does not run as root.
+
+1. **Rebuild all** in the browser (Host → Software), or `python research.py start --rebuild`. Until then, creating and updating a project is refused with a message that names Rebuild all, and nothing about the project is changed. Adding a box to a project that does not hold a box image yet is refused the same way.
+2. Restart the broker and rebuild the browser UI, as in the table above.
+3. **Update** each project. A project you have not updated keeps working, and its Start and Stop work as before.
+
+In an updated project, a `docker exec` that names no user runs as root; [Debugging](debugging.md#a-command-in-a-project-or-box-from-the-host) shows how to name the user.
+
+## Once: the update that checks Sysbox
 
 RS now needs Sysbox 0.7.1 or newer where it uses Sysbox. With an older one, creating, starting and updating a project with its own inner Docker is refused, and the message names the version it found. Projects that are running keep running. Update Sysbox on the machine, then press **Start** again. A machine without Sysbox is not affected.
-
-`research start` also stops for a user whose id is not 1000; `id -u` prints yours. See [Prerequisites](prerequisites.md).
 
 ## Once: the update that makes Start a plain start
 

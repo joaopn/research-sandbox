@@ -132,8 +132,8 @@ def ok(r: subprocess.CompletedProcess, what: str) -> str:
 
 
 def in_project(p: Project, script: str, stdin: str = "") -> subprocess.CompletedProcess:
-    """A shell script in the project's container, as the container's user."""
-    return docker("exec", "-i", p.container, "sh", "-c", script, stdin=stdin)
+    """A shell script in the project's container, as the project's user."""
+    return docker("exec", "-i", "-u", "research", p.container, "sh", "-c", script, stdin=stdin)
 
 
 # --- reading the project -----------------------------------------------------
@@ -198,7 +198,8 @@ def signin(p: Project) -> str | None:
 
 def inner_image_id(p: Project, ref: str) -> str:
     """The id of an image in the project's own Docker, "" when absent."""
-    r = docker("exec", p.container, "docker", "image", "inspect", "-f", "{{.Id}}", ref)
+    r = docker("exec", "-u", "research", p.container,
+               "docker", "image", "inspect", "-f", "{{.Id}}", ref)
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
@@ -358,13 +359,15 @@ class LifecycleWithDocker(Lifecycle):
         assert source_id, f"the environment's Docker has no {INNER_SOURCE_IMAGE}"
         save = subprocess.Popen(["docker", "save", INNER_SOURCE_IMAGE],
                                 stdout=subprocess.PIPE)
-        load = subprocess.run(["docker", "exec", "-i", p.container, "docker", "load"],
+        load = subprocess.run(["docker", "exec", "-i", "-u", "research", p.container,
+                               "docker", "load"],
                               stdin=save.stdout, capture_output=True, text=True)
         save.stdout.close()
         assert save.wait() == 0 and load.returncode == 0, \
             f"loading {INNER_SOURCE_IMAGE} into the project's Docker failed, {outcome(load)}"
         p.inner_tag = f"{INNER_PROBE_REPO}:{secrets.token_hex(TOKEN_BYTES)}"
-        ok(docker("exec", p.container, "docker", "tag", INNER_SOURCE_IMAGE, p.inner_tag),
+        ok(docker("exec", "-u", "research", p.container,
+                  "docker", "tag", INNER_SOURCE_IMAGE, p.inner_tag),
            "tagging the image in the project's Docker")
         p.inner_image_id = inner_image_id(p, p.inner_tag)
         assert p.inner_image_id == source_id, \

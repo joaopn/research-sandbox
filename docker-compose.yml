@@ -92,6 +92,9 @@ services:
       - WEBUI_LISTEN_SUBNET=${WEBUI_LISTEN_SUBNET:-}
       - RS_PROJECTS_ROOT=/projects
       - RS_BROKER_SOCKET=/run/rs-broker/broker.sock
+      # The operator's uid can be one the image has no name for, and the SSH
+      # library behind the terminals stops without a local user name.
+      - LOGNAME=webui
     volumes:
       - rs-webui-tls:/app/tls
       # Persisted (project, service) → origin-port map, so each editor keeps

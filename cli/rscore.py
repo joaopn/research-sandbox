@@ -7973,9 +7973,6 @@ COMPOSE_VERSION_FLOOR = "2.33.1"
 # one, or one whose version cannot be read, such a project is refused at
 # create, Start and Update (sysbox_refusal), never run privileged instead.
 SYSBOX_VERSION_FLOOR = "0.7.1"
-# The user id RS works for: the user in every project and box image has it, and
-# a project's folder is shared between that user and the operator.
-OPERATOR_USER_ID = 1000
 
 
 def bridge_ifname(network: str) -> str:
@@ -12362,6 +12359,18 @@ def _require_base_image(what: str) -> None:
             "Software, Rebuild all builds it, then try again")
 
 
+def _dist_build_script(inner: str, *made: str) -> str:
+    """What a download's build container runs, as root: `inner` as the image's
+    user `research`, then the copy of what it left in its home (`made`) into the
+    mounted /out, given to the operator. Root copies, because /out is the
+    operator's alone; a copy that fails is given to the operator too, whose
+    next attempt clears it."""
+    own = f"chown -R {os.getuid()}:{os.getgid()} /out"
+    files = " ".join(f"/home/research/{m}" for m in made)
+    return (f"set -e; su - research -c {shlex.quote(inner)}; "
+            f"cp -a {files} /out/ || {{ {own}; exit 1; }}; {own}")
+
+
 def _agent_build_dist(agent: str, version: str) -> None:
     """Build agent@version IN a throwaway rs-minimal-base container and swap the
     captured ~/.local tree into the cache, owned by the operator. Host-side
@@ -12422,15 +12431,12 @@ def _agent_build_dist(agent: str, version: str) -> None:
         # the installer's stderr via run_check instead of silently producing an
         # empty tree (curl|bash masks curl's exit without pipefail). The launcher
         # is verified IN the container, where an absolute ~/.local/share symlink
-        # resolves. Root container: su to research for the install, then chown the
-        # captured tree to the operator (so a non-1000 host owns its cache).
+        # resolves.
         inner = ("set -e; set -o pipefail; "
                  + spec["install"].format(ver=version, npm_hold=npm_hold, **extras)
                  + f" && test -x ~/.local/bin/{bin_}"
-                 + ext_dl                       # tuck the .vsix into ~/.local BEFORE the capture
-                 + " && cp -a ~/.local /out/.local")
-        script = (f"set -e; su - research -c {shlex.quote(inner)}; "
-                  f"chown -R {os.getuid()}:{os.getgid()} /out")
+                 + ext_dl)                      # tuck the .vsix into ~/.local BEFORE the capture
+        script = _dist_build_script(inner, ".local")
         captured = tmp / ".local"
         # lexists, NOT exists: the launcher is a symlink to an absolute
         # ~/.local/share path — dangling on the host, but it resolves once a box
@@ -15014,7 +15020,7 @@ def _editor_build_dist(cs_version: str) -> None:
         # (|| true so a missing extension can't abort under set -e).
         strip = " ".join(f'rm -rf "$EXT_DIR/{e}" || true;' for e in _CODE_SERVER_STRIP_EXTS)
         ext_dl = "; ".join(
-            f"curl -fsSL --compressed -o /out/ext/{fn} {shlex.quote(url)}"
+            f"curl -fsSL --compressed -o ~/ext/{fn} {shlex.quote(url)}"
             for fn, url in ext_specs)
         # set -e + pipefail (mirror _agent_build_dist) so a `curl | sh` failure or a
         # missing extensions dir aborts with a NAMED error instead of silently
@@ -15027,11 +15033,9 @@ def _editor_build_dist(cs_version: str) -> None:
             'EXT_DIR="$(find ~/.local/lib -maxdepth 6 -type d -name extensions | head -n1)"; '
             '[ -n "$EXT_DIR" ] || { echo "code-server extensions dir not found" >&2; exit 1; }; '
             f"{strip} "
-            "cp -a ~/.local /out/.local; "
-            "mkdir -p /out/ext; "
+            "mkdir -p ~/ext; "
             f"{ext_dl}")
-        script = (f"set -e; set -o pipefail; su - research -c {shlex.quote(inner)}; "
-                  f"chown -R {os.getuid()}:{os.getgid()} /out")
+        script = _dist_build_script(inner, ".local", "ext")
         captured_local = tmp / ".local"
         ext_dir = tmp / "ext"
         built, last_err = False, ""
@@ -15388,10 +15392,8 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
             f"{_CONDA_PY} -m pip install --user --no-warn-script-location{pip_hold} "
             f"nbconvert=={nbconvert_ver} markdown=={markdown_ver}; "
             f"test -x ~/.local/bin/{_READER_BIN}; "
-            "cp -a ~/.local /out/.local; "
-            f"{_CONDA_PY} -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])' > /out/PYTHON_ABI")
-        script = (f"set -e; set -o pipefail; su - research -c {shlex.quote(inner)}; "
-                  f"chown -R {os.getuid()}:{os.getgid()} /out")
+            f"{_CONDA_PY} -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])' > ~/PYTHON_ABI")
+        script = _dist_build_script(inner, ".local", "PYTHON_ABI")
         captured_local = tmp / ".local"
         abi_file = tmp / "PYTHON_ABI"
         built, last_err = False, ""
@@ -15660,10 +15662,8 @@ def _node_build_dist(node_ver: str) -> None:
             '    /*) echo "bin/$l is an ABSOLUTE symlink — dist not relocatable" >&2; exit 1;; '
             '  esac; '
             'done; '
-            "cp -a ~/.local /out/.local; "
-            "~/.local/bin/npm --version > /out/NPM_VERSION")
-        script = (f"set -e; set -o pipefail; su - research -c {shlex.quote(inner)}; "
-                  f"chown -R {os.getuid()}:{os.getgid()} /out")
+            "~/.local/bin/npm --version > ~/NPM_VERSION")
+        script = _dist_build_script(inner, ".local", "NPM_VERSION")
         captured_local = tmp / ".local"
         npm_file = tmp / "NPM_VERSION"
         built, last_err = False, ""
@@ -15684,6 +15684,9 @@ def _node_build_dist(node_ver: str) -> None:
                 f"{last_err[-_AGENT_ERR_TAIL:] or 'no output'}")
         npm_ver = npm_file.read_text().strip()
         npm_file.unlink()
+        # mkdtemp's folder is the operator's alone; an app's build runs this
+        # node as the build image's own user (_app_build_dist).
+        tmp.chmod(0o755)
         if paths.node_dist_dir().exists():
             shutil.rmtree(paths.node_dist_dir())
         os.replace(tmp, paths.node_dist_dir())     # same fs (mkdtemp under the parent)
@@ -20328,9 +20331,12 @@ def _bring_box_image(container: str, network: str, workspace_path: "Path",
     # into the box's own folders: refused before anything is published or
     # pulled. Read from that exact id, so a concurrent rebuild cannot move it.
     # The same for an image from before RS's helper-command layout: the box
-    # tool would run its helpers where the image does not keep them.
+    # tool would run its helpers where the image does not keep them. And for one
+    # whose boot does not give the box's user the project's user's ids: what the
+    # box writes in its folder would be another user's.
     if _image_instructions_layout(host_id) != INSTRUCTIONS_LAYOUT_HOME \
-            or not _image_rs_commands(host_id):
+            or not _image_rs_commands(host_id) \
+            or not _label_is_set("image", host_id, label=BOOT_USER_LABEL):
         return BoxImageResult(BOX_IMAGE_OLD_LAYOUT)
     try:
         _connect_registry_to_project_network(network)
@@ -20586,10 +20592,11 @@ _HOME_RESTORE_IMAGE_TOO_OLD_MSG = (
     "the project image predates keeping the agents' sign-ins and settings when "
     "a project is re-created; rebuild the images under Host → Software → "
     "Rebuild all, then try again")
-# Project images built with this label start as root and give their user the
-# operator's ids (agent/rs-boot-user; a MIRROR of the LABEL lines in
-# Dockerfile.minimal and Dockerfile.sandbox-dind). On an older image nothing
-# does, and the operator loses access to the workspace's new files.
+# Project and box images built with this label start as root and give their user
+# the operator's ids (agent/rs-boot-user; a MIRROR of the LABEL lines in
+# Dockerfile.minimal, Dockerfile.sandbox-dind and Dockerfile.sandbox-box). On an
+# older image nothing does, and the operator loses access to the workspace's new
+# files.
 BOOT_USER_LABEL = "research.boot-user"
 BOOT_USER_OLD_IMAGE = (
     "the project image predates RS giving a project's user the user and group ids "
@@ -23025,7 +23032,7 @@ IMPORT_BRIEF_SRC = SCRIPT_DIR / "container" / "track-import" / "brief.md"
 IMPORT_SCRIPT_FILE = "finish-import.sh"
 IMPORT_SCRIPT_SRC = SCRIPT_DIR / "container" / "track-import" / IMPORT_SCRIPT_FILE
 # The mode of the request, brief and script files the host writes into the request
-# folder: the agents' user, in the operator's group, reads and removes them.
+# folder: the agents' user, who has the operator's ids, reads and removes them.
 IMPORT_FILE_MODE = 0o660
 # The source workspace's top-level names the copy leaves out: everything RS
 # itself writes into a project's workspace, so that what the new project has
@@ -23045,14 +23052,6 @@ IMPORT_LEFT_OUT = (
     ".orchestrator", ".creds-stash", ".creds-stash-home.json", ".creds-stash-pi",
     ".ssh-stash", ".gitconfig-stash", ".role-mcps", "boxes", "shared", "workers",
     ".workers", "mnt", ".rs", ".local")
-# The uid of the project image's agents' user `research` (baked at 1000 in
-# agent/Dockerfile.minimal-base). The lab container's entrypoint gives that
-# user the operator's gid (`groupmod -g $HOST_GID research`, HOST_GID being
-# os.getgid()) and the workspace (`chown research:research /workspace`), so
-# the agent's own files in the workspace are PROJECT_AGENT_UID:os.getgid() on
-# the host. The throwaway containers run as that pair: what they write is
-# owned exactly like the agent's own files.
-PROJECT_AGENT_UID = 1000
 # The copy, in the lab image (GNU tar 1.35, bash): the source's tree as a tar
 # stream into the new workspace's top, links kept as links (tar never follows
 # one unless told to), the names in "$@" (--exclude=./<name>) left out at the
@@ -23344,10 +23343,11 @@ def _import_source_kind_problem(source: str, marker: dict) -> str:
 def _import_container_args(pids_limit: "int | None") -> "list[str]":
     """The throwaway containers' common arguments: removed at exit, no
     network, a read-only root, no capabilities, no privilege gain, the
-    agents' user and the operator's group, the projects' task cap."""
+    operator's ids (the project's user has the same, so what they write is
+    owned like the agent's own files), the projects' task cap."""
     return ["docker", "run", "--rm", "--network", "none", "--read-only",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--user", f"{PROJECT_AGENT_UID}:{os.getgid()}",
+            "--user", f"{os.getuid()}:{os.getgid()}",
             *(["--pids-limit", str(pids_limit)] if pids_limit else [])]
 
 
@@ -39669,14 +39669,13 @@ def _version_from_output(r: subprocess.CompletedProcess) -> str | None:
     return m.group(1) if m else None
 
 
-def check_user_id() -> None:
-    """Refuse `research start` for a user whose id is not OPERATOR_USER_ID."""
-    uid = os.getuid()
-    if uid != OPERATOR_USER_ID:
-        die(f"this user's id is {uid}, and research-sandbox works only for user id "
-            f"{OPERATOR_USER_ID}: the user inside every project has that id, and the "
-            f"two share the project's files. Run it as the user with id "
-            f"{OPERATOR_USER_ID}; see docs/user-guide/prerequisites.md.")
+def check_not_root() -> None:
+    """Refuse `research start` for root: the user inside every project gets the
+    ids of the user RS runs as, and no project runs as root (agent/rs-boot-user)."""
+    if 0 in (os.getuid(), os.getgid()):
+        die("research-sandbox is not run as root: the user inside every project gets "
+            "the user and group ids RS runs under. Run it as an ordinary user who may "
+            "use Docker, without sudo; see docs/user-guide/prerequisites.md.")
 
 
 def check_engine_floor() -> None:
@@ -39966,15 +39965,18 @@ def _ensure_webui_volume_ownership(uid: int, gid: int) -> None:
     initialize owned by the image's baked uid (1000). When the webui runs as a
     different uid (the uid-equality contract on a non-1000 host), it can't write
     its TLS cert, persist the origin-port map or take an uploaded backup there
-    — chown the volumes to the runtime uid first. No-op on the common
-    uid==1000 host."""
+    — chown the volumes to the runtime uid first. A file is left in each: Docker
+    gives an EMPTY volume the image folder's owner again whenever a container is
+    made on it, the webui's own included. No-op on the common uid==1000 host."""
     if (uid, gid) == (WEBUI_IMAGE_UID, WEBUI_IMAGE_UID):
         return
     run(["docker", "run", "--rm", "-u", "0",
          "-v", "rs-webui-tls:/app/tls", "-v", "rs-webui-state:/app/state",
          "-v", "rs-services-transfer:/app/transfer",
-         WEBUI_IMAGE,
-         "chown", "-R", f"{uid}:{gid}", "/app/tls", "/app/state", "/app/transfer"],
+         WEBUI_IMAGE, "sh", "-c",
+         'owner="$1"; shift; for d in "$@"; do touch "$d/.rs-owner"; done; '
+         'chown -R "$owner" "$@"',
+         "sh", f"{uid}:{gid}", "/app/tls", "/app/state", "/app/transfer"],
         capture_output=True)
 
 

@@ -134,7 +134,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     the router, re-wire it and the registry to every project network, resume the
     browser UI if a `research stop` took it down, spawn the enabled shared MCPs,
     and re-wire gitea last."""
-    rscore.check_user_id()
+    rscore.check_not_root()
     _preflight()
     load_config()           # a .env the preflight just made was not read yet
     _require_locations()
