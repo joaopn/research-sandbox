@@ -14,6 +14,7 @@
 # writes nothing into /workspace/.claude/ or /workspace/.pi/: they are the user's.
 #
 # Environment:
+#   HOST_UID, HOST_GID   — the ids the box's user gets: the project's user's own.
 #   RS_SANDBOX_NAME      — box name (e.g. box-1); used for the role marker + logs.
 #   RS_BOX_AGENT         — claude | none (default none): `claude` means agent-bearing —
 #                          every agent the project carries arrives in the one deploy.
@@ -21,6 +22,12 @@
 #   RS_BOX_CLONE_REPO/REF/SETUP — (byo preset) repo to clone + ref + setup cmd.
 
 set -euo pipefail
+
+# --- Root step: the container starts as root, gives `worker` the operator's ids
+#     (HOST_UID, HOST_GID) and runs this script again as that user ---
+if [[ "$(id -u)" == 0 ]]; then
+    exec /usr/local/lib/rs/rs-boot-user worker "$0" /etc/worker-skel /opt/pi-templates
+fi
 
 : "${RS_SANDBOX_NAME:?RS_SANDBOX_NAME must be set}"
 

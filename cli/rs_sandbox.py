@@ -36,6 +36,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import NoReturn
 
@@ -493,6 +494,14 @@ def _require_dind_project() -> None:
             "box harness is unavailable here (it is a dind feature).")
 
 
+def _require_project_user() -> None:
+    """For every command that makes or re-runs a box: the box's user gets this
+    process's ids, which are never root's. Before anything is written."""
+    if os.getuid() == 0:
+        die("run this command as the project's user, without sudo: "
+            "a box takes the ids of the user who makes it, and never runs as root")
+
+
 # --- extensions.json --------------------------------------------------------
 
 
@@ -925,11 +934,11 @@ def _compose_box_text(name: str, entry: dict, catalog: dict) -> "tuple[str, bool
 
 def _exec_box_instructions(cname: str, text: str, *, check_old: bool,
                            keep_existing: bool = False) -> str:
-    """Write `text` into the RUNNING box as uid 1000: "written", "old",
+    """Write `text` into the RUNNING box as its user: "written", "old",
     "kept" or "failed". UTF-8 bytes in binary mode (`_docker` is text-mode)."""
     data = text.encode("utf-8")
     try:
-        r = _docker_input(data, "exec", "-i", "-u", "1000", "-e", f"HOME={BOX_HOME}", cname,
+        r = _docker_input(data, "exec", "-i", "-u", "worker", "-e", f"HOME={BOX_HOME}", cname,
                           "sh", "-c", RS_INSTR_SCRIPT, "sh", str(len(data)),
                           "1" if check_old else "0", "1" if keep_existing else "0")
     except (OSError, subprocess.TimeoutExpired):
@@ -1691,9 +1700,9 @@ def _live_box_skills(name: str, cname: str) -> list[dict]:
     bdir = box_skills_root() / name
     if os.path.lexists(bdir / BOX_OLD_FILES_MARK):
         return []
-    if _docker("exec", cname, "test", "-e", f"{BOX_HOME}/.rs-role").returncode != 0:
+    if _docker("exec", "-u", "worker", cname, "test", "-e", f"{BOX_HOME}/.rs-role").returncode != 0:
         return []
-    has_pi = _docker("exec", cname, "test", "-x",
+    has_pi = _docker("exec", "-u", "worker", cname, "test", "-x",
                      f"{BOX_HOME}/.local/bin/pi").returncode == 0
     warnings: list[dict] = []
     for agent in SKILL_AGENTS:
@@ -1702,7 +1711,7 @@ def _live_box_skills(name: str, cname: str) -> list[dict]:
         for skill, data in _staged_skills(bdir, agent):
             dest = f"{BOX_HOME}/{AGENT_HOME_SKILLS[agent]}/{skill}"
             try:
-                r = _docker_input(data, "exec", "-i", "-u", "1000", "-e", f"HOME={BOX_HOME}",
+                r = _docker_input(data, "exec", "-i", "-u", "worker", "-e", f"HOME={BOX_HOME}",
                                   cname, "sh", "-c", LIVE_SKILL_SCRIPT, "sh", dest,
                                   str(len(data)))
                 ok = (r.returncode == 0 and b"RS_SKILL_WRITTEN" in (r.stdout or b"")
@@ -2652,7 +2661,7 @@ def _write_box_model_detached(cname: str, ops: list[str], status_bar: bool = Fal
     links = (f"( set -- on claude; {BOX_ACCOUNT_LINKS_SCRIPT} ) >/dev/null 2>&1; "
              if account_links else "")
     suite = f"sh {HARNESS_INSTALLER}; " if harness_env else ""
-    r = _docker("exec", "-d", "-u", "1000", "-e", "HOME=/home/worker", *(harness_env or ()),
+    r = _docker("exec", "-d", "-u", "worker", "-e", "HOME=/home/worker", *(harness_env or ()),
                 cname, "sh", "-c",
                 f"touch {BOX_MODEL_PENDING}; "
                 # one-second poll: the boot copy takes seconds; finer buys nothing
@@ -2673,7 +2682,7 @@ def _write_box_model_now(cname: str, ops: list[str]) -> str:
     gate = ('[ -e /home/worker/.rs-role ] || { echo RS_BOX_BOOTING; exit 0; }\n'
             f'[ ! -e {BOX_MODEL_PENDING} ] || {{ echo RS_BOX_BOOTING; exit 0; }}\n')
     try:
-        r = subprocess.run(["docker", "exec", "-u", "1000", "-e", "HOME=/home/worker", cname,
+        r = subprocess.run(["docker", "exec", "-u", "worker", "-e", "HOME=/home/worker", cname,
                             "sh", "-c", gate + BOX_AGENT_SETTINGS_SCRIPT, "sh",
                             BOX_CLAUDE_SETTINGS, *ops], capture_output=True, text=True,
                            timeout=BOX_AGENT_SETTINGS_EXEC_TIMEOUT_S)
@@ -2769,7 +2778,7 @@ def _box_status_bar_now(cname: str, op: str,
     gate = ('[ -e /home/worker/.rs-role ] || { echo RS_BOX_BOOTING; exit 0; }\n'
             f'[ ! -e {BOX_MODEL_PENDING} ] || {{ echo RS_BOX_BOOTING; exit 0; }}\n')
     try:
-        r = subprocess.run(["docker", "exec", "-u", "1000", "-e", "HOME=/home/worker", cname,
+        r = subprocess.run(["docker", "exec", "-u", "worker", "-e", "HOME=/home/worker", cname,
                             "sh", "-c", gate + BOX_STATUS_BAR_SCRIPT, "sh", op, *agents],
                            capture_output=True, text=True,
                            timeout=BOX_AGENT_SETTINGS_EXEC_TIMEOUT_S)
@@ -2792,7 +2801,7 @@ def _box_activity_exec(cname: str, op: str, agents: "list[str]") -> dict:
     """Run BOX_ACTIVITY_SCRIPT in a running box as its user: {agent: state}
     ("failed" for an agent it did not answer for). Bounded; never raises."""
     try:
-        r = _docker_input(b"", "exec", "-i", "-u", "1000", "-e", "HOME=/home/worker", cname,
+        r = _docker_input(b"", "exec", "-i", "-u", "worker", "-e", "HOME=/home/worker", cname,
                           "sh", "-c", BOX_ACTIVITY_SCRIPT, "sh", op, *agents)
         out = (r.stdout or b"").decode("utf-8", "replace")
     except (OSError, subprocess.TimeoutExpired):
@@ -2973,7 +2982,7 @@ def _box_account_links_now(cname: str, op: str) -> str:
     gate = ('[ -e /home/worker/.rs-role ] || { echo RS_BOX_BOOTING; exit 0; }\n'
             f'[ ! -e {BOX_MODEL_PENDING} ] || {{ echo RS_BOX_BOOTING; exit 0; }}\n')
     try:
-        r = subprocess.run(["docker", "exec", "-u", "1000", "-e", "HOME=/home/worker", cname,
+        r = subprocess.run(["docker", "exec", "-u", "worker", "-e", "HOME=/home/worker", cname,
                             "sh", "-c", gate + BOX_ACCOUNT_LINKS_SCRIPT, "sh", op, "claude"],
                            capture_output=True, text=True,
                            timeout=BOX_AGENT_SETTINGS_EXEC_TIMEOUT_S)
@@ -3116,7 +3125,7 @@ def _install_harness_now(name: str, cname: str, entry: dict) -> str:
     has no installer (research)."""
     if not os.path.isfile(HARNESS_INSTALLER):
         return "ok"
-    r = _docker("exec", "-u", "1000", "-e", "HOME=/home/worker",
+    r = _docker("exec", "-u", "worker", "-e", "HOME=/home/worker",
                 *_harness_installer_env(name, entry.get("agent", "none"),
                                         entry.get("model") or ""),
                 cname, "sh", "-c",
@@ -3216,6 +3225,27 @@ def _entry_browser_trusted(entry: dict) -> bool:
     return entry.get("browser_trusted") is True and bool(entry.get("browser"))
 
 
+# How long a box may take from its start to its boot script running as its user
+# (agent/rs-boot-user). Measured at up to 2 s, a new id included; the margin is
+# for a loaded machine. At half this one could fail a healthy box; past it the
+# box's boot has stopped before that point.
+BOX_USER_WAIT_S = 30
+
+
+def _wait_for_box_user(name: str, cname: str) -> None:
+    """Wait until a just-run box's boot runs as its user (the first process's
+    child, on any box image). Before that the boot, as root, may be giving the
+    user its ids, which it cannot while a command of the user runs; so this
+    asks as root, and every command naming `worker` comes after it."""
+    deadline = time.monotonic() + BOX_USER_WAIT_S
+    while _docker("exec", "-u", "0", cname, "pgrep", "-P", "1", "-u", "worker").returncode != 0:
+        if time.monotonic() > deadline:
+            r = _docker("logs", "--tail", "5", cname)
+            die(f"box {name!r} did not start as its user within {BOX_USER_WAIT_S} seconds:\n"
+                f"{(r.stderr or r.stdout).strip()}")
+        time.sleep(0.1)
+
+
 def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
              editor: bool = False, editor_port: int = 0, clone_repo: str = "",
              clone_ref: str = "", clone_setup: str = "", preset_setup: str = "",
@@ -3239,7 +3269,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     runs (as box-shell env argv, never a host shell); ``model``/``effort`` → the
     agent env this box's claude reads (a box tab runs a login shell, not the
     agent, so there is no argv to inject — it must ride the environment). The
-    workspace dir is pre-staged + uid-1000-owned (see _stage_box_workspace) so
+    workspace dir is pre-staged + owned by this user (see _stage_box_workspace) so
     dockerd's auto-create on -v doesn't land it root-owned. ``folders`` → one
     read-only /mnt/<path> mount per folder path that passes its check now; returns
     the structured warnings for the ones skipped (data only — never printed
@@ -3462,6 +3492,10 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
         *loopback_publish,
         "-e", f"RS_SERVICE_CODE_SERVER={'enabled' if editor else 'disabled'}",
         "-e", f"RS_SANDBOX_NAME={name}",
+        # The ids the boot gives the box's user (agent/rs-boot-user): this
+        # user's own, which are the operator's.
+        "-e", f"HOST_UID={os.getuid()}",
+        "-e", f"HOST_GID={os.getgid()}",
         # The entrypoint gates the dist cp on the literal "claude" (baked); every
         # agent-bearing box exports it and receives the merged set. The box's
         # own `agent` stays the selected name on its entry.
@@ -3482,10 +3516,11 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
         # Preset input fields: deliver ~/.rs-box.env BEFORE first boot via
         # create → cp → start — never -e (inner `docker inspect` would carry
         # the values) and never the workspace (host/webui-readable). The cp is
-        # safe by construction: supervisor→inner has NO userns shift (research
-        # 1000 → worker 1000) and docker cp preserves mode, so the 0600 file
-        # lands owned by the box user; the box's home is image-resident (the
-        # skel restore never fires there), so nothing clobbers it at boot.
+        # safe by construction: supervisor→inner has NO userns shift (the
+        # box's `worker` gets this user's ids at its boot) and docker cp
+        # preserves mode, so the 0600 file lands owned by the box user; the
+        # box's home is image-resident (the skel restore never fires there), so
+        # nothing clobbers it at boot.
         # Each step checks its own rc; a cp/start failure removes the created
         # container so no Created husk sits behind the already-saved entry
         # (cmd_create writes the entry pre-run).
@@ -3514,6 +3549,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
         if r.returncode != 0:
             die(f"docker run failed for box {name!r}:\n"
                 f"{(r.stderr or r.stdout).strip()}")
+    _wait_for_box_user(name, cname)
     # RS's instructions into the fresh home, now that the box runs (its boot
     # only mkdir -p's ~/.claude and writes its settings no-clobber).
     instr_warnings = _write_box_instructions(name, cname)
@@ -3742,6 +3778,7 @@ def _box_entry(entries: dict[str, dict], name: str) -> dict:
 
 def cmd_create(args: argparse.Namespace) -> None:
     _require_dind_project()
+    _require_project_user()
     entries = load()
     name = args.name
     if name is None:
@@ -4082,6 +4119,7 @@ def cmd_restart(args: argparse.Namespace) -> None:
     place. Identical to `start` for a gone container; named `restart` for the
     recreate-loop caller's clarity."""
     _require_dind_project()
+    _require_project_user()
     entry = _box_entry(load(), args.name)
     warnings = _rerun_box(args.name, entry)
     # JSON: the host relaunch loop reads the folder warnings from it (its two
@@ -4096,6 +4134,7 @@ def cmd_expose(args: argparse.Namespace) -> None:
     new -p publish + forwarder take effect — -p is fixed at docker run), and print
     the pub_super for the host to register. Idempotent on app_port."""
     _require_dind_project()
+    _require_project_user()
     entries = load()
     entry = _box_entry(entries, args.name)
     app_port = args.app_port
@@ -4120,6 +4159,7 @@ def cmd_unexpose(args: argparse.Namespace) -> None:
     re-run the box (rm+run without the -p — the removed port's forwarder dies with
     the old container). A no-op if the app_port wasn't exposed."""
     _require_dind_project()
+    _require_project_user()
     entries = load()
     entry = _box_entry(entries, args.name)
     old = entry.get("loopback_ports") or []
@@ -4164,6 +4204,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     plain-started — ExtraHosts is fixed at docker run, so a `docker start`
     would boot it stale (the workspace persists either way)."""
     _require_dind_project()
+    _require_project_user()
     entry = _box_entry(load(), args.name)
     cname = box_container(args.name)
     exists = _docker("container", "inspect", cname).returncode == 0
@@ -4521,6 +4562,7 @@ def cmd_folders(args: argparse.Namespace) -> None:
     if args.set is None:
         print(json.dumps({"name": args.name, "folders": _entry_folders(entry)}))
         return
+    _require_project_user()
     if entry.get("dev"):
         die("a dev box does not take read-only folders")
     new = _parse_folders(args.set)
@@ -4637,6 +4679,7 @@ def cmd_settings(args: argparse.Namespace) -> None:
     running box, or saved as owed for a stopped one's next start. JSON out;
     warnings are data the host turns into text."""
     _require_dind_project()
+    _require_project_user()
     if not _NAME_RE.match(args.name):
         die("invalid box name")
     entries = load()
@@ -4830,7 +4873,7 @@ def cmd_agents(args: argparse.Namespace) -> None:
                     'echo RS_SETTINGS_TEXT; '
                     '[ -f "$1" ] && head -c "$2" "$1" 2>/dev/null')
             try:
-                r = subprocess.run(["docker", "exec", "-u", "1000", "-e", "HOME=/home/worker",
+                r = subprocess.run(["docker", "exec", "-u", "worker", "-e", "HOME=/home/worker",
                                     cname, "sh", "-c",
                                     f'( set -- read {" ".join(BOX_STATUS_BAR_AGENTS)}; '
                                     f'{BOX_STATUS_BAR_SCRIPT} ); {read}', "sh",

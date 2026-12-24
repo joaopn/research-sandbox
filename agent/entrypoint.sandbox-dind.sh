@@ -13,16 +13,18 @@
 # projects: boxes reach the MCP servers ticked for them under Services → MCP
 # through the shared gateway.
 #
-# Expected env: PROJECT, SSH_PASSWORD, HOST_GID, DOCKER_DIND, RS_SERVICE_CODE_SERVER.
+# Expected env: PROJECT, SSH_PASSWORD, HOST_UID, HOST_GID, DOCKER_DIND,
+# RS_SERVICE_CODE_SERVER.
 
 set -euo pipefail
 
-echo "=== Sandbox-dind substrate starting${PROJECT:+ for project '${PROJECT}'} ==="
-
-# --- GID remap so host user (shared GID) can rw bind-mounted files ---
-if [[ -n "${HOST_GID:-}" ]]; then
-    sudo groupmod -o -g "${HOST_GID}" research 2>/dev/null || true
+# --- Root step: the container starts as root, gives `research` the operator's ids
+#     (HOST_UID, HOST_GID) and runs this script again as that user ---
+if [[ "$(id -u)" == 0 ]]; then
+    exec /usr/local/lib/rs/rs-boot-user research "$0" /etc/research-skel
 fi
+
+echo "=== Sandbox-dind substrate starting${PROJECT:+ for project '${PROJECT}'} ==="
 
 # --- Restore home from skel on first boot (volume hides image contents) ---
 sudo chown research:research /home/research

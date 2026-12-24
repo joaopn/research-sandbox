@@ -103,7 +103,12 @@ COPY agent/entrypoint.sandbox-dind.sh /entrypoint.sh
 LABEL research.instructions-layout=home-2
 RUN chmod +x /entrypoint.sh
 
-USER research
+# Root, for the boot's first step (agent/rs-boot-user), which hands over to
+# `research`: a `docker exec` that names no user is root's. The host makes no
+# project container from an image without this label (MIRROR of
+# rscore.BOOT_USER_LABEL).
+LABEL research.boot-user="1"
+USER root
 WORKDIR /home/research
 
 # The inner guard in this image lets a box reach the shared MCP gateway.

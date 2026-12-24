@@ -766,7 +766,7 @@ def _gate_box_tool_folder_paths(container: str, command: str,
     and lets the request through — the tool's own refusal still stands."""
     if not any("/" in f for f in folders):
         return
-    r = run(["docker", "exec", container, "rs-sandbox", command, "--help"],
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", command, "--help"],
             capture_output=True)
     if r.returncode == 0 and FOLDER_PATHS_HELP_MARKER not in (r.stdout or ""):
         raise ValidationError(_OLD_BOX_TOOL_PATHS_MSG)
@@ -5933,6 +5933,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         raise ValidationError(RS_COMMANDS_OLD_IMAGE)
     if not is_docker and not _image_inner_fence(substrate_image):
         raise ValidationError(INNER_FENCE_OLD_IMAGE)
+    _require_boot_user_image(substrate_image)
     # A researcher project needs the current memory command in the image:
     # refuse before anything exists (an older sandbox-dind image has an older
     # one, or none).
@@ -6300,6 +6301,12 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
 
     clone_dir = ""
     if is_docker:
+        # The boot first gives the container's user the operator's ids
+        # (agent/rs-boot-user): a command of that user before then would run,
+        # and write, under the image's own.
+        if not _wait_for_home_restore(container_name):
+            die(f"project {project!r} did not start: its home folder was not "
+                f"ready within {HOME_RESTORE_WAIT_S} seconds")
         # Where the mountpoint step above could not make mnt/, docker made it,
         # owned by root; hand it back (a no-op on every other create).
         _reclaim_mount_root(container_name, workspace_path, progress)
@@ -6310,7 +6317,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # a node deploy left to the entrypoint could lose the race to a `setup` that
         # needs node (open-knowledge's app runs on it). This
         # exec guarantees node is present first. NOTE: this runs concurrently with the
-        # entrypoint's OTHER ~/.local cp's (agent/editor) — safe, they write disjoint
+        # entrypoint's OTHER ~/.local cp (the editor's) — safe, they write disjoint
         # files, and _deploy_node is no-clobber — it is NOT the sole ~/.local writer
         # during boot, only the sole NODE writer. The docker box has NO entrypoint
         # node block (see D6 — none exists), so a restart never re-deploys.
@@ -7230,7 +7237,7 @@ def status(req: StatusRequest, cfg: "Config" | None = None) -> ProjectStatus:  #
 
     inner: list[str] = []
     if state == "running":
-        r = run(["docker", "exec", container, "docker", "ps", "-a",
+        r = run(["docker", "exec", "-u", "research", container, "docker", "ps", "-a",
                  "--format", "{{.Names}}\t{{.Status}}\t{{.Image}}"],
                 capture_output=True)
         if r.returncode == 0 and r.stdout.strip():
@@ -7617,7 +7624,7 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         # an Update forces the shipped version back.
         update_form = not agents_added
         if local and not _install_agent_extensions(
-                ["docker", "exec", "-u", "1000", "-e", "HOME=/home/research", container],
+                ["docker", "exec", "-u", "research", "-e", "HOME=/home/research", container],
                 "/home/research", update_form):
             progress.step("agents", "the project's editor extension could not be installed")
         refreshed, not_refreshed = _refresh_running_boxes(
@@ -9550,9 +9557,11 @@ def wait_for_inner_dockerd(container: str, timeout: int = INNER_DOCKERD_WAIT_S) 
     print("waiting for inner dockerd...")
     while time.time() < deadline:
         # The boot starts no inner Docker when its fence could not go up.
-        if run_quiet(["docker", "exec", container, "test", "-e", INNER_FENCE_FAILED_MARKER]):
+        if run_quiet(["docker", "exec", "-u", "research", container, "test", "-e",
+                      INNER_FENCE_FAILED_MARKER]):
             die(INNER_FENCE_NOT_LIFTED)
-        r = run(["docker", "exec", container, "docker", "info"], capture_output=True)
+        r = run(["docker", "exec", "-u", "research", container, "docker", "info"],
+                capture_output=True)
         if r.returncode == 0:
             return
         time.sleep(1)
@@ -9584,7 +9593,7 @@ def _check_inner_cgroup_delegation(container: str, dind_mode: str) -> None:
     entrypoint's delegation step has already run."""
     if dind_mode != "privileged":
         return
-    r = run(["docker", "exec", container, "sh", "-c", _CGROUP_DELEGATION_PROBE],
+    r = run(["docker", "exec", "-u", "research", container, "sh", "-c", _CGROUP_DELEGATION_PROBE],
             capture_output=True)
     if r.returncode != 0:
         die("The project started, but the state of its resource controls "
@@ -9630,7 +9639,7 @@ def _wait_for_service_ready(container: str, port: int = CODE_SERVER_STUB_PORT,
     deadline = time.time() + timeout
     check = f"ss -ltn 2>/dev/null | grep -q ':{port}'"
     while time.time() < deadline:
-        if run(["docker", "exec", container, "sh", "-c", check],
+        if run(["docker", "exec", "-u", "research", container, "sh", "-c", check],
                capture_output=True).returncode == 0:
             return True
         time.sleep(1)
@@ -9661,7 +9670,8 @@ def _wait_for_box_editor_ready(supervisor: str, box_container: str,
 
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if run(["docker", "exec", supervisor, "docker", "exec", box_container,
+        if run(["docker", "exec", "-u", "research", supervisor,
+                "docker", "exec", "-u", "worker", box_container,
                 "timeout", "2", "bash", "-c",
                 f"</dev/tcp/127.0.0.1/{CODE_SERVER_STUB_PORT}"],
                capture_output=True).returncode == 0:
@@ -9693,7 +9703,8 @@ def _wait_for_box_setup_done(supervisor: str, box_container: str,
 
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if run(["docker", "exec", supervisor, "docker", "exec", box_container,
+        if run(["docker", "exec", "-u", "research", supervisor,
+                "docker", "exec", "-u", "worker", box_container,
                 "test", "-f", "/home/worker/.rs-box-setup-done"],
                capture_output=True).returncode == 0:
             return True
@@ -9787,12 +9798,12 @@ def _wait_for_box_boot(supervisor: str, box_container: str, box_name: str,
     marker = BOX_BOOT_READY_MARKER.format(name=box_name)
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if run(["docker", "exec", supervisor, "sh", "-c",
+        if run(["docker", "exec", "-u", "research", supervisor, "sh", "-c",
                 'docker logs "$1" 2>&1 | grep -qF -- "$2"',
                 "sh", box_container, marker],
                capture_output=True).returncode == 0:
             return ("ready", "", "")
-        r = run(["docker", "exec", supervisor, "docker", "container",
+        r = run(["docker", "exec", "-u", "research", supervisor, "docker", "container",
                  "inspect", "-f",
                  "{{.State.Status}} {{.State.Restarting}} {{.RestartCount}} "
                  "{{.State.FinishedAt}}",
@@ -9839,13 +9850,13 @@ def _read_box_boot_log(supervisor: str, box_container: str,
     n = str(BOX_BOOT_LOG_TAIL_LINES)
     until = _box_log_until(finished_at)
     if until is not None:
-        r = run(["docker", "exec", supervisor, "sh", "-c",
+        r = run(["docker", "exec", "-u", "research", supervisor, "sh", "-c",
                  'out=$(docker logs --until "$1" "$2" 2>&1) || exit 1; '
                  'printf "%s\\n" "$out" | tail -n "$3"',
                  "sh", until, box_container, n], capture_output=True)
         if r.returncode == 0:
             return r.stdout or ""
-    r = run(["docker", "exec", supervisor, "sh", "-c",
+    r = run(["docker", "exec", "-u", "research", supervisor, "sh", "-c",
              'docker logs "$@" 2>&1', "sh", "--tail", n, box_container],
             capture_output=True)
     return (r.stdout or "") if r.returncode == 0 else None
@@ -10829,6 +10840,8 @@ def build_supervisor_docker_args(
         # project's SSH port is published by its relay (ensure_ssh_relay).
         "-e", f"PROJECT={project}",
         "-e", f"SSH_PASSWORD={ssh_pass}",
+        # The ids the boot gives the container's user (agent/rs-boot-user).
+        "-e", f"HOST_UID={os.getuid()}",
         "-e", f"HOST_GID={os.getgid()}",
         "--label", f"{PROJECT_LABEL}={project}",
         "--label", f"{DIND_MODE_LABEL}={dind_mode}",
@@ -12661,9 +12674,9 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
         `update-agent` actually refreshes the launcher the PI's interactive claude
         uses; a version bump leaves the old versions/<oldver>/ as harmless dead
         weight (the relinked launcher points at the new one).
-    Runs as root (-u 0) to write /opt + /home; chowns to uid:gid 1000:1000
-    numerically (the documented both-leaf uid) so it's user-name-agnostic; absolute
-    /home/research, not ~ (cross-boundary-path rule)."""
+    Runs as root (-u 0) to write /opt + /home; chowns to the project's user by
+    name (its ids are the operator's); absolute /home/research, not ~
+    (cross-boundary-path rule)."""
     if isinstance(agents, str):   # a str IS a Sequence[str]; it would iterate characters
         raise TypeError("_stage_agent_dist takes a sequence of agent names, not a string")
     agents = list(dict.fromkeys(agents))
@@ -12692,7 +12705,7 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
     # inner `cp -a` can't preserve it either. So never let a foreign uid in AND
     # never leave an intermediate file: STREAM a uid/gid-0-normalized tar straight
     # into the container's `tar -x` via stdin. The extracted tree is root-owned
-    # (in-range) → chown→1000 works, as does a future re-stage's delete. No host
+    # (in-range) → the chown works, as does a future re-stage's delete. No host
     # temp file, no `docker cp`, no in-container leftover. (No host `tar` either —
     # tarfile is Python stdlib; stdout→DEVNULL so the 150MB stdin write can't
     # deadlock on backpressure, the quiet extract keeps stderr tiny.)
@@ -12724,7 +12737,7 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
                   "mkdir -p /home/research/.local /home/research/.claude\n"
                   "cp -af \"$d/local/.\" /home/research/.local/\n"
                   + settings +
-                  "chown -R 1000:1000 /home/research/.local /home/research/.claude\n")
+                  "chown -R research:research /home/research/.local /home/research/.claude\n")
         cmd = ["docker", "exec", "-i", "-u", "0", *_pi_env_args(pi_pair), supervisor,
                "sh", "-c", script]
     else:
@@ -12738,7 +12751,7 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
                    f"{{ test -f {AGENT_DIST_MOUNT}/{STAGE_MARKER} || "
                    f"{{ echo 'the transfer was cut short' >&2; false; }}; }} && "
                    f"rm {AGENT_DIST_MOUNT}/{STAGE_MARKER} && "
-                   f"chown -R 1000:1000 {AGENT_DIST_MOUNT}")
+                   f"chown -R research:research {AGENT_DIST_MOUNT}")
         cmd = ["docker", "exec", "-i", "-u", "0", supervisor, "sh", "-c", extract]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE)
@@ -12831,7 +12844,7 @@ def _stage_agent_dist(supervisor: str, agents: "Sequence[str]" = (DEFAULT_AGENT,
                    supervisor, "sh", "-c",
                    f"mkdir -p {homes} && "
                    + copy + claude_settings + pi_settings +
-                   f"chown -R 1000:1000 {homes}", *tail],
+                   f"chown -R research:research {homes}", *tail],
                    input=names)
         if pi_merge and PI_DEFAULTS_SENTINEL in (r.stderr or ""):
             warnings.append(_PI_DEFAULTS_WARNING)
@@ -13543,7 +13556,7 @@ def harness_suite_files() -> dict[str, bytes]:
 
 def _send_harness_files(container: str, files: dict[str, bytes]) -> bool:
     """Write `files` (by their path in the suite) into the kit of a RUNNING
-    project container, as one root-owned tar, then hand it to uid 1000."""
+    project container, as one root-owned tar, then hand it to the project's user."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         for rel, data in files.items():
@@ -13554,7 +13567,7 @@ def _send_harness_files(container: str, files: dict[str, bytes]) -> bool:
     return subprocess.run(
         ["docker", "exec", "-i", "-u", "0", container, "sh", "-c",
          f"mkdir -p {HARNESS_STAGE_DIR} && tar -C {HARNESS_STAGE_DIR} -x && "
-         f"chown -R 1000:1000 {HARNESS_STAGE_DIR}"],
+         f"chown -R research:research {HARNESS_STAGE_DIR}"],
         input=buf.getvalue(), capture_output=True).returncode == 0
 
 
@@ -13729,7 +13742,7 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
     except ValueError as e:
         return [_agent_limits_unreadable(str(e))]
     try:
-        r = run(["docker", "exec", "-u", "1000", "-e", "HOME=/home/research",
+        r = run(["docker", "exec", "-u", "research", "-e", "HOME=/home/research",
                  *env, container, "sh", HARNESS_INSTALLER],
                 capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -13755,7 +13768,7 @@ def _stage_harness(container: str, local: "Sequence[str]",
     runs the same installer in the boxes.
     Two steps:
       • the tracked files into HARNESS_STAGE_DIR (root writes /opt, then hands
-        the folder to uid 1000 like the rest of the shared copy) — always, so a
+        the folder to the project's user like the rest of the shared copy) — always, so a
         box finds the installer even when the project container runs no agent;
       • the installer, as the agent user, when the container runs any agent
         (`local`, the project's own set), with the project's working mode,
@@ -13917,8 +13930,8 @@ def _ext_install_script(home: str, force: bool) -> str:
 
 def _install_agent_extensions(exec_prefix: "Sequence[str]", home: str, force: bool) -> bool:
     """Run _ext_install_script through `exec_prefix` (a `docker exec …` chain
-    that ends just before the command, as uid 1000 with HOME set — code-server
-    writes its own config there). True when nothing failed."""
+    that ends just before the command, as the container's user with HOME
+    set — code-server writes its own config there). True when nothing failed."""
     r = run([*exec_prefix, "sh", "-c", _ext_install_script(home, force)], capture_output=True)
     return r.returncode == 0
 
@@ -13929,13 +13942,13 @@ def _running_agent_boxes(supervisor: str) -> "list[str] | None":
     cannot be listed. None, not a die(): the supervisor's own deploy has already
     landed, so the caller reports the boxes as not refreshed rather than failing
     an update that half happened."""
-    r = run(["docker", "exec", supervisor, "docker", "ps", "--filter",
+    r = run(["docker", "exec", "-u", "research", supervisor, "docker", "ps", "--filter",
              "label=research.sandbox=1", "--format", "{{.Names}}"], capture_output=True)
     if r.returncode != 0:
         return None
     out = []
     for name in r.stdout.split():
-        m = run(["docker", "exec", supervisor, "docker", "inspect", "-f",
+        m = run(["docker", "exec", "-u", "research", supervisor, "docker", "inspect", "-f",
                  "{{range .Mounts}}{{.Destination}}\n{{end}}", name], capture_output=True)
         if m.returncode == 0 and AGENT_DIST_MOUNT in m.stdout.split():
             out.append(name)
@@ -13966,7 +13979,7 @@ def _box_harness_cmd(supervisor: str, box: str, agents: "Sequence[str]") -> list
     prefix = extension.container_name("")
     servers = (_harness_wired_servers(supervisor, mcp_servers.consumer_key(box[len(prefix):]))
                if box.startswith(prefix) else [])
-    return ["docker", "exec", supervisor, "docker", "exec", "-u", "1000",
+    return ["docker", "exec", "-u", "research", supervisor, "docker", "exec", "-u", "worker",
             "-e", f"HOME={_BOX_HOME}", *_harness_env(agents), *_harness_servers_env(servers),
             box, "sh", "-c", f"[ ! -f {HARNESS_INSTALLER} ] || sh {HARNESS_INSTALLER}"]
 
@@ -13997,7 +14010,7 @@ def _refresh_running_boxes(supervisor: str, agents: "Sequence[str]", progress,
               f"cp {AGENT_DIST_MOUNT}/claude/settings.json {_BOX_HOME}/.claude/settings.json ) && "
               f"( [ ! -f {AGENT_DIST_MOUNT}/pi/settings.json ] || [ -e {pi_dir}/settings.json ] || "
               f"{{ mkdir -p {pi_dir} && cp {AGENT_DIST_MOUNT}/pi/settings.json {pi_dir}/settings.json; }} ) && "
-              f"chown -R 1000:1000 {_BOX_HOME}/.local {_BOX_HOME}/.claude")
+              f"chown -R worker:worker {_BOX_HOME}/.local {_BOX_HOME}/.claude")
     # pi is "wired" once the render has recorded /workspace in pi's trust.json —
     # it writes that record at every successful run and a failed run never does,
     # so a box whose render failed is rendered again by the next Update, and a
@@ -14009,11 +14022,11 @@ def _refresh_running_boxes(supervisor: str, agents: "Sequence[str]", progress,
         progress.step("agents", "the running boxes could not be listed; none refreshed")
         return [], ["(the box list)"]
     for box in boxes:
-        inner = ["docker", "exec", supervisor, "docker", "exec"]
+        inner = ["docker", "exec", "-u", "research", supervisor, "docker", "exec"]
         # A box still booting copies the agents and renders its MCP settings
         # itself: nothing is written into it before its boot wrote ~/.rs-role
         # (a write during the boot copy once crashed a box).
-        if run([*inner, box, "test", "-e", f"{_BOX_HOME}/.rs-role"],
+        if run([*inner, "-u", "worker", box, "test", "-e", f"{_BOX_HOME}/.rs-role"],
                capture_output=True).returncode != 0:
             failed.append(box)
             progress.step("agents", f"box {box}: NOT refreshed (it is still starting; "
@@ -14021,9 +14034,10 @@ def _refresh_running_boxes(supervisor: str, agents: "Sequence[str]", progress,
             continue
         ok = run([*inner, "-u", "0", box, "sh", "-c", deploy], capture_output=True).returncode == 0
         why = "" if ok else " (the agent copy did not land)"
-        needs_render = (ok and run([*inner, box, "test", "-x", f"{_BOX_HOME}/.local/bin/pi"],
+        needs_render = (ok and run([*inner, "-u", "worker", box, "test", "-x",
+                                    f"{_BOX_HOME}/.local/bin/pi"],
                                    capture_output=True).returncode == 0
-                        and run([*inner, "-u", "1000", box, "sh", "-c", wired],
+                        and run([*inner, "-u", "worker", box, "sh", "-c", wired],
                                 capture_output=True).returncode != 0)
         # The render writes pi's home settings only in a box run with its
         # staged skills folder and no old-files mark; anywhere else it would
@@ -14036,10 +14050,11 @@ def _refresh_running_boxes(supervisor: str, agents: "Sequence[str]", progress,
         # operation) or still there (the operation's old-files error names
         # them); one message is true for both.
         if needs_render:
-            mounted = run([*inner, box, "sh", "-c", f"[ -d {BOX_SKILLS_IN_BOX} ]"],
+            mounted = run([*inner, "-u", "worker", box, "sh", "-c", f"[ -d {BOX_SKILLS_IN_BOX} ]"],
                           capture_output=True).returncode == 0
             marked = mounted and run(
-                [*inner, box, "sh", "-c", f"[ -e {BOX_SKILLS_IN_BOX}/{BOX_OLD_FILES_MARK} ]"],
+                [*inner, "-u", "worker", box, "sh", "-c",
+                 f"[ -e {BOX_SKILLS_IN_BOX}/{BOX_OLD_FILES_MARK} ]"],
                 capture_output=True).returncode == 0
             if not mounted or marked:
                 needs_render = False
@@ -14051,13 +14066,14 @@ def _refresh_running_boxes(supervisor: str, agents: "Sequence[str]", progress,
         if needs_render:
             env = dict(_agent_env("pi", _BOX_HOME))
             r = subprocess.run(
-                ["docker", "exec", "-i", supervisor, "docker", "exec", "-i", "-u", "1000",
+                ["docker", "exec", "-i", "-u", "research", supervisor,
+                 "docker", "exec", "-i", "-u", "worker",
                  "-e", f"RS_PI_AGENT_DIR={env['PI_CODING_AGENT_DIR']}", box, "python3", "-"],
                 input=BOX_RENDER_SCRIPT.read_bytes(), capture_output=True)
             ok = r.returncode == 0
             why = "" if ok else " (pi's MCP setup failed; it is retried at the next update)"
         if ok and not _install_agent_extensions(
-                [*inner, "-u", "1000", "-e", f"HOME={_BOX_HOME}", box], _BOX_HOME, force_ext):
+                [*inner, "-u", "worker", "-e", f"HOME={_BOX_HOME}", box], _BOX_HOME, force_ext):
             progress.step("agents", f"box {box}: the editor extension could not be installed")
         # The working-mode suite (I33): the same installer the box ran at its
         # start, with the box's own mode and pairs from its environment, the
@@ -15198,10 +15214,10 @@ def _deploy_supervisor_editor(container: str) -> None:
     ~/.local, install extensions, launch the lazy-start stub on 8443) — the single
     source of truth for the deploy, shared by `_stage_editor_dist`'s deploy_local
     and the live editor toggle. Assumes /opt/editor-dist is already staged. Runs as
-    the research user (uid 1000) with HOME pinned absolute to /home/research (the
+    the research user with HOME pinned absolute to /home/research (the
     cross-boundary-path rule); the nohup'd stub reparents under tini when the exec
     session closes."""
-    run_check(["docker", "exec", "-e", "HOME=/home/research", container,
+    run_check(["docker", "exec", "-u", "research", "-e", "HOME=/home/research", container,
                "bash", f"{EDITOR_DIST_MOUNT}/tools/code-server-deploy.sh"])
 
 
@@ -15209,7 +15225,7 @@ def _editor_dist_staged_in(container: str) -> bool:
     """True iff the editor dist is already staged in the supervisor (the common
     case — staged at create regardless of the code-server flag, only the deploy is
     flag-gated). Lets the live toggle skip the re-stage and deploy-only."""
-    return run(["docker", "exec", container, "test", "-e",
+    return run(["docker", "exec", "-u", "research", container, "test", "-e",
                 f"{EDITOR_DIST_MOUNT}/.local/bin/{_CODE_SERVER_BIN}"],
                capture_output=True).returncode == 0
 
@@ -15263,7 +15279,7 @@ def _stage_dist_tree(supervisor: str, src: Path, mount: str, label: str) -> None
     sysbox-uid-shift + docker-cp-nesting dragons; see that helper): build the
     archive normalized to uid/gid 0 and stream it into the container's `tar -x`
     via `docker exec -i` stdin (no host temp file, no `docker cp` of a tree we'd
-    then need to chown/rm), extract to `mount`, chown to 1000:1000.
+    then need to chown/rm), extract to `mount`, chown to research:research.
     `stdout→DEVNULL` so the large stdin write can't deadlock on backpressure.
     `label` names the dist in the failure message only.
     The restage is IN PLACE: the directory's contents are replaced, the directory
@@ -15280,7 +15296,7 @@ def _stage_dist_tree(supervisor: str, src: Path, mount: str, label: str) -> None
     # pinned to the directory it was made on — `rm -rf` + `mkdir` would leave every
     # running box reading an empty directory (measured for the agent dist twin).
     extract = (f"mkdir -p {mount} && {empty} && "
-               f"tar -C {mount} -x && chown -R 1000:1000 {mount}")
+               f"tar -C {mount} -x && chown -R research:research {mount}")
     proc = subprocess.Popen(
         ["docker", "exec", "-i", "-u", "0", supervisor, "sh", "-c", extract],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -15551,7 +15567,7 @@ def _deploy_supervisor_reader(container: str) -> None:
     deploy_local and the live reader toggle. Assumes /opt/reader-dist is staged.
     HOME pinned absolute (cross-boundary-path rule); the nohup'd server reparents
     under tini when the exec session closes."""
-    run_check(["docker", "exec", "-e", "HOME=/home/research", container,
+    run_check(["docker", "exec", "-u", "research", "-e", "HOME=/home/research", container,
                "bash", f"{READER_DIST_MOUNT}/tools/reader-deploy.sh"])
 
 
@@ -15559,7 +15575,7 @@ def _reader_dist_staged_in(container: str) -> bool:
     """True iff the reader dist is already staged in the supervisor (staged at
     create regardless of the flag; only the deploy is flag-gated). Lets the live
     toggle skip the re-stage and deploy-only."""
-    return run(["docker", "exec", container, "test", "-e",
+    return run(["docker", "exec", "-u", "research", container, "test", "-e",
                 f"{READER_DIST_MOUNT}/.local/bin/{_READER_BIN}"],
                capture_output=True).returncode == 0
 
@@ -15714,19 +15730,19 @@ def _deploy_node(container: str) -> None:
     (via _stage_node_dist deploy_local). Works identically whether /opt/node-dist is
     a RO host-cache mount (docker box) or staged real files (dind).
 
-    Copies _deploy_supervisor_editor's shape WHOLE: `docker exec -e
-    HOME=/home/research` (runs as the research user, uid 1000 — NOT -u 0), so no
-    trailing chown is needed (a RO-mount source is world-readable; a staged mount is
-    already 1000:1000). The half-copy footgun is _stage_agent_dist's `-u 0` +
-    chown shape — dropping its chown would leave root-owned files exactly where
-    `npm install -g` writes.
+    Copies _deploy_supervisor_editor's shape WHOLE: `docker exec -u research -e
+    HOME=/home/research` (NOT -u 0), so no trailing chown is needed (a RO-mount
+    source is world-readable; a staged mount is already research:research). The
+    half-copy footgun is _stage_agent_dist's `-u 0` + chown shape — dropping its
+    chown would leave root-owned files exactly where `npm install -g` writes.
 
     NO-CLOBBER (`[ -e ~/.local/bin/node ] ||`): this is the DETACH CONTRACT, not a
     nicety — a box that ran `npm i -g n` to upgrade its own node must keep it. A
     ~/.local that is empty on this code path (a fresh create / a docker recreate's
     new fs) has no node yet, so the guard deploys; a restart never reaches this
     code (host-driven delivery only), so a self-upgraded node survives."""
-    run_check(["docker", "exec", "-e", "HOME=/home/research", container, "sh", "-c",
+    run_check(["docker", "exec", "-u", "research", "-e", "HOME=/home/research", container,
+               "sh", "-c",
                f"[ -e /home/research/.local/bin/{_NODE_BIN} ] || "
                f"( mkdir -p /home/research/.local && "
                f"cp -a {NODE_DIST_MOUNT}/.local/. /home/research/.local/ )"])
@@ -15738,7 +15754,7 @@ def _node_dist_staged_in(container: str) -> bool:
     ONLY when absent: a re-stage is safe for running node boxes (it refills the
     directory in place, see `_stage_dist_tree`) but still streams the whole seed,
     so it is spent only when the seed is missing."""
-    return run(["docker", "exec", container, "test", "-e",
+    return run(["docker", "exec", "-u", "research", container, "test", "-e",
                 f"{NODE_DIST_MOUNT}/.local/bin/{_NODE_BIN}"],
                capture_output=True).returncode == 0
 
@@ -15758,7 +15774,7 @@ def _app_dist_staged_in(container: str, key: str) -> bool:
     """True iff app `key`'s download is staged in the Docker-in-Docker project
     container (its VERSION, written last by the host build and streamed last
     by the tar, is a file there)."""
-    return run(["docker", "exec", container, "test", "-f",
+    return run(["docker", "exec", "-u", "research", container, "test", "-f",
                 f"{app_dist_mount(key)}/VERSION"],
                capture_output=True).returncode == 0
 
@@ -16438,7 +16454,7 @@ def _start_dind_plain(project: str, cfg: "Config", record: dict,  # type: ignore
         if (not isinstance(e, dict) or e.get("kind") != extension.SANDBOX_KIND
                 or states.get(extension.container_name(name)) != "running"):
             continue
-        r = run(["docker", "exec", container, "rs-sandbox", "start", name],
+        r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "start", name],
                 capture_output=True)
         # The tool's own lines, without the prefixes it prints them with.
         _report_warnings([re.sub(r"^(rs-sandbox: )?((warning|error): )?", "", line)
@@ -16495,7 +16511,8 @@ def _read_applied(container: str) -> dict:
     script = "".join(f'printf "%s\\n" "$(head -c {AGENT_SETTINGS_MAX_BYTES} "$1/{n}" '
                      '2>/dev/null || echo null)"; ' for n in names)
     try:
-        r = run(["docker", "exec", container, "sh", "-c", script, "sh", APPLIED_DIR],
+        r = run(["docker", "exec", "-u", "research", container, "sh", "-c", script, "sh",
+                 APPLIED_DIR],
                 capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
         got = zip(names, (json.loads(line) for line in r.stdout.splitlines()))
         return {n: v for n, v in got if isinstance(v, dict)}
@@ -16547,7 +16564,7 @@ def _apply_saved_settings(project: str, container: str, workspace_path: Path, *,
         found += _apply_memory_kit(project, container, workspace_path, added, progress=progress)
         found += _apply_track_kit(project, container, workspace_path, added, progress=progress)
         if not _install_agent_extensions(
-                ["docker", "exec", "-u", "1000", "-e", "HOME=/home/research", container],
+                ["docker", "exec", "-u", "research", "-e", "HOME=/home/research", container],
                 "/home/research", False):
             _report_warnings(["the project's editor extension could not be installed"], progress)
         # The add is done, whatever becomes of the installer's run below.
@@ -16600,7 +16617,7 @@ def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Pat
             for f, folder in (("harness_mode", "modes"), ("test_policy", "policies"),
                               ("style", "styles"))
             if chosen.get(f) and not (f == "style" and chosen[f] in own)}
-    r = run(["docker", "exec", container, "sh", "-c",
+    r = run(["docker", "exec", "-u", "research", container, "sh", "-c",
              'cd "$1" || exit 1; shift; for f in "$@"; do [ -r "$f" ] || echo "$f"; done',
              "sh", HARNESS_STAGE_DIR, *need], capture_output=True)
     lacks = [need[f] for f in r.stdout.splitlines() if f in need]
@@ -16636,7 +16653,8 @@ def _settle_switched_services(container: str, services: dict[str, bool]) -> None
     # was stopped here: the boot script ends by becoming `sleep`, the init
     # process's child.
     deadline = time.monotonic() + INNER_DOCKERD_WAIT_S
-    while (not run_quiet(["docker", "exec", container, "pgrep", "-P", "1", "-x", "sleep"])
+    while (not run_quiet(["docker", "exec", "-u", "research", container,
+                          "pgrep", "-P", "1", "-x", "sleep"])
            and time.monotonic() < deadline):
         time.sleep(1)
     for sid, switch in changed:
@@ -16850,7 +16868,8 @@ def _keep_packages(previous: str, container: str, added: "set[str]", reader_on: 
         if folder.startswith(local):
             taken = {os.path.basename(p) for p in reader if os.path.dirname(p) == folder}
         elif old == new:
-            taken = set(run_check(["docker", "exec", container, "ls", "-A", folder]
+            taken = set(run_check(["docker", "exec", "-u", "research", container,
+                                   "ls", "-A", folder]
                                   ).stdout.splitlines())
         else:
             taken = set()
@@ -17139,6 +17158,7 @@ def _recreate_supervisor(
         raise ValidationError(INNER_FENCE_OLD_IMAGE)
     if lost and not _image_rs_commands(substrate_image):
         raise ValidationError(RS_COMMANDS_OLD_IMAGE)
+    _require_boot_user_image(substrate_image)
     # The task cap from the host settings, read before anything is touched: a
     # damaged settings file refuses here, never after the project was stopped.
     pids_limit = project_pids_limit()
@@ -17233,7 +17253,7 @@ def _recreate_supervisor(
 
     # A proxy an earlier version of RS left in the project's inner daemon (which
     # a recreate keeps) goes here, by name.
-    run(["docker", "exec", container, "docker", "rm", "-f", "mcp-proxy"],
+    run(["docker", "exec", "-u", "research", container, "docker", "rm", "-f", "mcp-proxy"],
         capture_output=True)
     # Sandbox-dind (STAGE_SANDBOX_DIND_AGENT): always re-stage /opt/agent-dist
     # (the box copy-source, the staged set), and re-deploy the supervisor's
@@ -17373,11 +17393,12 @@ def _recreate_supervisor(
         if boxes[name].get("stopped") is True and states.get(cname) != "running":
             print(f"box {_shown_box(name)} was stopped and stays stopped; its next "
                   "start runs it on the current image")
-            if not run_quiet(["docker", "exec", container, "docker", "rm", "-f", cname]):
+            if not run_quiet(["docker", "exec", "-u", "research", container,
+                              "docker", "rm", "-f", cname]):
                 _report_warnings([f"the old container of box {_shown_box(name)} could not "
                                   "be removed, so its next start runs that one"], progress)
             continue
-        r = run(["docker", "exec", container, "rs-sandbox", "restart", name],
+        r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "restart", name],
                 capture_output=True)
         if r.returncode != 0:
             # A box whose app version could not be filled in is an error of
@@ -17389,9 +17410,9 @@ def _recreate_supervisor(
                 # (--restart unless-stopped), so it would keep running its old
                 # setup: stopped here, as a box whose image could not be
                 # brought up to date is (error, don't work around).
-                stopped = (not run_quiet(["docker", "exec", container, "docker",
+                stopped = (not run_quiet(["docker", "exec", "-u", "research", container, "docker",
                                           "container", "inspect", cname])
-                           or run_quiet(["docker", "exec", container, "docker",
+                           or run_quiet(["docker", "exec", "-u", "research", container, "docker",
                                          "stop", cname]))
                 found.append(OldInstructions("app-pins", project, box=name,
                                              reason=_box_app_pins_text(
@@ -17891,6 +17912,8 @@ def _start_lost_container(project: str, cfg: "Config",  # type: ignore[name-defi
     _require_recorded_style(project, cfg)
     if dind:                # _recreate_docker_substrate checks its own
         _require_agent_downloads(_read_dind_agent_sets(workspace_path)[0])
+    # Here too, not only where the container is made: the record is written first.
+    _require_boot_user_image(SANDBOX_DIND_IMAGE if dind else MINIMAL_IMAGE)
     refusal = sysbox_refusal(record["dind_mode"])
     if refusal:
         raise ValidationError(refusal)
@@ -17980,7 +18003,7 @@ def _switch_editor(container: str, enable: bool) -> None:
         # pkill/pgrep from matching this `sh -c` itself, whose command line
         # carries the pattern text. Supervisor PID ns only — boxes'
         # code-servers live in the inner dockerd's separate ns. Best-effort.
-        run(["docker", "exec", container, "sh", "-c",
+        run(["docker", "exec", "-u", "research", container, "sh", "-c",
              "pkill -f '[c]ode-server-stub[.]py'; "
              "pids=$(pgrep -d, -f '/[.]local/lib/code-server-[^/]*/lib/node') && "
              "pkill -g \"$(ps -o pgid= -p \"$pids\" | tr -d ' ' | sort -u | paste -sd, -)\"; "
@@ -18021,7 +18044,7 @@ def _switch_reader(container: str, enable: bool) -> None:
             _stage_reader_dist(container, deploy_local=True)
     else:
         # Kill the reader server (supervisor PID ns only).
-        run(["docker", "exec", container, "sh", "-c",
+        run(["docker", "exec", "-u", "research", container, "sh", "-c",
              "pkill -f reader-server.py || true"],
             capture_output=True)
 
@@ -19845,7 +19868,7 @@ def _restart_dev_boxes(project: str, cfg: "Config", gitea_ip: str,
         # pass (idempotent; a box keeps no host-visible address to compare).
         if (isinstance(e, dict) and e.get("kind") == extension.SANDBOX_KIND
                 and isinstance(e.get("history"), dict) and not e.get("dev")):
-            r = run(["docker", "exec", container, "rs-sandbox", "history-heal",
+            r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "history-heal",
                      name], capture_output=True)
             if r.returncode != 0:
                 _report_warnings([f"history box {name!r} could not take the new "
@@ -19856,7 +19879,7 @@ def _restart_dev_boxes(project: str, cfg: "Config", gitea_ip: str,
                 and (e.get("dev") or e.get("fetch"))):
             continue
         cname = e.get("container") or f"rs-box-{name}"
-        ins = run(["docker", "exec", container, "docker", "inspect", "-f",
+        ins = run(["docker", "exec", "-u", "research", container, "docker", "inspect", "-f",
                    "{{.State.Running}} {{json .HostConfig.ExtraHosts}}", cname],
                   capture_output=True)
         state = ins.stdout.strip() if ins.returncode == 0 else ""
@@ -19867,7 +19890,7 @@ def _restart_dev_boxes(project: str, cfg: "Config", gitea_ip: str,
         # skip a genuinely stale box.
         if f'"rs-gitea:{gitea_ip}"' in state:
             continue                    # already current — the stable no-op
-        r = run(["docker", "exec", container, "rs-sandbox", "restart", name],
+        r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "restart", name],
                 capture_output=True)
         if r.returncode != 0:
             _report_warnings([f"dev/fetch box {name!r} re-run after the gitea "
@@ -20316,8 +20339,8 @@ def _bring_box_image(container: str, network: str, workspace_path: "Path",
 
     def pull(digest: str) -> bool:
         ref = f"{extension.EXT_REGISTRY}/{repo}@{digest}"
-        return (run_quiet(["docker", "exec", container, "docker", "pull", ref])
-                and run_quiet(["docker", "exec", container, "docker", "tag", ref,
+        return (run_quiet(["docker", "exec", "-u", "research", container, "docker", "pull", ref])
+                and run_quiet(["docker", "exec", "-u", "research", container, "docker", "tag", ref,
                                latest_tag]))
 
     recorded = _read_box_image_record(workspace_path).get(repo)
@@ -20357,7 +20380,7 @@ def _bring_box_image(container: str, network: str, workspace_path: "Path",
 def _inner_box_images_present(container: str) -> set[str]:
     """The host bases whose `:latest` the project's inner store holds now."""
     return {host_base for host_base, _repo, latest in _BOX_IMAGES
-            if run_quiet(["docker", "exec", container, "docker", "image",
+            if run_quiet(["docker", "exec", "-u", "research", container, "docker", "image",
                           "inspect", latest])}
 
 
@@ -20394,14 +20417,16 @@ def _bring_box_images_at_start(project: str, container: str, network: str,
                  if _box_image_of(entry) == host_base]
         for name in users:
             cname = extension.container_name(name)
-            if not run_quiet(["docker", "exec", container, "docker",
+            if not run_quiet(["docker", "exec", "-u", "research", container, "docker",
                               "container", "inspect", cname]):
                 continue
-            if not run_quiet(["docker", "exec", container, "docker", "stop", cname]):
+            if not run_quiet(["docker", "exec", "-u", "research", container,
+                              "docker", "stop", cname]):
                 stop_failed = True
-        run_quiet(["docker", "exec", container, "docker", "image", "rm", "-f", latest])
-        kept = run_quiet(["docker", "exec", container, "docker", "image", "inspect",
-                          latest])
+        run_quiet(["docker", "exec", "-u", "research", container,
+                   "docker", "image", "rm", "-f", latest])
+        kept = run_quiet(["docker", "exec", "-u", "research", container,
+                          "docker", "image", "inspect", latest])
         shown = _BOX_IMAGE_SHOWN[repo]
         parts = []
         if users:
@@ -20423,11 +20448,11 @@ def _ensure_box_harness(container: str, network: str, workspace_path: "Path",
     inner store does not hold it (a project whose Update could not bring it
     up to date lost it). An image the
     project holds is reused: it was brought up to date at the last start."""
-    if not run_quiet(["docker", "exec", container, "test", "-e",
+    if not run_quiet(["docker", "exec", "-u", "research", container, "test", "-e",
                       "/usr/local/bin/rs-sandbox"]):
         _stage_rs_sandbox(container)
     host_base, _repo, latest_tag = _BOX_IMAGES[1] if want_browser else _BOX_IMAGES[0]
-    if not run_quiet(["docker", "exec", container, "docker", "image", "inspect",
+    if not run_quiet(["docker", "exec", "-u", "research", container, "docker", "image", "inspect",
                       latest_tag]):
         result = _bring_box_image(container, network, workspace_path, host_base)
         if result.reason:
@@ -20561,6 +20586,15 @@ _HOME_RESTORE_IMAGE_TOO_OLD_MSG = (
     "the project image predates keeping the agents' sign-ins and settings when "
     "a project is re-created; rebuild the images under Host → Software → "
     "Rebuild all, then try again")
+# Project images built with this label start as root and give their user the
+# operator's ids (agent/rs-boot-user; a MIRROR of the LABEL lines in
+# Dockerfile.minimal and Dockerfile.sandbox-dind). On an older image nothing
+# does, and the operator loses access to the workspace's new files.
+BOOT_USER_LABEL = "research.boot-user"
+BOOT_USER_OLD_IMAGE = (
+    "the project image predates RS giving a project's user the user and group ids "
+    "RS runs under; rebuild RS's images with Rebuild all on Host → Software, then "
+    "try again")
 CLAUDE_EXT_ID = "anthropic.claude-code"
 AGENT_SETTINGS_ABSENT = "RS_AGENT_SETTINGS_ABSENT"
 AGENT_SETTINGS_FAILED = "RS_AGENT_SETTINGS_NOT_APPLIED"
@@ -20671,6 +20705,14 @@ def _label_is_set(kind: str, ref: str, *, label: str = AGENT_SETTINGS_LABEL) -> 
     return r.returncode == 0 and (r.stdout or "").strip() == "1"
 
 
+def _require_boot_user_image(image: str) -> None:
+    """Refuse to make a project's container from an image whose boot does not
+    give its user the operator's ids. A failed inspect refuses the same way:
+    Rebuild all is the remedy there too. Before anything is touched."""
+    if not _label_is_set("image", image, label=BOOT_USER_LABEL):
+        raise ValidationError(BOOT_USER_OLD_IMAGE)
+
+
 def _require_home_restore_image() -> None:
     """Refuse a docker re-creation on an rs-minimal image that cannot restore
     the agents' state. Its host half would stash the logins into the workspace
@@ -20684,6 +20726,7 @@ def _require_home_restore_image() -> None:
     # The re-created container must find RS's helpers where the host runs them.
     if not _image_rs_commands(MINIMAL_IMAGE):
         raise ValidationError(RS_COMMANDS_OLD_IMAGE)
+    _require_boot_user_image(MINIMAL_IMAGE)
 
 
 def _claude_ops_from_pair(pair: "dict | None",
@@ -20735,7 +20778,7 @@ def _write_agent_settings(container: str, agent: str, pair: "dict | None",
         args = ["--arg", "mo", mo, "--arg", "m", m, "--arg", "eo", eo, "--arg", "e", e,
                 CLAUDE_SETTINGS_JQ]
     try:
-        r = run(["docker", "exec", "-u", "1000", "-e", f"HOME={home}", container,
+        r = run(["docker", "exec", "-u", "research", "-e", f"HOME={home}", container,
                  "sh", "-c", _AGENT_SETTINGS_SCRIPT, "sh", _agent_settings_path(agent, home),
                  *args], capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
@@ -20755,7 +20798,7 @@ def _read_agent_settings(container: str, agent: str,
     # A regular file only (a FIFO would block `cat` forever), and at most the
     # cap (one byte over reads as unreadable).
     try:
-        r = run(["docker", "exec", "-u", "1000", container, "sh", "-c",
+        r = run(["docker", "exec", "-u", "research", container, "sh", "-c",
                  '[ -f "$1" ] && head -c "$2" "$1" 2>/dev/null', "sh",
                  _agent_settings_path(agent, home), str(AGENT_SETTINGS_MAX_BYTES + 1)],
                 capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
@@ -20849,7 +20892,7 @@ RS_ROLE_PARTS_AWK = (
     'index(want," " p " "){print}')
 # `{role}` is the role with its article ("a doer", "an analyst").
 RS_ROLE_FIRST_LINE = "RS's rules for {role} subagent. RS loads this when one is launched."
-# The write, as the agent user (uid 1000, HOME set by the caller). $1 is the
+# The write, as the agent user (HOME set by the caller). $1 is the
 # byte count the host sent, $2 is 1 when the container's old
 # /workspace/CLAUDE.md must be checked first (a file or a link — a dangling
 # link fails -e), $3 is 1 when a file already in place is kept (a dev text
@@ -21325,7 +21368,7 @@ def _plan_project_instructions(project: str, workspace_path: "Path", *,
 def _exec_rs_instructions(container: str, home: str, text: str, *,
                           check_old: bool, keep_existing: bool = False) -> str:
     """Write `text` as `<home>/.claude/rules/rs-instructions.md` in a RUNNING
-    container, as uid 1000: "written", "old" (the old /workspace/CLAUDE.md is
+    container, as its user: "written", "old" (the old /workspace/CLAUDE.md is
     there and nothing was written), "kept" (`keep_existing` and a file is
     there) or "failed". Sends UTF-8 BYTES in binary
     mode (the host's locale must not re-encode the text) and passes their
@@ -21333,7 +21376,7 @@ def _exec_rs_instructions(container: str, home: str, text: str, *,
     data = text.encode("utf-8")
     try:
         r = subprocess.run(
-            ["docker", "exec", "-i", "-u", "1000", "-e", f"HOME={home}", container,
+            ["docker", "exec", "-i", "-u", "research", "-e", f"HOME={home}", container,
              "sh", "-c", RS_INSTR_SCRIPT, "sh", str(len(data)),
              "1" if check_old else "0", "1" if keep_existing else "0"],
             input=data, capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
@@ -21561,25 +21604,25 @@ def _rs_commands_ok(container: str, on_old: str, what: str, progress=None) -> bo
 
 
 def _run_rs_helper(container: str, name: str, args: "Sequence[str]" = (), *,
-                   on_old: str, user: str = "", detach: bool = False,
+                   on_old: str, user: str = "research", detach: bool = False,
                    wrap: "Sequence[str]" = (), timeout: "float | None" = None,
                    input: "str | None" = None,
                    progress=None) -> "subprocess.CompletedProcess | None":
     """THE way the host runs one of RS's private helpers in a project container
     (a pin forbids any other). None when the container cannot run it (see
-    _rs_commands_ok); else the finished exec, output captured. `wrap` goes
-    between the container and the helper (a `timeout N` guard)."""
+    _rs_commands_ok); else the finished exec, output captured. The helper runs
+    as the project's user unless `user` names another (the helpers that need
+    root for a step use sudo themselves). `wrap` goes between the container
+    and the helper (a `timeout N` guard)."""
     if name not in RS_PRIVATE_HELPERS:
         raise ValueError(f"{name!r} is not one of RS's private helpers")
     if not _rs_commands_ok(container, on_old, name, progress):
         return None
-    argv = ["docker", "exec"]
+    argv = ["docker", "exec", "-u", user]
     if detach:
         argv.append("-d")
     if input is not None:
         argv.append("-i")
-    if user:
-        argv += ["-u", user]
     argv += [container, *wrap, f"{RS_LIB_DIR}/{name}", *args]
     return run(argv, capture_output=True, input=input, timeout=timeout)
 
@@ -21602,7 +21645,7 @@ def _lift_inner_fence(container: str) -> "str | None":
 
 
 def _read_rs_helper(container: str, name: str, args: "Sequence[str]" = (), *,
-                    on_old: str, user: str = "", timeout: float,
+                    on_old: str, user: str = "research", timeout: float,
                     cap: int) -> "tuple[int | None, bytes] | None":
     """_run_rs_helper's gate and command, for a helper whose standard output
     the host parses: that output is the container's to write, so it is read
@@ -21617,8 +21660,7 @@ def _read_rs_helper(container: str, name: str, args: "Sequence[str]" = (), *,
         raise ValueError(f"{name!r} is not one of RS's private helpers")
     if not _rs_commands_ok(container, on_old, name):
         return None
-    argv = ["docker", "exec"] + (["-u", user] if user else [])
-    argv += [container, f"{RS_LIB_DIR}/{name}", *args]
+    argv = ["docker", "exec", "-u", user, container, f"{RS_LIB_DIR}/{name}", *args]
     sel = selectors.DefaultSelector()   # not select(): fd numbers past 1024
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -21825,7 +21867,7 @@ def _box_tool_home_skills(project: str, container: str, args: "Sequence[str]" = 
     the verb raises at its end. An older box tool, or one that cannot run, is
     a warning: never this operation's failure."""
     try:
-        r = run(["docker", "exec", container, "rs-sandbox", "home-skills", *args],
+        r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "home-skills", *args],
                 capture_output=True)
     except (OSError, UnicodeDecodeError):
         _report_warnings([_FILES_SKILLS_FAILED], progress)
@@ -22144,7 +22186,7 @@ def _status_bar_exec(container: str, op: str, agents: "Sequence[str]",
     if not agents:
         return {}
     try:
-        r = run(["docker", "exec", "-u", "1000", "-e", f"HOME={home}", container,
+        r = run(["docker", "exec", "-u", "research", "-e", f"HOME={home}", container,
                  "sh", "-c", STATUS_BAR_SCRIPT, "sh", op, *agents],
                 capture_output=True,
                 timeout=(AGENT_SETTINGS_EXEC_TIMEOUT_S if op == "read"
@@ -22350,7 +22392,7 @@ def _activity_exec(container: str, op: str, agents: "Sequence[str]",
     "failed"). With no agents it only rewrites the summary. Never raises."""
     agents = [a for a in agents if a in ACTIVITY_AGENTS]
     try:
-        r = run(["docker", "exec", "-u", "1000", "-e", f"HOME={home}", container,
+        r = run(["docker", "exec", "-u", "research", "-e", f"HOME={home}", container,
                  "sh", "-c", ACTIVITY_SCRIPT, "sh", op, *agents],
                 capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
         out = r.stdout or ""
@@ -22392,7 +22434,7 @@ def _activity_into_boxes(container: str, workspace_path: "Path", boxes: "Sequenc
         if not isinstance(e, dict) or e.get("agent", "none") == "none":
             continue
         try:
-            r = run(["docker", "exec", container, "rs-sandbox", "activity", name,
+            r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "activity", name,
                      f"--agents={','.join(agents)}"], capture_output=True)
         except (OSError, UnicodeDecodeError):
             r = None
@@ -22846,7 +22888,7 @@ def _memory_kit_exec(container: str, agents: "Sequence[str]",
     try:
         ext = MEMORY_PI_EXT_SRC.read_text(encoding="utf-8") if "pi" in agents else ""
         log_cmd = MEMORY_LOG_CMD_SRC.read_text(encoding="utf-8")
-        r = run(["docker", "exec", "-i", "-u", "1000", "-e", f"HOME={home}", container,
+        r = run(["docker", "exec", "-i", "-u", "research", "-e", f"HOME={home}", container,
                  "sh", "-c", MEMORY_KIT_SCRIPT, "sh", json.dumps(_memory_claude_hooks(subagents)),
                  log_cmd, json.dumps(list(MEMORY_CLAUDE_RETIRED_HOOKS)), *agents],
                 input=ext, capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
@@ -22888,7 +22930,8 @@ def _apply_memory_kit(project: str, container: str, workspace_path: "Path",
     _link_rs_commands(container, MEMORY_LINKS, on_old="skip", progress=progress)
     items: "list[OldInstructions]" = []
     try:
-        linked = run(["docker", "exec", container, "test", "-L", f"/usr/local/bin/{MEMORY_LINKS[0]}"],
+        linked = run(["docker", "exec", "-u", "research", container, "test", "-L",
+                      f"/usr/local/bin/{MEMORY_LINKS[0]}"],
                      capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         linked = False
@@ -22906,7 +22949,7 @@ def _apply_memory_kit(project: str, container: str, workspace_path: "Path",
     if "pi" in agents:
         env += ["-e", f"PI_CODING_AGENT_DIR={home}/.local/share/pi-agent/agent"]
     try:
-        r = run(["docker", "exec", "-u", "1000", *env, container, MEMORY_TOOL, "skill", "sync"],
+        r = run(["docker", "exec", "-u", "research", *env, container, MEMORY_TOOL, "skill", "sync"],
                 capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
         if r.returncode != 0:
             _report_warnings([f"the project's earned skills were not copied into its agents' "
@@ -23615,7 +23658,7 @@ def _import_wait_for_service(plan: _ImportPlan, project: str, container: str) ->
     file ("" — the status read after it reports it), or when the container is no
     longer running (the end-of-operation error)."""
     while True:
-        r = _import_docker_bytes(["docker", "exec", "-u", str(PROJECT_AGENT_UID), container,
+        r = _import_docker_bytes(["docker", "exec", "-u", "research", container,
                                   "sh", "-c", IMPORT_WAIT_PROBE_SCRIPT, "sh",
                                   str(TRACK_PORT), IMPORT_FAILED_FILE])
         said = (r.stdout.decode("utf-8", "replace").strip()
@@ -23637,7 +23680,7 @@ def _import_status(plan: _ImportPlan, project: str, container: str, progress) ->
     container as the agents' user: the end-of-operation error when it failed
     (with its reason, control characters removed) or when the status cannot
     be read; "" otherwise, with one note when decisions or reports wait."""
-    r = _import_docker_bytes(["docker", "exec", "-u", str(PROJECT_AGENT_UID),
+    r = _import_docker_bytes(["docker", "exec", "-u", "research",
                               "-e", f"HOME={_AGENT_HOME}", container,
                               TRACK_TOOL, "import", "status"])
     unreadable = IMPORT_STATUS_UNREADABLE.format(n=project, p=plan.source)
@@ -23680,7 +23723,7 @@ def _track_kit_exec(container: str, agents: "Sequence[str]",
         return {}
     try:
         ext = TRACK_PI_EXT_SRC.read_text(encoding="utf-8") if "pi" in agents else ""
-        r = run(["docker", "exec", "-i", "-u", "1000", "-e", f"HOME={home}", container,
+        r = run(["docker", "exec", "-i", "-u", "research", "-e", f"HOME={home}", container,
                  "sh", "-c", TRACK_KIT_SCRIPT, "sh", json.dumps(list(TRACK_CLAUDE_HOOKS)),
                  *agents],
                 input=ext, capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S)
@@ -23725,7 +23768,8 @@ def _apply_track_kit(project: str, container: str, workspace_path: "Path",
         return [OldInstructions("track-kit", project, reason=text)]
     _link_rs_commands(container, TRACK_LINKS, on_old="skip", progress=progress)
     try:
-        linked = run(["docker", "exec", container, "test", "-L", f"/usr/local/bin/{TRACK_LINKS[0]}"],
+        linked = run(["docker", "exec", "-u", "research", container, "test", "-L",
+                      f"/usr/local/bin/{TRACK_LINKS[0]}"],
                      capture_output=True, timeout=RS_INSTR_EXEC_TIMEOUT_S).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         linked = False
@@ -23754,7 +23798,8 @@ def _track_skills_sync(container: str, progress=None) -> None:
         _report_warnings([TRACK_SKILLS_NO_SERVICE], progress)
         return
     try:
-        r = run(["docker", "exec", "-u", "1000", container, "sh", "-c", TRACK_SKILLS_SYNC_SCRIPT, "sh",
+        r = run(["docker", "exec", "-u", "research", container,
+                 "sh", "-c", TRACK_SKILLS_SYNC_SCRIPT, "sh",
                  str(AGENT_SETTINGS_MAX_BYTES + 1), TRACK_TOOL, "skill", "sync"],
                 capture_output=True, timeout=TRACK_SKILLS_SYNC_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired):
@@ -23944,7 +23989,7 @@ def _status_bar_into_boxes(container: str, workspace_path: "Path", boxes: "Seque
                 or e.get("status_bar") is False):
             continue
         try:
-            r = run(["docker", "exec", container, "rs-sandbox", "settings", name,
+            r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "settings", name,
                      "--write=status-bar", "--status-bar",
                      f"--status-bar-agents={','.join(agents)}"], capture_output=True)
         except (OSError, UnicodeDecodeError):
@@ -24103,7 +24148,7 @@ def _account_links_exec(container: str, op: str, agents: "Sequence[str]",
     if not agents:
         return {}
     try:
-        r = run(["docker", "exec", "-u", "1000", "-e", f"HOME={home}", container,
+        r = run(["docker", "exec", "-u", "research", "-e", f"HOME={home}", container,
                  "sh", "-c", ACCOUNT_LINKS_SCRIPT, "sh", op, *agents],
                 capture_output=True,
                 timeout=(AGENT_SETTINGS_EXEC_TIMEOUT_S if op == "read"
@@ -24619,7 +24664,7 @@ def _track_packages(container: str) -> "tuple[list[tuple[str, str, bool]] | None
         return None, TRACK_PACKAGES_STOPPED
     try:
         got = _read_rs_helper(container, "rs-track", TRACK_PACKAGES_ARGS, on_old="raise",
-                              user="1000", timeout=TRACK_PACKAGES_DEADLINE_S,
+                              user="research", timeout=TRACK_PACKAGES_DEADLINE_S,
                               cap=TRACK_PACKAGES_ANSWER_MAX_BYTES)
     except ValidationError as e:
         return None, str(e)
@@ -24683,7 +24728,8 @@ def _uninstall_claude_extension(container: str, home: str = _AGENT_HOME) -> None
               f'"$cs" --uninstall-extension {CLAUDE_EXT_ID} --extensions-dir "$E" '
               f'--user-data-dir "$U" >/dev/null 2>&1 || true\n')
     try:
-        run(["docker", "exec", "-u", "1000", "-e", f"HOME={home}", container, "sh", "-c", script],
+        run(["docker", "exec", "-u", "research", "-e", f"HOME={home}", container,
+             "sh", "-c", script],
             capture_output=True)
     except OSError:
         pass
@@ -25236,7 +25282,7 @@ def _project_agent_boxes(container: str, running: bool,
     # The box tool makes two bounded execs per agent box (its state + its
     # settings file); one more bound covers its own start and record read.
     try:
-        r = run(["docker", "exec", container, "rs-sandbox", "agents"],
+        r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "agents"],
                 capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S * (2 * n + 1))
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         return [], "unavailable"
@@ -25352,7 +25398,7 @@ def project_add_agents(project: str, agents: "Sequence[str]",
         found = _write_project_instructions(project, container, workspace_path,
                                             progress=progress, has_file=True)
         if not _install_agent_extensions(
-                ["docker", "exec", "-u", "1000", "-e", "HOME=/home/research", container],
+                ["docker", "exec", "-u", "research", "-e", "HOME=/home/research", container],
                 "/home/research", True):
             progress.step("agents", "the project's editor extension could not be installed")
         _raise_old_instructions(found)
@@ -25380,7 +25426,7 @@ def project_add_agents(project: str, agents: "Sequence[str]",
     # installer in each box.
     _report_warnings(_stage_harness(container, local, workspace_path), progress)
     if deploy_local and not _install_agent_extensions(
-            ["docker", "exec", "-u", "1000", "-e", "HOME=/home/research", container],
+            ["docker", "exec", "-u", "research", "-e", "HOME=/home/research", container],
             "/home/research", True):
         progress.step("agents", "the project's editor extension could not be installed")
     refreshed, not_refreshed = _refresh_running_boxes(container, staged, progress, force_ext=True)
@@ -28658,7 +28704,7 @@ def _mcp_stage(container: str, wanted: dict, deadline: float | None) -> bool:
         left = None if deadline is None else deadline - time.monotonic()
         if left is not None and left <= 0:
             return False
-        r = run(["docker", "exec", "-i", "-u", "1000", "-e", f"HOME={_AGENT_HOME}",
+        r = run(["docker", "exec", "-i", "-u", "research", "-e", f"HOME={_AGENT_HOME}",
                  container, "python3", "-c", _MCP_STAGE_SNIPPET, MCP_SYNC_HOME_DIR],
                 input=payload, capture_output=True, timeout=left)
     except (OSError, subprocess.TimeoutExpired):
@@ -28667,7 +28713,7 @@ def _mcp_stage(container: str, wanted: dict, deadline: float | None) -> bool:
 
 
 def _mcp_sync_cmd(container: str, scope: list[str], detach: bool) -> list[str]:
-    return ["docker", "exec", *(["-d"] if detach else []), "-u", "1000",
+    return ["docker", "exec", *(["-d"] if detach else []), "-u", "research",
             "-e", f"HOME={_AGENT_HOME}", container, "python3",
             f"{_AGENT_HOME}/{MCP_SYNC_HOME_DIR}/sync.py", *scope]
 
@@ -29044,14 +29090,16 @@ def _mcp_restage_box_harness(project: str, container: str, box: str,
         left = None if deadline is None else deadline - time.monotonic()
         if left is not None and left <= 0:
             raise subprocess.TimeoutExpired("installer", 0)
-        state = run(["docker", "exec", container, "docker", "container", "inspect", "-f",
-                     "{{.State.Running}}", box_c], capture_output=True, timeout=left)
+        state = run(["docker", "exec", "-u", "research", container,
+                     "docker", "container", "inspect", "-f", "{{.State.Running}}", box_c],
+                    capture_output=True, timeout=left)
         if state.returncode != 0 or (state.stdout or "").strip() != "true":
             return []
         left = None if deadline is None else deadline - time.monotonic()
         if left is not None and left <= 0:
             raise subprocess.TimeoutExpired("installer", 0)
-        booted = run(["docker", "exec", container, "docker", "exec", box_c, "test", "-e",
+        booted = run(["docker", "exec", "-u", "research", container,
+                      "docker", "exec", "-u", "worker", box_c, "test", "-e",
                       f"{_BOX_HOME}/.rs-role"], capture_output=True, timeout=left)
         if booted.returncode != 0:
             return [f"box {box} is still starting: its agent's rules on the "
@@ -32182,7 +32230,7 @@ def _inner_container_states(supervisor: str) -> dict[str, str]:
     every subcontainer visible, supervisor up *or* down)."""
     if not container_running(supervisor):
         return {}
-    r = run(["docker", "exec", supervisor, "docker", "ps", "-a",
+    r = run(["docker", "exec", "-u", "research", supervisor, "docker", "ps", "-a",
              "--format", "{{.Names}}\t{{.State}}"], capture_output=True)
     if r.returncode != 0:
         return {}
@@ -32381,7 +32429,8 @@ def _history_status_line(code: str, repo: str) -> str:
 
 
 def _read_history_status(container: str, box_container: str) -> str:
-    r = run(["docker", "exec", container, "docker", "exec", box_container,
+    r = run(["docker", "exec", "-u", "research", container,
+             "docker", "exec", "-u", "worker", box_container,
              "timeout", str(HISTORY_STATUS_READ_TIMEOUT_S), "sh", "-c",
              'f="$HOME/.rs-history-status"; [ -f "$f" ] && [ ! -L "$f" ] && head -c 64 "$f"'],
             capture_output=True)
@@ -32595,7 +32644,7 @@ def _gate_box_app_pins(container: str) -> None:
     project's box tool cannot fill it in and mount the app's download (a
     project left running across the RS upgrade). A missing tool passes: box
     add stages the current one."""
-    r = run(["docker", "exec", container, "rs-sandbox", "--help"],
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "--help"],
             capture_output=True)
     if r.returncode == 0 and BOX_APP_PINS_HELP_TOKEN not in (r.stdout or ""):
         raise ValidationError(_BOX_TOOL_NO_APP_PINS_MSG)
@@ -32605,15 +32654,15 @@ def _gate_box_web(container: str, want_browser: bool) -> None:
     """Refuse a web-app box on a project whose box tool or box image predates
     web apps. A missing tool passes (_ensure_box_harness stages it), and
     so does a missing image (its lazy delivery then brings the current one)."""
-    r = run(["docker", "exec", container, "rs-sandbox", "--help"],
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "--help"],
             capture_output=True)
     if r.returncode == 0 and "web-address" not in (r.stdout or ""):
         raise ValidationError(_WEB_BOX_TOO_OLD_MSG)
     image = SANDBOX_BOX_BROWSER_IMAGE if want_browser else SANDBOX_BOX_IMAGE
-    if run(["docker", "exec", container, "docker", "image", "inspect", image],
+    if run(["docker", "exec", "-u", "research", container, "docker", "image", "inspect", image],
            capture_output=True).returncode != 0:
         return
-    r = run(["docker", "exec", container, "docker", "run", "--rm",
+    r = run(["docker", "exec", "-u", "research", container, "docker", "run", "--rm",
              "--network", "none", "--entrypoint", "test", image,
              "-x", BOX_WEB_LOOP_PATH], capture_output=True)
     if r.returncode != 0:
@@ -32624,7 +32673,7 @@ def _browser_image_trust(container: str) -> str:
     """The project's browser box image vs trusted browsers: "yes" (it carries
     the label), "no" (it exists without it) or "absent" (not in the project:
     _ensure_box_harness brings it in)."""
-    r = run(["docker", "exec", container, "docker", "image", "inspect", "-f",
+    r = run(["docker", "exec", "-u", "research", container, "docker", "image", "inspect", "-f",
              "{{index .Config.Labels \"" + BROWSER_TRUST_LABEL + "\"}}",
              SANDBOX_BOX_BROWSER_IMAGE], capture_output=True)
     if r.returncode != 0:
@@ -32637,7 +32686,7 @@ def _gate_box_trusted_browser(container: str) -> None:
     box tool or browser image predates trusted browsers. An absent tool or
     image passes here (_ensure_box_harness brings them in next); box_add asks
     the image again after that delivery."""
-    r = run(["docker", "exec", container, "rs-sandbox", "create", "--help"],
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "create", "--help"],
             capture_output=True)
     if r.returncode == 0 and "--trusted-browser" not in (r.stdout or ""):
         raise ValidationError(_OLD_BOX_TOOL_TRUSTED_MSG)
@@ -33043,7 +33092,7 @@ def _require_share_aware_box_tool(container: str, help_out=None) -> None:
     refuse the create (which cleans none of it up). A tool that cannot be
     asked (absent, a failed exec) is not judged here — the create reports."""
     r = help_out if help_out is not None else run(
-        ["docker", "exec", container, "rs-sandbox", "create", "--help"],
+        ["docker", "exec", "-u", "research", container, "rs-sandbox", "create", "--help"],
         capture_output=True)
     if r.returncode == 0 and "--share" not in (r.stdout or ""):
         raise ValidationError(_OLD_BOX_TOOL_SHARE_MSG)
@@ -33053,7 +33102,7 @@ def _require_home_skills_box_tool(container: str) -> None:
     """Refuse an add when the project's box tool predates RS keeping its files
     in the agents' homes (a project not restarted since): its answer to the
     home-skills command is the older parser's refusal."""
-    r = run(["docker", "exec", container, "rs-sandbox", "home-skills", "--help"],
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "home-skills", "--help"],
             capture_output=True)
     if _is_old_box_tool(r):
         raise ValidationError(_OLD_BOX_TOOL_FILES_MSG)
@@ -33075,7 +33124,7 @@ def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str 
     them too (the writing-style flag, the style catalog, the staged style
     text). A tool or container that cannot be asked is not judged here, and
     nothing is probed for the default policy or the default style."""
-    r = run(["docker", "exec", container, "rs-sandbox", "create", "--help"],
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "create", "--help"],
             capture_output=True)
     if r.returncode != 0:
         return
@@ -33091,7 +33140,7 @@ def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str 
         # it is missing, as for the mode below; same probe, same rules.
         if policy not in harness_test_policy_ids():
             raise ValidationError(_RETIRED_POLICY_MSG)
-        r = run(["docker", "exec", container, "sh", "-c",
+        r = run(["docker", "exec", "-u", "research", container, "sh", "-c",
                  'if [ -r "$1" ]; then echo present; else echo absent; fi', "sh",
                  f"{HARNESS_STAGE_DIR}/policies/{policy}.md"],
                 capture_output=True)
@@ -33104,7 +33153,7 @@ def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str 
         # missing, as for the policy above; same probe, same rules.
         if style not in harness_style_ids():
             raise ValidationError(_RETIRED_STYLE_MSG)
-        r = run(["docker", "exec", container, "sh", "-c",
+        r = run(["docker", "exec", "-u", "research", container, "sh", "-c",
                  'if [ -r "$1" ]; then echo present; else echo absent; fi', "sh",
                  f"{HARNESS_STAGE_DIR}/styles/{style}.md"],
                 capture_output=True)
@@ -33119,7 +33168,7 @@ def _require_harness_aware_box_tool(container: str, mode: str = "", policy: str 
     # that fails (a stopped container) is not judged, like the help read.
     if mode not in harness_mode_ids():
         raise ValidationError(_RETIRED_MODE_MSG)
-    r = run(["docker", "exec", container, "sh", "-c",
+    r = run(["docker", "exec", "-u", "research", container, "sh", "-c",
              'if [ -r "$1" ]; then echo present; else echo absent; fi', "sh",
              f"{HARNESS_STAGE_DIR}/modes/{mode}.md"],
             capture_output=True)
@@ -33159,7 +33208,7 @@ def _gate_box_history(req: "BoxAddRequest", catalog: dict, container: str,
     # An older box tool would answer the history options with usage text after
     # the Gitea work; probe it first. Absent → the harness step stages the
     # current one.
-    r = run(["docker", "exec", container, "rs-sandbox", "create", "--help"],
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "create", "--help"],
             capture_output=True)
     if r.returncode == 0 and "--history-user" not in (r.stdout or ""):
         raise ValidationError(_OLD_BOX_TOOL_HISTORY_MSG)
@@ -33805,7 +33854,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
                             f"--history-repo={hist_claim['repo']}"]
         else:
             history_line = _HISTORY_GITEA_FAILED_LINE
-    argv = ["docker", "exec", container, "rs-sandbox", "create"]
+    argv = ["docker", "exec", "-u", "research", container, "rs-sandbox", "create"]
     if req.name:
         argv.append(req.name)
     argv += ["--preset", req.preset]
@@ -33941,7 +33990,7 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     if boot == "failed":
         # By docker, not by the box tool, whose stop records that the operator
         # wants the box stopped: the project's next Update tries it again.
-        stopped = run_quiet(["docker", "exec", container, "docker", "stop",
+        stopped = run_quiet(["docker", "exec", "-u", "research", container, "docker", "stop",
                              info["container"]])
         secrets = [v for f in (catalog.get(req.preset, {}).get("fields") or [])
                    if isinstance(f, dict) and f.get("secret") is True
@@ -34048,7 +34097,7 @@ def box_remove(req: "BoxRemoveRequest", progress=None) -> BoxRemoveResult:  # ty
     _drop_reserved_port_entries(req.project, load_config(), progress)
     progress.step("discard", "discarding the box"
                   + (" (keeping artifacts)" if req.keep_workspace else ""))
-    cmd = ["docker", "exec", container, "rs-sandbox", "discard", req.name]
+    cmd = ["docker", "exec", "-u", "research", container, "rs-sandbox", "discard", req.name]
     if req.keep_workspace:
         cmd.append("--keep-workspace")
     r = run(cmd, capture_output=True)
@@ -34136,7 +34185,7 @@ def box_list(req: "BoxListRequest", _progress=None) -> BoxListResult:  # type: i
     `rs-sandbox list --json`. Filters to kind=="sandbox" (the rs-sandbox-owned
     boxes)."""
     container = _running_dind_supervisor(req.project)
-    r = run(["docker", "exec", container, "rs-sandbox", "list", "--json"],
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "list", "--json"],
             capture_output=True)
     if r.returncode != 0:
         die(f"failed to list boxes: {(r.stderr or r.stdout).strip()}")
@@ -34254,7 +34303,7 @@ def box_folders(req: "BoxFoldersRequest", _progress=None) -> BoxFoldersResult:  
     _check_box_folders(ws, [n for n in req.folders if n not in recorded])
     _gate_box_tool_folder_paths(container, "folders", req.folders)
     # One argv word (`--set=…`; `--set=` clears): a name may start with "-".
-    r = run(["docker", "exec", container, "rs-sandbox", "folders", req.name,
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "folders", req.name,
              "--set=" + ",".join(req.folders)], capture_output=True)
     if r.returncode != 0:
         _die_on_box_app_pins(r, req.name)
@@ -34375,7 +34424,7 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
         ("effort", req.effort or "effort" in reset or dropped),
         ("harness", harness_asked), ("status-bar", bar_asked),
         ("account-links", links_asked)) if asked]
-    argv = ["docker", "exec", container, "rs-sandbox", "settings", req.name,
+    argv = ["docker", "exec", "-u", "research", container, "rs-sandbox", "settings", req.name,
             f"--write={','.join(write)}",
             f"--model={model if agent == 'claude' else ''}",
             f"--effort={effort if agent == 'claude' else ''}",
@@ -35020,7 +35069,7 @@ def port_add(req: "PortAddRequest", _progress=None) -> PortAddResult:  # type: i
     if req.box:
         # A running dind supervisor is required (the box lives in its inner dockerd).
         container = _running_dind_supervisor(req.project)
-        r = run(["docker", "exec", container, "rs-sandbox", "expose",
+        r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "expose",
                  req.box, str(req.port)], capture_output=True)
         if r.returncode != 0:
             _die_on_box_app_pins(r, req.box)
@@ -35159,7 +35208,7 @@ def port_remove(req: "PortRemoveRequest", _progress=None) -> PortRemoveResult:  
     warnings: list[str] = []
     if gone and gone.get("box"):
         container = _running_dind_supervisor(req.project)
-        r = run(["docker", "exec", container, "rs-sandbox", "unexpose",
+        r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "unexpose",
                  gone["box"], str(gone["app_port"])], capture_output=True)
         if r.returncode != 0:
             _die_on_box_app_pins(r, gone["box"])
@@ -35201,7 +35250,7 @@ def box_web_address(req: "BoxWebAddressRequest", _progress=None) -> BoxWebAddres
     if not entry.get("box"):
         return _project_web_address(req)
     container = _running_dind_supervisor(req.project)
-    r = run(["docker", "exec", container, "rs-sandbox", "web-address",
+    r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "web-address",
              entry["box"], req.address], capture_output=True)
     info = _parse_box_tool_json(r.stdout) if r.returncode == 0 else {}
     return BoxWebAddressResult(project=req.project, port=req.port,
@@ -36235,7 +36284,7 @@ def _wait_for_builder(container: str) -> None:
     daemon = False
     while True:
         if not daemon:
-            daemon = run(["docker", "exec", container, "docker", "info"],
+            daemon = run(["docker", "exec", "-u", "research", container, "docker", "info"],
                          capture_output=True).returncode == 0
         if daemon and _inner_guard_in_place(container):
             return

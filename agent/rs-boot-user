@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# rs-boot-user — the root step of a project's or a box's boot. The three boot
+# scripts (entrypoint.minimal.sh, entrypoint.sandbox-dind.sh,
+# entrypoint.sandbox-box.sh) hand over to it when they start as root; it gives
+# the container's user the operator's ids and runs the boot script again as
+# that user. It comes before anything of the user runs, because the id of a
+# user with a running process cannot be changed.
+#
+# Usage: rs-boot-user <user> <boot script> <folder the image gave the user>...
+#   HOST_UID, HOST_GID — the operator's ids. Not set, or the user's own already
+#   (every start after the first): nothing is changed.
+
+set -euo pipefail
+
+user="$1"
+boot="$2"
+shift 2
+home="$(getent passwd "$user" | cut -d: -f6)"
+old_uid="$(id -u "$user")"
+old_gid="$(id -g "$user")"
+uid="${HOST_UID:-$old_uid}"
+gid="${HOST_GID:-$old_gid}"
+
+if [[ "$uid" == 0 || "$gid" == 0 ]]; then
+    echo "ERROR: this container was asked to run as root (user id ${uid}, group id ${gid}). RS does not run a project or a box as root; it is not started." >&2
+    exit 1
+fi
+
+if [[ "$uid:$gid" != "$old_uid:$old_gid" ]]; then
+    # The user's id last, so a boot cut short before it does the whole step
+    # again. Another name in the image may already have the id: -o allows it,
+    # and the user's line goes first in /etc/passwd, because sudo and setpriv
+    # take the first name an id has.
+    chown -R --from="$old_uid" "$uid:$gid" "$home" "$@"
+    { grep "^$user:" /etc/passwd; grep -v "^$user:" /etc/passwd; } > /etc/passwd.rs
+    mv /etc/passwd.rs /etc/passwd
+    groupmod -o -g "$gid" "$user"
+    # 8: a process of the user is running. Only a `docker exec` of the host can
+    # be (its checks for a finished boot start at once); it ends by itself.
+    until usermod -o -u "$uid" "$user"; do
+        [[ $? == 8 ]] || exit 1
+        sleep 0.1
+    done
+fi
+
+export HOME="$home" USER="$user" LOGNAME="$user"
+exec setpriv --reuid "$uid" --regid "$gid" --init-groups "$boot"

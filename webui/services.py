@@ -418,7 +418,7 @@ def box_term_service(name: str) -> dict | None:
         "renderer": "xterm.js",
         "default_port": 22,
         "command": (
-            f"docker exec -it rs-box-{name} bash -c "
+            f"docker exec -it -u worker rs-box-{name} bash -c "
             "'byobu attach -t pi 2>/dev/null || "
             "byobu new-session -s pi -c /workspace -- "
             "/opt/pi-templates/greet-and-shell.sh /workspace/.rs-greeting'"
@@ -455,7 +455,7 @@ def save_image_command(service_id: str) -> str | None:
     name = service_id[len(BOX_TERM_ID_PREFIX):]
     if not _BOX_NAME_RE.match(name):
         return None
-    return f"docker exec -i rs-box-{name} {_SAVE_IMAGE_COMMAND}"
+    return f"docker exec -i -u worker rs-box-{name} {_SAVE_IMAGE_COMMAND}"
 
 
 # A box that opted into the editor publishes its code-server stub onto the

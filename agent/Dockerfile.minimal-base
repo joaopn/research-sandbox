@@ -118,6 +118,9 @@ RUN printf '\n%s\n' '[ -r /etc/rs-claude-launch-env.sh ] && . /etc/rs-claude-lau
 # every leaf's entrypoint at boot.
 COPY agent/rs-logs-link /usr/local/lib/rs/rs-logs-link
 RUN chmod +x /usr/local/lib/rs/rs-logs-link
+# The root step of every leaf's entrypoint: the user takes the operator's ids.
+COPY agent/rs-boot-user /usr/local/lib/rs/rs-boot-user
+RUN chmod +x /usr/local/lib/rs/rs-boot-user
 
 # No skel snapshot, no USER switch, no ENTRYPOINT here — the leaf images add
 # their flavor layer, snapshot the home, and set the entrypoint.

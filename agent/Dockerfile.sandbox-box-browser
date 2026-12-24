@@ -97,6 +97,8 @@ RUN /opt/conda/bin/python3 /tmp/render-extra-mcps.py \
 # baked declaration (restricted or trusted, by RS_BOX_BROWSER) into
 # /workspace/.mcp.json, so no per-image entrypoint is needed.
 
-USER worker
+# Root, for the boot's first step (agent/rs-boot-user), which hands over to
+# `worker`: a `docker exec` that names no user is root's.
+USER root
 WORKDIR /workspace
 ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]

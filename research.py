@@ -933,14 +933,14 @@ def cmd_project_attach(args: argparse.Namespace) -> None:
                  f"{{{{index .Config.Labels \"{PROJECT_TYPE_LABEL}\"}}}}", container],
                 capture_output=True)
     if ptype.returncode == 0 and ptype.stdout.strip() == PROJECT_TYPE_SANDBOX_DIND:
-        run(["docker", "exec", container, "rs-sandbox"], capture_output=False)
+        run(["docker", "exec", "-u", "research", container, "rs-sandbox"], capture_output=False)
     # Ensure a session exists (entrypoint creates one, but if byobu was closed…).
-    run(["docker", "exec", container, "bash", "-lc",
+    run(["docker", "exec", "-u", "research", container, "bash", "-lc",
          "byobu list-sessions 2>/dev/null | grep -q '^main:' || "
          "byobu new-session -d -s main -c /workspace -x 200 -y 50"],
         capture_output=True)
     os.execvp("docker", [
-        "docker", "exec", "-it", container,
+        "docker", "exec", "-it", "-u", "research", container,
         "byobu", "attach", "-t", "main",
     ])
 

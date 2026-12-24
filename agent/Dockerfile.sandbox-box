@@ -54,6 +54,9 @@ RUN chmod +x /usr/local/lib/rs/rs-docs
 # by the entrypoint in a box with an agent.
 COPY agent/rs-logs-link /usr/local/lib/rs/rs-logs-link
 RUN chmod +x /usr/local/lib/rs/rs-logs-link
+# The root step of the entrypoint: the user takes the project's user's ids.
+COPY agent/rs-boot-user /usr/local/lib/rs/rs-boot-user
+RUN chmod +x /usr/local/lib/rs/rs-boot-user
 
 # F3 loopback forwarder (STAGE loopback-bridge): republishes a 127.0.0.1-bound
 # in-box service onto the box's bridge IP so the -p <pub_super>:<app_port> publish
@@ -77,7 +80,9 @@ RUN chmod +x /usr/local/lib/rs/rs-web-loop /usr/local/lib/rs/rs-web-set \
 # pinned).
 LABEL research.rs-commands="1"
 
-USER worker
+# Root, for the boot's first step (agent/rs-boot-user), which hands over to
+# `worker`: a `docker exec` that names no user is root's.
+USER root
 WORKDIR /workspace
 # tini (PID 1) comes from rs-ext-base.
 ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]
