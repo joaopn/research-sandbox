@@ -7977,8 +7977,10 @@ ENGINE_VERSION_FLOOR = "29.0.0"
 COMPOSE_VERSION_FLOOR = "2.33.1"
 # The oldest Sysbox RS runs a project with its own Docker under. With an older
 # one, or one whose version cannot be read, such a project is refused at
-# create, Start and Update (sysbox_refusal), never run privileged instead.
-SYSBOX_VERSION_FLOOR = "0.7.1"
+# create, Start and Update, and so are the runner and an image build
+# (sysbox_refusal); none of them runs privileged instead. Versions up to 0.7.1
+# have published holes that let root in a project take over the host.
+SYSBOX_VERSION_FLOOR = "0.7.2"
 
 
 def bridge_ifname(network: str) -> str:

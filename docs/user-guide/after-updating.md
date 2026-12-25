@@ -61,7 +61,7 @@ In an updated project, a `docker exec` that names no user runs as root; [Debuggi
 
 ## Once: the update that checks Sysbox
 
-RS now needs Sysbox 0.7.1 or newer where it uses Sysbox. With an older one, creating, starting and updating a project with its own inner Docker is refused, and the message names the version it found. Projects that are running keep running. Update Sysbox on the machine as [Updating Sysbox](#updating-sysbox) describes, because the update can remove the projects' containers; then press **Start** again. A machine without Sysbox is not affected.
+RS now needs Sysbox 0.7.2 or newer where it uses Sysbox. Version 0.7.1 is no longer enough, because it has published security holes that let root in a project take over the host. With a version older than 0.7.2, creating, starting and updating a project with its own inner Docker is refused. Turning on or restarting the runner and building an image from a repository are refused too. The message names the version it found. Projects that are running keep running, and so does the runner. Update Sysbox on the machine as [Updating Sysbox](#updating-sysbox) describes, because the update can remove the projects' containers; then press **Start** again. A machine without Sysbox is not affected.
 
 ## Once: the update that makes Start a plain start
 
