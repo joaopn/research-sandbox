@@ -7103,7 +7103,7 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
             continue
         # Docker would make the folder of a container made for another place
         # again, empty.
-        if _workspace_source(c["name"]) != str(workspace_path_for(c["project"], cfg)):
+        if _made_for_other_place(c["name"], c["project"], cfg):
             found.append(OldInstructions(
                 "start-refused", c["project"],
                 reason=PROJECT_OTHER_PLACE))
@@ -7853,6 +7853,12 @@ UPDATE_NOT_STARTED_OLD_SHAPE = (
     "the Update could not start the project ({check}), so the project is back "
     "as it was, stopped. It was made by an older version of RS and cannot start "
     "as it is: Update it again.")
+# The same, for one whose previous container was made for another data folder:
+# Start refuses that one too (PROJECT_OTHER_PLACE).
+UPDATE_NOT_STARTED_OTHER_PLACE = (
+    "the Update could not start the project ({check}), so the project is back "
+    "as it was, stopped. Its container was made for another data folder and "
+    "cannot start as it is: fix what stopped the Update, then Update it again.")
 # The same for a Start that makes a project's lost container anew: there is no
 # previous container to put back.
 LOST_NOT_STARTED = (
@@ -16345,6 +16351,12 @@ def _workspace_source(container: str) -> str:
                       '{{end}}{{end}}', container]).stdout.strip()
 
 
+def _made_for_other_place(container: str, project: str, cfg: "Config") -> bool:
+    """Whether a project's container was made for another data folder than the
+    one RS uses now."""
+    return _workspace_source(container) != str(workspace_path_for(project, cfg))
+
+
 def _dind_shape_current(container: str, project: str) -> bool:
     """Whether a Docker-in-Docker project's container can start again as it is:
     made with the inner fence, its inner Docker's store on the project's
@@ -17237,7 +17249,10 @@ def _recreate_supervisor(
     assert docker_args[0] == "run" and docker_args[1] == "-d"
     create_args = ["create"] + docker_args[2:]
 
+    # What Start would refuse the previous container for, in Start's order.
     not_started = (LOST_NOT_STARTED if lost
+                   else UPDATE_NOT_STARTED_OTHER_PLACE
+                   if _made_for_other_place(container, project, cfg)
                    else UPDATE_NOT_STARTED if _dind_shape_current(container, project)
                    else UPDATE_NOT_STARTED_OLD_SHAPE)
     not_kept: "list[str]" = []
@@ -17832,8 +17847,12 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
         if not _wait_for_home_restore(container):
             die(f"the home of {container} was not restored in time")
 
-    # Start refuses a previous container from before RS's helper-command layout.
-    not_started = (LOST_NOT_STARTED if lost else UPDATE_NOT_STARTED_OLD_SHAPE
+    # What Start would refuse the previous container for, in Start's order:
+    # another data folder, then a container from before RS's helper-command layout.
+    not_started = (LOST_NOT_STARTED if lost
+                   else UPDATE_NOT_STARTED_OTHER_PLACE
+                   if _made_for_other_place(container, project, cfg)
+                   else UPDATE_NOT_STARTED_OLD_SHAPE
                    if _rs_commands_state(container)[0] == "old-container"
                    else UPDATE_NOT_STARTED)
     # build_supervisor_docker_args emits ["run", "-d", ...]; convert to create.
