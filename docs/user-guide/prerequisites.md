@@ -13,4 +13,4 @@ nav_order: 3
 > [!TIP]
 > Strongly recommended: [Sysbox](https://github.com/nestybox/sysbox#installation). It's the cleanest way to run a Docker daemon inside a container, giving user-namespace isolation without `--privileged`. Without it the CLI falls back to `--privileged` mode, which works but is less isolated. Linux only.
 >
-> Sysbox has to be 0.7.1 or newer. With an older one, or one whose version RS cannot read, creating, starting and updating a project with its own Docker is refused until you update Sysbox; RS does not fall back to `--privileged` then. A project that runs `--privileged` is not affected.
+> Sysbox has to be 0.7.1 or newer. With an older one, or one whose version RS cannot read, creating, starting and updating a project with its own Docker is refused until you update Sysbox; RS does not fall back to `--privileged` then. A project that runs `--privileged` is not affected. Updating Sysbox can remove the containers of the projects you already have: read [Updating Sysbox](after-updating.md#updating-sysbox) first.

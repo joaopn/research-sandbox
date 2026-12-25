@@ -30,6 +30,25 @@ A Workflow switch (Planner, Subagents, Checks) changed on a project that was not
 
 A `researcher` or `companion` project needs its image to carry the memory command its instructions describe. On an older image its Update ends with an error that names **Rebuild all**, and its memory is not set up until the rebuild and another Update.
 
+## Updating Sysbox
+
+**An update of Sysbox can remove the container of every project that runs under it.** Sysbox's [own guide](https://github.com/nestybox/sysbox/blob/master/docs/user-guide/install-package.md#upgrading-sysbox-or-sysbox-enterprise) updates it by uninstalling the old version first, and asks you to remove the containers that run under it before that. RS makes a project's container anew when you start the project, but not everything comes back:
+
+| Kept | Lost with the container |
+|---|---|
+| `/workspace`, with the session logs in it | The agents' sign-ins |
+| The project's limits, folders, egress, SSH port and ⚙ settings | A GitHub key and git name given at create |
+| The inner Docker's images and boxes | What was installed or set up outside `/workspace` |
+
+1. Note what you installed outside `/workspace` in each project, and copy what you need from there into `/workspace`.
+2. Stop every project with an inner Docker. A project that runs `--privileged` is not affected.
+3. Update Sysbox as its guide says. Only the containers that run under Sysbox have to go: those of the projects with an inner Docker, and the runner's (`rs-search`). The guide's install steps also suggest a command that removes every container on the machine: it would take RS's shared services and your single-container projects too.
+4. Run `python research.py start`. It brings the runner back, if it was on.
+5. In the browser, open Host → Projects. A project whose container is gone is listed as **orphaned**: press **Start** on its row, for each one. **Do not press Destroy**, which deletes its workspace. A project that still has its container starts from the sidebar as usual.
+6. Sign the agents in again in each project that got a new container.
+
+A start of all projects at once (`python research.py project start --all`) leaves out those whose container is gone. [Projects](../architecture/Projects.md) says when such a start is refused.
+
 ## Once: the update that lets RS run under any user id
 
 The user inside every project and box now gets the user and group ids of the user RS runs as. Before, that user always had id 1000, and RS worked only for an operator with the same id. RS still does not run as root.
@@ -42,7 +61,7 @@ In an updated project, a `docker exec` that names no user runs as root; [Debuggi
 
 ## Once: the update that checks Sysbox
 
-RS now needs Sysbox 0.7.1 or newer where it uses Sysbox. With an older one, creating, starting and updating a project with its own inner Docker is refused, and the message names the version it found. Projects that are running keep running. Update Sysbox on the machine, then press **Start** again. A machine without Sysbox is not affected.
+RS now needs Sysbox 0.7.1 or newer where it uses Sysbox. With an older one, creating, starting and updating a project with its own inner Docker is refused, and the message names the version it found. Projects that are running keep running. Update Sysbox on the machine as [Updating Sysbox](#updating-sysbox) describes, because the update can remove the projects' containers; then press **Start** again. A machine without Sysbox is not affected.
 
 ## Once: the update that makes Start a plain start
 
