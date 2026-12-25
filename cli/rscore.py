@@ -9405,8 +9405,8 @@ def _sysbox_version() -> "str | None":
     return m.group(1) if m else None
 
 
-def sysbox_refusal(dind_mode: str) -> str:
-    """Why a project of this dind mode cannot run on this machine's Sysbox
+def sysbox_refusal(dind_mode: str, what: str = "a project with its own Docker") -> str:
+    """Why `what`, run in this dind mode, cannot run on this machine's Sysbox
     (SYSBOX_VERSION_FLOOR); "" when it can, and for every mode but sysbox. The
     text reaches the browser."""
     if dind_mode != "sysbox":
@@ -9416,7 +9416,7 @@ def sysbox_refusal(dind_mode: str) -> str:
         return ""
     found = (f"this machine has Sysbox {got}" if got is not None
              else "the version of Sysbox on this machine could not be read")
-    return (f"{found}, and a project with its own Docker needs Sysbox "
+    return (f"{found}, and {what} needs Sysbox "
             f"{SYSBOX_VERSION_FLOOR} or newer to run isolated from the machine. "
             f"Sysbox has to be updated on the machine; then try again.")
 
@@ -30284,6 +30284,16 @@ def _search_up(progress, *, restart: bool = False) -> None:
         raise search.SearchError(f"the {'pi' if agent == 'pi' else 'Claude'} download is not "
                                  "on this computer; pull it under Host → Software, then "
                                  "try again")
+    # The Docker-in-Docker mode too, whatever container is there: a runner this
+    # machine's Sysbox cannot run is neither recorded as on nor stopped.
+    try:
+        dind_mode = select_dind_mode(load_config().default_dind)
+    except SystemExit:
+        raise search.SearchError("the configured Docker-in-Docker mode cannot run on this "
+                                 "machine, so the runner was left as it is") from None
+    refusal = sysbox_refusal(dind_mode, "the runner")
+    if refusal:
+        raise search.SearchError(refusal)
     try:
         search.set_on(True)
     except OSError as e:
@@ -30324,7 +30334,7 @@ def _search_up(progress, *, restart: bool = False) -> None:
             places.make_for_first_use(search.DOCKER_VOLUME, image=search.SERVICE_IMAGE,
                                       path=search.SERVICE_DOCKER_DIR)
             argv = search.service_run_argv(
-                dind_mode=select_dind_mode(load_config().default_dind),
+                dind_mode=dind_mode,
                 dns=load_config().sandbox_dns, pins=pins, image_content=want_id,
                 agent_dist_dir=paths.agent_dist_dir(), pids_limit=project_pids_limit())
         r = _search_docker(argv, None)
@@ -36179,6 +36189,9 @@ def _builder_run_argv(builder: str) -> "tuple[list[str], str]":
     except SystemExit:
         _build_die("the configured Docker-in-Docker mode cannot run on this "
                    "machine, so nothing was built")
+    refusal = sysbox_refusal(dind_mode, "an image build")
+    if refusal:
+        _build_die(f"{refusal} Nothing was built.")
     pids = project_pids_limit()             # a damaged setting refuses here
     if not container_running(ROUTER_CONTAINER):
         _build_die("the egress router is not running, so nothing was built")
