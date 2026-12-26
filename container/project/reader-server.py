@@ -677,7 +677,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
    place the page is scrolled to. Sideways the table scrolls in its own box, .rd-csvw;
    .rd-csvc in it is as wide as all columns. Every row is --rd-rh high, so a row's place is
    known before it is loaded. */
-.rd-tv { overflow-anchor: none; --rd-rh: 32px; --rd-aw: 34px; }
+.rd-tv { overflow-anchor: none; --rd-rh: 32px; --rd-aw: 34px; --rd-ew: 5px; }
 .rd-tb { position: sticky; top: calc(var(--rd-th) + var(--rd-sh)); z-index: 2; display: flex; flex-direction: column;
   max-height: calc(var(--rd-vh) - var(--rd-th) - var(--rd-sh)); }
 .rd-tn { display: flex; align-items: center; gap: .3rem .8rem; flex-wrap: wrap; }
@@ -695,14 +695,20 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 /* a column's name, which selects it, and its arrow, --rd-aw wide with the gap before it, which sorts by it; a row's number, which selects the row.
    A heading stands above the place the browser scrolls to (scroll-padding-top): the margin says
    it is in sight there, or the page would move up each time Tab reaches one */
-.rd-csv th button { --rd-up: calc(var(--rd-th) + var(--rd-sh) + var(--rd-hh)); scroll-margin: calc(0px - var(--rd-up)) 0 var(--rd-up); position: absolute; inset: 0 0 0 auto; width: calc(var(--rd-aw) - 5px); color: var(--rd-muted); font-size: 12px; }
-.rd-csv th .rd-cn { inset: 0 calc(var(--rd-aw) - 5px) 0 0; width: auto; padding: 0 5px 0 .95rem; color: inherit; font-size: inherit; text-align: inherit; }
+.rd-csv th button { --rd-up: calc(var(--rd-th) + var(--rd-sh) + var(--rd-hh)); scroll-margin: calc(0px - var(--rd-up)) 0 var(--rd-up); position: absolute; inset: 0 var(--rd-ew) 0 auto; width: calc(var(--rd-aw) - 5px); color: var(--rd-muted); font-size: 12px; }
+.rd-csv th .rd-cn { inset: 0 calc(var(--rd-aw) - 5px + var(--rd-ew)) 0 0; width: auto; padding: 0 5px 0 .95rem; color: inherit; font-size: inherit; text-align: inherit; }
 .rd-csv th span { display: block; overflow: hidden; text-overflow: ellipsis; }
 .rd-by::before { content: "\\2191\\2193"; letter-spacing: -.15em; opacity: .75; }
 .rd-csv th[aria-sort] .rd-by { color: var(--rd-link); font-size: 15px; } .rd-csv th[aria-sort] .rd-by::before { opacity: 1; }
 .rd-csv th[aria-sort=ascending] .rd-by::before { content: "\\2191"; } .rd-csv th[aria-sort=descending] .rd-by::before { content: "\\2193"; }
 .rd-csv td button { position: absolute; inset: 0; width: 100%; padding: inherit; text-align: right; font-variant-numeric: inherit; }
 .rd-csv :not(.rd-on) > button:hover { background: var(--rd-hover); color: var(--rd-fg); } .rd-csv button:focus-visible { outline-offset: -2px; }
+/* the right edges of the headings, which are dragged to resize a column: --rd-ew on each side of the border, above the
+   headings and below that of the row numbers. A phone shows them always, it has no pointer to find them with. */
+.rd-edges { position: absolute; top: 0; left: 0; z-index: 1; cursor: col-resize; }
+.rd-edges span { position: absolute; top: 0; height: 100%; width: calc(2 * var(--rd-ew)); margin-left: calc(0px - var(--rd-ew)); touch-action: none; }
+.rd-edges span::before { content: ""; position: absolute; inset: 25% calc(50% - 1px); border-radius: 2px; }
+.rd-edges :is(span:hover, .rd-drag)::before { inset: 0 calc(50% - 2px); background: var(--rd-link); }
 /* a Parquet file's: a column's type under its name, and a value that is not there */
 .rd-csv th:has(small) { padding-top: .25rem; padding-bottom: .3rem; }
 .rd-csv th small { display: block; margin-top: -.2rem; overflow: hidden; text-overflow: ellipsis; color: var(--rd-muted); font-weight: 400; font-size: 11.5px; }
@@ -900,7 +906,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-rf > .rd-rh { padding: .65rem .7rem; } .rd-rl { padding: .55rem .7rem; } .rd-rl b { min-width: 2.4rem; }
   .rd-rl span { white-space: pre-wrap; overflow-wrap: anywhere; } .rd-rest { padding-left: 4rem; }
   .rd-lines > div { padding-right: .7rem; } .rd-lines > div::before { padding-right: .6rem; }
-  .rd-tv { --rd-rh: 34px; --rd-aw: 49px; } .rd-csv th { height: 44px; } .rd-csv th .rd-cn { padding-left: .7rem; } .rd-by { font-size: 14px; border-left: 1px solid var(--rd-line); }
+  .rd-tv { --rd-rh: 34px; --rd-aw: 49px; --rd-ew: 12px; } .rd-edges span::before { background: var(--rd-btn-rule); } .rd-csv th { height: 44px; } .rd-csv th .rd-cn { padding-left: .7rem; } .rd-by { font-size: 14px; border-left: 1px solid var(--rd-line); }
   .rd-tn:has(.rd-ts:not(:empty)) > :first-child { display: none; } .rd-ts { flex: 1 1 0; line-height: 1.25; } .rd-csv { font-size: 13px; } .rd-csv th, .rd-csv td { padding: 0 .7rem; }
   .rd-tn > :first-child { flex: 1 1 0; } .rd-tn [role=alert] { order: 1; flex-basis: 100%; } .rd-tn [role=alert]:empty { display: none; }
   .rd-tn .rd-btn, .rd-pick .rd-btn { height: 36px; padding: 0 .8rem; } .rd-pick input { height: 42px; font-size: 16px; } .rd-pl { --rd-rh: 42px; }
@@ -914,7 +920,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-top, .rd-tree, .rd-split, .rd-shade, .rd-acts, .rd-note:has(+ .rd-panev), .rd-toast, .rd-tn button, .rd-pick, button.rd-rest, .rd-empty .rd-btn { display: none !important; }
   .rd-fh { position: static; } .rd-fh h1 { display: flex; }
   .rd-code, .rd-csvw, .rd-nb .output_subarea { overflow: visible; }
-  .rd-tv, .rd-csvw { height: auto !important; } .rd-tb, .rd-csvc, .rd-csv, .rd-csv :is(th, .rd-rn, button) { position: static; max-height: none; } .rd-csv :is(td, th, .rd-rn) > button { width: auto; padding: 0; } .rd-csv .rd-by { display: none; }
+  .rd-tv, .rd-csvw { height: auto !important; } .rd-tb, .rd-csvc, .rd-csv, .rd-csv :is(th, .rd-rn, button) { position: static; max-height: none; } .rd-csv :is(td, th, .rd-rn) > button { width: auto; padding: 0; } .rd-csv .rd-by, .rd-edges { display: none; }
   .rd-csvc, .rd-csv { width: auto !important; margin: 0 !important; overflow: visible; } .rd-csv td { white-space: pre-wrap; overflow-wrap: anywhere; }
   .rd-lines { width: auto; } .rd-lines > div, .rd-rl span, .rd-nb pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .rd-nb { contain: none; }
@@ -1211,7 +1217,7 @@ _HEAD_JS = """
      data-c, its row's place in the table the data-r of its line, and at(place, column) its
      value. In a sorted table a row's place is not its number in the file, which is number(place). ---- */
   window.rdTable = function () {
-    var view = one('.rd-tv'), pane = one('.rd-tb', view), note = one('.rd-tn', view), box = one('.rd-csvw', view), area = one('.rd-csvc', view);
+    var view = one('.rd-tv'), pane = one('.rd-tb', view), note = one('.rd-tn', view), box = one('.rd-csvw', view), area = one('.rd-csvc', view), edges = one('.rd-edges', view);
     var table = one('table', view), head = table.tHead.rows[0], body = table.tBodies[0];
     var file = JSON.parse(one('script', view).textContent), cols = file.columns, rows = file.rows;
     var from = window.location.pathname.replace(/^\\/(view|tree)\\//, '/rows/');
@@ -1254,7 +1260,8 @@ _HEAD_JS = """
 
     /* ---- widths. A column gets its own from the first of its values to arrive and keeps it;
        it has room for its name and its arrow and never less than @COLUMN@. left[i] is where the i-th shown column starts,
-       after the one of the row numbers. ---- */
+       after the one of the row numbers. hand[c] is a width set by hand (pulled), which stands
+       instead of the column's own. ---- */
     var pen = document.createElement('canvas').getContext('2d'), look = getComputedStyle(table), size = parseFloat(look.fontSize);
     function width(text, font) {
       pen.font = font;
@@ -1262,7 +1269,7 @@ _HEAD_JS = """
     }
     var plain = size + 'px ' + look.fontFamily, sized = cols.map(function () { return false; });
     var titles = cols.map(function (c) { return Math.max(width(c[0], '600 ' + plain), width(c[1], plain)) + 1; });
-    var widths = cols.map(function () { return @COLUMN@; });
+    var widths = cols.map(function () { return @COLUMN@; }), hand = [], pulled = null, spare = false, pad = 0, least = 0;
     var on = cols.map(function () { return true; }), shown = cols.map(function (c, i) { return i; }), left = [0], first = 0;
     function columnAt(x) {                   /* the shown column at this place, or the nearest */
       var a = 0, b = shown.length - 1;
@@ -1277,7 +1284,7 @@ _HEAD_JS = """
        the End key) goes to the row that stands there in proportion; near both ends that is
        again the same. When the page comes to rest it is put where its row stands, so that the
        browser's Back, which knows the page's place alone, finds the row. ---- */
-    var v = 0, deep = 0, y = 0, long = 0, high = 0, room = 0;
+    var v = 0, deep = 0, y = 0, long = 0, high = 0, room = 0, edge = 0;
     function place(y) {
       var end = long / 4;
       return deep === long || y <= end ? y : y >= long - end ? deep - long + y : end + (y - end) * (deep - 2 * end) / (long - 2 * end);
@@ -1295,22 +1302,35 @@ _HEAD_JS = """
       draw();
     });
     window.addEventListener('scrollend', function () { if (Math.abs(pageAt(v) - y) >= 1) goTo(pageAt(v)); });
-    box.addEventListener('scroll', function () { draw(); });
+    box.addEventListener('scroll', function () { if (spare) spread(); draw(); });
+    /* The table is as wide as its columns. One made narrower at its right end leaves the room
+       it had until the table is scrolled back, or all columns would move to the right. */
+    function spread() {
+      area.style.width = Math.max(first + left[shown.length] + edge, spare ? box.scrollLeft + box.clientWidth : 0) + 'px';
+    }
 
     /* Measures what stands around the rows. Runs when the window, the strip or the columns change. */
     function fit() {
       var tall = parseFloat(getComputedStyle(view).getPropertyValue('--rd-rh')), style = getComputedStyle(head.cells[0]);
-      var now = parseFloat(getComputedStyle(table).fontSize), pad = 2 * parseFloat(style.paddingLeft) + 1, top;
-      var arrow = parseFloat(getComputedStyle(view).getPropertyValue('--rd-aw')), side = arrow - parseFloat(style.paddingLeft);
+      var now = parseFloat(getComputedStyle(table).fontSize), top;
+      var arrow = parseFloat(getComputedStyle(view).getPropertyValue('--rd-aw')), side;
+      edge = parseFloat(getComputedStyle(view).getPropertyValue('--rd-ew'));
+      side = arrow + edge - parseFloat(style.paddingLeft);
+      pad = 2 * parseFloat(style.paddingLeft) + 1;
+      least = arrow + 2 * edge;                                             /* its arrow, and the halves of two edges */
       function grown(w) { return w * now / size; }                          /* a phone turned to a wide page */
       widths = widths.map(grown);
       titles = titles.map(grown);
+      hand = hand.map(grown);
       size = now;
       first = Math.max(Math.ceil(width(String(rows), plain)) + pad, arrow);
       left = [0];
-      shown.forEach(function (c, i) { left.push(left[i] + Math.ceil(Math.min(Math.max(widths[c], titles[c] + side), @COLUMN_MAX@)) + pad); });
-      area.style.width = first + left[shown.length] + 'px';
+      shown.forEach(function (c, i) {
+        left.push(left[i] + (c in hand ? Math.round(Math.max(hand[c] + pad, least)) : Math.ceil(Math.min(Math.max(widths[c], titles[c] + side), @COLUMN_MAX@)) + pad));
+      });
+      spread();
       top = table.tHead.getBoundingClientRect().height;
+      edges.style.height = top + 'px';
       box.style.height = Math.min(top + rows * tall, @PAGE@) + box.offsetHeight - box.clientHeight + 'px';
       room = area.getBoundingClientRect().height - top;
       deep = Math.max(0, Math.round(rows * tall - room));
@@ -1327,7 +1347,7 @@ _HEAD_JS = """
 
     /* ---- drawing: the rows on screen, and the columns there with half a screen more on each
        side, because the browser scrolls sideways before it tells the page. ---- */
-    var stale = true, a = 0, b = 0, start = 0, end = 0, top = 0, bottom = 0, lines = new Map();
+    var stale = true, a = 0, b = 0, start = 0, end = 0, top = 0, bottom = 0, lines = new Map(), anew = false;
     function cell(kind, c) {
       var e = document.createElement(kind);
       if (c === undefined) { e.className = 'rd-rn'; return e; }
@@ -1402,6 +1422,13 @@ _HEAD_JS = """
         for (var i = start; i < end; i++) head.appendChild(heading(shown[i])).style.width = left[i + 1] - left[i] + 'px';
         table.style.width = first + left[end] - left[start] + 'px';
         table.style.left = left[start] + 'px';
+        edges.replaceChildren.apply(edges, shown.slice(start, end).map(function (c, i) {
+          var e = document.createElement('span');
+          e.dataset.c = c;
+          e.style.left = first + left[start + i + 1] + 'px';
+          e.classList.toggle('rd-drag', !!pulled && pulled.c === c);
+          return e;
+        }));
         body.replaceChildren();
         lines.clear();
         stale = false;
@@ -1422,7 +1449,9 @@ _HEAD_JS = """
       if (cellHeld && !table.contains(held)) {
         var home = cellHeld.tagName === 'TH' ? head : lines.get(+cellHeld.parentNode.dataset.r);
         var again = home && Array.from(home.cells).find(function (e) { return e.dataset.c === cellHeld.dataset.c; });
+        anew = true;
         if (again) (held === cellHeld ? again : again.children[Array.from(cellHeld.children).indexOf(held)]).focus({ preventScroll: true });
+        anew = false;
       }
       /* After a jump the page has to rest before it asks, so that a dragged scrollbar does
          not load the places it passes. */
@@ -1537,7 +1566,7 @@ _HEAD_JS = """
     }
 
     function arrived(ask, said) {
-      var fresh = ask.columns.filter(function (c) { return !sized[c]; }), x = box.scrollLeft, by = x - left[a], held = a;
+      var fresh = ask.columns.filter(function (c) { return !sized[c]; }), x = box.scrollLeft, held = pulled ? shown.indexOf(pulled.c) : a, by = x - left[held];
       if (said.rows) numbers[ask.n] = said.rows;
       ask.columns.forEach(function (c) { data[c][ask.n] = said.values[c]; });
       if (!pieces.has(ask.n)) { pieces.add(ask.n); loaded += Math.min(@ROWS@, rows - ask.n * @ROWS@); }
@@ -1547,7 +1576,7 @@ _HEAD_JS = """
         widths[c] = said.values[c].reduce(function (w, value) { return Math.max(w, width(value === null ? 'null' : value, plain) + 1); }, widths[c]);
       });
       if (!fresh.length) return refill();
-      fit();                                 /* the first column on screen stays where it is */
+      fit();                                 /* the first column on screen stays where it is, or the one being resized */
       if (left[held] + by !== x) { box.scrollLeft = left[held] + by; draw(); }
     }
     function refill() {
@@ -1564,6 +1593,31 @@ _HEAD_JS = """
       button.textContent = does;
       button.addEventListener('click', act);
     }
+
+    /* ---- a column's width set by hand: the right edge of its heading is dragged. The edges are
+       drawn anew at each step, so their layer holds the pointer; it lies beside the headings,
+       so no press there reaches a name or an arrow. pulled.grab is how far beside the border
+       the pointer took hold. ---- */
+    function borderAt(i) { return area.getBoundingClientRect().left + first + left[i]; }
+    edges.addEventListener('pointerdown', function (e) {
+      if (pulled || e.button) return;
+      var c = +e.target.dataset.c;
+      e.preventDefault();
+      edges.setPointerCapture(e.pointerId);
+      pulled = { c: c, id: e.pointerId, grab: e.clientX - borderAt(shown.indexOf(c) + 1) };
+      e.target.classList.add('rd-drag');
+    });
+    edges.addEventListener('pointermove', function (e) {
+      if (!pulled || e.pointerId !== pulled.id) return;
+      hand[pulled.c] = Math.max(e.clientX - pulled.grab - borderAt(shown.indexOf(pulled.c)), least) - pad;
+      spare = true;
+      fit();
+    });
+    edges.addEventListener('lostpointercapture', function () {
+      pulled = null;
+      var e = one('.rd-drag', edges);
+      if (e) e.classList.remove('rd-drag');
+    });
 
     /* ---- the selection: a row, at the place sel.row, or the values of the column sel.column in
        the pieces of the table that were loaded when it was chosen. What of it is not loaded is
@@ -1632,10 +1686,11 @@ _HEAD_JS = """
       if (sel.column < 0) return shown.map(function (c) { return plain(c in sel.values ? sel.values[c] : at(sel.row, c)); }).join('\\t');
       return Array.from(sel.pieces, function (n) { return data[sel.column][n].map(plain).join('\\n'); }).join('\\n');
     }
-    /* The browser leaves a heading reached with Tab half below the row numbers. */
+    /* The browser leaves a heading reached with Tab half below the row numbers. One that only
+       was drawn anew stays where it is, on the screen or not. */
     head.addEventListener('focusin', function (e) {
       var i = shown.indexOf(+e.target.parentNode.dataset.c);
-      if (e.target.matches(':focus-visible')) box.scrollLeft = Math.min(Math.max(box.scrollLeft, left[i + 1] - box.clientWidth + first), left[i]);
+      if (!anew && e.target.matches(':focus-visible')) box.scrollLeft = Math.min(Math.max(box.scrollLeft, left[i + 1] - box.clientWidth + first), left[i]);
     });
     head.addEventListener('click', function (e) {
       var button = e.target.closest('button'), c = button && +button.parentNode.dataset.c;
@@ -1711,6 +1766,7 @@ _HEAD_JS = """
       some.forEach(function (c) { on[c] = to; });
       shown = cols.map(function (c, i) { return i; }).filter(function (c) { return on[c]; });
       button.textContent = shown.length < cols.length ? 'Columns: ' + num(shown.length) : 'Columns';
+      spare = false;
       fit();
       var i = shown.findIndex(function (c) { return c >= held; });
       if (i >= 0 && box.scrollLeft) { box.scrollLeft = left[i]; draw(); }
@@ -2711,7 +2767,7 @@ def _table(columns: list[tuple[str, str, bool]], total: int, version: str) -> _V
         '<button type="button" class="rd-btn" value="">None</button><span role="status"></span></div>'
         '<div class="rd-pl" role="listbox" aria-multiselectable="true" aria-label="Columns" tabindex="0"><div></div></div></div>'
         '<div class="rd-csvw" role="region" aria-label="Table" tabindex="0"><div class="rd-csvc"><table class="rd-csv">'
-        '<thead><tr></tr></thead><tbody></tbody></table></div></div></div>'
+        '<thead><tr></tr></thead><tbody></tbody></table><div class="rd-edges" aria-hidden="true"></div></div></div></div>'
         '<dialog class="rd-ask rd-val" aria-labelledby="rd-val-h"><form method="dialog"><h2 id="rd-val-h"></h2><p tabindex="0"></p>'
         '<div><button class="rd-btn">Close</button></div></form></dialog>'
         f'<script type="application/json">{file}</script></div><script>rdTable()</script>').encode("utf-8"), _count(total, "row"))
