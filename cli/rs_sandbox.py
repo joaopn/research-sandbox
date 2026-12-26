@@ -3956,14 +3956,16 @@ def cmd_create(args: argparse.Namespace) -> None:
     # interrupted stage leaves the dir without the launcher, and isfile follows
     # the relativized launcher symlink, which resolves inside a complete staged
     # tree by construction. Pre-state-write: no entry, no port, no container
-    # exists yet. Wording is webui-safe (die text reaches the browser via the
-    # op tail): both remedies are webui-doable.
+    # exists yet. A project whose own editor is off holds no editor files; the
+    # host's box add stages them, this direct run cannot. Wording is webui-safe
+    # (die text reaches the browser via the op tail): every remedy is
+    # webui-doable.
     if editor and not os.path.isfile(
             os.path.join(EDITOR_DIST_MOUNT, ".local/bin/code-server")):
-        die("this box requests the editor, but the editor files are not "
-            "staged in this project — install the editor from Host → "
-            "Software if it is missing on this host, then Update the "
-            "project to stage it, and retry")
+        die("this box requests the editor, but this project holds no editor "
+            "files — install the editor from Host → Software if it is missing "
+            "on this host, then either switch the project's own editor on and "
+            "retry, or add the box from the project's Add-box window")
     # A node box copies the project's staged node seed at boot. Refuse before any
     # state write when it is missing (the host box add stages it on demand, so
     # this is reached only by a direct run or a seed removed since). Webui-safe:

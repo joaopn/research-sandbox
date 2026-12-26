@@ -63,7 +63,7 @@ The box window takes a name (default `box-N`), a type, and the options below. Th
 | Test policy | Light (default) or Full, see [Dev lane](Dev-lane.md) | Same as the working mode |
 | Writing style | How the box's agent writes what you read: None (default), one of RS's styles or one of yours from Host → Writing styles, see [Working mode, test policy and writing style](../user-guide/working-mode.md); changeable later in ⚙ | Any box with an agent |
 | MCP tools | The servers under Services → MCP that the project's own agent has, none ticked; the gateway refuses the box every other one, see [MCP servers](MCP-servers.md#wiring) | Needs an agent; changeable later under Services → MCP |
-| Editor | A code-server editor tab for the box | — |
+| Editor | A code-server editor tab for the box, also in a project whose own editor is off; adding the first such box then takes longer, since the editor's files are copied into the project | — |
 | Browser | Browser image with Playwright and headless Chromium | Not on dev boxes |
 | Trusted browser | Every browser tool; without it nine risky actions are blocked | Needs Browser; fixed at create |
 | rs-fetch | Read-only fetch of dev-lane agent work into a clone in the box | Needs Gitea; not on dev boxes; not with Gitea history |

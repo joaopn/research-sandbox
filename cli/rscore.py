@@ -6432,14 +6432,13 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         # on PATH, the agents' hooks and pi extension.
         _status_bar_warnings(_apply_track_kit(project, container_name, workspace_path,
                                               local, progress=progress), progress)
-        # Editor dist staged whenever cached so any box can RO-mount
-        # /opt/editor-dist; deploy_local follows the RESOLVED code-server
-        # flag (default ON since the editor-by-default slice — a
-        # --disable code-server project stages the mount source but
-        # deploys no editor in the project's container). Staged before any box spawn.
-        if editor_dist_present():
-            _stage_editor_dist(container_name,
-                               deploy_local=service_flags.get("code-server", True))
+        # Editor dist, staged and deployed only when the project's own editor
+        # is on (the RESOLVED code-server flag, default ON). With it off the
+        # container holds no editor files: the first switch-on
+        # (_switch_editor) or the first box with an editor (box_add) stages
+        # them.
+        if service_flags.get("code-server", True) and editor_dist_present():
+            _stage_editor_dist(container_name, deploy_local=True)
         # Reader dist (STAGE_READER): staged when cached so a later live-enable is
         # deploy-only; deployed now iff the reader flag resolved ON (default off).
         # The create-time floor guaranteed a dist when reader is enabled.
@@ -15287,9 +15286,10 @@ def _deploy_project_container_editor(container: str) -> None:
 
 
 def _editor_dist_staged_in(container: str) -> bool:
-    """True iff the editor dist is already staged in the project's container (the common
-    case — staged at create regardless of the code-server flag, only the deploy is
-    flag-gated). Lets the live toggle skip the re-stage and deploy-only."""
+    """True iff the editor dist is already staged in the project's container: its
+    editor was on at create or at its last Update, was switched on since, or a
+    box with an editor needed it. Lets the live toggle skip the re-stage and
+    deploy-only."""
     return run(["docker", "exec", "-u", "research", container, "test", "-e",
                 f"{EDITOR_DIST_MOUNT}/.local/bin/{_CODE_SERVER_BIN}"],
                capture_output=True).returncode == 0
@@ -15309,10 +15309,10 @@ def _stage_editor_dist(project_container: str, *, deploy_local: bool = False) ->
     entrypoint runs at container-START, BEFORE this post-start staging, so its
     dist block saw an empty /opt/editor-dist and no-op'd — this exec is what
     actually brings the project container's own editor up (mirrors `_stage_agent_dist`'s
-    deploy_local). Create and recreate pass the RESOLVED code-server flag, NOT an
-    unconditional True, because the deploy script does not re-check
-    RS_SERVICE_CODE_SERVER — a `--disable code-server` project container must not cp
-    the binary or launch the stub. The live editor enable deploys directly
+    deploy_local). The caller gates it on the RESOLVED code-server flag, because
+    the deploy script does not re-check RS_SERVICE_CODE_SERVER: create stages only
+    when the flag is on, an Update also (without the deploy) when a box has an
+    editor. The live editor enable deploys directly
     (`_deploy_project_container_editor`) when the dist is already staged, and calls
     this with deploy_local=True only when it is not. Box-add's on-demand stage
     keeps the default False: it only populates the mount its box RO-mounts,
@@ -17478,8 +17478,14 @@ def _recreate_project_container(
     # and pi extension.
     found += _apply_track_kit(project, container, workspace_path, local,
                               progress=progress)
-    if editor_dist_present():
-        _stage_editor_dist(container, deploy_local=flags.get("code-server", True))
+    # Editor dist re-staged when the project's own editor is on (then deployed
+    # too) or when a box has an editor: the box relaunch below mounts it.
+    editor_on = flags.get("code-server", True)
+    box_editor = any(isinstance(e, dict) and e.get("kind") == extension.SANDBOX_KIND
+                     and e.get("editor")
+                     for e in extension.load(workspace_path).values())
+    if (editor_on or box_editor) and editor_dist_present():
+        _stage_editor_dist(container, deploy_local=editor_on)
     # A project whose own container no longer runs Claude (removed from it)
     # keeps no Claude in its editor either: the editor's extensions live in
     # the workspace and would otherwise survive the restart.
@@ -18154,8 +18160,8 @@ def _record_service_switch(project: str, sid: str, on: bool) -> None:
 def _live_toggle_editor(project: str, cfg: "Config", container: str,  # type: ignore[name-defined]
                         enable: bool, progress) -> "UpdateResult":  # type: ignore[name-defined]
     """Enable/disable the editor on a RUNNING dind project container WITHOUT recreating:
-    deploy code-server live (it's already staged at /opt/editor-dist; only the
-    deploy was skipped when off) or kill its stub. The choice goes into the
+    deploy code-server live (from the copy staged at /opt/editor-dist, which is
+    staged first when the container has none) or kill its stub. The choice goes into the
     container record, so a later recreate/start honors it (the container's own
     setting is immutable). Far faster than _recreate_project_container (no
     inner-image re-staging, no box relaunch)."""
@@ -18179,9 +18185,9 @@ def _switch_editor(container: str, enable: bool) -> None:
     """Deploy or stop the editor in a RUNNING dind project container; the caller owns
     the record of the switch."""
     if enable:
-        if _editor_dist_staged_in(container):     # common case: staged at create
+        if _editor_dist_staged_in(container):
             _deploy_project_container_editor(container)
-        else:                                     # host had no dist at create
+        else:                        # the first switch-on in this container
             _stage_editor_dist(container, deploy_local=True)
     else:
         # Stop the lazy-start stub: on SIGTERM it stops code-server's whole
@@ -33926,9 +33932,9 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         raise ValidationError(_TRUSTED_BROWSER_TOO_OLD_MSG)
     # Editor dist on demand (the staged-catalog Q1-live precedent above): an
     # editor box RO-mounts the project container's /opt/editor-dist, and a project
-    # created before the host had a cached editor dist never got it staged —
-    # without this, such a project can never grow an editor box short of a
-    # recreate, silently. ORDER IS LOAD-BEARING: the editor_dist_present()
+    # whose own editor is off holds no copy of it — without this, such a
+    # project's editor box would come up without its editor, silently.
+    # ORDER IS LOAD-BEARING: the editor_dist_present()
     # guard must stay BEFORE _stage_editor_dist — that helper die()s naming a
     # CLI verb, and die text is browser-reachable via the op tail; the
     # ValidationError below is the webui-safe refusal for the no-host-cache

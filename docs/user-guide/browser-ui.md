@@ -49,7 +49,7 @@ The left rail lists your projects, with New Project, Services, Host and Settings
   | Section | What you set |
   |---|---|
   | Tabs | Which of the project's tabs show (a lab project's Research tab among them) |
-  | Extensions | The editor and the Reader on or off; the agents' status bar |
+  | Extensions | The editor and the Reader on or off; the agents' status bar. A project with its own Docker holds no editor files while its editor was never on: the first switch-on copies them in and is slower, later ones are immediate. An Update made while the editor is off leaves them out again, unless a box has an editor |
   | Agents | Which agents the project carries (removing one updates the project, after a confirmation), their models, Update (deploys the downloaded agent versions live); the project's writing style and each box's (a box restarts when its style changes); a box's agent model; whether Claude's links to the Anthropic account are blocked, for the project and for each Claude box (Claude sessions started afterwards follow a change); on a dev, researcher, companion or lab project, **Block the agent's own web search** and **Block handmade subagents** (nothing restarts; the project's MCP servers stay as they are, they are set under Services → MCP or the MCP section below) |
   | Workflow | A researcher or lab project's switches: Planner, Subagents and Checks, with Apply (see [Workflows](workflows.md) and [Lab projects](lab.md)) |
   | Sharing | The project's read-only folders (saving a changed list asks first, then updates the project at once; Cancel saves nothing) and each box's folders (saving restarts that box fresh, which signs its agent out) |

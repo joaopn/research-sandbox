@@ -93,6 +93,8 @@ Update gives the project a new container from RS's current images, with the agen
 | RS's own downloads and files, caches, logs | RS's new ones; caches and logs start empty |
 | Files elsewhere, such as `/etc`, and a package's data in `/var` | Gone |
 
+**An inner-Docker project holds the editor's files only when it uses them.** A project whose editor is off is created, and updated, without them. The first switch-on copies them into the project and is slower; switching off stops the editor and leaves the files, so later switch-ons start it at once. An Update made while the editor is off gives a container without the files, and the next switch-on is a first one again. A [box with an editor](Boxes.md#box-window) works in such a project too: adding it copies the files in, and so does each Update while the project has such a box.
+
 | Action | Inner-Docker project | Single-container project |
 |---|---|---|
 | Stop | Stopped; everything kept | Stopped; everything kept |
