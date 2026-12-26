@@ -146,15 +146,24 @@ What you look for stands in the page's address, so the browser's Back and a relo
 
 **Rendered** and **Source** above a Markdown file switch between the page and its text. Figures stand on white in the dark theme too, so that dark lines on a transparent ground can be read. A file of the workspace that the page frames (in an `<iframe>`) is drawn there alone, without the tree, the top bar and the line with its name and actions.
 
-**A table** takes the first line of the file as its head, which stays in place while you scroll. The line above it says how many rows there are; the page shows the first 1,000, the download has all of them. The values may be separated by commas, semicolons or tabs. A file whose rows do not all have the same number of values, or with a quote that is never closed, is shown as text under a line that says where it stops being a table.
+**A table** (CSV, TSV, Parquet) opens with the rows and columns that fit on the screen, and loads more as you scroll down or to the right, to the last row and column of the file. The head and the row numbers stay in place. The line above says how many rows are loaded, out of how many. A grey bar stands where a value is on its way.
 
-**A Parquet file's table** has the type of each column under its name, and *null* where a value is missing. Lists, records and binary values are shown as text. The Reader reads the first block of the file, the part its first rows are stored in: a file of many blocks opens at once whatever its size, and one written as a single large block takes seconds. With more than 300 columns the page shows fewer than 1,000 rows, and of a very long value its first 2,000 characters; the line above says so. A file that is damaged, encrypted or too large in its values has no preview, and the page says why.
+- **Jump** anywhere with the scrollbar: only the place where you stop is loaded.
+- **Long values.** Every row is one line high. A value that is longer than its cell, or has several lines, ends in "…"; click it to read it whole, or move to it with Tab and press Enter.
+- **Columns**, above the table, lists the columns with a tick for each. Untick the ones you do not need: they are not shown and not read. The box narrows the list by name, and **All** and **None** tick or untick the columns listed at that moment. In the list, the arrow keys move and Space ticks. A reload shows all columns again.
+- **When rows cannot be loaded** the line above says why, with **Try again**. When the file has changed since you opened it, the line says so and offers **Reload**; rows of the old and the new file are never mixed.
+
+The browser's own search in the page finds only the rows and columns on the screen, and printing prints only those.
+
+**A CSV or TSV file's table** takes the first line of the file as its head. The values may be separated by commas, semicolons or tabs. A file whose rows do not all have the same number of values, or with a quote that is never closed, is shown as text under a line that says where it stops being a table.
+
+**A Parquet file's table** has the type of each column under its name, and *null* where a value is missing. Lists, records and binary values are shown as text, and of a very long value the first 2,000 characters; the line above says so. The Reader reads only the parts of the file it shows: a file of many blocks loads at once whatever its size, one written as a single large block takes a second or more for each step. A file that is damaged, encrypted or too large in its values cannot be shown; the page, or the line above the table, says why.
 
 **A notebook** is shown as it was last saved; nothing in it is run again, but an interactive figure in an output works. Outputs that bring their own colours stand on white in the dark theme. For math, diagrams and interactive figures the browser loads the scripts that draw them from the internet, as Jupyter's own export does; a notebook without them loads nothing from outside.
 
 Chrome, Edge and other Chromium browsers show no PDF inside a tab of the web interface: they draw a grey box in its place. Press **Raw** to read the PDF in a browser tab of its own; a line above the PDF says so too.
 
-The top bar, the tree and the line with a file's name and actions stay in place while you scroll. The browser's Back returns to the place you were reading at. Printing a page prints the whole folder or file under its name, without the tree, the top bar and the buttons, and dark on white in either theme.
+The top bar, the tree and the line with a file's name and actions stay in place while you scroll. The browser's Back returns to the place you were reading at. Printing a page prints the whole folder or file (of a table, what is on the screen) under its name, without the tree, the top bar and the buttons, and dark on white in either theme.
 
 The button at the right of the top bar switches between the light and the dark theme. Until you press it, the Reader follows the system.
 
