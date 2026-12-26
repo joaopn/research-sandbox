@@ -18814,6 +18814,24 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             "to allow all four.",
         ]),
     ]));
+    // Claude Code's auto mode, blocked by default. In Claude's tab only: pi has
+    // none. Changed later in the project's ⚙ window.
+    const blockAutoCb = el("input", { type: "checkbox" });
+    blockAutoCb.checked = true;
+    const blockAutoCard = el("div", { class: "box-opt-card selected" },
+        [el("span", { class: "box-opt-name" }, ["Block auto mode"])]);
+    blockAutoCard.onclick = () => {
+        blockAutoCb.checked = !blockAutoCb.checked;
+        blockAutoCard.classList.toggle("selected", blockAutoCb.checked);
+    };
+    claudePanel.appendChild(el("div", { class: "field" }, [
+        el("div", { class: "box-opt-cards" }, [blockAutoCard]),
+        el("div", { class: "hint" }, [
+            "Claude Code in this project does not offer auto mode, and each start of " +
+            "the project sets a saved auto mode back to bypass. Switch it off to allow " +
+            "auto mode.",
+        ]),
+    ]));
     syncHarnessRows(harnessSwitch ? harnessSwitch.value() : "none");
     const agentPanels = { claude: claudePanel, pi: piPanel };
     const agentTabsRow = el("div", { class: "agent-tabs" });
@@ -19013,9 +19031,13 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // values only while pi is on and only when set (empty = pi's own pick).
     const agentModelPayload = () => {
         const out = agentOn("claude") ? modelPayload() : {};
-        // The block on Claude's links to the Anthropic account, while Claude
-        // is on (in CREATE_WEBUI_FIELDS and DEV_PROJECT_WEBUI_FIELDS).
-        if (agentOn("claude")) out.block_account_links = blockLinksCb.checked;
+        // The blocks on Claude's links to the Anthropic account and on auto
+        // mode, while Claude is on (in CREATE_WEBUI_FIELDS and
+        // DEV_PROJECT_WEBUI_FIELDS).
+        if (agentOn("claude")) {
+            out.block_account_links = blockLinksCb.checked;
+            out.block_auto_mode = blockAutoCb.checked;
+        }
         if (agentOn("pi")) {
             const m = piModelI.value.trim();
             if (m) out.pi_model = m;
@@ -24074,6 +24096,7 @@ function agentsBoxContent(name, d, cat, staged) {
         ...agentLimitsRows(name, d),
         // Only where the project container runs Claude (the read carries it then).
         d.account_links ? accountLinksRow(name, d.account_links, !!d.running) : null,
+        d.auto_mode ? autoModeRow(name, d.auto_mode, !!d.running) : null,
     ].filter((n) => n);
 }
 
@@ -24163,6 +24186,47 @@ function accountLinksRow(name, al, running) {
             "⚠ Claude's settings in the project could not be read.",
         ]));
     }
+    return wrap;
+}
+
+// The project container's block on Claude Code's auto mode, a row like the
+// links' above it.
+function autoModeRow(name, am, running) {
+    const blocked = am.blocked !== false;
+    const pending = Array.isArray(am.pending) && am.pending.length > 0;
+    const meta = [blocked ? "blocked" : "allowed"];
+    if (pending) meta.push("applied at the project's next start");
+    const btn = el("button", { class: "btn btn-secondary" }, [blocked ? "Allow" : "Block"]);
+    btn.onclick = () => mgmtAutoModeToggle(name, blocked, running);
+    const wrap = el("div", {}, [
+        el("div", { class: "config-box-row" }, [
+            el("span", { class: "config-box-name" }, ["Auto mode"]),
+            el("span", { class: "config-box-meta" }, [meta.join(" · ")]),
+            btn,
+        ]),
+        el("div", { class: "config-hint" }, [
+            "Blocked: Claude Code does not offer auto mode, and each start of the project " +
+            "sets a saved auto mode back to bypass. A change applies to Claude sessions " +
+            "started afterwards.",
+        ]),
+    ]);
+    // What Claude's own settings say now, when it is not the saved choice.
+    // "partial": auto mode is off there, but the saved mode is auto or missing.
+    const now = running && !pending ? am.state : "";
+    let note = "";
+    if (now === "absent" || now === "failed") {
+        note = "⚠ Claude's settings in the project could not be read.";
+    } else if (now === "allowed" && blocked) {
+        note = "⚠ Claude's settings in the project now allow auto mode; the block is " +
+               "written again at the project's next start.";
+    } else if (now === "partial" && blocked) {
+        note = "⚠ Claude's settings in the project no longer start sessions in bypass, so " +
+               "Claude asks for permission; bypass is set again at the project's next start.";
+    } else if (now && now !== "allowed" && !blocked) {
+        note = "⚠ Claude's settings in the project now block auto mode; switching writes " +
+               "the choice again.";
+    }
+    if (note) wrap.appendChild(el("div", { class: "config-box-warn" }, [note]));
     return wrap;
 }
 
@@ -26333,6 +26397,39 @@ function mgmtAccountLinksToggle(name, blocked, running) {
             body: JSON.stringify({ block_account_links: !blocked }),
         }),
         // As the status bar's switch: the ⚙ window under it closes on success.
+        onDone: async (ok) => {
+            if (!ok) return;
+            closeProjectConfigBox(name);
+            await refreshAfterBoxChange(name);
+        },
+    });
+}
+
+// The project container's block on Claude Code's auto mode, applied like the
+// links' above.
+function mgmtAutoModeToggle(name, blocked, running) {
+    const word = blocked ? "Allow" : "Block";
+    mgmtConfirmThenTail(boxOpView(), {
+        title: `${word} auto mode on ${name}`,
+        tailTitle: `${blocked ? "Allowing" : "Blocking"} auto mode on ${name}`,
+        verb: "update",
+        project: name,
+        confirmLabel: word,
+        body: [el("p", {}, [
+            (blocked
+                ? `Allow auto mode for Claude in "${name}". Sessions start as before until ` +
+                  "auto mode is picked in Claude, and RS then leaves that choice alone. "
+                : `Block auto mode for Claude in "${name}": Claude Code does not offer it, and ` +
+                  "a saved auto mode is set back to bypass. ") +
+            (running
+                ? "Nothing restarts; Claude sessions started afterwards follow it."
+                : "The project is stopped: the choice is saved and written into Claude's " +
+                  "settings at its next start; nothing is started.")])],
+        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ block_auto_mode: !blocked }),
+        }),
+        // As the links' switch: the ⚙ window under it closes on success.
         onDone: async (ok) => {
             if (!ok) return;
             closeProjectConfigBox(name);

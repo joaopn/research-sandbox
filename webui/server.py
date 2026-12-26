@@ -2782,6 +2782,8 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       # the ⚙ Agents switch for Claude's links to the
                       # Anthropic account
                       "block_account_links",
+                      # the ⚙ Agents switch for Claude Code's auto mode
+                      "block_auto_mode",
                       # its two blocks of a dev, researcher, companion or
                       # lab project
                       "block_own_web", "block_handmade_subagents",
@@ -4220,6 +4222,8 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
             # The block on Claude's links to the Anthropic account — RAW,
             # absent ⇒ blocked.
             "block_account_links": body.get("block_account_links"),
+            # The block on Claude Code's auto mode — RAW, absent ⇒ blocked.
+            "block_auto_mode": body.get("block_auto_mode"),
             # The project's two blocks — RAW, absent ⇒ the broker's defaults —
             # and the MCP servers of its agent (a list of names).
             "block_own_web": body.get("block_own_web"),

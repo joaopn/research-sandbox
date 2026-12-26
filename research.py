@@ -592,6 +592,7 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         planner_switch=args.planner_switch,
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
+        block_auto_mode=args.block_auto_mode,
         **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
         **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
     )
@@ -1226,6 +1227,7 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         reset=args.reset or [],
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
+        block_auto_mode=args.block_auto_mode,
         egress=args.egress,
         keep_installs=not args.fresh,
         **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
@@ -3178,6 +3180,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "operator's Anthropic account: claude.ai connectors, Remote "
                         "Control, Claude in Chrome and claude.ai artifacts (default "
                         "on)")
+    c.add_argument("--block-auto-mode", dest="block_auto_mode",
+                   action=argparse.BooleanOptionalAction, default=True,
+                   help="take auto mode away from the project container's Claude, and "
+                        "set a saved auto mode back to bypass at every start (default "
+                        "on)")
     c.add_argument("--block-own-web", dest="block_own_web",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="a dev, researcher, companion or lab project: turn off Claude "
@@ -3397,6 +3404,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "Control, Claude in Chrome, claude.ai artifacts) for Claude "
                         "sessions started afterwards; a stopped project gets it at "
                         "its next start (on its own)")
+    u.add_argument("--block-auto-mode", dest="block_auto_mode",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="block or allow auto mode for the project container's Claude, "
+                        "for Claude sessions started afterwards; blocking sets a saved "
+                        "auto mode back to bypass; a stopped project gets it at its "
+                        "next start (on its own)")
     u.add_argument("--egress", dest="egress", default=None,
                    choices=("open", "locked", "allowlist"),
                    help="switch the project's egress at once, running or stopped; "

@@ -1536,6 +1536,9 @@ class CreateRequest:
     # blocked in the project container's Claude: on by default, the New
     # Project Claude tab. In-box.
     block_account_links: bool = True
+    # Claude Code's auto mode blocked in the project container's Claude: on by
+    # default, the New Project Claude tab. In-box.
+    block_auto_mode: bool = True
     # The two blocks of a dev, researcher, companion or lab project
     # (AGENT_LIMIT_FIELDS): always set for those types, the web block on by
     # default when search is configured; None on any other workflow, where
@@ -1576,7 +1579,9 @@ class CreateRequest:
         # CLI verbs).
         fetch = bool(kw.get("fetch", False))
         status_bar = _status_bar_arg(kw.get("status_bar", True), default=True)
-        block_account_links = _account_links_arg(kw.get("block_account_links"), default=True)
+        block_account_links = _claude_switch_arg(ACCOUNT_LINKS, kw.get("block_account_links"),
+                                                 default=True)
+        block_auto_mode = _claude_switch_arg(AUTO_MODE, kw.get("block_auto_mode"), default=True)
         if fetch and manifest.get("dev"):
             raise ValidationError(
                 "a dev project does not take the rs-fetch option (its "
@@ -1925,6 +1930,7 @@ class CreateRequest:
             name=_require_name(kw.get("name")),
             status_bar=status_bar,
             block_account_links=block_account_links,
+            block_auto_mode=block_auto_mode,
             **agent_limits,
             mcp_servers=wanted_mcps,
             workflow=workflow_id,
@@ -2959,6 +2965,8 @@ class UpdateRequest:
     # Written live into a running project's Claude, owed to the next start of
     # a stopped one.
     block_account_links: bool | None = None
+    # The block on Claude Code's auto mode: likewise.
+    block_auto_mode: bool | None = None
     # The project's egress ("open", "locked" or "allowlist"): None =
     # unchanged. Applied live on RS's router, on a running or a stopped
     # project, on its own; switching to locked or allowlist also cuts the
@@ -3169,7 +3177,9 @@ class UpdateRequest:
             **pi_roles,
             reset=tuple(reset),
             status_bar=_status_bar_arg(kw.get("status_bar")),
-            block_account_links=_account_links_arg(kw.get("block_account_links")),
+            block_account_links=_claude_switch_arg(ACCOUNT_LINKS,
+                                                   kw.get("block_account_links")),
+            block_auto_mode=_claude_switch_arg(AUTO_MODE, kw.get("block_auto_mode")),
             egress=egress,
             folders=(None if kw.get("folders") is None
                      else _folder_list_arg(kw.get("folders"))),
@@ -3283,14 +3293,14 @@ def allowlist_entries(raw: Any) -> "tuple[str, ...]":
     return tuple(dict.fromkeys(allowlist_line(i) for i in items))
 
 
-def _account_links_arg(v: Any, default: "bool | None" = None) -> "bool | None":
-    """The account-links switch from a request: a bool, or `default` when
+def _claude_switch_arg(sw: "ClaudeSwitch", v: Any,
+                       default: "bool | None" = None) -> "bool | None":
+    """One of Claude's switches from a request: a bool, or `default` when
     absent."""
     if v is None:
         return default
     if not isinstance(v, bool):
-        raise ValidationError("the switch for links to the Anthropic account must be "
-                              "true or false")
+        raise ValidationError(f"the switch for {sw.what} must be true or false")
     return v
 
 
@@ -3389,9 +3399,11 @@ class UpdateResult:
     # (_status_bar_view); None when the update did not touch it.
     status_bar: "dict | None" = None
     # A switch of the block on links to the Anthropic account: the project
-    # container's row as it now reads (_account_links_view); None when the
+    # container's row as it now reads (_claude_switch_view); None when the
     # update did not touch it.
     account_links: "dict | None" = None
+    # Likewise, a switch of the block on Claude Code's auto mode.
+    auto_mode: "dict | None" = None
     # An egress switch: the mode now applied on the router ("open",
     # "locked" or "allowlist"); None when the update did not touch it.
     egress: "str | None" = None
@@ -3611,7 +3623,8 @@ class BoxAddRequest:
                                   "or writing style")
         # Allowing the links is Claude's alone: refused on an explicitly
         # non-Claude box (a defaulted agent is re-checked in box_add).
-        block_account_links = _account_links_arg(kw.get("block_account_links"), default=True)
+        block_account_links = _claude_switch_arg(ACCOUNT_LINKS, kw.get("block_account_links"),
+                                                 default=True)
         if not block_account_links and agent not in (None, DEFAULT_AGENT):
             raise ValidationError(BOX_ACCOUNT_LINKS_NOT_CLAUDE)
         return cls(
@@ -3721,7 +3734,8 @@ class BoxSettingsRequest:
             raise ValidationError(f"{', '.join(both)} cannot be both set and reset in one change")
         return cls(project=_require_name(kw.get("project")), name=name, reset=tuple(reset),
                    status_bar=_status_bar_arg(kw.get("status_bar")),
-                   block_account_links=_account_links_arg(kw.get("block_account_links")),
+                   block_account_links=_claude_switch_arg(ACCOUNT_LINKS,
+                                                          kw.get("block_account_links")),
                    **vals, **harness)
 
 
@@ -5408,8 +5422,10 @@ class DevProjectProvisionRequest:
     mount: tuple[str, ...] = ()
     # RS's status bar in the project's agents (#524).
     status_bar: bool = True
-    # The block on Claude's links to the Anthropic account (CreateRequest's).
+    # The blocks on Claude's links to the Anthropic account and on Claude
+    # Code's auto mode (CreateRequest's).
     block_account_links: bool = True
+    block_auto_mode: bool = True
     # The project's two blocks (CreateRequest's, resolved there).
     block_own_web: bool | None = None
     block_handmade_subagents: bool | None = None
@@ -5466,6 +5482,7 @@ class DevProjectProvisionRequest:
             **{f: kw.get(f) for f in HARNESS_PROJECT_FIELDS},
             agents=raw_agents, status_bar=kw.get("status_bar"),
             block_account_links=kw.get("block_account_links"),
+            block_auto_mode=kw.get("block_auto_mode"),
             **{f: kw.get(f) for f in AGENT_LIMIT_FIELDS},
             mcp_servers=kw.get("mcp_servers"),
             dev_repo_preflight=False)
@@ -5479,6 +5496,7 @@ class DevProjectProvisionRequest:
                    agents=None if raw_agents is None else cr.agents,
                    mount=mount, status_bar=cr.status_bar,
                    block_account_links=cr.block_account_links,
+                   block_auto_mode=cr.block_auto_mode,
                    **{f: getattr(cr, f) for f in AGENT_LIMIT_FIELDS},
                    mcp_servers=cr.mcp_servers)
 
@@ -6190,10 +6208,11 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # RS's status bar (#524): the choice, owed by every agent until its first
     # write lands (an agent added later picks the choice up the same way).
     marker["status_bar"] = _status_bar_block(req.status_bar, STATUS_BAR_AGENTS)
-    # The block on Claude's links to the Anthropic account: the choice, owed
-    # by Claude until its first write lands (Claude added later takes it too).
-    marker[ACCOUNT_LINKS_KEY] = _account_links_block(req.block_account_links,
-                                                     ACCOUNT_LINKS_AGENTS)
+    # The blocks on Claude's links to the Anthropic account and on auto mode:
+    # the choice, owed by Claude until its first write lands (Claude added
+    # later takes it too).
+    for sw in CLAUDE_SWITCHES:
+        marker[sw.key] = _claude_switch_block(getattr(req, sw.field), CLAUDE_SWITCH_AGENTS)
     # The agent's model lives in its own settings file on an image that carries
     # the label (I33 slice 3): on Docker-in-Docker the host writes the recorded
     # Claude pair right after the deploy below (pending); the docker substrate's
@@ -6422,8 +6441,9 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         _status_bar_warnings(_apply_status_bar(project, container_name, workspace_path,
                                                local, boxes=True, progress=progress),
                              progress)
-        # The block on Claude's links to the Anthropic account, as chosen.
-        _apply_account_links(container_name, workspace_path, local, progress=progress)
+        # The blocks on Claude's links to the Anthropic account and on auto
+        # mode, as chosen.
+        _apply_claude_switches(container_name, workspace_path, local, progress=progress)
         # A researcher project's memory kit (its record says so): the
         # command on PATH, the agents' hooks and settings, its skills.
         _status_bar_warnings(_apply_memory_kit(project, container_name, workspace_path,
@@ -6591,14 +6611,16 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
             _status_bar_warnings(_apply_status_bar(project, container_name, workspace_path,
                                                    deployed_agents, progress=progress),
                                  progress)
-            # The block on Claude's links to the Anthropic account likewise.
-            _apply_account_links(container_name, workspace_path, deployed_agents,
-                                 progress=progress)
+            # The blocks on Claude's links to the Anthropic account and on
+            # auto mode likewise.
+            _apply_claude_switches(container_name, workspace_path, deployed_agents,
+                                   progress=progress)
         else:
             _report_warnings([STATUS_BAR_HOME_NOT_READY]
-                             + ([ACCOUNT_LINKS_HOME_NOT_READY]
-                                if any(a in ACCOUNT_LINKS_AGENTS for a in deployed_agents)
-                                else []), progress)
+                             + [CLAUDE_SWITCH_HOME_NOT_READY.format(what=sw.what)
+                                for sw in CLAUDE_SWITCHES
+                                if any(a in CLAUDE_SWITCH_AGENTS for a in deployed_agents)],
+                             progress)
 
     # 6e. Http-service readiness gates: create reports "ready" only when each
     #     enabled http service is actually listening, so there's no post-create race
@@ -7290,10 +7312,12 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
     # RS's status bar (#524): its own change, live, on both substrates.
     if req.status_bar is not None:
         return _update_status_bar(req, cfg, project, container, progress)
-    # The block on Claude's links to the Anthropic account: its own change,
-    # live on a running project, owed to the next start of a stopped one.
-    if req.block_account_links is not None:
-        return _update_account_links(req, cfg, project, container, progress)
+    # The block on Claude's links to the Anthropic account and the one on auto
+    # mode: each its own change, live on a running project, owed to the next
+    # start of a stopped one.
+    for sw in CLAUDE_SWITCHES:
+        if getattr(req, sw.field) is not None:
+            return _update_claude_switch(sw, req, cfg, project, container, progress)
     # The project's egress: its own change, on the router, running or stopped.
     if req.egress is not None:
         return _update_egress(req, cfg, project, container, progress)
@@ -7608,10 +7632,10 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         # RS's status bar (#524): an agent just added takes the recorded choice.
         found += _apply_status_bar(project, container, workspace_path, local,
                                    owe=agents_added, boxes=True, progress=progress)
-        # The block on Claude's links to the Anthropic account: Claude just
-        # added takes the recorded choice.
-        _apply_account_links(container, workspace_path, local, owe=agents_added,
-                             progress=progress)
+        # The blocks on Claude's links to the Anthropic account and on auto
+        # mode: Claude just added takes the recorded choices.
+        _apply_claude_switches(container, workspace_path, local, owe=agents_added,
+                               progress=progress)
         # A researcher project's memory kit, into an agent just added.
         found += _apply_memory_kit(project, container, workspace_path, local,
                                    progress=progress)
@@ -16712,9 +16736,9 @@ def _apply_saved_settings(project: str, container: str, workspace_path: Path, *,
     """What was saved for a Docker-in-Docker project while it was stopped, into
     its container just started, from what the project already holds: an added
     agent (its own download is the one thing brought in), the agents' models,
-    the block on account links, the Workflow switches (RS writes its current
-    instructions for them, and only for them) and what the kit's installer
-    writes (working mode, test policy, writing style, helper models, blocks).
+    the blocks on account links and auto mode, the Workflow switches (RS writes
+    its current instructions for them, and only for them) and what the kit's
+    installer writes (working mode, test policy, writing style, helper models, blocks).
     Nothing waiting writes nothing. What cannot be applied is a warning, and
     waits for the next Start. Returns (errors for the start's end, the agents
     added)."""
@@ -16741,7 +16765,7 @@ def _apply_saved_settings(project: str, container: str, workspace_path: Path, *,
         _apply_agent_settings_pending(container, workspace_path, local,
                                       claude_in_settings=_label_is_set("container", container),
                                       progress=progress)
-    _apply_account_links(container, workspace_path, local, owe=added, progress=progress)
+    _apply_claude_switches(container, workspace_path, local, owe=added, progress=progress)
     if added:
         # The rest of what a live add gives an agent, from the files the
         # project's container has.
@@ -17470,8 +17494,8 @@ def _recreate_project_container(
     # box tool copies the files on into each agent box.
     found += _apply_status_bar(project, container, workspace_path, local,
                                boxes=True, progress=progress)
-    # The block on Claude's links to the Anthropic account, where owed.
-    _apply_account_links(container, workspace_path, local, progress=progress)
+    # The blocks on Claude's links to the Anthropic account and on auto mode.
+    _apply_claude_switches(container, workspace_path, local, progress=progress)
     # A researcher project's memory kit, into the fresh container.
     found += _apply_memory_kit(project, container, workspace_path, local,
                                progress=progress)
@@ -17792,8 +17816,8 @@ def _start_docker_substrate(project: str, cfg: "Config", record: dict,  # type: 
         _apply_agent_settings_pending(container, ws, list(_read_marker_agents(ws)),
                                       claude_in_settings=_label_is_set("container", container),
                                       progress=progress)
-    # The block on Claude's links to the Anthropic account, where owed.
-    _apply_account_links(container, ws, list(_read_marker_agents(ws)), progress=progress)
+    # The blocks on Claude's links to the Anthropic account and on auto mode.
+    _apply_claude_switches(container, ws, list(_read_marker_agents(ws)), progress=progress)
 
 
 def _require_agent_downloads(agents: "Sequence[str]") -> None:
@@ -18093,8 +18117,8 @@ def _recreate_docker_substrate(project: str, cfg: "Config", *,  # type: ignore[n
                                       progress=progress)
     # RS's status bar (#524).
     found += _apply_status_bar(project, container, workspace_path, agents, progress=progress)
-    # The block on Claude's links to the Anthropic account, where owed.
-    _apply_account_links(container, workspace_path, agents, progress=progress)
+    # The blocks on Claude's links to the Anthropic account and on auto mode.
+    _apply_claude_switches(container, workspace_path, agents, progress=progress)
 
 
 def _start_lost_container(project: str, cfg: "Config",  # type: ignore[name-defined]
@@ -18132,7 +18156,7 @@ def _start_lost_container(project: str, cfg: "Config",  # type: ignore[name-defi
         as at create (pi's model is merged where its settings are installed)."""
         _add_pending(d, {DEFAULT_AGENT: None})
         for key, agents in (("status_bar", STATUS_BAR_AGENTS), ("activity", ACTIVITY_AGENTS),
-                            (ACCOUNT_LINKS_KEY, ACCOUNT_LINKS_AGENTS)):
+                            *((sw.key, CLAUDE_SWITCH_AGENTS) for sw in CLAUDE_SWITCHES)):
             if isinstance(d.get(key), dict):    # without it, all are owed already
                 d[key]["pending"] = sorted(agents)
     _marker_rmw(workspace_path, owe, "set the project's agents up again")
@@ -24247,8 +24271,6 @@ def _status_bar_view(states: "dict[str, str]") -> dict:
 # in its box record and written by the box tool; any other agent box that
 # carries Claude Code has Claude blocked there always, with no switch.
 # ---------------------------------------------------------------------------
-ACCOUNT_LINKS_KEY = "account_links"
-ACCOUNT_LINKS_AGENTS = ("claude",)
 # The MCP server name Claude Code gives Claude in Chrome.
 ACCOUNT_LINKS_DENIED_SERVER = "claude-in-chrome"
 # Block ("on": the two disable booleans true and `enableArtifact` false, the
@@ -24320,36 +24342,114 @@ ACCOUNT_LINKS_SCRIPT = (
     'fi\n'
     'echo "claude=${s:-failed}"\n'
     'done\n')
-ACCOUNT_LINKS_STATES = ("blocked", "allowed", "partial", "absent", "failed")
+
+
+# ---------------------------------------------------------------------------
+# Claude Code's auto mode: RS runs Claude Code in bypass-permissions mode, and
+# Claude Code can offer to switch to auto mode, which it then saves as the
+# default of every later session and which takes bypass out of Shift+Tab. One
+# switch per project, on (blocked) by default, held in the record's
+# `auto_mode` block and written into Claude's own user settings in the project
+# container: `permissions.disableAutoMode` = "disable", and a
+# `permissions.defaultMode` that is `auto` or missing set to bypass (with the
+# first key alone such a session starts in manual mode and asks). Written,
+# recorded and owed exactly like the block on the account links above: while
+# the switch says blocked, at create, at every start and when the switch
+# changes, so an auto mode saved in between is gone at the next start.
+# Allowing takes the first key out, once, and leaves the default mode as it
+# is. A default, not a wall: the agent is root in its container. A record
+# without the block (a project from before the switch) reads as blocked.
+# Claude only: nothing is ever written for pi.
+# ---------------------------------------------------------------------------
+# Block ("on") or allow ("off": the key removed only when it is "disable").
+# Any other default mode, and every other key, is left as it is; a
+# `permissions` that is not an object is an error (the write fails and says
+# so), never replaced.
+AUTO_MODE_JQ = (
+    'if has("permissions") and (.permissions | type) != "object"'
+    ' then error("permissions is not an object")'
+    ' elif $op == "on" then .permissions.disableAutoMode = "disable"'
+    ' | if (.permissions.defaultMode // "auto") == "auto"'
+    ' then .permissions.defaultMode = "bypassPermissions" else . end'
+    ' elif $op == "off" and .permissions.disableAutoMode == "disable"'
+    ' then del(.permissions.disableAutoMode)'
+    ' else . end')
+# What the file says: allowed (the key is not set), blocked (it is, and
+# sessions start in a mode Claude Code still has), partial (it is, but the
+# default is `auto` or missing, so sessions start in manual mode).
+AUTO_MODE_STATE_JQ = (
+    '.permissions.disableAutoMode as $k'
+    ' | if $k == null then "allowed"'
+    ' elif $k == "disable" and (.permissions.defaultMode // "auto") != "auto" then "blocked"'
+    ' else "partial" end')
+# The arguments, the answers and the way the file is changed are
+# ACCOUNT_LINKS_SCRIPT's.
+_AUTO_MODE_READ = (
+    f's=$(head -c {AGENT_SETTINGS_MAX_BYTES} "$cs" | jq -r '
+    f"'{AUTO_MODE_STATE_JQ}' 2>/dev/null) || s=failed\n")
+AUTO_MODE_SCRIPT = (
+    'op="$1"; shift\n'
+    'cs="$HOME/.claude/settings.json"\n'
+    'for a in "$@"; do\n'
+    '[ "$a" = claude ] || continue\n'
+    '[ -f "$cs" ] || { echo claude=absent; continue; }\n'
+    + _AUTO_MODE_READ +
+    'if { [ "$op" = on ] && [ "$s" != blocked ]; } '
+    '|| { [ "$op" = off ] && [ "$s" != allowed ]; }; then\n'
+    f'  if [ "$(wc -c < "$cs")" -le {AGENT_SETTINGS_MAX_BYTES} ] && jq --arg op "$op" '
+    f"'{AUTO_MODE_JQ}' \"$cs\" > \"$cs.rs-tmp\" && [ -s \"$cs.rs-tmp\" ] "
+    '&& mv "$cs.rs-tmp" "$cs"; then :; else rm -f "$cs.rs-tmp"; echo claude=failed; continue; fi\n'
+    '  ' + _AUTO_MODE_READ +
+    'fi\n'
+    'echo "claude=${s:-failed}"\n'
+    'done\n')
+
+
+@dataclass(frozen=True)
+class ClaudeSwitch:
+    """A block RS writes into Claude's own settings in the project container
+    and records in the project's record; everything below serves each of
+    them alike."""
+    key: str        # its block in the record, and its row in the agents read and UpdateResult
+    field: str      # its field in the create and update requests
+    what: str       # what it blocks, as the texts name it
+    script: str
+
+
+ACCOUNT_LINKS = ClaudeSwitch("account_links", "block_account_links",
+                             "links to the Anthropic account", ACCOUNT_LINKS_SCRIPT)
+AUTO_MODE = ClaudeSwitch("auto_mode", "block_auto_mode", "auto mode", AUTO_MODE_SCRIPT)
+CLAUDE_SWITCHES = (ACCOUNT_LINKS, AUTO_MODE)
+CLAUDE_SWITCH_AGENTS = ("claude",)
+CLAUDE_SWITCH_STATES = ("blocked", "allowed", "partial", "absent", "failed")
 # The states after which the recorded choice counts as written.
-ACCOUNT_LINKS_WRITTEN = ("blocked", "allowed", "partial")
-ACCOUNT_LINKS_NOT_WRITTEN = (
-    "the block on links to the Anthropic account could not be written into "
-    "{who}'s settings (is its settings file valid?); it is applied at the "
+CLAUDE_SWITCH_WRITTEN = ("blocked", "allowed", "partial")
+CLAUDE_SWITCH_NOT_WRITTEN = (
+    "the block on {what} could not be written into {who}'s settings (is its "
+    "settings file valid?); it is applied at the project's next start")
+CLAUDE_SWITCH_ABSENT = (
+    "{who} has no settings file yet, so the block on {what} is applied at the "
     "project's next start")
-ACCOUNT_LINKS_ABSENT = (
-    "{who} has no settings file yet, so the block on links to the Anthropic "
-    "account is applied at the project's next start")
-ACCOUNT_LINKS_HOME_NOT_READY = (
-    "the project's home was not ready in time for the block on links to the "
-    "Anthropic account; it is applied at the project's next start")
-ACCOUNT_LINKS_NO_CLAUDE = (
-    "Claude is not an agent of the project's own container, so it has no links "
-    "to the Anthropic account to block")
+CLAUDE_SWITCH_HOME_NOT_READY = (
+    "the project's home was not ready in time for the block on {what}; it is "
+    "applied at the project's next start")
+CLAUDE_SWITCH_NO_CLAUDE = (
+    "Claude is not an agent of the project's own container, so it has no {what} "
+    "to block")
 BOX_ACCOUNT_LINKS_NOT_CLAUDE = "only a Claude box has links to the Anthropic account"
 
 
-def _account_links_exec(container: str, op: str, agents: "Sequence[str]",
+def _claude_switch_exec(sw: ClaudeSwitch, container: str, op: str, agents: "Sequence[str]",
                         home: str = _AGENT_HOME) -> "dict[str, str]":
-    """Run ACCOUNT_LINKS_SCRIPT for `agents` (Claude only) in a RUNNING
+    """Run the switch's script for `agents` (Claude only) in a RUNNING
     container as the agent user: {agent: state}. An agent the script did not
     answer for reads "failed". Never raises."""
-    agents = [a for a in agents if a in ACCOUNT_LINKS_AGENTS]
+    agents = [a for a in agents if a in CLAUDE_SWITCH_AGENTS]
     if not agents:
         return {}
     try:
         r = run(["docker", "exec", "-u", "research", "-e", f"HOME={home}", container,
-                 "sh", "-c", ACCOUNT_LINKS_SCRIPT, "sh", op, *agents],
+                 "sh", "-c", sw.script, "sh", op, *agents],
                 capture_output=True,
                 timeout=(AGENT_SETTINGS_EXEC_TIMEOUT_S if op == "read"
                          else RS_INSTR_EXEC_TIMEOUT_S))
@@ -24359,41 +24459,51 @@ def _account_links_exec(container: str, op: str, agents: "Sequence[str]",
     got: dict[str, str] = {}
     for line in out.splitlines():
         a, sep, v = line.strip().partition("=")
-        if sep and a in agents and v in ACCOUNT_LINKS_STATES and a not in got:
+        if sep and a in agents and v in CLAUDE_SWITCH_STATES and a not in got:
             got[a] = v
     return {a: got.get(a, "failed") for a in agents}
 
 
-def _account_links_record(data: dict) -> "tuple[bool, list[str]]":
+def _claude_switch_record(sw: ClaudeSwitch, data: dict) -> "tuple[bool, list[str]]":
     """(blocked, the agents owed a write) from the project record. A record
     from before the switch reads as blocked, owed by every agent it covers."""
-    blk = data.get(ACCOUNT_LINKS_KEY)
+    blk = data.get(sw.key)
     if not isinstance(blk, dict):
-        return True, list(ACCOUNT_LINKS_AGENTS)
+        return True, list(CLAUDE_SWITCH_AGENTS)
     pend = blk.get("pending")
-    pending = [a for a in pend if a in ACCOUNT_LINKS_AGENTS] if isinstance(pend, list) else []
+    pending = [a for a in pend if a in CLAUDE_SWITCH_AGENTS] if isinstance(pend, list) else []
     return blk.get("blocked") is not False, list(dict.fromkeys(pending))
 
 
-def _account_links_block(blocked: bool, pending: "Sequence[str]") -> dict:
+def _claude_switch_block(blocked: bool, pending: "Sequence[str]") -> dict:
     return {"blocked": bool(blocked),
-            "pending": sorted(set(a for a in pending if a in ACCOUNT_LINKS_AGENTS))}
+            "pending": sorted(set(a for a in pending if a in CLAUDE_SWITCH_AGENTS))}
 
 
-def _account_links_warnings(states: "dict[str, str]", agents: "Sequence[str]") -> "list[str]":
+def _claude_switch_warnings(sw: ClaudeSwitch, states: "dict[str, str]",
+                            agents: "Sequence[str]") -> "list[str]":
     """The lines for the agents whose recorded choice did not land."""
     out = []
     for a in agents:
         if states.get(a) == "failed":
-            out.append(ACCOUNT_LINKS_NOT_WRITTEN.format(who=_who(a)))
+            out.append(CLAUDE_SWITCH_NOT_WRITTEN.format(what=sw.what, who=_who(a)))
         elif states.get(a) == "absent":
-            out.append(ACCOUNT_LINKS_ABSENT.format(who=_who(a)))
+            out.append(CLAUDE_SWITCH_ABSENT.format(what=sw.what, who=_who(a)))
     return out
 
 
-def _apply_account_links(container: str, workspace_path: "Path", local: "Sequence[str]",
-                         *, owe: "Sequence[str]" = (), home: str = _AGENT_HOME,
-                         progress=None) -> None:
+def _apply_claude_switches(container: str, workspace_path: "Path", local: "Sequence[str]",
+                           *, owe: "Sequence[str]" = (), home: str = _AGENT_HOME,
+                           progress=None) -> None:
+    """_apply_claude_switch for each of them."""
+    for sw in CLAUDE_SWITCHES:
+        _apply_claude_switch(sw, container, workspace_path, local, owe=owe, home=home,
+                             progress=progress)
+
+
+def _apply_claude_switch(sw: ClaudeSwitch, container: str, workspace_path: "Path",
+                         local: "Sequence[str]", *, owe: "Sequence[str]" = (),
+                         home: str = _AGENT_HOME, progress=None) -> None:
     """At every deploy of a RUNNING project container's agents (create, every
     start, a live agent add): write the recorded choice into Claude — a block
     into every Claude, an allow only where it is still owed — and record what
@@ -24401,92 +24511,91 @@ def _apply_account_links(container: str, workspace_path: "Path", local: "Sequenc
     container, which take the recorded choice too. A write that does not land
     stays owed for the next start and is reported as a warning. Never raises
     — it runs in the middle of a start."""
-    local = [a for a in local if a in ACCOUNT_LINKS_AGENTS]
-    owe = [a for a in owe if a in ACCOUNT_LINKS_AGENTS]
+    local = [a for a in local if a in CLAUDE_SWITCH_AGENTS]
+    owe = [a for a in owe if a in CLAUDE_SWITCH_AGENTS]
     if not local:
         return
     try:
         data = _read_marker_dict(workspace_path)
         if not data:
             return
-        blocked, pending = _account_links_record(data)
+        blocked, pending = _claude_switch_record(sw, data)
         pending = list(dict.fromkeys([*pending, *owe]))
         # A block is written again at every deploy (a no-op on a file that
         # already blocks); an allow only where it is still owed.
         owed = list(local) if blocked else [a for a in local if a in pending]
-        states = (_account_links_exec(container, "on" if blocked else "off", owed, home)
+        states = (_claude_switch_exec(sw, container, "on" if blocked else "off", owed, home)
                   if owed else {})
-        done = {a for a in owed if states.get(a) in ACCOUNT_LINKS_WRITTEN}
-        _report_warnings(_account_links_warnings(states, owed), progress)
+        done = {a for a in owed if states.get(a) in CLAUDE_SWITCH_WRITTEN}
+        _report_warnings(_claude_switch_warnings(sw, states, owed), progress)
         # The record is rewritten only when what it says changes.
-        if data.get(ACCOUNT_LINKS_KEY) == _account_links_block(
+        if data.get(sw.key) == _claude_switch_block(
                 blocked, [a for a in pending if a not in done]):
             return
 
         def mutate(d: dict) -> None:
-            cur_blocked, cur_pending = _account_links_record(d)
+            cur_blocked, cur_pending = _claude_switch_record(sw, d)
             cur_pending = [*cur_pending, *owe]
-            d[ACCOUNT_LINKS_KEY] = _account_links_block(
+            d[sw.key] = _claude_switch_block(
                 cur_blocked, [a for a in cur_pending if a not in done])
         _marker_rmw(workspace_path, mutate,
-                    "record the block on links to the Anthropic account")
+                    f"record the block on {sw.what}")
     except Exception as e:     # never stop a start over this setting
-        _report_warnings([f"the block on links to the Anthropic account could not be "
-                          f"applied ({e})"], progress)
+        _report_warnings([f"the block on {sw.what} could not be applied ({e})"], progress)
 
 
-def _account_links_view(states: "dict[str, str]") -> dict:
+def _claude_switch_view(states: "dict[str, str]") -> dict:
     """The ⚙ row from Claude's state in the project container: `state` is
     what its settings file says (blocked, allowed, partial, absent, failed)."""
     return {"state": states.get(DEFAULT_AGENT, "failed"), "agents": dict(states)}
 
 
-def _update_account_links(req: "UpdateRequest", cfg: "Config", project: str,  # type: ignore[name-defined]
-                          container: str, progress) -> "UpdateResult":
-    """The ⚙ Agents switch for the project container's Claude, alone in its
+def _update_claude_switch(sw: ClaudeSwitch, req: "UpdateRequest", cfg: "Config",  # type: ignore[name-defined]
+                          project: str, container: str, progress) -> "UpdateResult":
+    """One ⚙ Agents switch for the project container's Claude, alone in its
     request. On a running project the choice is written into Claude's
     settings now (a write that does not land stays owed, written at the next
     start, and fails the change at its end); on a stopped one it is recorded
     and owed, written at the next start. An unreadable record is refused
     before anything in the container changes."""
-    if _dc_replace(req, block_account_links=None) != UpdateRequest(name=req.name):
-        raise ValidationError("change the block on links to the Anthropic account on its "
-                              "own, not together with other settings")
+    if _dc_replace(req, **{sw.field: None}) != UpdateRequest(name=req.name):
+        raise ValidationError(f"change the block on {sw.what} on its own, not together "
+                              "with other settings")
     workspace_path = workspace_path_for(project, cfg)
     if _read_marker_three_way(workspace_path)[0] != "ok":
-        raise ValidationError("cannot change the block on links to the Anthropic account: "
-                              f"the project's record {orch_files.SHOWN_FOLDER}/project.json "
+        raise ValidationError(f"cannot change the block on {sw.what}: the project's "
+                              f"record {orch_files.SHOWN_FOLDER}/project.json "
                               "is missing or unreadable")
-    local = [a for a in _project_running_agents(workspace_path) if a in ACCOUNT_LINKS_AGENTS]
+    local = [a for a in _project_running_agents(workspace_path) if a in CLAUDE_SWITCH_AGENTS]
     if not local:
-        raise ValidationError(ACCOUNT_LINKS_NO_CLAUDE)
-    blocked = bool(req.block_account_links)
-    progress.step("account-links", ("blocking links to the Anthropic account" if blocked
-                                    else "allowing links to the Anthropic account"))
+        raise ValidationError(CLAUDE_SWITCH_NO_CLAUDE.format(what=sw.what))
+    blocked = bool(getattr(req, sw.field))
+    progress.step(sw.key.replace("_", "-"),
+                  f"{'blocking' if blocked else 'allowing'} {sw.what}")
     running = container_running(container)
-    states = _account_links_exec(container, "on" if blocked else "off", local) \
+    states = _claude_switch_exec(sw, container, "on" if blocked else "off", local) \
         if running else {}
     # An agent the write did not reach, and one not in the container yet,
     # stays owed: it takes the choice at its next deploy.
-    owed = ([a for a in local if states.get(a) not in ACCOUNT_LINKS_WRITTEN]
-            + [a for a in ACCOUNT_LINKS_AGENTS if a not in local])
+    owed = ([a for a in local if states.get(a) not in CLAUDE_SWITCH_WRITTEN]
+            + [a for a in CLAUDE_SWITCH_AGENTS if a not in local])
 
     def mutate(d: dict) -> None:
-        d[ACCOUNT_LINKS_KEY] = _account_links_block(blocked, owed)
-    _marker_rmw(workspace_path, mutate, "record the block on links to the Anthropic account")
+        d[sw.key] = _claude_switch_block(blocked, owed)
+    _marker_rmw(workspace_path, mutate, f"record the block on {sw.what}")
     if running:
-        lines = _account_links_warnings(states, local)
+        lines = _claude_switch_warnings(sw, states, local)
         if lines:
             raise ValidationError("\n".join(lines))
     word = "blocked" if blocked else "allowed"
     when = ("Claude sessions started from now on follow it" if running
             else "it is written into Claude's settings at the project's next start")
-    print(f"links to the Anthropic account {word} in {project!r}; {when}.")
+    print(f"{sw.what} {word} in {project!r}; {when}.")
     return UpdateResult(project=project, rebuilt=False,
-                        account_links={**(_account_links_view(states) if running
-                                          else {"state": "", "agents": {}}),
-                                       "blocked": blocked, "running": running,
-                                       "pending": [a for a in local if a in owed]})
+                        **{sw.key: {**(_claude_switch_view(states) if running
+                                       else {"state": "", "agents": {}}),
+                                    "blocked": blocked, "running": running,
+                                    "pending": [a for a in local if a in owed]}})
 
 
 def _update_research_switches(req: "UpdateRequest", cfg: "Config", project: str,  # type: ignore[name-defined]
@@ -25393,16 +25502,16 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
             view = {"on": rec_on, "own": [], "agents": {}, "source": "saved"}
         out["status_bar"] = {**view, "recorded": rec_on,
                              "pending": [a for a in bar_local if a in rec_pending]}
-    # The block on Claude's links to the Anthropic account, for the project
-    # container's Claude only: the recorded choice (what the switch shows)
-    # and, when running, what Claude's own file says.
-    links_local = [a for a in local if a in ACCOUNT_LINKS_AGENTS]
-    if links_local:
-        rec_blocked, rec_pending = _account_links_record(data)
-        view = (_account_links_view(_account_links_exec(container, "read", links_local))
+    # The blocks on Claude's links to the Anthropic account and on auto mode,
+    # for the project container's Claude only: the recorded choice (what the
+    # switch shows) and, when running, what Claude's own file says.
+    switch_local = [a for a in local if a in CLAUDE_SWITCH_AGENTS]
+    for sw in CLAUDE_SWITCHES if switch_local else ():
+        rec_blocked, rec_pending = _claude_switch_record(sw, data)
+        view = (_claude_switch_view(_claude_switch_exec(sw, container, "read", switch_local))
                 if running else {"state": "", "agents": {}})
-        out["account_links"] = {**view, "blocked": rec_blocked,
-                                "pending": [a for a in links_local if a in rec_pending]}
+        out[sw.key] = {**view, "blocked": rec_blocked,
+                       "pending": [a for a in switch_local if a in rec_pending]}
     out["boxes"], out["boxes_state"] = ([], "none") if docker else \
         _project_agent_boxes(container, running, ws)
     return out
@@ -25530,7 +25639,7 @@ def _project_agent_boxes(container: str, running: bool,
             row["account_links"] = {
                 "blocked": b["account_links_blocked"],
                 "pending": ["claude"] if b.get("account_links_pending") is True else [],
-                "state": st if row["running"] and st in ACCOUNT_LINKS_STATES else ""}
+                "state": st if row["running"] and st in CLAUDE_SWITCH_STATES else ""}
         if agent == "claude":
             env = b.get("env") if isinstance(b.get("env"), dict) else {}
             env = {k: v for k, v in env.items() if isinstance(v, str)}
@@ -34692,7 +34801,7 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
                              status_bar=_status_bar_view(states) if states is not None else None,
                              account_links=(
                                  {"state": links_state, "blocked": bool(req.block_account_links)}
-                                 if links_asked and links_state in ACCOUNT_LINKS_STATES
+                                 if links_asked and links_state in CLAUDE_SWITCH_STATES
                                  else None))
 
 
@@ -39023,6 +39132,7 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
         **{f: getattr(req, f) for f in HARNESS_PROJECT_FIELDS},
         agents=req.agents, mount=req.mount, status_bar=req.status_bar,
         block_account_links=req.block_account_links,
+        block_auto_mode=req.block_auto_mode,
         **{f: getattr(req, f) for f in AGENT_LIMIT_FIELDS},
         mcp_servers=req.mcp_servers)
     create(cr, progress=progress)

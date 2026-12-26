@@ -1394,6 +1394,8 @@ CREATE_WEBUI_FIELDS = frozenset({
     # The block on Claude's links to the Anthropic account: IN-BOX, a plain
     # bool — it writes Claude's own settings inside the container.
     "block_account_links",
+    # The block on Claude Code's auto mode: likewise.
+    "block_auto_mode",
     # The two blocks of a dev, researcher, companion or lab project: IN-BOX,
     # plain bools — written into the project's record and applied to the
     # agents' own settings inside the container; from_kwargs refuses them on
@@ -1471,6 +1473,8 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # a plain bool written into Claude's own settings (live when running,
     # owed to the next start otherwise).
     "block_account_links",
+    # The ⚙ Agents switch for Claude Code's auto mode: likewise.
+    "block_auto_mode",
     # The two blocks of a dev, researcher, companion or lab project: IN-BOX,
     # plain bools — written into the project's record and applied to the
     # agents' own settings inside the container (update refuses
@@ -1924,6 +1928,9 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       # The block on Claude's links to the
                                       # Anthropic account (a bool, in-box).
                                       "block_account_links",
+                                      # The block on Claude Code's auto mode
+                                      # (a bool, in-box).
+                                      "block_auto_mode",
                                       # The project's two blocks (bools,
                                       # in-box), validated by the same
                                       # delegation.

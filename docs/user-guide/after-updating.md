@@ -82,6 +82,12 @@ Until its Update, such a project's Start is refused with "This project was made 
 
 Each project and each Claude box now has a switch, **Block links to the Anthropic account**, on by default. A project created before this update is blocked from its next Update, and a box from its next run: Claude there loses your claude.ai connectors, Remote Control, Claude in Chrome and claude.ai artifacts. To keep them, open the project's ⚙ window, Agents section, and choose **Allow** on the project's row or the box's row. Claude sessions started afterwards have them again. A project that already exists gets the block on claude.ai artifacts at its next Update, while the block is on.
 
+## Once: the update that blocks auto mode
+
+Each project now has a switch, **Block auto mode**, on by default. Claude Code can offer to switch to its auto mode; accepting made auto mode the default of every later session, and bypass was no longer offered. While the switch is on, Claude Code does not offer auto mode, and a saved auto mode is set back to bypass.
+
+Restart the broker once and rebuild the browser UI, as in the table above. A project created before this update follows at its next **Start**; it needs no Update for it. The change reaches Claude sessions started afterwards: close a session that is in auto mode and resume it. To use auto mode in a project, open its ⚙ window, Agents section, and choose **Allow** on the row **Auto mode**.
+
 ## Once: the update that makes the web block a choice
 
 Dev, researcher, companion and lab projects now have two tickboxes in their ⚙ window, under Agents: **Block the agent's own web search** and **Block handmade subagents**. At its next Update, a researcher or lab project whose agent is connected to `search` keeps its own web blocked, as it was; every other project starts with both unticked. The block no longer ends when search is switched off or disconnected. To give such an agent its own web back, untick the box.
