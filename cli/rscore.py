@@ -1454,8 +1454,8 @@ class CreateRequest:
     # These names are claude-shaped (ANTHROPIC_MODEL / CLAUDE_CODE_EFFORT_LEVEL);
     # the day a second agent framework lands they become agent-keyed — which is
     # exactly why a box carries its own pair rather than inheriting one.
-    supervisor_model: str = ""
-    supervisor_effort: str = ""
+    user_model: str = ""
+    user_effort: str = ""
     # pi's starting model (`provider/model`) and thinking level; "" = pi's own
     # pick. Valid only where the workflow deploys its selected agents and pi is
     # among them (see PI_MODEL_RE for why the model is free text).
@@ -1463,7 +1463,7 @@ class CreateRequest:
     pi_thinking: str = ""
     # A researcher project's referee and helper roles (the New
     # Project window's rows beside Agent): Claude's pairs resolved here like
-    # supervisor_*, frozen into models.referee/analyst/surveyor instead of the
+    # user_*, frozen into models.referee/analyst/surveyor instead of the
     # installation defaults; pi's referee and analyst into pi_models.referee /
     # pi_models.analyst. "" = the installation default (pi's Agent model for
     # pi's analyst and referee). Refused on any other
@@ -1882,7 +1882,7 @@ class CreateRequest:
         # cannot support raises; a merely-defaulted one is dropped (else choosing
         # an effort-less tier for a type whose default effort is set could not be
         # expressed at all). Every flavor has an agent the researcher talks to,
-        # so `supervisor_*` always applies.
+        # so `user_*` always applies.
         catalog = _model_catalog_checked()
         model_pairs = _model_defaults_checked(catalog)
         # The MCP servers' shape (mcp_wire's own) and whether this project has
@@ -1895,8 +1895,8 @@ class CreateRequest:
         if wanted_mcps and not agents:
             raise ValidationError(PROJECT_MCP_NEEDS_AGENT)
         sup_m, sup_e = _resolve_model_pair(
-            "supervisor", kw.get("supervisor_model") or "",
-            kw.get("supervisor_effort") or "", catalog=catalog, pairs=model_pairs)
+            "supervisor", kw.get("user_model") or "",
+            kw.get("user_effort") or "", catalog=catalog, pairs=model_pairs)
         pi_model, pi_thinking = _validated_pi_pair(
             kw.get("pi_model"), kw.get("pi_thinking"), agents=agents)
         helper_pairs = _validated_subagent_pairs(kw, subagents=research_subagents,
@@ -1958,7 +1958,7 @@ class CreateRequest:
             dev_repo=dev_repo,
             dev_branch=dev_branch,
             fetch=fetch,
-            supervisor_model=sup_m, supervisor_effort=sup_e,
+            user_model=sup_m, user_effort=sup_e,
             pi_model=pi_model, pi_thinking=pi_thinking,
             **helper_pairs,
             **editor_pairs,
@@ -1987,7 +1987,7 @@ def _validated_subagent_pairs(kw: dict, *, subagents: bool, agents: "Sequence[st
     """The create's referee and helper pairs, checked before any side effect:
     refused on a workflow without `subagents`, Claude's without Claude among
     the agents and pi's referee and analyst without pi. A Claude pair given
-    (either half) is resolved against the catalog like supervisor_* (an unknown
+    (either half) is resolved against the catalog like user_* (an unknown
     tier or an impossible pair refused); an empty one stays "" and create()
     freezes the installation default. A researcher project with pi
     needs a model for pi's referee: its own (pi_referee_model) or pi's Agent
@@ -2883,8 +2883,8 @@ class UpdateRequest:
     # "changed" — it would trigger the multi-minute _recreate_supervisor that the
     # granular update path exists to avoid. `live_ok` requires every model field above to be empty
     # for exactly this reason; the two are a matched pair.
-    supervisor_model: str = ""
-    supervisor_effort: str = ""
+    user_model: str = ""
+    user_effort: str = ""
     # The finding referee's pair (a researcher project only, checked
     # in update() against the record): written into models.referee, which
     # `rs-memory referee` reads at each run, so no container is touched.
@@ -2992,7 +2992,7 @@ class UpdateRequest:
         """The per-type model/effort fields the caller actually SET, as
         {type: {model?, effort?}}. Empty dict ⇒ no model change requested."""
         out: dict[str, dict[str, str]] = {}
-        for ctype, m, e in (("supervisor", self.supervisor_model, self.supervisor_effort),
+        for ctype, m, e in (("supervisor", self.user_model, self.user_effort),
                             ("referee", self.referee_model, self.referee_effort),
                             (EDITOR_MODEL_TYPE, self.editor_model, self.editor_effort),
                             ("analyst", self.analyst_model, self.analyst_effort),
@@ -3041,7 +3041,7 @@ class UpdateRequest:
         # Validate ONLY what was supplied — no defaulting (see the field note).
         catalog = None
         vals: dict[str, str] = {}
-        for f in ("supervisor_model", "supervisor_effort",
+        for f in ("user_model", "user_effort",
                   "referee_model", "referee_effort",
                   *EDITOR_FIELDS,
                   "analyst_model", "analyst_effort",
@@ -3058,7 +3058,7 @@ class UpdateRequest:
                 # text since it lives in Claude's own settings file, which also
                 # holds what Claude's own picker writes (`opus[1m]`, full ids):
                 # held to CLAUDE_MODEL_RE instead of the tier list.
-                if f == "supervisor_model":
+                if f == "user_model":
                     if not CLAUDE_MODEL_RE.match(v):
                         raise ValidationError(
                             f"Claude model {v!r} may use only letters, digits and . _ - [ ]")
@@ -3075,9 +3075,9 @@ class UpdateRequest:
         # against a STORED effort is re-checked in update() against the marker
         # (there the stored effort is dropped, not rejected — the researcher
         # explicitly asked for the new model, so the model wins).
-        for ctype in ("supervisor", "referee", EDITOR_MODEL_TYPE,
-                      *HELPER_MODEL_TYPES):
-            m, e = vals[f"{ctype}_model"], vals[f"{ctype}_effort"]
+        for prefix in ("user", "referee", EDITOR_MODEL_TYPE,
+                       *HELPER_MODEL_TYPES):
+            m, e = vals[f"{prefix}_model"], vals[f"{prefix}_effort"]
             if m and e and not _claude_effort_ok(m, e, catalog):
                 # Reaches the browser (the ⚙ Agents box): names no flag.
                 raise ValidationError(
@@ -3151,8 +3151,8 @@ class UpdateRequest:
             if r not in UPDATE_RESETTABLE:
                 raise ValidationError(f"{r!r} cannot be reset (resettable: "
                                       f"{', '.join(UPDATE_RESETTABLE)})")
-        given = {"supervisor_model": vals["supervisor_model"],
-                 "supervisor_effort": vals["supervisor_effort"],
+        given = {"user_model": vals["user_model"],
+                 "user_effort": vals["user_effort"],
                  "pi_model": pi_model, "pi_thinking": pi_thinking,
                  **pi_roles, **harness}
         both = [r for r in reset if given.get(r)]
@@ -5379,8 +5379,8 @@ class DevProjectProvisionRequest:
     disable: tuple = ()
     # A dev project carries the supervisor pair only — one model picker on the
     # dev card.
-    supervisor_model: str = ""
-    supervisor_effort: str = ""
+    user_model: str = ""
+    user_effort: str = ""
     # pi's starting model + thinking level (the dialog's pi tab), validated by
     # the same CreateRequest delegation (pi must be among the agents).
     pi_model: str = ""
@@ -5446,7 +5446,7 @@ class DevProjectProvisionRequest:
         # mirror-stamp floor: at pre-spawn the mirror doesn't exist yet (the
         # child's dev_repo_add creates it first); the verb re-runs from_kwargs
         # with the floor ON child-side.
-        # supervisor_model/effort ride the SAME delegation (the pre-spawn gate —
+        # user_model/effort ride the SAME delegation (the pre-spawn gate —
         # see the DevBoxProvisionRequest note: a ValidationError raised child-side
         # in the detached lane is invisible to the browser). Populate from the
         # VALIDATED CreateRequest, so the resolved pair — not the raw input — is
@@ -5459,8 +5459,8 @@ class DevProjectProvisionRequest:
             name=kw.get("name"), workflow=workflow, dev_repo=repo,
             dev_branch=kw.get("branch"),
             egress=egress, enable=enable, disable=disable,
-            supervisor_model=kw.get("supervisor_model"),
-            supervisor_effort=kw.get("supervisor_effort"),
+            user_model=kw.get("user_model"),
+            user_effort=kw.get("user_effort"),
             pi_model=kw.get("pi_model"),
             pi_thinking=kw.get("pi_thinking"),
             **{f: kw.get(f) for f in HARNESS_PROJECT_FIELDS},
@@ -5472,8 +5472,8 @@ class DevProjectProvisionRequest:
         return cls(name=cr.name, url=url, repo=cr.dev_repo, workflow=workflow,
                    local=local, pat=(pat or "").strip(), branch=cr.dev_branch, egress=egress,
                    enable=enable, disable=disable,
-                   supervisor_model=cr.supervisor_model,
-                   supervisor_effort=cr.supervisor_effort,
+                   user_model=cr.user_model,
+                   user_effort=cr.user_effort,
                    pi_model=cr.pi_model, pi_thinking=cr.pi_thinking,
                    **{f: getattr(cr, f) for f in HARNESS_PROJECT_FIELDS},
                    agents=None if raw_agents is None else cr.agents,
@@ -6085,7 +6085,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # (which reads it verbatim, with no catalog to check it) would compose
     # `--model haiku --effort max`.
     model_pairs = _resolve_all_model_pairs(
-        supervisor=(req.supervisor_model, req.supervisor_effort),
+        supervisor=(req.user_model, req.user_effort),
         subagents=req.research_subagents,
         helpers={t: (getattr(req, f"{t}_model"), getattr(req, f"{t}_effort"))
                  for t in (*SUBAGENT_MODEL_TYPES, EDITOR_MODEL_TYPE)},
@@ -7373,8 +7373,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         if pi_roles_asked and "pi" not in helper_agents:
             raise ValidationError("the Planning session and Work session models for pi need "
                                   "pi as an agent")
-    claude_asked = bool(req.supervisor_model or req.supervisor_effort
-                        or set(req.reset) & {"supervisor_model", "supervisor_effort"})
+    claude_asked = bool(req.user_model or req.user_effort
+                        or set(req.reset) & {"user_model", "user_effort"})
     claude_in_settings = claude_asked and _label_is_set("container", container)
     plan = _agent_settings_plan(req, container, workspace_path, docker=docker,
                                 claude_in_settings=claude_in_settings)
@@ -17840,7 +17840,7 @@ def _update_docker_substrate(req: "UpdateRequest", cfg: "Config",  # type: ignor
     disable_svcs = _parse_service_list(disable_services)
     touched = enable_svcs | disable_svcs
     # A model change on this substrate is REFUSED, not ignored. It must be named
-    # in the guard: without it, `update --supervisor-model opus --enable
+    # in the guard: without it, `update --user-model opus --enable
     # code-server` passes (the guard sees only a code-server flip), recreates the
     # box, and drops the model silently. And a model-only update would otherwise
     # die via `not touched` with a message about the *editor* — telling the
@@ -20764,7 +20764,7 @@ CLAUDE_MODEL_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._\[\]-]*\Z")
 # 2.1.258); any other catalog level (`max`) rides the file's `env` block.
 CLAUDE_SETTINGS_EFFORTS = ("low", "medium", "high", "xhigh")
 # The fields an update can set back to the default (UpdateRequest.reset).
-UPDATE_RESETTABLE = ("supervisor_model", "supervisor_effort", "pi_model", "pi_thinking",
+UPDATE_RESETTABLE = ("user_model", "user_effort", "pi_model", "pi_thinking",
                      "pi_referee_model", "pi_referee_thinking", *PI_EDITOR_FIELDS,
                      "pi_analyst_model", "pi_analyst_thinking", *PI_ROLE_FIELDS,
                      *HARNESS_PROJECT_FIELDS)
@@ -24977,8 +24977,8 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
     verbatim: they name the panel's fields, never a command."""
     plan = _AgentSettingsPlan()
     reset = set(req.reset)
-    claude_asked = bool(req.supervisor_model or req.supervisor_effort
-                        or reset & {"supervisor_model", "supervisor_effort"})
+    claude_asked = bool(req.user_model or req.user_effort
+                        or reset & {"user_model", "user_effort"})
     pi_asked = bool(req.pi_model or req.pi_thinking or reset & {"pi_model", "pi_thinking"})
     harness_asked = any(getattr(req, f) or f in reset for f in HARNESS_PROJECT_FIELDS)
     if not (claude_asked or pi_asked or harness_asked or req.agents is not None):
@@ -25039,19 +25039,19 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
             raise ValidationError("the project's own terminal does not run Claude")
         models = _read_models(workspace_path)
         old = dict(models.get("supervisor") or {}) if isinstance(models.get("supervisor"), dict) else {}
-        m = req.supervisor_model or ("" if "supervisor_model" in reset else old.get("model", ""))
-        e = req.supervisor_effort or ("" if "supervisor_effort" in reset else old.get("effort", ""))
+        m = req.user_model or ("" if "user_model" in reset else old.get("model", ""))
+        e = req.user_effort or ("" if "user_effort" in reset else old.get("effort", ""))
         catalog = _model_catalog_checked()
         if e and not _claude_effort_ok(m, e, catalog):
-            if req.supervisor_effort:
+            if req.user_effort:
                 raise ValidationError(f"model {m!r} does not accept an effort level")
             e = ""
             plan.effort_dropped = True
         plan.claude = {"model": m, "effort": e}
         plan.claude_live = claude_in_settings
         plan.claude_fields = [h for h, asked in (
-            ("model", req.supervisor_model or "supervisor_model" in reset),
-            ("effort", req.supervisor_effort or "supervisor_effort" in reset
+            ("model", req.user_model or "user_model" in reset),
+            ("effort", req.user_effort or "user_effort" in reset
              or plan.effort_dropped)) if asked]
     # pi's starting model.
     if pi_asked:
@@ -39004,8 +39004,8 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
         dev_repo=None if req.local else req.repo,
         dev_branch=None if req.local else req.branch,
         egress=req.egress, enable=req.enable, disable=req.disable,
-        supervisor_model=req.supervisor_model,
-        supervisor_effort=req.supervisor_effort,
+        user_model=req.user_model,
+        user_effort=req.user_effort,
         pi_model=req.pi_model, pi_thinking=req.pi_thinking,
         **{f: getattr(req, f) for f in HARNESS_PROJECT_FIELDS},
         agents=req.agents, mount=req.mount, status_bar=req.status_bar,

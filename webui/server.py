@@ -2752,7 +2752,7 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
             req_body = {}
         if isinstance(req_body, dict):
             for k in ("enable", "disable",
-                      "supervisor_model", "supervisor_effort",
+                      "user_model", "user_effort",
                       # the ⚙ Agents box's Referee rows (researcher),
                       # Claude's and pi's
                       "referee_model", "referee_effort",
@@ -4162,7 +4162,7 @@ async def broker_dev_box_handler(request: web.Request) -> web.Response:
 
 async def broker_dev_project_handler(request: web.Request) -> web.Response:
     """POST /broker/dev/project {name, workflow?, url?, pat?, branch?, egress?,
-    enable?, disable?, supervisor_model?, supervisor_effort?, agents?} —
+    enable?, disable?, user_model?, user_effort?, agents?} —
     provision a dev PROJECT from a GitHub URL (mirror + project-create as ONE
     action) on the broker's detached dev lane (gated,
     origin-checked). The broker_dev_box_handler shape: mint an op_id,
@@ -4199,8 +4199,8 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
             "branch": body.get("branch"),
             "egress": body.get("egress"), "enable": body.get("enable"),
             "disable": body.get("disable"),
-            "supervisor_model": body.get("supervisor_model"),
-            "supervisor_effort": body.get("supervisor_effort"),
+            "user_model": body.get("user_model"),
+            "user_effort": body.get("user_effort"),
             # pi's starting model + thinking level (the dialog's pi tab).
             "pi_model": body.get("pi_model"),
             "pi_thinking": body.get("pi_thinking"),

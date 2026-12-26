@@ -400,10 +400,10 @@ def _add_model_flags(p: argparse.ArgumentParser, *, unset_note: str) -> None:
     `project update`. The two parsers differ ONLY in what an unset flag means:
     at create it falls back to the type's configured default; at update it means
     LEAVE UNCHANGED."""
-    p.add_argument("--supervisor-model", default="", metavar="MODEL",
-                   help=f"agent model for the agent you talk to ({unset_note})")
-    p.add_argument("--supervisor-effort", default="", metavar="LEVEL",
-                   help=f"agent effort level for the agent you talk to ({unset_note}; "
+    p.add_argument("--user-model", default="", metavar="MODEL",
+                   help=f"model for the user agent, the agent you talk to ({unset_note})")
+    p.add_argument("--user-effort", default="", metavar="LEVEL",
+                   help=f"effort level for the user agent, the agent you talk to ({unset_note}; "
                         f"ignored for a model with no effort levels)")
 
 
@@ -574,8 +574,8 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         dev_repo=args.dev_repo,
         dev_branch=args.dev_branch,
         import_from=args.import_from,
-        supervisor_model=args.supervisor_model,
-        supervisor_effort=args.supervisor_effort,
+        user_model=args.user_model,
+        user_effort=args.user_effort,
         pi_model=args.pi_model, pi_thinking=args.pi_thinking,
         referee_model=args.referee_model, referee_effort=args.referee_effort,
         analyst_model=args.analyst_model, analyst_effort=args.analyst_effort,
@@ -1206,8 +1206,8 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         # Repeatable flags joined into the comma form (as create does).
         enable=",".join(args.enable) if args.enable else None,
         disable=",".join(args.disable) if args.disable else None,
-        supervisor_model=args.supervisor_model,
-        supervisor_effort=args.supervisor_effort,
+        user_model=args.user_model,
+        user_effort=args.user_effort,
         referee_model=args.referee_model, referee_effort=args.referee_effort,
         analyst_model=args.analyst_model, analyst_effort=args.analyst_effort,
         surveyor_model=args.surveyor_model, surveyor_effort=args.surveyor_effort,

@@ -1337,7 +1337,7 @@ CREATE_WEBUI_FIELDS = frozenset({
     # catalog in from_kwargs (an unknown alias or an impossible model/effort pair is
     # refused pre-side-effect). There is deliberately no `box_*` here: a box's pair
     # is chosen per-box at box-add.
-    "supervisor_model", "supervisor_effort",
+    "user_model", "user_effort",
     # pi's starting model (`provider/model`) + thinking level: IN-BOX like the
     # Claude pairs (they land in pi's own settings inside the container — no
     # path, host port or mount); from_kwargs holds the model to a strict
@@ -1420,7 +1420,7 @@ UPDATE_WEBUI_FIELDS = frozenset({
     "name", "enable", "disable",
     # Agent model + effort (STAGE_MODEL_SELECT). On UPDATE an unset field means
     # LEAVE UNCHANGED — not "reset to the default" (see the UpdateRequest note).
-    "supervisor_model", "supervisor_effort",
+    "user_model", "user_effort",
     # The finding referee's pairs (the ⚙ Agents box of a researcher
     # project): IN-BOX like the pair above — catalog tokens (Claude's) and a
     # pi provider/model id (pi's) written into the project's record, which
@@ -1895,7 +1895,7 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       "egress", "enable", "disable",
                                       # The dev card carries ONE model picker — the
                                       # agent the researcher talks to.
-                                      "supervisor_model", "supervisor_effort",
+                                      "user_model", "user_effort",
                                       # pi's starting model + thinking level
                                       # (the dialog's pi tab), validated by the
                                       # same create delegation.

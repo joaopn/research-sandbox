@@ -17319,7 +17319,7 @@ const UNCHANGED = "— unchanged —";
  * @param {string} ctype    "supervisor" | "referee" | … | "box"
  * @param {string} title    the label the RESEARCHER sees ("Agent", not "supervisor" —
  *                          a docker box has no supervisor, and the vocabulary
- *                          shouldn't lie; the wire field keeps the internal key)
+ *                          shouldn't lie; its wire fields are user_model/user_effort)
  * @param {string} hint     one line explaining what this type is
  * @param {object} opts     { unchanged?: bool } — the config box offers "leave
  *                          unchanged" because on UPDATE an empty field means
@@ -18464,8 +18464,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         const out = {};
         modelPickers.forEach(([ctype, p]) => {
             const v = p.value();
-            if (v.model) out[ctype + "_model"] = v.model;
-            if (v.effort) out[ctype + "_effort"] = v.effort;
+            const field = ctype === "supervisor" ? "user" : ctype;
+            if (v.model) out[field + "_model"] = v.model;
+            if (v.effort) out[field + "_effort"] = v.effort;
         });
         return out;
     };
@@ -19478,7 +19479,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                         branch: devBranchI.value.trim(),
                     }),
                     egress: security.value(),
-                    // The Claude half yields supervisor_* only, and the pi half pi_model/pi_thinking —
+                    // The Claude half yields user_* only, and the pi half pi_model/pi_thinking —
                     // exactly the fields in DEV_PROJECT_WEBUI_FIELDS. A field
                     // absent from that set is dropped silently by the broker,
                     // so this is a lockstep.
@@ -19520,7 +19521,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 name: nameI.value.trim(),
                 workflow: workflow,
                 egress: security.value(),
-                // supervisor_* while Claude is on;
+                // user_* while Claude is on;
                 // analyst_*/surveyor_*/referee_* on a researcher
                 // workflow only (planner_*/work_* too); pi_model/pi_thinking
                 // while pi is on, and pi_referee_*/pi_analyst_*/pi_planner_*/pi_work_*
@@ -24578,9 +24579,9 @@ function agentsBoxApply(name, d, f) {
     const legacy = d.running && !d.model_in_settings;
     if (f.on.has("claude") && !(d.kind === "docker" && !d.model_in_settings)) {
         const cm = f.claude.model(), ce = f.claude.effort();
-        setHalf("supervisor_model", f.claude, "model",
+        setHalf("user_model", f.claude, "model",
                 `Claude's model: ${cm || "Claude's own default"}` + (legacy ? restartNote : "") + ".");
-        setHalf("supervisor_effort", f.claude, "effort",
+        setHalf("user_effort", f.claude, "effort",
                 `Claude's effort: ${ce || "Claude's default"}` + (legacy ? restartNote : "") + ".");
     }
     // pi's tab shows whenever pi is ticked — an agent added in this same Apply
@@ -24741,7 +24742,7 @@ function agentsBoxApply(name, d, f) {
     const liveOnly = Object.keys(payload).every((k) => LIVE_FIELDS.test(k) ||
         (k === "reset" && payload.reset.every((r) => LIVE_FIELDS.test(r))));
     const validate = () => {
-        const cm = payload.supervisor_model;
+        const cm = payload.user_model;
         if (cm && !AGENTS_BOX_CLAUDE_MODEL.test(cm)) {
             return "Claude's model may use only letters, digits and . _ - [ ].";
         }
