@@ -83,7 +83,7 @@ import time
 import urllib.parse
 import uuid
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
@@ -183,10 +183,11 @@ READER_ROWS_MAX_CELLS = 25_000
 READER_PARQUET_VALUE_CHARS = 2000
 # How much memory DuckDB may take for one file; past it the page says so. Values are read
 # whole before they are cut, and so is much of a block around them: a file of 377 MB in one
-# block takes 0.9 GB, one of many blocks under 0.1. Half refuses such a file; DuckDB's own
+# block takes 0.9 GB, one of many blocks under 0.1; 40 million rows sorted by a short text
+# take 1.3 far down the table. Half refuses such a file; DuckDB's own
 # bound is 80% of the machine, which ten times is on many, and there one file can starve the
 # project's own work.
-READER_PARQUET_MEMORY = "2GB"
+READER_PARQUET_MEMORY = "2 GB"
 
 # ---- the bounds of a search. It has no index: each one reads the workspace anew, so each
 # one ends at the first of these, and its page says where it ended. ----
@@ -409,8 +410,8 @@ _TOAST_MS = 2600
 # not once per letter. Half would ask for most letters; ten times reads as a tree that
 # does not answer.
 _TYPE_MS = 150
-# How long a search inside the files runs before the page says "Searching", in ms. A
-# short search answers sooner, and the line would only flash; ten times leaves the reader
+# How long a search inside the files, or the sort of a table, runs before the page says so,
+# in ms. A short one answers sooner, and the line would only flash; ten times leaves the reader
 # of a large workspace wondering whether Enter was taken.
 _BUSY_MS = 400
 
@@ -432,6 +433,11 @@ _TABLE_COLUMN_PX = 80
 # between two moves of a dragged scrollbar, so that the places it passes are not loaded.
 # Half would load some of them, ten times is felt after each jump.
 _TABLE_REST_MS = 100
+# How long the list of rows or columns in one address may be, in characters. It holds the 100
+# rows of any piece, or 1,000 columns of a selected row. The web interface, through which the
+# Reader is opened, refuses an address of more than 8,190, of which a file's path may need
+# some. Half asks twice as often for a selection in a very wide table.
+_TABLE_NAMES_CHARS = 6000
 # The highest a page is made, in px. Browsers end at 17 million (Firefox) or 33 million
 # (Chromium, in the screen's own dots, of which a zoomed page on a phone has six to one).
 # It holds 156,000 rows; in a longer table the scrollbar's middle half stands for more rows
@@ -671,12 +677,13 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
    place the page is scrolled to. Sideways the table scrolls in its own box, .rd-csvw;
    .rd-csvc in it is as wide as all columns. Every row is --rd-rh high, so a row's place is
    known before it is loaded. */
-.rd-tv { overflow-anchor: none; --rd-rh: 32px; }
+.rd-tv { overflow-anchor: none; --rd-rh: 32px; --rd-aw: 34px; }
 .rd-tb { position: sticky; top: calc(var(--rd-th) + var(--rd-sh)); z-index: 2; display: flex; flex-direction: column;
   max-height: calc(var(--rd-vh) - var(--rd-th) - var(--rd-sh)); }
 .rd-tn { display: flex; align-items: center; gap: .3rem .8rem; flex-wrap: wrap; }
 .rd-tn [role=alert] { color: var(--rd-fg); } .rd-tn [role=alert] button { color: var(--rd-link); margin-left: .5rem; }
 .rd-tn #rd-cols { margin-left: auto; }
+.rd-ts { min-width: 0; color: var(--rd-fg); overflow-wrap: anywhere; } .rd-ts:empty { display: none; } .rd-tn :disabled { opacity: .5; cursor: default; }
 .rd-csvw { position: relative; min-height: 0; overflow: auto hidden; } .rd-csvw:focus-visible { outline-offset: -2px; }
 .rd-csvc { position: absolute; inset: 0 auto 0 0; overflow: clip; }
 .rd-csv { position: absolute; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 13.5px; font-variant-numeric: tabular-nums; }
@@ -685,6 +692,17 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-csv td { height: var(--rd-rh); }
 .rd-csv th { position: sticky; top: 0; z-index: 1; height: var(--rd-rh); background: var(--rd-soft); font-weight: 600; border-bottom-color: var(--rd-rule); }
 .rd-csv .rd-num { text-align: right; }
+/* a column's name, which selects it, and its arrow, --rd-aw wide with the gap before it, which sorts by it; a row's number, which selects the row.
+   A heading stands above the place the browser scrolls to (scroll-padding-top): the margin says
+   it is in sight there, or the page would move up each time Tab reaches one */
+.rd-csv th button { --rd-up: calc(var(--rd-th) + var(--rd-sh) + var(--rd-hh)); scroll-margin: calc(0px - var(--rd-up)) 0 var(--rd-up); position: absolute; inset: 0 0 0 auto; width: calc(var(--rd-aw) - 5px); color: var(--rd-muted); font-size: 12px; }
+.rd-csv th .rd-cn { inset: 0 calc(var(--rd-aw) - 5px) 0 0; width: auto; padding: 0 5px 0 .95rem; color: inherit; font-size: inherit; text-align: inherit; }
+.rd-csv th span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.rd-by::before { content: "\\2191\\2193"; letter-spacing: -.15em; opacity: .75; }
+.rd-csv th[aria-sort] .rd-by { color: var(--rd-link); font-size: 15px; } .rd-csv th[aria-sort] .rd-by::before { opacity: 1; }
+.rd-csv th[aria-sort=ascending] .rd-by::before { content: "\\2191"; } .rd-csv th[aria-sort=descending] .rd-by::before { content: "\\2193"; }
+.rd-csv td button { position: absolute; inset: 0; width: 100%; padding: inherit; text-align: right; font-variant-numeric: inherit; }
+.rd-csv :not(.rd-on) > button:hover { background: var(--rd-hover); color: var(--rd-fg); } .rd-csv button:focus-visible { outline-offset: -2px; }
 /* a Parquet file's: a column's type under its name, and a value that is not there */
 .rd-csv th:has(small) { padding-top: .25rem; padding-bottom: .3rem; }
 .rd-csv th small { display: block; margin-top: -.2rem; overflow: hidden; text-overflow: ellipsis; color: var(--rd-muted); font-weight: 400; font-size: 11.5px; }
@@ -693,6 +711,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-csv th.rd-rn { background: var(--rd-soft); z-index: 2; }
 /* a value that is on its way, and one with more to it than the cell shows, which a click opens */
 .rd-csv .rd-wait::before { content: ""; display: inline-block; width: min(4rem, 70%); height: .5em; border-radius: 3px; background: var(--rd-rule); }
+.rd-csv .rd-on { background: var(--rd-sel); color: var(--rd-sel-fg); } .rd-csv .rd-on :is(button, small, i) { color: inherit; }
 .rd-csv .rd-cut { cursor: pointer; } .rd-csv .rd-cut:hover { background: var(--rd-hover); } .rd-csv td:focus-visible { outline-offset: -2px; }
 .rd-val p { max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* the list of columns; its rows are drawn as the table's are */
@@ -881,7 +900,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-rf > .rd-rh { padding: .65rem .7rem; } .rd-rl { padding: .55rem .7rem; } .rd-rl b { min-width: 2.4rem; }
   .rd-rl span { white-space: pre-wrap; overflow-wrap: anywhere; } .rd-rest { padding-left: 4rem; }
   .rd-lines > div { padding-right: .7rem; } .rd-lines > div::before { padding-right: .6rem; }
-  .rd-tv { --rd-rh: 34px; } .rd-csv { font-size: 13px; } .rd-csv th, .rd-csv td { padding: 0 .7rem; }
+  .rd-tv { --rd-rh: 34px; --rd-aw: 49px; } .rd-csv th { height: 44px; } .rd-csv th .rd-cn { padding-left: .7rem; } .rd-by { font-size: 14px; border-left: 1px solid var(--rd-line); }
+  .rd-tn:has(.rd-ts:not(:empty)) > :first-child { display: none; } .rd-ts { flex: 1 1 0; line-height: 1.25; } .rd-csv { font-size: 13px; } .rd-csv th, .rd-csv td { padding: 0 .7rem; }
   .rd-tn > :first-child { flex: 1 1 0; } .rd-tn [role=alert] { order: 1; flex-basis: 100%; } .rd-tn [role=alert]:empty { display: none; }
   .rd-tn .rd-btn, .rd-pick .rd-btn { height: 36px; padding: 0 .8rem; } .rd-pick input { height: 42px; font-size: 16px; } .rd-pl { --rd-rh: 42px; }
   .rd-nb .input_prompt { margin: 0 0 .2rem; } .rd-nb .input_area pre { font-size: 12.5px; }
@@ -894,7 +914,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-top, .rd-tree, .rd-split, .rd-shade, .rd-acts, .rd-note:has(+ .rd-panev), .rd-toast, .rd-tn button, .rd-pick, button.rd-rest, .rd-empty .rd-btn { display: none !important; }
   .rd-fh { position: static; } .rd-fh h1 { display: flex; }
   .rd-code, .rd-csvw, .rd-nb .output_subarea { overflow: visible; }
-  .rd-tv, .rd-csvw { height: auto !important; } .rd-tb, .rd-csvc, .rd-csv, .rd-csv :is(th, .rd-rn) { position: static; max-height: none; }
+  .rd-tv, .rd-csvw { height: auto !important; } .rd-tb, .rd-csvc, .rd-csv, .rd-csv :is(th, .rd-rn, button) { position: static; max-height: none; } .rd-csv :is(td, th, .rd-rn) > button { width: auto; padding: 0; } .rd-csv .rd-by { display: none; }
   .rd-csvc, .rd-csv { width: auto !important; margin: 0 !important; overflow: visible; } .rd-csv td { white-space: pre-wrap; overflow-wrap: anywhere; }
   .rd-lines { width: auto; } .rd-lines > div, .rd-rl span, .rd-nb pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .rd-nb { contain: none; }
@@ -1187,8 +1207,9 @@ _HEAD_JS = """
     keep();
   };
   /* ---- a table. The page is as high as its rows, and on screen stand only the cells near the
-     place it is scrolled to. A row and a column are counted from 0, as in the file: a cell's
-     column is its data-c, its row the data-r of its line, and at(row, column) its value. ---- */
+     place it is scrolled to. A row and a column are counted from 0: a cell's column is its
+     data-c, its row's place in the table the data-r of its line, and at(place, column) its
+     value. In a sorted table a row's place is not its number in the file, which is number(place). ---- */
   window.rdTable = function () {
     var view = one('.rd-tv'), pane = one('.rd-tb', view), note = one('.rd-tn', view), box = one('.rd-csvw', view), area = one('.rd-csvc', view);
     var table = one('table', view), head = table.tHead.rows[0], body = table.tBodies[0];
@@ -1207,13 +1228,32 @@ _HEAD_JS = """
        it could not be loaded. Nothing loaded is dropped. ---- */
     var data = cols.map(function () { return []; }), pieces = new Set(), loaded = 0, cut = false;
     function at(r, c) { var piece = data[c][Math.floor(r / @ROWS@)]; return piece && piece[r % @ROWS@]; }
+    /* The table is sorted by the column sorted.by, or by none (null). Of a sorted one numbers[n]
+       holds the rows' numbers of the n-th piece: they came with the first of its values, and
+       its other columns are asked for by them (load). */
+    var sorted = { by: null, down: false }, numbers = [];
+    function numbered(n) {
+      return sorted.by !== null ? numbers[n] : Array.from({ length: Math.min(@ROWS@, rows - n * @ROWS@) }, function (x, i) { return n * @ROWS@ + i; });
+    }
+    function number(r) {
+      var piece = numbers[Math.floor(r / @ROWS@)];
+      return sorted.by === null ? r : piece && piece[r % @ROWS@];
+    }
+    function many(n, word) { return num(n) + ' ' + word + (n === 1 ? '' : 's'); }
+    function name(c) { return line(cols[c][0]) || '(no name)'; }
+    function put(e, text) { if (e.textContent !== text) e.textContent = text; }     /* one that stays is not read out again */
     function say() {
-      note.firstChild.textContent = (loaded < rows ? num(loaded) + ' of ' : '') + num(rows) + (rows === 1 ? ' row' : ' rows') + ' loaded.'
-        + (cut ? ' Of a longer value, the first @VALUE@ characters are shown.' : '');
+      put(note.firstChild, (loaded < rows ? num(loaded) + ' of ' : '') + many(rows, 'row') + ' loaded.'
+        + (cut ? ' Of a longer value, the first @VALUE@ characters are shown.' : ''));
+      var where = sel && (sel.column < 0 ? 'row ' + (number(sel.row) + 1) : 'column ' + name(sel.column));
+      var chosen = !sel ? '' : sel.whole ? many(sel.size, 'value') + ' selected in ' + where : 'Loading ' + many(sel.size, 'value') + ' of ' + where + '\\u2026';
+      put(one('.rd-ts', note), late ? 'Sorting by ' + (want.by === null ? 'the file\\u2019s order' : name(want.by)) + '\\u2026' : chosen);
+      one('#rd-copy', note).hidden = !sel;
+      one('#rd-copy', note).disabled = !sel || !sel.whole;
     }
 
     /* ---- widths. A column gets its own from the first of its values to arrive and keeps it;
-       it has room for its name and never less than @COLUMN@. left[i] is where the i-th shown column starts,
+       it has room for its name and its arrow and never less than @COLUMN@. left[i] is where the i-th shown column starts,
        after the one of the row numbers. ---- */
     var pen = document.createElement('canvas').getContext('2d'), look = getComputedStyle(table), size = parseFloat(look.fontSize);
     function width(text, font) {
@@ -1221,8 +1261,8 @@ _HEAD_JS = """
       return pen.measureText(line(text).replace(/[0-9]/g, '0')).width;    /* its digits are drawn all as wide as a 0 */
     }
     var plain = size + 'px ' + look.fontFamily, sized = cols.map(function () { return false; });
-    var titles = cols.map(function (c) { return Math.max(width(c[0], '600 ' + plain), width(c[1], plain), @COLUMN@); });
-    var widths = titles.slice();
+    var titles = cols.map(function (c) { return Math.max(width(c[0], '600 ' + plain), width(c[1], plain)) + 1; });
+    var widths = cols.map(function () { return @COLUMN@; });
     var on = cols.map(function () { return true; }), shown = cols.map(function (c, i) { return i; }), left = [0], first = 0;
     function columnAt(x) {                   /* the shown column at this place, or the nearest */
       var a = 0, b = shown.length - 1;
@@ -1261,11 +1301,14 @@ _HEAD_JS = """
     function fit() {
       var tall = parseFloat(getComputedStyle(view).getPropertyValue('--rd-rh')), style = getComputedStyle(head.cells[0]);
       var now = parseFloat(getComputedStyle(table).fontSize), pad = 2 * parseFloat(style.paddingLeft) + 1, top;
-      widths = widths.map(function (w) { return w * now / size; });         /* a phone turned to a wide page */
+      var arrow = parseFloat(getComputedStyle(view).getPropertyValue('--rd-aw')), side = arrow - parseFloat(style.paddingLeft);
+      function grown(w) { return w * now / size; }                          /* a phone turned to a wide page */
+      widths = widths.map(grown);
+      titles = titles.map(grown);
       size = now;
-      first = Math.ceil(width(String(rows), plain)) + pad;
+      first = Math.max(Math.ceil(width(String(rows), plain)) + pad, arrow);
       left = [0];
-      shown.forEach(function (c, i) { left.push(left[i] + Math.ceil(Math.min(widths[c], @COLUMN_MAX@)) + pad); });
+      shown.forEach(function (c, i) { left.push(left[i] + Math.ceil(Math.min(Math.max(widths[c], titles[c] + side), @COLUMN_MAX@)) + pad); });
       area.style.width = first + left[shown.length] + 'px';
       top = table.tHead.getBoundingClientRect().height;
       box.style.height = Math.min(top + rows * tall, @PAGE@) + box.offsetHeight - box.clientHeight + 'px';
@@ -1293,14 +1336,34 @@ _HEAD_JS = """
       if (cols[c][2]) e.className = 'rd-num';
       return e;
     }
+    function push(cell, kind, label) {
+      var button = cell.appendChild(document.createElement('button'));
+      button.type = 'button';
+      button.className = kind;
+      button.setAttribute('aria-label', label);
+      return button;
+    }
     function heading(c) {
       var th = cell('th', c);
-      th.textContent = c === undefined ? '\\u00a0' : line(cols[c][0]) || '\\u00a0';
-      if (typed) th.appendChild(document.createElement('small')).textContent = c === undefined ? '\\u00a0' : cols[c][1];
-      if (c !== undefined) { th.scope = 'col'; th.title = cols[c][0] + (typed ? '\\n' + cols[c][1] : ''); }
+      var title = c === undefined ? th : push(th, 'rd-cn', 'Select the values of column ' + name(c));
+      title.appendChild(document.createElement('span')).textContent = c === undefined ? '\\u00a0' : line(cols[c][0]) || '\\u00a0';
+      if (typed) title.appendChild(document.createElement('small')).textContent = c === undefined ? '\\u00a0' : cols[c][1];
+      if (c === undefined) return th;
+      th.scope = 'col';
+      th.setAttribute('aria-label', name(c));
+      title.title = cols[c][0] + (typed ? '\\n' + cols[c][1] : '');
+      push(th, 'rd-by', 'Sort by ' + name(c)).title = c !== sorted.by ? 'Sort, smallest first' : sorted.down ? 'Back to the file\\u2019s order' : 'Sort, largest first';
+      if (c === sorted.by) th.setAttribute('aria-sort', sorted.down ? 'descending' : 'ascending');
       return th;
     }
     function fill(td, r) {
+      if (td.cellIndex === 0) {              /* the row's number, which selects the row */
+        var n = number(r);
+        td.classList.toggle('rd-wait', n === undefined);
+        td.firstChild.textContent = n === undefined ? '' : n === null ? '\\u2013' : n + 1;
+        td.firstChild.setAttribute('aria-label', 'Select row ' + td.firstChild.textContent);
+        return;
+      }
       var c = +td.dataset.c, value = at(r, c), piece = data[c][Math.floor(r / @ROWS@)];
       td.classList.toggle('rd-wait', piece === undefined);
       if (piece === undefined) return;
@@ -1311,14 +1374,15 @@ _HEAD_JS = """
       var tr = document.createElement('tr');
       tr.dataset.r = r;
       tr.setAttribute('aria-rowindex', r + 2);
-      tr.appendChild(cell('td')).textContent = r + 1;
+      push(tr.appendChild(cell('td')), '', '');
+      fill(tr.firstChild, r);
       for (var i = start; i < end; i++) fill(tr.appendChild(cell('td', shown[i])), r);
       return tr;
     }
     /* Marks the cells that show less than their value: a click or Enter opens it. */
     function markCut(tds) {
       tds.filter(function (td) {
-        var value = at(td.parentNode.dataset.r, td.dataset.c);
+        var value = td.dataset.c && at(td.parentNode.dataset.r, td.dataset.c);
         return value && (td.scrollWidth > td.clientWidth || line(value) !== value);
       }).forEach(function (td) { td.classList.add('rd-cut'); td.tabIndex = 0; td.title = 'Show the whole value'; });
     }
@@ -1329,9 +1393,10 @@ _HEAD_JS = """
       var x = box.scrollLeft, wide = box.clientWidth - first, last = { a: a, b: b, top: top, bottom: bottom }, r;
       a = columnAt(x);
       b = shown.length && columnAt(x + wide - 1) + 1;
-      if (stale || a < start || b > end) {
-        start = columnAt(x - wide / 2);
-        end = shown.length && columnAt(x + 1.5 * wide) + 1;
+      var held = document.activeElement, cellHeld = table.contains(held) && held.closest('th, td');
+      if (stale || (start && a <= start) || (end < shown.length && b >= end)) {       /* one more on each side, for Tab */
+        start = Math.max(Math.min(columnAt(x - wide / 2), a - 1), 0);
+        end = Math.min(Math.max(columnAt(x + 1.5 * wide), b) + 1, shown.length);
         head.replaceChildren(heading());
         head.cells[0].style.width = first + 'px';
         for (var i = start; i < end; i++) head.appendChild(heading(shown[i])).style.width = left[i + 1] - left[i] + 'px';
@@ -1352,6 +1417,13 @@ _HEAD_JS = """
         else { tr = row(r); lines.set(r, tr); fresh.push(tr); body.insertBefore(tr, next); }
       }
       markCut(cells(fresh));
+      mark();
+      /* A heading or a cell that was drawn anew keeps the keyboard. */
+      if (cellHeld && !table.contains(held)) {
+        var home = cellHeld.tagName === 'TH' ? head : lines.get(+cellHeld.parentNode.dataset.r);
+        var again = home && Array.from(home.cells).find(function (e) { return e.dataset.c === cellHeld.dataset.c; });
+        if (again) (held === cellHeld ? again : again.children[Array.from(cellHeld.children).indexOf(held)]).focus({ preventScroll: true });
+      }
       /* After a jump the page has to rest before it asks, so that a dragged scrollbar does
          not load the places it passes. */
       if (last.bottom && !(top < last.bottom && bottom > last.top && a < last.b && b > last.a)) {
@@ -1362,32 +1434,67 @@ _HEAD_JS = """
 
     /* ---- loading, one request at a time: first what is on screen now, then the drawn columns
        of the next rows down and up. ---- */
-    var busy = false, rest = 0, stopped = false, failed = [];
+    var busy = false, rest = 0, stopped = false, failed = [];     /* sorting and selecting go through it too */
     function missing(r, until, some) {
       for (var n = Math.floor(Math.max(r, 0) / @ROWS@); n * @ROWS@ < Math.min(until, rows); n++) {
         var need = some.filter(function (c) { return data[c][n] === undefined; }).slice(0, @CELLS@ / @ROWS@);
+        if (!need.length && sorted.by !== null && numbers[n] === undefined) need = [sorted.by];     /* no column is shown */
         if (need.length) return { n: n, columns: need };
       }
       return null;
     }
-    function load() {
-      if (busy || rest || stopped) return;
+    /* The next request: `n` is the piece it is for, `numbers` the rows it names where it does. */
+    function next() {
       var near = shown.slice(start, end);
-      var ask = missing(top, bottom, shown.slice(a, b)) || missing(top, bottom + @ROWS@, near) || missing(top - @ROWS@, top, near);
+      if (want) return { sort: want, n: 0, columns: near.length ? near.slice(0, @CELLS@ / @ROWS@) : [want.by || 0] };
+      if (rest) return null;
+      var ask = missing(top, bottom, shown.slice(a, b)) || lacking() || missing(top, bottom + @ROWS@, near) || missing(top - @ROWS@, top, near);
+      if (ask && !ask.numbers && sorted.by !== null) ask.numbers = numbers[ask.n];
+      return ask;
+    }
+    function load() {
+      var ask = !busy && !stopped && next();
+      say();
       if (!ask) return;
+      var to = ask.sort || sorted, about = { version: file.version, columns: ask.columns.join() };
+      if (ask.numbers) about.rows = ask.numbers.join();
+      else {
+        about.first = ask.n * @ROWS@;
+        about.count = @ROWS@;
+        if (to.by !== null) { about.by = to.by; about.order = to.down ? 'desc' : 'asc'; }
+      }
       busy = true;
-      fetch(from + '?' + new URLSearchParams({ version: file.version, first: ask.n * @ROWS@, count: @ROWS@, columns: ask.columns.join() }))
+      fetch(from + '?' + String(new URLSearchParams(about)).replace(/%2C/g, ','))
         .then(function (r) { return r.json().then(function (said) { return { code: r.status, said: said }; }); })
         .catch(function () { return { said: { why: 'The connection to the project broke off.' } }; })
         .then(function (r) {
           busy = false;
-          if (r.code === 200) { arrived(ask, r.said); load(); }
-          else if (r.code === 409) { stopped = true; tell(r.said.why, 'Reload', function () { window.location.reload(); }); }
-          else {
+          if (r.code === 409) {
+            stopped = true;
+            sortTo(null);
+            if (sel && !sel.whole) choose(null);
+            tell(r.said.why, 'Reload', function () { window.location.reload(); });
+          } else if (ask.sort) {
+            if (ask.sort !== want) return load();              /* the arrow was pressed again meanwhile */
+            sortTo(null);
+            if (r.code === 200) turn(ask, r.said);
+            else tell('The table could not be sorted. ' + r.said.why, !r.code && 'Try again', function () { tell(''); sortTo(ask.sort); });
+            load();
+          } else if (r.code === 200) {
+            if (ask.sel) picked(ask, r.said); else arrived(ask, r.said);
+            load();
+          } else if (ask.sel) {
+            if (ask.sel === sel) choose(null);
+            tell('The selected values could not be loaded. ' + r.said.why);
+          } else {
             ask.columns.forEach(function (c) { data[c][ask.n] = null; failed.push([c, ask.n]); });
+            numbers[ask.n] = numbers[ask.n] || null;
             refill();
             tell('Some rows could not be loaded. ' + r.said.why, 'Try again', function () {
-              failed.forEach(function (f) { delete data[f[0]][f[1]]; });
+              failed.forEach(function (f) {
+                delete data[f[0]][f[1]];
+                if (!numbers[f[1]]) delete numbers[f[1]];
+              });
               failed = [];
               tell('');
               stale = true;
@@ -1396,15 +1503,48 @@ _HEAD_JS = """
           }
         });
     }
+
+    /* ---- sorting. The table on screen stays until the first rows of the sorted one are there,
+       so a sort that fails changes nothing. ---- */
+    var want = null, late = false, slow = 0;
+    function sortTo(to) {
+      clearTimeout(slow);
+      want = to;
+      late = false;
+      if (to) slow = setTimeout(function () { late = true; say(); }, @BUSY@);
+      if (to) load(); else say();
+    }
+    /* A press of a column's arrow: smallest first, largest first, the file's order. */
+    function press(c) {
+      var is = want || sorted;
+      sel = null;
+      mark();
+      if (stopped) say();
+      else sortTo(is.by !== c ? { by: c, down: false } : is.down ? { by: null, down: false } : { by: c, down: true });
+    }
+    function turn(ask, said) {
+      sorted = ask.sort;
+      numbers = [];
+      data = cols.map(function () { return []; });
+      sized = cols.map(function () { return false; });
+      pieces = new Set();
+      failed = [];
+      loaded = v = 0;
+      cut = false;
+      tell('');
+      goTo(0);
+      arrived(ask, said);
+    }
+
     function arrived(ask, said) {
       var fresh = ask.columns.filter(function (c) { return !sized[c]; }), x = box.scrollLeft, by = x - left[a], held = a;
+      if (said.rows) numbers[ask.n] = said.rows;
       ask.columns.forEach(function (c) { data[c][ask.n] = said.values[c]; });
       if (!pieces.has(ask.n)) { pieces.add(ask.n); loaded += Math.min(@ROWS@, rows - ask.n * @ROWS@); }
       cut = cut || said.cut;
-      say();
       fresh.forEach(function (c) {
         sized[c] = true;
-        widths[c] = said.values[c].reduce(function (w, value) { return Math.max(w, width(value === null ? 'null' : value, plain)); }, titles[c]) + 1;
+        widths[c] = said.values[c].reduce(function (w, value) { return Math.max(w, width(value === null ? 'null' : value, plain) + 1); }, widths[c]);
       });
       if (!fresh.length) return refill();
       fit();                                 /* the first column on screen stays where it is */
@@ -1425,16 +1565,114 @@ _HEAD_JS = """
       button.addEventListener('click', act);
     }
 
+    /* ---- the selection: a row, at the place sel.row, or the values of the column sel.column in
+       the pieces of the table that were loaded when it was chosen. What of it is not loaded is
+       fetched (lacking); a row's values are kept in sel.values, a column's with all others.
+       Both ask for rows by their numbers, so an address names as many as it has room for. ---- */
+    var sel = null;
+    function choose(to) {
+      sel = to;
+      if (sel && lacking() && stopped) sel = null;
+      if (sel) window.getSelection().removeAllRanges();        /* a text marked by hand would be copied before it */
+      mark();
+      load();
+    }
+    function chooseRow(r) {
+      if (sel && sel.row === r) choose(null);
+      else if (typeof number(r) === 'number' && shown.length) choose({ row: r, column: -1, values: {}, size: shown.length });
+    }
+    function chooseColumn(c) {
+      var some = Array.from(pieces).sort(function (a, b) { return a - b; });
+      if (sel && sel.column === c) choose(null);
+      else if (some.length && rows) {
+        choose({ row: -1, column: c, pieces: new Set(some), size: some.reduce(function (sum, n) { return sum + numbered(n).length; }, 0) });
+      }
+    }
+    function lacking() {
+      if (!sel || sel.whole) return null;
+      var room = @NAMES@, ask;
+      function fits(names) { room -= String(names).length + 1; return room >= 0; }
+      if (sel.column < 0) {
+        var piece = Math.floor(sel.row / @ROWS@);
+        ask = { numbers: [number(sel.row)], columns: shown.filter(function (c) { return !data[c][piece] && !(c in sel.values); }).filter(fits) };
+      } else {
+        ask = { pieces: Array.from(sel.pieces).filter(function (n) { return !data[sel.column][n]; }).filter(function (n) { return fits(numbered(n)); }) };
+        ask.columns = ask.pieces.length ? [sel.column] : [];
+        ask.numbers = [].concat.apply([], ask.pieces.map(numbered));
+      }
+      ask.sel = sel;
+      sel.whole = !ask.columns.length;
+      return sel.whole ? null : ask;
+    }
+    function picked(ask, said) {
+      cut = cut || said.cut;
+      if (ask.pieces) {
+        var values = said.values[ask.columns[0]];
+        ask.pieces.forEach(function (n) { data[ask.columns[0]][n] = values.splice(0, @ROWS@); });
+        refill();
+      } else ask.columns.forEach(function (c) { ask.sel.values[c] = said.values[c][0]; });
+    }
+    function mark() {
+      var r = sel ? sel.row : -1, c = sel ? sel.column : -1;
+      function set(e, to) {
+        e.classList.toggle('rd-on', to);
+        if (e.firstChild && e.firstChild.type === 'button') e.firstChild.setAttribute('aria-pressed', to);
+      }
+      Array.from(head.cells).forEach(function (th) { set(th, +th.dataset.c === c); });
+      lines.forEach(function (tr, place) {
+        var here = c >= 0 && sel.pieces.has(Math.floor(place / @ROWS@));
+        Array.from(tr.cells).forEach(function (td) { set(td, place === r || (here && +td.dataset.c === c)); });
+      });
+    }
+    /* As a spreadsheet takes it: tabs between a row's values, a line for each of a column's. */
+    function sheet() {
+      function plain(value) {
+        return value === null ? '' : /[\\t\\n\\r"]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+      }
+      if (sel.column < 0) return shown.map(function (c) { return plain(c in sel.values ? sel.values[c] : at(sel.row, c)); }).join('\\t');
+      return Array.from(sel.pieces, function (n) { return data[sel.column][n].map(plain).join('\\n'); }).join('\\n');
+    }
+    /* The browser leaves a heading reached with Tab half below the row numbers. */
+    head.addEventListener('focusin', function (e) {
+      var i = shown.indexOf(+e.target.parentNode.dataset.c);
+      if (e.target.matches(':focus-visible')) box.scrollLeft = Math.min(Math.max(box.scrollLeft, left[i + 1] - box.clientWidth + first), left[i]);
+    });
+    head.addEventListener('click', function (e) {
+      var button = e.target.closest('button'), c = button && +button.parentNode.dataset.c;
+      if (button) (button.className === 'rd-by' ? press : chooseColumn)(c);
+    });
+    document.addEventListener('click', function (e) {         /* after the page's own, which takes the last toast away */
+      if (e.target.id === 'rd-copy') copy(sheet(), 'Copied ' + many(sel.size, 'value') + '.', phone.matches ? '' : 'Press Ctrl+C or Cmd+C instead.');
+    });
+    /* The keys, and Copy in the browser's menu, which Safari offers only where beforecopy is
+       taken. A text marked by hand, in the page or in a box to type in, is copied as always. */
+    ['beforecopy', 'copy'].forEach(function (type) {
+      document.addEventListener(type, function (e) {
+        var typing = document.activeElement;
+        if (!sel || !window.getSelection().isCollapsed || (typing && typing.selectionStart !== typing.selectionEnd)) return;
+        e.preventDefault();
+        if (type === 'beforecopy') return;
+        if (!sel.whole) return toast('These values are still loading.');
+        e.clipboardData.setData('text/plain', sheet());
+        toast('Copied ' + many(sel.size, 'value') + '.');
+      });
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && sel && !e.defaultPrevented && !one('dialog[open]')) choose(null);
+    });
+
     /* ---- a value in full ---- */
     function whole(td) {
       var box = one('.rd-val', view), c = +td.dataset.c, r = +td.parentNode.dataset.r;
-      one('h2', box).textContent = line(cols[c][0]) + ' \\u00b7 row ' + num(r + 1);
+      one('h2', box).textContent = line(cols[c][0]) + ' \\u00b7 row ' + num(number(r) + 1);
       one('p', box).textContent = at(r, c);
       box.showModal();
       one('p', box).scrollTop = 0;
     }
     body.addEventListener('click', function (e) {
-      var td = e.target.closest('.rd-cut');
+      var td = e.target.closest('.rd-cut'), own = e.target.closest('.rd-rn');
+      if (own) return chooseRow(+own.parentNode.dataset.r);
+      if (sel) choose(null);
       if (td && window.getSelection().isCollapsed) whole(td);      /* not at the end of marking a text */
     });
     body.addEventListener('keydown', function (e) {
@@ -1469,6 +1707,7 @@ _HEAD_JS = """
     }
     function tick(some, to) {
       var held = shown[a];
+      choose(null);
       some.forEach(function (c) { on[c] = to; });
       shown = cols.map(function (c, i) { return i; }).filter(function (c) { return on[c]; });
       button.textContent = shown.length < cols.length ? 'Columns: ' + num(shown.length) : 'Columns';
@@ -1490,7 +1729,7 @@ _HEAD_JS = """
     button.addEventListener('click', function () { openList(pick.hidden); });
     document.addEventListener('pointerdown', function (e) { if (!e.target.closest('#rd-pick, #rd-cols')) openList(false); });
     pane.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && !pick.hidden) { openList(false); button.focus({ preventScroll: true }); }
+      if (e.key === 'Escape' && !pick.hidden) { e.preventDefault(); openList(false); button.focus({ preventScroll: true }); }
     });
     pick.addEventListener('focusout', function (e) {
       if (e.relatedTarget && !pick.contains(e.relatedTarget) && e.relatedTarget !== button) openList(false);
@@ -1525,7 +1764,6 @@ _HEAD_JS = """
     head.replaceChildren(heading());         /* its height is measured before the first row is drawn */
     table.setAttribute('aria-rowcount', rows + 1);
     table.setAttribute('aria-colcount', cols.length);
-    say();
     fit();
     var watch = new ResizeObserver(fit);
     [pane, note].forEach(function (e) { watch.observe(e); });
@@ -1538,10 +1776,10 @@ _HEAD_JS = """
     clearTimeout(timer);
     if (!stay) timer = setTimeout(function () { t.hidden = true; }, @TOAST@);
   }
-  function copy(path) {
-    (navigator.clipboard ? navigator.clipboard.writeText(path) : Promise.reject()).then(
-      function () { toast('Path copied: ' + path); },
-      function () { toast('This browser did not allow the copy. The path is ' + path, true); });
+  function copy(text, done, instead) {
+    (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(
+      function () { toast(done); },
+      function () { toast('This browser did not allow the copy. ' + instead, true); });
   }
 
   /* ---- upload: files and folders dropped on the page, or chosen with the Upload button.
@@ -1802,7 +2040,7 @@ _HEAD_JS = """
       window.rdWrap();
       if (line) window.scrollBy(0, line.getBoundingClientRect().top - top);
     } else if ((b = by('[data-copy]'))) {
-      copy(b.dataset.copy);
+      copy(b.dataset.copy, 'Path copied: ' + b.dataset.copy, 'The path is ' + b.dataset.copy);
     } else if ((b = by('.rd-ft tbody tr')) && !by('a')) {
       one('a', b).click();
     }
@@ -1850,7 +2088,7 @@ for _token, _value in (("@PHONE@", _PHONE_MAX_PX), ("@THEME@", _THEME_KEY),
                        ("@TREE_STEP@", _TREE_STEP_PX), ("@TOAST@", _TOAST_MS),
                        ("@TYPE@", _TYPE_MS), ("@BUSY@", _BUSY_MS),
                        ("@ROWS@", _TABLE_ROWS), ("@CELLS@", READER_ROWS_MAX_CELLS), ("@VALUE@", f"{READER_PARQUET_VALUE_CHARS:,}"), ("@COLUMN_MAX@", _TABLE_COLUMN_MAX_PX),
-                       ("@COLUMN@", _TABLE_COLUMN_PX), ("@REST@", _TABLE_REST_MS), ("@PAGE@", _PAGE_MAX_PX),
+                       ("@COLUMN@", _TABLE_COLUMN_PX), ("@REST@", _TABLE_REST_MS), ("@NAMES@", _TABLE_NAMES_CHARS), ("@PAGE@", _PAGE_MAX_PX),
                        ("@NEVER@", json.dumps(sorted(_DENY_DIRS))), ("@ROOT@", _NAME_ROOT)):
     _HEAD_JS = _HEAD_JS.replace(_token, str(_value))
 
@@ -2426,6 +2664,26 @@ def _is_number(value: str) -> bool:
     return True
 
 
+def _are_numbers(column: Collection[str]) -> bool:
+    return any(column) and all(not v or _is_number(v) for v in column)
+
+
+def _csv_sorted(column: list[str], down: bool) -> list[int]:
+    """The numbers of a CSV file's rows, sorted by the values of one column, as DuckDB sorts a
+    Parquet file's (_parquet_sorted): "nan" after every number, a text by its characters'
+    numbers in Unicode, equal values in the file's order, and an empty value last both ways."""
+    def number(value: str) -> tuple[bool, int | float]:
+        try:
+            n = int(value)                   # exact: a long id is more than a float holds
+        except ValueError:
+            n = float(value)
+        return n != n, n
+
+    key = number if _are_numbers(column) else str
+    return (sorted((n for n, v in enumerate(column) if v), key=lambda n: key(column[n]), reverse=down)
+            + [n for n, v in enumerate(column) if not v])
+
+
 def _table_view(text: str, name: str, version: str) -> _View:
     """A CSV or TSV file as a table with its first row as the head, or, when it does
     not parse as one, as text under a line that says why."""
@@ -2434,7 +2692,7 @@ def _table_view(text: str, name: str, version: str) -> _View:
     except _NotATable as why:
         return _text_view(text, name, f"Shown as text, because it does not read as a table: {why}.")
     # A column of numbers, by all its rows, stands to the right.
-    numbers = [any(col) and all(not v or _is_number(v) for v in col) for col in (zip(*rows) if rows else [()] * len(head))]
+    numbers = [_are_numbers(col) for col in (zip(*rows) if rows else [()] * len(head))]
     return _table([(name, "", number) for name, number in zip(head, numbers)], len(rows), version)
 
 
@@ -2445,7 +2703,8 @@ def _table(columns: list[tuple[str, str, bool]], total: int, version: str) -> _V
     file = json.dumps({"version": version, "rows": total, "columns": columns}).replace("<", "\\u003c")
     return _View((
         '<div class="rd-view rd-tv"><div class="rd-tb"><div class="rd-note rd-tn"><span></span>'
-        '<span role="alert"></span><button type="button" class="rd-btn" id="rd-cols" aria-haspopup="true" aria-expanded="false"'
+        '<span role="alert"></span><span class="rd-ts" role="status"></span><button type="button" class="rd-btn" id="rd-copy" hidden>Copy</button>'
+        '<button type="button" class="rd-btn" id="rd-cols" aria-haspopup="true" aria-expanded="false"'
         ' aria-controls="rd-pick">Columns</button></div>'
         '<div class="rd-pick" id="rd-pick" hidden><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false"'
         ' placeholder="Filter columns" aria-label="Filter columns"><div><button type="button" class="rd-btn" value="1">All</button>'
@@ -2511,21 +2770,68 @@ def _parquet_view(path: Path, version: str) -> _View:
     return _table([(name, str(kind).strip('"'), kind == duckdb.NUMBER) for name, (_, kind, *_) in zip(names, columns)], total, version)
 
 
-def _parquet_rows(f: BinaryIO, columns: list[int], first: int, count: int) -> list[tuple[str | None, ...]]:
-    """`count` rows of a Parquet file from row `first` on, with these of its columns, every
-    value as the text DuckDB writes for it. A column is named to DuckDB by its place in the
-    file (#1 is the first), so no name, the file's or a request's, is ever part of a query."""
+class _Asked(NamedTuple):
+    """The rows of a table a request is for: those of these `numbers`, or `count` of them from
+    place `first` on, in the file's own order or sorted by the column `by`, largest first when
+    `down`. A row's number is its place in the file; both are counted from 0."""
+    numbers: list[int] | None
+    first: int
+    count: int
+    by: int | None
+    down: bool
+
+
+def _parquet_rows(f: BinaryIO, columns: list[int], asked: _Asked) -> tuple[list[int] | None, list[tuple[str | None, ...]]]:
+    """These rows of a Parquet file with these of its columns, every value as the text DuckDB
+    writes for it, and the rows' numbers unless they follow from the place. A column is named to
+    DuckDB by its place in the file (#1 is the first), so no name, the file's or a request's,
+    is ever part of a query."""
+    values = ", ".join(f"left(#{c + 1}::VARCHAR, ?)" for c in columns)
+    most = [READER_PARQUET_VALUE_CHARS + 1] * len(columns)
     with _parquet(f) as (db, this):
         import duckdb
+        if asked.numbers is not None or asked.by is not None:
+            # DuckDB knows a row's number as file_row_number. Asked to add it as a column, it
+            # refuses a file with a column of that name; below, where it is only named, it would take that one.
+            try:
+                db.execute("SELECT #1 FROM read_parquet(?, file_row_number=true) LIMIT 0", [this])
+            except duckdb.BinderException:
+                raise _Refused(422, "A file with a column named file_row_number can be read here, but not sorted or selected from.") from None
         try:
-            return db.execute(f"SELECT {', '.join(f'left(#{c + 1}::VARCHAR, ?)' for c in columns)} FROM read_parquet(?) LIMIT ? OFFSET ?",
-                              [*[READER_PARQUET_VALUE_CHARS + 1] * len(columns), this, count, first]).fetchall()
+            if asked.numbers is None and asked.by is None:
+                return None, db.execute(f"SELECT {values} FROM read_parquet(?) LIMIT ? OFFSET ?", [*most, this, asked.count, asked.first]).fetchall()
+            numbers = asked.numbers if asked.by is None else _parquet_sorted(db, this, asked)
+            rows = {n: row for n, *row in db.execute(
+                f"SELECT f.file_row_number, {values} FROM read_parquet(?) AS f SEMI JOIN (SELECT unnest(?::BIGINT[]) AS n) AS w ON w.n = f.file_row_number",
+                [*most, this, numbers]).fetchall()}
         except duckdb.BinderException:
             raise _Refused(400, _NO_COLUMN) from None
+        if not rows.keys() >= set(numbers):
+            raise _Refused(400, _NO_ROW)
+        return numbers, [rows[n] for n in numbers]
+
+
+def _parquet_sorted(db: "duckdb.DuckDBPyConnection", this: str, asked: _Asked) -> list[int]:
+    """The numbers of the rows at the places asked for in the sorted table. Equal values stand in
+    the file's order, so that every request finds the same row at a place.
+
+    The numbers alone are sorted, and the caller reads their rows after it: with the rows'
+    values in the sort, the first 100 of 40 million rows took 10 s and not 0.8. As UINTEGER
+    they take half the memory: with 8 bytes each, a column of short texts did not fit
+    (READER_PARQUET_MEMORY) past the first rows. It counts to four billion rows."""
+    import duckdb
+    try:
+        return [n for n, in db.execute(
+            f"SELECT n FROM (SELECT file_row_number::UINTEGER AS n, #{asked.by + 1} AS v FROM read_parquet(?)) "
+            f"ORDER BY v {'DESC' if asked.down else 'ASC'} NULLS LAST, n LIMIT ? OFFSET ?", [this, asked.count, asked.first]).fetchall()]
+    except duckdb.OutOfMemoryException:
+        raise _NoPreview(f"Sorting these values takes more than the {READER_PARQUET_MEMORY} of memory the Reader may use.") from None
 
 
 # ---- a range of a table's rows ----
 _NO_COLUMN = "The file has no such column."
+_NO_ROW = "The file has no such row."
+_NOT_UNDERSTOOD = "The Reader does not understand this request."
 _CHANGED = "This file has changed since the page was opened."
 
 
@@ -2554,25 +2860,44 @@ def _unchanged(path: Path, version: str) -> Iterator[BinaryIO]:
 def _whole(text: str) -> int:
     """A number of a request. Eighteen digits stay below 2**63, which DuckDB counts to."""
     if not re.fullmatch("[0-9]{1,18}", text):
-        raise _Refused(400, "The Reader does not understand this request.")
+        raise _Refused(400, _NOT_UNDERSTOOD)
     return int(text)
 
 
+def _asked_rows(query: dict[str, str]) -> _Asked:
+    if "rows" in query:
+        if query.keys() & {"first", "count", "by", "order"}:
+            raise _Refused(400, _NOT_UNDERSTOOD)
+        numbers = [_whole(n) for n in query["rows"].split(",")]
+        return _Asked(numbers, 0, len(numbers), None, False)
+    first, count, by = _whole(query.get("first", "")), _whole(query.get("count", "")), None
+    if query.keys() & {"by", "order"}:
+        by = _whole(query.get("by", ""))
+        if query.get("order") not in ("asc", "desc"):
+            raise _Refused(400, _NOT_UNDERSTOOD)
+    return _Asked(None, first, count, by, query.get("order") == "desc")
+
+
 def _rows(got: tuple[Path, str] | None, query: dict[str, str]) -> dict:
-    """The answer of /rows/<path>?version=<_version>&first=<row>&count=<rows>&columns=<n>,<n>...
-    Rows and columns are counted from 0 in the file's own order. `values` holds one list of
-    `count` values for each column asked for, under its number (shorter where the file ends),
-    null for a value that is not there; `cut` says that one of them is only its beginning."""
+    """The answer of /rows/<path>?version=<_version>&columns=<n>,<n>... and one of
+        &first=<place>&count=<rows>                          rows in the file's own order
+        &first=<place>&count=<rows>&by=<n>&order=asc|desc    rows of the whole table sorted by a column
+        &rows=<number>,<number>...                           rows by their numbers in the file
+    Rows and columns are counted from 0 in the file's own order. `values` holds one list for
+    each column asked for, under its number, with a value for each row (fewer than `count`
+    where the file ends), null for one that is not there; `cut` says that one of them is only
+    its beginning. Of a sorted table `rows` holds the rows' numbers: with them the page asks
+    for further columns of the same rows, which needs no second sort."""
     if got is None or not got[0].is_file() or (suffix := got[0].suffix.lower()) not in (".csv", ".tsv", ".parquet"):
         raise _Refused(404, "There is no table at this address.")
-    path, first, count = got[0], _whole(query.get("first", "")), _whole(query.get("count", ""))
+    path, asked = got[0], _asked_rows(query)
     columns = list(dict.fromkeys(_whole(c) for c in query.get("columns", "").split(",")))
-    if not 0 < count * len(columns) <= READER_ROWS_MAX_CELLS:
+    if not 0 < asked.count * len(columns) <= READER_ROWS_MAX_CELLS:
         raise _Refused(400, f"One request is for 1 to {READER_ROWS_MAX_CELLS:,} cells.")
     most, cut = READER_PARQUET_VALUE_CHARS, False
     with _unchanged(path, query.get("version", "")) as f:
         if suffix == ".parquet":
-            rows = _parquet_rows(f, columns, first, count)
+            numbers, rows = _parquet_rows(f, columns, asked)
             values = [list(column) for column in zip(*rows)] or [[] for _ in columns]
             for column in values:
                 for n, v in enumerate(column):
@@ -2585,10 +2910,14 @@ def _rows(got: tuple[Path, str] | None, query: dict[str, str]) -> dict:
                 head, *rows = _table_rows(f.read().decode("utf-8", errors="replace"), path.name)
             except _NotATable as why:
                 raise _Refused(422, f"This file does not read as a table: {why}.") from None
-            if max(columns) >= len(head):
+            if max(*columns, asked.by or 0) >= len(head):
                 raise _Refused(400, _NO_COLUMN)
-            values = [[row[c] for row in rows[first:first + count]] for c in columns]
-    return {"values": dict(zip(columns, values)), "cut": cut}
+            if asked.numbers and max(asked.numbers) >= len(rows):
+                raise _Refused(400, _NO_ROW)
+            numbers = asked.numbers or (range(len(rows)) if asked.by is None else _csv_sorted([row[asked.by] for row in rows], asked.down)
+                                        )[asked.first:asked.first + asked.count]
+            values = [[rows[n][c] for n in numbers] for c in columns]
+    return {"values": dict(zip(columns, values)), "cut": cut} | ({} if asked.by is None else {"rows": numbers})
 
 
 # ---- notebooks ----
