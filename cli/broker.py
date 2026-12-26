@@ -132,8 +132,8 @@ MAX_REQUEST_BYTES = 64 * 1024
 #     The child writes it with its own pid once it holds the queue flock and
 #     clears it (only if it still names its op) before releasing the flock.
 #     An agent update (rscore, which cannot import broker) reads it to refuse
-#     while an agent download is being built — a build that is only waiting never
-#     appears in it.
+#     while an agent download is being built, Rebuild all included (it renews the
+#     stale downloads) — a build that is only waiting never appears in it.
 #   * paths.build_locks_dir — one {pid, verb, target, agent?} file per op, written
 #     by the PARENT after a successful spawn and unlinked by the child's finally.
 #     It is what makes a build "in flight" (waiting or running) for the

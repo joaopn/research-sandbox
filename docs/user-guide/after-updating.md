@@ -13,12 +13,13 @@ An update to RS's own code (a `git pull`) reaches the running system in parts. E
 | The broker | `python research.py broker stop`, then `python research.py broker start`; it loads the code once, when it starts |
 | The browser UI | `python research.py webui start --rebuild`; its pages are built into its image |
 | What a project gets from RS: its instructions, the working-mode and test-policy files, the box tool | **Update** the project (⚙ → Project), running or stopped |
-| Container images | `python research.py start --rebuild` (or **Rebuild all** in the browser, Host → Software), then **Update** each project |
+| Container images, and the downloads RS copies into projects: Claude Code, pi (with RS's rules extension for it), the editor, the Reader, Node and OpenKnowledge | `python research.py start --rebuild` (or **Rebuild all** in the browser, Host → Software), then **Update** each project. The rebuild builds the images, then pulls again each download that reads "stale — re-pull" |
 | The runner, which searches and security reviews run on | **Restart** under Services → Runner, or `python research.py start`; Rebuild all does not build its images. Projects stay connected |
-| The download of the app a project type copies in (OpenKnowledge) | **Pull** or **Refresh** on its row under Host → Software; then **Update** each project that uses it |
-| The agents' downloads: Claude Code, pi, and RS's rules extension for pi | **Pull** on the agent's row under Host → Software (a row that needs it reads "stale — re-pull"), or `python research.py agent pull --agent pi`; then **Update** each project, or Update in its ⚙ → Agents, which deploys them without a new container |
+| One download alone, without a rebuild | **Pull** on its row under Host → Software, or a command such as `python research.py agent pull --agent pi`; then **Update** each project that uses it. For an agent, Update in the project's ⚙ → Agents is enough, which deploys it without a new container |
 
 When it is unclear which parts an update touched, do all of them. The cost is the rebuild time and one Update per project, which interrupts the work running in it.
+
+A download is stale when a version in it is not the one RS is set to, or when RS's own files inside it (the agents, the editor and the Reader carry some) have changed. Its row under Host → Software names what differs. A download you never pulled stays absent. If one cannot be renewed, for example without a network, its old copy stays, the rest goes on, and the rebuild ends with an error that names it. A rebuild and a Pull use the versions RS is set to; only **Refresh** looks for newer releases.
 
 A stop and start brings none of this: Start runs the project's own container again, as it was left. A project that was not updated keeps working as before. An action that needs the new version there is refused with a message.
 

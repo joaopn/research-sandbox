@@ -65,6 +65,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 # Explicit: `urllib.request` happens to bind `urllib.parse` today (its own module
 # body does `from urllib.parse import ...`), so this resolves either way — but
@@ -7725,6 +7726,9 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
         progress.step("rebuild", "rebuilding images")
         print("rebuilding images...")
         _build_images(force=True)
+        # One that could not be renewed: the Update goes on with the old copy.
+        _report_warnings(renew_stale_downloads(progress), progress)
+        app_pins = read_app_pins()          # an app download may just have moved
 
     hook = None
     if not req.rebuild:
@@ -11677,13 +11681,15 @@ STAGE_MARKER = ".rs-stage-complete"
 # The box MCP render (one source: baked into the box image for the boot, and
 # streamed into a running box when an agent change gives it pi).
 BOX_RENDER_SCRIPT = Path(__file__).resolve().parent.parent / "agent" / "box-render-mcp.py"
-# An agent update refuses while an AGENT build holds the build lane's lock
-# (paths.build_lock): the update reads the cached downloads that build is swapping.
-_AGENT_BUILD_VERBS = frozenset({"agent_pull", "agent_refresh"})
+# An agent update refuses while a build that can swap an AGENT download holds the
+# build lane's lock (paths.build_lock): the update reads the cached downloads.
+# Rebuild all pulls the stale ones itself, after the images.
+_AGENT_BUILD_VERBS = frozenset({"agent_pull", "agent_refresh", "rebuild"})
 # The build lane child's argv marker (broker `__run-build`): a live pid must
 # also carry it, so a reused pid can never block an agent update forever.
 _BUILD_CHILD_ARG = b"__run-build"
-_AGENT_BUILD_RUNNING_MSG = "an agent download is being built — try again when it finishes"
+_AGENT_BUILD_RUNNING_MSG = ("an agent download is being built, or Rebuild all is running, "
+                            "which renews the downloads — try again when it finishes")
 _DIST_CHANGED_MSG = ("the agent download changed while it was being deployed "
                      "(a Pull ran at the same time) — run the update again")
 # Per-agent install recipe. version_key names the versions.env pin — the host
@@ -12285,10 +12291,11 @@ def _agent_sidecar(agent: str) -> Path:
 
 
 def agent_build_running() -> bool:
-    """True while the build lane is building an AGENT download (an editor,
-    reader, node or image build does not count): the lock names an agent verb
-    AND its pid is alive AND that pid is the build lane's child. Tolerant: no
-    lock, an unreadable lock or a foreign pid reads as not running."""
+    """True while the build lane runs a build that can swap an AGENT download:
+    an agent Pull or Refresh, or Rebuild all (an editor, reader or node build
+    does not count): the lock names such a verb AND its pid is alive AND that
+    pid is the build lane's child. Tolerant: no lock, an unreadable lock or a
+    foreign pid reads as not running."""
     try:
         holder = json.loads(paths.build_lock().read_text())
     except (OSError, ValueError):
@@ -15932,10 +15939,11 @@ def _build_images(force: bool, progress=None) -> None:
 
 
 def rebuild(progress=None) -> None:
-    """Rebuild the full image fleet (force). Thin public wrapper the broker build
-    lane calls; the CLI reaches _build_images directly via `start --rebuild`.
-    The shared MCP gateway's image and RS's image for package servers are
-    rebuilt with it, best-effort."""
+    """Rebuild the full image fleet (force), then renew the downloads that are
+    stale (renew_stale_downloads); the broker build lane calls it, the CLI does
+    the same two steps in `start --rebuild`. The shared MCP gateway's image and
+    RS's image for package servers are rebuilt with it, best-effort. A download
+    that could not be renewed ends it with an error, after everything else."""
     _build_images(True, progress=progress)
     # A RUNNING Research viewer is moved onto its new image here, so the new
     # page is served at the tabs' next load (the MCP gateway's precedent
@@ -15952,15 +15960,68 @@ def rebuild(progress=None) -> None:
     (progress or _NULL_PROGRESS).step("build", f"building {MCP_GATEWAY_IMAGE}")
     if not _mcp_gateway_build():
         print(f"warning: {MCP_GATEWAY_IMAGE} could not be rebuilt", file=sys.stderr)
-        return
-    # A RUNNING gateway is moved onto the new image here (a stopped one takes
-    # it at its next start): the page has no other way to restart it.
-    try:
-        if _mcp_gateway_container(None)[0] == "running":
-            ok, msg = _mcp_gateway_up()
-            print(msg if ok else f"warning: {msg}", file=sys.stderr if not ok else sys.stdout)
-    except ValidationError as e:
-        print(f"warning: {e}", file=sys.stderr)
+    else:
+        # A RUNNING gateway is moved onto the new image here (a stopped one takes
+        # it at its next start): the page has no other way to restart it.
+        try:
+            if _mcp_gateway_container(None)[0] == "running":
+                ok, msg = _mcp_gateway_up()
+                print(msg if ok else f"warning: {msg}", file=sys.stderr if not ok else sys.stdout)
+        except ValidationError as e:
+            print(f"warning: {e}", file=sys.stderr)
+    failed = renew_stale_downloads(progress)
+    if failed:
+        die("\n".join(failed))
+
+
+# The lines of a failed build's output that say what went wrong: npm and pip
+# write "error" in theirs, curl starts its own with its name.
+_FAILURE_LINE_RE = re.compile(r"error|^curl: ", re.I)
+
+
+def _failure_reason(text: str) -> str:
+    """A pull's failure text without the progress output around the cause (the
+    pull printed all of it): its first line and the lines that name an error,
+    or the whole text when no line does."""
+    head, *output = text.splitlines()
+    said = [line for line in output if _FAILURE_LINE_RE.search(line)]
+    return "\n".join([head, *(said or output)])
+
+
+def renew_stale_downloads(progress=None) -> list[str]:
+    """Pull every download that is present and stale (_downloads_status decides),
+    at the effective pins: the second half of every rebuild, after the images,
+    because the downloads are built in rs-minimal-base. A current one and one
+    never pulled are left alone. Node comes before the apps, which are built
+    with it. One that fails does not stop the others; returns one line per
+    failure, naming the download and why, for the caller to end with. `progress`
+    gets each pull's own milestone."""
+    d = _downloads_status(load_versions())
+    rows = [(f"the {r['agent']} agent download", r, functools.partial(agent_pull, r["agent"]))
+            for r in d["agents"]]
+    rows += [("the editor download", d["editor"], editor_pull),
+             ("the reader download", d["reader"], reader_pull),
+             ("the node runtime", d["node"], node_pull)]
+    rows += [(f"the {r['label']} download", r, functools.partial(app_pull, r["key"]))
+             for r in d["apps"]]
+    failed = []
+    for name, row, pull in rows:
+        if not row["stale"]:
+            continue
+        print(f"renewing {name}...")
+        try:
+            pull(progress=progress)
+            continue
+        except SystemExit as e:
+            why = _failure_reason(getattr(e, "die_message", "") or "its build stopped")
+        except ValidationError as e:
+            why = str(e)
+        except Exception as e:
+            # Raw text can carry a host path: the trace goes to the log only.
+            traceback.print_exc()
+            why = getattr(e, "strerror", None) or type(e).__name__
+        failed.append(f"{name} could not be renewed: {why}")
+    return failed
 
 
 def _is_stale(present: bool, pin: "str | None", matches: bool) -> bool:
@@ -15996,7 +16057,8 @@ def _differing_rs_files(recorded: object, current: "Callable[[], str]") -> list[
 def _downloads_status(effective: dict[str, str]) -> dict:
     """The host's downloads against the `effective` pins and RS's own files:
     the rows of Host → Software, and the ONE place that decides whether a
-    download is stale (each row's `stale`). Every filesystem touch is guarded."""
+    download is stale (each row's `stale`), which every rebuild reads too
+    (renew_stale_downloads). Every filesystem touch is guarded."""
     # Agents: iterate the whole known set (not agent_list, which drops unpulled
     # agents) so "claude: dist absent — run `research agent pull`" is representable.
     agents = []

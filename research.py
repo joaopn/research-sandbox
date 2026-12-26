@@ -140,10 +140,14 @@ def cmd_start(args: argparse.Namespace) -> None:
     _require_locations()
     rscore.check_engine_floor()
     _build_images(force=args.rebuild)
+    # A rebuild renews the stale downloads too. One that fails keeps its old
+    # copy, RS still comes up, and the command ends with the error (below).
+    not_renewed = rscore.renew_stale_downloads() if args.rebuild else []
     # Ensure the fleet agent dist exists so projects can deploy claude at
     # create/boot (no bake; STAGE_AGENT_DIST slice 2). PULL-ONLY-IF-ABSENT — never
-    # every-start (a re-pull is `agent pull`/`refresh`; a multi-minute build on each
-    # `start` is wrong). Needs rs-minimal-base, which _build_images just ensured.
+    # every-start (a re-pull is `agent pull`/`refresh`, or --rebuild when it is
+    # stale; a multi-minute build on each `start` is wrong). Needs rs-minimal-base,
+    # which _build_images just ensured.
     if not rscore.dist_present(rscore.DEFAULT_AGENT):
         print(f"pulling {rscore.DEFAULT_AGENT} agent dist (first run)...")
         info = rscore.agent_pull(rscore.DEFAULT_AGENT)
@@ -278,6 +282,8 @@ def cmd_start(args: argparse.Namespace) -> None:
                 f"read and could not be stopped; run `research webui start --bind "
                 f"<address>`, which recreates it on one address")
     print("up.")
+    if not_renewed:
+        die("\n".join(not_renewed))
 
 
 def cmd_stop(_: argparse.Namespace) -> None:
@@ -2900,7 +2906,8 @@ def build_parser() -> argparse.ArgumentParser:
                                       "gitea, enabled MCPs, webui if stopped); "
                                       "build images if missing")
     st.add_argument("--rebuild", action="store_true",
-                    help="force-rebuild the project and box images even if they exist")
+                    help="force-rebuild the project and box images even if they exist, "
+                         "then renew every download that is stale")
     st.set_defaults(func=cmd_start)
 
     sp = sub.add_parser("stop", help="stop ALL shared infra (webui, shared MCPs, "
@@ -3245,13 +3252,13 @@ def build_parser() -> argparse.ArgumentParser:
                     "container/supervisor/inner-guard.sh and inner-fence.sh, "
                     "agent/entrypoint.sandbox-dind.sh) are docker-cp'd into the "
                     "freshly-created container before its first start. With "
-                    "--rebuild, RS's images are rebuilt first and the "
-                    "new container comes from the rebuilt image.",
+                    "--rebuild, RS's images are rebuilt and the stale downloads "
+                    "renewed first, and the new container comes from them.",
     )
     u.add_argument("name")
     u.add_argument("--rebuild", action="store_true",
-                   help="rebuild images first (required for Dockerfile "
-                        "changes)")
+                   help="rebuild images and renew stale downloads first "
+                        "(required for Dockerfile changes)")
     u.add_argument("--fresh", action="store_true",
                    help="leave what was installed outside /workspace behind: the new "
                         "container is a clean one (default: it is brought over)")

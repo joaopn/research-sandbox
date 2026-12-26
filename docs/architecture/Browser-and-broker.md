@@ -149,7 +149,7 @@ The broker handles one request at a time, and reads run inside that loop. Work t
 |---|---|---|
 | Lifecycle | Project start, stop, update | One at a time; others queue; refused for a project being created or destroyed |
 | Create | Project create and destroy | One at a time, shared with the lifecycle lane; refused, not queued, while another project action runs |
-| Build | Agent, editor, reader, node and OpenKnowledge downloads; Rebuild all; starting the MCP gateway; adding, editing, starting, restarting and updating an MCP server RS runs; turning Aldine or the runner on, and restarting either; the [backup of the services](#backup-of-the-services), the copy for its download, and the restore of an uploaded one | One at a time; others queue, except the backup and the restore, which are refused while anything on this lane runs or waits |
+| Build | Agent, editor, reader, node and OpenKnowledge downloads; Rebuild all, which also renews the stale downloads; starting the MCP gateway; adding, editing, starting, restarting and updating an MCP server RS runs; turning Aldine or the runner on, and restarting either; the [backup of the services](#backup-of-the-services), the copy for its download, and the restore of an uploaded one | One at a time; others queue, except the backup and the restore, which are refused while anything on this lane runs or waits |
 | Review | Review of a pull request or commit | Parallel; the [runner](Runner.md) runs them, as many at a time as [the account's number](Accounts.md#the-queue-and-the-state-of-an-account) says |
 | Dev | Dev box and dev project setup; image builds of repositories; Gitea upgrade and rollback | Parallel; one image build per repository; Gitea actions refused during an upgrade, while a backup copies Gitea and during a restore |
 
@@ -204,7 +204,8 @@ An update to RS's own code (a pull, or agent work collected with rs-fetch) reach
 | The broker | `research broker stop`, then `research broker start`; it loads the code once, when it starts |
 | The web interface | `research webui start --rebuild`; its pages are built into its image |
 | What a project gets from RS: its instructions, the working-mode and test-policy files, the box tool | Update the project (⚙ → Project) |
-| Container images | Host → Software → Rebuild all, then Update each project |
+| Container images, and the downloads RS copies into projects (the agents, the editor, the Reader, Node, OpenKnowledge) | Host → Software → Rebuild all, then Update each project |
+| One download alone | Pull on its row under Host → Software, then Update each project that uses it |
 | The [runner](Runner.md), which searches and security reviews run on | Restart under Services → Runner, or `research start`; Rebuild all does not build its images. Projects stay connected |
 
 When it is unclear which parts an update touched, do all of them. The cost is the rebuild time and one Update per project, which interrupts the work running in it.
@@ -247,6 +248,8 @@ The browser names these commands only where they apply: when the broker is unrea
 **One password, never sent.** The vault key and the login proof are derived separately, so the webui and the broker can verify a sign-in but cannot decrypt the vault. There is no recovery: a forgotten password means re-adding saved projects and setting the broker password again on the host.
 
 **Slow work runs in background lanes.** Handling one request at a time keeps the broker simple and its output capture free of races, but minutes of work inside that loop would freeze every page. Create and destroy run in a lane too. They are refused rather than queued while another project action runs, and a destroy's password is checked before its process starts. The cost is that a create started while another project is starting must be retried.
+
+**A rebuild renews every stale download, and only those.** Some downloads carry RS's own files, so a rebuild of the images alone left the old Reader in every project, with nothing on the page to say so. The agents, the editor and the Reader are therefore compared by RS's own files too, not by versions alone; a stale row names what differs, and every rebuild pulls the stale ones again once the images are built. It uses the versions already set and never looks for newer releases; a download this installation never pulled stays absent. One that fails keeps its old copy and stops nothing else, and the rebuild ends with an error that names it. The cost is a longer rebuild that needs the network, and that an Update of a project's agents alone is refused while Rebuild all runs.
 
 **One backup covers every shared service.** The services refer to each other: RS's record of which project works on which repository is useless without the Gitea that holds the repositories, and the MCP server list names Aldine and the search service. One file restores a state in which they fit together. The cost is that a backup pauses every service once, and that its file and passphrase together give every key of the services.
 

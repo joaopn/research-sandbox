@@ -14,6 +14,9 @@ Every command needs `RS_DATA` in `.env` ([Install](install.md)) and stops with a
 ```
 start [--rebuild]                  Build images (if missing) + start the shared fleet (router, registry, gitea,
                                    enabled MCPs, and the webui if it was stopped) + cache agent/editor dists.
+                                   --rebuild builds every image again, then pulls again each download that is
+                                   stale; one that fails keeps its old copy, and the command then ends with an
+                                   error once RS is up
                                    A webui created with another address, port, port range, data or cache folder
                                    than the settings now give stays down, with a warning; webui start re-creates it
 stop                               Stop the whole shared fleet: webui, shared MCPs, gitea, registry, router.
@@ -36,7 +39,8 @@ project update <name> [--rebuild] [--fresh] [--enable IDS] [--disable IDS]
                [--[no-]block-own-web] [--[no-]block-handmade-subagents]
                                    With no option: bring RS's current images, agents and instructions
                                    into the project, running or stopped (it runs afterwards);
-                                   --fresh leaves what was installed outside /workspace behind
+                                   --fresh leaves what was installed outside /workspace behind;
+                                   --rebuild first builds RS's images again and renews the stale downloads
 project update-agent <name>        Deploy the cached agents into a running project + its running boxes (live)
 project destroy <name|--all>       Remove container + workspace + network + creds (multiple names ok)
 ```

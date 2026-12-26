@@ -5124,7 +5124,7 @@ function renderSoftwareScreen(view, result) {
         tailTitle: "Rebuilding the image fleet",
         confirmLabel: "Rebuild all",
         payload: { verb: "rebuild" },
-        body: [el("p", {}, ["Rebuild every image at the current effective pins — a long operation (often 10–15 min), one image at a time on the host. You can send it to the background and keep working; a notice reports when it ends."])],
+        body: [el("p", {}, ["Rebuild every image at the current effective pins, one at a time on the host, then pull again each download below that reads stale (one never pulled is left out). A long operation (often 10–15 min, and a few minutes more per download). You can send it to the background and keep working; a notice reports when it ends."])],
     });
     // Every refreshable dist's refresh build, in row order, for Refresh all
     // (node is a seed, never refreshed). Filled while the dist rows are built.
