@@ -2700,7 +2700,8 @@ const HOST_PAGES = {
         title: "Host",
         landing: "projects",
         tabs: [["projects", "Projects"], ["usage", "Usage"], ["software", "Software"],
-               ["styles", "Writing styles"], ["ports", "Ports"], ["defaults", "Defaults"]],
+               ["styles", "Writing styles"], ["skills", "Skills"], ["ports", "Ports"],
+               ["defaults", "Defaults"]],
         get: () => hostActiveTab,
         set: (k) => { hostActiveTab = k; },
     },
@@ -3095,8 +3096,8 @@ function leaveHostView() {
 
 // Host: the projects table (Projects), the tokens and dollars of each
 // project's agents (Usage), the software fleet (Software: dists,
-// images, pins), the library of writing styles (Writing styles), the
-// pass-through ports (Ports) and the installation-wide
+// images, pins), the library of writing styles (Writing styles), the skill
+// collection (Skills), the pass-through ports (Ports) and the installation-wide
 // defaults new projects start with (Defaults). The Projects table's read also
 // syncs the rail and re-seeds the background-action watchers; the other tabs
 // do not read the project list for that, so they run the same session hooks
@@ -3120,6 +3121,12 @@ function renderHostInto(view) {
         seedLifecycleFromBroker();
         seedSoftwareFromBroker();
         return renderStylesInto(view);
+    }
+    if (tab === "skills") {
+        // Skills syncs the rail from the project list it reads anyway.
+        seedLifecycleFromBroker();
+        seedSoftwareFromBroker();
+        return renderSkillsInto(view);
     }
     if (tab === "ports") {
         // Ports syncs the rail from the project list it reads anyway.
@@ -5766,6 +5773,418 @@ function styleDeleteDialog(view, name) {
     ]));
     document.body.appendChild(backdrop);
     return backdrop;
+}
+
+// ---- the skill collection: Host → Skills, ⚙ → Skills, New Project ----------
+// GET /broker/skills answers the collection with the project types that start
+// with each skill and what every project has on; `?project=` adds that
+// project's own part. A skill's text is only ever shown as text.
+
+// The ids of the collection, as last read.
+let skillIds = [];
+// Flips made in this page: a read that began before a project's last flip
+// says nothing about that project (skillsTake).
+let skillFlips = 0;
+// Per project: `on`, the skills the host last confirmed; `clicks`, the flips
+// not confirmed yet, in order ({id, on}; the first is being saved); `saving`,
+// the run of those saves; `errors`, by skill, the sentence of a save that was
+// refused; `answer`, the last save's {id, state, warnings}.
+const skillProjects = new Map();
+// The drawn views that show projects' skills: {node, paint(), signedOut()}.
+const skillViews = new Set();
+
+function skillProject(name) {
+    if (!skillProjects.has(name)) {
+        skillProjects.set(name, { on: [], clicks: [], saving: null, errors: new Map(),
+                                  answer: null, flippedAt: 0 });
+    }
+    return skillProjects.get(name);
+}
+
+// A project's list as read; `at` is skillFlips from before the read.
+function skillsTake(name, on, at) {
+    const p = skillProject(name);
+    if (p.flippedAt > at) return;
+    Object.assign(p, { on, errors: new Map(), answer: null });
+}
+
+// On by the last flip still waiting, else as confirmed.
+function skillIsOn(name, id) {
+    const p = skillProject(name);
+    const flip = p.clicks.filter((c) => c.id === id).pop();
+    return flip ? flip.on : p.on.includes(id);
+}
+
+function skillsPaint() {
+    for (const v of skillViews) {
+        if (v.node.isConnected) v.paint();
+        else skillViews.delete(v);
+    }
+}
+
+// {status, body} of a read of the collection, a project's part included when
+// it is named; status 0 = no answer.
+async function readSkills(project) {
+    try {
+        const res = await fetch("/broker/skills"
+            + (project ? "?project=" + encodeURIComponent(project) : ""));
+        return { status: res.status, body: await res.json() };
+    } catch (e) { return { status: 0, body: null }; }
+}
+
+function skillsReadOk(r) { return r.status === 200 && !!r.body && r.body.ok && !!r.body.result; }
+
+function skillsReadError(r) {
+    return "The skills could not be read: "
+        + (r.status === 200 && r.body ? mgmtErrText(r.body) : "the broker could not be reached.");
+}
+
+// Send one project's flips one at a time. Each save sends the project's whole
+// list: what is confirmed by now, with this one skill switched, so a refused
+// flip never rides along with the next. An id RS no longer offers is left out,
+// since the host refuses a list that holds one.
+async function skillsSave(name) {
+    const p = skillProject(name);
+    while (p.clicks.length) {
+        const { id, on } = p.clicks[0];
+        // Already so when the flip it was to undo was refused.
+        if (p.on.includes(id) !== on) {
+            const skills = (on ? [...p.on, id] : p.on.filter((i) => i !== id))
+                .filter((i) => skillIds.includes(i));
+            const { status, body } = await mcpPost("/broker/skills/set",
+                                                   { project: name, skills });
+            if (status === 401) {
+                // The flips still waiting are dropped.
+                p.clicks.length = 0;
+                for (const v of [...skillViews]) if (v.node.isConnected) v.signedOut();
+                return;
+            }
+            if (status === 200 && body.ok && body.result) {
+                p.on = skills;
+                p.answer = { id, ...body.result };
+            } else {
+                p.errors.set(id, status === 200 ? mgmtErrText(body)
+                    : "The change could not be saved: connection failed.");
+                // A save can fail with the list recorded (the running agents
+                // could not take it), so the switch shows what is recorded.
+                const r = await readSkills(name);
+                if (skillsReadOk(r)) p.on = r.body.result.on;
+            }
+        }
+        p.clicks.shift();
+        skillsPaint();
+    }
+}
+
+// Switch one skill of a project, from any view. One run of saves per project,
+// whichever view the flips come from.
+function skillFlip(name, id, on) {
+    const p = skillProject(name);
+    p.flippedAt = ++skillFlips;
+    p.answer = null;
+    p.errors.delete(id);
+    const idle = !p.clicks.length;
+    p.clicks.push({ id, on });
+    const save = () => skillsSave(name);
+    if (idle) p.saving = Promise.resolve(p.saving).then(save, save);
+    skillsPaint();
+}
+
+// What a project's last save says, as lines.
+function skillsAnswerLines(answer) {
+    if (!answer) return [];
+    return [answer.state === "pending"
+        ? "Saved. The project is stopped: the change is applied at its next start."
+        : "Saved. An agent has the change in its next session.", ...(answer.warnings || [])];
+}
+
+// A skill's command in Claude Code and in pi.
+function skillCommands(command) {
+    return [el("code", {}, ["/" + command]), el("code", {}, ["pi: /skill:" + command])];
+}
+
+function skillReadButton(skill, cls) {
+    const btn = el("button", { type: "button", class: cls }, ["Read the skill"]);
+    btn.onclick = () => openExplainBox([
+        el("h1", {}, [skill.id]), el("pre", { class: "skill-text" }, [skill.text])]);
+    return btn;
+}
+
+// The collection as cards under filter chips, for a project (its ⚙ window) and
+// for a new one (the New Project window). `isOn(id)` says what a switch shows,
+// `flip(id, on)` is a click on it, `errorOf(id)` the sentence under a card;
+// `installed` are the skills RS installs by itself, shown on and greyed after
+// the others; `note`, a line under the chips. Returns {node, paint}: paint()
+// draws the switches, counts and sentences again on the same elements.
+function skillCards(result, { isOn, flip, errorOf, installed = [], note = null }) {
+    const { groups, skills } = result;
+    let picked = "all";
+    const count = (key) => key === "all" ? skills.length + installed.length
+        : skills.filter((s) => key === "on" ? isOn(s.id) : s.group === key).length;
+    const chips = [["all", "All"],
+                   ...groups.filter((g) => skills.some((s) => s.group === g.id))
+                       .map((g) => [g.id, g.label]),
+                   ["on", "On"]]
+        .map(([key, label]) => {
+            const btn = el("button", { type: "button" });
+            btn.onclick = () => { picked = key; paint(); };
+            return { key, label, btn };
+        });
+    const cards = skills.map((s) => {
+        const sw = el("button", { type: "button", class: "skill-switch", role: "switch",
+                                  "aria-label": s.id });
+        sw.onclick = () => flip(s.id, !isOn(s.id));
+        const error = el("div", { class: "skill-error" });
+        const group = groups.find((g) => g.id === s.group);
+        const node = el("div", { class: "skill-card" }, [
+            el("div", { class: "skill-card-top" }, [el("b", {}, [s.id]), sw]),
+            el("div", { class: "skill-cmds" }, skillCommands(s.id)),
+            el("div", { class: "skill-desc" }, [s.description]),
+            error,
+            el("div", { class: "skill-card-foot" }, [
+                el("span", { class: "skill-tag" },
+                   [el("span", { class: "skill-tag-" + s.group }, [group ? group.label : s.group])]),
+                el("span", {}, [s.user_only ? "you type it" : "agent may start it"]),
+                skillReadButton(s, "skill-link"),
+            ]),
+        ]);
+        return { s, sw, error, node };
+    });
+    const fixed = installed.map((s) => el("div", { class: "skill-card fixed" }, [
+        el("div", { class: "skill-card-top" }, [
+            el("b", {}, [s.command]),
+            el("button", { type: "button", class: "skill-switch", role: "switch",
+                           "aria-label": s.command, "aria-checked": "true", disabled: "" }),
+        ]),
+        el("div", { class: "skill-cmds" }, skillCommands(s.command)),
+        el("div", { class: "skill-desc" }, [s.description]),
+        el("div", { class: "skill-card-foot" }, [el("span", {}, ["comes with this project"])]),
+    ]));
+    const paint = () => {
+        for (const c of chips) {
+            c.btn.textContent = `${c.label} (${count(c.key)})`;
+            c.btn.setAttribute("aria-pressed", String(c.key === picked));
+        }
+        for (const c of cards) {
+            const on = isOn(c.s.id);
+            c.sw.setAttribute("aria-checked", String(on));
+            c.node.classList.toggle("on", on);
+            c.error.textContent = errorOf(c.s.id) || "";
+            c.node.style.display = picked === "all" || (picked === "on" ? on : c.s.group === picked)
+                ? "" : "none";
+        }
+        for (const node of fixed) node.style.display = picked === "all" ? "" : "none";
+    };
+    paint();
+    const node = el("div", { class: "skill-collection" }, [
+        el("div", { class: "skill-chips" }, chips.map((c) => c.btn)),
+        note,
+        el("div", { class: "skill-cards" }, [...cards.map((c) => c.node), ...fixed]),
+    ]);
+    return { node, paint };
+}
+
+// ⚙ → Skills: the project's skills as cards, in every project state. A flip
+// saves at once (skillFlip); the line under the chips says when an agent has
+// the change.
+function appendSkillsSection(box, project) {
+    const content = el("div", { class: "config-section" });
+    box.appendChild(content);
+    const line = (text, ...more) => content.replaceChildren(
+        el("div", { class: "config-empty" }, [text]), ...more);
+    const signedOut = () => line(MCP_SECTION_SIGNED_OUT);
+    const load = async () => {
+        line("Loading…");
+        // Saves still under way (here or on Host → Skills) go first, so the
+        // read shows them.
+        await skillProject(project.name).saving;
+        const at = skillFlips;
+        const r = await readSkills(project.name);
+        if (r.status === 401) return signedOut();
+        if (!skillsReadOk(r)) {
+            const retry = el("button", { class: "btn-small" }, ["Retry"]);
+            retry.onclick = load;
+            return line(skillsReadError(r), retry);
+        }
+        const result = r.body.result;
+        if (!result.holds) return line(result.holds_why);
+        skillIds = result.skills.map((s) => s.id);
+        skillsTake(project.name, result.on, at);
+        const p = skillProject(project.name);
+        const note = el("div", { class: "skill-note", role: "status" });
+        const cards = skillCards(result, {
+            isOn: (id) => skillIsOn(project.name, id),
+            flip: (id, on) => skillFlip(project.name, id, on),
+            errorOf: (id) => p.errors.get(id),
+            installed: result.installed.filter((s) => s.applies),
+            note,
+        });
+        const paint = () => {
+            cards.paint();
+            note.replaceChildren(...skillsAnswerLines(p.answer).map((l) => el("div", {}, [l])));
+        };
+        content.replaceChildren(cards.node);
+        skillViews.add({ node: content, paint, signedOut });
+    };
+    load();
+}
+
+// Host → Skills: the collection as a list. The project list is read beside it
+// (which projects there are, and which are stopped) and syncs the rail.
+async function renderSkillsInto(view) {
+    view.innerHTML = "";
+    view.appendChild(el("div", { class: "mgmt-loading" }, ["Loading the skills…"]));
+    // Saves still under way go first, so the read shows them.
+    await Promise.all([...skillProjects.values()].map((p) => p.saving));
+    const at = skillFlips;
+    // Numbered before the fetch, so a sidebar sync started later wins.
+    const syncSeq = nextSidebarSyncSeq();
+    const answers = [];
+    for (const url of ["/broker/projects", "/broker/skills"]) {
+        let res;
+        try { res = await fetch(url); } catch (e) { return renderMgmtUnavailable(view); }
+        if (res.status === 401) return renderMgmtLogin(view, view.__rsRender || renderSkillsInto);
+        if (res.status === 403) return renderMgmtRejected(view);
+        if (res.status === 503) return renderMgmtUnavailable(view);
+        let body;
+        try { body = await res.json(); } catch (e) { return renderMgmtUnavailable(view); }
+        if (!res.ok || !body.ok || !body.result) {
+            return renderMgmtVerbError(view, body, renderSkillsInto);
+        }
+        answers.push(body.result);
+    }
+    const [projects, result] = answers;
+    skillIds = result.skills.map((s) => s.id);
+    for (const [name, on] of Object.entries(result.holders)) skillsTake(name, on, at);
+    renderSkillsScreen(view, result, projects);
+    syncSidebarFromBroker(projects, syncSeq);
+}
+
+function renderSkillsScreen(view, result, projects) {
+    view.innerHTML = "";
+    view.appendChild(hostRefreshHeader(view));
+    view.appendChild(el("div", { class: "hint" }, [
+        "The skills RS can give a project's agent. Switch them on for a project here or in "
+        + "its ⚙ → Skills. An agent sees a change in its next session."]));
+    // The projects that can have skills. One whose container is gone cannot
+    // be changed until it is started again.
+    const holders = projects.filter((p) => p.state !== ORPHANED_STATE
+                                    && Object.hasOwn(result.holders, p.project));
+    const rows = [];
+    const list = el("div", { class: "skill-list" }, [
+        el("div", { class: "skill-row head" },
+           ["Skill", "What it does", "Started by", "On in", "New projects get it", ""]
+               .map((h) => el("div", {}, [h])))]);
+    for (const g of result.groups) {
+        const skills = result.skills.filter((s) => s.group === g.id);
+        if (!skills.length) continue;
+        list.appendChild(el("div", { class: "mgmt-infra-sub" }, [g.label]));
+        for (const s of skills) {
+            const row = skillHostRow(view, s, result.types, holders);
+            rows.push(row);
+            list.appendChild(row.node);
+        }
+    }
+    view.appendChild(el("div", { class: "mgmt-infra" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["Skills"]), list]));
+    view.appendChild(el("div", { class: "mgmt-infra" }, [
+        el("h3", { class: "mgmt-infra-title" }, ["Installed with a project's type"]),
+        el("div", { class: "skill-list" }, result.installed.map((s) =>
+            el("div", { class: "skill-row fixed" }, [
+                el("div", { class: "skill-cmds" }, [el("b", {}, [s.command]),
+                                                    ...skillCommands(s.command)]),
+                el("div", { class: "skill-desc" }, [s.description]),
+                el("div", { class: "skill-by" }, [s.when]),
+            ]))),
+    ]));
+    skillViews.add({
+        node: list,
+        paint: () => rows.forEach((r) => r.paint()),
+        signedOut: () => renderMgmtLogin(view, view.__rsRender || renderSkillsInto),
+    });
+}
+
+// One skill of the Host list: its row, and under it, opened by the count, a
+// badge per project in `holders`. Returns {node, paint}.
+function skillHostRow(view, s, types, holders) {
+    let open = false;
+    const countBtn = el("button", { type: "button", class: "btn-small" });
+    countBtn.onclick = () => { open = !open; paint(); };
+    const typeError = el("div", { class: "skill-error" });
+    const typeBadges = types.map((t) => {
+        const badge = el("button", { type: "button", class: "box-opt-card" }, [t]);
+        badge.onclick = async () => {
+            typeError.textContent = "";
+            // One change at a time: each sends the skill's whole list of types.
+            typeBadges.forEach((b) => { b.badge.disabled = true; });
+            const next = types.filter((x) => s.default_types.includes(x) !== (x === t));
+            const { status, body } = await mcpPost("/broker/skills/default",
+                                                   { name: s.id, types: next });
+            typeBadges.forEach((b) => { b.badge.disabled = false; });
+            if (!view.isConnected) return;
+            const redirect = mgmtStatusRedirect(view, status, view.__rsRender || renderSkillsInto);
+            if (redirect) return redirect();
+            if (status !== 200 || !body.ok || !body.result) {
+                typeError.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
+                return;
+            }
+            s.default_types = body.result.skills.find((x) => x.id === s.id).default_types;
+            paint();
+        };
+        return { t, badge };
+    });
+    const projectBadges = holders.map((p) => {
+        const small = el("small");
+        const badge = el("button", { type: "button", class: "box-opt-card" }, [p.project, small]);
+        badge.onclick = () => skillFlip(p.project, s.id, !skillIsOn(p.project, s.id));
+        return { p, small, badge };
+    });
+    const note = el("div", { class: "skill-note", role: "status" });
+    const more = el("div", { class: "skill-more" }, [
+        ...(holders.length ? projectBadges.map((b) => b.badge)
+            : ["There is no project that can have skills yet."]),
+        note]);
+    const lit = (badge, on) => {
+        badge.classList.toggle("selected", on);
+        badge.setAttribute("aria-pressed", String(on));
+    };
+    const paint = () => {
+        const n = holders.filter((p) => skillIsOn(p.project, s.id)).length;
+        countBtn.textContent = `${open ? "▾" : "▸"} ${n} project${n === 1 ? "" : "s"}`;
+        countBtn.setAttribute("aria-expanded", String(open));
+        more.style.display = open ? "" : "none";
+        for (const { t, badge } of typeBadges) lit(badge, s.default_types.includes(t));
+        const lines = [];
+        for (const { p, small, badge } of projectBadges) {
+            lit(badge, skillIsOn(p.project, s.id));
+            small.textContent = [railWorkflowLabels.get(p.project),
+                                 p.state === "running" ? "" : "stopped"].filter(Boolean).join(" · ");
+            const { errors, answer } = skillProject(p.project);
+            if (errors.has(s.id)) {
+                lines.push(el("div", { class: "skill-error" },
+                              [p.project + ": " + errors.get(s.id)]));
+            }
+            if (answer && answer.id === s.id) {
+                lines.push(...skillsAnswerLines(answer).map((l) =>
+                    el("div", {}, [p.project + ": " + l])));
+            }
+        }
+        note.replaceChildren(...lines);
+    };
+    paint();
+    const node = el("div", {}, [
+        el("div", { class: "skill-row" }, [
+            el("div", { class: "skill-cmds" }, [el("b", {}, [s.id]), ...skillCommands(s.id)]),
+            el("div", { class: "skill-desc" }, [s.description]),
+            el("div", { class: "skill-by" }, [s.user_only ? "You" : "You or the agent"]),
+            el("div", {}, [countBtn]),
+            el("div", {}, [el("div", { class: "skill-types" }, typeBadges.map((b) => b.badge)),
+                           typeError]),
+            el("div", {}, [skillReadButton(s, "btn-small")]),
+        ]),
+        more,
+    ]);
+    return { node, paint };
 }
 
 // Services → Aldine: the shared LaTeX editor itself, like Services → Gitea —
@@ -19319,6 +19738,44 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         mountToggle,
         mountGroup,
     ], "create-settings");
+    // The Skills box (folded), on every workflow that holds skills (all but
+    // the single-container ones): the ⚙ window's cards, set to what the
+    // workflow starts with. `skillsPicked` is what the create sends; null
+    // while the skills are not read, or could not be: the create then names
+    // none and the host gives the workflow's defaults.
+    let skillsPicked = null;
+    const skillsBody = el("div", {}, [el("div", { class: "hint" }, ["Reading the skills…"])]);
+    const skillsBox = isDocker ? null : collapsibleBox("Skills", [skillsBody], "create-skills");
+    const skillsReady = isDocker ? null : readSkills().then((r) => {
+        if (!skillsReadOk(r)) {
+            skillsBody.replaceChildren(el("div", { class: "error" }, [skillsReadError(r)]),
+                el("div", { class: "hint" }, ["The project starts with its type's skills. "
+                    + "Change them later in the project's ⚙ → Skills."]));
+            return;
+        }
+        const { skills } = r.body.result;
+        skillsPicked = skills.filter((s) => s.default_types.includes(workflow)).map((s) => s.id);
+        const cards = skillCards(r.body.result, {
+            isOn: (id) => skillsPicked.includes(id),
+            flip: (id, on) => {
+                skillsPicked = skills.map((s) => s.id)
+                    .filter((i) => i === id ? on : skillsPicked.includes(i));
+                cards.paint();
+            },
+            errorOf: () => "",
+        });
+        skillsBody.replaceChildren(
+            el("div", { class: "hint" }, [
+                `On: what a new ${manifest.title || workflow} project starts with `
+                + "(Host → Skills). Change them later in the project's ⚙ → Skills."]),
+            cards.node,
+            el("div", { class: "hint" }, [
+                "RS also installs skills of its own with a project's type, such as /rs-mode "
+                + "(pi: /skill:rs-mode); the project's ⚙ → Skills lists them."]));
+    });
+    // Its half of the payload, the same on both create routes (in
+    // CREATE_WEBUI_FIELDS and DEV_PROJECT_WEBUI_FIELDS): the whole list, [] = none.
+    const skillsPayload = () => (skillsPicked ? { skills: skillsPicked } : {});
     // A refusal that names a control in a folded box opens that box first,
     // so the error never points at a hidden field.
     const inSettings = (msg) => {
@@ -19392,6 +19849,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             el("div", { class: "create-row" }, [nameField, agentsField]),
             agentsSection,
             extensionsBox,
+            skillsBox,
             settingsBox,
             importBox,
             el("div", { class: "hint" }, [
@@ -19486,8 +19944,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         request: async () => {
             requestedName = nameI.value.trim();
             // The web block starts ticked only once the server list is in: a
-            // quick Create waits for it.
+            // quick Create waits for it, and for the skills.
             await mcpReady;
+            await skillsReady;
             if (isDev) {
                 // URL-driven dev-project provision (mirror + create as one
                 // detached op) — a different route from /broker/project.
@@ -19512,6 +19971,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     // so this is a lockstep.
                     ...agentModelPayload(),
                     ...limitsAndMcpsPayload(),
+                    ...skillsPayload(),
                     // ALWAYS the explicit selection (never omitted): an absent
                     // key would fall back to the workflow's preset, silently
                     // replacing what the operator ticked. The validator above
@@ -19558,6 +20018,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 // the two blocks on a workflow that needs an agent, and the MCP
                 // servers when any is ticked
                 ...limitsAndMcpsPayload(),
+                ...skillsPayload(),
             };
             // The researcher workflow's switches: only those that differ from
             // the defaults (a create left on them writes no switches, as one
@@ -23045,7 +23506,7 @@ function whenInnerDocker(agentsRead, fill) {
 }
 
 // The window's content: the section list and one pane per section, Tabs,
-// Extensions, Agents, Workflow, Sharing, MCP, Ports, Alerts and Project in that
+// Extensions, Agents, Skills, Workflow, Sharing, MCP, Ports, Alerts and Project in that
 // order, whether the project is stopped, running or opened: a part that needs
 // the tab list says so while it is missing (openFirstText). Workflow's tab
 // shows only on a researcher or lab project, once the agents read says so. It
@@ -23133,6 +23594,7 @@ function makeProjectConfigBox(project) {
     // read per window), so the Extensions pane is filled after it.
     const extensionsBox = pane("Extensions", "extensions");
     const agentsRead = appendAgentsBox(pane("Agents", "agents"), project, enabled);
+    appendSkillsSection(pane("Skills", "skills"), project);
     appendResearchSwitchSection(pane("Workflow", "workflow"), tabOf("workflow"), project,
                                 agentsRead);
     appendEditorExtensionSection(extensionsBox, project, enabled, stopped, agentsRead);

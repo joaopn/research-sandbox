@@ -3043,21 +3043,23 @@ def _installed_skills(marker: "dict | None") -> list[dict]:
     return out
 
 
-def _skill_users() -> dict[str, list[str]]:
-    """{skill id: the projects whose record has it on}, read from what every
-    project records on disk (no docker call), as _style_users does."""
+def _skill_holders() -> dict[str, list[str]]:
+    """{project: the skills its record has on} for every project whose type
+    holds skills, read from what every project records on disk (no docker
+    call), as _style_users does."""
     root = load_config().projects_dir.resolve()
     try:
         names = sorted(os.listdir(root)) if root.is_dir() else []
     except OSError as e:
         raise ValidationError("RS cannot read its projects folder to find who uses the "
                               f"skills ({e.strerror or 'read failed'})") from None
-    users: dict[str, list[str]] = {}
+    holders: dict[str, list[str]] = {}
     for name in names:
         if valid_project_name(name) and _has_workspace_dir(root / name):
-            for i in _recorded_skills(_read_marker_dict(root / name / "workspace")):
-                users.setdefault(i, []).append(name)
-    return users
+            marker = _read_marker_dict(root / name / "workspace")
+            if marker and marker.get("substrate") != Substrate.DOCKER.value:
+                holders[name] = _recorded_skills(marker)
+    return holders
 
 
 def _skills_record(project: str, workspace_path: "Path") -> dict:
@@ -3074,7 +3076,8 @@ def skill_list(req: SkillListRequest) -> dict:
     """The skill collection: {"groups", "skills": [{id, group, description,
     user_only, text (its SKILL.md), default_types, rs_default_types (RS's own),
     projects (those that have it on)}], "types" (the project types that hold
-    skills), "installed" (_installed_skills)}. With a project also "holds"
+    skills), "installed" (_installed_skills), "holders" ({project: the skills
+    it has on}, every project that can have skills)}. With a project also "holds"
     (whether its type holds skills), "holds_why" (why not, else empty), "on"
     (the skills its record has on) and `applies` on each installed skill. No
     docker call."""
@@ -3085,7 +3088,7 @@ def skill_list(req: SkillListRequest) -> dict:
             raise ValidationError(f"no project named {req.project!r}")
         marker = _skills_record(req.project, workspace_path_for(req.project, cfg))
     groups, skills = harness_skills()
-    saved, users, types = _saved_skill_defaults(), _skill_users(), skill_types()
+    saved, holders, types = _saved_skill_defaults(), _skill_holders(), skill_types()
     out: dict = {
         "groups": groups,
         "skills": [{"id": s["id"], "group": s["group"], "description": s["description"],
@@ -3094,8 +3097,10 @@ def skill_list(req: SkillListRequest) -> dict:
                     .decode("utf-8"),
                     "default_types": [t for t in types if t in _skill_default_types(s, saved)],
                     "rs_default_types": s["default_types"],
-                    "projects": users.get(s["id"], [])} for s in skills],
+                    "projects": [p for p, on in holders.items() if s["id"] in on]}
+                   for s in skills],
         "types": types,
+        "holders": holders,
         "installed": _installed_skills(marker)}
     if marker is not None:
         holds = marker.get("substrate") != Substrate.DOCKER.value

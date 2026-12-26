@@ -1098,6 +1098,26 @@ def _style_action_handler(action: str):
     return handler
 
 
+# --- the skill collection (Host → Skills, ⚙ → Skills, New Project) ------------
+
+async def broker_skills_handler(request: web.Request) -> web.Response:
+    """GET /broker/skills[?project=<name>] — the skill collection, the project
+    types that start with each skill and the projects that have it on; with a
+    project also what that project has on. Session-gated read."""
+    project = request.query.get("project")
+    status, body = await _relay(request, "skill_list",
+                                {} if project is None else {"project": project})
+    return web.json_response(body, status=status)
+
+
+# verb per action, and the body keys each may carry — the hand-picked leg of
+# the request-field ↔ SKILL_*_WEBUI_FIELDS ↔ app.js payload lockstep.
+_SKILL_ACTIONS = {
+    "set": ("skill_set", ("project", "skills")),
+    "default": ("skill_default", ("name", "types")),
+}
+
+
 # --- the shared Aldine editor (Services → Aldine) ----------------------------
 # Turn on and Restart are the build-lane verbs `aldine_on` and `aldine_restart`
 # (POST /broker/software/build, in _BUILD_VERBS); the status and Turn off are
@@ -4234,7 +4254,10 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
             # and the MCP servers of its agent (a list of names).
             "block_own_web": body.get("block_own_web"),
             "block_handmade_subagents": body.get("block_handmade_subagents"),
-            "mcp_servers": body.get("mcp_servers")}
+            "mcp_servers": body.get("mcp_servers"),
+            # The skills that are on (a list of ids) — RAW, absent ⇒ the
+            # type's defaults.
+            "skills": body.get("skills")}
     op_id = _mint_op_id(name if isinstance(name, str) and name else "dev",
                         "dev-project")
     try:
@@ -7259,6 +7282,10 @@ def main() -> None:
     app.router.add_get("/broker/styles", broker_styles_handler)
     for _action in _STYLE_ACTIONS:
         app.router.add_post(f"/broker/styles/{_action}", _style_action_handler(_action))
+    app.router.add_get("/broker/skills", broker_skills_handler)
+    for _action in _SKILL_ACTIONS:
+        app.router.add_post(f"/broker/skills/{_action}",
+                            _mcp_server_action_handler(_action, _SKILL_ACTIONS))
     app.router.add_get("/broker/mcp/wiring", broker_mcp_wiring_handler)
     for _action in _MCP_WIRING_ACTIONS:
         app.router.add_post(f"/broker/mcp/{_action}",
