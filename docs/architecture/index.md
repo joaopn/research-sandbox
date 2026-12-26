@@ -71,6 +71,7 @@ Each page ends with its full list of design decisions and their costs; these are
 - Whether an agent may use its own web tools or make its own subagents is a tickbox per project, for dev, researcher, companion and lab projects; nothing else changes it, the search service going away included.
 - The agents' session logs are kept in the workspace for as long as the project exists; nothing deletes them by age.
 - A model picked in a session stays in that session; subagents run on the model configured for the project or box.
+- A project's skills are a list the user sets from RS's collection, with a default per project type; RS removes from an agent's skill folders only what it wrote there.
 
 ### [Research](Research.md)
 

@@ -43,7 +43,7 @@ This is the folder to back up. `RS_DATA` must be an absolute path and has no def
 | `projects/<proj>/` | The project: `workspace/`, `container.json`, `folders.json`, `exported-ports.json` and, when its inner Docker is kept in a folder, `inner-docker.json`. The browser UI's container reads this folder, and the broker's `run/` in the cache, and nothing else here |
 | `project-keys/` | Secrets of the projects: in `<proj>/`, its SSH password (`ssh-password`), the settings and API keys of its boxes (`box-env/`), the Gitea keys of its agent and boxes (`gitea/`), and which MCP servers they may call (`mcp.json`) |
 | `services/gitea/`, `services/aldine/`, `services/search/`, `services/mcp/` | RS's own records and keys of each shared service: the keys of Gitea's own accounts and the reviews, the accounts of the runner, the MCP servers and their settings |
-| `node/` | This machine's settings: Host → Defaults, your writing styles, your own box types and workflows, the versions you moved with Refresh (`versions.local.env`), the master password's hash and the audit log |
+| `node/` | This machine's settings: Host → Defaults, your writing styles, the project types that start with each skill (`skill-defaults.json`, there once you have changed one), your own box types and workflows, the versions you moved with Refresh (`versions.local.env`), the master password's hash and the audit log |
 | `backups/` | The backup of the services, and the copies a restore or an upgrade took first |
 | `datasets/` | The folders you can share with projects from the browser (**Share folders**). `RS_DATASETS` names another place |
 | `cache/` | What RS can make again. `RS_CACHE` names another place |

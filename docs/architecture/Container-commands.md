@@ -21,6 +21,7 @@ flowchart TD
     agent --> mode["/rs-mode<br/>working mode"]
     agent --> test["/rs-test<br/>test policy"]
     agent --> style["/rs-style<br/>writing style"]
+    agent --> skills["/ootl<br/>skill collection"]
   end
   subgraph fetch["Project or box created with rs-fetch"]
     person["Maintainer"] --> rsfetch["rs-fetch<br/>collect work"]
@@ -55,6 +56,7 @@ flowchart TD
 | `/rs-mode` | Dev agent's session (pi: `/skill:rs-mode`) | Docker sandbox projects and their boxes |
 | `/rs-test` | Dev agent's session (pi: `/skill:rs-test`) | Same as `/rs-mode` |
 | `/rs-style` | The agent's session (pi: `/skill:rs-style`) | Every project with its own inner Docker and its boxes, whatever the workflow |
+| `/ootl` | The agent's session (pi: `/skill:ootl`) | Every project with its own inner Docker that has the skill on |
 | `rs-role` | A Claude Code session, or pi's subagent launch | Dev projects where the Doer or the Checker has a chosen agent |
 | `rs-fetch` | Maintainer | Projects and boxes created with the rs-fetch option |
 | `rs-sync` | Maintainer | Same as rs-fetch |
@@ -152,6 +154,10 @@ A repository that still has one board per `area:*` label is moved over by its fi
 ### /rs-style — the writing style
 
 `/rs-style <style>` changes how the current session writes what the user reads: `none`, `academic`, `direct`, `terse`, `stop-slop` or `humanizer`. The project's setting picks the style a new session starts on. It is not a dev command only: the writing style is a setting of every project with its own inner Docker, whatever the workflow, and of its boxes. The styles are described on the [Working mode, test policy and writing style](../user-guide/working-mode.md) page.
+
+### /ootl — what your last message meant
+
+`/ootl` ("out of the loop") has the agent explain its last message to a reader who has lost the thread: what the work is, what the message said, what its labels mean and what it needs from the user. `/ootl <part>` explains that part. It does no new work. It is a skill of RS's collection, so it is there only where the project has it on: see [The skill collection](Projects.md#the-skill-collection).
 
 ## For the maintainer
 

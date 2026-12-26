@@ -66,6 +66,8 @@ project destroy <name|--all>       Remove container + workspace + network + cred
                            `project update --reset doer_agent` goes back to the default
 --test-policy <policy>     Test policy a dev project starts on: light (default) or full
 --style <style>            Writing style the project's agent starts on: none (default), academic, direct, terse, stop-slop, humanizer or one of your own (`style list`)
+--skills <ids>             The skills of RS's collection the project starts with, comma-separated (`skill list`); "" for none
+                           (default: those of the project's type). Only for a workflow with its own inner Docker
 --[no-]block-own-web       (dev, researcher, companion, lab) Turn off Claude Code's own web search and page fetch, for
                            the session and every subagent (default: on when search is switched on; refused while
                            it is off). Connect the agent to the service with `mcp wire <name> --set search`, or it
@@ -214,6 +216,17 @@ style remove <name>                Remove one of your own styles (refused while 
 ```
 
 Your styles are kept in `<data>/node/styles/`, one `<name>.json` per style. A change reaches each project, and its boxes, at the project's next start.
+
+### Skills (RS's collection)
+
+```
+skill list                         The skills, the project types that start with each and the projects that have it on; then the
+                                   skills RS installs by a project's type
+skill set <project> [<id> ...]     Which skills the project has on: its whole list (no id: none)
+skill default <id> [<type> ...]    The project types whose new projects start with the skill on (no type: none)
+```
+
+`skill set` applies to a running project at once, for the sessions started from then on, and to a stopped one at its next start. The changed defaults are kept in `<data>/node/skill-defaults.json`; a skill without an entry there has RS's own. What the skills are: [The skill collection](../architecture/Projects.md#the-skill-collection).
 
 ### `mcp` — the MCP servers of Services → MCP (the one list, behind the shared gateway)
 
