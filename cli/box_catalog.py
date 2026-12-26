@@ -92,7 +92,7 @@ BAKED_BROWSER_MCPS = ("playwright",)
 def is_reserved_field(name: str) -> bool:
     return name in RESERVED_FIELD_NAMES or name.startswith(RESERVED_FIELD_PREFIXES)
 
-# Curated display order for the "Add box" window (the webui + the in-supervisor
+# Curated display order for the "Add box" window (the webui + the project container's
 # rs-sandbox render the catalog in list order). Built-ins sort by their index
 # here; an unlisted built-in and every BYO operator type fall after, by name.
 # Product order, not operator data — a constant here, not a manifest field.
@@ -103,7 +103,7 @@ _BUILTIN_ORDER = ("empty", "websearcher", "zotero", "data-wrangler", "byo",
 # (BYO), so it is an allowed key on the normalized entry the validator sees.
 # `repo` bakes a clone URL into the preset (clone:true presets only); `editor_default`
 # pre-selects the box's editor toggle in the webui (a UI default — NOT honored by
-# the in-supervisor rs-sandbox, so a box stays opt-out-able). `dev` marks the
+# the project container's rs-sandbox, so a box stays opt-out-able). `dev` marks the
 # gitea dev-lane preset (STAGE_DEV_GITEA): rs-sandbox runs it on a dedicated
 # bridge with the ADS hardening flags and an authed fork clone — mutually
 # exclusive with the auth-less `clone` lane and base-image-only.

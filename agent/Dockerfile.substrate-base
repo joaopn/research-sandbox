@@ -74,13 +74,13 @@ RUN usermod -aG docker research
 # The always-on inner-bridge guard (B143, box half): the dind leaf runs it
 # after the inner daemon is ready, and the host re-runs it after staging the
 # dev wiring.
-COPY container/supervisor/inner-guard.sh /usr/local/lib/rs/rs-inner-guard
+COPY container/project/inner-guard.sh /usr/local/lib/rs/rs-inner-guard
 RUN chmod +x /usr/local/lib/rs/rs-inner-guard
 # The fence that holds every inner container back until that guard and the
 # egress route are in place: the dind leaf puts it up before the inner daemon
 # starts, and the host lifts it. The host refuses to make a project from an
 # image without this label (MIRROR of rscore.INNER_FENCE_LABEL).
-COPY container/supervisor/inner-fence.sh /usr/local/lib/rs/rs-inner-fence
+COPY container/project/inner-fence.sh /usr/local/lib/rs/rs-inner-fence
 RUN chmod +x /usr/local/lib/rs/rs-inner-fence
 LABEL research.inner-fence="1"
 # RS's helper-command layout: only what a person or an agent types is on

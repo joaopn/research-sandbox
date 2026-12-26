@@ -42,7 +42,7 @@ worktree or still exists on the fork; a line runs when one of its issues does.
 Wiring resolution (mirrors rs-land):
   - dev BOX: GITEA_URL/GITEA_TOKEN/GITEA_USER/REPO_NAME arrive as container
     env — used as-is (the API base is <GITEA_URL>/api/v1).
-  - dev PROJECT (supervisor): the agent_user-bearing row of the host-staged
+  - dev PROJECT (the project's container): the agent_user-bearing row of the host-staged
     /workspace/.orchestrator/dev-gitea.json + its token file under
     ~/.dev-tokens/. The repository owner is the agent's own user, never the
     row's active-fork `user` (which may be a box's).
@@ -153,7 +153,7 @@ class NotAnIssue(RuntimeError):
 
 # ---------------------------------------------------------------- wiring
 def resolve_wiring():
-    """Box env first, else the supervisor's staged wiring (the rs-land
+    """Box env first, else the project container's staged wiring (the rs-land
     resolution, mirrored). Returns (api base, token, owner, repo, agent user)."""
     token = os.environ.get("GITEA_TOKEN") or ""
     if token:

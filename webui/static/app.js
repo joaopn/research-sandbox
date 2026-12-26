@@ -1,4 +1,4 @@
-// Research Sandbox WebUI — service-aware browser front for project supervisors.
+// Research Sandbox WebUI — service-aware browser front for project containers.
 // All persistent state lives in browser localStorage, encrypted with a
 // PBKDF2-derived AES-GCM key. The decrypted vault and derived key live in
 // JS memory only while unlocked; both are dropped on lock or refresh.
@@ -2413,7 +2413,7 @@ function ensureMobileChip() {
 // The Projects TAB is the only opener of an unpinned (auto-collapsed) rail, it
 // is the strip's first child, and it is created ONLY by renderDashboard /
 // renderServiceTabs — neither of which runs on activateProject's zero-visible
-// landing (a project whose supervisor is down, or whose service probe failed).
+// landing (a project whose container is down, or whose service probe failed).
 // showWelcome's wipe therefore removes it with nothing left to re-create it:
 // rail collapsed, opener gone, recovery only by page reload. Guarded + first-
 // child so a later renderServiceTabs produces the same DOM order.
@@ -6061,7 +6061,7 @@ function renderMgmtTable(view, projects) {
         const badge = el("span", { class: "type-badge" });          // filled by mgmtFillStatus
         const sizeEl = el("span", { class: "mgmt-size" }, ["—"]);   // filled by Measure sizes
         fill[p.project] = { badge, size: sizeEl };
-        // Attach needs a live supervisor (its bridge endpoint), so only a
+        // Attach needs a live project container (its bridge endpoint), so only a
         // running row has it — except a stopped project removed from this
         // browser's sidebar, whose Attach only forgets the removal (a stopped
         // project that was not removed is already in the fold, and gets no
@@ -17318,8 +17318,8 @@ const UNCHANGED = "— unchanged —";
  * @param {object} cat      the /broker/models payload
  * @param {string} ctype    "supervisor" | "referee" | … | "box"
  * @param {string} title    the label the RESEARCHER sees ("Agent", not "supervisor" —
- *                          a docker box has no supervisor, and the vocabulary
- *                          shouldn't lie; its wire fields are user_model/user_effort)
+ *                          that is the stored type's name, which the researcher
+ *                          never meets; its wire fields are user_model/user_effort)
  * @param {string} hint     one line explaining what this type is
  * @param {object} opts     { unchanged?: bool } — the config box offers "leave
  *                          unchanged" because on UPDATE an empty field means
@@ -18492,10 +18492,10 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         editorCard.classList.toggle("selected", editorCb.checked);
     };
     // rs-fetch (opt-in fetch surface) — ANY non-dev workflow, default off: it
-    // wires the PROJECT container (the supervisor, on dind — boxes keep their
+    // wires the PROJECT container (only that one, on dind — boxes keep their
     // own per-box toggle in the box window). Hidden on the dev workflow only
-    // (from_kwargs refuses it there — the dev supervisor is the working
-    // agent's own container; no dead-end control). Checked → `fetch: true`.
+    // (from_kwargs refuses it there — the dev project's container is the working
+    // agent's own; no dead-end control). Checked → `fetch: true`.
     const fetchCb = el("input", { type: "checkbox" });
     fetchCb.checked = false;
     const fetchCard = el("div", {
@@ -19138,8 +19138,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // hides: the payload reads every control as before.
     const extensionsBox = collapsibleBox("Extensions & MCPs", [
         // Node is substrate-agnostic (all flavors); reader is dind-only;
-        // rs-fetch is any-workflow-but-dev (the dev supervisor is the
-        // agent's own container — from_kwargs refuses it, so no dead-end
+        // rs-fetch is any-workflow-but-dev (the dev project's container is the
+        // agent's own — from_kwargs refuses it, so no dead-end
         // control there). Node must appear on BOTH branches of the
         // isDocker fork — the docker box is where node-based store
         // workflows (open-knowledge) run.
@@ -20064,7 +20064,7 @@ function mgmtDestroyDialog(view, name, fromGear) {
 // but the box op is short and the session was just used to open the config box.
 function boxOpView() { return el("div"); }
 
-// After a box add/remove: the supervisor updated extensions.json, so the project's
+// After a box add/remove: the project's container updated extensions.json, so the project's
 // tab set changed. Invalidate the cached services and, if the project is open,
 // re-activate it to surface the new / removed box-term tab. The box list itself
 // re-loads on the next ⚙ open (a dialog the ⚙ window opened closes the window
@@ -20086,7 +20086,7 @@ async function refreshAfterBoxChange(project) {
 // picker need a read path — the box_presets verb), then opens a New-Project-style modal
 // with preset radio-cards + agent/editor/MCP toggles + BYO clone fields + an
 // Explain button. A non-ok / unreachable read surfaces the error and does NOT
-// open the window — a box can't be added on a stopped/non-dind supervisor anyway,
+// open the window — a box can't be added on a stopped/non-dind project anyway,
 // and a malformed box-registry ValidationError must be shown, not swallowed.
 async function mgmtBoxAddDialog(project) {
     let presets, offeredMcps, mcpsError, folderChoices = [], folderChoicesError = "";
@@ -20718,7 +20718,7 @@ async function mgmtBoxAddDialog(project) {
                     && !devUrlI.value.trim().startsWith("https://github.com/")) {
                 return "A dev box needs a GitHub repo URL (https://github.com/owner/repo).";
             }
-            // Branch is REQUIRED in the webui (the in-supervisor CLI may omit it
+            // Branch is REQUIRED in the webui (the project container's CLI may omit it
             // and take the repo default). Client-side only: an omitted branch is
             // a valid server-side state, so this is an affordance, not a gate.
             if (selectedPreset.dev && !devBranchI.value.trim()) {
@@ -21150,7 +21150,7 @@ function schedulePolling() {
 
 // Periodic re-sync of the ACTIVE project's service tabs. The tab set is
 // server-side probe-gated — an exported port (or a box editor) shows only once
-// it's actually LISTENING on the supervisor netns — so the documented flow
+// it's actually LISTENING on the project container's netns — so the documented flow
 // "register the port, THEN start serving it" leaves the tab hidden until the
 // listener comes up, and nothing re-fetches after that. Without this, a
 // newly-listening surface only appears on a manual project re-select or a full
@@ -22855,7 +22855,7 @@ async function activateProject(name, opts) {
 
 // `hidden_services` on the vault project entry lists service ids the user
 // hid via the config box. Visibility is a pure client-side filter — the
-// services stay enabled on the supervisor. We intersect against the live
+// services stay enabled in the project. We intersect against the live
 // enabled set (so stale ids from a since-disabled service are harmless) and
 // enforce a floor of one: a project never presents an empty tab strip.
 function visibleServiceIds(projectName, enabled) {
@@ -25254,7 +25254,7 @@ function removeProjectFromSidebar(project) {
 // surfaces, the unified "Add extension" sense (Editor now; Overleaf-style compose
 // surfaces later). Client-rendered from the services map: `code-server` present ⇒
 // on. The toggle goes through `update` enable/disable code-server, which RECREATES
-// the container — supported on BOTH substrates now (dind via _recreate_supervisor,
+// the container — supported on BOTH substrates now (dind via _recreate_project_container,
 // docker via _recreate_docker_substrate). Universal (renders on every flavor).
 // `enabled` null (no tab list): the rows carry no state and no button, and a
 // sentence says what to do first.
@@ -25427,7 +25427,7 @@ function statusBarRow(name, box, sb, projectRunning) {
 
 
 // The exported-ports surface (STAGE_EXPORTED_PORTS): register a port the PI is
-// serving inside the supervisor (rs-project-<proj>:<port>) so it shows as an http
+// serving inside the project's container (rs-project-<proj>:<port>) so it shows as an http
 // tab. Renders REGARDLESS of whether services have loaded — you register a port,
 // THEN start serving it. The list is the broker's port_list; page tabs appear
 // as soon as the port is registered (unconditional — a not-yet-serving port
@@ -25981,7 +25981,7 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
     const addBtn = el("button", { class: "btn btn-secondary" }, ["Add"]);
     // Box selector (F3 Slice 2b): a dind project's boxes each surface a box-term-<name>
     // service; the operator can expose a 127.0.0.1 port on one of them, or on the
-    // supervisor (value ""). Absent when the project has no boxes.
+    // project's container (value ""). Absent when the project has no boxes.
     const svcs = (state.projectServices && state.projectServices[project.name]) || {};
     const boxNames = Object.keys(svcs)
         .filter((id) => id.startsWith("box-term-"))
@@ -26036,7 +26036,7 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
             rm.onclick = () => removePort(rmKey, isPt);
             // A box entry (F3 Slice 2b) shows its box + in-box app port; a
             // pass-through claim shows its host span + target; a
-            // supervisor/docker entry shows the plain port.
+            // project-container entry shows the plain port.
             const cnt = e.count || 1;
             const ptSpan = isPt
                 ? (cnt > 1 ? `${e.host_port}-${e.host_port + cnt - 1}`
@@ -26474,7 +26474,7 @@ async function setServiceHidden(project, serviceId, hide) {
 // "Visual vs CLI" is a product grouping, not a transport one, so it's an
 // explicit (optional) `surface` field defaulting to kind-derived: http
 // surfaces (code-server, future exported ports) are visual; ssh surfaces
-// (Supervisor/Management/PI shells) are cli. An entry may override by
+// (the project's and the boxes' terminals) are cli. An entry may override by
 // declaring `surface` in services.py — it rides the whole-dict /services
 // payload to here for free.
 function surfaceOf(id, svc) {
@@ -27007,7 +27007,7 @@ function renderServiceTabs(projectName, enabled) {
     // + Add box sits in the chrome cluster — chip-adjacent, BEFORE the
     // separator (PI decision: `Projects | name | + | ─ | tabs`) — for ANY
     // dind project (research + sandbox-dind): the server stamps `box_harness`
-    // on the always-present Supervisor tab spec (STAGE_DIND_UNIFY); on
+    // on the always-present `supervisor` tab spec (STAGE_DIND_UNIFY); on
     // research the harness is staged lazily on the first box_add. Boxes are
     // created where they appear, not in a sidebar settings panel.
     const boxHarness = !!(enabled["supervisor"] && enabled["supervisor"].box_harness);

@@ -29,7 +29,7 @@ Two data files, two jobs:
 `load_defaults()` READS AND VALIDATES (mirroring `box_catalog.load_registry`) — it
 is not a bare merge. That matters because the resolved pairs are frozen into a
 project's `.orchestrator/project.json` at create and then read back VERBATIM by
-`rs-sandbox` inside the supervisor, which has no catalog to check
+`rs-sandbox` inside the project's container, which has no catalog to check
 them against (it is staged as a standalone stdlib script; there is no `cli/`
 package in the image). A typo in the operator's override file would otherwise be
 merged, frozen, and emitted as `--model opuss` on every spawn, failing at agent
@@ -57,7 +57,7 @@ CATALOG_PATH = BUILTIN_DIR / "catalog.json"
 DEFAULTS_PATH = BUILTIN_DIR / "defaults.json"
 
 # The container types that run an agent, plus the ephemeral dev-lane reviewer.
-# Each resolves its own pair; a box does NOT inherit the supervisor's. The first
+# Each resolves its own pair; a box does NOT inherit the user agent's. The first
 # two are frozen into a project's marker at
 # create (lockstep with the marker's `models` block and rscore's per-type request
 # fields); `reviewer` is NEVER marker-frozen — `rscore.read_reviewer_choice`
@@ -251,7 +251,7 @@ def load_defaults(base_path: Path | None = None,
     Raises ModelCatalogError on malformed JSON, an unknown container-type key, an
     unknown model alias, or an unknown effort level — in EITHER file. This is a
     validating loader, not a merge: its output is frozen into a project's marker
-    at create and read back verbatim inside the supervisor, where nothing can
+    at create and read back verbatim inside the project's container, where nothing can
     check it (see the module docstring).
 
     Paths default at CALL time, not at import — see load_catalog.
@@ -299,7 +299,7 @@ def resolve(ctype: str, model: str = "", effort: str = "", *,
 
     `model`/`effort` are the caller's EXPLICIT choices; "" means "not specified —
     use the type's default". Returns a pair that is always valid together, so the
-    result is safe to freeze into the project marker (which in-supervisor readers
+    result is safe to freeze into the project marker (which the project container's readers
     consume verbatim, with no catalog to check it against).
 
     The asymmetry is deliberate:

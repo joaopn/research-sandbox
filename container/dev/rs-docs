@@ -31,7 +31,7 @@ Exit codes: 0 done / ok; 1 defects (check), a failed build or a broken link
 Wiring resolution (mirrors rs-board), used by init's one read of the upstream
 mirror's record on Gitea:
   - dev BOX: GITEA_URL/GITEA_TOKEN arrive as container env.
-  - dev PROJECT (supervisor): the agent_user-bearing row of the host-staged
+  - dev PROJECT (the project's container): the agent_user-bearing row of the host-staged
     /workspace/.orchestrator/dev-gitea.json + its token file under
     ~/.dev-tokens/.
 The token travels ONLY as the Authorization header — never argv, never
@@ -152,7 +152,7 @@ class MirrorError(Exception):
 
 # ---------------------------------------------------------------- wiring
 def resolve_wiring():
-    """Box env first, else the supervisor's staged wiring (rs-board's
+    """Box env first, else the project container's staged wiring (rs-board's
     resolution, mirrored). Returns (Gitea root URL, token)."""
     token = os.environ.get("GITEA_TOKEN") or ""
     if token:

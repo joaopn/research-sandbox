@@ -12,7 +12,7 @@ FROM continuumio/miniconda3:latest
 # the fleet; this sibling isolates extension-base changes to extension images.
 #
 # Access model: box containers are reached via the webui kind=ssh dispatcher
-# CHAINING `docker exec` from the supervisor — they run no sshd of their own;
+# CHAINING `docker exec` from the project's container — they run no sshd of their own;
 # byobu provides the persistent tab session. runc
 # (no DIND). The agent (claude) and editor (code-server) are NOT baked — the box
 # entrypoint cp's them from the RO-mounted host dists at boot, so this base stays
@@ -33,7 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN sed -i '/en_US.UTF-8/s/^# //' /etc/locale.gen && locale-gen
 ENV LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 
-# Non-root user at UID 1000 named `worker` (matches the supervisor's UID so
+# Non-root user at UID 1000 named `worker` (matches the project container's UID so
 # bind-mounted /workspace subdirs are read/writable; HOME=/home/worker, which the
 # box entrypoint assumes). NOPASSWD:ALL — the container
 # is the security boundary.

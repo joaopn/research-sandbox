@@ -29,7 +29,7 @@ Exit codes: 0 success; 1 a refusal or failure (one line on stderr);
 Wiring resolution (mirrors rs-board, which mirrors rs-land):
   - dev BOX: GITEA_URL/GITEA_TOKEN/GITEA_USER/REPO_NAME arrive as container
     env — used as-is (the API base is <GITEA_URL>/api/v1).
-  - dev PROJECT (supervisor): the agent_user-bearing row of the host-staged
+  - dev PROJECT (the project's container): the agent_user-bearing row of the host-staged
     /workspace/.orchestrator/dev-gitea.json + its token file under
     ~/.dev-tokens/.
 The Gitea token travels ONLY as the Authorization header to Gitea — never
@@ -197,7 +197,7 @@ def clean_output(text):
 
 # ---------------------------------------------------------------- wiring
 def resolve_wiring():
-    """Box env first, else the supervisor's staged wiring (the rs-board
+    """Box env first, else the project container's staged wiring (the rs-board
     resolution, mirrored). Returns (api base, token, owner, repo)."""
     token = os.environ.get("GITEA_TOKEN") or ""
     if token:

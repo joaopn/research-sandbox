@@ -12,7 +12,7 @@ checked out on the base branch (other sessions share that one HEAD; a moved
 clone once silently re-based every other session's new tree), `list` warns,
 `done` is ungated so cleanup always works. The base branch comes from the dev
 wiring — GITEA_BRANCH in a dev box's env, else the agent_user-bearing row of
-/workspace/.orchestrator/dev-gitea.json on a dev project's supervisor (the
+/workspace/.orchestrator/dev-gitea.json in a dev project's container (the
 rs-land / rs-board resolution) — never from the clone's HEAD; --base
 overrides the default base only, never the guard.
 
@@ -30,7 +30,7 @@ recurring maintenance stays with git's defaults (auto-gc untouched).
 
 Dev-lane gate: rs-wt refuses unless the discovered clone's `origin` remote is
 the shared Gitea (both dev surfaces clone from it by construction — the dev
-project supervisor via rscore._run_dev_clone, a dev box via the entrypoint dev
+project's container via rscore._run_dev_clone, a dev box via the entrypoint dev
 block). A light-path clone (GitHub https) is deliberately refused.
 
 Standalone by design: baked into the sandbox-dind and sandbox-box images, so
@@ -56,7 +56,7 @@ WT_ROOT = WORKSPACE / WT_DIRNAME
 BRANCH_PREFIX = "agent/"
 
 # MIRROR-PAIR LOCKSTEP (three-way): the shared-Gitea origin every dev clone is
-# minted from. cli/gitea.py GITEA_CONTAINER + GITEA_INNER_PORT (the supervisor
+# minted from. cli/gitea.py GITEA_CONTAINER + GITEA_INNER_PORT (the project's
 # clone, rscore._run_dev_clone) and cli/rs_sandbox.py DEV_GITEA_URL (the box
 # clone) — this file is image-baked standalone and cannot import either.
 # Pinned by the unit test.
@@ -73,7 +73,7 @@ NAME_MAX = _BRANCH_NAME_MAX - len(BRANCH_PREFIX)
 # directory name under WT_ROOT, so path separators are out.
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
-# The dev wiring the host stages into a dev PROJECT's supervisor
+# The dev wiring the host stages into a dev PROJECT's container
 # (rscore._stage_dev_gitea). Joined onto WORKSPACE at CALL time, never at
 # import: the unit fixture re-points WORKSPACE after import. A dev BOX has no
 # such file — its wiring is container env (BASE_BRANCH_ENV, emitted by

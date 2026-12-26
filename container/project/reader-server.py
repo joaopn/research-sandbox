@@ -9,7 +9,7 @@ text file as escaped text with line numbers and Pygments' colours, an image fitt
 to the pane, a document the browser shows (PDF, HTML, video) in a pane. What
 neither the reader nor the browser shows, and text above the render ceiling
 (rendered markdown and notebooks have no such ceiling), gets a page that says so.
-Ships in the reader dist (`tools/`) and is cp'd into a reader-enabled supervisor at
+Ships in the reader dist (`tools/`) and is cp'd into a reader-enabled project container at
 boot, run under the container conda python.
 
 Addresses: /tree/<path> a folder, /view/<path> a file (/view/<path>?source a
@@ -80,7 +80,7 @@ from typing import NamedTuple
 
 # ---- knobs (named, with reasoning — see CLAUDE.md "no magic numbers") -------
 
-# The listen port on the supervisor netns; the webui reaches it via container DNS
+# The listen port on the project container's netns; the webui reaches it via container DNS
 # (rs-project-<proj>:<port>). Fixed at the reader service's default_port; the env
 # override exists only for the harness. Mirrors CODE_SERVER_STUB_PORT's shape.
 READER_PORT = int(os.environ.get("READER_PORT", "8445"))
@@ -235,7 +235,7 @@ log = logging.getLogger("reader")
 #
 # What carries the containment is the dot rule, and it carries it alone: every
 # credential-bearing path any flavor writes into a workspace is dot-leading —
-# .claude/.credentials.json (supervisor + each worker), the rebuild stashes
+# .claude/.credentials.json (the project's agent + each worker), the rebuild stashes
 # (.creds-stash, .creds-stash-home.json, .creds-stash-pi, .ssh-stash,
 # .gitconfig-stash),
 # .role-mcps/<role>/.creds/, the .orchestrator control plane, a box's staged
@@ -2665,7 +2665,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._fail(404)
         # STREAM raw bytes rather than read the whole file into memory: mnt/
         # routinely holds multi-GB research files, and a few concurrent large GETs
-        # would OOM the memory-capped supervisor. stat FIRST (a failure there 404s
+        # would OOM the memory-capped project container. stat FIRST (a failure there 404s
         # cleanly, before any header is sent); then stream the body in kernel-sized
         # chunks (HEAD sends headers only). A failure mid-stream can't be recovered
         # into a status — headers are already on the wire — so it just aborts.

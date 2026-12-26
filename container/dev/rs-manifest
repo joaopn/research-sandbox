@@ -45,7 +45,7 @@ run (no dev wiring, Gitea unreachable or answering an error, no PLAN/DONE).
 Wiring resolution (mirrors rs-land):
   - dev BOX: GITEA_URL/GITEA_TOKEN/GITEA_USER/REPO_NAME arrive as container
     env — used as-is.
-  - dev PROJECT (supervisor): the agent_user-bearing row of the host-staged
+  - dev PROJECT (the project's container): the agent_user-bearing row of the host-staged
     /workspace/.orchestrator/dev-gitea.json + its token file under
     ~/.dev-tokens/ (never the row's active-fork `user`).
 
@@ -131,7 +131,7 @@ class Unreachable(Exception):
 
 
 def resolve_wiring() -> None:
-    """Box env first, else the supervisor's staged wiring (rs-land's
+    """Box env first, else the project container's staged wiring (rs-land's
     resolution, mirrored; every failure here is exit 2)."""
     token = os.environ.get("GITEA_TOKEN") or ""
     if token:

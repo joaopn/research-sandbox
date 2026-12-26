@@ -26,7 +26,7 @@ READY_MARKER="/run/rs-router-ready"
 # The ranges every mode drops: the private ones, and 100.64.0.0/10, the shared
 # range Tailscale uses (the operator's tailnet). Config's resolver validation
 # (cli/rscore.py PRIVATE_RESOLVER_RANGES) refuses the same ones plus loopback;
-# keep the two in lockstep. The inner guard (container/supervisor/
+# keep the two in lockstep. The inner guard (container/project/
 # inner-guard.sh) drops the same ranges for a project's inner containers: the
 # private ones for the neighbours a box reaches without crossing this router,
 # and 100.64.0.0/10 so that a named allow on a project's range (mcp-allow.sh)

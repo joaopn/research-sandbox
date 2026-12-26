@@ -1,5 +1,5 @@
 #!/opt/conda/bin/python
-"""rs-sandbox — sandbox-project box lifecycle, inside the supervisor.
+"""rs-sandbox — sandbox-project box lifecycle, inside the project's container.
 
 The agent-less "sandbox project" flavor (STAGE_SANDBOX_PROJECT.md) is a
 collection of blank, isolated boxes for running un-vetted code (e.g.
@@ -45,7 +45,7 @@ ORCH = WORKSPACE / ".orchestrator"
 EXTENSIONS_JSON = ORCH / "extensions.json"
 PROJECT_JSON = ORCH / "project.json"
 # The host stages the resolved box-preset catalog here (cli/box_catalog.load_catalog,
-# STAGE_BOX_EXT_UX) so this in-supervisor CLI resolves presets offline; refreshed at
+# STAGE_BOX_EXT_UX) so this CLI in the project's container resolves presets offline; refreshed at
 # every box_add (Q1→live: operator-registered types usable on existing projects).
 BOX_CATALOG_JSON = ORCH / "box-catalog.json"
 # The stable MCP source the box entrypoint merges into the box's .mcp.json at
@@ -55,15 +55,15 @@ BOX_CATALOG_JSON = ORCH / "box-catalog.json"
 EMPTY_MCP_SOURCE = json.dumps({"mcpServers": {}}, indent=2, sort_keys=True) + "\n"
 
 INNER_NETWORK = "rs-inner"
-# Management supervisor stages the dist here at create; RO copy-source the box's
+# The agent dist, staged here in the project's container at create; RO copy-source the box's
 # entrypoint cp's into its own ~/.local (no bake; STAGE_AGENT_DIST slice 2).
 AGENT_DIST_MOUNT = "/opt/agent-dist"
 # Editor (code-server) dist (STAGE_EDITOR_DIST), staged the same way. Re-declared
-# (this in-supervisor CLI can't import rscore — drags docker/yaml in), mirroring
+# (this CLI in the project's container can't import rscore — drags docker/yaml in), mirroring
 # AGENT_DIST_MOUNT. The box's entrypoint deploys it only when RS_SERVICE_CODE_SERVER
 # is enabled (forwarded from the project's flag) AND the mount is populated.
 EDITOR_DIST_MOUNT = "/opt/editor-dist"
-# Node seed (STAGE_NODE_SEED), staged into the supervisor the same way. MIRROR of
+# Node seed (STAGE_NODE_SEED), staged into the project's container the same way. MIRROR of
 # rscore.NODE_DIST_MOUNT (pytest-pinned). A box whose preset asks for node
 # RO-mounts it and copies it into its own ~/.local as the first step of its
 # run-once setup (_NODE_SETUP_STEP), so the box images carry no node of their own.
@@ -322,7 +322,7 @@ BOX_IMAGE_MISSING_MSG = ("box {name!r} cannot run: its box image is not in the "
 BOX_IMAGE_BROWSER = "rs-sandbox-box-browser:latest"
 # The browser image's baked stdio MCP server name(s). ⚠ MIRROR of
 # cli/box_catalog.py::BAKED_BROWSER_MCPS — this file is staged standalone into
-# the supervisor (no cli/ package in-image), so it CANNOT import the canonical
+# the project's container (no cli/ package in-image), so it CANNOT import the canonical
 # constant; a host pytest pins the two equal. Used by cmd_create's collision
 # die (two-gate lockstep with box_add's host-side pre-flight).
 BAKED_BROWSER_MCPS = ("playwright",)
@@ -336,7 +336,7 @@ BAKED_BROWSER_MCPS = ("playwright",)
 # boxes runs restricted, with a `browser` warning): fail closed.
 BROWSER_TRUST_LABEL = "research.box.browser-trust"
 MANAGED_SETTINGS_IN_BOX = "/etc/claude-code/managed-settings.json"
-# The empty-deny policy file, in this (the supervisor) user's home — never under
+# The empty-deny policy file, in this (the project container's) user's home — never under
 # /workspace, so no box can write it. A recreate wipes the home; every trusted
 # run (and a plain start) writes it again first.
 TRUSTED_POLICY_DIR = ".rs-box-policy"
@@ -350,7 +350,7 @@ BOX_IP_LO = 14
 BOX_IP_HI = 25  # inclusive
 # Per-box editor host-port pool. When a box opts into the editor, the inner
 # `docker run -p <port>:8443` publishes the box's code-server stub onto the
-# SUPERVISOR's network namespace (the inner dockerd's host), so the webui reaches
+# PROJECT CONTAINER's network namespace (the inner dockerd's host), so the webui reaches
 # it at rs-project-<proj>:<port>. Distinct from the box-internal 8443/8444 (those
 # live in the box netns); 100 ports ≫ the 12-IP box ceiling. Allocated
 # sequentially, the same discipline as the IP pool.
@@ -358,9 +358,9 @@ BOX_EDITOR_PORT_LO = 8500
 BOX_EDITOR_PORT_HI = 8599  # inclusive
 # Per-box loopback publish-port pool (F3 Slice 2b). When a box exposes a
 # 127.0.0.1 service, `docker run -p <pub_super>:<app_port>` publishes it onto the
-# SUPERVISOR's netns (like the editor pool) and an in-box forwarder bridges
+# PROJECT CONTAINER's netns (like the editor pool) and an in-box forwarder bridges
 # lo→eth0 so the DNAT reaches it. A DISTINCT band from the editor pool (both live
-# on the supervisor netns; disjoint so they never collide); 100 ports ≫ the 12-IP
+# on the project container's netns; disjoint so they never collide); 100 ports ≫ the 12-IP
 # box ceiling. Lockstep: rscore._EXPORT_BOX_LOOPBACK_PORT_LO/HI reserves this same
 # band from operator-registerable top-level ports.
 BOX_LOOPBACK_PORT_LO = 8600
@@ -395,7 +395,7 @@ DEV_CAPS = [
 DEV_PIDS_LIMIT = "512"
 # Host-staged dev wiring: the non-secret half (gitea_ip + attached repos) lives
 # in the bind-mounted .orchestrator/ (webui-readable — NEVER a token); the token
-# is staged separately into the supervisor's own fs, OUTSIDE the workspace.
+# is staged separately into the project container's own fs, OUTSIDE the workspace.
 DEV_GITEA_JSON = ORCH / "dev-gitea.json"
 DEV_TOKENS_DIR = Path(os.environ.get("HOME", "/home/research")) / ".dev-tokens"
 # In-box gitea URL: the box resolves the NAME via its --add-host entry.
@@ -405,7 +405,7 @@ DEV_GITEA_URL = "http://rs-gitea:3000"
 # substituted where RS composes the box's text so no template token reaches
 # the agent.
 # MIRROR-PAIR LOCKSTEP with cli/rscore.py's BASE_BRANCH_TOKEN — this file is
-# streamed into the supervisor standalone and cannot import rscore.
+# streamed into the project's container standalone and cannot import rscore.
 BASE_BRANCH_TOKEN = "{{BASE_BRANCH}}"
 
 # Box names: lowercase, must match the webui tab-id regex so the tab
@@ -464,7 +464,7 @@ def die(msg: str) -> NoReturn:
 
 def box_container(name: str) -> str:
     # Box family: reuses the webui tab synthesis (box_term_service) and the
-    # _recreate_supervisor restart delegation, which both key on this name.
+    # _recreate_project_container restart delegation, which both key on this name.
     return f"rs-box-{name}"
 
 
@@ -481,10 +481,10 @@ def _docker_input(data: bytes, *args: str) -> subprocess.CompletedProcess:
 
 
 def _require_dind_project() -> None:
-    """rs-sandbox (the box harness) runs in ANY dind supervisor (STAGE_DIND_UNIFY).
+    """rs-sandbox (the box harness) runs in ANY dind project container (STAGE_DIND_UNIFY).
     Only the docker containment substrate has no inner dockerd, so reject just that;
     a missing/legacy marker defaults to dind (greenfield). Mirrors the host-side
-    `_running_dind_supervisor` gate (substrate, not flavor)."""
+    `_running_dind_project_container` gate (substrate, not flavor)."""
     try:
         substrate = json.loads(PROJECT_JSON.read_text()).get("substrate")
     except (OSError, json.JSONDecodeError):
@@ -560,7 +560,7 @@ def allocate_editor_port(entries: dict[str, dict]) -> int:
 
 
 def allocate_loopback_pub(entries: dict[str, dict]) -> int:
-    """Lowest free supervisor-netns publish port for an exposed box loopback port
+    """Lowest free publish port on the project container's netns for an exposed box loopback port
     (F3 Slice 2b). Scans every box's loopback_ports list (a box can expose more
     than one), the editor-pool sibling for the per-box publish surface."""
     taken: set[int] = set()
@@ -1162,7 +1162,7 @@ def _entry_share(entry: object) -> bool:
 
 
 def _name_clashes(name: str) -> str:
-    """Why this box name cannot own a mailbox, or "" — the in-supervisor half
+    """Why this box name cannot own a mailbox, or "" — the project container's half
     of the two-gate lockstep with rscore.box_add: a reserved name (the project
     agent's `agent`), compared case-folded."""
     if name.casefold() in {r.casefold() for r in RESERVED_MAILBOX_NAMES}:
@@ -1192,7 +1192,7 @@ def _stage_box_workspace(name: str, preset: dict, *, share: bool = False) -> Non
 def _write_box_file(ws: Path, fname: str, text: str) -> None:
     """Write `text` to the box's /workspace/<fname> without ever OPENING what
     sits at that name. The folder is writable from inside the box, so a link
-    planted there would point at any supervisor file (resolved on THIS side),
+    planted there would point at any file of the project's container (resolved on THIS side),
     and a planted FIFO would block a plain write — and the project start it
     runs in — forever. Instead: write a fresh temp file next to it
     (O_EXCL|O_NOFOLLOW refuses anything re-planted there; a leftover at the
@@ -1226,7 +1226,7 @@ def _die_box_file(ws: Path, fname: str, e: OSError, *, at_create: bool,
     remove. Names the object that failed: a rename onto a folder reports the
     TARGET as filename2, an unlink or open of the temp name reports the temp
     as filename, a failed write carries neither (then the file itself). Uses
-    strerror only — str(e) carries the supervisor's absolute path."""
+    strerror only — str(e) carries the project container's absolute path."""
     failed = e.filename2 or e.filename
     shown = os.path.basename(os.fspath(failed)) if failed else fname
     template = BOX_FILE_CREATE_ERROR if at_create else BOX_FILE_RUN_ERROR
@@ -2037,7 +2037,7 @@ def _folder_mounts(folders: list[str]) -> tuple[list[str], list[str], list[dict]
     return argv, kept, warnings
 
 
-# Mailbox warning reasons → the in-supervisor stderr wording (the host renders
+# Mailbox warning reasons → the project container's stderr wording (the host renders
 # its own table from the structured reason, where a command prints it).
 _MAILBOX_REASON_TEXT = {
     "missing": "the reserved shared/ folder in its workspace could not be created",
@@ -2194,8 +2194,8 @@ def _ensure_dev_bridge(name: str, subnet: str) -> str:
     return net
 
 
-# The opt-in fetch surface's supervisor-side halves: the host stages these
-# into THIS supervisor when the project carries rs-fetch consumers; an
+# The opt-in fetch surface's halves in the project's container: the host stages these
+# into THIS container when the project carries rs-fetch consumers; an
 # rs-fetch-ENABLED box run copies them in (universal staging is retired).
 # They sit in RS's folder here (MIRRORS of rscore.RS_FETCH_BIN / RS_SYNC_BIN,
 # pinned); in a fetch box they land on PATH (BOX_FETCH_BIN / BOX_SYNC_BIN).
@@ -2359,11 +2359,11 @@ def _stage_box_publish(cname: str) -> list[dict]:
 
 def _stage_box_fetch(cname: str) -> list[dict]:
     """Copy the opt-in fetch surface into a just-run rs-fetch-ENABLED box: the
-    rs-fetch tool (from this supervisor's own staged copy, root-owned 0755) +
+    rs-fetch tool (from this project container's own staged copy, root-owned 0755) +
     the READ-ONLY operator token (0600, stdin as the box user — never argv,
     never the workspace) + the global fetch wiring (non-secret repo->owner
     rows, to ~/.dev-tokens/fetch-wiring.json where rs-fetch reads it). Called
-    ONLY for a fetch-flagged box now, so missing supervisor halves are a LOUD
+    ONLY for a fetch-flagged box now, so missing project-container halves are a LOUD
     warning (the surface was explicitly requested — the retired universal
     staging skipped silently): the heal is the project's Update (the host
     re-stages the halves for fetch-consumer projects, then re-runs this
@@ -2412,7 +2412,7 @@ def _stage_box_fetch(cname: str) -> list[dict]:
         print(f"warning: operator-token staging into box {cname!r} failed: "
               f"{err}", file=sys.stderr)
     # Global fetch wiring (non-secret; rs-fetch's fork-owner source in a box).
-    # Warn-skip when the supervisor copy is absent — an older staging; heals
+    # Warn-skip when the project container's copy is absent — an older staging; heals
     # the same way as the halves above.
     try:
         wiring = FETCH_WIRING_FILE.read_text()
@@ -3138,7 +3138,7 @@ def _install_harness_now(name: str, cname: str, entry: dict) -> str:
 
 
 # Per-agent env for a BOX (home /home/worker) — MIRROR of rscore._agent_env
-# (this file is staged into the supervisor standalone and cannot import rscore;
+# (this file is staged into the project's container standalone and cannot import rscore;
 # the pytest pins the two equal after home substitution). Registry order; claude
 # needs none. pi: its relocated agent dir + telemetry off (pi runs online).
 _AGENT_BOX_ENV: dict[str, list[tuple[str, str]]] = {
@@ -3161,7 +3161,7 @@ def _project_agents() -> list[str]:
 def _project_box_pair() -> dict:
     """The project's default (model, effort) pair for a BOX, from the marker the
     host wrote at create (STAGE_MODEL_SELECT). Read VERBATIM: this CLI is staged
-    into the supervisor as a standalone stdlib file — there is no `cli/` package
+    into the project's container as a standalone stdlib file — there is no `cli/` package
     and no model catalog here — so it cannot resolve or validate anything. The
     host guarantees the pair is already resolved and mutually valid (an
     effort-less model never carries an effort), which is exactly why the marker is
@@ -3280,7 +3280,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     image = BOX_IMAGE_BROWSER if browser else BOX_IMAGE
     # A trusted browser: both halves or neither (fail closed — restricted with
     # a `browser` warning when the image cannot honour it or the policy file
-    # cannot be written). `--mount`, never `-v`: on a supervisor recreate
+    # cannot be written). `--mount`, never `-v`: on a recreate of the project's container
     # the inner daemon restarts the old container before this re-run writes
     # the (wiped) policy file again, and `-v` would make dockerd create a
     # root-owned FOLDER at the missing source; `--mount` just fails that start.
@@ -3363,11 +3363,11 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     _reserve_box_paths(WORKSPACE / sub, share)
     mailbox_mounts, mailbox_warnings = _mailbox_mounts(name, WORKSPACE / sub,
                                                        share)
-    # Publish the box's code-server stub (8443) onto the supervisor netns at
+    # Publish the box's code-server stub (8443) onto the project container's netns at
     # editor_port so the webui can reach it at rs-project-<proj>:<editor_port>.
     editor_publish = (["-p", f"{editor_port}:8443"]
                       if (editor and editor_port) else [])
-    # F3 Slice 2b: publish each exposed loopback port onto the supervisor netns.
+    # F3 Slice 2b: publish each exposed loopback port onto the project container's netns.
     # -p <pub_super>:<app_port> DNATs to the box's eth0:<app_port>, where the in-box
     # forwarder (launched below) listens and relays to 127.0.0.1:<app_port>.
     lp_list = loopback_ports or []
@@ -3419,7 +3419,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
         dev_env = []
     # Agent model + effort (STAGE_MODEL_SELECT). Fixed at `docker run` — a plain
     # `docker restart` does NOT re-evaluate env — so _rerun_box re-applies them
-    # from the stored entry on every restart / supervisor recreate.
+    # from the stored entry on every restart / project-container recreate.
     # The pair is claude's (ANTHROPIC_MODEL / CLAUDE_CODE_EFFORT_LEVEL); an
     # non-claude agent's box carries no RS-side model (the PI picks in-app).
     # The pair now lives in the box agent's own settings file (written after
@@ -3516,7 +3516,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
         # Preset input fields: deliver ~/.rs-box.env BEFORE first boot via
         # create → cp → start — never -e (inner `docker inspect` would carry
         # the values) and never the workspace (host/webui-readable). The cp is
-        # safe by construction: supervisor→inner has NO userns shift (the
+        # safe by construction: project container→inner has NO userns shift (the
         # box's `worker` gets this user's ids at its boot) and docker cp
         # preserves mode, so the 0600 file lands owned by the box user; the
         # box's home is image-resident (the skel restore never fires there), so
@@ -3734,7 +3734,7 @@ def _rerun_box(name: str, entry: dict) -> list[dict]:
              # them (F3 Slice 2b), same reason as editor_port/model above.
              loopback_ports=entry.get("loopback_ports") or [],
              # From the STORED entry, not re-derived: env is fixed at docker run,
-             # so a restart (and the supervisor-recreate relaunch loop, which
+             # so a restart (and the project-container-recreate relaunch loop, which
              # lands here) must re-apply the box's own pair or it evaporates.
              model=entry.get("model") or "",
              effort=entry.get("effort") or "",
@@ -3866,7 +3866,7 @@ def cmd_create(args: argparse.Namespace) -> None:
                 "greeting/web; fix the box type in the catalog")
         # Per-consumer forks: the box's gitea identity is minted HOST-side
         # (research/webui box add) before this runs and arrives as
-        # --gitea-user; a bare in-supervisor `rs-sandbox create` cannot mint
+        # --gitea-user; a bare `rs-sandbox create` in the project's container cannot mint
         # it (the gitea admin token is host-only).
         if not (args.gitea_user or "").strip():
             die("a dev box is added from the box window of the web interface, "
@@ -3922,7 +3922,7 @@ def cmd_create(args: argparse.Namespace) -> None:
             f"browser image's baked tools; rename them or drop the browser")
     # Trusted browser: chosen here, recorded, fixed after. Two-gate lockstep
     # with box_add (which refuses the same three first, before any host side
-    # effect); this gate covers the in-supervisor path. Before any state write.
+    # effect); this gate covers the path inside the project's container. Before any state write.
     # The text reaches the browser through the op tail: no CLI names in it.
     # getattr: callers that build the namespace by hand predate the option.
     trusted_browser = bool(getattr(args, "trusted_browser", False))
@@ -3935,7 +3935,7 @@ def cmd_create(args: argparse.Namespace) -> None:
             die("this project's browser box image predates trusted browsers; "
                 "Update the project, then retry")
     # A fields preset needs its env file staged BEFORE the run. The sanctioned
-    # path (the project's Add-box window) stages it; a direct in-supervisor run
+    # path (the project's Add-box window) stages it; a direct run in the project's container
     # is the power path — stage ~/.rs-box-env/<name>.env yourself.
     preset_setup = (preset.get("setup") or "").strip()
     pinned_setup = _preset_names_app_pins(preset)
@@ -3980,7 +3980,7 @@ def cmd_create(args: argparse.Namespace) -> None:
         dev_subnet, ip = allocate_dev_subnet(entries)
     else:
         ip = allocate_ip(entries)
-    # A box editor publishes onto a per-box supervisor-netns port (0 = no editor).
+    # A box editor publishes onto a per-box port on the project container's netns (0 = no editor).
     editor_port = allocate_editor_port(entries) if editor else 0
     # A sharing box's mailbox is created where the owner is, before the first
     # run (a bind source must exist); an existing folder of that name is
@@ -4114,7 +4114,7 @@ def cmd_create(args: argparse.Namespace) -> None:
 
 def cmd_restart(args: argparse.Namespace) -> None:
     """Re-run a box from its extensions.json entry, in a new container. Called by
-    the host _recreate_supervisor restart loop (an Update moves every box onto
+    the host _recreate_project_container restart loop (an Update moves every box onto
     the current box image) — delegated here so the docker-run logic lives in one
     place. Identical to `start` for a gone container; named `restart` for the
     recreate-loop caller's clarity."""
@@ -4130,7 +4130,7 @@ def cmd_restart(args: argparse.Namespace) -> None:
 
 def cmd_expose(args: argparse.Namespace) -> None:
     """Expose a box's 127.0.0.1:<app_port> as a webui tab (F3 Slice 2b). Allocate
-    a supervisor-netns publish port, record it on the entry, re-run the box (so the
+    a publish port on the project container's netns, record it on the entry, re-run the box (so the
     new -p publish + forwarder take effect — -p is fixed at docker run), and print
     the pub_super for the host to register. Idempotent on app_port."""
     _require_dind_project()

@@ -11,12 +11,12 @@ Edits to anything in `cli/`, `container/`, or `agent/` require an image rebuild.
 
 | Edited path | Rebuild | Reach existing projects |
 |---|---|---|
-| `container/supervisor/inner-guard.sh`, `inner-fence.sh` | substrate-base | Update |
+| `container/project/inner-guard.sh`, `inner-fence.sh` | substrate-base | Update |
 | `container/dev/*` | sandbox-dind, sandbox-box | Update |
 | `container/researcher/rs-memory*` | sandbox-dind | Update |
 | `container/track/*` | sandbox-dind, research-viewer | Update |
 | `container/pi/*.ts`, `settings-heal.mjs` | pi's download | Update |
-| `container/supervisor/reader-*`, `code-server-*` | the Reader's or the editor's download | Update |
+| `container/project/reader-*`, `code-server-*` | the Reader's or the editor's download | Update |
 | `agent/entrypoint.sandbox-dind.sh` | sandbox-dind | Update |
 | `agent/entrypoint.minimal.sh` | minimal | Update |
 | `agent/entrypoint.sandbox-box.sh` | sandbox-box | Update |

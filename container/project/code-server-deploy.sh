@@ -5,12 +5,12 @@
 # coexistence guard: RS_SERVICE_CODE_SERVER=enabled, the /opt/editor-dist mount is
 # populated, and no system bake exists (! -e /usr/bin/code-server). Single source of
 # truth for the deploy so the interactive entrypoints (minimal / sandbox-dind /
-# supervisor / sandbox-box) don't each duplicate it. Each of them guards the call
+# sandbox-box) don't each duplicate it. Each of them guards the call
 # the same way; the deploy cp's the binary from the dist into our OWN ~/.local.
-# The host also runs it post-start through `docker exec` (a supervisor's editor
+# The host also runs it post-start through `docker exec` (a project container's editor
 # deploy at create/recreate, and the live editor enable); that caller gates on the
 # resolved code-server flag instead of the env guard, and step 0 below checks the
-# dist is populated (a supervisor has no system bake).
+# dist is populated (a project container has no system bake).
 set -uo pipefail
 
 DIST="${EDITOR_DIST_MOUNT:-/opt/editor-dist}"
@@ -189,7 +189,7 @@ fi
 #     file is a candidate too: a box or docker project restarted with a plain
 #     start keeps its old ~/.local (the agent is copied in only when absent), while
 #     the project update re-stages the mounted agent dist in place — so the mount
-#     (the supervisor's merged local/, or the docker substrate's per-agent
+#     (the project container's merged local/, or the docker substrate's per-agent
 #     <agent>/local/) is where a newer extension shows up.
 AGENT_EXT_DIR="$HOME/.local/share/rs-agent-ext"
 if [[ -d "$AGENT_EXT_DIR" ]]; then

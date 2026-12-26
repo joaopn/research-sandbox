@@ -206,7 +206,7 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
 
     # Payload: image_overlay (the base image) and repo/ref/setup (the create-time
     # light-path clone) may COEXIST — the store workflows bake `rs-sandbox-dind`
-    # AND clone a repo onto the supervisor at create (_run_light_harness runs for
+    # AND clone a repo into the project's container at create (_run_light_harness runs for
     # the dind branch independent of the overlay). Two structural rules: a
     # dind-sysbox project runs the rs-sandbox-dind image, and a repo must pin a
     # ref.

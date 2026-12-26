@@ -1,6 +1,6 @@
 #!/bin/bash
 # Byobu custom-widget plugin: render this container's role label
-# (supervisor, wrangler, librarian, …) on the status bar's left side,
+# (sandbox-dind, wrangler, librarian, …) on the status bar's left side,
 # before the tmux window list.
 #
 # Filename convention: byobu runs scripts in ~/.byobu/bin/<NN>_<name>
@@ -9,12 +9,12 @@
 # at ~/.byobu/bin/60_rolename.
 #
 # Source of truth: ~/.rs-role, a one-line file written by each
-# container's entrypoint at boot (supervisor → "supervisor"; PI
+# container's entrypoint at boot (the project's container → "sandbox-dind" or "minimal"; PI
 # containers → $RS_PI_ROLE). A file rather than an env var because the
-# supervisor's byobu session is launched via SSH, which strips the
+# project container's byobu session is launched via SSH, which strips the
 # container's environment — the marker file is the lowest-common-
 # denominator path that survives both `docker exec` (PI) and ssh
-# (supervisor) attach modes.
+# (the project's container) attach modes.
 [ -r "$HOME/.rs-role" ] || exit 0
 role=$(cat "$HOME/.rs-role" 2>/dev/null)
 [ -n "$role" ] || exit 0

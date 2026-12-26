@@ -1322,7 +1322,7 @@ CREATE_WEBUI_FIELDS = frozenset({
     "github_ssh_key", "git_user_name", "git_user_email",
     # agents: the agent-dist SET — in-box field (STAGE_MULTI_AGENT; was the single
     # `agent`). A docker box deploys the full set at boot; a sandbox-dind/dev
-    # supervisor deploys exactly the selected set into its own ~/.local and
+    # project's container deploys exactly the selected set into its own ~/.local and
     # stages it plus claude for its boxes (an explicit [] = agent-less, distinct
     # from an ABSENT key = the workflow's preset — from_kwargs keeps the two
     # apart).
@@ -1379,7 +1379,7 @@ CREATE_WEBUI_FIELDS = frozenset({
     "doer_agent", "checker_agent",
     # Opt-in rs-fetch (any non-dev workflow): an IN-BOX capability toggle —
     # stages the read-only fetch tool + operator token + wiring INSIDE the
-    # container (the supervisor, on dind); no path, no host port, no mount.
+    # container (the project's, on dind); no path, no host port, no mount.
     # from_kwargs refuses it on the dev workflow and floors it on gitea
     # bootstrap (fail-early).
     "fetch",
@@ -1747,7 +1747,7 @@ def _verb_box_presets(args: dict, _progress=None) -> dict:
 
 
 # Exported ports (STAGE_EXPORTED_PORTS) + pass-through claims
-# (STAGE_PASSTHROUGH_PORTS): every field acts on the project's own supervisor
+# (STAGE_PASSTHROUGH_PORTS): every field acts on the project container's own
 # netns or the webui's own already-published block — none is host-shaped (cf.
 # the host-root boundary). Deny-by-default field allowlist, mirroring
 # BOX_ADD_WEBUI_FIELDS. Token-gated (not in OPEN_VERBS), no step-up (a tab
@@ -2476,7 +2476,7 @@ VERBS = {
     "build_active": _verb_build_active,
     # start / stop / update are NOT here: they run on the lifecycle lane
     # (LIFECYCLE_DISPATCH), so the inline path cannot hold the accept thread
-    # for a supervisor recreate. create / destroy are NOT here either: they run
+    # for a container recreate. create / destroy are NOT here either: they run
     # on the create lane (dispatch's create/destroy branch, run_create_import).
     "attach": _verb_attach,
     "box_add": _verb_box_add,

@@ -18,9 +18,9 @@ Stdlib only. Subcommand layout:
     research project ssh     <name>
 
 State is stored in ``.env`` beside this script, plus Docker labels on the
-supervisor container (``sandbox.project=<name>``). Per-project host
+project's container (``sandbox.project=<name>``). Per-project host
 directory ``<RS_DATA>/projects/<name>/workspace/`` is bind-mounted into the
-supervisor's ``/workspace``; named volume ``rs-docker-<name>`` (or a folder of that name
+project container's ``/workspace``; named volume ``rs-docker-<name>`` (or a folder of that name
 where ``RS_INNER_DOCKER`` says) holds the inner Docker daemon state of a
 Docker-in-Docker project.
 """
@@ -1942,14 +1942,14 @@ def cmd_accounts_delete_earlier(_args: argparse.Namespace) -> None:
 
 def cmd_project_update_agent(args: argparse.Namespace) -> None:
     """Re-stage the host agent dist(s) into a running project — no image rebuild,
-    no in-supervisor network install — and, with `--agent`, ADD an agent to a
+    no network install in the project's container — and, with `--agent`, ADD an agent to a
     sandbox-dind project's set (the additive twin of `project update --agent`).
 
     No agent is baked anywhere (STAGE_AGENT_DIST slice 2); the dists live in the
     host cache (`research agent pull`/`refresh`) and every container deploys them
     via `cp` at boot. Without `--agent` (or naming only agents the project
     carries) this is an UPDATE: it re-streams the project's CURRENT set (in place,
-    so every box's mount stays live) and deploys it into the supervisor's own
+    so every box's mount stays live) and deploys it into the project container's own
     home, every RUNNING agent-bearing box, and the editors (Claude Code's
     extension forced to the shipped version) — live, no recreate. On the docker
     substrate it streams the set straight into the box (its dist mounts go stale
@@ -2139,7 +2139,7 @@ def cmd_webui(args: argparse.Namespace) -> None:
             print(_webui_import_string(target, ssh_pass))
             return
         rows: list[tuple[str, str]] = []
-        for c in get_supervisor_containers():
+        for c in get_project_containers():
             try:
                 sp = rscore.read_ssh_password(c["project"])
             except rscore.ValidationError as e:
@@ -3011,7 +3011,7 @@ def build_parser() -> argparse.ArgumentParser:
     # models/defaults.json ⊕ paths.model_defaults_file.
     _add_model_flags(c, unset_note="unset = the type's configured default")
     # Light-path harness — runs on the docker substrate AND on a sandbox-dind
-    # supervisor (create() calls it from both branches). These override the
+    # project's container (create() calls it from both branches). These override the
     # selected workflow's manifest presets. The PAT is NOT a flag (a
     # CLI arg leaks via `ps` + shell history); read it from RS_GITHUB_PAT instead.
     c.add_argument("--repo", help="https git URL to clone into /workspace/<name> "
@@ -3249,7 +3249,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "inner Docker, creds, network, SSH port, env, mounts, memory/CPU limits, "
                     "and what was installed outside /workspace (not with --fresh). "
                     "Without --rebuild, edited image-baked files (cli/rs_sandbox.py, "
-                    "container/supervisor/inner-guard.sh and inner-fence.sh, "
+                    "container/project/inner-guard.sh and inner-fence.sh, "
                     "agent/entrypoint.sandbox-dind.sh) are docker-cp'd into the "
                     "freshly-created container before its first start. With "
                     "--rebuild, RS's images are rebuilt and the stale downloads "

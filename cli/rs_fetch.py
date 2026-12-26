@@ -216,7 +216,7 @@ def _shown(text: str) -> str:
 # ACTIVE fork owner under `user` — per-consumer forks: the owner is no longer
 # derivable from the repo name). TWO homes, cascaded at the ROW level:
 #   * DEV_GITEA_JSON — the PROJECT wiring in the container workspace
-#     (supervisors + the docker substrate; rows cover THIS project's own dev
+#     (dind project containers + the docker substrate; rows cover THIS project's own dev
 #     consumers and are re-staged live on Management's active-fork change).
 #   * BOX_WIRING_JSON — the GLOBAL fetch wiring staged into an rs-fetch-enabled
 #     surface's home dir (every mirrored dev repo -> its active fork owner).

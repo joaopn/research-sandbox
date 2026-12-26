@@ -2,7 +2,7 @@
 
 Two kinds today: `ssh` (WS-wrapped, browser xterm.js terminal) and `http`
 (reverse-proxied with a cookie-issued session). Adding a same-kind service
-is a registry entry plus a per-supervisor entrypoint conditional. New
+is a registry entry plus a conditional in the project container's entrypoint. New
 kinds need a server-side dispatcher in server.py and a renderer branch
 in static/app.js. Per-project enablement layers on top of this registry
 in project_services_handler, which is probe-driven: a non-always-on http
@@ -16,7 +16,7 @@ import socket
 from datetime import datetime, timedelta, timezone
 
 # The listen address (B156): the webui must REACH every project network (it SSHes
-# to supervisors by container DNS) but LISTEN only where the operator's browser
+# to project containers by container DNS) but LISTEN only where the operator's browser
 # arrives — the router network (`rs-sandbox`), onto whose address docker's
 # published ports are mapped (the gateway pin). `research webui start` passes that
 # network's subnet in; the address is found here by a route lookup, never by an
@@ -297,7 +297,7 @@ def owner_set_cookie(value: str, webui_port: int, owner: str,
     return f"{app_cookie_name(webui_port, owner, name)}={val}{semi}{attrs}"
 
 # Each entry's `command` is what the SSH-kind service runs after auth — the
-# byobu invocation lands the user in /workspace, the supervisor's project root.
+# byobu invocation lands the user in /workspace, the project's root folder.
 # `default_port` is the in-container port the webui reaches via container DNS
 # (rs-project-<proj>:<port>); for code-server this is the lazy-start stub's
 # listen port, NOT the underlying code-server's. The stub takes the request
@@ -459,7 +459,7 @@ def save_image_command(service_id: str) -> str | None:
 
 
 # A box that opted into the editor publishes its code-server stub onto the
-# supervisor netns (inner `docker run -p <editor_port>:8443`), so the webui reaches
+# project container's netns (inner `docker run -p <editor_port>:8443`), so the webui reaches
 # it at rs-project-<proj>:<editor_port> like any http service. The editor tab's id
 # uses a DISTINCT fixed prefix: the box-remove ✕ in the SPA is gated on
 # `id.startsWith("box-term-")`, which must stay on the terminal tab only. The two
@@ -471,7 +471,7 @@ BOX_EDITOR_ID_PREFIX = "box-editor-"
 
 def box_editor_service(name: str, port: int) -> dict | None:
     """Synthesize the http editor tab for box ``name`` (its code-server published
-    at supervisor-netns ``port``), or None if the name fails validation. Labelled
+    at ``port`` on the project container's netns), or None if the name fails validation. Labelled
     with the bare box name — the terminal tab carries the ``(CLI)`` suffix."""
     if not _BOX_NAME_RE.match(name):
         return None
@@ -490,7 +490,7 @@ def box_editor_service(name: str, port: int) -> dict | None:
 
 
 # Exported ports (STAGE_EXPORTED_PORTS): a port the PI is serving inside the
-# supervisor, surfaced as an http tab. The id is `port-<n>`; project_services_handler
+# project's container, surfaced as an http tab. The id is `port-<n>`; project_services_handler
 # synthesizes one per LISTENING registered port, and _resolve_origin_upstream_port
 # (origin_proxy_handler) resolves the upstream port from `<n>` after confirming
 # it's in the project's registry (the server-side membership gate — the webui is

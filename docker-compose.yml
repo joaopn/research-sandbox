@@ -33,7 +33,7 @@ services:
     # Optional browser UI; opt-in via `research webui start` (which does
     # `docker compose --profile webui up -d webui`). Lives on rs-sandbox
     # and is `docker network connect`'d to every rs-net-<project> by
-    # `wire_webui_to_projects()` so it can SSH to each supervisor by
+    # `wire_webui_to_projects()` so it can SSH to each project's container by
     # container DNS without going through the host's published port.
     profiles: ["webui"]
     build: ./webui

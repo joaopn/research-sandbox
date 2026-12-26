@@ -2,7 +2,7 @@
 
 After STAGE_BOX_EXT_UX the PI-role / BYO-isolated *enable* lineage is gone
 (retired greenfield). What remains here is the shared substrate the box
-surface (``kind="sandbox"`` boxes, owned by the in-supervisor ``rs-sandbox``
+surface (``kind="sandbox"`` boxes, owned by the project container's ``rs-sandbox``
 CLI) leans on: the box-image registry locator, the inner-container
 name / workspace-subdir / label conventions, and the per-project
 ``extensions.json`` state file (boxes write their entries here).
@@ -12,7 +12,7 @@ Per-project enabled state lives in
 name, carrying ``kind="sandbox"`` + resolved runtime fields.
 
 Stdlib only. Imported by research.py + rscore.py (box lifecycle) and by
-``_recreate_supervisor``'s restart loop.
+``_recreate_project_container``'s restart loop.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orch_files  # noqa: E402  (no-follow access to <workspace>/.orchestrator)
 
-# The registry-delivered box images: the two blank-box images the in-supervisor
+# The registry-delivered box images: the two blank-box images the project container's
 # rs-sandbox runs (rscore._BOX_IMAGES names them and their registry repos). A
 # project's inner dockerd pulls rs-registry:5000/<repo>@<digest>; the project
 # records the host image id it holds (project.json `box_images`,
@@ -35,15 +35,15 @@ EXT_REGISTRY = "rs-registry:5000"
 
 # --- Sandbox-project boxes (kind="sandbox") -------------------------------
 # Box flavor (STAGE_SANDBOX_PROJECT.md): blank rs-sandbox-box containers the PI
-# spins up from the in-supervisor `rs-sandbox` CLI for running un-vetted code in
+# spins up from the project container's `rs-sandbox` CLI for running un-vetted code in
 # isolation. They draw from the .14-.25 inner-bridge pool and reuse the iso-
 # container/tab conventions (see container_name/workspace_subdir). Egress is
 # NOT gated per box; it is controlled project-wide at the router (a
 # sandbox-dind project defaults to `--egress locked` →
 # 80/443 + DNS to the configured resolvers only, no ICMP, RFC1918 blocked — usable for an LLM / pip while contained).
 #
-# kind value for boxes (owned by the in-supervisor rs-sandbox CLI). The host
-# references this in the _recreate_supervisor restart loop to delegate restarts
+# kind value for boxes (owned by the project container's rs-sandbox CLI). The host
+# references this in the _recreate_project_container restart loop to delegate restarts
 # to rs-sandbox.
 SANDBOX_KIND = "sandbox"
 
@@ -66,7 +66,7 @@ def container_name(name: str, kind: str | None = None) -> str:
 
 def extensions_path(workspace: Path) -> Path:
     """The project's box records. Read by the host (this
-    module), ``_recreate_supervisor`` (restart loop), and the webui
+    module), ``_recreate_project_container`` (restart loop), and the webui
     (per-project tab filter). The containers don't consult it."""
     return workspace / ".orchestrator" / "extensions.json"
 
@@ -97,8 +97,8 @@ def load_for_operation(workspace: Path) -> dict[str, dict]:
 
 
 def save(workspace: Path, data: dict[str, dict]) -> None:
-    """Atomic-rename write. Parent dir is bind-mounted into the supervisor,
-    so the rename is visible to in-supervisor consumers immediately
+    """Atomic-rename write. Parent dir is bind-mounted into the project's container,
+    so the rename is visible to consumers in that container immediately
     (parent-dir mount, not file — the single-file-bind-mount rule doesn't
     apply). The settings folder is opened without following a link and the
     temp file is freshly named (orch_files); a settings folder that is a link

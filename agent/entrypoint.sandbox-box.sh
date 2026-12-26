@@ -47,7 +47,7 @@ if [[ -f ~/.rs-box.env ]]; then
     . ~/.rs-box.env
 fi
 
-# Deploy the agent (claude) from the management-supervisor-staged dist into our
+# Deploy the agent (claude) from the dist staged in the project's container into our
 # OWN writable ~/.local (no bake; STAGE_AGENT_DIST slice 2) — ONLY when the box
 # was created with an agent (RS_BOX_AGENT=claude). Blank by default (unset/none
 # → no agent binary at all). Even with claude the box is auth-free (run `claude`

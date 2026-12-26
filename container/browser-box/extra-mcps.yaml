@@ -94,7 +94,7 @@ mcpServers:
 # accept these directly — `--config <path>` is the supported plumbing.
 chromium_args:
   - "--disable-dev-shm-usage"               # use regular tmpfile for shm
-                                             #   (avoids supervisor shm pressure)
+                                             #   (avoids project container shm pressure)
   - "--blink-settings=imagesEnabled=false"  # don't decode images
                                              #   (AT consumer doesn't need them)
 

@@ -1,8 +1,8 @@
-"""Research Sandbox webui — service-aware browser front for project supervisors.
+"""Research Sandbox webui — service-aware browser front for project containers.
 
 Two service kinds: `ssh` (WS-wrapped, browser xterm.js terminal) and `http`
 (reverse-proxied with a per-project session cookie issued by /session/<proj>).
-The supervisor's container DNS name (`rs-project-<proj>`) is the only handle
+The project container's DNS name (`rs-project-<proj>`) is the only handle
 the webui has on each project — no docker socket, no host mounts; connectivity
 is via `docker network connect` of this container to every `rs-net-<project>`.
 """
@@ -67,7 +67,7 @@ PUBLISHED_PORT = int(os.environ.get("WEBUI_PORT", "7777"))
 LOOPBACK_HOST = "127.0.0.1"
 HOST_BIND = os.environ.get("WEBUI_BIND", "127.0.0.1")
 
-# Container DNS prefix — the webui reaches each supervisor at
+# Container DNS prefix — the webui reaches each project's container at
 # `rs-project-<name>` over the per-project bridge it's been network-connected
 # to. Mirrors `container_name_for(project)` in research.py.
 PROJECT_CONTAINER_PREFIX = "rs-project-"
@@ -188,7 +188,7 @@ PROJECT_SSH: dict[str, dict] = {}
 
 # ---- per-editor browser-origin ports (origin isolation) -----------------
 #
-# Each in-project HTTP surface (supervisor editor, box editor, exported-port
+# Each in-project HTTP surface (the project's editor, box editor, exported-port
 # app) is served on its OWN published webui port, giving it an isolated
 # browser-storage origin (an origin is scheme+host+port; code-server keeps
 # layout/Ports-view/recents in origin-scoped storage). Cookies are host-keyed
@@ -1544,7 +1544,7 @@ async def _offline_lab(project: str, saved: datetime) -> str:
 # every file is checked to be a regular file before it is read (a planted FIFO
 # would block, a planted link could pull another project's files in), and no
 # hidden name, no __pycache__ or node_modules (the Reader's deny rule,
-# container/supervisor/reader-server.py), and nothing outside the workspace is
+# container/project/reader-server.py), and nothing outside the workspace is
 # ever read.
 
 OFFLINE_PAGE_WORKFLOWS = ("researcher", "companion")
@@ -3098,7 +3098,7 @@ async def broker_port_add_handler(request: web.Request) -> web.Response:
     background op). The broker's PORT_ADD_WEBUI_FIELDS allow-list is the input
     boundary; port/label/box come from the body, project from the URL. `box` (F3
     Slice 2b) names an inner box whose 127.0.0.1:<port> is exposed; "" / absent =
-    the top-level supervisor/docker container."""
+    the top-level project container."""
     if not origin_ok(request):
         return web.Response(status=403, text="origin rejected")
     project = request.match_info.get("name", "")
@@ -5058,7 +5058,7 @@ async def project_services_handler(request: web.Request) -> web.Response:
     service rule above, because the operator asked for it by hand.
 
     One tab is synthesized per box (kind="sandbox" in the project's
-    per-supervisor extensions.json), read directly off the existing
+    per-project extensions.json), read directly off the existing
     `/projects:ro` bind-mount — same data plane that powers the rail's
     workflow badge; no cache, no SSH, no docker socket. Box lifecycle
     changes (add / remove a box) reflect on the next page load. RO mount
@@ -5083,7 +5083,7 @@ async def _assemble_services(request: web.Request, project: str,
     # Probe every kind=http service in parallel up-front, then iterate
     # SERVICES once in insertion order to assemble the response. The
     # insertion order is the SPA's tab order — Editor (code-server) must
-    # land before Supervisor, and the prior "always_on first, http after
+    # land before the project's terminal, and the prior "always_on first, http after
     # probes" pass inverted that. The Research tab (`research`) is probed,
     # and so listed, only for a project whose record says `tracking: true`
     # (a lab project): anything else listening on its port in another
@@ -5132,7 +5132,7 @@ async def _assemble_services(request: web.Request, project: str,
     # discipline — read off the /projects:ro bind-mount, no SSH/docker socket,
     # lifecycle reflects on next page load. A box that opted into the editor ALSO
     # gets an http editor tab — its code-server stub is published onto the
-    # supervisor netns at editor_port, so it's probed like any http tab (a stopped
+    # project container's netns at editor_port, so it's probed like any http tab (a stopped
     # box → port unbound → probe fails → no dead-iframe tab).
     sandbox_map = _read_project_extensions(project)
     box_editor_jobs = [
@@ -6591,7 +6591,7 @@ def _resolve_origin_upstream_port(project: str, service_id: str) -> int | None:
         return int(svc.get("default_port", 0)) or None
     if service_id.startswith(services.BOX_EDITOR_ID_PREFIX):
         # Box editor: the box must still exist with the editor enabled; its
-        # editor_port is published onto the supervisor netns (rs_sandbox.py).
+        # editor_port is published onto the project container's netns (rs_sandbox.py).
         name = service_id[len(services.BOX_EDITOR_ID_PREFIX):]
         entry = _read_project_extensions(project).get(name)
         if (entry and entry.get("kind") == "sandbox"
@@ -6722,7 +6722,7 @@ async def _pt_pump(reader: asyncio.StreamReader,
 
 
 # Callers from inside a project are refused on every port (B281). The webui is
-# attached to every project network (it reaches the supervisors there) but
+# attached to every project network (it reaches the project containers there) but
 # listens only on its router-network address and loopback; a project whose
 # root can add a route still reaches that address through its own network,
 # because Linux accepts a packet for any of its addresses on any interface.
@@ -6837,7 +6837,7 @@ async def _research_terminal(request: web.Request, project: str,
 async def _research_terminal_socket(request: web.Request,
                                     project: str) -> web.StreamResponse:
     """The Research tab's terminal: the Terminal tab's own session (the
-    supervisor's command, which joins the project's byobu session) over the
+    project terminal's command, which joins the project's byobu session) over the
     SSH sign-in the webui stored for the project (PROJECT_SSH); the browser
     on this address sends no credentials.
 

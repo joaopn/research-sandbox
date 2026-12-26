@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # reader-deploy.sh — deploy + launch the mobile artifact reader from the reader
 # dist (STAGE_READER). Lives IN the dist (/opt/reader-dist/tools/) and is invoked
-# by a reader-enabled supervisor's entrypoint (and by the live-toggle exec) ONLY
+# by a reader-enabled project container's entrypoint (and by the live-toggle exec) ONLY
 # when the caller has already checked RS_SERVICE_READER=enabled + the mount is
 # populated. Mirrors code-server-deploy.sh's cp-from-dist-into-~/.local shape, but
 # the reader is a plain stdlib http server (no lazy-start stub, no extensions, no

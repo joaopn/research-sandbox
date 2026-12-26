@@ -38,8 +38,8 @@ fi
 echo sandbox-dind > ~/.rs-role
 
 # --- Restore Claude creds stashed by a recreate (project update) ---
-# The sandbox-dind supervisor now RUNS an agent (STAGE_SANDBOX_DIND_AGENT), so its
-# creds must survive an Update's new container: _recreate_supervisor copies
+# The sandbox-dind project container now RUNS an agent (STAGE_SANDBOX_DIND_AGENT), so its
+# creds must survive an Update's new container: _recreate_project_container copies
 # ~/.claude into the workspace before it makes the new container; restore it
 # here (before dockerd / the host's post-start _stage_agent_dist, so a restored
 # settings.json wins the dist's no-clobber install).

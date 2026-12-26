@@ -26,7 +26,7 @@ RUN su - research -c 'echo "export PATH=\"\$HOME/.local/bin:\$PATH\"" >> ~/.bash
 # Snapshot the home (byobu from the base + the PATH export) for first-boot restore.
 RUN cp -a /home/research /etc/research-skel
 
-# Dev-lane tooling for the dev workflow (the supervisor-level agent works the
+# Dev-lane tooling for the dev workflow (the project's agent works the
 # repo), kept in RS's folder and linked onto PATH by the host in a dev project
 # only. rs-wt (one worktree per unit of work) refuses outside the dev lane: the
 # discovered clone's origin remote must be the shared Gitea. rs-land
