@@ -18199,11 +18199,13 @@ def _switch_editor(container: str, enable: bool) -> None:
         # (`~/.local/lib/code-server-<ver>/lib/node`; its processes are named
         # node/MainThread, so no name match works). The bracketed patterns keep
         # pkill/pgrep from matching this `sh -c` itself, whose command line
-        # carries the pattern text. The project container's PID ns only — boxes'
-        # code-servers live in the inner dockerd's separate ns. Best-effort.
+        # carries the pattern text. The boxes' processes are visible here too
+        # (their PID namespaces are children of this container's), so
+        # `--ns $$ --nslist pid` limits both matches to this `sh`'s own PID
+        # namespace: a box's editor keeps running. Best-effort.
         run(["docker", "exec", "-u", "research", container, "sh", "-c",
-             "pkill -f '[c]ode-server-stub[.]py'; "
-             "pids=$(pgrep -d, -f '/[.]local/lib/code-server-[^/]*/lib/node') && "
+             "pkill --ns $$ --nslist pid -f '[c]ode-server-stub[.]py'; "
+             "pids=$(pgrep --ns $$ --nslist pid -d, -f '/[.]local/lib/code-server-[^/]*/lib/node') && "
              "pkill -g \"$(ps -o pgid= -p \"$pids\" | tr -d ' ' | sort -u | paste -sd, -)\"; "
              "true"],
             capture_output=True)
